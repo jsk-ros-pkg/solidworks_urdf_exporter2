@@ -3492,11 +3492,17 @@ def _urdf_root_link_names(root):
 
 
 def _collapsed_preview_urdf_text(urdf_text, plan, robot_name=None,
-                                 driver_urdf_text=None):
+                                 driver_urdf_text=None, source_names=None):
     """Build a dry-run URDF from a collapse_plan without touching normal export.
 
     This is intentionally conservative: it preserves the current URDF's mesh
     elements and rewires only the links/joints selected by the preview plan.
+
+    ``source_names`` maps the plan's component link / joint names to the names
+    the source URDFs were written with (write_urdf's ``emitted_names``): those
+    carry the package's ``link_names`` / ``joint_names`` renames, the plan does
+    not.  It is used only to find links and joints; the output keeps the
+    plan's names.
     """
     import copy as _copy
     import xml.etree.ElementTree as _ET
@@ -3532,6 +3538,15 @@ def _collapsed_preview_urdf_text(urdf_text, plan, robot_name=None,
 
     def nm(name):
         return name_map.get(name, name)
+
+    source_links = (source_names or {}).get("links") or {}
+    source_joints = (source_names or {}).get("joints") or {}
+
+    def src_link(name):
+        return source_links.get(name) or nm(name)
+
+    def src_joint(name):
+        return source_joints.get(name) or name
 
     from sw2robot.exporter.geometry import urdf_link_world_poses
     link_poses = urdf_link_world_poses(root)
@@ -3569,17 +3584,17 @@ def _collapsed_preview_urdf_text(urdf_text, plan, robot_name=None,
         candidates = ([selected] if selected else []) + \
             list(plan_link.get("member_links") or [])
         for cand in candidates:
-            mapped = nm(cand)
+            mapped = src_link(cand)
             if mapped in link_poses:
                 return link_poses[mapped]
-        return link_poses.get(nm(plan_link.get("link")), _np.eye(4))
+        return link_poses.get(src_link(plan_link.get("link")), _np.eye(4))
 
     plan_links = list(plan.get("links") or [])
     out_root = _ET.Element("robot", {"name": root.get("name") or "robot"})
     out_poses = {}
     for plan_link in plan_links:
         link_name = nm(plan_link.get("link"))
-        src = link_elems.get(link_name)
+        src = link_elems.get(src_link(plan_link.get("link")))
         out_link = _copy.deepcopy(src) if src is not None \
             else _ET.Element("link", {"name": link_name})
         out_link.set("name", link_name)
@@ -3590,7 +3605,7 @@ def _collapsed_preview_urdf_text(urdf_text, plan, robot_name=None,
                     out_link.remove(child)
             target_T = out_poses[link_name]
             for member in plan_link.get("member_links") or []:
-                member_name = nm(member)
+                member_name = src_link(member)
                 member_el = link_elems.get(member_name)
                 member_T = link_poses.get(member_name)
                 if member_el is None or member_T is None:
@@ -3605,14 +3620,21 @@ def _collapsed_preview_urdf_text(urdf_text, plan, robot_name=None,
                         moved, matrix_relative(target_T, member_T @ visual_T))
                     out_link.append(moved)
         else:
-            out_poses[link_name] = link_poses.get(link_name, _np.eye(4))
+            out_poses[link_name] = link_poses.get(
+                src_link(plan_link.get("link")), _np.eye(4))
         out_root.append(out_link)
 
     used_joint_names = set()
     for row in plan.get("joints") or []:
-        source = row.get("driver_source_joint") or \
-            row.get("source_joint") or row.get("name")
-        src, src_link_poses = source_joint_elem(source, row.get("name"))
+        raw = row.get("source_joint") or row.get("name")
+        canonical = src_joint(raw)
+        source = row.get("driver_source_joint") or canonical
+        if source == canonical != raw and canonical in joint_elems:
+            # a renamed joint's name is the one the expanded source was
+            # written with; the normal URDF may use it for another joint
+            src, src_link_poses = joint_elems[canonical], link_poses
+        else:
+            src, src_link_poses = source_joint_elem(source, row.get("name"))
         joint = _copy.deepcopy(src) if src is not None else _ET.Element("joint")
         desired_name = row.get("name") or source or ""
         i, base_name = 1, desired_name
@@ -3670,8 +3692,11 @@ def _collapsed_preview_urdf_text(urdf_text, plan, robot_name=None,
         _ET.tostring(out_root, encoding="unicode") + "\n"
 
 
-def _expanded_preview_source_urdf_text(pkg_dir, urdf_rel, graph, yml_txt):
-    """Build an all-expanded temporary URDF for collapsed-preview meshes."""
+def _expanded_preview_source_urdf_text(pkg_dir, urdf_rel, graph, yml_txt,
+                                       source_names=None):
+    """Build an all-expanded temporary URDF for collapsed-preview meshes.
+
+    ``source_names``, when a dict, receives write_urdf's ``emitted_names``."""
     import tempfile as _tempfile
 
     import yaml as _yaml
@@ -3703,7 +3728,7 @@ def _expanded_preview_source_urdf_text(pkg_dir, urdf_rel, graph, yml_txt):
         dir=urdf_dir)
     os.close(fd)
     try:
-        write_urdf(model, src_path, **kwargs)
+        write_urdf(model, src_path, emitted_names=source_names, **kwargs)
         with open(src_path, encoding="utf-8") as f:
             return f.read()
     finally:
@@ -3713,22 +3738,24 @@ def _expanded_preview_source_urdf_text(pkg_dir, urdf_rel, graph, yml_txt):
             pass
 
 
-def _collapsed_preview_mesh_report(urdf_text, plan):
+def _collapsed_preview_mesh_report(urdf_text, plan, source_names=None):
     import xml.etree.ElementTree as _ET
 
     root = _ET.fromstring(urdf_text)
     link_elems = {ln.get("name"): ln for ln in root.findall("link")
                   if ln.get("name")}
+    source_links = (source_names or {}).get("links") or {}
     report = []
     for row in plan.get("links") or []:
         if row.get("kind") != "collapsed_subassembly":
             continue
         members = list(row.get("member_links") or [])
-        missing = [m for m in members if m not in link_elems]
+        missing = [m for m in members
+                   if (source_links.get(m) or m) not in link_elems]
         visual = 0
         collision = 0
         for member in members:
-            elem = link_elems.get(member)
+            elem = link_elems.get(source_links.get(member) or member)
             if elem is None:
                 continue
             visual += len(elem.findall("visual"))
@@ -3757,22 +3784,24 @@ def _write_collapsed_preview_urdf(pkg_dir, urdf_rel, plan,
     if os.path.exists(in_path):
         with open(in_path, encoding="utf-8") as f:
             driver_text = f.read()
+    source_names = {}
     if graph is not None:
         text = _expanded_preview_source_urdf_text(
-            pkg_dir, urdf_rel, graph, yml_txt)
+            pkg_dir, urdf_rel, graph, yml_txt, source_names=source_names)
     else:
         text = driver_text
     if text is None:
         raise FileNotFoundError(in_path)
     out_text = _collapsed_preview_urdf_text(
         text, plan, robot_name=f"{stem}_collapsed_preview",
-        driver_urdf_text=driver_text)
+        driver_urdf_text=driver_text, source_names=source_names)
     os.makedirs(os.path.dirname(out_path), exist_ok=True)
     tmp = out_path + ".tmp"
     with open(tmp, "w", encoding="utf-8", newline="\n") as f:
         f.write(out_text)
     os.replace(tmp, out_path)
-    return out_path, out_rel, _collapsed_preview_mesh_report(text, plan)
+    return out_path, out_rel, _collapsed_preview_mesh_report(
+        text, plan, source_names=source_names)
 
 
 def _tree_rows_payload(base_link, links, joints):

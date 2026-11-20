@@ -358,12 +358,18 @@ def _port_xml(port, rn=lambda n: n, link_name=None, joint_name=None):
 
 def write_urdf(model, urdf_path, ros_pkg=None, density=None,
                link_overrides=None, joint_overrides=None, world_link=False,
-               world_link_name="world", world_frame=None):
+               world_link_name="world", world_frame=None,
+               emitted_names=None):
     """Write the URDF.  ``link_overrides`` / ``joint_overrides`` map a COMPONENT
     link name / joint name to a user-chosen display name (from the editor's
     rename feature); they are applied before safe_name + collision suffixing, so
     every reference (parent/child/mimic) follows automatically.  The root link
     keeps using ``root_link_name``.
+
+    ``emitted_names``, when a dict, receives those final names:
+    ``{"links": {component link name: URDF name}, "joints": {joint name: URDF
+    name}}`` -- the editor's collapsed preview finds model links/joints in a
+    written URDF by them.
 
     ``world_link`` adds a massless ``world`` link as the root, fixed to the
     base link at the base's ASSEMBLY pose, so the URDF's origin is the CAD
@@ -418,6 +424,11 @@ def write_urdf(model, urdf_path, ros_pkg=None, density=None,
         + [(("port", i), p.joint_name or ("dummy_joint" + (
             p.name[len("dummy_link"):] if p.name.startswith("dummy_link")
             else "_" + p.name))) for i, p in enumerate(ports)])
+    if emitted_names is not None:
+        emitted_names["links"] = {
+            key[1]: name for key, name in link_names.items() if key[0] == "comp"}
+        emitted_names["joints"] = {
+            key[1]: name for key, name in joint_names.items() if key[0] == "joint"}
 
     # every emitted link / joint name passes through safe_name, with collision
     # suffixes shared by all references (root remap, ports, parent/child, mimic).
