@@ -9,10 +9,13 @@ by a 2.4 mm concentric boss) plus 56 screws.  Two things used to go wrong:
 - with a config listing only the eight case -> horn joints, every other part
   was fixed to the base, so the horns turned alone (a star-shaped tree).
 
-The CAD shows each horn at a different angle in each servo instance, which
-is what now marks the boss as a bearing; and parts left out of a config ride
-the joint their rigid mates hang them on.  The fixture is the extracted graph
-only (paths anonymised, no meshes): ``build_model`` needs no geometry files.
+Now a small boss inside a sub-assembly is a bearing when neither part is a
+fastener and the pair's own mates leave exactly one free turn, or when a
+placed instance shows the pair turned; and parts left out of a config ride the
+joint their rigid mates hang them on.  The fixture is the extracted graph only
+(paths anonymised, no meshes; ``build_model`` needs no geometry files), saved
+with every horn at the sub-assembly's own angle, so it carries no pose
+evidence: the turned state is made here by rotating horns in ``deep_worlds``.
 """
 from pathlib import Path
 
@@ -21,8 +24,11 @@ import pytest
 from skrobot.coordinates.math import rotation_matrix, rpy2homogeneous
 
 from sw2robot.exporter.model import (
+    _concentric_axis_of,
+    _edge_rec,
     _is_bearing_of,
     build_model,
+    classify_edge_auto,
     observed_turning_pairs,
 )
 from sw2robot.exporter.state import GraphState
@@ -81,13 +87,66 @@ def graph():
     return GraphState.load(GRAPH)
 
 
-def test_every_servo_is_seen_turning_in_the_cad(graph):
-    turning = observed_turning_pairs(graph)
-    (servo,) = [p for p in turning if p.endswith("STS3215.SLDASM")]
-    assert turning[servo] == {frozenset(("STS3215_case-1",
-                                         "STS3215_horn-1"))}
-    # the screws in the leg sub-assemblies are never re-posed about their axis
-    assert all(p.endswith("STS3215.SLDASM") for p in turning)
+def _revolute_count(graph, config=None):
+    return sum(j.jtype == "revolute"
+               for j in build_model(graph, config=config).joints)
+
+
+def _turned(graph, angle=0.7):
+    """A copy of ``graph`` whose first hip horn is turned by ``angle``."""
+    (path,) = [p for p in graph.subassemblies
+               if p.endswith("STS3215.SLDASM")]
+    sub = graph.subassemblies[path]
+    edge = next(e for e in sub.edges
+                if {e.a, e.b} == {"STS3215_case-1", "STS3215_horn-1"})
+    pt, d = _concentric_axis_of(_edge_rec(edge))
+    case_local = next(c for c in sub.components
+                      if c.name == "STS3215_case-1").world_matrix()
+    deep = dict(graph.deep_worlds)
+    prefix = "body_servo-1/STS3215-1/"
+    case_world = np.array(deep[prefix + "STS3215_case-1"]).reshape(4, 4)
+    to_world = case_world @ np.linalg.inv(case_local)
+    turn = np.eye(4)
+    turn[:3, :3] = rotation_matrix(angle, to_world[:3, :3] @ d)
+    centre = to_world[:3, :3] @ pt + to_world[:3, 3]
+    turn[:3, 3] = centre - turn[:3, :3] @ centre
+    horn = np.array(deep[prefix + "STS3215_horn-1"]).reshape(4, 4)
+    deep[prefix + "STS3215_horn-1"] = list((turn @ horn).ravel())
+    return graph.model_copy(update={"deep_worlds": deep})
+
+
+def test_the_saved_angle_carries_no_pose_evidence(graph):
+    assert observed_turning_pairs(graph) == {}
+
+
+def test_a_turned_instance_is_pose_evidence(graph):
+    turning = observed_turning_pairs(_turned(graph))
+    assert list(turning.values()) == [{frozenset(("STS3215_case-1",
+                                                  "STS3215_horn-1"))}]
+
+
+def test_pose_evidence_alone_overrules_the_cut_off():
+    """A turned instance is enough even when the mates leave more than one
+    free motion (here a bare concentric: turn + axial slide)."""
+    conc = {"type": "CONCENTRIC", "etypes": [4, 4],
+            "points": [[0.0, 0.0, 0.0]] * 2, "dirs": [[0.0, 0.0, 1.0]] * 2,
+            "radii": [0.0024, 0.0024]}
+    rec = {"strict": True, "mates": [conc], "hardware_free": True}
+    assert classify_edge_auto(rec)[0] == "fixed"
+    rec["turns_in_cad"] = True
+    jt, _ax, note = classify_edge_auto(rec)
+    assert jt == "revolute"
+    assert "turned in CAD" in note
+
+
+def test_the_turned_graph_builds_the_same_robot(graph):
+    assert _revolute_count(_turned(graph)) == 8
+
+
+def test_a_part_named_a_fastener_still_welds(graph):
+    """Screws are concentric + coincident too; the fastener rule (here told
+    that the horn is one) keeps them welded."""
+    assert _revolute_count(graph, {"fastener": ["STS3215_horn"]}) == 0
 
 
 def test_no_config_builds_eight_servo_joints_carrying_the_legs(graph):
@@ -124,14 +183,6 @@ def test_both_routes_give_the_same_neutral_pose(graph):
     for link, pose in auto.items():
         np.testing.assert_allclose(configured[link][:3, 3], pose[:3, 3],
                                    atol=1e-9, err_msg=link)
-
-
-def test_the_cut_off_still_welds_when_the_cad_shows_no_turn(graph):
-    """Without per-instance poses there is no evidence of motion, and the
-    radius rule decides exactly as before."""
-    blind = graph.model_copy(update={"deep_worlds": {}})
-    model = build_model(blind)
-    assert not any(j.jtype == "revolute" for j in model.joints)
 
 
 def _concentric(point, direction):

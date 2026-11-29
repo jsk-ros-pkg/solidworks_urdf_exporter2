@@ -1639,6 +1639,8 @@ def _cluster_axes(axes):
 # mates on a 2.4 mm boss, so every servo in that quadruped welded shut and the
 # robot came out with 0 revolute joints.  `strict_min_radius:` in joints.yaml
 # lets such a machine lower it without weakening the default for everyone else.
+# A non-fastener pair whose mates leave a single turn, or that the CAD shows
+# turned, is exempt without it (see _small_boss_bearing).
 _STRICT_MIN_RADIUS = 0.003
 
 
@@ -1774,13 +1776,12 @@ def classify_edge_auto(rec):
             out = classify_edge_geo(mates, strict=rec.get("strict", False),
                                     min_radius=rec.get("strict_min_radius"))
             if out is not None and out[0] == "fixed" \
-                    and rec.get("turns_in_cad") \
                     and "fastener, not bearing" in (out[2] or ""):
-                # the radius says screw, but the CAD poses this pair at
-                # different angles about the axis: it is a bearing
-                jt, ax, note = classify_edge_geo(mates, strict=False)
-                if jt != "fixed":
-                    return jt, ax, note + "; small boss, but turned in CAD"
+                why = _small_boss_bearing(rec, mates)
+                if why:
+                    jt, ax, note = classify_edge_geo(mates, strict=False)
+                    if jt != "fixed":
+                        return jt, ax, f"{note}; small boss, but {why}"
             if out is not None:
                 return out
         except Exception as e:
@@ -1788,6 +1789,40 @@ def classify_edge_auto(rec):
                   f"using mate-type heuristic")
     jt, ax = classify_edge(rec.get("types", []), rec.get("axis"))
     return jt, ax, None
+
+
+def _small_boss_bearing(rec, mates):
+    """Why a free axis under the fastener radius cut-off is a bearing, or None.
+
+    The cut-off reads a small boss inside a sub-assembly as a screw.  A hobby
+    servo's horn turns on one (an STS3215's is 2.4 mm), so it is overruled
+    when either
+
+    - a placed instance shows the pair turned about the axis
+      (``rec["turns_in_cad"]``), or
+    - neither part is a fastener (``rec["hardware_free"]``) and the pair's own
+      mates leave exactly one free motion -- the turn about the axis.  A screw
+      is concentric + coincident too, which is why fasteners are excluded.
+
+    Parameters
+    ----------
+    rec : dict
+        Sub-assembly edge record.
+    mates : list of dict
+        Its mate geometry.
+
+    Returns
+    -------
+    str or None
+        A short reason for the joint note, or None to keep the weld.
+    """
+    if rec.get("turns_in_cad"):
+        return "turned in CAD"
+    if rec.get("hardware_free"):
+        basis = mate_motion_basis(mates)
+        if basis is not None and basis.shape[1] == 1:
+            return "no fastener and its mates leave one free turn"
+    return None
 
 
 def _edge_is_weak(jt_ax_note, types):
@@ -4598,6 +4633,39 @@ def _turned_about_axis(rel_saved, rel_posed, axis, min_angle=1e-3,
                 and np.linalg.norm(rot @ d - d) < tol)
 
 
+def _hardware_names(sub, fasteners):
+    """Names of the fastener parts directly inside ``sub``.
+
+    Parameters
+    ----------
+    sub : SubGraph
+        A sub-assembly's internals.
+    fasteners : tuple or None
+        ``(extra, keep)`` for :func:`is_fastener_part`; None names none.
+
+    Returns
+    -------
+    set of str
+        Child names that are screws, nuts, washers or pins.
+    """
+    if fasteners is None:
+        return set()
+    return {cs.name for cs in sub.components
+            if is_fastener_part(cs.name, cs.part_path, extra=fasteners[0],
+                                keep=fasteners[1])}
+
+
+def _bearing_evidence(rec, pair, hardware, fasteners, turning):
+    """Stamp the radius cut-off's two exemptions onto a sub-assembly edge.
+
+    ``turns_in_cad``: a placed instance shows the pair turned (see
+    :func:`observed_turning_pairs`).  ``hardware_free``: the fastener rule
+    is on and neither part is a fastener, so a small boss is not a screw.
+    """
+    rec["turns_in_cad"] = pair in turning
+    rec["hardware_free"] = fasteners is not None and not (pair & hardware)
+
+
 def observed_turning_pairs(graph, fasteners=(None, None)):
     """Sub-assembly mate pairs the CAD itself shows turning about their axis.
 
@@ -4616,8 +4684,7 @@ def observed_turning_pairs(graph, fasteners=(None, None)):
         ``(extra, keep)`` for :func:`is_fastener_part` (the config's
         ``fastener:`` / ``not_fastener:``).  A pair with a fastener in it is
         no evidence -- a screw spins in its hole from one instance to the
-        next and is welded anyway.  None counts fasteners too
-        (``weld_fasteners: false``).
+        next.  None counts every pair.
 
     Returns
     -------
@@ -4635,12 +4702,7 @@ def observed_turning_pairs(graph, fasteners=(None, None)):
         if sub is None:
             continue
         local = {cs.name: cs.world_matrix() for cs in sub.components}
-        hardware = set()
-        if fasteners is not None:
-            hardware = {cs.name for cs in sub.components
-                        if is_fastener_part(cs.name, cs.part_path,
-                                            extra=fasteners[0],
-                                            keep=fasteners[1])}
+        hardware = _hardware_names(sub, fasteners)
         found = set()
         for e in sub.edges:
             if e.a not in local or e.b not in local \
@@ -4670,7 +4732,7 @@ def observed_turning_pairs(graph, fasteners=(None, None)):
 
 def _subgraph_is_movable(sub, subs, _seen=None, min_radius=None,
                          use_limit_joints=True, turning=None,
-                         part_path=None):
+                         part_path=None, fasteners=None):
     """Does any internal mate edge -- at ANY nesting depth -- classify as a
     movable joint?  Internal edges are judged in strict mode (sub-assembly
     fastener heuristics).  Recurses so a rigid wrapper around a moving unit
@@ -4678,18 +4740,21 @@ def _subgraph_is_movable(sub, subs, _seen=None, min_radius=None,
     DISTANCE/ANGLE edge alone classifies fixed.
 
     ``turning`` is :func:`observed_turning_pairs`' result and ``part_path``
-    the key of ``sub`` in it: a pair the CAD shows turning is exempt from
-    the fastener radius cut-off."""
+    the key of ``sub`` in it; ``fasteners`` is the ``(extra, keep)`` fastener
+    rule (None: off).  Together they decide which small bosses are exempt
+    from the fastener radius cut-off (see :func:`classify_edge_auto`)."""
     _seen = _seen if _seen is not None else set()
     turning = turning or {}
     if use_limit_joints and getattr(sub, "limit_joints", None):
         return True
     seen_turning = turning.get(part_path, ())
+    hardware = _hardware_names(sub, fasteners)
     for e in sub.edges:
         rec = _edge_rec(e)
         rec["strict"] = True
         rec["strict_min_radius"] = min_radius
-        rec["turns_in_cad"] = frozenset((e.a, e.b)) in seen_turning
+        _bearing_evidence(rec, frozenset((e.a, e.b)), hardware, fasteners,
+                          seen_turning)
         if classify_edge_auto(rec)[0] in _MOVABLE_TYPES:
             return True
     for cs in sub.components:
@@ -4697,16 +4762,18 @@ def _subgraph_is_movable(sub, subs, _seen=None, min_radius=None,
         if cs.is_subassembly and p and p in subs and p not in _seen:
             _seen.add(p)
             if _subgraph_is_movable(subs[p], subs, _seen, min_radius,
-                                    use_limit_joints, turning, p):
+                                    use_limit_joints, turning, p,
+                                    fasteners):
                 return True
     return False
 
 
 def _expand_one(inst, sub, comps, adjacency, ground, deep=None, hidden=None,
                 min_radius=None, use_limit_joints=True, limit_specs=None,
-                turning=None):
+                turning=None, fasteners=None):
     T = inst.world
     turning = turning or set()
+    hardware = _hardware_names(sub, fasteners)
     deep = deep or {}
     hidden = hidden or set()
     print(f"      expanding sub-assembly '{inst.name}' "
@@ -4774,7 +4841,8 @@ def _expand_one(inst, sub, comps, adjacency, ground, deep=None, hidden=None,
         rec = _transform_rec(_edge_rec(e), sub_to_world(e.a, e.b))
         rec["strict"] = True
         rec["strict_min_radius"] = min_radius
-        rec["turns_in_cad"] = frozenset((e.a, e.b)) in turning
+        _bearing_evidence(rec, frozenset((e.a, e.b)), hardware, fasteners,
+                          turning)
         for g in rec["mates"]:
             g["owners"] = [f"{inst.name}/{o}" if o else ""
                            for o in g.get("owners", [])]
@@ -4907,7 +4975,7 @@ def _expand_subassemblies(graph, comps, adjacency, ground,
             movable[inst.part_path] = _subgraph_is_movable(
                 sub, subs, min_radius=min_radius,
                 use_limit_joints=use_limit_joints, turning=turning,
-                part_path=inst.part_path)
+                part_path=inst.part_path, fasteners=fasteners)
         return movable[inst.part_path]
 
     deep = getattr(graph, "deep_worlds", None) or {}
@@ -4920,7 +4988,7 @@ def _expand_subassemblies(graph, comps, adjacency, ground,
             inst, subs[inst.part_path], comps, adjacency, ground,
             deep=deep, hidden=hidden, min_radius=min_radius,
             use_limit_joints=use_limit_joints, limit_specs=limit_specs,
-            turning=turning.get(inst.part_path))
+            turning=turning.get(inst.part_path), fasteners=fasteners)
 
 
 # ====================================================================
@@ -5151,10 +5219,10 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
     # pure geometry, for the mates inside sub-assemblies too.
     use_limit_joints = config is None or config.get("use_limit_joints", True)
     weld = True if config is None else config.get("weld_fasteners", True)
-    fastener_rule = None
-    if weld:
-        fastener_rule = (config.get("fastener") if config else None,
-                         config.get("not_fastener") if config else None)
+    # which parts are fasteners also decides which small bosses may be
+    # bearings, whether or not the fasteners are welded afterwards
+    fastener_rule = (config.get("fastener") if config else None,
+                     config.get("not_fastener") if config else None)
 
     # `strict_min_radius:` (metres) moves the fastener/bearing cut-off that
     # welds a small free axis inside a sub-assembly.  A robot built from hobby

@@ -1651,8 +1651,8 @@ def _subassemblies_payload(graph, yml_txt=""):
     exact_modes = _subassembly_modes(yml_txt)
 
     subs = getattr(graph, "subassemblies", None) or {}
-    turning = observed_turning_pairs(
-        graph, (cfg.get("fastener"), cfg.get("not_fastener"))) if subs else {}
+    fastener_rule = (cfg.get("fastener"), cfg.get("not_fastener"))
+    turning = observed_turning_pairs(graph, fastener_rule) if subs else {}
     out = []
     for c in getattr(graph, "components", []) or []:
         if not (getattr(c, "is_subassembly", False) and c.part_path):
@@ -1671,7 +1671,8 @@ def _subassemblies_payload(graph, yml_txt=""):
             override = "no_expand"
             mode_source = "default"
         movable = bool(sub and _subgraph_is_movable(
-            sub, subs, turning=turning, part_path=c.part_path))
+            sub, subs, turning=turning, part_path=c.part_path,
+            fasteners=fastener_rule))
         expanded = override != "no_expand" and (
             override == "expand" or movable)
         if override == "no_expand":
