@@ -54,6 +54,36 @@ def _com_init():
         pass
 
 
+def _session_of(pid):
+    """Windows session id of process ``pid``, or None when it cannot be read.
+
+    The Running Object Table is per session, and session 0 (SSH, services)
+    has no desktop: a SolidWorks started there never registers, and one on
+    the desktop (session 1+) is invisible from there.
+    """
+    try:
+        import ctypes
+        sid = ctypes.c_ulong()
+        if ctypes.windll.kernel32.ProcessIdToSessionId(int(pid),
+                                                       ctypes.byref(sid)):
+            return sid.value
+    except Exception:
+        pass
+    return None
+
+
+def _own_session():
+    import os
+    return _session_of(os.getpid())
+
+
+NO_DESKTOP = ("this command runs in Windows session 0 (an SSH or service "
+              "session), which has no desktop: SolidWorks cannot start there "
+              "and the desktop's Running Object Table is not visible from it. "
+              "Run sw2robot-solidworks in the logged-on user's desktop session "
+              "(e.g. a scheduled task with LogonType Interactive)")
+
+
 def launch_solidworks(progress=_say, timeout=START_TIMEOUT_S):
     """Start a new SLDWORKS.exe and return its pid once it is in the ROT.
 
@@ -69,7 +99,15 @@ def launch_solidworks(progress=_say, timeout=START_TIMEOUT_S):
     -------
     int
         Process id; connect with ``SolidWorks(pid=...)`` or ``$SOLIDWORKS_PID``.
+
+    Raises
+    ------
+    SolidWorksUnavailable
+        At once in session 0: a SolidWorks started there never registers, so
+        waiting out ``timeout`` and blaming a licence dialog only misleads.
     """
+    if _own_session() == 0:
+        raise SolidWorksUnavailable(f"cannot start SolidWorks: {NO_DESKTOP}")
     _com_init()
     _require_typelibs()
     exe = solidworks_exe()
@@ -109,13 +147,29 @@ def launch_solidworks(progress=_say, timeout=START_TIMEOUT_S):
 
 
 def list_solidworks():
-    """``[(pid, in_rot)]`` for every running SLDWORKS.exe.  ``in_rot`` False
-    means it was started by COM (Dispatch) and cannot be pinned by pid."""
+    """``[(pid, state)]`` for every running SLDWORKS.exe.
+
+    ``state`` is ``"rot"`` (can be pinned by pid), ``"com-started"`` (started
+    by COM/Dispatch, cannot be pinned) or ``"session-N"`` when the process
+    runs in another Windows session, whose ROT this one cannot see -- so
+    whether it can be pinned is unknown from here.
+    """
     _com_init()
     pids = sldworks_pids()
     if pids is None:
         raise SolidWorksUnavailable("could not list SLDWORKS.exe processes")
-    return [(pid, rot_solidworks(pid) is not None) for pid in sorted(pids)]
+    own = _own_session()
+    out = []
+    for pid in sorted(pids):
+        if rot_solidworks(pid) is not None:
+            out.append((pid, "rot"))
+            continue
+        session = _session_of(pid)
+        if own is not None and session is not None and session != own:
+            out.append((pid, f"session-{session}"))
+        else:
+            out.append((pid, "com-started"))
+    return out
 
 
 def _taskkill(pid):
@@ -144,6 +198,14 @@ def stop_solidworks(pid, force=False, progress=_say, timeout=STOP_TIMEOUT_S):
     app = rot_solidworks(pid)
     if app is None:
         if not force:
+            own, session = _own_session(), _session_of(pid)
+            if own is not None and session is not None and session != own:
+                raise SolidWorksUnavailable(
+                    f"SolidWorks pid {pid} runs in Windows session {session} "
+                    f"and this command in session {own}; the ROT is per "
+                    f"session, so it cannot be asked to quit from here. Run "
+                    f"stop in session {session}, or use --force to kill it "
+                    f"(unsaved changes are lost)")
             raise SolidWorksUnavailable(
                 f"SolidWorks pid {pid} is not in the ROT (started by COM?); "
                 f"use --force to kill it")
@@ -192,7 +254,8 @@ def main(argv=None):
     p_stop.add_argument("--force", action="store_true",
                         help="discard unsaved changes / kill if it will not quit")
     sub.add_parser("list", help="running SolidWorks processes and whether each "
-                                "can be pinned by pid (in the ROT)")
+                                "can be pinned by pid (rot / com-started / "
+                                "session-N = another Windows session)")
     args = ap.parse_args(argv)
     try:
         if args.cmd == "start":
@@ -201,8 +264,8 @@ def main(argv=None):
         elif args.cmd == "stop":
             stop_solidworks(args.pid, force=args.force)
         else:
-            for pid, in_rot in list_solidworks():
-                print(f"{pid}\t{'rot' if in_rot else 'com-started'}")
+            for pid, state in list_solidworks():
+                print(f"{pid}\t{state}")
     except SolidWorksUnavailable as e:
         _say(f"error: {e}")
         return 1
