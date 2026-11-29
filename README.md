@@ -569,6 +569,21 @@ while it waits. Jobs in different processes then run in parallel; without
 `SOLIDWORKS_PID` they share one SolidWorks and queue. `sw2robot-solidworks
 list` shows which processes can be pinned this way.
 
+The same in PowerShell. `start` reports its progress on stderr and prints only
+the pid on stdout, so keep stderr out of the captured value:
+
+```powershell
+$env:SOLIDWORKS_PID = (sw2robot-solidworks start 2>$null | Select-Object -Last 1).Trim()
+sw2urdf-extract robot.SLDASM
+sw2robot-solidworks stop $env:SOLIDWORKS_PID
+```
+
+In **Windows PowerShell 5.1** do not run these under
+`$ErrorActionPreference = 'Stop'` with `2>&1`: 5.1 turns each stderr line of a
+native command into an error record, so the first progress line ("starting
+SolidWorks pid ...") stops the script while SolidWorks keeps starting.
+PowerShell 7 does not do this.
+
 ## The author in exported meshes
 
 SolidWorks writes the Windows login of whoever exported into each `.3dxml`
