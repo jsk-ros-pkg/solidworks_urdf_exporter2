@@ -315,14 +315,15 @@ jobs:
     runs-on: ubuntu-latest
     container: ros:noetic-ros-base
     steps:
+      # checkout first: it cleans the workspace, which would delete the artifacts
+      - uses: actions/checkout@v4   # only for .github/scripts/apt-install.sh
+        with:
+          sparse-checkout: .github/scripts
+
       - uses: actions/download-artifact@v4
         with:
           name: ros-desc-packages
           path: artifacts
-
-      - uses: actions/checkout@v4   # only for .github/scripts/apt-install.sh
-        with:
-          sparse-checkout: .github/scripts
 
       - name: Install catkin_tools + urdf checker
         # retries, then the Azure mirror: archive.ubuntu.com outages failed this step
@@ -351,14 +352,15 @@ jobs:
     runs-on: ubuntu-latest
     container: ros:humble-ros-base
     steps:
+      # checkout first: it cleans the workspace, which would delete the artifacts
+      - uses: actions/checkout@v4   # only for .github/scripts/apt-install.sh
+        with:
+          sparse-checkout: .github/scripts
+
       - uses: actions/download-artifact@v4
         with:
           name: ros-desc-packages
           path: artifacts
-
-      - uses: actions/checkout@v4   # only for .github/scripts/apt-install.sh
-        with:
-          sparse-checkout: .github/scripts
 
       - name: Install colcon + urdf checker
         # retries, then the Azure mirror: archive.ubuntu.com outages failed this step
