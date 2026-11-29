@@ -297,6 +297,14 @@ def _utf8_paths(data: bytes, strict: bool = False):
             yield start, start + len(text.encode("utf-8")), text
 
 
+#: Property value types that hold text. Only these are reported and masked:
+#: a number, a date or a flag names nobody, and a mask in its place is not
+#: a value of its type -- SolidWorks then refuses the whole file (a vendor
+#: part's ``<vt:i4>27</vt:i4>`` ParasolidId, masked to ``__``, would not
+#: open, error 2097152).
+TEXT_TYPES = (b"lpstr", b"lpwstr", b"bstr")
+
+
 def _xml_spans(name: str, data: bytes):
     """Spans of the summary / custom-property values in a docProps stream."""
     if name == "docProps/core.xml":
@@ -306,14 +314,14 @@ def _xml_spans(name: str, data: bytes):
                            m.group(1).decode("utf-8", "replace"))
     elif name == "docProps/ISolidWorksInformation.xml":
         for m in re.finditer(
-                rb'<property name="([^"]*)" pid="\d+"[^>]*><vt:\w+>([^<]*)<', data):
+                rb'<property name="([^"]*)" pid="\d+"[^>]*><vt:(\w+)>([^<]*)<', data):
             key = m.group(1).decode("utf-8", "replace")
-            value = m.group(2).decode("utf-8", "replace")
-            if key in SUMMARY_FIELDS:
-                yield Span(m.start(2), m.end(2), "utf-8", "property",
+            value = m.group(3).decode("utf-8", "replace")
+            if key in SUMMARY_FIELDS and m.group(2) in TEXT_TYPES:
+                yield Span(m.start(3), m.end(3), "utf-8", "property",
                            SUMMARY_FIELDS[key], value)
             elif key in DATE_FIELDS:
-                yield Span(m.start(2), m.end(2), "utf-8", "date",
+                yield Span(m.start(3), m.end(3), "utf-8", "date",
                            key[3:].lower(), value)
     elif name == "docProps/custom.xml":
         section = re.search(rb'name="UserDefinedProperties".*?</propertySection>',
@@ -324,11 +332,13 @@ def _xml_spans(name: str, data: bytes):
             for prop in re.finditer(rb'<property name="([^"]+)".*?</property>',
                                     section.group(0), re.S):
                 key = prop.group(1).decode("utf-8", "replace")
-                for m in re.finditer(rb"<vt:\w+>([^<]*)<", prop.group(0)):
-                    start = base + prop.start() + m.start(1)
-                    yield Span(start, start + len(m.group(1)), "utf-8",
+                for m in re.finditer(rb"<vt:(\w+)>([^<]*)<", prop.group(0)):
+                    if m.group(1) not in TEXT_TYPES:
+                        continue
+                    start = base + prop.start() + m.start(2)
+                    yield Span(start, start + len(m.group(2)), "utf-8",
                                "custom-property", key,
-                               m.group(1).decode("utf-8", "replace"))
+                               m.group(2).decode("utf-8", "replace"))
     elif name == "docProps/app.xml":
         m = re.search(rb"<TotalTime>(\d+)</TotalTime>", data)
         if m:

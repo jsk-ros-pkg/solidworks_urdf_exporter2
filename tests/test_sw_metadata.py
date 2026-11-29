@@ -24,6 +24,8 @@ INFO = (b'<Properties><property name="SW-Author" pid="9"><vt:lpstr></vt:lpstr></
 CUSTOM = (b'<Properties><propertySection name="UserDefinedProperties" fmtid="{x}">'
           b'<property name="Company" pid="2" TypeID="30"><vt:lpstr>ACME Robotics</vt:lpstr>'
           b"<FPVals><vt:lpstr>ACME Robotics</vt:lpstr></FPVals></property>"
+          b'<property name="ParasolidId" pid="4" TypeID="0"><vt:i4>27</vt:i4>'
+          b"<FPVals><vt:i4>27</vt:i4></FPVals></property>"
           b"</propertySection></Properties>")
 REF = "C:\\Users\\alice\\proj\\cad\\arm.SLDPRT"
 # a binary stream: a referenced path and the saver's name as UTF-16, plus bytes
@@ -147,3 +149,12 @@ def test_cli_clean_writes_copies(tmp_path, blob):
     assert m.main(["clean", str(src), "-o", str(out)]) == 0
     assert (src / "arm.SLDASM").read_bytes() == blob
     assert m.main(["check", str(out)]) == 0
+
+
+def test_numeric_properties_are_left_alone(blob):
+    """A mask is not a number: SolidWorks refuses a file whose vt:i4 holds one."""
+    findings = m.scan_entries(m.read_entries(blob))
+    assert not [f for f in findings if f.name == "ParasolidId"]
+    cleaned, _ = m.clean_blob(blob)
+    custom = {e.name: e.data for e in m.read_entries(cleaned)}["docProps/custom.xml"]
+    assert b"<vt:i4>27</vt:i4><FPVals><vt:i4>27</vt:i4>" in custom
