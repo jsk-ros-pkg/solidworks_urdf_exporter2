@@ -315,16 +315,19 @@ jobs:
     runs-on: ubuntu-latest
     container: ros:noetic-ros-base
     steps:
+      # checkout first: it cleans the workspace, which would delete the artifacts
+      - uses: actions/checkout@v4   # only for .github/scripts/apt-install.sh
+        with:
+          sparse-checkout: .github/scripts
+
       - uses: actions/download-artifact@v4
         with:
           name: ros-desc-packages
           path: artifacts
 
       - name: Install catkin_tools + urdf checker
-        run: |
-          apt-get update
-          apt-get install -y --no-install-recommends \
-            python3-catkin-tools liburdfdom-tools
+        # retries, then the Azure mirror: archive.ubuntu.com outages failed this step
+        run: bash .github/scripts/apt-install.sh python3-catkin-tools liburdfdom-tools
 
       - name: catkin build + install + check_urdf
         shell: bash
@@ -349,16 +352,19 @@ jobs:
     runs-on: ubuntu-latest
     container: ros:humble-ros-base
     steps:
+      # checkout first: it cleans the workspace, which would delete the artifacts
+      - uses: actions/checkout@v4   # only for .github/scripts/apt-install.sh
+        with:
+          sparse-checkout: .github/scripts
+
       - uses: actions/download-artifact@v4
         with:
           name: ros-desc-packages
           path: artifacts
 
       - name: Install colcon + urdf checker
-        run: |
-          apt-get update
-          apt-get install -y --no-install-recommends \
-            python3-colcon-common-extensions liburdfdom-tools
+        # retries, then the Azure mirror: archive.ubuntu.com outages failed this step
+        run: bash .github/scripts/apt-install.sh python3-colcon-common-extensions liburdfdom-tools
 
       - name: colcon build + check_urdf + launch files installed
         shell: bash
@@ -380,7 +386,7 @@ jobs:
         shell: bash
         run: |
           set -e
-          apt-get install -y --no-install-recommends ros-humble-xacro \
+          bash .github/scripts/apt-install.sh ros-humble-xacro \
             ros-humble-ros2-control ros-humble-ros2-controllers
           source /opt/ros/humble/setup.bash
           source ws/install/setup.bash
