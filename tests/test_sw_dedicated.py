@@ -68,6 +68,7 @@ def test_launch_reports_a_process_that_exits_while_starting(monkeypatch):
     monkeypatch.setattr(swinstance, "solidworks_exe", lambda: sys.executable)
     monkeypatch.setattr(swinstance, "_require_typelibs", lambda: None)
     monkeypatch.setattr(swinstance, "rot_solidworks", lambda pid: None)
+    monkeypatch.setattr(swinstance, "_own_session", lambda: 1)  # e.g. over SSH
     msgs = []
     with pytest.raises(swcom.SolidWorksUnavailable, match="exited"):
         swinstance.launch_solidworks(progress=msgs.append, timeout=30)
@@ -98,3 +99,45 @@ def test_launch_waits_while_another_start_is_in_progress(monkeypatch):
     finally:
         release.set()
         t.join(10)
+
+
+def test_launch_refuses_at_once_in_session_0(monkeypatch):
+    """Over SSH (session 0) a started SLDWORKS.exe never reaches the ROT, so
+    start used to wait out the whole timeout and blame a licence dialog."""
+    from sw2robot.exporter import swinstance
+    monkeypatch.setattr(swinstance, "_own_session", lambda: 0)
+
+    def no_popen(*a, **k):
+        raise AssertionError("must not launch SolidWorks in session 0")
+
+    monkeypatch.setattr(swinstance.subprocess, "Popen", no_popen)
+    with pytest.raises(swcom.SolidWorksUnavailable, match="session 0"):
+        swinstance.launch_solidworks(timeout=30)
+
+
+def _fake_processes(monkeypatch, swinstance, own, sessions, in_rot):
+    monkeypatch.setattr(swinstance, "_com_init", lambda: None)
+    monkeypatch.setattr(swinstance, "sldworks_pids", lambda: set(sessions))
+    monkeypatch.setattr(swinstance, "rot_solidworks",
+                        lambda pid: object() if pid in in_rot else None)
+    monkeypatch.setattr(swinstance, "_own_session", lambda: own)
+    monkeypatch.setattr(swinstance, "_session_of", lambda pid: sessions[pid])
+
+
+def test_list_tells_another_session_from_com_started(monkeypatch):
+    """The ROT is per session: from session 0 a desktop SolidWorks is not in
+    it, which is not the same as having been started by COM."""
+    from sw2robot.exporter import swinstance
+    _fake_processes(monkeypatch, swinstance, own=0,
+                    sessions={10: 0, 20: 1, 30: 0}, in_rot={10})
+    assert swinstance.list_solidworks() == [
+        (10, "rot"), (20, "session-1"), (30, "com-started")]
+
+
+def test_stop_explains_a_solidworks_in_another_session(monkeypatch):
+    from sw2robot.exporter import swinstance
+    _fake_processes(monkeypatch, swinstance, own=0,
+                    sessions={20: 1}, in_rot=set())
+    with pytest.raises(swcom.SolidWorksUnavailable,
+                       match="session 1 and this command in session 0"):
+        swinstance.stop_solidworks(20)
