@@ -184,7 +184,8 @@ instance it spawned.
 SolidWorks does not run on macOS / Linux, so the `extract` step (assembly →
 graph) is Windows-only. **Everything else — open & edit an already-extracted
 package, open & edit *any* URDF, build, and export — runs natively** on macOS
-and Linux.
+and Linux. A STEP assembly can also be imported without SolidWorks; see
+[Import a STEP assembly](#import-a-step-assembly-no-solidworks).
 
 **Option A — download the prebuilt editor** (no Python). Grab the asset for
 your OS from the [latest release](https://github.com/jsk-ros-pkg/solidworks_urdf_exporter2/releases/latest)
@@ -337,6 +338,26 @@ trivial **1-link, 0-joint URDF** — one rigid body with the part's mesh and its
 object, or a single end-effector/sensor body you want in a simulator with an
 accurate inertial. It will not turn a multibody part into a jointed robot — that
 needs an assembly with mates.
+
+### Import a STEP assembly (no SolidWorks)
+
+Any OS, from any CAD that writes STEP. This replaces the extract step: it
+writes the same `graph.json` + meshes, which then build and edit as usual.
+
+```bash
+pip install -e ".[step]"    # build123d (OCP) + python-fcl
+sw2robot-import-step path/to/assembly.step -o output
+python -m sw2robot.exporter.build output/assembly
+```
+
+STEP carries no mates, so the relations the build infers joints from are
+**guessed from geometry** between parts that touch: coaxial cylindrical faces
+become CONCENTRIC (both radii kept, so a pin in its hole reads as a hinge),
+touching coplanar faces COINCIDENT, a cylinder resting on a plane TANGENT.
+Expect to correct some joints in the joint config or the editor. The STEP
+hierarchy is flattened (one link candidate per solid), the largest solid is
+marked grounded (STEP has no fixed flag), and there are no materials or mass
+properties (inertia comes from the mesh).
 
 **Open the browser editor** on an already-extracted package (no SolidWorks
 needed — a sample is included):
