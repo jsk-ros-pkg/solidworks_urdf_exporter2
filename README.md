@@ -359,6 +359,26 @@ hierarchy is flattened (one link candidate per solid), the largest solid is
 marked grounded (STEP has no fixed flag), and there are no materials or mass
 properties (inertia comes from the mesh).
 
+### Remove personal metadata before sharing CAD files (no SolidWorks)
+
+`.SLDPRT` / `.SLDASM` / `.SLDDRW` files carry who saved them (the Windows
+account), where (every referenced part as `C:\Users\<account>\...`, and a
+history of earlier save folders that re-saving in SolidWorks never clears),
+the summary fields and custom properties. Everything is compressed inside the
+file, so `grep` finds none of it.
+
+```bash
+sw2robot-scrub check cad/                 # report; exits 1 if anything personal is found
+sw2robot-scrub clean cad/ -o cad_public/  # masked copies (or --in-place)
+sw2robot-scrub clean cad/ -o out/ --term my-project --keep-custom
+```
+
+`clean` replaces each value with `_` of the same length and keeps every file
+the same size: folders in paths (drive and file name kept, so assemblies still
+find their parts next to them), the account names, summary fields and
+custom-property values. Dates are reported, not changed. Run it as the last
+step: saving in SolidWorks again writes the current account and folder back.
+
 **Open the browser editor** on an already-extracted package (no SolidWorks
 needed — a sample is included):
 
