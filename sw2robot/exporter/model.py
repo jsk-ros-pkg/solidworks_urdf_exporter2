@@ -1639,6 +1639,8 @@ def _cluster_axes(axes):
 # mates on a 2.4 mm boss, so every servo in that quadruped welded shut and the
 # robot came out with 0 revolute joints.  `strict_min_radius:` in joints.yaml
 # lets such a machine lower it without weakening the default for everyone else.
+# A non-fastener pair whose mates leave a single turn, or that the CAD shows
+# turned, is exempt without it (see _small_boss_bearing).
 _STRICT_MIN_RADIUS = 0.003
 
 
@@ -1773,6 +1775,13 @@ def classify_edge_auto(rec):
         try:
             out = classify_edge_geo(mates, strict=rec.get("strict", False),
                                     min_radius=rec.get("strict_min_radius"))
+            if out is not None and out[0] == "fixed" \
+                    and "fastener, not bearing" in (out[2] or ""):
+                why = _small_boss_bearing(rec, mates)
+                if why:
+                    jt, ax, note = classify_edge_geo(mates, strict=False)
+                    if jt != "fixed":
+                        return jt, ax, f"{note}; small boss, but {why}"
             if out is not None:
                 return out
         except Exception as e:
@@ -1780,6 +1789,40 @@ def classify_edge_auto(rec):
                   f"using mate-type heuristic")
     jt, ax = classify_edge(rec.get("types", []), rec.get("axis"))
     return jt, ax, None
+
+
+def _small_boss_bearing(rec, mates):
+    """Why a free axis under the fastener radius cut-off is a bearing, or None.
+
+    The cut-off reads a small boss inside a sub-assembly as a screw.  A hobby
+    servo's horn turns on one (an STS3215's is 2.4 mm), so it is overruled
+    when either
+
+    - a placed instance shows the pair turned about the axis
+      (``rec["turns_in_cad"]``), or
+    - neither part is a fastener (``rec["hardware_free"]``) and the pair's own
+      mates leave exactly one free motion -- the turn about the axis.  A screw
+      is concentric + coincident too, which is why fasteners are excluded.
+
+    Parameters
+    ----------
+    rec : dict
+        Sub-assembly edge record.
+    mates : list of dict
+        Its mate geometry.
+
+    Returns
+    -------
+    str or None
+        A short reason for the joint note, or None to keep the weld.
+    """
+    if rec.get("turns_in_cad"):
+        return "turned in CAD"
+    if rec.get("hardware_free"):
+        basis = mate_motion_basis(mates)
+        if basis is not None and basis.shape[1] == 1:
+            return "no fastener and its mates leave one free turn"
+    return None
 
 
 def _edge_is_weak(jt_ax_note, types):
@@ -3250,13 +3293,160 @@ def _config_parent_map(comps, adjacency, base, directed):
             info["axis"] = (pt, -np.asarray(ax_dir, float))
             if not info.get("limits_given"):
                 info["lower"], info["upper"] = -info["upper"], -info["lower"]
-    # anything unlisted -> fixed to base
+    # anything unlisted rides the configured joint its rigid mates hang it
+    # on; the rest is fixed to base
+    riders = _unlisted_riders(comps, adjacency, base, parent_of, edge_info)
+    if riders:
+        print(f"      config: {len(riders)} unlisted part(s) ride a configured "
+              "joint through their mates (not fixed to the base)")
     for c in comps:
         if c.name != base.name and c.name not in parent_of:
-            parent_of[c.name] = base.name
-            edge_info[(c.name, base.name)] = {"type": "fixed", "axis": None,
-                                              "lower": None, "upper": None}
+            parent = riders.get(c.name, base.name)
+            parent_of[c.name] = parent
+            edge_info[(c.name, parent)] = {"type": "fixed", "axis": None,
+                                           "lower": None, "upper": None}
     return parent_of, edge_info
+
+
+# Mates that align directions but pin no position, so they cannot carry a part
+# (a PARALLEL between a servo case and the bracket on its horn is CAD
+# authoring, not a bond).
+_ORIENTATION_ONLY_MATES = {"PARALLEL", "PERPENDICULAR", "ANGLE"}
+
+# How far (metres) a concentric mate may sit off a joint axis and still be that
+# joint's bearing rather than a bolt circle around it.
+_BEARING_RADIAL_TOL = 0.003
+
+
+def _is_bearing_of(rec, axes, radial_tol=_BEARING_RADIAL_TOL):
+    """Does this edge touch only through a configured joint's bearing?
+
+    A bracket bolted to a servo horn often also sits on the boss of the servo
+    case on the far side.  That on-axis concentric is the joint itself, not a
+    bond, so the bracket must not be read as riding the case through it.
+
+    Parameters
+    ----------
+    rec : dict
+        Adjacency record (world-frame mates).
+    axes : list of tuple
+        ``(point, direction)`` of every configured revolute joint.
+    radial_tol : float
+        Maximum distance (metres) of a bearing's concentric from the axis.
+
+    Returns
+    -------
+    bool
+        True when the edge has concentric mates and every one of them is
+        coaxial with one configured joint axis.
+    """
+    conc = []
+    for m in rec.get("mates") or []:
+        if m.get("type") != "CONCENTRIC":
+            continue
+        pts, dirs = m.get("points") or [], m.get("dirs") or []
+        if not (pts and dirs) or np.linalg.norm(dirs[0]) < 1e-9:
+            return False
+        conc.append((np.asarray(pts[0], float),
+                     np.asarray(dirs[0], float) / np.linalg.norm(dirs[0])))
+    if not conc:
+        return False
+    for pt, d in axes:
+        d = np.asarray(d, float) / np.linalg.norm(d)
+        pt = np.asarray(pt, float)
+        on_axis = True
+        for q, e in conc:
+            off = q - pt
+            if abs(float(d @ e)) < 0.999 or \
+                    np.linalg.norm(off - (off @ d) * d) > radial_tol:
+                on_axis = False
+                break
+        if on_axis:
+            return True
+    return False
+
+
+def _unlisted_riders(comps, adjacency, base, parent_of, edge_info):
+    """Parents for unlisted parts that ride a configured movable joint.
+
+    A config may list only the joints that move -- each servo's case -> horn
+    -- and leave the bolted parts out.  Fixing those to the base gives a star:
+    the horn turns alone and the leg it carries stays put.  Instead, walk from
+    the base through the configured edges and the rigid mate bonds (any mate
+    pair except orientation-only ones and the configured joints' own
+    bearings); an unlisted part reached only after crossing a configured
+    movable joint is fixed to the part it was reached from.  Parts reached
+    without crossing one keep the base, as before.
+
+    Parameters
+    ----------
+    comps : list of Component
+        All components.
+    adjacency : dict
+        ``frozenset((a, b))`` -> adjacency record.
+    base : Component
+        The root.
+    parent_of : dict
+        child -> parent of the configured joints.
+    edge_info : dict
+        ``(child, parent)`` -> joint info of the configured joints.
+
+    Returns
+    -------
+    dict
+        unlisted component name -> its new parent.
+    """
+    names = {c.name for c in comps}
+    kids = {}
+    for child, parent in parent_of.items():
+        kids.setdefault(parent, []).append(child)
+    axes = [info["axis"] for info in edge_info.values()
+            if info["type"] in ("revolute", "continuous")
+            and info.get("axis") is not None]
+    listed = {frozenset(k) for k in edge_info}
+    bonds = {}
+    for key, rec in adjacency.items():
+        if len(key) != 2 or key in listed or not key <= names:
+            continue
+        positional = [t for t in rec.get("types") or []
+                      if t not in _ORIENTATION_ONLY_MATES
+                      and t not in _COUPLING_MATES]
+        if not rec.get("fastener"):
+            if not positional or _is_bearing_of(rec, axes):
+                continue
+        a, b = sorted(key)
+        bonds.setdefault(a, []).append(b)
+        bonds.setdefault(b, []).append(a)
+
+    seen = {base.name}
+    rides = {base.name: False}
+    found = {}
+    roots = [base.name, *sorted(n for n in names
+                                if n != base.name and n not in parent_of)]
+    for root in roots:
+        if root != base.name and root in seen:
+            continue
+        seen.add(root)
+        rides.setdefault(root, False)
+        queue = [root]
+        while queue:
+            u = queue.pop(0)
+            for c in sorted(kids.get(u, ())):
+                if c in seen:
+                    continue
+                seen.add(c)
+                info = edge_info.get((c, u)) or {}
+                rides[c] = rides[u] or info.get("type") in _MOVABLE_TYPES
+                queue.append(c)
+            for m in sorted(bonds.get(u, ())):
+                if m in seen or m in parent_of or m == base.name:
+                    continue
+                seen.add(m)
+                rides[m] = rides[u]
+                if rides[m]:
+                    found[m] = u
+                queue.append(m)
+    return found
 
 
 def _finalize_tree(comps, adjacency, base, parent_of, edge_info, root_rpy=None,
@@ -4307,12 +4497,14 @@ def _sw2urdf_merge_directed(sw2_directed, user_directed):
 
 def from_graph(graph, exclude=None, expand=None, no_expand=None,
                strict_min_radius_cfg=None,
-               force_no_expand=None, use_limit_joints=True):
+               force_no_expand=None, use_limit_joints=True,
+               fasteners=(None, None)):
     """GraphState -> (comps, adjacency, ground), applying ``exclude`` and
     expanding sub-assemblies whose internals move (see
     :func:`_expand_subassemblies`).  ``use_limit_joints`` turns the
     LimitDistance/LimitAngle mates -- top-level and inside expanded
-    sub-assemblies -- into the slider/hinge on their edge."""
+    sub-assemblies -- into the slider/hinge on their edge.  ``fasteners``
+    is passed to :func:`observed_turning_pairs`."""
     exclude = [e.lower() for e in (exclude or [])]
     hidden = set(getattr(graph, "hidden", None) or [])
     if hidden:
@@ -4348,7 +4540,8 @@ def from_graph(graph, exclude=None, expand=None, no_expand=None,
     comps, adjacency, ground = _expand_subassemblies(
         graph, comps, adjacency, ground, expand=expand, no_expand=no_expand,
         force_no_expand=force_no_expand, min_radius=strict_min_radius_cfg,
-        use_limit_joints=use_limit_joints, limit_specs=limit_specs)
+        use_limit_joints=use_limit_joints, limit_specs=limit_specs,
+        fasteners=fasteners)
     if exclude:
         # Apply `exclude` AGAIN after expansion: the filter at the top of this
         # function only sees top-level graph.components, so a part excluded from
@@ -4406,20 +4599,162 @@ def _transform_rec(rec, T):
     return out
 
 
+def _turned_about_axis(rel_saved, rel_posed, axis, min_angle=1e-3,
+                       tol=1e-4):
+    """Is ``rel_posed`` ``rel_saved`` turned about ``axis``, and nothing else?
+
+    Parameters
+    ----------
+    rel_saved, rel_posed : numpy.ndarray
+        4x4 pose of one part in the frame of the other, as the sub-assembly
+        document saved it and as one placed instance shows it.
+    axis : tuple of numpy.ndarray
+        ``(point, unit direction)`` of the mate axis in that same frame.
+    min_angle : float
+        Turns smaller than this (radians) are solver noise, not motion.
+    tol : float
+        Allowed drift of the axis under the motion (metres for the point,
+        unit length for the direction).
+
+    Returns
+    -------
+    bool
+        True when the two poses differ by a rotation of at least
+        ``min_angle`` that leaves the axis line where it is.
+    """
+    delta = rel_posed @ np.linalg.inv(rel_saved)
+    rot = delta[:3, :3]
+    cos = float(np.clip((np.trace(rot) - 1.0) / 2.0, -1.0, 1.0))
+    if np.arccos(cos) < min_angle:
+        return False
+    pt, d = axis
+    moved_pt = rot @ pt + delta[:3, 3]
+    return bool(np.linalg.norm(moved_pt - pt) < tol
+                and np.linalg.norm(rot @ d - d) < tol)
+
+
+def _hardware_names(sub, fasteners):
+    """Names of the fastener parts directly inside ``sub``.
+
+    Parameters
+    ----------
+    sub : SubGraph
+        A sub-assembly's internals.
+    fasteners : tuple or None
+        ``(extra, keep)`` for :func:`is_fastener_part`; None names none.
+
+    Returns
+    -------
+    set of str
+        Child names that are screws, nuts, washers or pins.
+    """
+    if fasteners is None:
+        return set()
+    return {cs.name for cs in sub.components
+            if is_fastener_part(cs.name, cs.part_path, extra=fasteners[0],
+                                keep=fasteners[1])}
+
+
+def _bearing_evidence(rec, pair, hardware, fasteners, turning):
+    """Stamp the radius cut-off's two exemptions onto a sub-assembly edge.
+
+    ``turns_in_cad``: a placed instance shows the pair turned (see
+    :func:`observed_turning_pairs`).  ``hardware_free``: the fastener rule
+    is on and neither part is a fastener, so a small boss is not a screw.
+    """
+    rec["turns_in_cad"] = pair in turning
+    rec["hardware_free"] = fasteners is not None and not (pair & hardware)
+
+
+def observed_turning_pairs(graph, fasteners=(None, None)):
+    """Sub-assembly mate pairs the CAD itself shows turning about their axis.
+
+    When a placed instance (``deep_worlds``) poses a pair inside a
+    sub-assembly at a different angle about its concentric mate than the
+    saved sub-assembly does -- a servo whose horn sits at a different angle
+    in each instance -- that axis has been seen to rotate.  It is a bearing,
+    so it is not welded by the fastener radius cut-off
+    (:func:`strict_min_radius`) however small its boss is.
+
+    Parameters
+    ----------
+    graph : GraphState
+        The extracted graph.
+    fasteners : tuple or None
+        ``(extra, keep)`` for :func:`is_fastener_part` (the config's
+        ``fastener:`` / ``not_fastener:``).  A pair with a fastener in it is
+        no evidence -- a screw spins in its hole from one instance to the
+        next.  None counts every pair.
+
+    Returns
+    -------
+    dict
+        ``part_path`` of the sub-assembly -> set of ``frozenset((a, b))``
+        child-name pairs observed turning.
+    """
+    subs = getattr(graph, "subassemblies", None) or {}
+    deep = getattr(graph, "deep_worlds", None) or {}
+    out = {}
+    if not deep:
+        return out
+    for part_path, instances in _subassembly_instances(graph).items():
+        sub = subs.get(part_path)
+        if sub is None:
+            continue
+        local = {cs.name: cs.world_matrix() for cs in sub.components}
+        hardware = _hardware_names(sub, fasteners)
+        found = set()
+        for e in sub.edges:
+            if e.a not in local or e.b not in local \
+                    or e.a in hardware or e.b in hardware:
+                continue
+            axis = _concentric_axis_of(_edge_rec(e))
+            if axis is None:
+                continue
+            inv_a = np.linalg.inv(local[e.a])
+            rel_saved = inv_a @ local[e.b]
+            axis_a = (inv_a[:3, :3] @ axis[0] + inv_a[:3, 3],
+                      inv_a[:3, :3] @ axis[1])
+            for path, _world in instances:
+                wa = deep.get(f"{path}/{e.a}")
+                wb = deep.get(f"{path}/{e.b}")
+                if wa is None or wb is None:
+                    continue
+                rel_posed = (np.linalg.inv(np.array(wa, float).reshape(4, 4))
+                             @ np.array(wb, float).reshape(4, 4))
+                if _turned_about_axis(rel_saved, rel_posed, axis_a):
+                    found.add(frozenset((e.a, e.b)))
+                    break
+        if found:
+            out[part_path] = found
+    return out
+
+
 def _subgraph_is_movable(sub, subs, _seen=None, min_radius=None,
-                         use_limit_joints=True):
+                         use_limit_joints=True, turning=None,
+                         part_path=None, fasteners=None):
     """Does any internal mate edge -- at ANY nesting depth -- classify as a
     movable joint?  Internal edges are judged in strict mode (sub-assembly
     fastener heuristics).  Recurses so a rigid wrapper around a moving unit
     still expands.  A limit mate inside counts as movable: its plain
-    DISTANCE/ANGLE edge alone classifies fixed."""
+    DISTANCE/ANGLE edge alone classifies fixed.
+
+    ``turning`` is :func:`observed_turning_pairs`' result and ``part_path``
+    the key of ``sub`` in it; ``fasteners`` is the ``(extra, keep)`` fastener
+    rule (None: off).  Together they decide which small bosses are exempt
+    from the fastener radius cut-off (see :func:`classify_edge_auto`)."""
     _seen = _seen if _seen is not None else set()
+    turning = turning or {}
     if use_limit_joints and getattr(sub, "limit_joints", None):
         return True
+    seen_turning = turning.get(part_path, ())
+    hardware = _hardware_names(sub, fasteners)
     for e in sub.edges:
         rec = _edge_rec(e)
         rec["strict"] = True
         rec["strict_min_radius"] = min_radius
+        _bearing_evidence(rec, frozenset((e.a, e.b)), hardware, fasteners,
+                          seen_turning)
         if classify_edge_auto(rec)[0] in _MOVABLE_TYPES:
             return True
     for cs in sub.components:
@@ -4427,14 +4762,18 @@ def _subgraph_is_movable(sub, subs, _seen=None, min_radius=None,
         if cs.is_subassembly and p and p in subs and p not in _seen:
             _seen.add(p)
             if _subgraph_is_movable(subs[p], subs, _seen, min_radius,
-                                    use_limit_joints):
+                                    use_limit_joints, turning, p,
+                                    fasteners):
                 return True
     return False
 
 
 def _expand_one(inst, sub, comps, adjacency, ground, deep=None, hidden=None,
-                min_radius=None, use_limit_joints=True, limit_specs=None):
+                min_radius=None, use_limit_joints=True, limit_specs=None,
+                turning=None, fasteners=None):
     T = inst.world
+    turning = turning or set()
+    hardware = _hardware_names(sub, fasteners)
     deep = deep or {}
     hidden = hidden or set()
     print(f"      expanding sub-assembly '{inst.name}' "
@@ -4502,6 +4841,8 @@ def _expand_one(inst, sub, comps, adjacency, ground, deep=None, hidden=None,
         rec = _transform_rec(_edge_rec(e), sub_to_world(e.a, e.b))
         rec["strict"] = True
         rec["strict_min_radius"] = min_radius
+        _bearing_evidence(rec, frozenset((e.a, e.b)), hardware, fasteners,
+                          turning)
         for g in rec["mates"]:
             g["owners"] = [f"{inst.name}/{o}" if o else ""
                            for o in g.get("owners", [])]
@@ -4601,7 +4942,8 @@ def _expand_one(inst, sub, comps, adjacency, ground, deep=None, hidden=None,
 def _expand_subassemblies(graph, comps, adjacency, ground,
                           expand=None, no_expand=None,
                           force_no_expand=None, min_radius=None,
-                          use_limit_joints=True, limit_specs=None):
+                          use_limit_joints=True, limit_specs=None,
+                          fasteners=(None, None)):
     """Expand instances whose internals move.  The limit mates inside them
     are appended to ``limit_specs`` for :func:`from_graph` to attach.
 
@@ -4616,6 +4958,7 @@ def _expand_subassemblies(graph, comps, adjacency, ground,
     no_expand = [s.lower() for s in (no_expand or [])]
     force_no_expand = {s.lower() for s in (force_no_expand or [])}
     movable = {}
+    turning = observed_turning_pairs(graph, fasteners)
 
     def want(inst):
         nm = inst.name.lower()
@@ -4631,7 +4974,8 @@ def _expand_subassemblies(graph, comps, adjacency, ground,
         if inst.part_path not in movable:
             movable[inst.part_path] = _subgraph_is_movable(
                 sub, subs, min_radius=min_radius,
-                use_limit_joints=use_limit_joints)
+                use_limit_joints=use_limit_joints, turning=turning,
+                part_path=inst.part_path, fasteners=fasteners)
         return movable[inst.part_path]
 
     deep = getattr(graph, "deep_worlds", None) or {}
@@ -4643,7 +4987,8 @@ def _expand_subassemblies(graph, comps, adjacency, ground,
         comps, adjacency, ground = _expand_one(
             inst, subs[inst.part_path], comps, adjacency, ground,
             deep=deep, hidden=hidden, min_radius=min_radius,
-            use_limit_joints=use_limit_joints, limit_specs=limit_specs)
+            use_limit_joints=use_limit_joints, limit_specs=limit_specs,
+            turning=turning.get(inst.part_path), fasteners=fasteners)
 
 
 # ====================================================================
@@ -4873,6 +5218,11 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
     # (see from_graph).  On by default; `use_limit_joints: false` falls back to
     # pure geometry, for the mates inside sub-assemblies too.
     use_limit_joints = config is None or config.get("use_limit_joints", True)
+    weld = True if config is None else config.get("weld_fasteners", True)
+    # which parts are fasteners also decides which small bosses may be
+    # bearings, whether or not the fasteners are welded afterwards
+    fastener_rule = (config.get("fastener") if config else None,
+                     config.get("not_fastener") if config else None)
 
     # `strict_min_radius:` (metres) moves the fastener/bearing cut-off that
     # welds a small free axis inside a sub-assembly.  A robot built from hobby
@@ -4884,7 +5234,7 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
         strict_min_radius_cfg=(config.get("strict_min_radius")
                                if config else None),
         force_no_expand=sw2_force_no_expand,
-        use_limit_joints=use_limit_joints)
+        use_limit_joints=use_limit_joints, fasteners=fastener_rule)
 
     if sw2cfg is not None and sw2_link_names is not None:
         for c in comps:
@@ -4906,7 +5256,6 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
     # fastens: tag it so its concentric-into-tapped-hole mate is never read as a
     # hinge.  On by default; `weld_fasteners: false` keeps the old behaviour,
     # `fastener:`/`not_fastener:` tune the match.
-    weld = True if config is None else config.get("weld_fasteners", True)
     if weld:
         extra = config.get("fastener") if config else None
         keep = config.get("not_fastener") if config else None
