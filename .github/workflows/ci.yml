@@ -63,15 +63,16 @@ jobs:
           #          fails CI instead of surfacing at runtime
           # mcp   -> drive the MCP server's tools (test_check.py)
           # sim   -> MuJoCo, to run the simulation check (test_sim_check.py)
-          pip install ".[ui,test,coacd,mcp,sim]"
-          # build123d -> the code-CAD path of GraphBuilder (test_graph_builder.py)
-          pip install build123d
+          # step  -> build123d + python-fcl: the STEP importer
+          #          (test_import_step.py) and the code-CAD path of
+          #          GraphBuilder (test_graph_builder.py)
+          pip install ".[ui,test,coacd,mcp,sim,step]"
 
       - name: Run tests
         # the extras installed above must import: a broken wheel fails the
         # job instead of quietly skipping the MCP and simulation tests
         env:
-          SW2ROBOT_REQUIRE_EXTRAS: mcp,mujoco,build123d
+          SW2ROBOT_REQUIRE_EXTRAS: mcp,mujoco,build123d,fcl
         run: pytest -q
 
   # Separate (non-required) job so the cross-platform coacd/python-fcl wheels are
