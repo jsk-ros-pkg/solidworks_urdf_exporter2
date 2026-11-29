@@ -11,6 +11,12 @@ The check that matters most for joints someone DECLARED is
 ``joint-motion-blocked``: it asks the mates between the same two parts whether
 they allow the declared motion at all.  A CAD joint and the mates disagreeing
 means one of them is wrong.
+
+When the package has fasteners, the ``screw-*`` findings come from
+:mod:`sw2robot.exporter.screws`: a modelled screw that does not hold, runs into
+another part or does not match its own name or holes, the size of hole pairs no
+screw fills, and the fewest screw types that would do (``--no-screws`` skips
+them).
 """
 from __future__ import annotations
 
@@ -25,7 +31,7 @@ from typing import Literal
 import numpy as np
 from skrobot.utils.inertia import validate_inertia
 
-from . import jointcfg
+from . import jointcfg, screws
 from .model import build_model, mate_motion_basis
 from .state import SINGLE_DOF_JOINT_TYPES, GraphState
 
@@ -241,7 +247,132 @@ def check_model(model):
     return out
 
 
-def check_package(path, config_path=None):
+def _screw_findings(result):
+    """Findings from :func:`sw2robot.exporter.screws.analyze`'s result.
+
+    A verdict that is a design problem gets one finding per screw; the notes
+    that are usually a drawing shortcut (a pilot hole drawn shallow, a tapped
+    hole not modelled) get one finding naming every screw they apply to.
+    """
+    out = []
+    bottoms, unknown, loose = [], [], []
+    for r in result["screws"]:
+        name = r["name"]
+        into = r["threaded_into"]
+        lengths = r["feasible_lengths_mm"]
+        fix = (f"; {r['thread']}x{lengths[0]:g} would pass"
+               if lengths and r["thread"] else "")
+        name_major = (float(r["name_thread"][1:])
+                      if r["name_thread"] else None)
+        if not r["length_ok"] or (
+                name_major is not None
+                and abs(r["diameter_mm"] - name_major) > screws.TOLERANCE):
+            out.append(Finding(
+                "screw-name-mismatch", "warning",
+                f"{name}: named {r['label']}, but the mesh is "
+                f"{r['under_head_mm']:.2f} mm under the head with a "
+                f"{r['diameter_mm']:.2f} mm shank", [name],
+                {"label": r["label"], "nominal_mm": r["nominal_mm"],
+                 "under_head_mm": r["under_head_mm"],
+                 "diameter_mm": r["diameter_mm"]}))
+        if into is None:
+            loose.append(name)
+            continue
+        if not r["holds"]:
+            out.append(Finding(
+                "screw-not-holding", "warning",
+                f"{name}: {r['bite_mm']:.2f} mm of thread in {into}, needs "
+                f"{r['needed_mm']:.2f} mm{fix}", [name, into], r))
+        if r["stops"] == "pokes":
+            out.append(Finding(
+                "screw-pokes-through", "warning",
+                f"{name}: the tip runs into "
+                + ", ".join(p for p in r["poke_into"] if p != into) + fix,
+                [name, *r["poke_into"]], r))
+        elif r["stops"] == "bottoms":
+            bottoms.append(name)
+        elif r["stops"] == "unchecked":
+            unknown.append(name)
+        if r["also_threaded"]:
+            out.append(Finding(
+                "screw-clamped-part-threaded", "warning",
+                f"{name}: the hole in " + ", ".join(r["also_threaded"])
+                + " is narrower than the thread; with thread on both sides "
+                f"the screw cannot pull them onto {into}",
+                [name, *r["also_threaded"], into],
+                {"also_threaded": r["also_threaded"], "threaded_into": into}))
+    for m in result["hole_mismatch"]:
+        hint = (f" (that hole suits {m['holes_suggest']})"
+                if m["holes_suggest"] else "")
+        out.append(Finding(
+            "screw-hole-mismatch", "warning",
+            f"{m['name']}: a {m['thread']} screw in a "
+            f"{m['diameter_mm']:g} mm hole in {m['owner']}{hint}",
+            [m["name"], m["owner"]], m))
+    by_name = {r["name"]: r for r in result["screws"]}
+    if bottoms:
+        out.append(Finding(
+            "screw-bottoms-out", "info",
+            f"{len(bottoms)} screw(s) reach the bottom of their pilot hole as "
+            "drawn; vendor CAD often draws it shallower than the real tapped "
+            "depth, so check the part", bottoms,
+            {"hole_depth_mm": {n: by_name[n]["hole_depth_mm"]
+                               for n in bottoms}}))
+    if unknown:
+        out.append(Finding(
+            "screw-depth-unknown", "info",
+            f"{len(unknown)} screw(s) thread into a part that is solid past "
+            "the tip (no tapped hole modelled); whether the tip clears is "
+            "not checked", unknown))
+    if loose:
+        out.append(Finding(
+            "screw-no-thread-material", "info",
+            f"{len(loose)} screw(s) find no material for the thread within "
+            f"{screws.LOOK_PAST * 1000:g} mm past the tip (a nut that is not "
+            "modelled, or a hole the check cannot read)", loose))
+    if result["unmeshed"]:
+        out.append(Finding(
+            "screw-unchecked", "info",
+            f"{len(result['unmeshed'])} fastener(s) have no mesh; they are "
+            "not checked", result["unmeshed"]))
+    positions = result["hole_positions"]
+    if positions:
+        sizes = {}
+        for p in positions:
+            sizes[p["size"]] = sizes.get(p["size"], 0) + 1
+        out.append(Finding(
+            "screw-holes-unfastened", "info",
+            f"{len(positions)} screw-sized hole pair(s) have no modelled "
+            "screw; by their diameters: "
+            + ", ".join(f"{s} x{n}" for s, n in sorted(sizes.items())),
+            sorted({o for p in positions for o in p["owners"]}),
+            {"positions": positions}))
+    stock = result["stock"]
+    if result["screws"] and stock is None:
+        out.append(Finding(
+            "screw-types-unsolved", "info",
+            "too many candidate screw types to find the fewest exactly"))
+    elif stock and stock["types"] and (
+            stock["changes"] or len(stock["types"]) < len(stock["modelled_types"])):
+        swaps = {}
+        for c in stock["changes"]:
+            key = f"{c['from']} -> {c['to']}"
+            swaps[key] = swaps.get(key, 0) + 1
+        uncovered = len(stock["uncovered"])
+        out.append(Finding(
+            "screw-stock-plan", "info",
+            f"{len(stock['types'])} screw type(s) fasten every position that "
+            "has a passing length: " + ", ".join(stock["types"])
+            + f" (the CAD uses {len(stock['modelled_types'])})"
+            + ("; change " + ", ".join(f"{k} x{n}" for k, n in sorted(
+                swaps.items())) if swaps else "")
+            + (f"; {uncovered} position(s) have no passing stock length"
+               if uncovered else ""),
+            [c["name"] for c in stock["changes"]], stock))
+    return out
+
+
+def check_package(path, config_path=None, screw_check=True):
     """Check a package (directory or ``graph.json`` path) and report.
 
     Parameters
@@ -250,6 +381,9 @@ def check_package(path, config_path=None):
         Package directory holding ``graph.json``, or the file itself.
     config_path : str | None
         Joint-config YAML to build with, as ``sw2robot.exporter.build`` takes.
+    screw_check : bool
+        Run the ``screw-*`` checks (they load every part's mesh when the
+        package has fasteners).
 
     Returns
     -------
@@ -266,20 +400,38 @@ def check_package(path, config_path=None):
         findings.append(Finding("graph-invalid", "error", str(e), [graph_path]))
         return _report(graph_path, None, findings, None)
     findings += check_graph(graph, pkg_dir)
+    config, config_error = None, None
+    try:
+        config = jointcfg.load(config_path) if config_path else None
+    except Exception as e:
+        config_error = e
+    extra_counts = {}
+    if screw_check:
+        try:
+            result = screws.analyze(
+                graph, pkg_dir, extra=(config or {}).get("fastener"),
+                keep=(config or {}).get("not_fastener"))
+        except Exception as e:
+            findings.append(Finding("screw-check-failed", "warning",
+                                    f"{type(e).__name__}: {e}", [graph_path]))
+        else:
+            findings += _screw_findings(result)
+            extra_counts["screws"] = len(result["screws"])
     model = None
     try:
-        model = build_model(graph, config=(jointcfg.load(config_path)
-                                           if config_path else None),
+        if config_error is not None:
+            raise config_error
+        model = build_model(graph, config=config,
                             meshes_dir=os.path.join(pkg_dir, "meshes"))
     except Exception as e:
         findings.append(Finding("build-failed", "error",
                                 f"{type(e).__name__}: {e}", [graph_path]))
     if model is not None:
         findings += check_model(model)
-    return _report(graph_path, graph, findings, model)
+    return _report(graph_path, graph, findings, model, extra_counts)
 
 
-def _report(graph_path, graph, findings, model):
+def _report(graph_path, graph, findings, model, extra_counts=None):
     order = {"error": 0, "warning": 1, "info": 2}
     findings = sorted(findings, key=lambda f: order[f.severity])
     counts = {s: sum(f.severity == s for f in findings) for s in order}
@@ -288,6 +440,7 @@ def _report(graph_path, graph, findings, model):
         counts["joints"] = len(model.joints)
         counts["movable_joints"] = sum(
             j.jtype in SINGLE_DOF_JOINT_TYPES for j in model.joints)
+    counts.update(extra_counts or {})
     return {
         "ok": counts["error"] == 0,
         "graph": graph_path,
@@ -316,10 +469,13 @@ def main(argv=None):
     ap.add_argument("--config", default=None, help="joint-config YAML")
     ap.add_argument("--json", action="store_true",
                     help="print the report as JSON on stdout")
+    ap.add_argument("--no-screws", action="store_true",
+                    help="skip the screw-* checks (no part meshes are loaded)")
     args = ap.parse_args(argv)
     # the build narrates on stdout; keep stdout for the report alone
     with contextlib.redirect_stdout(sys.stderr):
-        report = check_package(args.package, args.config)
+        report = check_package(args.package, args.config,
+                               screw_check=not args.no_screws)
     if args.json:
         print(json.dumps(report, indent=2, default=_json_default))
     else:

@@ -532,6 +532,14 @@ agent can act on it. For example, `joint-motion-blocked` means the mates do not
 allow a declared joint's motion. The command exits with 1 if any finding is an
 error.
 
+When the assembly has screws, the `screw-*` findings check them from their
+meshes. They report a screw that has too little thread in the part it screws
+into, or that runs into another part. They also report a screw whose name
+disagrees with its geometry, or whose hole is for another size. For holes with
+no screw in them, they give the screw size from the hole diameters. They also
+suggest the fewest screw types (thread x length) that would fasten every
+position. `--no-screws` skips them.
+
 ```bash
 sw2robot-check output/<robot> --config output/<robot>/<robot>.joints.yaml
 sw2robot-check output/<robot> --json      # the build's log goes to stderr
