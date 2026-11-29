@@ -104,6 +104,13 @@ mcp = [
 sim = [
     "mujoco>=3.1",
 ]
+# `sw2robot-import-step`: import a STEP assembly without SolidWorks.  build123d
+# (OCP) reads the B-rep the mates are inferred from; python-fcl is the contact
+# test that keeps parts that merely line up from being paired.
+step = [
+    "build123d>=0.11",
+    "python-fcl>=0.7",
+]
 test = [
     "catkin_pkg",
     "pytest",
@@ -127,6 +134,7 @@ sw2robot-check = "sw2robot.exporter.check:main"  # graph/model findings (--json)
 sw2robot-sim = "sw2robot.exporter.sim_check:main"  # run an MJCF (needs [sim])
 sw2robot-mcp = "sw2robot.mcp_server:main"      # MCP tools (needs [mcp])
 sw2robot-solidworks = "sw2robot.exporter.swinstance:main"  # one SolidWorks per runner
+sw2robot-import-step = "sw2robot.exporter.import_step:main"  # STEP -> package (needs [step])
 
 # hatchling's default sdist sweeps in every non-gitignored path in the repo --
 # INCLUDING untracked scratch directories.  A local docs/ tree took the sdist
