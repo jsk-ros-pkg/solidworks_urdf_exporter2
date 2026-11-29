@@ -796,7 +796,11 @@ def coordinate_system_ports(graph, comps, joints, anchors, base,
         if kids:
             return min(kids, key=lambda n: (depth.get(by_name[n].link_name,
                                                       10 ** 6), n))
-        return None
+        # a part inside a sub-assembly kept as one link: its deepest
+        # surviving ancestor, as for part frames below
+        steps = owner.split("/")
+        return next(("/".join(steps[:k]) for k in range(len(steps) - 1, 0, -1)
+                     if "/".join(steps[:k]) in by_name), None)
 
     # (owner component name, frame, world 4x4 of the owning DOCUMENT)
     todo = []

@@ -185,6 +185,46 @@ def test_part_frame_inside_a_rigid_subassembly_lands_on_that_subassembly():
     assert np.allclose(ports["tube_1_mouth"].xyz, [0, 0, 0.11], atol=1e-9)
 
 
+def test_frame_in_a_kept_nested_subassembly_lands_on_that_subassembly():
+    """outer is expanded, its child sub-assembly z stays one link.  A frame
+    built on a part inside z names that part (outer/z/part) as its owner; it
+    belongs on z's link, not on outer's other child."""
+    from sw2robot.exporter.model import build_model
+    from sw2robot.exporter.state import ComponentState, SubGraph
+    comps = _parts(("base", _eye(), None),
+                   ("outer", _eye(), "outer.SLDASM"))
+    comps[1].is_subassembly = True
+    outer = SubGraph(components=[
+        ComponentState(name="a", link_name="a", part_path="a.SLDPRT",
+                       world=_eye(), sw_mass=1.0, sw_com=[0, 0, 0],
+                       sw_inertia=[1, 0, 0, 1, 0, 1]),
+        ComponentState(name="z", link_name="z", part_path="z.SLDASM",
+                       is_subassembly=True, world=_xlate(0.2, 0, 0),
+                       sw_mass=1.0, sw_com=[0, 0, 0],
+                       sw_inertia=[1, 0, 0, 1, 0, 1])],
+        coordinate_systems=[_frame("tcp_sub", _xlate(0.15, 0, 0))])
+    outer.coordinate_systems[0].owner_component = "z/part"
+    zsub = SubGraph(components=[ComponentState(
+        name="part", link_name="part", part_path="p.SLDPRT", world=_eye())])
+    top = _frame("tcp_top", _xlate(0.35, 0, 0))
+    top.owner_component = "outer/z/part"
+    graph = _graph(comps, coordinate_systems=[top],
+                   subassemblies={"outer.SLDASM": outer, "z.SLDASM": zsub})
+    model = build_model(graph, config={
+        "base": "base", "expand": ["outer"], "no_expand": ["outer/z"],
+        "joints": [{"parent": "base", "child": "outer/a", "type": "fixed"},
+                   {"parent": "outer/a", "child": "outer/z",
+                    "type": "revolute"}]})
+
+    links = {c.name: c.link_name for c in model.components}
+    assert "outer/z" in links and "outer/a" in links
+    ports = _ports(model)
+    for name in ("tcp_top", "tcp_sub"):
+        assert ports[name].parent_link == links["outer/z"], name
+    # 0.35 in the assembly, on z's link at 0.2
+    assert np.allclose(ports["tcp_top"].xyz, [0.15, 0, 0], atol=1e-9)
+
+
 # ------------------------------------------------------------ config switch
 
 def test_coordinate_system_links_off_emits_nothing():
