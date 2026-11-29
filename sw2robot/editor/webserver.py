@@ -1637,7 +1637,10 @@ def _subassemblies_payload(graph, yml_txt=""):
     """
     import yaml as _yaml
 
-    from sw2robot.exporter.model import _subgraph_is_movable
+    from sw2robot.exporter.model import (
+        _subgraph_is_movable,
+        observed_turning_pairs,
+    )
 
     try:
         cfg = _yaml.safe_load(yml_txt) or {}
@@ -1648,6 +1651,8 @@ def _subassemblies_payload(graph, yml_txt=""):
     exact_modes = _subassembly_modes(yml_txt)
 
     subs = getattr(graph, "subassemblies", None) or {}
+    turning = observed_turning_pairs(
+        graph, (cfg.get("fastener"), cfg.get("not_fastener"))) if subs else {}
     out = []
     for c in getattr(graph, "components", []) or []:
         if not (getattr(c, "is_subassembly", False) and c.part_path):
@@ -1665,7 +1670,8 @@ def _subassemblies_payload(graph, yml_txt=""):
         elif not override:
             override = "no_expand"
             mode_source = "default"
-        movable = bool(sub and _subgraph_is_movable(sub, subs))
+        movable = bool(sub and _subgraph_is_movable(
+            sub, subs, turning=turning, part_path=c.part_path))
         expanded = override != "no_expand" and (
             override == "expand" or movable)
         if override == "no_expand":
