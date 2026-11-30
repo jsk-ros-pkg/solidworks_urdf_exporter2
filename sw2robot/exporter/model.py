@@ -788,14 +788,18 @@ def coordinate_system_ports(graph, comps, joints, anchors, base,
     depth = _link_depths(joints, base.link_name)
 
     def owner_link(owner):
-        """The surviving link an owning component maps to (name, or None)."""
-        if owner in by_name:
-            return owner
-        pre = owner + "/"
-        kids = [c.name for c in comps if c.name.startswith(pre)]
-        if kids:
-            return min(kids, key=lambda n: (depth.get(by_name[n].link_name,
-                                                      10 ** 6), n))
+        """The surviving link an owning component maps to (name, or None):
+        the owner itself, else the child closest to the base when it was
+        expanded, else the same for its parent, and so on up the path."""
+        steps = owner.split("/")
+        for k in range(len(steps), 0, -1):
+            name = "/".join(steps[:k])
+            if name in by_name:
+                return name
+            kids = [c.name for c in comps if c.name.startswith(name + "/")]
+            if kids:
+                return min(kids, key=lambda n: (
+                    depth.get(by_name[n].link_name, 10 ** 6), n))
         return None
 
     # (owner component name, frame, world 4x4 of the owning DOCUMENT)
@@ -815,12 +819,8 @@ def coordinate_system_ports(graph, comps, joints, anchors, base,
         for inst_name, inst_world in nested_parts.get(path, []):
             if inst_name in by_name:
                 continue
-            steps = inst_name.split("/")
-            owner = next(("/".join(steps[:k])
-                          for k in range(len(steps) - 1, 0, -1)
-                          if "/".join(steps[:k]) in by_name), inst_name)
             for cs in frames:
-                todo.append((owner, cs, inst_world))
+                todo.append((inst_name, cs, inst_world))
     for path, sub in sorted(
             (getattr(graph, "subassemblies", None) or {}).items()):
         frames = getattr(sub, "coordinate_systems", None) or []
@@ -836,8 +836,6 @@ def coordinate_system_ports(graph, comps, joints, anchors, base,
         if not selected(cs.name):
             continue
         link_owner = owner_link(owner)
-        if link_owner is None:
-            link_owner = owner_link(_top_level(owner))
         if link_owner is None or link_owner not in anchors:
             skipped.append(cs.name)
             continue
