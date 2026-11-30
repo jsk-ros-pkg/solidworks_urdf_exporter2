@@ -47,6 +47,18 @@ CASES = [
     ("Dishwasher", "rack_upper", False),
     ("Hardware", "lockwasher_M4", True),  # a compound washer is still hardware
     ("Hardware", "spring_washer", True),
+    # servo-kit catalogue codes: pan/countersunk head, tapping or machine
+    ("LiDAR_LD19_3D", "PA2X6_1", True),
+    ("Servo", "PM2x4", True),
+    ("Servo", "KB3*8", True),
+    ("Parts", "SPA2X6_holder", False),    # a code inside a longer word
+    # a pin COUNT or an electrical pin is not a dowel pin
+    ("parts", "Raspberry Pi Zero 2 W with 40 pin male connector v4", False),
+    ("Electronics", "2-pin_JST", False),
+    ("Electronics", "pin_header_2x20", False),
+    ("Electronics", "40ピンヘッダ", False),
+    ("Hardware", "dowel_pin_3x10", True),
+    ("Hardware", "スプリングピン", True),
 ]
 
 
