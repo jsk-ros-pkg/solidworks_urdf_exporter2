@@ -15,6 +15,8 @@ import xml.etree.ElementTree as ET
 
 import numpy as np
 
+from .state import package_path
+
 # Below this many meshes a pool costs more to start than it saves, and past
 # this many workers the vertex arrays coming back cost more than the extra
 # core earns (a humanoid ships a few hundred MB of them through the pipe).
@@ -201,7 +203,7 @@ def warn_dropped_geometry(pkg_dir, urdf_path, graph, tol_mm=3.0, min_frac=0.15,
         if c.get("mesh_file") and not c.get("is_subassembly"):
             mesh_of[c["name"]] = c["mesh_file"]
 
-    _prefetch(os.path.join(pkg_dir, mf.replace("\\", "/"))
+    _prefetch(package_path(pkg_dir, mf)
               for k in (graph.get("deep_worlds") or {})
               for mf in [mesh_of.get(k.split("/")[-1])] if mf)
     rng = np.random.RandomState(0)
@@ -213,7 +215,7 @@ def warn_dropped_geometry(pkg_dir, urdf_path, graph, tol_mm=3.0, min_frac=0.15,
             continue
         if nm2 in skip_components or key in skip_components:
             continue        # geometry-free on purpose (frame-only / mass-only)
-        verts = _verts(os.path.join(pkg_dir, mf.replace("\\", "/")))
+        verts = _verts(package_path(pkg_dir, mf))
         if verts is None:
             continue
         W = T_align @ np.array(wl, float).reshape(4, 4)

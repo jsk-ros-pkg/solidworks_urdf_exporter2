@@ -29,6 +29,7 @@ from skrobot.utils.inertia import (
 from .geometry import fmt_urdf_vec, matrix_to_xyz_rpy
 from .inertia import link_inertial
 from .model import safe_name
+from .state import package_path
 
 # Fallback inertial when no mesh is available / its volume is unusable.
 _PLACEHOLDER_INERTIAL = {
@@ -127,16 +128,13 @@ def _inertial_xml(comp, mesh_dir, density):
             comp.visual_xyz, comp.visual_rpy, method="solidworks")
     # 2. Mesh estimate
     if info is None and comp.mesh_file and mesh_dir:
-        # mesh_file may carry Windows backslashes (extracted on Windows); split
-        # on them so os.path.join builds a valid path on any platform.
-        rel = comp.mesh_file.replace("\\", "/")
         # per-link density: the part's SolidWorks material wins over the
         # global default (config `density:` still overrides everything via
         # the caller)
         d = (getattr(comp, "density", None)
              or (density if density is not None else DEFAULT_DENSITY))
         info = link_inertial(
-            os.path.join(mesh_dir, *rel.split("/")),
+            package_path(mesh_dir, comp.mesh_file),
             comp.visual_xyz, comp.visual_rpy, density=d)
     if info is None:
         info = _PLACEHOLDER_INERTIAL

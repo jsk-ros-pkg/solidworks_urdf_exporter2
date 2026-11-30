@@ -13,6 +13,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import posixpath
 import re
 import xml.etree.ElementTree as ET
 import zipfile
@@ -702,7 +703,7 @@ def export_meshes(app, doc, comps, meshes_dir, progress=None, by_path=None):
             if _cache_is_fresh(cand, path) \
                     and _cache_holds_config(meshes_dir, cand, cfg) \
                     and _cache_textures_unchanged(meshes_dir, cand):
-                rel = os.path.join("meshes", os.path.basename(cand))
+                rel = posixpath.join("meshes", os.path.basename(cand))
                 by_path[key] = rel
                 comp.mesh_file = rel
                 n += 1
@@ -742,7 +743,7 @@ def export_meshes(app, doc, comps, meshes_dir, progress=None, by_path=None):
             ok = _compose_from_parts(app, md, path, out,
                                      meshes_dir=meshes_dir, by_path=by_path)
         if ok:
-            rel = os.path.join("meshes", os.path.basename(out))
+            rel = posixpath.join("meshes", os.path.basename(out))
             by_path[key] = rel
             comp.mesh_file = rel
             n += 1
@@ -774,7 +775,7 @@ def export_part_mesh(md, comp, meshes_dir):
     if _cache_is_fresh(out, comp.part_path) \
             and _cache_holds_config(meshes_dir, out, cfg) \
             and _cache_textures_unchanged(meshes_dir, out):
-        comp.mesh_file = os.path.join("meshes", os.path.basename(out))
+        comp.mesh_file = posixpath.join("meshes", os.path.basename(out))
         return 1
     ok = False
     try:
@@ -782,7 +783,7 @@ def export_part_mesh(md, comp, meshes_dir):
     except Exception as e:
         print(f"  part mesh in-session export failed ({e!r})")
     if ok:
-        comp.mesh_file = os.path.join("meshes", os.path.basename(out))
+        comp.mesh_file = posixpath.join("meshes", os.path.basename(out))
         _manifest_record(meshes_dir, out, comp.part_path, cfg)
         print(f"  mesh: {comp.link_name} <- {os.path.basename(comp.part_path)} "
               f"({os.path.getsize(out)} B)")
@@ -845,7 +846,7 @@ def export_subgraph_meshes(app, subgraphs, meshes_dir, by_path=None):
                 ok = _compose_from_parts(app, None, p, out,
                                          meshes_dir=meshes_dir, by_path=by_path)
             if ok:
-                rel = os.path.join("meshes", os.path.basename(out))
+                rel = posixpath.join("meshes", os.path.basename(out))
                 by_path[key] = rel
                 sc.mesh_file = rel
                 n += 1
@@ -909,7 +910,7 @@ def _compose_from_parts(app, md, path, out_glb, meshes_dir=None, by_path=None):
             if os.path.exists(tmp) and os.path.getsize(tmp) > 500:
                 os.replace(tmp, dst)
                 _persisted[dst] = key
-                by_path[key] = os.path.join("meshes", os.path.basename(dst))
+                by_path[key] = posixpath.join("meshes", os.path.basename(dst))
                 _manifest_record(meshes_dir, dst, cpath, ccfg)
         except Exception as e:
             print(f"    compose: could not persist part mesh "

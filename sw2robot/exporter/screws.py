@@ -44,6 +44,7 @@ import re
 import numpy as np
 
 from .model import is_fastener_part
+from .state import package_path
 
 MM = 0.001                      # metres per millimetre
 
@@ -830,8 +831,7 @@ def _load_mesh(pkg_dir, mesh_file, cache):
         return cache[mesh_file]
     from .ros_export import _load_mesh_metres
     root = os.path.realpath(pkg_dir)
-    path = os.path.realpath(os.path.join(
-        root, *mesh_file.replace("\\", "/").split("/")))
+    path = os.path.realpath(package_path(root, mesh_file))
     mesh = None
     # the same containment rule as the check's mesh-outside-package finding
     if os.path.commonpath([root, path]) == root and os.path.exists(path):

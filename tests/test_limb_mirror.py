@@ -575,6 +575,20 @@ def test_one_mesh_mirrored_through_two_planes_gets_two_files(tmp_path):
     assert np.allclose(leg_centroid, _LIMB_CENTROID * PLANES["yz"], atol=1e-6)
 
 
+def test_a_windows_mesh_path_is_mirrored_on_any_os(tmp_path):
+    """graph.json from a Windows extraction says ``meshes\\servo.glb``.  Built
+    on Linux, the mirrored links came out with no visual at all."""
+    pkg = tmp_path / "pkg"
+    config = _limb_package(pkg, [("right_arm_0", [0.1, -0.2, 0.3])],
+                           mesh_file="meshes\\servo.glb")
+    links = _build_links(pkg, {**config, "mirror_limbs": [
+        {"root": "right_arm_0", "plane": "xz", "rename": {"right": "left"}}]})
+
+    assert links["left_arm_0"].find("visual") is not None
+    _name, centroid = _visual_mesh(pkg, links["left_arm_0"])
+    assert np.allclose(centroid, _LIMB_CENTROID * PLANES["xz"], atol=1e-6)
+
+
 # ------------------------------------------------------------------ prefixing
 
 def test_a_prefix_names_the_generated_links_when_there_is_no_marker_to_swap():

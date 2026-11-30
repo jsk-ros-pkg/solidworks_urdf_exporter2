@@ -55,12 +55,14 @@ CAD when it did not.
 from __future__ import annotations
 
 import os
+import posixpath
 
 import numpy as np
 from skrobot.coordinates.math import rpy2homogeneous
 
 from .geometry import matrix_to_xyz_rpy
 from .mirror import reflect_inertial
+from .state import package_path
 
 # Which base_link plane the limbs are reflected through.  A humanoid's sagittal
 # plane is the XZ one (y -> -y) for the usual x-forward / z-up convention, so
@@ -521,8 +523,8 @@ def mirror_limbs(model, specs, meshes_dir=None):
                 mesh_file = by_link[link].mesh_file
                 if not mesh_file or mesh_file in dst_of:
                     continue
-                src = os.path.join(os.path.dirname(meshes_dir), mesh_file)
-                stem = os.path.splitext(os.path.basename(mesh_file))[0]
+                src = package_path(os.path.dirname(meshes_dir), mesh_file)
+                stem = os.path.splitext(os.path.basename(src))[0]
                 # the plane is part of the name: the reuse check looks only at
                 # size and mtime, so a file shared by two planes would hand one
                 # plane's reflection to the other
@@ -531,7 +533,7 @@ def mirror_limbs(model, specs, meshes_dir=None):
                 jobs[dst] = (src, dst, signs)
         written = _mirror_meshes(jobs.values())
         mesh_cache = {
-            mf: (os.path.join("meshes", os.path.basename(dst))
+            mf: (posixpath.join("meshes", os.path.basename(dst))
                  if written.get(dst) else None)
             for mf, dst in dst_of.items()}
 

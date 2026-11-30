@@ -13,6 +13,10 @@ Conventions every extractor must follow:
   every point/direction are in the frame of the top-level CAD document.
 * A mesh file's unit is fixed by its format: ``.3dxml`` is millimetres (what
   SolidWorks writes), every other format is metres.
+* A path stored in the file (``mesh_file``) is relative to the package and uses
+  ``/``, whatever OS wrote it: write it with ``posixpath.join`` and turn it into
+  a path on disk only with :func:`package_path`.  graph.json files written on
+  Windows before this rule hold ``\\``; loading converts them.
 * Two kinds of relationship, kept apart on purpose:
 
   - ``edges`` are the raw CAD constraints (mates).  The build INFERS joints
@@ -24,10 +28,11 @@ Conventions every extractor must follow:
 from __future__ import annotations
 
 import json
+import os
 from typing import Annotated, Literal
 
 import numpy as np
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 # Bump when a change would make an older sw2robot misread a new graph.json.
 # Files written before the field existed load as version 1.
@@ -122,8 +127,35 @@ class ComponentState(BaseModel):
     # (part_path, configuration).  None on older extracts / single-config parts.
     configuration: str | None = None
 
+    @field_validator("mesh_file", mode="before")
+    @classmethod
+    def _posix_mesh_file(cls, value):
+        # graph.json written on Windows before mesh_file was stored with "/"
+        return value.replace("\\", "/") if isinstance(value, str) else value
+
     def world_matrix(self):
         return np.array(self.world, float).reshape(4, 4)
+
+
+def package_path(pkg_dir, rel):
+    """Path on disk of a package-relative path stored in a file.
+
+    Parameters
+    ----------
+    pkg_dir : str
+        The package directory.
+    rel : str
+        A path relative to the package as graph.json stores it, e.g.
+        ``"meshes/x.3dxml"``.  ``\\`` is accepted as a separator too: a file
+        written on Windows may hold one, and on Linux or macOS it would
+        otherwise be read as part of a single file name.
+
+    Returns
+    -------
+    str
+        ``rel`` joined onto ``pkg_dir`` with this OS's separator.
+    """
+    return os.path.join(pkg_dir, *rel.replace("\\", "/").split("/"))
 
 
 class MateGeo(BaseModel):
