@@ -33,7 +33,7 @@ from skrobot.utils.inertia import validate_inertia
 
 from . import jointcfg, screws
 from .model import build_model, mate_motion_basis
-from .state import SINGLE_DOF_JOINT_TYPES, GraphState
+from .state import SINGLE_DOF_JOINT_TYPES, GraphState, package_path
 
 Severity = Literal["error", "warning", "info"]
 
@@ -164,8 +164,7 @@ def _check_components(graph, pkg_dir, constrained):
     for c in graph.components:
         if c.mesh_file and pkg_dir is not None:
             root = os.path.realpath(pkg_dir)
-            path = os.path.realpath(os.path.join(
-                root, *c.mesh_file.replace("\\", "/").split("/")))
+            path = os.path.realpath(package_path(root, c.mesh_file))
             if os.path.commonpath([root, path]) != root:
                 # a package is moved and zipped as one directory; a mesh outside
                 # it breaks on the next machine (and the check must not probe
