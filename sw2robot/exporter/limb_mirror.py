@@ -268,7 +268,9 @@ def mirror_mesh_file(src_path, dst_path, signs):
     editor: six limb meshes cost 13.6 s of a 13.8 s rebuild, so changing one
     link's mass paid for re-mirroring geometry that had not moved.  The mtime
     gate is the same one the per-part mesh cache uses (mesh._cache_is_fresh), so
-    editing the CAD and re-extracting still forces a fresh reflection.
+    editing the CAD and re-extracting still forces a fresh reflection.  The gate
+    cannot tell which plane wrote the file, so each plane needs its own
+    ``dst_path``.
 
     Returns the path written or reused, or None when the source could not be
     loaded.
@@ -521,7 +523,10 @@ def mirror_limbs(model, specs, meshes_dir=None):
                     continue
                 src = os.path.join(os.path.dirname(meshes_dir), mesh_file)
                 stem = os.path.splitext(os.path.basename(mesh_file))[0]
-                dst = os.path.join(meshes_dir, f"{stem}__mirrored.glb")
+                # the plane is part of the name: the reuse check looks only at
+                # size and mtime, so a file shared by two planes would hand one
+                # plane's reflection to the other
+                dst = os.path.join(meshes_dir, f"{stem}__mirrored_{plane}.glb")
                 dst_of[mesh_file] = dst
                 jobs[dst] = (src, dst, signs)
         written = _mirror_meshes(jobs.values())
