@@ -18,6 +18,7 @@ from sw2robot.exporter.state import (
     GraphState,
     MateEdge,
     MateGeo,
+    SubGraph,
 )
 
 FIXTURES = os.path.join(os.path.dirname(__file__), "fixtures", "screws")
@@ -163,6 +164,63 @@ def test_fewest_types_keep_modelled_screws():
     assert plan["uncovered"] == ["d"]
 
 
+def test_inventory_limits_the_types():
+    results = [
+        _result("a", "M3", 6.0, [5, 6]),
+        _result("b", "M3", 6.0, [8]),
+        _result("c", "M2", 6.0, [4, 6]),
+    ]
+    plan = screws.choose_stock(results, inventory=["m3x6", "M2x6"])
+    assert sorted(plan["types"]) == ["M2x6", "M3x6"]
+    assert plan["uncovered"] == ["b"]
+    assert plan["changes"] == []
+
+
+def test_depth_unknown_lists_assigned_positions_only():
+    results = [dict(_result("a", "M3", 6.0, [6]), depth_known=True),
+               dict(_result("b", "M3", 6.0, [6]), depth_known=False),
+               dict(_result("c", "M3", 6.0, []), depth_known=False)]
+    assert screws.choose_stock(results)["depth_unknown"] == ["b"]
+
+
+@pytest.mark.parametrize("text", ["M3", "3x6", "M3x", "M3-6"])
+def test_parse_type_rejects(text):
+    with pytest.raises(ValueError):
+        screws.parse_type(text)
+
+
+def test_parse_type():
+    assert screws.parse_type(" m2.5X8 ") == ("M2.5", 8.0)
+
+
+# ------------------------------------------------------------ leaf walk
+def test_leaf_parts_uses_deep_worlds_and_skips_hidden():
+    shifted = np.eye(4)
+    shifted[:3, 3] = [0.1, 0.0, 0.0]
+    turned = np.eye(4)
+    turned[:3, :3] = [[0, -1, 0], [1, 0, 0], [0, 0, 1]]
+    servo = ComponentState(name="servo-1", link_name="servo_1",
+                           part_path="C:\\lib\\servo.SLDASM",
+                           is_subassembly=True,
+                           world=[float(x) for x in shifted.flatten()])
+    lid = _comp("lid-1", None, "C:\\lib\\lid.SLDPRT")
+    sub = SubGraph(components=[_comp("horn-1", None, "C:\\lib\\horn.SLDPRT"),
+                               _comp("case-1", None, "C:\\lib\\case.SLDPRT")],
+                   edges=[])
+    graph = GraphState(robot_name="r", source_assembly="r.SLDASM",
+                       components=[servo, lid], edges=[], ground=["lid-1"],
+                       subassemblies={servo.part_path: sub},
+                       deep_worlds={"servo-1/horn-1":
+                                    [float(x) for x in turned.flatten()]},
+                       hidden=["lid-1"])
+    parts, instances = screws.leaf_parts(graph)
+    poses = {path: world for path, _, world in parts}
+    assert sorted(poses) == ["servo-1/case-1", "servo-1/horn-1"]
+    np.testing.assert_allclose(poses["servo-1/case-1"], shifted)
+    np.testing.assert_allclose(poses["servo-1/horn-1"], turned)
+    assert [path for path, _, _ in instances] == ["servo-1"]
+
+
 # ------------------------------------------------ through sw2robot-check
 def _comp(name, mesh_file, part_path):
     return ComponentState(name=name, link_name=name.replace("-", "_"),
@@ -242,6 +300,17 @@ def test_check_sizes_holes_without_a_screw(tmp_path):
                  if f["code"] == "screw-holes-unfastened")
     assert found["severity"] == "info"
     assert found["data"]["positions"][0]["size"] == "M2"
+
+
+def test_stock_that_cannot_fasten_is_reported(tmp_path):
+    # the M3x6 the position needs is not in the kit
+    pkg = _package(tmp_path, 6, 8.0)
+    report = check.check_package(pkg, stock=["M3x4"])
+    found = next(f for f in report["findings"]
+                 if f["code"] == "screw-stock-uncovered")
+    assert found["severity"] == "warning"
+    assert found["subjects"] == ["screw-1"]
+    assert check.main([pkg, "--stock", "M3x4,M3x6"]) == 0
 
 
 def test_no_screws_flag_skips_the_check(tmp_path):

@@ -369,10 +369,16 @@ def _screw_findings(result):
             + (f"; {uncovered} position(s) have no passing stock length"
                if uncovered else ""),
             [c["name"] for c in stock["changes"]], stock))
+    if stock and result.get("inventory") is not None and stock["uncovered"]:
+        out.append(Finding(
+            "screw-stock-uncovered", "warning",
+            f"{len(stock['uncovered'])} screw position(s) cannot be fastened "
+            "with " + ", ".join(result["inventory"]),
+            list(stock["uncovered"]), stock))
     return out
 
 
-def check_package(path, config_path=None, screw_check=True):
+def check_package(path, config_path=None, screw_check=True, stock=None):
     """Check a package (directory or ``graph.json`` path) and report.
 
     Parameters
@@ -384,6 +390,9 @@ def check_package(path, config_path=None, screw_check=True):
     screw_check : bool
         Run the ``screw-*`` checks (they load every part's mesh when the
         package has fasteners).
+    stock : list[str] | None
+        Screw types the stock plan may use (``["M2x6", "M3x6"]``); every
+        stock length when None.
 
     Returns
     -------
@@ -410,7 +419,7 @@ def check_package(path, config_path=None, screw_check=True):
         try:
             result = screws.analyze(
                 graph, pkg_dir, extra=(config or {}).get("fastener"),
-                keep=(config or {}).get("not_fastener"))
+                keep=(config or {}).get("not_fastener"), inventory=stock)
         except Exception as e:
             findings.append(Finding("screw-check-failed", "warning",
                                     f"{type(e).__name__}: {e}", [graph_path]))
@@ -471,11 +480,16 @@ def main(argv=None):
                     help="print the report as JSON on stdout")
     ap.add_argument("--no-screws", action="store_true",
                     help="skip the screw-* checks (no part meshes are loaded)")
+    ap.add_argument("--stock", default=None, metavar="M2x6,M3x6",
+                    help="plan the screws from only these types (comma "
+                         "separated); positions they cannot fasten are listed")
     args = ap.parse_args(argv)
     # the build narrates on stdout; keep stdout for the report alone
     with contextlib.redirect_stdout(sys.stderr):
         report = check_package(args.package, args.config,
-                               screw_check=not args.no_screws)
+                               screw_check=not args.no_screws,
+                               stock=(args.stock.split(",") if args.stock
+                                      else None))
     if args.json:
         print(json.dumps(report, indent=2, default=_json_default))
     else:
