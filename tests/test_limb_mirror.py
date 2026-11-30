@@ -467,6 +467,89 @@ def test_a_newer_source_forces_a_fresh_reflection(tmp_path):
     assert small.extents[0] == pytest.approx(0.04, rel=1e-6)
 
 
+# ---------------------------------------------------- the mesh, through build
+
+# the limb mesh's centroid in its part frame: off-centre on every axis, so each
+# plane's reflection lands somewhere different
+_LIMB_CENTROID = np.array([0.03, 0.02, 0.01])
+
+
+def _limb_package(pkg, limbs, mesh_file="meshes/servo.glb"):
+    """A cached extraction: a base plus one revolute link per ``(name, xyz)``
+    in ``limbs``, all drawn with the same part mesh.  Returns the config."""
+    import os
+    import time
+
+    import trimesh
+
+    from sw2robot.exporter.state import ComponentState, GraphState
+
+    (pkg / "meshes").mkdir(parents=True)
+    mesh = trimesh.creation.cylinder(radius=0.01, height=0.04, sections=64)
+    mesh.apply_translation(_LIMB_CENTROID)
+    src = pkg / "meshes" / "servo.glb"
+    mesh.export(str(src), file_type="glb")
+    old = time.time() - 3600                   # extracted before any build
+    os.utime(src, (old, old))
+
+    def state(name, xyz, mesh_file=None):
+        world = np.eye(4)
+        world[:3, 3] = xyz
+        return ComponentState(name=name, link_name=name,
+                              world=list(world.flatten()), sw_mass=0.1,
+                              sw_com=list(_LIMB_CENTROID),
+                              sw_inertia=[1e-5, 0, 0, 1e-5, 0, 1e-5],
+                              mesh_file=mesh_file)
+
+    GraphState(robot_name="demo", source_assembly="x.SLDASM",
+               components=[state("base", [0, 0, 0])]
+               + [state(n, xyz, mesh_file) for n, xyz in limbs]
+               ).save(str(pkg / "graph.json"))
+    return {"base": "base",
+            "joints": [{"parent": "base", "child": n, "type": "revolute",
+                        "axis_dir": [0, 0, 1]} for n, _xyz in limbs]}
+
+
+def _build_links(pkg, config):
+    """Run the editor's build on ``pkg``; ``{link name -> URDF <link>}``."""
+    import xml.etree.ElementTree as ET
+
+    import yaml
+
+    from sw2robot.exporter.export import build
+
+    yml = pkg / "demo.joints.yaml"
+    yml.write_text(yaml.safe_dump(config))
+    build(str(pkg), config_path=str(yml), check_geometry=False)
+    root = ET.parse(pkg / "urdf" / "demo.urdf").getroot()
+    return {ln.get("name"): ln for ln in root.findall("link")}
+
+
+def _visual_mesh(pkg, link):
+    """``(file name, centroid)`` of the mesh a URDF ``<link>`` draws."""
+    import trimesh
+
+    ref = link.find("visual/geometry/mesh").get("filename")
+    mesh = trimesh.load(str(pkg / "urdf" / ref))
+    mesh = mesh.to_geometry() if isinstance(mesh, trimesh.Scene) else mesh
+    return ref.rsplit("/", 1)[-1], mesh.centroid
+
+
+def test_a_windows_mesh_path_is_mirrored_on_any_os(tmp_path):
+    """graph.json keeps the separator of the machine that extracted it, so a
+    package from Windows says ``meshes\\servo.glb``.  Built on Linux, the
+    mirrored links came out with no visual at all."""
+    pkg = tmp_path / "pkg"
+    config = _limb_package(pkg, [("right_arm_0", [0.1, -0.2, 0.3])],
+                           mesh_file="meshes\\servo.glb")
+    links = _build_links(pkg, {**config, "mirror_limbs": [
+        {"root": "right_arm_0", "plane": "xz", "rename": {"right": "left"}}]})
+
+    assert links["left_arm_0"].find("visual") is not None
+    _name, centroid = _visual_mesh(pkg, links["left_arm_0"])
+    assert np.allclose(centroid, _LIMB_CENTROID * PLANES["xz"], atol=1e-6)
+
+
 # ------------------------------------------------------------------ prefixing
 
 def test_a_prefix_names_the_generated_links_when_there_is_no_marker_to_swap():

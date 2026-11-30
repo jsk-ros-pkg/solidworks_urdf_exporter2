@@ -519,8 +519,12 @@ def mirror_limbs(model, specs, meshes_dir=None):
                 mesh_file = by_link[link].mesh_file
                 if not mesh_file or mesh_file in dst_of:
                     continue
-                src = os.path.join(os.path.dirname(meshes_dir), mesh_file)
-                stem = os.path.splitext(os.path.basename(mesh_file))[0]
+                # mesh_file may carry Windows backslashes (extracted on
+                # Windows); split on them so the source is found on any OS
+                rel = mesh_file.replace("\\", "/")
+                src = os.path.join(os.path.dirname(meshes_dir),
+                                   *rel.split("/"))
+                stem = os.path.splitext(os.path.basename(src))[0]
                 dst = os.path.join(meshes_dir, f"{stem}__mirrored.glb")
                 dst_of[mesh_file] = dst
                 jobs[dst] = (src, dst, signs)
