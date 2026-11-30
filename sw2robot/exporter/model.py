@@ -86,14 +86,25 @@ def safe_name(raw):
 _FASTENER_WORD = re.compile(
     r"(?i)(?:bolt|screw(?![a-z])|hex[\s_-]*socket|socket[\s_-]*head|"
     r"(?<!dish)washer|"
-    r"[\s_-]nut\b|clinch|self[\s_-]*clinch|rivet|dowel|(?<![a-z])pin(?![a-z])|"
+    r"[\s_-]nut\b|clinch|self[\s_-]*clinch|rivet|dowel|"
+    # 'pin' as a part, not a pin COUNT ("40 pin", "2-pin") or an electrical
+    # pin header / connector / socket
+    r"(?<![a-z0-9])(?<![0-9][\s_-])pin(?![a-z])"
+    r"(?![\s_-]*(?:header|connector|socket))|"
     r"[\s_-]stud\b|fastener|(?<![a-z])vida(?![a-z])|"   # vida = screw (TR)
-    r"ねじ|ネジ|ビス|ボルト|ナット|ワッシャ|座金|止めねじ|皿ねじ|ピン)")
+    r"ねじ|ネジ|ビス|ボルト|ナット|ワッシャ|座金|止めねじ|皿ねじ|"
+    r"(?<!\d)ピン(?!ヘッダ|ソケット|コネクタ))")
 # e.g. M3x6, M3X8, FS-M3, M4x10 -- a metric size designation, the strongest
 # tell.  chr(0xD7) = the full-width multiplication sign some catalogues use
 _FASTENER_SIZE = re.compile(
     r"(?i)(?<![a-z0-9])(?:fs[\s_-]*)?m\d+(?:\.\d+)?\s*[x"
     + chr(0xD7) + r"]\s*\d+")
+# Asian catalogue code: head letter (P pan, K countersunk, T truss) + end letter
+# (A pointed self-tapping, B blunt self-tapping, M machine) + d x L, as servo
+# kits list their screws ("PA2x6", "PM2x4", "KB3*8").  Source:
+# https://www.ekinsun.com/custom-fasteners/fastener-types-chart/
+_FASTENER_CATALOG_CODE = re.compile(
+    r"(?i)(?<![a-z0-9])[pkt][abm]\d+(?:\.\d+)?\s*[x*" + chr(0xD7) + r"]\s*\d+")
 # a bare metric thread call-out used as a stand-alone library folder (e.g. "M3")
 _FASTENER_FOLDER_BARE = re.compile(r"(?i)^(?:fs[\s_-]*)?m\d+(?:[\s_-]\w+)*$")
 # The size pattern above only fires on the "M4x8" form, but purchased-hardware
@@ -136,6 +147,7 @@ def is_fastener_part(name, part_path, extra=None, keep=None):
     if _MOTION_SCREW.search(hay_name):
         return False
     if (_FASTENER_WORD.search(hay) or _FASTENER_SIZE.search(hay)
+            or _FASTENER_CATALOG_CODE.search(hay)
             or _FASTENER_THREAD_TOKEN.search(hay_name)):
         return True
     # a leaf part sitting directly in a folder whose whole name is a thread
