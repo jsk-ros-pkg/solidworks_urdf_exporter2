@@ -25,7 +25,9 @@ running (``graph.json`` plus the meshes beside it):
 3. **How few screw types fasten every position?**  Each checked position has a
    set of stock lengths that pass both rules there; choosing one type (thread x
    length) per position with the fewest DISTINCT types is a set cover, solved
-   exactly because the instances are tiny.  See :func:`choose_stock`.
+   exactly because the instances are tiny.  With an inventory (only the screws
+   a kit ships with) the same search answers whether the kit fastens every
+   position and which it does not.  See :func:`choose_stock`.
 
 :func:`analyze` runs all three on a :class:`~sw2robot.exporter.state.GraphState`;
 :mod:`sw2robot.exporter.check` turns the result into findings.
@@ -635,23 +637,46 @@ def type_name(screw_type):
     return f"{thread}x{length:g}"
 
 
-def choose_stock(results):
+def parse_type(text):
+    """``"M3x6"`` -> ``("M3", 6.0)``.
+
+    Raises
+    ------
+    ValueError
+        When ``text`` is not ``M<thread>x<length>``.
+    """
+    match = re.fullmatch(r"\s*(M\d+(?:\.\d+)?)\s*[xX]\s*(\d+(?:\.\d+)?)\s*",
+                         text, re.IGNORECASE)
+    if match is None:
+        raise ValueError(f"not a screw type (M<thread>x<length>): {text!r}")
+    return match.group(1).upper(), float(match.group(2))
+
+
+def choose_stock(results, inventory=None):
     """Smallest set of screw types covering every checked position.
 
     Parameters
     ----------
     results : list[dict]
         :func:`check_screw` results.
+    inventory : list[str] | None
+        The only types allowed (``["M2x6", "M3x6"]``, e.g. the screws shipped
+        with the servos); every stock length when None.
 
     Returns
     -------
     dict | None
         ``types`` (chosen type names), ``assignment`` (screw name -> type
         name), ``changes`` (positions whose modelled type is replaced,
-        ``{"name", "from", "to"}``), ``uncovered`` (screw names no stock type
-        fastens) and ``modelled_types`` (distinct types the CAD uses).  None
+        ``{"name", "from", "to"}``), ``uncovered`` (screw names no allowed
+        type fastens), ``modelled_types`` (distinct types the CAD uses) and
+        ``depth_unknown`` (assigned positions whose hole depth the CAD does
+        not give, so their pass covers engagement only, not the tip).  None
         when there are more than :data:`MAX_CANDIDATES` candidate types.
     """
+    allowed = None
+    if inventory is not None:
+        allowed = {parse_type(t) for t in inventory}
     options = {}
     uncovered = []
     current = {}
@@ -661,6 +686,8 @@ def choose_stock(results):
         choices = ({(r["thread"], float(length))
                     for length in r["feasible_lengths_mm"]}
                    if r["thread"] is not None else set())
+        if allowed is not None:
+            choices &= allowed
         if choices:
             options[r["name"]] = choices
         else:
@@ -708,11 +735,14 @@ def choose_stock(results):
         "changes": changes,
         "uncovered": sorted(uncovered),
         "modelled_types": sorted({type_name(t) for t in current.values()}),
+        "depth_unknown": sorted(r["name"] for r in results
+                                if r["name"] in options
+                                and not r.get("depth_known", False)),
     }
 
 
 # ==================================================== the package walk
-def _leaf_parts(graph):
+def leaf_parts(graph):
     """Every visible leaf part and sub-assembly instance, posed in the world.
 
     Returns
@@ -722,7 +752,12 @@ def _leaf_parts(graph):
         every leaf part at any depth; ``instances`` is ``[(path, sub-graph,
         world)]`` for every sub-assembly instance whose internals are known.
         A path is the full nested Name2 (``"leg-1/screw-2"``).  Poses use the
-        as-posed ``deep_worlds`` when the extract captured them.
+        as-posed ``deep_worlds`` when the extract captured them, and parts the
+        extract lists as ``hidden`` are left out (with everything under them).
+        Downstream tools that place parts in the world should walk the graph
+        with this rather than compose ``world`` matrices themselves, which
+        misplaces any instance whose sub-assembly is posed differently from
+        its file (a servo horn turned in place, a flexible sub-assembly).
     """
     deep = graph.deep_worlds or {}
     hidden = set(graph.hidden or ())
@@ -820,7 +855,7 @@ def _on_axis(mate, axes):
     return False
 
 
-def analyze(graph, pkg_dir, extra=None, keep=None):
+def analyze(graph, pkg_dir, extra=None, keep=None, inventory=None):
     """Run the screw diagnostics on a package.
 
     Parameters
@@ -831,6 +866,8 @@ def analyze(graph, pkg_dir, extra=None, keep=None):
     extra, keep : list[str] | None
         The joint config's ``fastener:`` / ``not_fastener:`` substrings, as
         :func:`sw2robot.exporter.model.is_fastener_part` takes them.
+    inventory : list[str] | None
+        Screw types the stock plan may use, as :func:`choose_stock` takes it.
 
     Returns
     -------
@@ -841,14 +878,16 @@ def analyze(graph, pkg_dir, extra=None, keep=None):
         modelled screw sits in that cannot belong to its size),
         ``hole_positions`` (screw-sized hole-pair mates with no modelled screw:
         ``{"owners", "diameters_mm", "size", "roles"}``) and ``stock``
-        (:func:`choose_stock`, or None with no checked screw).
+        (:func:`choose_stock`, or None with no checked screw), and
+        ``inventory`` (the allowed types, or None).
     """
-    parts, instances = _leaf_parts(graph)
+    parts, instances = leaf_parts(graph)
     fastener_paths = {path for path, c, _ in parts
                       if c.is_fastener
                       or is_fastener_part(c.name, c.part_path, extra, keep)}
     out = {"screws": [], "unmeshed": [], "hole_mismatch": [],
-           "hole_positions": [], "stock": None}
+           "hole_positions": [], "stock": None,
+           "inventory": None if inventory is None else list(inventory)}
     mates = _concentric_mates(graph, instances)
     cache = {}
     screws = {}
@@ -919,5 +958,5 @@ def analyze(graph, pkg_dir, extra=None, keep=None):
                                                 "size", "roles")}
                              for p in positions]
     if out["screws"]:
-        out["stock"] = choose_stock(out["screws"])
+        out["stock"] = choose_stock(out["screws"], inventory=inventory)
     return out
