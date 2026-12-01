@@ -1963,6 +1963,132 @@ def test_collapsed_preview_urdf_reexpresses_driver_axis_in_collapsed_frame():
     assert axis == pytest.approx([-1.0, 0.0, 0.0], abs=1e-9)
 
 
+def _preview_urdfs(pkg, graph, yml, stem="t"):
+    """Normal build, then the /api/collapsed_preview_urdf path; returns
+    (normal root, preview root, mesh_report)."""
+    import xml.etree.ElementTree as ET
+
+    from sw2robot.editor import webserver
+    from sw2robot.exporter.export import build
+
+    graph.save(str(pkg / "graph.json"))
+    yml_path = pkg / f"{stem}.joints.yaml"
+    yml_path.write_text(yml, encoding="utf-8")
+    urdf_rel = f"urdf/{stem}.urdf"
+    build(str(pkg), config_path=str(yml_path), check_geometry=False)
+    plan = webserver._collapse_preview_payload(
+        graph, yml, current_joints=webserver._current_urdf_joints(
+            str(pkg), urdf_rel))["collapse_plan"]
+    assert plan["ready_for_urdf"]
+    path, _rel, report = webserver._write_collapsed_preview_urdf(
+        str(pkg), urdf_rel, plan, graph=graph, yml_txt=yml)
+    return (ET.parse(pkg / "urdf" / f"{stem}.urdf").getroot(),
+            ET.parse(path).getroot(), report)
+
+
+@pytest.mark.parametrize("renames", [
+    "",
+    "link_names:\n  servo_1__case_1: housing\n  servo_1__horn_1: spindle\n",
+    "link_names:\n  servo_1__horn_1: spindle\n",
+], ids=["no-renames", "both-members", "horn-only"])
+def test_collapsed_preview_urdf_keeps_renamed_member_visuals(tmp_path, renames):
+    graph = make_graph()
+    for c in graph.components + \
+            graph.subassemblies["X:/fake/servo_unit.SLDASM"].components:
+        c.mesh_file = f"meshes/{c.link_name}.stl"
+    yml = "base: plate-1\nsubassembly_modes:\n  servo-1: no_expand\n" + renames
+
+    _normal, preview, report = _preview_urdfs(tmp_path, graph, yml)
+
+    servo = next(x for x in preview.findall("link")
+                 if x.get("name") == "servo_1")
+    assert len(servo.findall("visual")) == 2
+    assert report[0]["missing_links"] == []
+    assert report[0]["visuals"] == 2
+
+
+def test_collapsed_preview_takes_a_renamed_joint_from_the_expanded_source(
+        tmp_path):
+    # the normal build keeps the servo as one link (mount joint
+    # plate_1__servo_1); the preview expands it, and the horn joint is renamed
+    # to that same name: it must still come from the expanded URDF
+    yml = ("base: plate-1\nno_expand:\n- servo-1\n"
+           "subassembly_modes:\n  servo-1: expand\n"
+           "joint_names:\n  servo_1__case_1__servo_1__horn_1: plate_1__servo_1\n")
+
+    normal, preview, _report = _preview_urdfs(tmp_path, make_graph(), yml)
+
+    assert [j.get("type") for j in normal.findall("joint")
+            if j.get("name") == "plate_1__servo_1"] == ["fixed"]
+    horn = next(j for j in preview.findall("joint")
+                if j.find("child").get("link") == "servo_1__horn_1")
+    assert horn.get("type") == "revolute"
+    assert horn.find("limit") is not None
+    assert horn.find("axis") is not None
+
+
+def test_collapsed_preview_mesh_report_lists_members_not_found():
+    from sw2robot.editor.webserver import _collapsed_preview_mesh_report
+
+    urdf = """<robot name="r">
+  <link name="housing"><visual/></link>
+</robot>
+"""
+    plan = {"links": [{
+        "link": "servo_1", "kind": "collapsed_subassembly",
+        "member_links": ["servo_1__case_1", "servo_1__horn_1"]}]}
+
+    report = _collapsed_preview_mesh_report(
+        urdf, plan, source_names={"links": {"servo_1__case_1": "housing"}})
+
+    assert report[0]["missing_links"] == ["servo_1__horn_1"]
+    assert report[0]["visuals"] == 1
+
+
+def test_quadruped_collapsed_preview_matches_normal_urdf(tmp_path):
+    # the tutorial renames every link and joint; with no sub-assembly to
+    # collapse, the preview must be the normal robot under the plan's names
+    import shutil
+    import xml.etree.ElementTree as ET
+    from pathlib import Path
+
+    import yaml
+
+    from sw2robot.exporter.state import GraphState
+
+    src = Path(__file__).resolve().parent.parent / "examples" / "quadruped"
+    shutil.copytree(src / "meshes", tmp_path / "meshes")
+    yml = (src / "quadruped.joints.yaml").read_text(encoding="utf-8")
+    graph = GraphState.load(str(src / "graph.json"))
+
+    normal, preview, report = _preview_urdfs(
+        tmp_path, graph, yml, stem="quadruped")
+
+    assert report == []
+    # the preview keeps the plan's names (base -> base_link, as before)
+    shown = yaml.safe_load(yml)["link_names"]
+    normal_links = {x.get("name"): x for x in normal.findall("link")}
+    normal_joints = {j.find("child").get("link"): j
+                     for j in normal.findall("joint")}
+
+    def body(el, skip=()):
+        return [" ".join(ET.tostring(c, encoding="unicode").split())
+                for c in el if c.tag not in skip]
+
+    assert sum(len(x.findall("visual")) for x in preview.findall("link")) == 9
+    assert len(preview.findall("link")) == len(normal_links)
+    for link in preview.findall("link"):
+        name = link.get("name")
+        assert body(link) == body(normal_links[shown.get(name, name)])
+    assert len(preview.findall("joint")) == len(normal_joints)
+    for joint in preview.findall("joint"):
+        twin = normal_joints[shown[joint.find("child").get("link")]]
+        assert joint.get("type") == twin.get("type") == "revolute"
+        # origin, axis and limit, compared as written
+        assert body(joint, ("parent", "child")) == \
+            body(twin, ("parent", "child")), joint.get("name")
+
+
 def test_collapse_preview_http_cache_reuses_identical_input(tmp_path, monkeypatch):
     from sw2robot.editor import webserver
 
