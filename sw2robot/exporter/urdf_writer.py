@@ -628,15 +628,18 @@ Visualization Manager:
 # control.launch.py runs that through controller_manager with mock hardware, so
 # a trajectory sent to the package moves the robot in RViz with no real servo;
 # `plugin:=` swaps in a real hardware interface or gz_ros2_control.  The
-# <ros2_control> element itself comes from skrobot's
+# <ros2_control> and <gazebo> elements come from skrobot's
 # build_ros2_control_elements and the controllers config from
 # generate_controllers_yaml; only the xacro wrapping and the launch live here.
-# {macro} = xacro macro name, {ros2_control} = the serialised element.
+# {macro} = xacro macro name, {ros2_control} = the serialised element,
+# {gazebo} = the gz_ros2_control system plugin, inside an <xacro:if> that keeps
+# it only when `plugin` selects gz_ros2_control (gz_sim.launch.py does).
 ROS2_CONTROL_XACRO = """<?xml version="1.0"?>
 <robot xmlns:xacro="http://ros.org/wiki/xacro">
   <xacro:macro name="{macro}_ros2_control"
                params="prefix:='' plugin:=mock_components/GenericSystem">
     {ros2_control}
+    {gazebo}
   </xacro:macro>
 </robot>
 """

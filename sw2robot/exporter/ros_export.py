@@ -67,6 +67,10 @@ from .urdf_writer import (
 # carries no colour, so without this RViz would show the link in its default grey)
 _DEFAULT_VISUAL_RGBA = (191, 191, 191, 255)   # neutral light grey (~0.75)
 
+# package-relative paths of the ROS 2 control configs
+_CONTROLLERS_YAML = "config/ros2_controllers.yaml"
+_GZ_BRIDGE_YAML = "config/ros_gz_bridge.yaml"
+
 
 def _ros2_control_files(urdf_text, root, pkg, urdf_stem):
     """``[(arc, bytes)]``: the xacro and ros2_control half of a ROS 2 package.
@@ -76,12 +80,23 @@ def _ros2_control_files(urdf_text, root, pkg, urdf_stem):
     from), ``urdf/<stem>.ros2_control.xacro`` a position interface for each
     joint a controller can drive, and ``urdf/<stem>_control.urdf.xacro`` +
     ``config/ros2_controllers.yaml`` + ``launch/control.launch.py`` run the two
-    under controller_manager.  A mimic joint follows its leader and a fixed one
-    does not move, so neither gets an interface."""
+    under controller_manager.  ``launch/gz_sim.launch.py`` +
+    ``config/ros_gz_bridge.yaml`` run the same xacro in Gazebo with
+    ``plugin:=gz_ros2_control/GazeboSimSystem``, which also switches on the
+    gz_ros2_control system plugin in the ros2_control xacro.  A mimic joint
+    follows its leader and a fixed one does not move, so neither gets an
+    interface."""
     from lxml import etree
     from skrobot.urdf import transform_urdf_to_macro
     from skrobot.urdf.modularize_urdf import find_root_link
-    from skrobot.urdf.ros_config import generate_controllers_yaml, parse_urdf_content
+    from skrobot.urdf.ros_config import (
+        GZ_HARDWARE_PLUGIN,
+        generate_controllers_yaml,
+        generate_gz_sim_launch,
+        generate_ros_gz_bridge_yaml,
+        gz_ros2_control_xacro_conditional,
+        parse_urdf_content,
+    )
     from skrobot.urdf.ros_config.gazebo_generator import build_ros2_control_elements
 
     # the macro name becomes an XML tag (<xacro:NAME>), which cannot start
@@ -106,33 +121,57 @@ def _ros2_control_files(urdf_text, root, pkg, urdf_stem):
     joints = [j["name"] for j in driven]
     # every name is ${prefix}-ed and the plugin is a xacro parameter, so the
     # macro can be instantiated twice and pointed at real hardware
-    ros2_control, _gazebo = build_ros2_control_elements(
+    ros2_control, gazebo = build_ros2_control_elements(
         ["${prefix}" + n for n in joints], package_name=pkg,
+        controllers_file=os.path.basename(_CONTROLLERS_YAML),
         name="${prefix}" + macro, hardware_plugin="${plugin}",
         joint_limits={"${prefix}" + j["name"]: (j["lower_limit"],
                                                 j["upper_limit"])
                       for j in driven if j["type"] != "continuous"
                       and j["lower_limit"] < j["upper_limit"]})
     ET.indent(ros2_control, space="  ", level=2)
+    gazebo = gz_ros2_control_xacro_conditional(gazebo)
+    ET.indent(gazebo, space="  ", level=2)
     controllers = generate_controllers_yaml(
         [{"name": "joint_trajectory_controller", "joints": joints}]
         if joints else [])
     spawn = ', "joint_trajectory_controller"' if joints else ""
+    gz_launch = generate_gz_sim_launch(
+        package_name=pkg, robot_name=urdf_stem,
+        description_file=f"urdf/{urdf_stem}_control.urdf.xacro",
+        xacro_args={"plugin": GZ_HARDWARE_PLUGIN},
+        controllers=["joint_state_broadcaster"]
+        + (["joint_trajectory_controller"] if joints else []),
+        bridge_config=_GZ_BRIDGE_YAML,
+        rviz_config=f"rviz/{urdf_stem}.rviz")
     return [
         (f"{pkg}/urdf/{urdf_stem}.urdf.xacro", robot_xacro),
         (f"{pkg}/urdf/{urdf_stem}.ros2_control.xacro",
          ROS2_CONTROL_XACRO.format(
              macro=macro,
-             ros2_control=ET.tostring(ros2_control, encoding="unicode"))
+             ros2_control=ET.tostring(ros2_control, encoding="unicode"),
+             gazebo=ET.tostring(gazebo, encoding="unicode"))
          .encode("utf-8")),
         (f"{pkg}/urdf/{urdf_stem}_control.urdf.xacro",
          ROS2_CONTROL_URDF_XACRO.format(name=pkg, robot=urdf_stem, macro=macro)
          .encode("utf-8")),
-        (f"{pkg}/config/ros2_controllers.yaml", controllers.encode("utf-8")),
+        (f"{pkg}/{_CONTROLLERS_YAML}", controllers.encode("utf-8")),
         (f"{pkg}/launch/control.launch.py",
          CONTROL_LAUNCH_ROS2.format(name=pkg, robot=urdf_stem, spawn=spawn)
          .encode("utf-8")),
+        (f"{pkg}/launch/gz_sim.launch.py", gz_launch.encode("utf-8")),
+        (f"{pkg}/{_GZ_BRIDGE_YAML}",
+         generate_ros_gz_bridge_yaml().encode("utf-8")),
     ]
+
+
+def _with_exec_depends(package_xml, depends):
+    """``package_xml`` with an ``<exec_depend>`` for each of ``depends`` it
+    does not list yet, just before ``<export>``."""
+    missing = [d for d in depends
+               if f"<exec_depend>{d}</exec_depend>" not in package_xml]
+    lines = "".join(f"  <exec_depend>{d}</exec_depend>\n" for d in missing)
+    return package_xml.replace("  <export>\n", lines + "  <export>\n", 1)
 
 
 def _loop_closures_yaml(closures):
@@ -1769,8 +1808,11 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
         pkg_xml = PACKAGE_XML_ROS2_COUPLED if coupled else PACKAGE_XML_ROS2
         cmake = CMAKELISTS_ROS2_COUPLED if coupled else CMAKELISTS_ROS2
         launch = DISPLAY_LAUNCH_ROS2_COUPLED if coupled else DISPLAY_LAUNCH_ROS2
+        from skrobot.urdf.ros_config import GZ_SIM_EXEC_DEPENDS
         files.append((f"{pkg}/package.xml",
-                      pkg_xml.format(name=pkg, email=email).encode("utf-8")))
+                      _with_exec_depends(pkg_xml.format(name=pkg, email=email),
+                                         GZ_SIM_EXEC_DEPENDS)
+                      .encode("utf-8")))
         files.append((f"{pkg}/CMakeLists.txt",
                       cmake.format(name=pkg).encode("utf-8")))
         files.append((f"{pkg}/launch/display.launch.py",

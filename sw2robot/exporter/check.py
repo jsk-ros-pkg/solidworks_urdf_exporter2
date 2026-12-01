@@ -377,6 +377,50 @@ def _screw_findings(result):
     return out
 
 
+def gz_plugin_findings(urdf, source=None):
+    """``gz-plugin`` findings for the Gazebo plugins a URDF loads.
+
+    A versioned system plugin filename (``gz-sim8-...``), a gz_ros2_control
+    class name a Gazebo release does not know, or a ros2_control block on
+    gz_ros2_control hardware with no system plugin to start its controller
+    manager (the robot spawns limp).  The checks are skrobot's
+    ``lint_gz_plugins``.
+
+    Parameters
+    ----------
+    urdf : str
+        URDF XML text.  Run xacro first: an unexpanded ``<xacro:if>`` hides
+        the plugins inside it.
+    source : str | None
+        Where the URDF came from, named in each finding's ``subjects``.
+
+    Returns
+    -------
+    list[Finding]
+    """
+    from skrobot.urdf.ros_config import lint_gz_plugins
+
+    return [Finding("gz-plugin", issue.severity, issue.message,
+                    [issue.value] + ([source] if source else []))
+            for issue in lint_gz_plugins(urdf)]
+
+
+def _urdf_gz_findings(pkg_dir):
+    """``gz-plugin`` findings for every ``urdf/*.urdf`` in the package; a
+    URDF that does not parse is left to the build, which reads it."""
+    import glob
+    import xml.etree.ElementTree as ET
+
+    findings = []
+    for urdf_path in sorted(glob.glob(os.path.join(pkg_dir, "urdf", "*.urdf"))):
+        try:
+            with open(urdf_path, encoding="utf-8") as f:
+                findings += gz_plugin_findings(f.read(), urdf_path)
+        except (OSError, ET.ParseError):
+            continue
+    return findings
+
+
 def check_package(path, config_path=None, screw_check=True, stock=None):
     """Check a package (directory or ``graph.json`` path) and report.
 
@@ -408,6 +452,7 @@ def check_package(path, config_path=None, screw_check=True, stock=None):
         findings.append(Finding("graph-invalid", "error", str(e), [graph_path]))
         return _report(graph_path, None, findings, None)
     findings += check_graph(graph, pkg_dir)
+    findings += _urdf_gz_findings(pkg_dir)
     config, config_error = None, None
     try:
         config = jointcfg.load(config_path) if config_path else None

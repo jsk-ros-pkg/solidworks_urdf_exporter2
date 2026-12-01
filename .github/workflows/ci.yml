@@ -435,3 +435,74 @@ jobs:
           pos=$(sed -n '/^position:/,/^[a-z]/p' /tmp/js.txt | grep -oE -- '-?[0-9]+\.?[0-9]*(e-?[0-9]+)?' | head -1)
           echo "joint position after the goal: $pos"
           python3 -c "import sys; sys.exit(abs(float('$pos') - 0.3) > 1e-3)"
+
+  # The same package in Gazebo: gz_sim.launch.py spawns it on gz_ros2_control
+  # and the joint has to follow a trajectory under simulated physics.
+  # Jazzy + Harmonic only (ros-jazzy-ros-gz pulls Harmonic from packages.ros.org).
+  ros2-gz-sim:
+    name: gz sim (ROS 2 Jazzy + Gazebo Harmonic)
+    needs: ros-pkg-generate
+    runs-on: ubuntu-latest
+    container: ros:jazzy-ros-base
+    steps:
+      # checkout first: it cleans the workspace, which would delete the artifacts
+      - uses: actions/checkout@v4   # only for .github/scripts/apt-install.sh
+        with:
+          sparse-checkout: .github/scripts
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: ros-desc-packages
+          path: artifacts
+
+      - name: Install colcon + Gazebo + gz_ros2_control
+        run: |
+          bash .github/scripts/apt-install.sh python3-colcon-common-extensions \
+            ros-jazzy-xacro ros-jazzy-ros-gz ros-jazzy-gz-ros2-control \
+            ros-jazzy-ros2-control ros-jazzy-ros2-controllers
+
+      - name: colcon build
+        shell: bash
+        run: |
+          set -e
+          source /opt/ros/jazzy/setup.bash
+          mkdir -p ws/src
+          cp -r artifacts/ros2/fingertip_description ws/src/
+          cd ws
+          colcon build
+          test -f install/fingertip_description/share/fingertip_description/launch/gz_sim.launch.py
+
+      - name: headless gz sim, controllers active, joint follows a trajectory
+        shell: bash
+        run: |
+          set -e
+          source /opt/ros/jazzy/setup.bash
+          source ws/install/setup.bash
+          share=ws/install/fingertip_description/share/fingertip_description
+          ros2 launch fingertip_description gz_sim.launch.py gui:=false rviz:=false \
+            > /tmp/gz.log 2>&1 &
+          launch_pid=$!
+          trap 'kill -INT $launch_pid 2>/dev/null || true; echo "--- launch log"; cat /tmp/gz.log' EXIT
+          ok=false
+          for i in $(seq 1 60); do
+            kill -0 $launch_pid 2>/dev/null || { echo "ros2 launch exited early"; break; }
+            if ros2 control list_controllers 2>/dev/null | sed 's/\x1b\[[0-9;]*m//g' \
+                 | grep -Eq "^joint_trajectory_controller[[:space:]].*[[:space:]]active"; then
+              ok=true; break
+            fi
+            sleep 3
+          done
+          $ok || { echo "::error::controllers did not come up in Gazebo"; exit 1; }
+          ros2 control list_controllers
+          joint=$(sed -n 's/^      - //p' "$share/config/ros2_controllers.yaml" | head -1)
+          ros2 action send_goal /joint_trajectory_controller/follow_joint_trajectory \
+            control_msgs/action/FollowJointTrajectory \
+            "{trajectory: {joint_names: [$joint], points: [{positions: [0.3], time_from_start: {sec: 2}}]}}" \
+            | tee /tmp/goal.log
+          grep -q SUCCEEDED /tmp/goal.log
+          ros2 topic echo --once /joint_states > /tmp/js.txt
+          cat /tmp/js.txt
+          pos=$(sed -n '/^position:/,/^[a-z]/p' /tmp/js.txt | grep -oE -- '-?[0-9]+\.?[0-9]*(e-?[0-9]+)?' | head -1)
+          echo "joint position after the goal: $pos"
+          # simulated physics: close, not exact as with mock hardware
+          python3 -c "import sys; sys.exit(abs(float('$pos') - 0.3) > 0.05)"
