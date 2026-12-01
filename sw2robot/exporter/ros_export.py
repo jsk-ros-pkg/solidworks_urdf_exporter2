@@ -72,7 +72,7 @@ _CONTROLLERS_YAML = "config/ros2_controllers.yaml"
 _GZ_BRIDGE_YAML = "config/ros_gz_bridge.yaml"
 
 
-def _ros2_control_files(urdf_text, root, pkg, urdf_stem):
+def _ros2_control_files(urdf_text, root, pkg, urdf_stem, spawn_z=0.0):
     """``[(arc, bytes)]``: the xacro and ros2_control half of a ROS 2 package.
 
     ``urdf/<stem>.urdf.xacro`` is the robot as a macro (skrobot's
@@ -83,7 +83,8 @@ def _ros2_control_files(urdf_text, root, pkg, urdf_stem):
     under controller_manager.  ``launch/gz_sim.launch.py`` +
     ``config/ros_gz_bridge.yaml`` run the same xacro in Gazebo with
     ``plugin:=gz_ros2_control/GazeboSimSystem``, which also switches on the
-    gz_ros2_control system plugin in the ros2_control xacro.  A mimic joint
+    gz_ros2_control system plugin in the ros2_control xacro; the robot is
+    spawned ``spawn_z`` metres up (:func:`_gz_spawn_z`).  A mimic joint
     follows its leader and a fixed one does not move, so neither gets an
     interface."""
     from lxml import etree
@@ -140,6 +141,7 @@ def _ros2_control_files(urdf_text, root, pkg, urdf_stem):
         package_name=pkg, robot_name=urdf_stem,
         description_file=f"urdf/{urdf_stem}_control.urdf.xacro",
         xacro_args={"plugin": GZ_HARDWARE_PLUGIN},
+        spawn_pose=(0.0, 0.0, spawn_z, 0.0, 0.0, 0.0),
         controllers=["joint_state_broadcaster"]
         + (["joint_trajectory_controller"] if joints else []),
         bridge_config=_GZ_BRIDGE_YAML,
@@ -163,6 +165,36 @@ def _ros2_control_files(urdf_text, root, pkg, urdf_stem):
         (f"{pkg}/{_GZ_BRIDGE_YAML}",
          generate_ros_gz_bridge_yaml().encode("utf-8")),
     ]
+
+
+def _gz_spawn_z(files, urdf_arc, pkg):
+    """Height to spawn the package's world-fixed robot at in Gazebo, metres.
+
+    A robot spawned through the empty world's ground plane explodes on the
+    first contact, and one fixed to ``world`` can also swing a link into
+    it, so this is skrobot's ``gz_spawn_height(any_pose=True)``: clear of
+    the ground for every joint value.  The package exists only as ``files``
+    (``[(arc, bytes)]``) here, so the URDF at ``urdf_arc`` and the
+    collision meshes it names inside ``pkg`` are written to a scratch
+    directory first; geometry from other packages is not measured."""
+    from skrobot.urdf.ros_config import gz_spawn_height
+
+    by_arc = dict(files)
+    prefix = f"package://{pkg}/"
+    needed = {urdf_arc}
+    for mesh in ET.fromstring(by_arc[urdf_arc]).iterfind(
+            "link/collision/geometry/mesh"):
+        filename = mesh.get("filename") or ""
+        if filename.startswith(prefix):
+            needed.add(f"{pkg}/{filename[len(prefix):]}")
+    with tempfile.TemporaryDirectory() as tmp:
+        for arc in needed & set(by_arc):
+            path = os.path.join(tmp, *arc.split("/"))
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "wb") as f:
+                f.write(by_arc[arc])
+        return gz_spawn_height(os.path.join(tmp, *urdf_arc.split("/")),
+                               any_pose=True)
 
 
 def _with_exec_depends(package_xml, depends):
@@ -1821,7 +1853,9 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
                       RVIZ_CONFIG_ROS2.format(fixed_frame=fixed_frame,
                                               tf_scale=tf_scale, **rviz_view)
                       .encode("utf-8")))
-        files.extend(_ros2_control_files(new_urdf, root, pkg, urdf_stem))
+        spawn_z = _gz_spawn_z(files, f"{pkg}/urdf/{urdf_stem}.urdf", pkg)
+        files.extend(_ros2_control_files(new_urdf, root, pkg, urdf_stem,
+                                         spawn_z=spawn_z))
         if coupled:
             files.append((f"{pkg}/config/loop_closures.yaml",
                           _loop_closures_yaml(loop_closures).encode("utf-8")))

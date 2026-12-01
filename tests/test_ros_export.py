@@ -516,6 +516,30 @@ def test_ros2_package_runs_in_gz_sim(tmp_path):
     assert gz_plugin_findings(text) == []
 
 
+def test_gz_spawn_height_keeps_a_swinging_link_off_the_ground():
+    """The Gazebo spawn height comes from the package's own collision
+    meshes and clears the ground for every joint value: a 0.1 m arm on a
+    hinge at the origin could swing 0.1 m down, so it starts above that."""
+    import trimesh
+
+    from sw2robot.exporter.ros_export import _gz_spawn_z
+
+    box = trimesh.creation.box(extents=(0.1, 0.02, 0.02))
+    box.apply_translation((0.05, 0.0, 0.0))
+    stl = trimesh.exchange.stl.export_stl(box)
+    urdf = (
+        '<robot name="arm"><link name="base_link"/>'
+        '<link name="arm"><collision><geometry>'
+        '<mesh filename="package://arm_description/meshes/arm.stl"/>'
+        '</geometry></collision></link>'
+        '<joint name="hinge" type="continuous"><parent link="base_link"/>'
+        '<child link="arm"/><axis xyz="0 1 0"/></joint></robot>')
+    files = [("arm_description/urdf/arm.urdf", urdf.encode()),
+             ("arm_description/meshes/arm.stl", stl)]
+    z = _gz_spawn_z(files, "arm_description/urdf/arm.urdf", "arm_description")
+    assert z >= 0.1
+
+
 def test_gz_plugin_findings_flag_a_limp_robot():
     """gz_ros2_control hardware with no system plugin is an error."""
     from sw2robot.exporter.check import gz_plugin_findings
