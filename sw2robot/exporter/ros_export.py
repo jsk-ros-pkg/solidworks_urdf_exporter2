@@ -67,8 +67,12 @@ from .urdf_writer import (
 # carries no colour, so without this RViz would show the link in its default grey)
 _DEFAULT_VISUAL_RGBA = (191, 191, 191, 255)   # neutral light grey (~0.75)
 
+# package-relative paths of the ROS 2 control configs
+_CONTROLLERS_YAML = "config/ros2_controllers.yaml"
+_GZ_BRIDGE_YAML = "config/ros_gz_bridge.yaml"
 
-def _ros2_control_files(urdf_text, root, pkg, urdf_stem):
+
+def _ros2_control_files(urdf_text, root, pkg, urdf_stem, spawn_z=0.0):
     """``[(arc, bytes)]``: the xacro and ros2_control half of a ROS 2 package.
 
     ``urdf/<stem>.urdf.xacro`` is the robot as a macro (skrobot's
@@ -76,12 +80,24 @@ def _ros2_control_files(urdf_text, root, pkg, urdf_stem):
     from), ``urdf/<stem>.ros2_control.xacro`` a position interface for each
     joint a controller can drive, and ``urdf/<stem>_control.urdf.xacro`` +
     ``config/ros2_controllers.yaml`` + ``launch/control.launch.py`` run the two
-    under controller_manager.  A mimic joint follows its leader and a fixed one
-    does not move, so neither gets an interface."""
+    under controller_manager.  ``launch/gz_sim.launch.py`` +
+    ``config/ros_gz_bridge.yaml`` run the same xacro in Gazebo with
+    ``plugin:=gz_ros2_control/GazeboSimSystem``, which also switches on the
+    gz_ros2_control system plugin in the ros2_control xacro; the robot is
+    spawned ``spawn_z`` metres up (:func:`_gz_spawn_z`).  A mimic joint
+    follows its leader and a fixed one does not move, so neither gets an
+    interface."""
     from lxml import etree
     from skrobot.urdf import transform_urdf_to_macro
     from skrobot.urdf.modularize_urdf import find_root_link
-    from skrobot.urdf.ros_config import generate_controllers_yaml, parse_urdf_content
+    from skrobot.urdf.ros_config import (
+        GZ_HARDWARE_PLUGIN,
+        generate_controllers_yaml,
+        generate_gz_sim_launch,
+        generate_ros_gz_bridge_yaml,
+        gz_ros2_control_xacro_conditional,
+        parse_urdf_content,
+    )
     from skrobot.urdf.ros_config.gazebo_generator import build_ros2_control_elements
 
     # the macro name becomes an XML tag (<xacro:NAME>), which cannot start
@@ -106,33 +122,88 @@ def _ros2_control_files(urdf_text, root, pkg, urdf_stem):
     joints = [j["name"] for j in driven]
     # every name is ${prefix}-ed and the plugin is a xacro parameter, so the
     # macro can be instantiated twice and pointed at real hardware
-    ros2_control, _gazebo = build_ros2_control_elements(
+    ros2_control, gazebo = build_ros2_control_elements(
         ["${prefix}" + n for n in joints], package_name=pkg,
+        controllers_file=os.path.basename(_CONTROLLERS_YAML),
         name="${prefix}" + macro, hardware_plugin="${plugin}",
         joint_limits={"${prefix}" + j["name"]: (j["lower_limit"],
                                                 j["upper_limit"])
                       for j in driven if j["type"] != "continuous"
                       and j["lower_limit"] < j["upper_limit"]})
     ET.indent(ros2_control, space="  ", level=2)
+    gazebo = gz_ros2_control_xacro_conditional(gazebo)
+    ET.indent(gazebo, space="  ", level=2)
     controllers = generate_controllers_yaml(
         [{"name": "joint_trajectory_controller", "joints": joints}]
         if joints else [])
     spawn = ', "joint_trajectory_controller"' if joints else ""
+    gz_launch = generate_gz_sim_launch(
+        package_name=pkg, robot_name=urdf_stem,
+        description_file=f"urdf/{urdf_stem}_control.urdf.xacro",
+        xacro_args={"plugin": GZ_HARDWARE_PLUGIN},
+        spawn_pose=(0.0, 0.0, spawn_z, 0.0, 0.0, 0.0),
+        controllers=["joint_state_broadcaster"]
+        + (["joint_trajectory_controller"] if joints else []),
+        bridge_config=_GZ_BRIDGE_YAML,
+        rviz_config=f"rviz/{urdf_stem}.rviz")
     return [
         (f"{pkg}/urdf/{urdf_stem}.urdf.xacro", robot_xacro),
         (f"{pkg}/urdf/{urdf_stem}.ros2_control.xacro",
          ROS2_CONTROL_XACRO.format(
              macro=macro,
-             ros2_control=ET.tostring(ros2_control, encoding="unicode"))
+             ros2_control=ET.tostring(ros2_control, encoding="unicode"),
+             gazebo=ET.tostring(gazebo, encoding="unicode"))
          .encode("utf-8")),
         (f"{pkg}/urdf/{urdf_stem}_control.urdf.xacro",
          ROS2_CONTROL_URDF_XACRO.format(name=pkg, robot=urdf_stem, macro=macro)
          .encode("utf-8")),
-        (f"{pkg}/config/ros2_controllers.yaml", controllers.encode("utf-8")),
+        (f"{pkg}/{_CONTROLLERS_YAML}", controllers.encode("utf-8")),
         (f"{pkg}/launch/control.launch.py",
          CONTROL_LAUNCH_ROS2.format(name=pkg, robot=urdf_stem, spawn=spawn)
          .encode("utf-8")),
+        (f"{pkg}/launch/gz_sim.launch.py", gz_launch.encode("utf-8")),
+        (f"{pkg}/{_GZ_BRIDGE_YAML}",
+         generate_ros_gz_bridge_yaml().encode("utf-8")),
     ]
+
+
+def _gz_spawn_z(files, urdf_arc, pkg):
+    """Height to spawn the package's world-fixed robot at in Gazebo, metres.
+
+    A robot spawned through the empty world's ground plane explodes on the
+    first contact, and one fixed to ``world`` can also swing a link into
+    it, so this is skrobot's ``gz_spawn_height(any_pose=True)``: clear of
+    the ground for every joint value.  The package exists only as ``files``
+    (``[(arc, bytes)]``) here, so the URDF at ``urdf_arc`` and the
+    collision meshes it names inside ``pkg`` are written to a scratch
+    directory first; geometry from other packages is not measured."""
+    from skrobot.urdf.ros_config import gz_spawn_height
+
+    by_arc = dict(files)
+    prefix = f"package://{pkg}/"
+    needed = {urdf_arc}
+    for mesh in ET.fromstring(by_arc[urdf_arc]).iterfind(
+            "link/collision/geometry/mesh"):
+        filename = mesh.get("filename") or ""
+        if filename.startswith(prefix):
+            needed.add(f"{pkg}/{filename[len(prefix):]}")
+    with tempfile.TemporaryDirectory() as tmp:
+        for arc in needed & set(by_arc):
+            path = os.path.join(tmp, *arc.split("/"))
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "wb") as f:
+                f.write(by_arc[arc])
+        return gz_spawn_height(os.path.join(tmp, *urdf_arc.split("/")),
+                               any_pose=True)
+
+
+def _with_exec_depends(package_xml, depends):
+    """``package_xml`` with an ``<exec_depend>`` for each of ``depends`` it
+    does not list yet, just before ``<export>``."""
+    missing = [d for d in depends
+               if f"<exec_depend>{d}</exec_depend>" not in package_xml]
+    lines = "".join(f"  <exec_depend>{d}</exec_depend>\n" for d in missing)
+    return package_xml.replace("  <export>\n", lines + "  <export>\n", 1)
 
 
 def _loop_closures_yaml(closures):
@@ -1769,8 +1840,11 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
         pkg_xml = PACKAGE_XML_ROS2_COUPLED if coupled else PACKAGE_XML_ROS2
         cmake = CMAKELISTS_ROS2_COUPLED if coupled else CMAKELISTS_ROS2
         launch = DISPLAY_LAUNCH_ROS2_COUPLED if coupled else DISPLAY_LAUNCH_ROS2
+        from skrobot.urdf.ros_config import GZ_SIM_EXEC_DEPENDS
         files.append((f"{pkg}/package.xml",
-                      pkg_xml.format(name=pkg, email=email).encode("utf-8")))
+                      _with_exec_depends(pkg_xml.format(name=pkg, email=email),
+                                         GZ_SIM_EXEC_DEPENDS)
+                      .encode("utf-8")))
         files.append((f"{pkg}/CMakeLists.txt",
                       cmake.format(name=pkg).encode("utf-8")))
         files.append((f"{pkg}/launch/display.launch.py",
@@ -1779,7 +1853,9 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
                       RVIZ_CONFIG_ROS2.format(fixed_frame=fixed_frame,
                                               tf_scale=tf_scale, **rviz_view)
                       .encode("utf-8")))
-        files.extend(_ros2_control_files(new_urdf, root, pkg, urdf_stem))
+        spawn_z = _gz_spawn_z(files, f"{pkg}/urdf/{urdf_stem}.urdf", pkg)
+        files.extend(_ros2_control_files(new_urdf, root, pkg, urdf_stem,
+                                         spawn_z=spawn_z))
         if coupled:
             files.append((f"{pkg}/config/loop_closures.yaml",
                           _loop_closures_yaml(loop_closures).encode("utf-8")))

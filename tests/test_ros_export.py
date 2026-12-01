@@ -469,6 +469,89 @@ def test_control_xacro_runs_the_robot_unprefixed(tmp_path):
     compile(launch, "control.launch.py", "exec")
 
 
+def test_ros2_package_runs_in_gz_sim(tmp_path):
+    """The ROS 2 package also runs in Gazebo: gz_sim.launch.py feeds the
+    control xacro gz_ros2_control hardware, the ros2_control xacro then keeps
+    the system plugin that starts the controller manager on the same
+    controllers config, and the result passes the gz plugin lint."""
+    import xml.etree.ElementTree as ET
+
+    from skrobot.urdf.ros_config import GZ_HARDWARE_PLUGIN, GZ_SIM_EXEC_DEPENDS
+
+    from sw2robot.exporter.check import gz_plugin_findings
+    from sw2robot.exporter.ros_export import build_ros_description
+
+    pkg_dir = _make_joint_kinds_pkg(tmp_path)
+    files = dict(build_ros_description(pkg_dir, "jk", ros_version=2))
+    pkg = "jk_description/"
+
+    launch = files[pkg + "launch/gz_sim.launch.py"].decode()
+    compile(launch, "gz_sim.launch.py", "exec")
+    assert "urdf/jk_description_control.urdf.xacro" in launch
+    assert GZ_HARDWARE_PLUGIN in launch
+    assert "joint_trajectory_controller" in launch
+    assert "/clock" in files[pkg + "config/ros_gz_bridge.yaml"].decode()
+    package_xml = files[pkg + "package.xml"].decode()
+    for dep in GZ_SIM_EXEC_DEPENDS:
+        assert package_xml.count(f"<exec_depend>{dep}</exec_depend>") == 1
+
+    xacro_ns = "{http://ros.org/wiki/xacro}"
+    control = ET.fromstring(
+        files[pkg + "urdf/jk_description.ros2_control.xacro"].decode())
+    macro = control.find(xacro_ns + "macro")
+    cond = macro.find(xacro_ns + "if")
+    assert cond.get("value") == f"${{plugin == '{GZ_HARDWARE_PLUGIN}'}}"
+    params = cond.find("gazebo/plugin/parameters").text
+    assert params == "$(find jk_description)/config/ros2_controllers.yaml"
+
+    # what xacro makes of the macro for plugin:=gz_ros2_control/GazeboSimSystem
+    expanded = ET.Element("robot", name="jk")
+    for el in macro:
+        if el.tag == xacro_ns + "if":
+            expanded.extend(el)
+        else:
+            expanded.append(el)
+    text = ET.tostring(expanded, encoding="unicode").replace(
+        "${plugin}", GZ_HARDWARE_PLUGIN).replace("${prefix}", "")
+    assert gz_plugin_findings(text) == []
+
+
+def test_gz_spawn_height_keeps_a_swinging_link_off_the_ground():
+    """The Gazebo spawn height comes from the package's own collision
+    meshes and clears the ground for every joint value: a 0.1 m arm on a
+    hinge at the origin could swing 0.1 m down, so it starts above that."""
+    import trimesh
+
+    from sw2robot.exporter.ros_export import _gz_spawn_z
+
+    box = trimesh.creation.box(extents=(0.1, 0.02, 0.02))
+    box.apply_translation((0.05, 0.0, 0.0))
+    stl = trimesh.exchange.stl.export_stl(box)
+    urdf = (
+        '<robot name="arm"><link name="base_link"/>'
+        '<link name="arm"><collision><geometry>'
+        '<mesh filename="package://arm_description/meshes/arm.stl"/>'
+        '</geometry></collision></link>'
+        '<joint name="hinge" type="continuous"><parent link="base_link"/>'
+        '<child link="arm"/><axis xyz="0 1 0"/></joint></robot>')
+    files = [("arm_description/urdf/arm.urdf", urdf.encode()),
+             ("arm_description/meshes/arm.stl", stl)]
+    z = _gz_spawn_z(files, "arm_description/urdf/arm.urdf", "arm_description")
+    assert z >= 0.1
+
+
+def test_gz_plugin_findings_flag_a_limp_robot():
+    """gz_ros2_control hardware with no system plugin is an error."""
+    from sw2robot.exporter.check import gz_plugin_findings
+
+    urdf = ('<robot name="r"><ros2_control name="s" type="system"><hardware>'
+            '<plugin>gz_ros2_control/GazeboSimSystem</plugin></hardware>'
+            '</ros2_control></robot>')
+    findings = gz_plugin_findings(urdf, "r.urdf")
+    assert [(f.code, f.severity) for f in findings] == [("gz-plugin", "error")]
+    assert "r.urdf" in findings[0].subjects
+
+
 def test_build_ros_description_custom_mesh_dir(tmp_path):
     """``mesh_dir`` moves the emitted meshes (and repoints the URDF's
     package:// refs) to a custom package-relative directory."""
