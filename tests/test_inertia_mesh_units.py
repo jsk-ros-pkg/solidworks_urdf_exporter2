@@ -69,3 +69,22 @@ def test_explicit_scale_wins(tmp_path):
 def test_missing_mesh_returns_none(path):
     """No usable mesh -> None, so the writer keeps its placeholder inertial."""
     assert link_inertial(path, *ORIGIN) is None
+
+
+def test_3dxml_declaring_millimetres_is_scaled_once():
+    """trimesh tags a .3dxml as mm and scikit-robot converts that itself, so
+    sw2robot must not add its own 1e-3 on top (mass would be 1e9 too small).
+
+    The expected mass is the hull of the part, scaled to metres by hand."""
+    trimesh = pytest.importorskip("trimesh")
+    from pathlib import Path
+    path = str(Path(__file__).resolve().parents[1] / "examples" / "fingertip"
+               / "meshes" / "fingertip_back_1.3dxml")
+    mesh = trimesh.load(path, force="mesh")
+    assert mesh.units == "mm"
+    mesh.units = None
+    mesh.apply_scale(MM_TO_M)
+    expected = mesh.convex_hull.volume * DENSITY      # not watertight -> hull
+    info = link_inertial(path, *ORIGIN, density=DENSITY)
+    assert info["method"] == "hull"
+    assert info["mass"] == pytest.approx(expected, rel=1e-6)
