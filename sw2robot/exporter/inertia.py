@@ -14,9 +14,17 @@ meshes we hand it, which ``graph.json`` fixes by file format
   ``mesh.py`` writes (it applies the 0.001 itself), and the ``.stl``/``.obj``
   an extractor for another CAD writes.  The ROS/MJCF export and the editor read
   meshes the same way.
+
+scikit-robot converts a mesh that DECLARES its unit (trimesh tags every
+``.3dxml`` as ``mm``) to metres by itself, so :func:`link_inertial` adds the
+format's factor only to a mesh that declares none -- applying both shrinks
+mass by 1e9 and inertia by 1e15, which makes a physics engine diverge.
 """
 
 from __future__ import annotations
+
+import functools
+import os
 
 from skrobot.utils.inertia import DEFAULT_DENSITY, link_inertial_from_mesh
 
@@ -44,6 +52,28 @@ def mesh_scale_to_metres(mesh_path):
     return 1.0
 
 
+@functools.cache
+def _declared_units(mesh_path, mtime):
+    """Unit the file declares to trimesh (e.g. ``"mm"``), or None.
+
+    ``mtime`` only keys the cache, so a rewritten mesh is read again."""
+    import trimesh
+
+    try:
+        return trimesh.load(mesh_path, force="mesh").units
+    except Exception:
+        return None
+
+
+def declared_units(mesh_path):
+    """Unit ``mesh_path`` declares to trimesh, or None (also when unreadable)."""
+    try:
+        mtime = os.path.getmtime(mesh_path)
+    except OSError:
+        return None
+    return _declared_units(mesh_path, mtime)
+
+
 def link_inertial(mesh_path, visual_xyz, visual_rpy,
                   density=DEFAULT_DENSITY, scale=None):
     """Inertial for one link, in the link frame, from a sw2robot-exported mesh.
@@ -60,8 +90,9 @@ def link_inertial(mesh_path, visual_xyz, visual_rpy,
     density : float
         Material density in kg/m^3.
     scale : float | None
-        Mesh-unit -> metre factor.  None derives it from the file format with
-        :func:`mesh_scale_to_metres`.
+        Mesh-unit -> metre factor, applied after scikit-robot's own conversion
+        of a declared unit.  None means 1.0 for a mesh that declares its unit
+        and :func:`mesh_scale_to_metres` for one that does not.
 
     Returns
     -------
@@ -73,6 +104,7 @@ def link_inertial(mesh_path, visual_xyz, visual_rpy,
     if not mesh_path:
         return None
     if scale is None:
-        scale = mesh_scale_to_metres(mesh_path)
+        scale = 1.0 if declared_units(mesh_path) \
+            else mesh_scale_to_metres(mesh_path)
     return link_inertial_from_mesh(mesh_path, visual_xyz, visual_rpy,
                                    density=density, scale=scale)
