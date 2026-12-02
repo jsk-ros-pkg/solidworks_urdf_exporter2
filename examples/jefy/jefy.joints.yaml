@@ -209,3 +209,7 @@ joints:
 #   leg_right_krs_2  <->  M2x4_lowhead_10   (CONCENTRIC, COINCIDENT, CONCENTRIC, COINCIDENT)
 #   leg_right_krs_2  <->  M2x4_lowhead_9   (CONCENTRIC, COINCIDENT, CONCENTRIC, COINCIDENT)
 #   leg_right_krs_2  <->  body_servo_krs_1__KRS3300_3__small_diameter_hornB_1   (CONCENTRIC, CONCENTRIC, COINCIDENT, CONCENTRIC, CONCENTRIC, COINCIDENT)
+
+variants:
+  modules:
+    default: no_expand
