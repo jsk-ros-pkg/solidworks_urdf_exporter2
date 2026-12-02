@@ -1,0 +1,1207 @@
+"""Build variants: coarser robots built from the same model.
+
+A *variant* takes the fully expanded model (every CAD sub-assembly expanded)
+and turns groups of its links into single rigid links.  Each collapsed CAD
+sub-assembly becomes one link named after the sub-assembly instance; links
+outside every collapsed sub-assembly stay as they are.  Nothing is
+re-derived: the expanded model's joints, frames, inertial sources and names
+are reused, joints inside a group disappear, and the URDF writer folds every
+group into one link with skrobot's ``merge_fixed_links`` (which combines
+visuals, collisions and inertials).
+
+The joint into a variant link (its *boundary joint*) is the expanded model's
+own joint across the group boundary.  When the only joint across a boundary
+is a rigid mount (a servo horn screwed to the next module), the movable joint
+that drives the mount inside the parent group is taken instead, and the
+parts it moves join the child group: the horn then turns with the module it
+carries, as it does in the CAD.
+
+Variants are configured in joints.yaml and never change the normal build::
+
+    variants:
+      modules:                          # variant name
+        default: no_expand              # mode of sub-assemblies not listed
+        subassemblies:                  # CAD instance name -> mode
+          body_servo-1: no_expand       #   no_expand: one link
+          arm-1: expand                 #   expand: keep its parts as links
+          gripper-1: auto               #   auto: one link unless it moves inside
+        links:                          # variant link name -> settings
+          leg_left_1:
+            parent: base_link_group     # pick the parent among several
+            origin: {link: leg_left_1__leg_link1_2}
+            #   or {subassembly_coordinate_system: <frame of the sub-assembly>}
+            #   or {coordinate_system: <frame of the top assembly>}
+            joint:                      # the boundary joint into this link
+              source: <expanded joint name>   # when detection is ambiguous
+              type: revolute            # fixed | revolute | continuous | prismatic
+              lower: -1.57              # limits / effort / velocity override
+              upper: 1.57
+              axis_reference: <top-level reference axis>   # or axis: [x, y, z]
+        drop_joints: [<expanded joint name>]   # break a loop
+
+Names: links and joints are named as in the expanded model (internal names,
+before ``link_names`` / ``joint_names`` renames), and a collapsed
+sub-assembly's link is named like the sub-assembly's own link.  The renames
+then apply to the variant's output exactly as to the normal build's.
+"""
+
+from __future__ import annotations
+
+import copy
+import warnings
+from dataclasses import dataclass, field, replace
+
+import numpy as np
+from skrobot.coordinates.math import (
+    orthonormalize_rotation_matrix,
+    rpy2homogeneous,
+)
+
+from .geometry import matrix_to_xyz_rpy
+
+VARIANTS_KEY = "variants"
+# the variant the deprecated top-level sub-assembly keys are read as
+LEGACY_VARIANT_NAME = "collapsed"
+LEGACY_KEYS = (
+    "subassembly_modes",
+    "subassembly_parent_overrides",
+    "subassembly_origin_links",
+    "subassembly_frame_sources",
+    "subassembly_frame_names",
+    "subassembly_driver_joints",
+    "collapsed_driver_joints",
+    "collapsed_joint_axis_sources",
+    "collapsed_joint_axis_names",
+    "subassembly_cycle_break_joints",
+)
+
+MODES = ("auto", "expand", "no_expand")
+DEFAULT_MODE = "no_expand"
+ORIGIN_KINDS = ("link", "subassembly_coordinate_system", "coordinate_system")
+JOINT_TYPES = ("fixed", "revolute", "continuous", "prismatic")
+MOVABLE = ("revolute", "continuous", "prismatic")
+_ROTARY = ("revolute", "continuous")
+_LIMITED = ("revolute", "prismatic")
+
+_VARIANT_KEYS = ("default", "subassemblies", "links", "drop_joints")
+_LINK_KEYS = ("parent", "origin", "joint")
+_JOINT_KEYS = ("source", "type", "lower", "upper", "effort", "velocity",
+               "axis", "axis_reference")
+
+# a rotary joint turns about the line through its child link's origin, so the
+# variant link's origin must lie on the joint axis (metres)
+ON_AXIS_TOLERANCE = 1e-6
+# a CAD frame whose rotation block deviates more than this from a rotation
+# is scaled or sheared, not just carrying float drift
+RIGID_TOLERANCE = 1e-6
+# a direction shorter than this has no usable direction
+_MIN_NORM = 1e-12
+
+
+class VariantError(ValueError):
+    """A variant that cannot be built: bad settings or an unresolvable plan."""
+
+
+# --------------------------------------------------------------- schema
+@dataclass
+class JointSpec:
+    """Settings for the boundary joint into one variant link."""
+
+    source: str | None = None
+    type: str | None = None
+    lower: float | None = None
+    upper: float | None = None
+    effort: float | None = None
+    velocity: float | None = None
+    axis: list | None = None
+    axis_reference: str | None = None
+
+
+@dataclass
+class LinkSpec:
+    """Settings for one variant link."""
+
+    parent: str | None = None
+    origin: tuple | None = None          # (kind, name) with kind in ORIGIN_KINDS
+    joint: JointSpec | None = None
+
+
+@dataclass
+class VariantSpec:
+    """A parsed ``variants:`` entry."""
+
+    name: str
+    default: str = DEFAULT_MODE
+    subassemblies: dict = field(default_factory=dict)
+    links: dict = field(default_factory=dict)
+    drop_joints: list = field(default_factory=list)
+
+
+def _where(name, *path):
+    return "variants." + ".".join([str(name), *[str(p) for p in path]])
+
+
+def _require_map(value, where):
+    if value is None:
+        return {}
+    if not isinstance(value, dict):
+        raise VariantError(f"{where} must be a mapping")
+    return value
+
+
+def _check_keys(raw, allowed, where):
+    unknown = sorted(str(k) for k in raw if k not in allowed)
+    if unknown:
+        raise VariantError(f"{where}: unknown key(s) {unknown}; "
+                           f"use {list(allowed)}")
+
+
+def _number(value, where):
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        raise VariantError(f"{where} must be a number")
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        raise VariantError(f"{where} must be a number") from None
+
+
+def _parse_mode(value, where):
+    # YAML reads a bare `off`/`no` as False; modes are words, never booleans
+    mode = str(value).strip() if value is not None else ""
+    if mode not in MODES:
+        raise VariantError(f"{where} must be one of {list(MODES)}, "
+                           f"not {value!r}")
+    return mode
+
+
+def _parse_origin(raw, where):
+    if raw is None:
+        return None
+    if not isinstance(raw, dict) or len(raw) != 1:
+        raise VariantError(
+            f"{where} must be a mapping with exactly one of "
+            f"{list(ORIGIN_KINDS)}")
+    kind, name = next(iter(raw.items()))
+    if kind not in ORIGIN_KINDS:
+        raise VariantError(f"{where}: unknown origin kind {kind!r}; "
+                           f"use one of {list(ORIGIN_KINDS)}")
+    if not name:
+        raise VariantError(f"{where}.{kind} needs a name")
+    return (str(kind), str(name))
+
+
+def _parse_joint(raw, where):
+    if raw is None:
+        return None
+    raw = _require_map(raw, where)
+    _check_keys(raw, _JOINT_KEYS, where)
+    jtype = raw.get("type")
+    if jtype is not None and jtype not in JOINT_TYPES:
+        raise VariantError(f"{where}.type must be one of {list(JOINT_TYPES)}, "
+                           f"not {jtype!r}")
+    axis = raw.get("axis")
+    if axis is not None:
+        if not isinstance(axis, (list, tuple)) or len(axis) != 3:
+            raise VariantError(f"{where}.axis must be [x, y, z]")
+        axis = [_number(v, f"{where}.axis") for v in axis]
+        if float(np.linalg.norm(axis)) <= _MIN_NORM:
+            raise VariantError(f"{where}.axis has no direction")
+    if axis is not None and raw.get("axis_reference"):
+        raise VariantError(f"{where}: set axis or axis_reference, not both")
+    spec = JointSpec(
+        source=str(raw["source"]) if raw.get("source") else None,
+        type=jtype,
+        lower=_number(raw.get("lower"), f"{where}.lower"),
+        upper=_number(raw.get("upper"), f"{where}.upper"),
+        effort=_number(raw.get("effort"), f"{where}.effort"),
+        velocity=_number(raw.get("velocity"), f"{where}.velocity"),
+        axis=axis,
+        axis_reference=(str(raw["axis_reference"])
+                        if raw.get("axis_reference") else None))
+    if (spec.lower is not None and spec.upper is not None
+            and spec.lower > spec.upper):
+        raise VariantError(f"{where}: lower {spec.lower:g} is above "
+                           f"upper {spec.upper:g}")
+    return spec
+
+
+def parse_variant(name, raw):
+    """Validate one ``variants:`` entry.
+
+    Parameters
+    ----------
+    name : str
+        The variant name (the key under ``variants:``).
+    raw : dict or None
+        Its settings as loaded from YAML.
+
+    Returns
+    -------
+    VariantSpec
+
+    Raises
+    ------
+    VariantError
+        On any malformed setting.
+    """
+    name = str(name)
+    if not name:
+        raise VariantError("a variant needs a name")
+    raw = _require_map(raw, _where(name))
+    _check_keys(raw, _VARIANT_KEYS, _where(name))
+    spec = VariantSpec(name=name)
+    if raw.get("default") is not None:
+        spec.default = _parse_mode(raw["default"], _where(name, "default"))
+    subs = _require_map(raw.get("subassemblies"), _where(name, "subassemblies"))
+    for sub, mode in subs.items():
+        spec.subassemblies[str(sub)] = _parse_mode(
+            mode, _where(name, "subassemblies", sub))
+    links = _require_map(raw.get("links"), _where(name, "links"))
+    for link, lraw in links.items():
+        where = _where(name, "links", link)
+        lraw = _require_map(lraw, where)
+        _check_keys(lraw, _LINK_KEYS, where)
+        spec.links[str(link)] = LinkSpec(
+            parent=str(lraw["parent"]) if lraw.get("parent") else None,
+            origin=_parse_origin(lraw.get("origin"), where + ".origin"),
+            joint=_parse_joint(lraw.get("joint"), where + ".joint"))
+    drops = raw.get("drop_joints") or []
+    if not isinstance(drops, list):
+        raise VariantError(f"{_where(name, 'drop_joints')} must be a list")
+    spec.drop_joints = [str(x) for x in drops if x is not None]
+    return spec
+
+
+def unparse_variant(spec):
+    """The ``variants:`` entry (a plain dict) for ``spec``, minimal form."""
+    out = {}
+    if spec.default != DEFAULT_MODE:
+        out["default"] = spec.default
+    if spec.subassemblies:
+        out["subassemblies"] = dict(spec.subassemblies)
+    links = {}
+    for link, ls in spec.links.items():
+        entry = {}
+        if ls.parent:
+            entry["parent"] = ls.parent
+        if ls.origin:
+            entry["origin"] = {ls.origin[0]: ls.origin[1]}
+        if ls.joint is not None:
+            joint = {k: getattr(ls.joint, k) for k in _JOINT_KEYS
+                     if getattr(ls.joint, k) is not None}
+            if joint:
+                entry["joint"] = joint
+        if entry:
+            links[link] = entry
+    if links:
+        out["links"] = links
+    if spec.drop_joints:
+        out["drop_joints"] = list(spec.drop_joints)
+    return out
+
+
+def has_legacy_keys(config):
+    """True when ``config`` carries any deprecated top-level sub-assembly key."""
+    return isinstance(config, dict) and any(
+        config.get(k) is not None for k in LEGACY_KEYS)
+
+
+def variant_names(config):
+    """Names of the variants ``config`` defines, in file order.
+
+    A config that still uses the deprecated top-level sub-assembly keys has
+    one more, :data:`LEGACY_VARIANT_NAME`, unless ``variants:`` already
+    defines it.
+    """
+    if not isinstance(config, dict):
+        return []
+    raw = _require_map(config.get(VARIANTS_KEY), VARIANTS_KEY)
+    names = [str(k) for k in raw]
+    if has_legacy_keys(config) and LEGACY_VARIANT_NAME not in names:
+        names.append(LEGACY_VARIANT_NAME)
+    return names
+
+
+def _split_edge(edge, known_links):
+    """``parent__child`` -> (parent, child) using the known link names; link
+    names contain ``__`` themselves, so only a split into two known names
+    counts."""
+    parts = str(edge).split("__")
+    for i in range(1, len(parts)):
+        parent = "__".join(parts[:i])
+        child = "__".join(parts[i:])
+        if parent in known_links and child in known_links:
+            return parent, child
+    return None
+
+
+def migrate_legacy(config, graph, known_links=()):
+    """The ``variants:`` entry equivalent to the deprecated top-level keys.
+
+    Parameters
+    ----------
+    config : dict
+        A joint config carrying some of :data:`LEGACY_KEYS`.
+    graph : GraphState
+        The CAD graph: the old keys fell back to the top-level ``expand:`` /
+        ``no_expand:`` substring lists for sub-assemblies they did not name,
+        which is resolved here into explicit per-instance modes.
+    known_links : iterable of str
+        Link names of the expanded model and of the sub-assembly links, used
+        to split the old ``parent__child`` edge keys.
+
+    Returns
+    -------
+    dict
+        Raw settings for a :data:`LEGACY_VARIANT_NAME` variant.
+    """
+    known = set(known_links)
+    subs = {}
+    for c in getattr(graph, "components", None) or []:
+        if getattr(c, "is_subassembly", False) and c.part_path:
+            subs[c.name] = c.link_name
+            known.add(c.link_name)
+    modes = {str(k): str(v) for k, v in
+             (config.get("subassembly_modes") or {}).items()
+             if str(v) in MODES}
+    expand = [str(x).lower() for x in config.get("expand") or []]
+    no_expand = [str(x).lower() for x in config.get("no_expand") or []]
+    for name in subs:
+        if name in modes:
+            continue
+        low = name.lower()
+        if any(s in low for s in no_expand):
+            continue                        # same as the default
+        if any(s in low for s in expand):
+            modes[name] = "expand"
+    links = {}
+
+    def entry(link):
+        return links.setdefault(link, {})
+
+    for name, parent in (config.get("subassembly_parent_overrides")
+                         or {}).items():
+        if parent and name in subs:
+            entry(subs[name])["parent"] = str(parent)
+    sources = config.get("subassembly_frame_sources") or {}
+    frame_names = config.get("subassembly_frame_names") or {}
+    for name, origin in (config.get("subassembly_origin_links") or {}).items():
+        if origin and name in subs and not sources.get(name):
+            entry(subs[name])["origin"] = {"link": str(origin)}
+    kind_of = {"subassembly_coordinate_system": "subassembly_coordinate_system",
+               "top_level_coordinate_system": "coordinate_system"}
+    for name, source in sources.items():
+        kind = kind_of.get(str(source))
+        frame = frame_names.get(name)
+        if kind and frame and name in subs:
+            entry(subs[name])["origin"] = {kind: str(frame)}
+    renamed = {str(v): str(k) for k, v in
+               (config.get("joint_names") or {}).items()}
+
+    def internal(joint):
+        return renamed.get(str(joint), str(joint))
+
+    for name, joint in (config.get("subassembly_driver_joints")
+                        or {}).items():
+        if joint and name in subs:
+            entry(subs[name]).setdefault("joint", {})["source"] = \
+                internal(joint)
+    for edge, joint in (config.get("collapsed_driver_joints") or {}).items():
+        pair = _split_edge(edge, known)
+        if joint and pair:
+            entry(pair[1]).setdefault("joint", {})["source"] = internal(joint)
+    axis_sources = config.get("collapsed_joint_axis_sources") or {}
+    axis_names = config.get("collapsed_joint_axis_names") or {}
+    for edge, source in axis_sources.items():
+        pair = _split_edge(edge, known)
+        axis = axis_names.get(edge)
+        if str(source) == "top_level_reference_axis" and axis and pair:
+            entry(pair[1]).setdefault("joint", {})["axis_reference"] = \
+                str(axis)
+    out = {}
+    if modes:
+        out["subassemblies"] = modes
+    if links:
+        out["links"] = links
+    drops = [internal(x) for x in
+             config.get("subassembly_cycle_break_joints") or [] if x]
+    if drops:
+        out["drop_joints"] = drops
+    return out
+
+
+def variant_spec(config, name, graph=None, known_links=()):
+    """The parsed settings of variant ``name`` in ``config``.
+
+    The deprecated top-level sub-assembly keys are read as the variant
+    :data:`LEGACY_VARIANT_NAME` (with a one-line deprecation warning) when
+    ``variants:`` does not define that name itself.
+
+    Raises
+    ------
+    VariantError
+        When ``config`` defines no variant ``name`` or its settings are
+        malformed.
+    """
+    config = config if isinstance(config, dict) else {}
+    raw = _require_map(config.get(VARIANTS_KEY), VARIANTS_KEY)
+    if name in raw:
+        if name == LEGACY_VARIANT_NAME and has_legacy_keys(config):
+            warnings.warn(
+                "joints.yaml: the top-level sub-assembly keys are ignored "
+                f"because variants.{name} is defined", FutureWarning,
+                stacklevel=2)
+        return parse_variant(name, raw[name])
+    if name == LEGACY_VARIANT_NAME and has_legacy_keys(config):
+        if graph is None:
+            raise VariantError(
+                "reading the deprecated sub-assembly keys needs the CAD graph")
+        present = [k for k in LEGACY_KEYS if config.get(k) is not None]
+        warnings.warn(
+            f"joints.yaml: {', '.join(present)} are deprecated; read as "
+            f"variants.{LEGACY_VARIANT_NAME} (the editor saves that form)",
+            FutureWarning, stacklevel=2)
+        return parse_variant(name, migrate_legacy(config, graph, known_links))
+    known = variant_names(config)
+    raise VariantError(f"no variant {name!r} in the joint config; "
+                       f"it defines {known}")
+
+
+# --------------------------------------------------------------- grouping
+def subassembly_rows(graph, spec, config=None):
+    """Which top-level CAD sub-assemblies the variant collapses, and why.
+
+    Returns
+    -------
+    list of dict
+        One row per sub-assembly instance, sorted by name, with ``name``,
+        ``link_name``, ``path``, ``children``, ``internal_edges``,
+        ``movable``, ``mode`` (effective), ``mode_source`` (``saved`` |
+        ``default``), ``collapsed`` and ``reason``.
+    """
+    from .model import _subgraph_is_movable, observed_turning_pairs
+
+    config = config if isinstance(config, dict) else {}
+    subs = getattr(graph, "subassemblies", None) or {}
+    fasteners = (config.get("fastener"), config.get("not_fastener"))
+    turning = observed_turning_pairs(graph, fasteners) if subs else {}
+    names = {c.name for c in getattr(graph, "components", None) or []
+             if getattr(c, "is_subassembly", False) and c.part_path}
+    unknown = sorted(set(spec.subassemblies) - names)
+    if unknown:
+        raise VariantError(
+            f"{_where(spec.name, 'subassemblies')}: no CAD sub-assembly "
+            f"named {unknown}; the assembly has {sorted(names)}")
+    out = []
+    for c in getattr(graph, "components", None) or []:
+        if c.name not in names:
+            continue
+        sub = subs.get(c.part_path)
+        mode = spec.subassemblies.get(c.name)
+        source = "saved" if mode else "default"
+        mode = mode or spec.default
+        movable = bool(sub and _subgraph_is_movable(
+            sub, subs, turning=turning, part_path=c.part_path,
+            fasteners=fasteners))
+        if mode == "no_expand":
+            collapsed, reason = True, "one link (no_expand)"
+        elif mode == "expand":
+            collapsed, reason = False, "expanded (expand)"
+        elif movable:
+            collapsed, reason = False, "expanded (auto: moves inside)"
+        else:
+            collapsed, reason = True, "one link (auto: rigid inside)"
+        out.append({
+            "name": c.name, "link_name": c.link_name, "path": c.part_path,
+            "children": len(sub.components) if sub else 0,
+            "internal_edges": len(sub.edges) if sub else 0,
+            "movable": movable, "mode": mode, "mode_source": source,
+            "collapsed": collapsed, "reason": reason,
+        })
+    out.sort(key=lambda r: r["name"])
+    return out
+
+
+def expanded_config(config):
+    """``config`` with every sub-assembly expanded (the variant's source)."""
+    cfg = dict(config) if isinstance(config, dict) else {}
+    cfg["expand"] = [""]            # substring of every name
+    cfg["no_expand"] = []
+    return cfg
+
+
+def expanded_model(graph, config=None, meshes_dir=None):
+    """The model with every CAD sub-assembly expanded."""
+    from .model import build_model
+
+    return build_model(graph, config=expanded_config(config),
+                       meshes_dir=meshes_dir)
+
+
+def _pose_matrix(xyz, rpy):
+    """4x4 from a URDF ``xyz`` / ``rpy`` pair."""
+    M = rpy2homogeneous(*[float(v) for v in rpy])
+    M[:3, 3] = [float(v) for v in xyz]
+    return M
+
+
+def _visual_matrix(comp):
+    return _pose_matrix(comp.visual_xyz, comp.visual_rpy)
+
+
+def _rigid(M, what):
+    M = np.array(M, float).reshape(4, 4)
+    R = orthonormalize_rotation_matrix(M[:3, :3])
+    if np.abs(R - M[:3, :3]).max() > RIGID_TOLERANCE:
+        raise VariantError(f"{what} is not a rigid transform (its rotation "
+                           f"block is scaled or sheared)")
+    M[:3, :3] = R
+    return M
+
+
+def link_frames(model):
+    """World (CAD assembly) frame of every link at the zero joint position.
+
+    The base link's frame comes from its component (assembly pose and mesh
+    origin); every other frame follows from the joint origins, so the frames
+    are exactly the ones the written URDF describes.
+    """
+    comps = {c.link_name: c for c in model.components}
+    base = comps[model.base_link]
+    frames = {model.base_link:
+              base.world @ np.linalg.inv(_visual_matrix(base))}
+    children = {}
+    for j in model.joints:
+        children.setdefault(j.parent, []).append(j)
+    stack = [model.base_link]
+    while stack:
+        link = stack.pop()
+        for j in children.get(link, ()):
+            frames[j.child] = frames[link] @ _pose_matrix(j.xyz, j.rpy)
+            stack.append(j.child)
+    return frames
+
+
+def _subtree(start, children):
+    seen, stack = [], [start]
+    while stack:
+        link = stack.pop()
+        seen.append(link)
+        stack.extend(j.child for j in children.get(link, ()))
+    return seen
+
+
+def _tree_order(model, children):
+    """Joints in breadth-first order from the base link."""
+    out, queue = [], [model.base_link]
+    while queue:
+        link = queue.pop(0)
+        for j in children.get(link, ()):
+            out.append(j)
+            queue.append(j.child)
+    return out
+
+
+# --------------------------------------------------------------- plan
+@dataclass
+class VariantPlan:
+    """How the expanded model's links map onto a variant's links.
+
+    ``group_of`` maps every expanded link to its variant link; ``groups``
+    holds, per variant link, ``members`` (expanded links), ``subassembly``
+    (the collapsed CAD instance name, or None), ``entry`` (the member the
+    boundary joint enters) and ``candidates`` (expanded joints that could be
+    the boundary joint).  ``boundary`` maps a variant link to its boundary
+    joint's expanded name, ``promoted`` lists the variant links whose
+    boundary joint was taken from inside the parent group, ``cut`` lists
+    joints left out because another joint enters the same link, and
+    ``frames`` holds each variant link's world frame.  ``issues`` are dicts
+    with ``severity`` (``error`` | ``warning`` | ``info``), ``code`` and
+    ``message``; any error makes the plan unbuildable.
+    """
+
+    spec: VariantSpec
+    base_link: str
+    group_of: dict
+    groups: dict
+    boundary: dict = field(default_factory=dict)
+    promoted: dict = field(default_factory=dict)
+    cut: list = field(default_factory=list)
+    dropped: list = field(default_factory=list)
+    frames: dict = field(default_factory=dict)
+    link_world: dict = field(default_factory=dict)
+    origins: dict = field(default_factory=dict)
+    joints: dict = field(default_factory=dict)
+    issues: list = field(default_factory=list)
+    rows: list = field(default_factory=list)
+
+    @property
+    def ok(self):
+        return not any(i["severity"] == "error" for i in self.issues)
+
+    def errors(self):
+        return [i for i in self.issues if i["severity"] == "error"]
+
+
+def _issue(plan, severity, code, message, **extra):
+    plan.issues.append({"severity": severity, "code": code,
+                        "message": message, **extra})
+
+
+def plan_variant(model, graph, spec, config=None):
+    """Plan variant ``spec`` on the expanded ``model``.
+
+    Parameters
+    ----------
+    model : RobotModel
+        Built with every sub-assembly expanded (:func:`expanded_model`).
+    graph : GraphState
+        The CAD graph (sub-assembly instances, coordinate systems, axes).
+    spec : VariantSpec
+        The variant settings.
+    config : dict, optional
+        The joint config (fastener rules for ``auto``).
+
+    Returns
+    -------
+    VariantPlan
+        Never raises for an unresolvable tree: the problems are listed in
+        ``plan.issues`` so an editor can show them.  Malformed names in the
+        settings are issues too.
+    """
+    rows = subassembly_rows(graph, spec, config)
+    links = [c.link_name for c in model.components]
+    comp_by_link = {c.link_name: c for c in model.components}
+    group_of = {link: link for link in links}
+    groups = {}
+    for row in rows:
+        if not row["collapsed"]:
+            continue
+        prefix = row["name"] + "/"
+        members = [c.link_name for c in model.components
+                   if c.name.startswith(prefix)]
+        if not members:
+            continue
+        name = row["link_name"]
+        if name in group_of and group_of[name] == name and name not in members:
+            raise VariantError(
+                f"variant link {name!r} (sub-assembly {row['name']!r}) "
+                f"clashes with a link of the expanded model")
+        groups[name] = {"subassembly": row["name"], "members": members}
+        for m in members:
+            group_of[m] = name
+    for link in links:
+        if group_of[link] == link:
+            groups[link] = {"subassembly": None, "members": [link]}
+    plan = VariantPlan(spec=spec, base_link=group_of[model.base_link],
+                       group_of=group_of, groups=groups, rows=rows)
+
+    joints = {j.name: j for j in model.joints}
+    children = {}
+    parent_joint = {}
+    for j in model.joints:
+        children.setdefault(j.parent, []).append(j)
+        parent_joint[j.child] = j
+    order = _tree_order(model, children)
+
+    for name in spec.drop_joints:
+        if name in joints:
+            plan.dropped.append(name)
+        else:
+            _issue(plan, "error", "unknown_drop_joint",
+                   f"drop_joints names {name!r}, which is no joint of the "
+                   "expanded model", joint=name)
+    dropped = set(plan.dropped)
+    for link in spec.links:
+        if link not in groups:
+            _issue(plan, "error", "unknown_link",
+                   f"settings for {link!r}, which is no link of this "
+                   "variant", link=link)
+
+    def crossing_into(g):
+        return [j for j in order if j.name not in dropped
+                and group_of[j.child] == g and group_of[j.parent] != g]
+
+    def drivers_above(j):
+        """Movable joints above ``j`` inside its parent group, nearest first."""
+        group = group_of[j.parent]
+        out, link = [], j.parent
+        while link in parent_joint:
+            up = parent_joint[link]
+            if up.name in dropped or group_of[up.parent] != group:
+                break
+            if up.jtype in MOVABLE:
+                out.append(up)
+            link = up.parent
+        return out
+
+    def carries(driver, g):
+        """Mount joints into ``g`` hanging below ``driver`` in its group."""
+        group = group_of[driver.child]
+        below = {x for x in _subtree(driver.child, children)
+                 if group_of[x] == group}
+        return [j for j in crossing_into(g) if j.parent in below]
+
+    def promote(driver, g):
+        group = group_of[driver.child]
+        for x in _subtree(driver.child, children):
+            if group_of[x] == group:
+                group_of[x] = g
+                groups[group]["members"].remove(x)
+                groups[g]["members"].append(x)
+        plan.promoted[g] = driver.name
+
+    # candidates for the editor: crossing joints and the movable joints that
+    # could drive a mount, before anything moves between groups
+    for g in groups:
+        cands = []
+        for j in crossing_into(g):
+            cands.append(j.name)
+            if j.jtype not in MOVABLE:
+                cands.extend(d.name for d in drivers_above(j))
+        groups[g]["candidates"] = list(dict.fromkeys(cands))
+
+    # explicit boundary joints first: they decide which parts move
+    for g in sorted(spec.links):
+        js = spec.links[g].joint
+        if g not in groups or js is None or not js.source:
+            continue
+        s = joints.get(js.source)
+        if s is None:
+            _issue(plan, "error", "unknown_boundary_joint",
+                   f"{g}: boundary joint {js.source!r} is no joint of the "
+                   "expanded model", link=g, joint=js.source)
+            continue
+        if s.name in dropped:
+            _issue(plan, "error", "dropped_boundary_joint",
+                   f"{g}: boundary joint {s.name!r} is also in drop_joints",
+                   link=g, joint=s.name)
+            continue
+        a, b = group_of[s.parent], group_of[s.child]
+        if b == g and a != g:
+            continue
+        if a == b and a != g and carries(s, g):
+            promote(s, g)
+            continue
+        _issue(plan, "error", "invalid_boundary_joint",
+               f"{g}: {s.name!r} neither enters {g} nor carries a mount of "
+               f"{g} inside its parent", link=g, joint=s.name)
+
+    # a boundary crossed only by rigid mounts takes the movable joint that
+    # drives the mount from inside the parent group
+    explicit = {g for g, ls in spec.links.items()
+                if ls.joint is not None and ls.joint.source}
+    for j in order:
+        a, b = group_of[j.parent], group_of[j.child]
+        if (a == b or j.name in dropped or b in explicit
+                or b == plan.base_link or j.jtype in MOVABLE):
+            continue
+        ls = spec.links.get(b)
+        if ls is not None and ls.parent and ls.parent != a:
+            continue
+        crossing = [k for k in crossing_into(b) if group_of[k.parent] == a]
+        if any(k.jtype in MOVABLE for k in crossing):
+            continue
+        above = drivers_above(j)
+        if above:
+            promote(above[0], b)
+
+    # one boundary joint per variant link
+    for g in groups:
+        incoming = crossing_into(g)
+        if g == plan.base_link:
+            for k in incoming:
+                plan.cut.append(k.name)
+                if k.jtype in MOVABLE:
+                    _issue(plan, "error", "cycle",
+                           f"{k.name!r} ({k.jtype}) enters the root link "
+                           f"{g}; list it in drop_joints",
+                           link=g, candidates=[k.name])
+                else:
+                    _issue(plan, "info", "cut_into_root",
+                           f"fixed joint {k.name!r} into the root link {g} "
+                           "is left out", link=g, joint=k.name)
+            groups[g]["entry"] = model.base_link
+            ls = spec.links.get(g)
+            if ls is not None and (ls.parent or ls.joint is not None):
+                _issue(plan, "error", "root_link_joint",
+                       f"{g} is the root link: it has no parent or "
+                       "boundary joint to set", link=g)
+            continue
+        ls = spec.links.get(g) or LinkSpec()
+        chosen = None
+        if ls.joint is not None and ls.joint.source:
+            chosen = next((k for k in incoming
+                           if k.name == ls.joint.source), None)
+            if chosen is None:
+                chosen = next((k for k in incoming
+                               if k.name == plan.promoted.get(g)), None)
+            if chosen is None:
+                continue                        # reported above
+        else:
+            cands = incoming
+            if ls.parent:
+                cands = [k for k in incoming
+                         if group_of[k.parent] == ls.parent]
+                if not cands:
+                    _issue(plan, "error", "stale_parent",
+                           f"{g}: parent {ls.parent!r} is no parent "
+                           "candidate", link=g, parent=ls.parent,
+                           parents=sorted({group_of[k.parent]
+                                           for k in incoming}))
+                    continue
+            if not cands:
+                _issue(plan, "error", "unreachable_links",
+                       f"{g} is not reachable from {plan.base_link}",
+                       link=g, links=[g])
+                continue
+            parents = sorted({group_of[k.parent] for k in cands})
+            if len(cands) == 1 or (
+                    len(parents) == 1
+                    and all(k.jtype not in MOVABLE for k in cands)):
+                chosen = cands[0]
+            else:
+                _issue(plan, "error",
+                       "multiple_parents" if len(parents) > 1
+                       else "ambiguous_boundary",
+                       f"{g} is entered by {len(cands)} joints "
+                       f"({', '.join(k.name for k in cands)}); choose its "
+                       "parent or boundary joint",
+                       link=g, parents=parents,
+                       candidates=[k.name for k in cands])
+                continue
+        plan.boundary[g] = chosen.name
+        groups[g]["entry"] = chosen.child
+        for k in incoming:
+            if k is not chosen:
+                plan.cut.append(k.name)
+                _issue(plan, "warning" if k.jtype in MOVABLE else "info",
+                       "cut", f"{k.name!r} ({k.jtype}) into {g} is left out; "
+                       f"{chosen.name!r} is its boundary joint",
+                       link=g, joint=k.name)
+    if not plan.ok:
+        return plan
+
+    # the boundary joints must form one tree rooted at the base link
+    parent_of = {g: group_of[joints[n].parent] for g, n in plan.boundary.items()}
+    reported = set()
+    for g in parent_of:
+        path, node = [], g
+        while node in parent_of and node not in path:
+            path.append(node)
+            node = parent_of[node]
+        if node in path and node not in reported:
+            loop = path[path.index(node):]
+            reported.update(loop)
+            _issue(plan, "error", "cycle",
+                   f"the boundary joints of {', '.join(loop)} form a loop; "
+                   "choose another boundary joint or drop one",
+                   links=loop, candidates=[plan.boundary[x] for x in loop])
+    if not plan.ok:
+        return plan
+
+    _plan_frames(plan, model, graph, comp_by_link)
+    if plan.ok:
+        _plan_joints(plan, model, graph, joints)
+    return plan
+
+
+def _instance(graph, name):
+    return next((c for c in getattr(graph, "components", None) or []
+                 if c.name == name), None)
+
+
+def _plan_frames(plan, model, graph, comp_by_link):
+    W = link_frames(model)
+    plan.link_world = W
+    top = {f.name: f for f in getattr(graph, "coordinate_systems", None) or []}
+    subs = getattr(graph, "subassemblies", None) or {}
+    for g, info in plan.groups.items():
+        ls = plan.spec.links.get(g) or LinkSpec()
+        entry = info["entry"]
+        origin = ls.origin
+        if origin is None:
+            plan.frames[g] = W[entry]
+            plan.origins[g] = ("link", entry, "auto")
+            continue
+        kind, name = origin
+        if kind == "link":
+            if name not in info["members"]:
+                _issue(plan, "error", "invalid_origin_link",
+                       f"{g}: origin link {name!r} is not one of its links",
+                       link=g, origin_link=name)
+                continue
+            plan.frames[g] = W[name]
+        elif kind == "subassembly_coordinate_system":
+            inst = _instance(graph, info["subassembly"] or "")
+            sub = subs.get(inst.part_path) if inst is not None else None
+            frame = next((f for f in (getattr(sub, "coordinate_systems", None)
+                                      or []) if f.name == name), None)
+            if frame is None:
+                _issue(plan, "error", "unresolved_coordinate_frame",
+                       f"{g}: no coordinate system {name!r} in its "
+                       "sub-assembly", link=g, frame_name=name)
+                continue
+            plan.frames[g] = _rigid(
+                inst.world_matrix() @ frame.document_from_frame_matrix(),
+                f"coordinate system {name!r}")
+        else:
+            frame = top.get(name)
+            if frame is None:
+                _issue(plan, "error", "unresolved_coordinate_frame",
+                       f"{g}: no top-level coordinate system {name!r}",
+                       link=g, frame_name=name)
+                continue
+            plan.frames[g] = _rigid(frame.document_from_frame_matrix(),
+                                    f"coordinate system {name!r}")
+        plan.origins[g] = (kind, name, "manual")
+
+
+def _distance_to_line(point, line_point, direction):
+    d = np.asarray(direction, float) / np.linalg.norm(direction)
+    v = np.asarray(point, float) - np.asarray(line_point, float)
+    return float(np.linalg.norm(v - d * float(v @ d)))
+
+
+def _plan_joints(plan, model, graph, joints):
+    """Type, axis and limits of every boundary joint, in variant frames."""
+    W = plan.link_world
+    axes = {a.name: a for a in getattr(graph, "reference_axes", None) or []}
+    for g, name in plan.boundary.items():
+        src = joints[name]
+        ls = plan.spec.links.get(g) or LinkSpec()
+        js = ls.joint or JointSpec()
+        jtype = js.type or src.jtype
+        F = plan.frames[g]
+        out = {"source": name, "type": jtype, "axis": None,
+               "lower": None, "upper": None, "effort": None,
+               "velocity": None, "axis_source": None}
+        plan.joints[g] = out
+        if jtype not in MOVABLE:
+            continue
+        line = None
+        if js.axis_reference:
+            ref = axes.get(js.axis_reference)
+            if ref is None:
+                _issue(plan, "error", "unresolved_reference_axis",
+                       f"{g}: no top-level reference axis "
+                       f"{js.axis_reference!r}", link=g,
+                       axis_name=js.axis_reference)
+                continue
+            direction = np.asarray(ref.document_direction, float)
+            line = np.asarray(ref.document_point, float)
+            out["axis_source"] = ("reference_axis", js.axis_reference)
+        elif js.axis is not None:
+            direction = F[:3, :3] @ np.asarray(js.axis, float)
+            out["axis_source"] = ("axis", None)
+        elif src.jtype in MOVABLE and src.axis is not None:
+            direction = W[src.child][:3, :3] @ np.asarray(src.axis, float)
+            line = W[src.child][:3, 3]
+            out["axis_source"] = ("joint", name)
+        else:
+            _issue(plan, "error", "missing_axis",
+                   f"{g}: a {jtype} joint from the {src.jtype} joint "
+                   f"{name!r} needs axis_reference or axis",
+                   link=g, joint=name)
+            continue
+        norm = float(np.linalg.norm(direction))
+        if norm <= _MIN_NORM:
+            _issue(plan, "error", "unresolved_reference_axis",
+                   f"{g}: the joint axis has no direction", link=g)
+            continue
+        direction = direction / norm
+        if jtype in _ROTARY and line is not None:
+            off = _distance_to_line(F[:3, 3], line, direction)
+            if off > ON_AXIS_TOLERANCE:
+                _issue(plan, "error", "origin_off_axis",
+                       f"{g}: its origin is {off * 1000:.3f} mm off the axis "
+                       f"of {jtype} joint {name!r}; pick an origin on the "
+                       "axis", link=g, joint=name, distance=off)
+                continue
+        out["axis"] = [float(x) for x in F[:3, :3].T @ direction]
+        same = src.jtype == jtype
+        for key in ("lower", "upper", "effort", "velocity"):
+            value = getattr(js, key)
+            if value is None and (same or key in ("effort", "velocity")) \
+                    and src.jtype in MOVABLE:
+                value = getattr(src, key)
+            out[key] = value
+        if jtype in _LIMITED and (out["lower"] is None
+                                  or out["upper"] is None):
+            _issue(plan, "error", "missing_limits",
+                   f"{g}: a {jtype} joint needs lower and upper limits",
+                   link=g, joint=name)
+        if jtype == "continuous":
+            out["lower"] = out["upper"] = None
+
+
+# --------------------------------------------------------------- model
+def _carrier(plan, model, g, comp_by_link):
+    """The member whose component becomes the variant link."""
+    info = plan.groups[g]
+    if g in info["members"]:
+        return g                # a link that grew keeps its own component
+    order = [info["entry"]] + [m for m in info["members"]
+                               if m != info["entry"]]
+    for m in order:
+        c = comp_by_link[m]
+        if not (c.mass_only or c.frame_only):
+            return m
+    return info["entry"]
+
+
+def variant_model(model, plan, name=None):
+    """The variant as a :class:`RobotModel` every exporter accepts.
+
+    Each variant link is one component (the *carrier*) placed in the variant
+    link's frame; the group's other members hang from it on fixed joints and
+    are listed in ``lumped_links``, which the URDF writer folds into the
+    carrier with ``merge_fixed_links`` (combining visuals, collisions and
+    inertials).
+
+    Raises
+    ------
+    VariantError
+        When the plan has errors.
+    """
+    from .model import RobotModel
+
+    if not plan.ok:
+        raise VariantError(
+            f"variant {plan.spec.name!r} cannot be built:\n  - "
+            + "\n  - ".join(i["message"] for i in plan.errors()))
+    W = plan.link_world
+    comp_by_link = {c.link_name: c for c in model.components}
+    carrier = {g: _carrier(plan, model, g, comp_by_link) for g in plan.groups}
+    comps, joints, lumped = [], [], []
+    for c in model.components:
+        g = plan.group_of[c.link_name]
+        F = plan.frames[g]
+        if carrier[g] != c.link_name:
+            comps.append(copy.deepcopy(c))
+            continue
+        nc = copy.deepcopy(c)
+        nc.link_name = g
+        if len(plan.groups[g]["members"]) > 1:
+            nc.mass_only = False        # a whole link, never folded away
+        # re-express the mesh (and everything placed by it) in the new frame
+        T = np.linalg.inv(F) @ W[c.link_name]
+        if not np.allclose(T, np.eye(4)):
+            nc.visual_xyz, nc.visual_rpy = matrix_to_xyz_rpy(
+                T @ _visual_matrix(c))
+            if c.inertial_override:
+                from skrobot.utils.inertia import transform_inertial
+
+                xyz, rpy = matrix_to_xyz_rpy(T)
+                info = transform_inertial(
+                    c.inertial_override["mass"], c.inertial_override["com"],
+                    c.inertial_override["inertia"], xyz, rpy)
+                nc.inertial_override = {k: info[k] for k in
+                                        ("mass", "com", "inertia")}
+        comps.append(nc)
+    names = {}
+    for g, info in plan.groups.items():
+        names[carrier[g]] = g
+        for m in info["members"]:
+            if m == carrier[g]:
+                continue
+            xyz, rpy = matrix_to_xyz_rpy(np.linalg.inv(plan.frames[g]) @ W[m])
+            joints.append(_fixed_joint(f"{g}__lump__{m}", g, m, xyz, rpy))
+            lumped.append(m)
+    movable = {plan.boundary[g] for g, j in plan.joints.items()
+               if j["type"] in MOVABLE}
+    for src in _tree_order(model, _children_of(model)):
+        g = plan.group_of[src.child]
+        if plan.boundary.get(g) != src.name:
+            continue
+        p = plan.group_of[src.parent]
+        spec = plan.joints[g]
+        xyz, rpy = matrix_to_xyz_rpy(
+            np.linalg.inv(plan.frames[p]) @ plan.frames[g])
+        mimic = src.mimic if spec["type"] in MOVABLE else None
+        if mimic and mimic.get("joint") not in movable:
+            print(f"      variant: {src.name} no longer mimics "
+                  f"{mimic.get('joint')!r}, which this variant freezes")
+            mimic = None
+        movable_src = src.jtype in MOVABLE and spec["type"] in MOVABLE
+        joints.append(replace(
+            src, parent=p, child=g, jtype=spec["type"],
+            xyz=list(xyz), rpy=list(rpy), axis=spec["axis"],
+            lower=spec["lower"], upper=spec["upper"],
+            effort=spec["effort"], velocity=spec["velocity"],
+            dynamics=src.dynamics if movable_src else None,
+            safety=src.safety if movable_src else None,
+            calibration=src.calibration if movable_src else None,
+            mimic=mimic, sw_axis_point=None, sw_axis_dir=None))
+    ports = []
+    for p in model.ports:
+        g = plan.group_of.get(p.parent_link, p.parent_link)
+        if g not in plan.frames:
+            ports.append(copy.deepcopy(p))
+            continue
+        T = (np.linalg.inv(plan.frames[g]) @ W[p.parent_link]
+             @ _pose_matrix(p.xyz, p.rpy))
+        xyz, rpy = matrix_to_xyz_rpy(T)
+        ports.append(replace(p, parent_link=g, xyz=list(xyz), rpy=list(rpy)))
+    for link in model.lumped_links:
+        if plan.group_of.get(link, link) == link and link not in lumped:
+            lumped.append(link)
+    if model.loop_closures:
+        print("      variant: the expanded model's closed-loop data is not "
+              "carried into the variant")
+    root_link_name = model.root_link_name
+    if root_link_name == model.base_link:
+        root_link_name = plan.base_link
+    return RobotModel(
+        name=name or model.name, components=comps, joints=joints,
+        base_link=plan.base_link, detected_edges=[], ports=ports,
+        root_link_name=root_link_name, loop_closures=None,
+        lumped_links=lumped)
+
+
+def _children_of(model):
+    children = {}
+    for j in model.joints:
+        children.setdefault(j.parent, []).append(j)
+    return children
+
+
+def _fixed_joint(name, parent, child, xyz, rpy):
+    from .model import Joint
+
+    return Joint(name=name, parent=parent, child=child, jtype="fixed",
+                 xyz=list(xyz), rpy=list(rpy))
+
+
+def build_variant(graph, config, name, meshes_dir=None, model=None):
+    """Plan and build variant ``name`` of the joint config ``config``.
+
+    Parameters
+    ----------
+    graph : GraphState
+    config : dict
+        The joint config (``variants:`` and the normal build's settings).
+    name : str
+        The variant to build.
+    meshes_dir : str, optional
+        Passed to the model build (``mirror_limbs:`` writes meshes there).
+    model : RobotModel, optional
+        An already built expanded model to reuse.
+
+    Returns
+    -------
+    (RobotModel, VariantPlan)
+
+    Raises
+    ------
+    VariantError
+        On an unknown variant, malformed settings or an unresolvable plan.
+    """
+    if model is None:
+        model = expanded_model(graph, config, meshes_dir=meshes_dir)
+    known = [c.link_name for c in model.components]
+    spec = variant_spec(config, name, graph=graph, known_links=known)
+    plan = plan_variant(model, graph, spec, config)
+    return variant_model(model, plan, name=f"{model.name}_{name}"), plan
