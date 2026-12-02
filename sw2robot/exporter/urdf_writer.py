@@ -356,11 +356,25 @@ def _port_xml(port, rn=lambda n: n, link_name=None, joint_name=None):
     ])
 
 
-def write_urdf(model, urdf_path, ros_pkg=None, density=None,
-               link_overrides=None, joint_overrides=None, world_link=False,
-               world_link_name="world", world_frame=None,
-               emitted_names=None):
-    """Write the URDF.  ``link_overrides`` / ``joint_overrides`` map a COMPONENT
+def write_urdf(model, urdf_path, **kwargs):
+    """Write :func:`render_urdf`'s URDF to ``urdf_path``; return the set of
+    emitted mass-only link names (see :func:`render_urdf`)."""
+    os.makedirs(os.path.dirname(urdf_path), exist_ok=True)
+    text, mass_only_links = render_urdf(model, urdf_path, **kwargs)
+    with open(urdf_path, "w", encoding="utf-8") as f:
+        f.write(text)
+    return mass_only_links
+
+
+def render_urdf(model, urdf_path, ros_pkg=None, density=None,
+                link_overrides=None, joint_overrides=None, world_link=False,
+                world_link_name="world", world_frame=None,
+                emitted_names=None):
+    """The URDF text of ``model`` as it would be written to ``urdf_path``
+    (which locates the package's meshes for the inertials; nothing is
+    written).  Returns ``(text, mass_only_links)``.
+
+    ``link_overrides`` / ``joint_overrides`` map a COMPONENT
     link name / joint name to a user-chosen display name (from the editor's
     rename feature); they are applied before safe_name + collision suffixing, so
     every reference (parent/child/mimic) follows automatically.  The root link
@@ -368,8 +382,7 @@ def write_urdf(model, urdf_path, ros_pkg=None, density=None,
 
     ``emitted_names``, when a dict, receives those final names:
     ``{"links": {component link name: URDF name}, "joints": {joint name: URDF
-    name}}`` -- the editor's collapsed preview finds model links/joints in a
-    written URDF by them.
+    name}}``.
 
     ``world_link`` adds a massless ``world`` link as the root, fixed to the
     base link at the base's ASSEMBLY pose, so the URDF's origin is the CAD
@@ -380,14 +393,14 @@ def write_urdf(model, urdf_path, ros_pkg=None, density=None,
     assembly-from-frame) places it at an assembly coordinate system instead
     of the assembly origin.
 
-    Returns the set of FINAL (emitted) link names that are mass-only -- the
-    export step folds these into their fixed parent.  write_urdf owns the name
-    sanitising, so it is the authoritative source of those names.
+    ``mass_only_links`` is the set of FINAL (emitted) link names that are
+    mass-only -- the export step folds these into their fixed parent.  The
+    writer owns the name sanitising, so it is the authoritative source of
+    those names.
 
     ``model.lumped_links`` (component link names) are folded into their
-    fixed parents before the file is written, so the URDF has one link per
+    fixed parents, so the URDF has one link per
     group of lumped components."""
-    os.makedirs(os.path.dirname(urdf_path), exist_ok=True)
     link_overrides = link_overrides or {}
     joint_overrides = joint_overrides or {}
     # The internal model keeps each component's own link name; the emitted URDF
@@ -482,9 +495,7 @@ def write_urdf(model, urdf_path, ros_pkg=None, density=None,
     if lumped:
         text = _fold_lumped_links(text, lumped)
         mass_only_links -= set(lumped)
-    with open(urdf_path, "w", encoding="utf-8") as f:
-        f.write(text)
-    return mass_only_links
+    return text, mass_only_links
 
 
 def _fold_lumped_links(text, lumped):

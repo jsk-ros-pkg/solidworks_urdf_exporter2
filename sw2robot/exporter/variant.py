@@ -489,11 +489,6 @@ def subassembly_rows(graph, spec, config=None):
     turning = observed_turning_pairs(graph, fasteners) if subs else {}
     names = {c.name for c in getattr(graph, "components", None) or []
              if getattr(c, "is_subassembly", False) and c.part_path}
-    unknown = sorted(set(spec.subassemblies) - names)
-    if unknown:
-        raise VariantError(
-            f"{_where(spec.name, 'subassemblies')}: no CAD sub-assembly "
-            f"named {unknown}; the assembly has {sorted(names)}")
     out = []
     for c in getattr(graph, "components", None) or []:
         if c.name not in names:
@@ -522,6 +517,14 @@ def subassembly_rows(graph, spec, config=None):
         })
     out.sort(key=lambda r: r["name"])
     return out
+
+
+def unknown_subassemblies(graph, spec):
+    """Names in ``spec.subassemblies`` that are no top-level CAD
+    sub-assembly of ``graph``."""
+    names = {c.name for c in getattr(graph, "components", None) or []
+             if getattr(c, "is_subassembly", False) and c.part_path}
+    return sorted(set(spec.subassemblies) - names)
 
 
 def expanded_config(config):
@@ -618,8 +621,9 @@ class VariantPlan:
     ``group_of`` maps every expanded link to its variant link; ``groups``
     holds, per variant link, ``members`` (expanded links), ``subassembly``
     (the collapsed CAD instance name, or None), ``entry`` (the member the
-    boundary joint enters) and ``candidates`` (expanded joints that could be
-    the boundary joint).  ``boundary`` maps a variant link to its boundary
+    boundary joint enters), ``candidates`` (expanded joints that could be
+    the boundary joint) and ``drivers`` (those of them that are movable
+    joints inside the parent group driving a mount).  ``boundary`` maps a variant link to its boundary
     joint's expanded name, ``promoted`` lists the variant links whose
     boundary joint was taken from inside the parent group, ``cut`` lists
     joints left out because another joint enters the same link, and
@@ -703,6 +707,10 @@ def plan_variant(model, graph, spec, config=None):
             groups[link] = {"subassembly": None, "members": [link]}
     plan = VariantPlan(spec=spec, base_link=group_of[model.base_link],
                        group_of=group_of, groups=groups, rows=rows)
+    for name in unknown_subassemblies(graph, spec):
+        _issue(plan, "error", "unknown_subassembly",
+               f"{_where(spec.name, 'subassemblies')} names {name!r}, which "
+               "is no CAD sub-assembly of the top assembly", subassembly=name)
 
     joints = {j.name: j for j in model.joints}
     children = {}
@@ -762,12 +770,13 @@ def plan_variant(model, graph, spec, config=None):
     # candidates for the editor: crossing joints and the movable joints that
     # could drive a mount, before anything moves between groups
     for g in groups:
-        cands = []
+        cands, drivers = [], []
         for j in crossing_into(g):
             cands.append(j.name)
             if j.jtype not in MOVABLE:
-                cands.extend(d.name for d in drivers_above(j))
-        groups[g]["candidates"] = list(dict.fromkeys(cands))
+                drivers.extend(d.name for d in drivers_above(j))
+        groups[g]["candidates"] = list(dict.fromkeys(cands + drivers))
+        groups[g]["drivers"] = list(dict.fromkeys(drivers))
 
     # explicit boundary joints first: they decide which parts move
     for g in sorted(spec.links):
