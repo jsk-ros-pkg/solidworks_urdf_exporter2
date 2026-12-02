@@ -24,8 +24,8 @@ SolidWorks で簡単な 4 脚ロボットを作り、sw2robot で URDF にしま
 
 ## 0. 準備
 
-- Windows 上の **SolidWorks 2024 以降**（サンプルファイルは 2024 SP5 で保存して
-  あり、それより古いバージョンでは開けません）
+- Windows 上の **SolidWorks 2024 以降**（サンプルファイルは SolidWorks 2024 で
+  保存してあり、2023 以前では開けません）
 - **sw2robot**: ビルド済みエディタ（[インストール](index.md#install)）か、コマンド
   ラインツール（`pip install sw2robot`、またはこのリポジトリを clone して
   `uv run`）

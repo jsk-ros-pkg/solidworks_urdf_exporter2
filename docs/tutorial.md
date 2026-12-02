@@ -23,8 +23,8 @@ the SolidWorks files, the script that builds them, and the extracted package.
 
 ## 0. Before you start
 
-- **SolidWorks 2024 or later** on Windows (the example files are saved in 2024
-  SP5 and do not open in older releases).
+- **SolidWorks 2024 or later** on Windows (the example files are saved in
+  SolidWorks 2024, which earlier major releases cannot open).
 - **sw2robot**: either the prebuilt editor (see [Install](index.md#install))
   or the command-line tools (`pip install sw2robot`, or `uv run` inside a clone
   of this repository).
