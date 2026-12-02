@@ -145,6 +145,113 @@ def _gz_placement(entry, where):
     return {"pose": pose, "collisions": collisions}
 
 
+# a sensor pose turning less than this (rad) about any axis is a translation
+# only, and the sensor stays on its link
+SENSOR_FRAME_ROTATION_TOLERANCE = 1e-9
+# the frame link a rotated sensor gets is named <sensor name><suffix>
+SENSOR_FRAME_SUFFIX = "_frame"
+# Gazebo sensor types that report readings in a frame (their gz_frame_id)
+_FRAMED_SENSOR_TYPES = ("imu",)
+
+
+def place_sensor_frames(model, entries, link_overrides=None,
+                        joint_overrides=None):
+    """Give each rotated sensor a frame link of its own.
+
+    A sensor reports its readings in the frame its ``gz_frame_id`` names.
+    When its ``pose`` turns it relative to the link carrying it, that link
+    is not the frame of its readings, so the sensor gets a fixed, frame-only
+    link ``<name>_frame`` at its full pose (a port of ``model``, kept by every
+    export like the other coordinate frames) and moves onto it with no pose.
+    A translation-only pose stays as it is.  Only sensor types that report
+    in a frame (an IMU) are moved; a contact sensor reports the contacts of
+    its link's collisions and stays on that link.
+
+    Parameters
+    ----------
+    model : RobotModel
+        The model the URDF is written from; the frame links are appended to
+        its ``ports``.
+    entries : list of dict
+        ``gazebo_sensors:`` entries (``link`` is a URDF link name).
+    link_overrides, joint_overrides : dict, optional
+        The config's ``link_names`` / ``joint_names`` renames.
+
+    Returns
+    -------
+    list of dict
+        The entries, rotated sensors moved onto their frame links.
+
+    Raises
+    ------
+    ValueError
+        When a frame link's or its joint's name is already taken.
+    """
+    import numpy as np
+
+    from .geometry import matrix_to_xyz_rpy
+    from .model import Port
+    from .urdf_writer import _name_maps
+
+    out = []
+    for entry in entries or []:
+        pose = entry.get("pose")
+        if (entry.get("type") not in _FRAMED_SENSOR_TYPES or not pose
+                or _rotation_angle(pose[3:]) <= SENSOR_FRAME_ROTATION_TOLERANCE):
+            out.append(entry)
+            continue
+        ports = list(model.ports)
+        links, joints = _name_maps(model, ports, link_overrides or {},
+                                   joint_overrides or {})
+        carrier = None
+        offset = np.eye(4)
+        for key, emitted in links.items():
+            if emitted != entry.get("link"):
+                continue
+            if key[0] == "comp":
+                carrier = key[1]
+            else:
+                port = ports[key[1]]
+                carrier = port.parent_link
+                offset = _xyz_rpy_matrix(port.xyz, port.rpy)
+        if carrier is None:
+            raise ValueError(
+                f"gazebo_sensors: {entry.get('name')!r} is on link "
+                f"{entry.get('link')!r}, which the model does not have")
+        frame = f"{entry['name']}{SENSOR_FRAME_SUFFIX}"
+        joint = f"{frame}_joint"
+        if frame in links.values() or joint in joints.values():
+            raise ValueError(
+                f"gazebo_sensors: {entry['name']!r} needs a frame link "
+                f"{frame!r} (joint {joint!r}) for its rotated pose, and the "
+                "model already has that name; rename the sensor")
+        xyz, rpy = matrix_to_xyz_rpy(
+            offset @ _xyz_rpy_matrix(pose[:3], pose[3:]))
+        model.ports.append(Port(name=frame, parent_link=carrier,
+                                xyz=list(xyz), rpy=list(rpy),
+                                joint_name=joint))
+        moved = {k: v for k, v in entry.items() if k != "pose"}
+        moved["link"] = frame
+        out.append(moved)
+    return out
+
+
+def _xyz_rpy_matrix(xyz, rpy):
+    from skrobot.coordinates.math import rpy2homogeneous
+
+    M = rpy2homogeneous(*[float(v) for v in rpy])
+    M[:3, 3] = [float(v) for v in xyz]
+    return M
+
+
+def _rotation_angle(rpy):
+    """The angle (rad) the rotation of ``rpy`` turns by."""
+    import numpy as np
+
+    R = _xyz_rpy_matrix([0.0, 0.0, 0.0], rpy)[:3, :3]
+    return float(np.arccos(np.clip((np.trace(R) - 1.0) / 2.0, -1.0, 1.0)))
+
+
 def _shift_gz_placements(placements, entries, shifts):
     """Keep each sensor where it was when the package re-centres its link.
 

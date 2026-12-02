@@ -66,7 +66,17 @@ SENSORS = [
     {"name": "foot_imu", "type": "imu", "link": FOOT,
      "pose": [0.01, 0.0, 0.02, 0.0, 0.0, 0.5]},
     {"name": "foot_contact", "type": "contact", "link": FOOT},
+    {"name": "foot_accel", "type": "imu", "link": FOOT,
+     "pose": [0.0, 0.01, 0.0, 0.0, 0.0, 0.0]},
 ]
+# where each sensor ends up: (normal package, modules package).  A turned
+# IMU reports in a frame link of its own; one only shifted stays on its link,
+# until a variant link's frame turns it too
+CARRIERS = {
+    "foot_imu": ("foot_imu_frame", "foot_imu_frame"),
+    "foot_contact": (FOOT, "leg_left_krs_1"),
+    "foot_accel": (FOOT, "foot_accel_frame"),
+}
 
 
 @pytest.fixture(scope="module")
@@ -126,8 +136,14 @@ def test_sensors_move_onto_the_variant_link(sensor_packages):
     for spec in SENSORS:
         link_n, sensor_n = normal_sensors[spec["name"]]
         link_v, sensor_v = module_sensors[spec["name"]]
-        assert link_n == FOOT
-        assert link_v == "leg_left_krs_1"
+        assert (link_n, link_v) == CARRIERS[spec["name"]]
+        for link, sensor in ((link_n, sensor_n), (link_v, sensor_v)):
+            if link.endswith("_frame"):
+                # on its own frame: no pose, and the readings name that frame
+                assert sensor.find("pose") is None
+                assert sensor.find("gz_frame_id").text == "${prefix}" + link
+            elif spec["type"] == "imu":
+                assert sensor.find("gz_frame_id").text == "${prefix}" + link
         own = spec.get("pose") or [0.0] * 6
         # where the config puts it: the foot's frame in the built URDF
         expected = tw[FOOT] @ _pose_matrix(own[:3], own[3:])
@@ -136,6 +152,24 @@ def test_sensors_move_onto_the_variant_link(sensor_packages):
                                    atol=1e-7)
         np.testing.assert_allclose(tv[link_v] @ _pose(sensor_v), expected,
                                    atol=1e-7)
+
+
+def test_sensor_frame_links_hang_from_the_right_link(sensor_packages):
+    normal, _ = _package(sensor_packages, "jefy")
+    modules, _ = _package(sensor_packages, "jefy_modules")
+
+    def parent(root, link):
+        return next(j.find("parent").get("link") for j in root.findall("joint")
+                    if j.find("child").get("link") == link)
+
+    assert parent(normal, "foot_imu_frame") == FOOT
+    assert parent(modules, "foot_imu_frame") == "leg_left_krs_1"
+    assert parent(modules, "foot_accel_frame") == "leg_left_krs_1"
+    # frame links carry nothing: no geometry, no mass
+    for root in (normal, modules):
+        frame = next(l for l in root.findall("link")
+                     if l.get("name") == "foot_imu_frame")
+        assert list(frame) == []
 
 
 def test_contact_sensor_keeps_only_the_foot_collisions(sensor_packages):
