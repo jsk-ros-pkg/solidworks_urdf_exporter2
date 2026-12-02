@@ -85,3 +85,156 @@ def test_unresolvable_variant_fails(pkg, tmp_path):
     path.write_text(yaml.safe_dump(cfg))
     with pytest.raises(VariantError, match="off the axis"):
         build(str(pkg), config_path=str(path), variant="bad")
+
+
+# ----------------------------------------------------------- gazebo sensors
+def _sensor_setup():
+    from sw2robot.exporter.model import build_model
+    from sw2robot.exporter.variant import build_variant, expanded_model
+
+    graph = make_coordinate_frame_graph()
+    normal = build_model(graph, config=CONFIG)
+    expanded = expanded_model(graph, CONFIG)
+    model, plan = build_variant(graph, CONFIG, "servo", model=expanded)
+    return normal, expanded, plan, model
+
+
+def test_imu_on_a_folded_link_moves_onto_the_variant_link():
+    import numpy as np
+
+    from sw2robot.exporter.variant import (
+        _pose_matrix,
+        link_frames,
+        variant_gz_sensors,
+    )
+
+    normal, expanded, plan, model = _sensor_setup()
+    own = [0.0, 0.01, 0.0, 0.0, 0.3, 0.0]
+    entries = [{"name": "horn_imu", "type": "imu", "link": "servo_1__horn_1",
+                "pose": own},
+               {"name": "plate_imu", "type": "imu", "link": "base_link"}]
+    moved, kept = variant_gz_sensors(entries, normal, expanded, plan, model)
+    assert kept == entries[1]
+    assert (moved["name"], moved["link"]) == ("horn_imu", "servo_1")
+    world = link_frames(normal)["servo_1__horn_1"] \
+        @ _pose_matrix(own[:3], own[3:])
+    np.testing.assert_allclose(
+        plan.frames["servo_1"] @ _pose_matrix(moved["pose"][:3],
+                                              moved["pose"][3:]),
+        world, atol=1e-9)
+
+
+def test_contact_sensor_without_a_collision_fails_by_name():
+    from sw2robot.exporter.variant import variant_gz_sensors
+
+    normal, expanded, plan, model = _sensor_setup()
+    with pytest.raises(VariantError, match=r"'horn_contact'.*no collision"):
+        variant_gz_sensors([{"name": "horn_contact", "type": "contact",
+                             "link": "servo_1__horn_1"}],
+                           normal, expanded, plan, model)
+
+
+@pytest.mark.parametrize("entry, message", [
+    ({"pose": [0, 0, 0]}, "pose must be"),
+    ({"pose": ["a"] * 6}, "pose must be numbers"),
+    ({"collisions": ["c"]}, "contact sensor only"),
+    ({"type": "contact", "collisions": []}, "list of collision names"),
+])
+def test_sensor_placement_is_validated(entry, message):
+    from sw2robot.exporter.ros_export import gz_sensors_from_config
+
+    with pytest.raises(ValueError, match=message):
+        gz_sensors_from_config([{"name": "s", "type": "imu", "link": "l",
+                                 **entry}])
+
+
+def test_contact_sensor_collisions_must_be_on_the_link():
+    from skrobot.urdf.ros_config import GzSensor
+
+    from sw2robot.exporter.ros_export import _gz_sensor_elements
+
+    urdf = ('<robot name="r"><link name="a"><collision name="x">'
+            '<geometry><box size="1 1 1"/></geometry></collision></link>'
+            '</robot>')
+    sensor = GzSensor(name="touch", type="contact", link="a")
+    with pytest.raises(ValueError, match=r"'touch'.*none of them"):
+        _gz_sensor_elements(urdf, [sensor],
+                            {"touch": {"pose": None, "collisions": ["y"]}})
+    gazebo = _gz_sensor_elements(
+        urdf, [sensor], {"touch": {"pose": [1, 2, 3, 0, 0, 0],
+                                   "collisions": ["x"]}})[0]
+    assert gazebo.find("sensor/pose").text == "1 2 3 0 0 0"
+    assert [c.text for c in gazebo.iter("collision")] == [
+        "${prefix}a_fixed_joint_lump__x_collision"]
+
+
+# ------------------------------------------------------- sensor frame links
+def _with_sensors(tmp_path, sensors):
+    path = tmp_path / "s.yaml"
+    path.write_text(yaml.safe_dump(dict(CONFIG, gazebo_sensors=sensors)))
+    return str(path)
+
+
+def _xacro_sensor(desc, name):
+    stem = desc.name
+    root = ET.parse(desc / "urdf" / f"{stem}.ros2_control.xacro").getroot()
+    gazebo = next(g for g in root.iter("gazebo")
+                  if g.find("sensor") is not None
+                  and g.find("sensor").get("name") == name)
+    return gazebo.get("reference").replace("${prefix}", ""), \
+        gazebo.find("sensor")
+
+
+def _parent(robot, link):
+    return next(j.find("parent").get("link") for j in robot.findall("joint")
+                if j.find("child").get("link") == link)
+
+
+def test_sensor_on_a_cad_frame_link_stays_on_it_in_a_variant(pkg, tmp_path):
+    config = _with_sensors(tmp_path, [
+        {"name": "mount_imu", "type": "imu", "link": "servo_mount_frame"}])
+    build(str(pkg), config_path=config, variant="servo", ros_pkg=True,
+          ros_version=2)
+    desc = pkg.parent / "t_servo_description"
+    robot = _robot(desc / "urdf" / "t_servo_description.urdf")
+    # the coordinate-system link is still its own link, under the variant link
+    assert _parent(robot, "servo_mount_frame") == "servo_1"
+    link, sensor = _xacro_sensor(desc, "mount_imu")
+    assert link == "servo_mount_frame"
+    assert sensor.find("pose") is None
+    assert sensor.find("gz_frame_id").text == "${prefix}servo_mount_frame"
+
+
+def test_rotated_sensor_frame_survives_every_package(pkg, tmp_path):
+    config = _with_sensors(tmp_path, [
+        {"name": "plate_imu", "type": "imu", "link": "base_link",
+         "pose": [0.01, 0.0, 0.0, 0.0, 0.0, 1.0]},
+        {"name": "plate_shift", "type": "imu", "link": "base_link",
+         "pose": [0.0, 0.02, 0.0, 0.0, 0.0, 0.0]}])
+    build(str(pkg), config_path=config, ros_pkg=True, ros_version=2,
+          merge_fixed=True, mujoco=True)
+    desc = pkg.parent / "t_description"
+    robot = _robot(desc / "urdf" / "t_description.urdf")
+    # a frame-only link, kept by --merge-fixed like the CAD frames
+    assert _parent(robot, "plate_imu_frame") == "base_link"
+    link, sensor = _xacro_sensor(desc, "plate_imu")
+    assert (link, sensor.find("pose")) == ("plate_imu_frame", None)
+    assert sensor.find("gz_frame_id").text == "${prefix}plate_imu_frame"
+    # a translation only stays on the link, with its pose
+    link, sensor = _xacro_sensor(desc, "plate_shift")
+    assert link == "base_link"
+    assert sensor.find("pose").text.split()[:3] == ["0", "0.02", "0"]
+    assert sensor.find("gz_frame_id").text == "${prefix}base_link"
+    mjcf = next((pkg.parent / "t_mjcf").rglob("*.xml")).read_text()
+    assert "plate_imu_frame" in mjcf
+    # and the working URDF the editor shows
+    working = _robot(pkg / "urdf" / "t.urdf")
+    assert _parent(working, "plate_imu_frame") == "base_link"
+
+
+def test_sensor_frame_name_must_be_free(pkg, tmp_path):
+    config = _with_sensors(tmp_path, [
+        {"name": "servo_mount", "type": "imu", "link": "base_link",
+         "pose": [0, 0, 0, 0.5, 0, 0]}])
+    with pytest.raises(ValueError, match=r"'servo_mount_frame'.*rename"):
+        build(str(pkg), config_path=config)

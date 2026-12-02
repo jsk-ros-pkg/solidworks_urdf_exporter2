@@ -130,3 +130,30 @@ def test_headless_cli_variant_needs_a_config(pkg, capsys):
     with pytest.raises(SystemExit):
         cli.main([str(pkg), "--variant", "servo"])
     assert "--variant needs --config" in capsys.readouterr().err
+
+
+def test_variant_export_gives_a_rotated_sensor_its_frame(tmp_path):
+    cfg = yaml.safe_load(CONFIG)
+    cfg["gazebo_sensors"] = [{"name": "horn_imu", "type": "imu",
+                              "link": "servo_1__horn_1",
+                              "pose": [0, 0, 0, 0, 0, 0.7]}]
+    with _server(tmp_path, make_coordinate_frame_graph(),
+                 yaml.safe_dump(cfg)) as (base, _):
+        z = _zip(base, "ros=2&ack=1&variant=servo")
+        robot = ET.fromstring(z.read(
+            "t_servo_description/urdf/t_servo_description.urdf"))
+        joint = next(j for j in robot.findall("joint")
+                     if j.find("child").get("link") == "horn_imu_frame")
+        assert joint.find("parent").get("link") == "servo_1"
+        xacro = z.read("t_servo_description/urdf/"
+                       "t_servo_description.ros2_control.xacro").decode()
+        assert '<gazebo reference="${prefix}horn_imu_frame">' in xacro
+        assert "<gz_frame_id>${prefix}horn_imu_frame</gz_frame_id>" in xacro
+        # the preview robot shows the same frame
+        with urllib.request.urlopen(
+                base + "/api/collapsed_preview_urdf?variant=servo") as r:
+            preview = json.loads(r.read())
+        with urllib.request.urlopen(base + preview["urdf"]) as r:
+            shown = ET.fromstring(r.read())
+        assert "horn_imu_frame" in {l.get("name") for l in
+                                    shown.findall("link")}

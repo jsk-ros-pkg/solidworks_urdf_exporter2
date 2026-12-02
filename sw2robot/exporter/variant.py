@@ -1094,12 +1094,18 @@ def variant_model(model, plan, name=None):
     for c in model.components:
         g = plan.group_of[c.link_name]
         F = plan.frames[g]
+        multi = len(plan.groups[g]["members"]) > 1
         if carrier[g] != c.link_name:
-            comps.append(copy.deepcopy(c))
+            nc = copy.deepcopy(c)
+            nc.collision_name = c.link_name
+            comps.append(nc)
             continue
         nc = copy.deepcopy(c)
         nc.link_name = g
-        if len(plan.groups[g]["members"]) > 1:
+        if multi:
+            # folded collisions keep the part they came from
+            nc.collision_name = c.link_name
+        if multi:
             nc.mass_only = False        # a whole link, never folded away
         # re-express the mesh (and everything placed by it) in the new frame
         T = np.linalg.inv(F) @ W[c.link_name]
@@ -1163,17 +1169,163 @@ def variant_model(model, plan, name=None):
     for link in model.lumped_links:
         if plan.group_of.get(link, link) == link and link not in lumped:
             lumped.append(link)
-    if model.loop_closures:
-        print("      variant: the expanded model's closed-loop data is not "
-              "carried into the variant")
+    closures = _variant_loop_closures(model, plan, movable)
     root_link_name = model.root_link_name
     if root_link_name == model.base_link:
         root_link_name = plan.base_link
     return RobotModel(
         name=name or model.name, components=comps, joints=joints,
         base_link=plan.base_link, detected_edges=[], ports=ports,
-        root_link_name=root_link_name, loop_closures=None,
+        root_link_name=root_link_name, loop_closures=closures,
         lumped_links=lumped)
+
+
+def _variant_loop_closures(model, plan, movable):
+    """The expanded model's closed-loop data, re-expressed for the variant.
+
+    A loop whose two ends fall in different variant links is kept, its
+    hinge point and axis re-expressed in the variant's base link frame and
+    its joints narrowed to those the variant still moves.  A loop that
+    closes inside one variant link is redundant there (that link is rigid),
+    and is dropped with a build note.
+
+    Returns
+    -------
+    dict or None
+        ``{closures, dependent, independent}`` as in
+        :attr:`RobotModel.loop_closures`, or None when no loop survives.
+    """
+    from .model import safe_name
+
+    lc = model.loop_closures
+    if not lc:
+        return None
+    internal = {safe_name(c.link_name): c.link_name for c in model.components}
+    internal["base_link"] = model.base_link
+    W = plan.link_world
+    to_base = (np.linalg.inv(plan.frames[plan.base_link])
+               @ W[model.base_link])
+
+    def variant_name(group):
+        return "base_link" if group == plan.base_link else safe_name(group)
+
+    closures = []
+    for closure in lc.get("closures") or []:
+        ends = [internal.get(closure[k]) for k in ("link_a", "link_b")]
+        if None in ends:
+            raise VariantError(
+                f"closed loop between {closure['link_a']!r} and "
+                f"{closure['link_b']!r} names a link the model does not have")
+        ga, gb = (plan.group_of[e] for e in ends)
+        if ga == gb:
+            print(f"      variant: the closed loop between "
+                  f"{closure['link_a']} and {closure['link_b']} closes inside "
+                  f"{ga}, which is rigid; it is redundant there and dropped")
+            continue
+        point = to_base @ np.append(np.asarray(closure["point"], float), 1.0)
+        axis = to_base[:3, :3] @ np.asarray(closure["axis"], float)
+        closures.append({"link_a": variant_name(ga),
+                         "link_b": variant_name(gb),
+                         "point": [round(float(x), 8) for x in point[:3]],
+                         "axis": [round(float(x), 8) for x in axis]})
+    if not closures:
+        return None
+    dependent = sorted(j for j in lc.get("dependent") or [] if j in movable)
+    independent = sorted(j for j in lc.get("independent") or []
+                         if j in movable)
+    if not dependent:
+        print("      variant: the closed loops it keeps have no joint left "
+              "to solve (the variant freezes them); the loop data is "
+              "dropped")
+        return None
+    return {"closures": closures, "dependent": dependent,
+            "independent": independent}
+
+
+def variant_gz_sensors(entries, normal, expanded, plan, model,
+                       link_overrides=None):
+    """The joint config's ``gazebo_sensors:`` re-placed onto the variant.
+
+    A sensor on a link the variant folds into a bigger link moves onto that
+    variant link, keeping its name; its ``pose`` becomes the sensor's frame
+    in the variant link: the folded link's pose there composed with the
+    sensor's own pose.  A contact sensor then reports only the collisions
+    that came from the parts of its link.  Sensors on links the variant
+    keeps as they are stay unchanged.
+
+    Parameters
+    ----------
+    entries : list of dict
+        The ``gazebo_sensors:`` entries; their ``link`` is a URDF link name
+        of the normal build.
+    normal : RobotModel
+        The normal build's model (where the sensor links are).
+    expanded : RobotModel
+        The expanded model the variant was planned on.
+    plan : VariantPlan
+        The variant's plan.
+    model : RobotModel
+        The variant model.
+    link_overrides : dict, optional
+        The config's ``link_names`` renames.
+
+    Returns
+    -------
+    list of dict
+
+    Raises
+    ------
+    VariantError
+        For a sensor whose link the variant splits over several links, or a
+        contact sensor whose link has no collision left to report.
+    """
+    from .urdf_writer import emitted_link_names
+
+    if not entries:
+        return []
+    source = {v: k for k, v in
+              emitted_link_names(normal, link_overrides).items()}
+    variant_names = emitted_link_names(model, link_overrides)
+    normal_comps = {c.link_name: c for c in normal.components}
+    normal_frames = link_frames(normal)
+    out = []
+    for entry in entries:
+        entry = dict(entry)
+        link = source.get(str(entry.get("link")))
+        if link not in normal_comps:
+            out.append(entry)           # a frame link, or not the model's
+            continue
+        name = normal_comps[link].name
+        parts = [c for c in expanded.components
+                 if c.name == name or c.name.startswith(name + "/")]
+        groups = sorted({plan.group_of[c.link_name] for c in parts})
+        if len(groups) != 1:
+            raise VariantError(
+                f"gazebo_sensors: {entry.get('name')!r} is on {link!r}, which "
+                f"this variant splits over {groups or 'no link'}; put it on "
+                "one of their parts")
+        group = groups[0]
+        T = np.linalg.inv(plan.frames[group]) @ normal_frames[link]
+        if (variant_names.get(group) == entry.get("link")
+                and np.allclose(T, np.eye(4))):
+            out.append(entry)
+            continue
+        own = entry.get("pose") or [0.0] * 6
+        xyz, rpy = matrix_to_xyz_rpy(T @ _pose_matrix(own[:3], own[3:]))
+        entry["link"] = variant_names[group]
+        entry["pose"] = [float(v) for v in (*xyz, *rpy)]
+        if entry.get("type") == "contact" \
+                and len(plan.groups[group]["members"]) > 1:
+            solid = [c.link_name for c in parts if c.mesh_file
+                     and not c.frame_only and not c.mass_only]
+            if not solid:
+                raise VariantError(
+                    f"gazebo_sensors: contact sensor {entry.get('name')!r} is "
+                    f"on {link!r}, which has no collision to report once "
+                    f"folded into {group!r}")
+            entry["collisions"] = solid
+        out.append(entry)
+    return out
 
 
 def _children_of(model):

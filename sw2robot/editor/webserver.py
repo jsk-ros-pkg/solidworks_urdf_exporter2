@@ -1110,14 +1110,15 @@ def _variant_export_params(pkg_dir, urdf_rel, robot_name, params):
     (str, dict)
         The variant's robot name (``<robot>_<variant>``, so the package is
         named after it) and the params carrying its in-memory URDF, its
-        mass-only links, its Gazebo sensors and no loop closures.
+        mass-only links, its Gazebo sensors (re-placed onto the variant's
+        links) and its closed-loop data.
 
     Raises
     ------
     _VariantExportError
         When the variant's plan has errors: nothing is packaged.
     """
-    from sw2robot.exporter.ros_export import gz_sensors_from_config
+    from sw2robot.exporter.export import _loop_closures_cfg
     from sw2robot.exporter.state import GraphState
 
     name = params.get("variant") or ""
@@ -1137,12 +1138,13 @@ def _variant_export_params(pkg_dir, urdf_rel, robot_name, params):
         raise _VariantExportError(
             f"variant {preview['name']!r} cannot be exported: "
             + "; ".join(errors), preview["payload"]["validation"])
+    cfg = preview["config"]
+    closures = _loop_closures_cfg(preview["model"],
+                                  cfg.get("joint_names") or {}) or {}
     out = dict(params, urdf_text=preview["urdf"],
-               mass_only=set(preview["mass_only"]), loop_closures={})
+               mass_only=set(preview["mass_only"]), loop_closures=closures)
     if out.get("target") != "mujoco":
-        sensors = preview["config"].get("gazebo_sensors") or []
-        gz_sensors_from_config(sensors)
-        out["gazebo_sensors"] = sensors
+        out["gazebo_sensors"] = preview["sensors"]
     return f"{robot_name}_{preview['name']}", out
 
 
@@ -1880,14 +1882,37 @@ def _issue_text(plan, link, codes):
                      if i.get("link") == link and i["code"] in codes)
 
 
+def _variant_sensors(graph, cfg, expanded, plan, model):
+    """The config's ``gazebo_sensors:`` placed on the variant ``model``
+    (rotated ones on frame links added to it); ValueError for a sensor that
+    cannot be placed."""
+    from sw2robot.exporter.model import build_model
+    from sw2robot.exporter.ros_export import (
+        gz_sensors_from_config,
+        place_sensor_frames,
+    )
+    from sw2robot.exporter.variant import variant_gz_sensors
+
+    sensors = cfg.get("gazebo_sensors") or []
+    gz_sensors_from_config(sensors)
+    if not sensors:
+        return []
+    normal = build_model(graph, config=cfg)
+    sensors = variant_gz_sensors(sensors, normal, expanded, plan, model,
+                                 cfg.get("link_names"))
+    return place_sensor_frames(model, sensors, cfg.get("link_names"),
+                               cfg.get("joint_names"))
+
+
 def _variant_preview(graph, yml_txt, variant="", pkg_dir=None, urdf_rel=None):
     """Plan (and, when it resolves, build) a variant for the editor.
 
     Returns a dict with ``payload`` (what the panels show), ``spec``,
     ``plan``, ``expanded`` (the expanded model), ``model`` (the variant
     model, or None while the plan has errors), ``urdf`` (the variant's
-    URDF text, rendered in memory when ``pkg_dir`` is given, else None) and
-    ``mass_only`` (its emitted mass-only link names).
+    URDF text, rendered in memory when ``pkg_dir`` is given, else None),
+    ``mass_only`` (its emitted mass-only link names) and ``sensors`` (the
+    config's Gazebo sensors placed on the variant).
     """
     from sw2robot.exporter.model import safe_name
     from sw2robot.exporter.urdf_writer import render_urdf
@@ -1909,9 +1934,17 @@ def _variant_preview(graph, yml_txt, variant="", pkg_dir=None, urdf_rel=None):
     urdf = None
     mass_only = set()
     emitted = {"links": {}, "joints": {}}
+    sensors = []
     if plan.ok:
         model = variant_model(expanded, plan,
                               name=f"{expanded.name}_{name}")
+        try:
+            sensors = _variant_sensors(graph, cfg, expanded, plan, model)
+        except ValueError as e:
+            plan.issues.append({"severity": "error", "code": "gazebo_sensor",
+                                "message": str(e)})
+            model = None
+    if model is not None:
         if pkg_dir and urdf_rel:
             kwargs = {"link_overrides": cfg.get("link_names") or {},
                       "joint_overrides": cfg.get("joint_names") or {}}
@@ -2175,6 +2208,7 @@ def _variant_preview(graph, yml_txt, variant="", pkg_dir=None, urdf_rel=None):
     }
     payload.update(_subassemblies_payload(plan.rows, name, cfg))
     return {"payload": payload, "spec": spec, "plan": plan, "name": name,
+            "sensors": sensors,
             "expanded": expanded, "model": model, "urdf": urdf,
             "mass_only": mass_only,
             "known_links": known, "config": cfg}

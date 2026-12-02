@@ -210,8 +210,12 @@ def _link_xml(comp, ros_pkg=None, rn=lambda n: n, mesh_dir=None, density=None):
         vorigin = (f'      <origin xyz="{fmt_urdf_vec(comp.visual_xyz)}" '
                    f'rpy="{fmt_urdf_vec(comp.visual_rpy)}"/>')
         color = getattr(comp, "color", None)
+        collision_name = getattr(comp, "collision_name", None)
         for tag in ("visual", "collision"):
-            lines.append(f"    <{tag}>")
+            if tag == "collision" and collision_name:
+                lines.append(f'    <collision name="{collision_name}">')
+            else:
+                lines.append(f"    <{tag}>")
             lines.append(vorigin)
             lines.append("      <geometry>")
             lines.append(f'        <mesh filename="{mesh_ref}"/>')
@@ -356,6 +360,53 @@ def _port_xml(port, rn=lambda n: n, link_name=None, joint_name=None):
     ])
 
 
+def _name_maps(model, ports, link_overrides, joint_overrides):
+    """The emitted (sanitised, de-duplicated) names of ``model``'s links,
+    joints and ``ports``: ``(links, joints)``, keyed ``("comp", link name)``,
+    ``("joint", joint name)`` and ``("port", index)``."""
+    root_name = getattr(model, "root_link_name", "") or model.base_link
+
+    def _unique_safe(items):
+        mapping, used = {}, set()
+        for key, raw in items:
+            base = safe_name(raw)
+            cand, i = base, 1
+            while cand in used:
+                i += 1
+                cand = f"{base}_{i}"
+            mapping[key] = cand
+            used.add(cand)
+        return mapping
+
+    comp_name_items = [
+        (("comp", c.link_name),
+         root_name if c.link_name == model.base_link
+         else link_overrides.get(c.link_name) or c.link_name)
+        for c in model.components]
+    comp_name_items.sort(key=lambda item: item[0][1] != model.base_link)
+    link_names = _unique_safe(
+        comp_name_items
+        + [(("port", i), p.name) for i, p in enumerate(ports)])
+    joint_names = _unique_safe(
+        [(("joint", j.name), joint_overrides.get(j.name, j.name))
+         for j in model.joints]
+        + [(("port", i), p.joint_name or ("dummy_joint" + (
+            p.name[len("dummy_link"):] if p.name.startswith("dummy_link")
+            else "_" + p.name))) for i, p in enumerate(ports)])
+    return link_names, joint_names
+
+
+def emitted_link_names(model, link_overrides=None):
+    """``{component link name or port name: URDF link name}`` as
+    :func:`render_urdf` writes them (no ``world_link``)."""
+    ports = list(getattr(model, "ports", []))
+    links, _joints = _name_maps(model, ports, link_overrides or {}, {})
+    out = {}
+    for key, name in links.items():
+        out[key[1] if key[0] == "comp" else ports[key[1]].name] = name
+    return out
+
+
 def write_urdf(model, urdf_path, **kwargs):
     """Write :func:`render_urdf`'s URDF to ``urdf_path``; return the set of
     emitted mass-only link names (see :func:`render_urdf`)."""
@@ -407,40 +458,13 @@ def render_urdf(model, urdf_path, ros_pkg=None, density=None,
     # renames the root to the module convention (base_link = input port) so the
     # module loads cleanly in robot-compiler.  Done here (not in the model) so
     # the joint-config template / viewer keep referring to component names.
-    root_name = getattr(model, "root_link_name", "") or model.base_link
-
-    def _unique_safe(items):
-        mapping, used = {}, set()
-        for key, raw in items:
-            base = safe_name(raw)
-            cand, i = base, 1
-            while cand in used:
-                i += 1
-                cand = f"{base}_{i}"
-            mapping[key] = cand
-            used.add(cand)
-        return mapping
-
     ports = list(getattr(model, "ports", []))
     if world_link and world_frame is not None:
         # the root IS that coordinate system: its output port would be a
         # second link of the same name hanging off the base (a cycle)
         ports = [p for p in ports if p.name != world_link_name]
-    comp_name_items = [
-        (("comp", c.link_name),
-         root_name if c.link_name == model.base_link
-         else link_overrides.get(c.link_name) or c.link_name)
-        for c in model.components]
-    comp_name_items.sort(key=lambda item: item[0][1] != model.base_link)
-    link_names = _unique_safe(
-        comp_name_items
-        + [(("port", i), p.name) for i, p in enumerate(ports)])
-    joint_names = _unique_safe(
-        [(("joint", j.name), joint_overrides.get(j.name, j.name))
-         for j in model.joints]
-        + [(("port", i), p.joint_name or ("dummy_joint" + (
-            p.name[len("dummy_link"):] if p.name.startswith("dummy_link")
-            else "_" + p.name))) for i, p in enumerate(ports)])
+    link_names, joint_names = _name_maps(model, ports, link_overrides,
+                                         joint_overrides)
     if emitted_names is not None:
         emitted_names["links"] = {
             key[1]: name for key, name in link_names.items() if key[0] == "comp"}
