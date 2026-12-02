@@ -2734,8 +2734,7 @@ def _auto_mimic(comps, adjacency, parent_of, edge_info):
 
     def movable_anchor(name):
         cur = name
-        while cur in parent_of:
-            par = parent_of[cur]
+        for par in _parent_chain(parent_of, name):
             info = edge_info.get((cur, par))
             if info and info["type"] in _MOVABLE_TYPES:
                 return (cur, par)
@@ -2743,11 +2742,7 @@ def _auto_mimic(comps, adjacency, parent_of, edge_info):
         return None
 
     def ancestors(name):
-        out = []
-        while name in parent_of:
-            name = parent_of[name]
-            out.append(name)
-        return out
+        return _parent_chain(parent_of, name)
 
     partners = {}
     for key, rec in adjacency.items():
@@ -2852,11 +2847,7 @@ def _auto_loop_mimic(comps, adjacency, parent_of, edge_info, base):
     tree_pairs = {frozenset((c, p)) for c, p in parent_of.items()}
 
     def root_path(n):
-        out = [n]
-        while n in parent_of:
-            n = parent_of[n]
-            out.append(n)
-        return out
+        return [n, *_parent_chain(parent_of, n)]
 
     for key, rec in adjacency.items():
         if key in tree_pairs:
@@ -3131,11 +3122,7 @@ def _collect_loop_closures(comps, adjacency, parent_of, edge_info, base):
     tree_pairs = {frozenset((c, p)) for c, p in parent_of.items()}
 
     def root_path(n):
-        out = [n]
-        while n in parent_of:
-            n = parent_of[n]
-            out.append(n)
-        return out
+        return [n, *_parent_chain(parent_of, n)]
 
     def jname(te):                            # model joint name = parent__child
         c, p = te
@@ -3187,6 +3174,26 @@ def _collect_loop_closures(comps, adjacency, parent_of, edge_info, base):
             "independent": sorted(movable_all - dependent)}
 
 
+def _parent_chain(parent_of, name):
+    """Ancestors of ``name`` in ``parent_of``, nearest first.
+
+    Raises
+    ------
+    ValueError
+        If the parent pointers loop: walking them would never reach a root.
+    """
+    out, seen = [], {name}
+    while name in parent_of:
+        name = parent_of[name]
+        if name in seen:
+            raise ValueError(
+                f"the joint tree has a cycle through {name!r}; check the "
+                "parent/child directions in the joint config")
+        seen.add(name)
+        out.append(name)
+    return out
+
+
 def _config_parent_map(comps, adjacency, base, directed):
     """Build parent_of + edge_info from an explicit directed joint list.
 
@@ -3201,6 +3208,14 @@ def _config_parent_map(comps, adjacency, base, directed):
     for d in directed:
         child, parent = d["child"], d["parent"]
         if child not in names or parent not in names or child == base.name:
+            continue
+        if child in _parent_chain(parent_of, parent):
+            # two entries that resolve to opposite directions between the
+            # same components -- e.g. both ends of a sub-assembly kept whole
+            # -- would make the parent pointers loop; the first one stands
+            print(f"      WARN: joint config '{parent}->{child}' closes a "
+                  f"cycle ({child} is already an ancestor of {parent}); "
+                  "skipped")
             continue
         jtype = d.get("type", "fixed")
         rec = adjacency.get(frozenset((child, parent)), {})
