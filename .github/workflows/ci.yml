@@ -234,9 +234,36 @@ jobs:
           # script above ever observes a mid-flip model.
           node verify_shortcuts.mjs http://localhost:8090
 
+      # fingertip has no CAD sub-assemblies, so the sub-assembly view (tree
+      # panel vs collapse-preview card) runs against a copy of jefy, which
+      # does, served on a second port.
+      - name: Build and serve the jefy example (sub-assemblies)
+        run: |
+          cp -r examples/jefy "$RUNNER_TEMP/jefy"
+          python -m sw2robot.exporter.build "$RUNNER_TEMP/jefy" \
+            --config "$RUNNER_TEMP/jefy/jefy.joints.yaml"
+          nohup python -m sw2robot.editor.webserver "$RUNNER_TEMP/jefy" \
+            --port 8093 > server-jefy.log 2>&1 &
+          for i in $(seq 1 60); do
+            if curl -fsS http://localhost:8093/api/info >/dev/null 2>&1; then
+              echo "server up"; exit 0
+            fi
+            sleep 1
+          done
+          echo "server did not come up"; cat server-jefy.log; exit 1
+
+      - name: Run the sub-assembly view e2e
+        working-directory: tests/e2e
+        env:
+          CHROME_PATH: ${{ steps.chrome.outputs.chrome-path }}
+          CHROME_ARGS: '--no-sandbox,--disable-setuid-sandbox,--enable-unsafe-swiftshader,--use-gl=angle,--use-angle=swiftshader'
+        run: node verify_subassembly_ui.mjs http://localhost:8093
+
       - name: Server log (on failure)
         if: failure()
-        run: cat server.log
+        run: |
+          cat server.log
+          cat server-jefy.log 2>/dev/null || true
 
   e2e-urdf:
     name: web e2e -- URDF-input mode (puppeteer)
