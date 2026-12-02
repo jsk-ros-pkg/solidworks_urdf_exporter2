@@ -2,14 +2,15 @@ import { viewer } from './dom.js';
 import { loadRobot } from './load.js';
 import { refreshHistory } from './root-frame.js';
 import { op } from './session-log.js';
-import { packageState } from './state.js';
+import { packageState, treeState } from './state.js';
 import {
   applyCollapsedPreviewChoices, bindCollapsedJointAxisChoices,
-  bindSubassemblyDriverJointChoices, bindSubassemblyFrameChoices,
-  bindSubassemblyParentChoices, collapsedJointAxisChoicesHtml,
-  dockPanelBelowViews, driverJointChoicesHtml, htmlEsc, parentChoicesHtml,
+  bindJointTypeChoices, bindSubassemblyDriverJointChoices,
+  bindSubassemblyFrameChoices, bindSubassemblyParentChoices,
+  collapsedJointAxisChoicesHtml, dockPanelBelowViews, driverJointChoicesHtml,
+  htmlEsc, jointTypeChoicesHtml, parentChoicesHtml,
   subassemblyFrameChoicesHtml, subassemblyFrameSummaryHtml,
-  validationIssuesHtml,
+  validationIssuesHtml, variantQuery, withVariant,
 } from './subassembly-choices.js';
 import { buildJointRows, effectiveTreeViewMode } from './tree.js';
 export function cycleBreakChoicesHtml(cycleChoices) {
@@ -71,11 +72,11 @@ async function setSubassemblyCycleBreakChoice(sourceJoint, previousSourceJoint, 
     const resp = await fetch('/api/set_subassembly_cycle_break', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
+      body: JSON.stringify(withVariant({
         source_joint: sourceJoint,
         previous_source_joint: previousSourceJoint,
         drop: !!sourceJoint,
-      }) });
+      })) });
     const r = await resp.json();
     if (!resp.ok || r.error) { throw new Error(r.error ?? resp.status); }
     log(t('subasm.cycleBreakSetOk', { sourceJoint: target || label }), 'ok');
@@ -119,12 +120,12 @@ async function loadCollapsedPreviewRobot() {
   if (!packageState.currentInfo) { log(t('common.openFirst'), 'wrn'); return; }
   log(t('subasm.previewRobotLoading'));
   try {
-    const resp = await fetch('/api/collapsed_preview_urdf');
+    const resp = await fetch('/api/collapsed_preview_urdf' + variantQuery());
     const r = await resp.json();
     if (!resp.ok || r.error) { throw new Error(r.error ?? resp.status); }
     loadRobot({
       ...packageState.currentInfo,
-      name: `${packageState.currentInfo.name} collapsed preview`,
+      name: `${packageState.currentInfo.name} [${r.variant}]`,
       urdf: r.urdf,
     }, {
       keepPose: false,
@@ -132,12 +133,6 @@ async function loadCollapsedPreviewRobot() {
       followCamera: true,
       restoreAngles: {},
     });
-    const meshIssues = (r.mesh_report || []).filter(x =>
-      Number(x.missing_count || 0) || Number(x.visuals || 0) === 0);
-    for (const issue of meshIssues.slice(0, 5)) {
-      log(`collapsed mesh: ${issue.link} visuals=${issue.visuals} ` +
-          `missing=${issue.missing_count}`, 'wrn');
-    }
     log(t('subasm.previewRobotOk'), 'ok');
   } catch (e) {
     log(t('subasm.previewRobotFail', { e: e.message ?? e }), 'err');
@@ -148,6 +143,33 @@ function loadNormalRobot() {
   if (!packageState.currentInfo) { log(t('common.openFirst'), 'wrn'); return; }
   loadRobot(packageState.currentInfo, { keepPose: false });
   log(t('subasm.normalRobotOk'), 'ok');
+}
+
+// the build variant the panel edits: one of the config's `variants:`, or a
+// new name (it is saved on the first change)
+function variantPickerHtml(r) {
+  const names = r.variants || [];
+  const opts = names.map(n => `<option value="${htmlEsc(n)}"` +
+    `${n === r.variant ? ' selected' : ''}>${htmlEsc(n)}</option>`).join('');
+  return `<div style="display:flex;gap:6px;align-items:center;` +
+    `margin-bottom:8px;font-size:12px">` +
+    `<span style="color:#cfe3ff">${htmlEsc(t('subasm.variantLabel'))}</span>` +
+    `<select class="subasm-variant">${opts}</select>` +
+    `<button class="subasm-variant-new">${htmlEsc(t('subasm.variantNew'))}` +
+    `</button></div>`;
+}
+
+function bindVariantPicker(card, ov) {
+  card.querySelector('.subasm-variant')?.addEventListener('change', e => {
+    treeState.variant = e.target.value;
+    openSubassemblyList(ov);
+  });
+  card.querySelector('.subasm-variant-new')?.addEventListener('click', () => {
+    const name = (prompt(t('subasm.variantNewPrompt')) || '').trim();
+    if (!name) { return; }
+    treeState.variant = name;
+    openSubassemblyList(ov);
+  });
 }
 
 function pathBase(p) {
@@ -168,7 +190,7 @@ async function setSubassemblyMode(name, mode, ov) {
     const resp = await fetch('/api/set_subassembly_mode', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name, mode }) });
+      body: JSON.stringify(withVariant({ name, mode })) });
     const r = await resp.json();
     if (!resp.ok || r.error) { throw new Error(r.error ?? resp.status); }
     log(t('subasm.setPreviewOk', { name, mode }), 'ok');
@@ -191,16 +213,17 @@ export async function openSubassemblyList(ov) {
   owned.id = 'renamelist';
   dockPanelBelowViews(owned);
   try {
-    const resp = await fetch('/api/subassemblies');
+    const resp = await fetch('/api/subassemblies' + variantQuery());
     const r = await resp.json();
     if (!resp.ok || r.error) { throw new Error(r.error ?? resp.status); }
+    if (r.variant) { treeState.variant = r.variant; }
     const card = document.createElement('div');
     card.className = 'card';
     let html =
       '<div style="font-size:14px;margin-bottom:2px;color:#9fe0a8">' +
       t('subasm.title') + '</div>' +
       '<div style="font-size:11px;color:#8a93a3;margin-bottom:8px">' +
-      t('subasm.help') + '</div>';
+      t('subasm.help') + '</div>' + variantPickerHtml(r);
     const rows = r.subassemblies || [];
     if (r.mode === 'urdf') {
       html += '<div style="color:#d6b36b">' + t('subasm.urdfMode') + '</div>';
@@ -249,6 +272,7 @@ export async function openSubassemblyList(ov) {
     bar.append(preview, close);
     card.appendChild(bar);
     owned.replaceChildren(card);
+    bindVariantPicker(card, owned);
     card.querySelectorAll('.subasm-mode').forEach(sel => {
       sel.addEventListener('change', () => {
         const name = sel.dataset.name;
@@ -274,10 +298,11 @@ export async function openSubassemblyPreview(ov, preparedPayload = null) {
   try {
     let r = preparedPayload;
     if (!r) {
-      const resp = await fetch('/api/collapse_preview');
+      const resp = await fetch('/api/collapse_preview' + variantQuery());
       r = await resp.json();
       if (!resp.ok || r.error) { throw new Error(r.error ?? resp.status); }
     }
+    if (r.variant) { treeState.variant = r.variant; }
     const card = document.createElement('div');
     card.className = 'card';
     const cc = r.canonical_counts || {};
@@ -297,6 +322,7 @@ export async function openSubassemblyPreview(ov, preparedPayload = null) {
       subassemblyFrameChoicesHtml(r.frame_choices) +
       driverJointChoicesHtml(r.driver_joint_choices) +
       collapsedJointAxisChoicesHtml(r.joint_axis_choices) +
+      jointTypeChoicesHtml(r.joint_type_choices) +
       cycleBreakChoicesHtml(r.cycle_break_choices);
     const rows = r.collapsed_subassemblies || [];
     if (!rows.length) {
@@ -344,6 +370,7 @@ export async function openSubassemblyPreview(ov, preparedPayload = null) {
     bindSubassemblyFrameChoices(card, r.frame_choices);
     bindSubassemblyDriverJointChoices(card);
     bindCollapsedJointAxisChoices(card, r.joint_axis_choices);
+    bindJointTypeChoices(card);
     bindSubassemblyCycleBreakChoices(card, owned);
     const bar = document.createElement('div');
     bar.style.cssText = 'display:flex;gap:8px;margin-top:10px';

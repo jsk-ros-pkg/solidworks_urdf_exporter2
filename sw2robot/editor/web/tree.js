@@ -16,10 +16,11 @@ import { _jointLimits, _jointUnit, typeOptionsHtml } from './selection.js';
 import { packageState, treeState } from './state.js';
 import {
   applyCollapsedPreviewChoices, bindCollapsedJointAxisChoices,
-  bindSubassemblyDriverJointChoices, bindSubassemblyFrameChoices,
-  bindSubassemblyParentChoices, collapsedJointAxisChoicesHtml,
-  driverJointChoicesHtml, htmlEsc, parentChoicesHtml,
-  subassemblyFrameChoicesHtml, validationIssuesHtml,
+  bindJointTypeChoices, bindSubassemblyDriverJointChoices,
+  bindSubassemblyFrameChoices, bindSubassemblyParentChoices,
+  collapsedJointAxisChoicesHtml, driverJointChoicesHtml, htmlEsc,
+  jointTypeChoicesHtml, parentChoicesHtml, subassemblyFrameChoicesHtml,
+  validationIssuesHtml, variantQuery,
 } from './subassembly-choices.js';
 import {
   bindSubassemblyCycleBreakChoices, cycleBreakChoicesHtml,
@@ -99,7 +100,7 @@ function collapsedPreviewSlidersHtml(plan) {
     const item = document.createElement('div');
     item.style.cssText = 'margin-top:6px';
     const label = row.child || jointLinkOf(joint, 'child') || joint.name;
-    const source = row.driver_source_joint || row.source_joint || '';
+    const source = row.source_joint || '';
     const previewName = joint.name;
     const nativeStep = um.pris ? 0.0005 : 0.01;
     item.innerHTML =
@@ -113,7 +114,7 @@ function collapsedPreviewSlidersHtml(plan) {
       `<div style="color:#6b7480;font-size:10px;overflow:hidden;` +
       `text-overflow:ellipsis;white-space:nowrap;margin-left:17px">` +
       `${htmlEsc('preview: ' + previewName)}` +
-      `${source ? htmlEsc(' / source normal: ' + source) : ''}</div>` +
+      `${source ? htmlEsc(' / source: ' + source) : ''}</div>` +
       `<div class="jslider" style="margin-left:17px">` +
       `<input type="range" min="${lo}" max="${hi}" step="${nativeStep}" ` +
       `value="${Number(joint.angle) || 0}"></div>`;
@@ -143,7 +144,7 @@ async function renderSubassemblyTreeRows(robot, movable) {
   const countEl = document.getElementById('jfiltercount');
   if (countEl) { countEl.textContent = ''; }
   try {
-    const resp = await fetch('/api/collapse_preview');
+    const resp = await fetch('/api/collapse_preview' + variantQuery());
     const r = await resp.json();
     if (req !== treeState.subasmTreeRequest || effectiveTreeViewMode() !== 'subassembly') {
       return;
@@ -191,7 +192,13 @@ async function renderSubassemblyTreeRows(robot, movable) {
       axes.innerHTML = axisChoices;
       jointsEl.appendChild(axes);
     }
-    if (frameChoices || driverChoices || axisChoices) {
+    const typeChoices = jointTypeChoicesHtml(r.joint_type_choices);
+    if (typeChoices) {
+      const types = document.createElement('div');
+      types.innerHTML = typeChoices;
+      jointsEl.appendChild(types);
+    }
+    if (frameChoices || driverChoices || axisChoices || typeChoices) {
       const coordinateBar = document.createElement('div');
       coordinateBar.style.cssText = 'display:flex;margin:6px 0 10px';
       const applyCoordinates = document.createElement('button');
@@ -210,6 +217,7 @@ async function renderSubassemblyTreeRows(robot, movable) {
       bindSubassemblyFrameChoices(jointsEl, r.frame_choices);
       bindSubassemblyDriverJointChoices(jointsEl);
       bindCollapsedJointAxisChoices(jointsEl, r.joint_axis_choices);
+      bindJointTypeChoices(jointsEl);
     }
     const cycleChoices = cycleBreakChoicesHtml(r.cycle_break_choices);
     if (cycleChoices) {

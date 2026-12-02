@@ -66,9 +66,11 @@ def _app_data_dir():
 # repo root in a checkout; %TEMP%\sw2robot in a frozen .exe
 _DATA_DIR = _app_data_dir()
 
-_COLLAPSE_PREVIEW_CACHE = {}
-_COLLAPSE_PREVIEW_CACHE_LOCK = threading.Lock()
-_COLLAPSE_PREVIEW_CACHE_MAX = 8
+_VARIANT_PREVIEW_CACHE = {}
+_VARIANT_PREVIEW_CACHE_LOCK = threading.Lock()
+_VARIANT_PREVIEW_CACHE_MAX = 8
+# (pkg_dir, served path) -> a variant preview URDF rendered in memory
+_VARIANT_PREVIEW_URDF = {}
 
 
 def _default_root():
@@ -1611,814 +1613,493 @@ def _set_number_override(txt, mapkey, key, value):
     return (f"{mapkey}:\n{block}" + txt) if block else txt
 
 
-def _subassembly_modes(yml_txt):
-    """Exact per-instance modes used only by sub-assembly previews."""
+# --- build variants (sub-assembly mode) --------------------------------------
+# The sub-assembly view is a build variant (exporter.variant): the same model
+# with CAD sub-assemblies turned into single links.  Every panel row reads the
+# variant's plan, and every choice is saved into the joint config's
+# `variants:` section, which the normal build never reads.
+
+def _yaml_config(txt):
+    """The joint config mapping of ``txt``; ValueError when it is not one."""
     import yaml as _yaml
 
     try:
-        cfg = _yaml.safe_load(yml_txt) or {}
-        if not isinstance(cfg, dict):
-            return {}
-    except Exception:
-        return {}
-    raw = cfg.get("subassembly_modes") or {}
-    if not isinstance(raw, dict):
-        return {}
-    valid = {"auto", "expand", "no_expand"}
-    return {str(k): str(v) for k, v in raw.items() if str(v) in valid}
+        cfg = _yaml.safe_load(txt or "") or {}
+    except _yaml.YAMLError as e:
+        raise ValueError(f"invalid joints.yaml: {e}") from e
+    if not isinstance(cfg, dict):
+        raise ValueError("invalid joints.yaml: document root must be a mapping")
+    return cfg
 
 
-def _subassemblies_payload(graph, yml_txt=""):
-    """Read-only summary for the editor's sub-assembly panel.
+def _variant_name(cfg, requested=""):
+    """The variant the editor works on: the requested one, else the first
+    the config defines, else the default name for a new one."""
+    from sw2robot.exporter.variant import LEGACY_VARIANT_NAME, variant_names
 
-    This intentionally reports top-level CAD sub-assembly *instances* first:
-    those are the units a user sees in the parent assembly and the same names
-    matched by the existing ``expand:`` / ``no_expand:`` config lists.
-    """
-    import yaml as _yaml
+    if requested:
+        return str(requested)
+    names = variant_names(cfg)
+    return names[0] if names else LEGACY_VARIANT_NAME
 
-    from sw2robot.exporter.model import (
-        _subgraph_is_movable,
-        observed_turning_pairs,
+
+def _editor_variant_spec(cfg, graph, name, known_links=()):
+    """``name``'s settings; a variant the config does not define yet starts
+    from the defaults (every sub-assembly one link)."""
+    from sw2robot.exporter.variant import (
+        VariantSpec,
+        variant_names,
+        variant_spec,
     )
 
-    try:
-        cfg = _yaml.safe_load(yml_txt) or {}
-    except Exception:
-        cfg = {}
-    expand = [str(x).lower() for x in (cfg.get("expand") or [])]
-    no_expand = [str(x).lower() for x in (cfg.get("no_expand") or [])]
-    exact_modes = _subassembly_modes(yml_txt)
+    if name not in variant_names(cfg):
+        return VariantSpec(name=name)
+    return variant_spec(cfg, name, graph=graph, known_links=known_links)
 
-    subs = getattr(graph, "subassemblies", None) or {}
-    fastener_rule = (cfg.get("fastener"), cfg.get("not_fastener"))
-    turning = observed_turning_pairs(graph, fastener_rule) if subs else {}
-    out = []
-    for c in getattr(graph, "components", []) or []:
-        if not (getattr(c, "is_subassembly", False) and c.part_path):
+
+def _top_level_block_span(txt, key):
+    """``(start, end)`` of the top-level ``key:`` block in YAML text (the key
+    line plus its indented / list continuation lines), or None."""
+    m = re.search(r"(?m)^" + _yaml_key_re(key) + r":[^\n]*(?:\n|$)", txt)
+    if not m:
+        return None
+    end = m.end()
+    tail = []
+    for line in txt[end:].splitlines(keepends=True):
+        if (not line.strip() or line[0] in " \t"
+                or line.startswith("-")):
+            tail.append(line)
             continue
-        sub = subs.get(c.part_path)
-        nm = c.name.lower()
-        override = exact_modes.get(c.name)
-        mode_source = "saved" if override else ""
-        if not override and any(s in nm for s in no_expand):
-            override = "no_expand"
-            mode_source = "legacy"
-        elif not override and any(s in nm for s in expand):
-            override = "expand"
-            mode_source = "legacy"
-        elif not override:
-            override = "no_expand"
-            mode_source = "default"
-        movable = bool(sub and _subgraph_is_movable(
-            sub, subs, turning=turning, part_path=c.part_path,
-            fasteners=fastener_rule))
-        expanded = override != "no_expand" and (
-            override == "expand" or movable)
-        if override == "no_expand":
-            reason = "kept by default no_expand" \
-                if mode_source == "default" else "kept by no_expand"
-        elif override == "expand":
-            reason = "forced expand"
-        elif movable:
-            reason = "auto-expanded: moving internals" if expanded \
-                else "moving internals"
-        else:
-            reason = "kept rigid: no moving internals"
-        out.append({
-            "name": c.name,
-            "link_name": c.link_name,
-            "path": c.part_path,
-            "children": len(sub.components) if sub else 0,
-            "internal_edges": len(sub.edges) if sub else 0,
-            "movable": movable,
-            "override": override,
-            "mode_source": mode_source,
-            "expanded": expanded,
-            "reason": reason,
-        })
-    out.sort(key=lambda x: x["name"])
-    return {
-        "subassemblies": out,
-        "expand": cfg.get("expand") or [],
-        "no_expand": cfg.get("no_expand") or [],
-        "subassembly_modes": exact_modes,
-    }
+        break
+    while tail and not tail[-1].strip():
+        tail.pop()
+    return m.start(), end + sum(len(x) for x in tail)
 
 
-def _subassembly_names(graph):
-    return sorted(c.name for c in (getattr(graph, "components", []) or [])
-                  if getattr(c, "is_subassembly", False) and c.part_path)
+def _set_top_level_block(txt, key, block):
+    """Replace (or append, or with ``block`` None remove) the top-level
+    ``key:`` block of YAML text."""
+    span = _top_level_block_span(txt, key)
+    if span is None:
+        if block is None:
+            return txt
+        sep = "" if not txt or txt.endswith("\n") else "\n"
+        return txt + sep + block
+    start, end = span
+    rest = txt[end:]
+    if block is None:
+        return txt[:start] + rest.lstrip("\n")
+    if rest and not block.endswith("\n"):
+        block += "\n"
+    return txt[:start] + block + rest
 
 
-def _matching_subasm_members(members, name, all_names):
-    """Config list entries that affect ``name`` and no other sub-assembly.
+def _save_variant_yaml(txt, name, spec, graph, known_links=()):
+    """joints.yaml text with variant ``name`` set to ``spec``.
 
-    ``expand`` / ``no_expand`` are substring lists by design.  The web control
-    writes exact CAD instance names, but older hand-authored configs may contain
-    broad substrings.  The second list holds the entries that also match a
-    sibling row.
-    """
-    lname = name.lower()
-    safe, shared = [], []
-    for raw in members or []:
-        s = str(raw)
-        key = s.lower()
-        if key not in lname:
-            continue
-        matches = [n for n in all_names if key in n.lower()]
-        (safe if len(matches) <= 1 else shared).append(s)
-    return safe, shared
-
-
-def _set_subassembly_mode_yaml(txt, graph, name, mode):
-    """Set one exact CAD instance's preview-only sub-assembly mode."""
+    Only the ``variants:`` block changes.  The deprecated top-level
+    sub-assembly keys are converted into their variant and removed, so the
+    file keeps only the new form."""
     import yaml as _yaml
 
-    if mode not in ("auto", "expand", "no_expand"):
-        raise ValueError("mode must be auto, expand, or no_expand")
-    names = _subassembly_names(graph)
-    if name not in names:
-        raise ValueError(f"no CAD sub-assembly '{name}'")
-    try:
-        cfg = _yaml.safe_load(txt) or {}
-    except Exception:
-        cfg = {}
-    exp = [str(x) for x in (cfg.get("expand") or [])]
-    noexp = [str(x) for x in (cfg.get("no_expand") or [])]
-    _, exp_shared = _matching_subasm_members(exp, name, names)
-    _, noexp_shared = _matching_subasm_members(noexp, name, names)
-    # Only subassembly_modes is written.  expand / no_expand are the build's
-    # own rules (the exporter never reads subassembly_modes), and the preview
-    # already ranks this exact mode above them, so they stay as they are.
-    txt = _upsert_yaml_map(
-        txt, "subassembly_modes", name, _yaml_scalar(mode))
-    return txt, {
-        "expand": exp,
-        "no_expand": noexp,
-        "subassembly_modes": _subassembly_modes(txt),
-        "retained_shared_legacy_modes": sorted(
-            {*exp_shared, *noexp_shared}),
-    }
+    from sw2robot.exporter.variant import (
+        LEGACY_KEYS,
+        LEGACY_VARIANT_NAME,
+        VARIANTS_KEY,
+        has_legacy_keys,
+        migrate_legacy,
+        unparse_variant,
+    )
+
+    cfg = _yaml_config(txt)
+    raw = dict(cfg.get(VARIANTS_KEY) or {})
+    if has_legacy_keys(cfg) and LEGACY_VARIANT_NAME not in raw:
+        raw[LEGACY_VARIANT_NAME] = migrate_legacy(cfg, graph, known_links)
+    raw[name] = unparse_variant(spec)
+    block = _yaml.safe_dump({VARIANTS_KEY: raw}, sort_keys=False,
+                            default_flow_style=False, allow_unicode=True)
+    for key in LEGACY_KEYS:
+        while _top_level_block_span(txt, key) is not None:
+            txt = _set_top_level_block(txt, key, None)
+    return _set_top_level_block(txt, VARIANTS_KEY, block)
 
 
-def _subassembly_parent_overrides(yml_txt):
-    """Preview-only parent choices for collapsed CAD sub-assemblies."""
-    import yaml as _yaml
-
-    try:
-        cfg = _yaml.safe_load(yml_txt) or {}
-        if not isinstance(cfg, dict):
-            return {}
-    except Exception:
-        return {}
-    raw = cfg.get("subassembly_parent_overrides") or {}
-    if not isinstance(raw, dict):
-        return {}
-    return {str(k): str(v) for k, v in raw.items() if v is not None}
-
-
-def _set_subassembly_parent_override_yaml(txt, graph, name, parent):
-    """Set/reset one preview-only collapsed sub-assembly parent choice."""
-    names = _subassembly_names(graph)
-    if name not in names:
-        raise ValueError(f"no CAD sub-assembly '{name}'")
-    if parent:
-        return _upsert_yaml_map(
-            txt, "subassembly_parent_overrides", name, _yaml_scalar(parent))
-    return _remove_yaml_map_entry(txt, "subassembly_parent_overrides", name)
-
-
-def _subassembly_origin_links(yml_txt):
-    """Preview-only representative member links for collapsed sub-assemblies.
-
-    The build/export path does not consume this yet; it only documents the
-    user's intended anchor for collapsed preview diagnostics.
-    """
-    import yaml as _yaml
-
-    try:
-        cfg = _yaml.safe_load(yml_txt) or {}
-        if not isinstance(cfg, dict):
-            return {}
-    except Exception:
-        return {}
-    raw = cfg.get("subassembly_origin_links") or {}
-    if not isinstance(raw, dict):
-        return {}
-    return {str(k): str(v) for k, v in raw.items() if v is not None}
-
-
-def _set_subassembly_origin_link_yaml(txt, graph, name, origin_link):
-    """Set/reset one preview-only collapsed sub-assembly origin link."""
-    names = _subassembly_names(graph)
-    if name not in names:
-        raise ValueError(f"no CAD sub-assembly '{name}'")
-    if origin_link:
-        return _upsert_yaml_map(
-            txt, "subassembly_origin_links", name,
-            _yaml_scalar(origin_link))
-    return _remove_yaml_map_entry(txt, "subassembly_origin_links", name)
-
-
-_SUBASSEMBLY_FRAME_SOURCES = {
-    "origin_link",
-    "subassembly_coordinate_system",
-    "top_level_coordinate_system",
-}
-
-
-def _subassembly_frame_sources(yml_txt):
-    """Explicit coordinate-frame source overrides by CAD instance name."""
-    import yaml as _yaml
-
-    try:
-        cfg = _yaml.safe_load(yml_txt) or {}
-        if not isinstance(cfg, dict):
-            return {}
-    except Exception:
-        return {}
-    raw = cfg.get("subassembly_frame_sources") or {}
-    if not isinstance(raw, dict):
-        return {}
-    return {str(k): str(v) for k, v in raw.items() if v is not None}
-
-
-def _subassembly_frame_names(yml_txt):
-    """Named CAD coordinate system selected for each sub-assembly."""
-    import yaml as _yaml
-
-    try:
-        cfg = _yaml.safe_load(yml_txt) or {}
-        if not isinstance(cfg, dict):
-            return {}
-    except Exception:
-        return {}
-    raw = cfg.get("subassembly_frame_names") or {}
-    if not isinstance(raw, dict):
-        return {}
-    return {str(k): str(v) for k, v in raw.items() if v is not None}
-
-
-def _set_subassembly_frame_yaml(txt, graph, name, source, frame_name=""):
-    """Persist one collapsed sub-assembly coordinate-frame selection.
-
-    Representative-link selection continues to use the existing
-    ``subassembly_origin_links`` map.  Coordinate-system sources use two flat
-    maps so the editor can preserve comments and formatting with its existing
-    targeted YAML helpers.
-    """
-    names = _subassembly_names(graph)
-    if name not in names:
-        raise ValueError(f"no CAD sub-assembly '{name}'")
-    if source not in _SUBASSEMBLY_FRAME_SOURCES:
-        raise ValueError("unknown sub-assembly frame source")
-    if source == "origin_link":
-        txt = _remove_yaml_map_entry(
-            txt, "subassembly_frame_sources", name)
-        txt = _remove_yaml_map_entry(txt, "subassembly_frame_names", name)
-        return _set_subassembly_origin_link_yaml(
-            txt, graph, name, frame_name)
-    if not frame_name:
-        raise ValueError("coordinate system name required")
-    txt = _upsert_yaml_map(
-        txt, "subassembly_frame_sources", name, _yaml_scalar(source))
-    return _upsert_yaml_map(
-        txt, "subassembly_frame_names", name, _yaml_scalar(frame_name))
-
-
-def _subassembly_cycle_break_joints(yml_txt):
-    """Preview-only source joints dropped to break collapsed-tree cycles."""
-    import yaml as _yaml
-
-    try:
-        cfg = _yaml.safe_load(yml_txt) or {}
-        if not isinstance(cfg, dict):
-            return set()
-    except Exception:
-        return set()
-    raw = cfg.get("subassembly_cycle_break_joints") or []
-    if not isinstance(raw, list):
-        return set()
-    return {str(x) for x in raw if x is not None}
-
-
-def _subassembly_driver_joints(yml_txt):
-    """Preview-only source joints that drive collapsed CAD sub-assemblies."""
-    import yaml as _yaml
-
-    try:
-        cfg = _yaml.safe_load(yml_txt) or {}
-        if not isinstance(cfg, dict):
-            return {}
-    except Exception:
-        return {}
-    raw = cfg.get("subassembly_driver_joints") or {}
-    if not isinstance(raw, dict):
-        return {}
-    return {str(k): str(v) for k, v in raw.items() if v is not None}
-
-
-def _collapsed_driver_joints(yml_txt):
-    """Preview-only source joints that drive collapsed preview edges."""
-    import yaml as _yaml
-
-    try:
-        cfg = _yaml.safe_load(yml_txt) or {}
-        if not isinstance(cfg, dict):
-            return {}
-    except Exception:
-        return {}
-    raw = cfg.get("collapsed_driver_joints") or {}
-    if not isinstance(raw, dict):
-        return {}
-    return {str(k): str(v) for k, v in raw.items() if v is not None}
-
-
-def _set_subassembly_driver_joint_yaml(txt, graph, name, source_joint):
-    """Set/reset one preview-only collapsed sub-assembly driver joint."""
-    names = _subassembly_names(graph)
-    if name not in names:
-        raise ValueError(f"no CAD sub-assembly '{name}'")
-    if source_joint:
-        return _upsert_yaml_map(
-            txt, "subassembly_driver_joints", name,
-            _yaml_scalar(source_joint))
-    return _remove_yaml_map_entry(txt, "subassembly_driver_joints", name)
-
-
-def _set_collapsed_driver_joint_yaml(txt, edge, source_joint):
-    """Set/reset one preview-only collapsed-edge driver joint."""
-    edge = str(edge or "").strip()
-    if not edge:
-        raise ValueError("edge required")
-    if source_joint:
-        return _upsert_yaml_map(
-            txt, "collapsed_driver_joints", edge,
-            _yaml_scalar(source_joint))
-    return _remove_yaml_map_entry(txt, "collapsed_driver_joints", edge)
-
-
-_COLLAPSED_JOINT_AXIS_SOURCES = {
-    "normal_joint",
-    "top_level_reference_axis",
-}
-
-
-def _collapsed_joint_axis_sources(yml_txt):
-    """Explicit axis-source overrides for collapsed preview joints."""
-    import yaml as _yaml
-
-    try:
-        cfg = _yaml.safe_load(yml_txt) or {}
-        if not isinstance(cfg, dict):
-            return {}
-    except Exception:
-        return {}
-    raw = cfg.get("collapsed_joint_axis_sources") or {}
-    if not isinstance(raw, dict):
-        return {}
-    return {str(k): str(v) for k, v in raw.items() if v is not None}
-
-
-def _collapsed_joint_axis_names(yml_txt):
-    """Named CAD reference-axis overrides for collapsed preview joints."""
-    import yaml as _yaml
-
-    try:
-        cfg = _yaml.safe_load(yml_txt) or {}
-        if not isinstance(cfg, dict):
-            return {}
-    except Exception:
-        return {}
-    raw = cfg.get("collapsed_joint_axis_names") or {}
-    if not isinstance(raw, dict):
-        return {}
-    return {str(k): str(v) for k, v in raw.items() if v is not None}
-
-
-def _set_collapsed_joint_axis_yaml(txt, edge, source, axis_name=""):
-    """Set/reset one collapsed-edge reference-axis selection."""
-    edge = str(edge or "").strip()
-    if not edge:
-        raise ValueError("edge required")
-    if source not in _COLLAPSED_JOINT_AXIS_SOURCES:
-        raise ValueError("unknown collapsed joint axis source")
-    if source == "normal_joint":
-        txt = _remove_yaml_map_entry(
-            txt, "collapsed_joint_axis_sources", edge)
-        return _remove_yaml_map_entry(
-            txt, "collapsed_joint_axis_names", edge)
-    if not axis_name:
-        raise ValueError("reference axis name required")
-    txt = _upsert_yaml_map(
-        txt, "collapsed_joint_axis_sources", edge, _yaml_scalar(source))
-    return _upsert_yaml_map(
-        txt, "collapsed_joint_axis_names", edge, _yaml_scalar(axis_name))
-
-
-def _validate_subassembly_frame_selection(choice, name, source, frame_name):
-    """Validate one frame selection against an existing preview choice."""
-    if choice is None:
-        raise ValueError(f"'{name}' is not currently collapsed")
-    candidates_key = {
-        "origin_link": "origin_links",
-        "subassembly_coordinate_system":
-            "subassembly_coordinate_systems",
-        "top_level_coordinate_system":
-            "top_level_coordinate_systems",
-    }.get(source)
-    if candidates_key is None:
-        raise ValueError("unknown sub-assembly frame source")
-    allowed = set(choice.get(candidates_key) or [])
-    if source != "origin_link" and not frame_name:
-        raise ValueError("coordinate system name required")
-    if frame_name and frame_name not in allowed:
-        raise ValueError(
-            f"'{frame_name}' is not a {source} candidate for {name}")
-
-
-def _validate_collapsed_joint_axis_selection(
-        choice, edge, source, axis_name):
-    """Validate one Reference Joint axis against an existing preview edge."""
-    if choice is None:
-        raise ValueError(f"'{edge}' is not a collapsed edge")
-    if source not in _COLLAPSED_JOINT_AXIS_SOURCES:
-        raise ValueError("unknown collapsed joint axis source")
-    if source != "top_level_reference_axis":
-        return
-    if not choice.get("applies"):
-        raise ValueError(f"'{edge}' is not a movable collapsed joint")
-    allowed = set(choice.get("top_level_reference_axes") or [])
-    if not axis_name:
-        raise ValueError("reference axis name required")
-    if axis_name not in allowed:
-        raise ValueError(
-            f"'{axis_name}' is not a top-level reference axis candidate "
-            f"for {edge}")
-
-
-def _validate_collapsed_driver_selection(choice, edge, source_joint):
-    """Validate one normal-joint driver for a collapsed boundary edge."""
-    if choice is None:
-        raise ValueError(f"'{edge}' is not a collapsed edge")
-    if not source_joint:
-        return
-    allowed = {
-        candidate.get("source_joint")
-        for candidate in choice.get("candidates", [])
-    }
-    if source_joint not in allowed:
-        raise ValueError(
-            f"'{source_joint}' is not a driver joint candidate for {edge}")
-
-
-def _set_subassembly_cycle_break_joint_yaml(
-        txt, source_joint, drop, previous_source_joint=""):
-    """Set/reset one preview-only source joint dropped for cycle breaking."""
-    source_joint = str(source_joint or "").strip()
-    previous_source_joint = str(previous_source_joint or "").strip()
-    target = source_joint or previous_source_joint
-    if not target:
-        raise ValueError("source_joint required")
-    remove = [x for x in (previous_source_joint, source_joint) if x]
-    add = [source_joint] if drop and source_joint else []
-    new_txt, _members = _set_yaml_list_block(
-        txt, "subassembly_cycle_break_joints", add=add, remove=remove)
-    return new_txt
+def _subassembly_member_links(model, name):
+    prefix = name + "/"
+    return [c.link_name for c in model.components
+            if c.name.startswith(prefix)]
 
 
 def _canonical_tree_payload(graph, yml_txt=""):
-    """Fully-expanded tree plus CAD sub-assembly membership.
+    """The fully expanded tree and each top-level CAD sub-assembly's links,
+    internal joints and boundary joints in it (the variant's source)."""
+    from sw2robot.exporter.variant import expanded_model
 
-    This is a read-only planning payload for the sub-assembly collapse work:
-    always expand CAD sub-assemblies, keep the user's directed tree edits where
-    possible, and report which expanded links/joints belong to each top-level
-    CAD sub-assembly instance.
-    """
-    import yaml as _yaml
-
-    from sw2robot.exporter import model as _M
-
-    try:
-        cfg = _yaml.safe_load(yml_txt) or {}
-        if not isinstance(cfg, dict):
-            cfg = {}
-    except Exception:
-        cfg = {}
-    full_cfg = dict(cfg)
-    full_cfg["expand"] = [""]       # substring override: force every subasm
-    full_cfg["no_expand"] = []
-    model = _M.build_model(graph, config=full_cfg)
-
-    import numpy as _np
-
-    def anchor_world(component):
-        from skrobot.coordinates.math import rpy2homogeneous
-
-        visual = rpy2homogeneous(*component.visual_rpy)
-        visual[:3, 3] = _np.asarray(component.visual_xyz, float)
-        return component.world @ _np.linalg.inv(visual)
-
-    anchors = {c.link_name: anchor_world(c) for c in model.components}
-    base_anchor = anchors.get(model.base_link, _np.eye(4))
-    root_from_cad = _np.linalg.inv(base_anchor)
-    link_frames = {
-        name: [float(x) for x in (root_from_cad @ frame).flatten()]
-        for name, frame in anchors.items()
-    }
-    links = [{"name": c.name, "link_name": c.link_name}
-             for c in model.components]
+    model = expanded_model(graph, _yaml_config(yml_txt))
     joints = [{"name": j.name, "parent": j.parent, "child": j.child,
-               "type": j.jtype}
-              for j in model.joints]
-    link_to_name = {c.link_name: c.name for c in model.components}
-    link_by_name = {c.name: c.link_name for c in model.components}
-
+               "type": j.jtype} for j in model.joints]
     subassemblies = []
     for c in getattr(graph, "components", []) or []:
         if not (getattr(c, "is_subassembly", False) and c.part_path):
             continue
-        prefix = c.name + "/"
-        member_names = sorted(n for n in link_by_name if n.startswith(prefix))
-        member_links = [link_by_name[n] for n in member_names]
-        member_set = set(member_links)
-        internal, boundary = [], []
-        for j in joints:
-            p_in = j["parent"] in member_set
-            c_in = j["child"] in member_set
-            if p_in and c_in:
-                internal.append(j)
-            elif p_in or c_in:
-                boundary.append(j)
+        members = _subassembly_member_links(model, c.name)
+        inside = set(members)
         subassemblies.append({
-            "name": c.name,
-            "link_name": c.link_name,
-            "path": c.part_path,
-            "member_components": member_names,
-            "member_links": member_links,
-            "internal_joints": internal,
-            "boundary_joints": boundary,
+            "name": c.name, "link_name": c.link_name, "path": c.part_path,
+            "member_links": members,
+            "member_components": [x.name for x in model.components
+                                  if x.link_name in inside],
+            "internal_joints": [j for j in joints if j["parent"] in inside
+                                and j["child"] in inside],
+            "boundary_joints": [j for j in joints
+                                if (j["parent"] in inside)
+                                != (j["child"] in inside)],
         })
     subassemblies.sort(key=lambda x: x["name"])
     return {
         "base_link": model.base_link,
-        "links": links,
-        "joints": joints,
-        "subassemblies": subassemblies,
-        "link_to_component": link_to_name,
-        "link_frames": link_frames,
-        "root_from_cad": [float(x) for x in root_from_cad.flatten()],
-    }
-
-
-def _current_tree_payload(graph, yml_txt=""):
-    """Tree from the current joints.yaml modes, used as normal-robot hints."""
-    import yaml as _yaml
-
-    from sw2robot.exporter import model as _M
-
-    try:
-        cfg = _yaml.safe_load(yml_txt) or {}
-        if not isinstance(cfg, dict):
-            cfg = {}
-    except Exception:
-        cfg = {}
-    model = _M.build_model(graph, config=cfg)
-    return {
-        "base_link": model.base_link,
         "links": [{"name": c.name, "link_name": c.link_name}
                   for c in model.components],
-        "joints": [{"name": j.name, "parent": j.parent, "child": j.child,
-                    "type": j.jtype}
-                   for j in model.joints],
-    }
-
-
-def _current_urdf_joints(pkg_dir, urdf_rel):
-    """Read normal-robot joints from the current URDF without rebuilding."""
-    import xml.etree.ElementTree as _ET
-
-    if not pkg_dir or not urdf_rel:
-        return []
-    path = os.path.join(pkg_dir, *str(urdf_rel).split("/"))
-    if not os.path.exists(path):
-        return []
-    try:
-        root = _ET.parse(path).getroot()
-    except Exception:
-        return []
-    joints = []
-    for joint in root.findall("joint"):
-        name = joint.get("name") or ""
-        parent = joint.find("parent")
-        child = joint.find("child")
-        if not name or parent is None or child is None:
-            continue
-        joints.append({
-            "name": name,
-            "parent": parent.get("link") or "",
-            "child": child.get("link") or "",
-            "type": joint.get("type") or "fixed",
-        })
-    return joints
-
-
-def _collapse_preview_payload(graph, yml_txt="", current_joints=None):
-    """Preview the tree after applying current sub-assembly collapse modes.
-
-    No URDF is rebuilt here.  The payload is the canonical expanded tree with
-    links belonging to each currently-collapsed CAD sub-assembly replaced by
-    that sub-assembly's own link.
-    """
-    canonical = _canonical_tree_payload(graph, yml_txt)
-    if current_joints is None:
-        current_joints = _current_tree_payload(graph, yml_txt)["joints"]
-    states = _subassemblies_payload(graph, yml_txt)
-    parent_overrides = _subassembly_parent_overrides(yml_txt)
-    origin_links = _subassembly_origin_links(yml_txt)
-    frame_sources = _subassembly_frame_sources(yml_txt)
-    frame_names = _subassembly_frame_names(yml_txt)
-    cycle_break_joints = _subassembly_cycle_break_joints(yml_txt)
-    driver_joints = _subassembly_driver_joints(yml_txt)
-    edge_driver_joints = _collapsed_driver_joints(yml_txt)
-    axis_sources = _collapsed_joint_axis_sources(yml_txt)
-    axis_names = _collapsed_joint_axis_names(yml_txt)
-    by_sub = {s["name"]: s for s in canonical["subassemblies"]}
-    canonical_base = canonical["base_link"]
-    collapse_link = {}
-    collapsed = []
-    for row in states["subassemblies"]:
-        if row.get("expanded", True):
-            continue
-        sub = by_sub.get(row["name"])
-        if not sub or not sub["member_links"]:
-            continue
-        configured_origin = origin_links.get(row["name"], "")
-        selected_origin = configured_origin
-        origin_source = "user" if selected_origin else ""
-        if canonical_base in sub["member_links"]:
-            selected_origin = canonical_base
-            origin_source = "canonical_base"
-        info = {
-            "name": row["name"],
-            "link_name": row["link_name"],
-            "override": row["override"],
-            "reason": row["reason"],
-            "path": row["path"],
-            "member_links": sub["member_links"],
-            "member_components": sub["member_components"],
-            "internal_joints": sub["internal_joints"],
-            "boundary_joints": sub["boundary_joints"],
-            "selected_parent": "",
-            "selected_origin_link": selected_origin,
-            "selected_origin_source": origin_source,
-            "configured_origin_link": configured_origin,
-            "selected_driver_joint": driver_joints.get(row["name"], ""),
-        }
-        collapsed.append(info)
-        for link in sub["member_links"]:
-            collapse_link[link] = row["link_name"]
-
-    parent_choices = _collapse_parent_choices(
-        collapsed, collapse_link, parent_overrides)
-    selected_parent_by_subassembly = {
-        c.get("subassembly"): c.get("selected_parent", "")
-        for c in parent_choices
-    }
-    for sub in collapsed:
-        sub["selected_parent"] = selected_parent_by_subassembly.get(
-            sub["name"], "")
-    group_choices = _collapse_group_choices(collapsed, origin_links)
-    origin_choice_by_subassembly = {
-        c.get("subassembly"): c
-        for c in group_choices
-    }
-    for sub in collapsed:
-        choice = origin_choice_by_subassembly.get(sub["name"], {})
-        sub["selected_origin_link"] = choice.get("selected_origin_link", "")
-        sub["selected_origin_source"] = choice.get(
-            "selected_origin_source", "")
-        stale = choice.get("stale_origin_link", "")
-        if stale:
-            sub["stale_origin_link"] = stale
-
-    frame_choices = _collapse_frame_choices(
-        graph, collapsed, canonical, frame_sources, frame_names)
-    frame_choice_by_subassembly = {
-        choice.get("subassembly"): choice for choice in frame_choices
-    }
-    for sub in collapsed:
-        choice = frame_choice_by_subassembly.get(sub["name"], {})
-        sub.update({
-            "configured_frame_source": choice.get("configured_source", ""),
-            "configured_frame_name": choice.get("configured_frame_name", ""),
-            "selected_frame_source": choice.get("selected_frame_source", ""),
-            "selected_frame_name": choice.get("selected_frame_name", ""),
-            "selected_frame_transform": choice.get(
-                "selected_frame_transform", ""),
-            "frame_selection": choice.get("selection", ""),
-            "frame_resolved": choice.get("resolved", False),
-            "frame_error": choice.get("error", ""),
-        })
-
-    links = []
-    inserted = set()
-    for link in canonical["links"]:
-        ln = link["link_name"]
-        repl = collapse_link.get(ln)
-        if repl:
-            if repl not in inserted:
-                sub = next(s for s in collapsed if s["link_name"] == repl)
-                links.append({
-                    "name": sub["name"],
-                    "link_name": repl,
-                    "collapsed": True,
-                    "member_links": sub["member_links"],
-                })
-                inserted.add(repl)
-            continue
-        links.append({**link, "collapsed": False})
-
-    selected_by_link = {
-        c["link_name"]: c.get("selected_parent", "")
-        for c in parent_choices
-        if c.get("selected_parent")
-    }
-    joints, dropped, dropped_parent_override = [], [], []
-    for j in canonical["joints"]:
-        parent = collapse_link.get(j["parent"], j["parent"])
-        child = collapse_link.get(j["child"], j["child"])
-        out = {**j, "source_name": j["name"],
-               "parent": parent, "child": child}
-        collapsed_endpoint = parent != j["parent"] or child != j["child"]
-        if parent == child:
-            out["decision"] = "dropped_internal_to_collapsed_subassembly"
-            dropped.append(out)
-            continue
-        selected = selected_by_link.get(child)
-        if selected and parent != selected:
-            out["decision"] = "dropped_parent_override"
-            dropped_parent_override.append(out)
-            continue
-        out["name"] = f"{parent}__{child}"
-        out["decision"] = "kept_boundary" if collapsed_endpoint \
-            else "kept_expanded"
-        joints.append(out)
-
-    base = collapse_link.get(canonical["base_link"], canonical["base_link"])
-    dropped_cycle_joints = []
-    if cycle_break_joints:
-        kept = []
-        for j in joints:
-            if _joint_source_name(j) in cycle_break_joints:
-                j["decision"] = "dropped_cycle_break"
-                dropped_cycle_joints.append(j)
-            else:
-                kept.append(j)
-        joints = kept
-    cycle_break_choices = _collapse_cycle_break_choices(
-        base, links, joints, cycle_break_joints)
-
-    driver_choices = _collapse_driver_joint_choices(
-        joints, current_joints, collapsed, collapse_link,
-        edge_driver_joints, driver_joints)
-    axis_choices = _collapse_joint_axis_choices(
-        graph, joints, canonical, driver_choices, axis_sources, axis_names)
-
-    validation = _validate_collapsed_tree(base, links, joints, collapsed,
-                                          collapse_link)
-    validation = _add_frame_validation(validation, frame_choices)
-    validation = _add_joint_axis_validation(validation, axis_choices)
-    collapse_plan = _collapse_plan_payload(
-        base, links, joints, collapsed, collapse_link, dropped,
-        dropped_parent_override, dropped_cycle_joints, validation,
-        driver_choices, axis_choices)
-    return {
-        "base_link": base,
-        "links": links,
         "joints": joints,
-        "tree_rows": _tree_rows_from_collapse_plan(collapse_plan),
-        "collapse_plan": collapse_plan,
-        "validation": validation,
-        "dropped_internal_joints": dropped,
-        "dropped_cycle_joints": dropped_cycle_joints,
+        "subassemblies": subassemblies,
+    }
+
+
+def _subassemblies_payload(rows, name, cfg):
+    """The sub-assembly panel rows of variant ``name``."""
+    from sw2robot.exporter.variant import variant_names
+
+    names = variant_names(cfg)
+    return {
+        "variant": name,
+        "variants": names if name in names else [*names, name],
+        "subassemblies": [{
+            "name": r["name"], "link_name": r["link_name"], "path": r["path"],
+            "children": r["children"], "internal_edges": r["internal_edges"],
+            "movable": r["movable"], "override": r["mode"],
+            "mode_source": r["mode_source"], "expanded": not r["collapsed"],
+            "reason": r["reason"],
+        } for r in rows],
+    }
+
+
+# the joint config's origin kinds, in the panel's words
+_FRAME_SOURCE_OF_KIND = {
+    "link": "origin_link",
+    "subassembly_coordinate_system": "subassembly_coordinate_system",
+    "coordinate_system": "top_level_coordinate_system",
+}
+_KIND_OF_FRAME_SOURCE = {v: k for k, v in _FRAME_SOURCE_OF_KIND.items()}
+_FRAME_ISSUES = ("invalid_origin_link", "unresolved_coordinate_frame")
+_AXIS_ISSUES = ("unresolved_reference_axis", "origin_off_axis",
+                "missing_axis")
+_TYPE_ISSUES = ("missing_limits", "missing_axis")
+_CHOICE_ISSUES = ("multiple_parents", "ambiguous_boundary",
+                  "invalid_boundary_joint", "unknown_boundary_joint",
+                  "stale_parent")
+_LOOP_ISSUES = ("cycle", "multiple_parents", "ambiguous_boundary")
+
+
+def _issue_text(plan, link, codes):
+    return "; ".join(i["message"] for i in plan.issues
+                     if i.get("link") == link and i["code"] in codes)
+
+
+def _variant_preview(graph, yml_txt, variant="", pkg_dir=None, urdf_rel=None):
+    """Plan (and, when it resolves, build) a variant for the editor.
+
+    Returns a dict with ``payload`` (what the panels show), ``spec``,
+    ``plan``, ``expanded`` (the expanded model), ``model`` (the variant
+    model, or None while the plan has errors) and ``urdf`` (the variant's
+    URDF text, rendered in memory when ``pkg_dir`` is given, else None).
+    """
+    from sw2robot.exporter.model import safe_name
+    from sw2robot.exporter.urdf_writer import render_urdf
+    from sw2robot.exporter.variant import (
+        JOINT_TYPES,
+        MOVABLE,
+        expanded_model,
+        plan_variant,
+        variant_model,
+    )
+
+    cfg = _yaml_config(yml_txt)
+    name = _variant_name(cfg, variant)
+    expanded = expanded_model(graph, cfg)
+    known = [c.link_name for c in expanded.components]
+    spec = _editor_variant_spec(cfg, graph, name, known)
+    plan = plan_variant(expanded, graph, spec, cfg)
+    model = None
+    urdf = None
+    emitted = {"links": {}, "joints": {}}
+    if plan.ok:
+        model = variant_model(expanded, plan,
+                              name=f"{expanded.name}_{name}")
+        if pkg_dir and urdf_rel:
+            kwargs = {"link_overrides": cfg.get("link_names") or {},
+                      "joint_overrides": cfg.get("joint_names") or {}}
+            if cfg.get("density") is not None:
+                kwargs["density"] = float(cfg["density"])
+            path = os.path.join(pkg_dir, *str(urdf_rel).split("/"))
+            urdf, _mass_only = render_urdf(model, path, emitted_names=emitted,
+                                           **kwargs)
+
+    def link_name(g):
+        return emitted["links"].get(g) or safe_name(g)
+
+    def joint_name(j):
+        return emitted["joints"].get(j) or safe_name(j)
+
+    joints = {j.name: j for j in expanded.joints}
+    go = plan.group_of
+    groups = plan.groups
+    rows = {r["link_name"]: r for r in plan.rows if r["collapsed"]}
+    top_frames = sorted(f.name for f in
+                        getattr(graph, "coordinate_systems", None) or [])
+    top_axes = sorted(a.name for a in
+                      getattr(graph, "reference_axes", None) or [])
+    subs = getattr(graph, "subassemblies", None) or {}
+    instances = {c.name: c for c in getattr(graph, "components", None) or []}
+
+    def link_spec(g):
+        return spec.links.get(g)
+
+    def configured_joint(g):
+        ls = link_spec(g)
+        return ls.joint if ls is not None and ls.joint is not None else None
+
+    def boundary_type(g):
+        if g in plan.joints:
+            return plan.joints[g]["type"]
+        js = configured_joint(g)
+        b = plan.boundary.get(g)
+        return (js.type if js is not None and js.type else
+                joints[b].jtype if b else "fixed")
+
+    def touches_collapsed(g):
+        b = plan.boundary.get(g)
+        parent = go[joints[b].parent] if b else ""
+        return (groups[g]["subassembly"] is not None
+                or (parent in groups
+                    and groups[parent]["subassembly"] is not None)
+                or len(groups[g]["members"]) > 1
+                or link_spec(g) is not None)
+
+    links_out = [{"link_name": g, "name": info["subassembly"] or g,
+                  "collapsed": info["subassembly"] is not None,
+                  "member_links": list(info["members"])}
+                 for g, info in groups.items()]
+    joints_out = []
+    for g, b in plan.boundary.items():
+        joints_out.append({"name": b, "parent": go[joints[b].parent],
+                           "child": g, "type": boundary_type(g),
+                           "source_name": b})
+
+    # frames: every collapsed link, and any link with a saved origin
+    frame_choices = []
+    for g, info in groups.items():
+        ls = link_spec(g)
+        if info["subassembly"] is None and (ls is None or ls.origin is None):
+            continue
+        kind, fname = ls.origin if ls is not None and ls.origin else ("", "")
+        inst = instances.get(info["subassembly"] or "")
+        sub = subs.get(inst.part_path) if inst is not None else None
+        used = plan.origins.get(g)
+        error = _issue_text(plan, g, _FRAME_ISSUES)
+        if used is None:
+            selection = "manual" if kind else "auto"
+        elif g == plan.base_link and not kind:
+            selection = "base_link"
+        else:
+            selection = "manual" if used[2] == "manual" else "auto"
+        frame_choices.append({
+            "subassembly": info["subassembly"] or g,
+            "link_name": g,
+            "configured_source": _FRAME_SOURCE_OF_KIND.get(kind, ""),
+            "configured_frame_name": fname if kind != "link" else "",
+            "configured_origin_link": fname if kind == "link" else "",
+            "selected_origin_source": "user" if kind == "link" else "",
+            "stale_origin_link": (fname if kind == "link"
+                                  and fname not in info["members"] else ""),
+            "selected_frame_source": (_FRAME_SOURCE_OF_KIND[used[0]]
+                                      if used else ""),
+            "selected_frame_name": used[1] if used else "",
+            "selection": selection,
+            "resolved": used is not None and not error,
+            "error": error,
+            "origin_links": list(info["members"]),
+            "subassembly_coordinate_systems": sorted(
+                f.name for f in getattr(sub, "coordinate_systems", None)
+                or []),
+            "top_level_coordinate_systems": top_frames,
+        })
+    frame_by_link = {c["link_name"]: c for c in frame_choices}
+
+    parent_choices, driver_choices, axis_choices, type_choices = [], [], [], []
+    for g, info in groups.items():
+        if g == plan.base_link:
+            continue
+        ls = link_spec(g)
+        js = configured_joint(g)
+        cands = info.get("candidates", [])
+        drivers = set(info.get("drivers", []))
+        b = plan.boundary.get(g, "")
+        parent = go[joints[b].parent] if b else ""
+        by_parent = {}
+        for c in cands:
+            p = go[joints[c].parent]
+            if p != g:
+                by_parent.setdefault(p, []).append(c)
+        configured_parent = ls.parent if ls is not None and ls.parent else ""
+        if len(by_parent) > 1 or configured_parent:
+            parent_choices.append({
+                "subassembly": info["subassembly"] or g, "link_name": g,
+                "selected_parent": configured_parent,
+                "parents": [{"link": p, "joints": sorted(js_)}
+                            for p, js_ in sorted(by_parent.items())],
+            })
+        source = js.source if js is not None and js.source else ""
+        needs_choice = bool(_issue_text(plan, g, _CHOICE_ISSUES))
+        if len(cands) > 1 or source or g in plan.promoted or needs_choice:
+            driver_choices.append({
+                "edge": g, "link_name": g, "parent": parent, "child": g,
+                "subassembly": info["subassembly"] or "",
+                "selected_driver_joint": source,
+                "auto_driver_joint": "" if source else b,
+                "effective_driver_joint": b,
+                "requires_explicit_selection": needs_choice,
+                "candidates": [{
+                    "source_joint": c, "joint": c,
+                    "parent": go[joints[c].parent],
+                    "child": go[joints[c].child],
+                    "source_parent": joints[c].parent,
+                    "source_child": joints[c].child,
+                    "type": joints[c].jtype,
+                    "role": "driver" if c in drivers else "boundary",
+                    "movable": joints[c].jtype in MOVABLE,
+                } for c in cands] + ([{
+                    "source_joint": source, "joint": source, "parent": "",
+                    "child": "", "source_parent": "", "source_child": "",
+                    "type": "", "role": "stale", "movable": False,
+                }] if source and source not in cands else []),
+            })
+        if not b or not touches_collapsed(g):
+            continue
+        jtype = boundary_type(g)
+        ref = js.axis_reference if js is not None and js.axis_reference \
+            else ""
+        applies = jtype in MOVABLE
+        axis_error = _issue_text(plan, g, _AXIS_ISSUES)
+        if applies or ref:
+            axis_choices.append({
+                "edge": g, "parent": parent, "child": g, "joint_type": jtype,
+                "applies": applies,
+                "configured_source": "top_level_reference_axis" if ref else "",
+                "configured_axis_name": ref,
+                "selected_axis_source": ("" if axis_error else
+                                         "top_level_reference_axis" if ref
+                                         else "normal_joint"),
+                "selected_axis_name": ref or b,
+                "normal_source_joint": b,
+                "selection": "manual" if ref else "default",
+                "resolved": not axis_error, "error": axis_error,
+                "top_level_reference_axes": top_axes,
+            })
+        resolved = plan.joints.get(g, {})
+        type_choices.append({
+            "edge": g, "link_name": g, "parent": parent, "child": g,
+            "source_joint": b, "source_type": joints[b].jtype,
+            "configured_type": js.type if js is not None and js.type else "",
+            "type": jtype, "types": list(JOINT_TYPES),
+            **{k: resolved.get(k) for k in ("lower", "upper", "effort",
+                                             "velocity")},
+            **{f"configured_{k}": getattr(js, k) if js is not None else None
+               for k in ("lower", "upper", "effort", "velocity")},
+            "error": _issue_text(plan, g, _TYPE_ISSUES),
+        })
+
+    def joint_row(name):
+        j = joints.get(name)
+        return {"joint": name, "source_joint": name,
+                "parent": go[j.parent] if j else "",
+                "child": go[j.child] if j else ""}
+
+    cycle_choices = []
+    for issue in plan.issues:
+        if issue["code"] not in _LOOP_ISSUES:
+            continue
+        cands = list(issue.get("candidates") or [])
+        cycle_choices.append({
+            "links": list(issue.get("links") or [issue.get("link")]),
+            "joints": cands, "source_joints": cands,
+            "candidates": [joint_row(c) for c in cands],
+            "selected_source_joint": "", "stale": False,
+        })
+    for d in spec.drop_joints:
+        cycle_choices.append({
+            "links": [], "joints": [d], "source_joints": [d],
+            "candidates": [joint_row(d)], "selected_source_joint": d,
+            "stale": d not in joints,
+        })
+
+    collapsed = []
+    for g, info in groups.items():
+        row = rows.get(g)
+        if row is None:
+            continue
+        inside = set(info["members"])
+        frame = frame_by_link.get(g, {})
+        collapsed.append({
+            "name": row["name"], "link_name": g, "override": row["mode"],
+            "reason": row["reason"], "path": row["path"],
+            "member_links": list(info["members"]),
+            "member_components": [c.name for c in expanded.components
+                                  if c.link_name in inside],
+            "internal_joints": [j.name for j in expanded.joints
+                                if j.parent in inside and j.child in inside],
+            "boundary_joint": plan.boundary.get(g, ""),
+            "selected_frame_source": frame.get("selected_frame_source", ""),
+            "selected_frame_name": frame.get("selected_frame_name", ""),
+            "frame_selection": frame.get("selection", ""),
+            "frame_error": frame.get("error", ""),
+            "stale_origin_link": frame.get("stale_origin_link", ""),
+        })
+
+    issues = list(plan.issues)
+    payload = {
+        "variant": name,
+        "base_link": plan.base_link,
+        "links": links_out,
+        "joints": joints_out,
+        "tree_rows": _tree_rows_payload(plan.base_link, links_out, joints_out),
+        "validation": {"ok": plan.ok, "issue_count": len(issues),
+                       "issues": issues},
         "collapsed_subassemblies": collapsed,
         "parent_choices": parent_choices,
-        "group_choices": group_choices,
         "frame_choices": frame_choices,
         "driver_joint_choices": driver_choices,
         "joint_axis_choices": axis_choices,
-        "cycle_break_choices": cycle_break_choices,
-        "canonical_counts": {
-            "links": len(canonical["links"]),
-            "joints": len(canonical["joints"]),
-        },
-        "preview_counts": {
-            "links": len(collapse_plan["links"]),
-            "joints": len(collapse_plan["joints"]),
+        "joint_type_choices": type_choices,
+        "cycle_break_choices": cycle_choices,
+        "canonical_counts": {"links": len(expanded.components),
+                             "joints": len(expanded.joints)},
+        "preview_counts": {"links": len(groups),
+                           "joints": len(plan.boundary)},
+        "collapse_plan": {
+            "ready_for_urdf": plan.ok,
+            "blocking_issue_count": len(plan.errors()),
+            "base_link": plan.base_link,
+            "joints": [{"name": joint_name(r["name"]),
+                        "parent": link_name(r["parent"]),
+                        "child": link_name(r["child"]),
+                        "type": r["type"], "source_joint": r["name"]}
+                       for r in joints_out],
         },
     }
+    payload.update(_subassemblies_payload(plan.rows, name, cfg))
+    return {"payload": payload, "spec": spec, "plan": plan, "name": name,
+            "expanded": expanded, "model": model, "urdf": urdf,
+            "known_links": known, "config": cfg}
 
 
 def _file_signature(path):
@@ -2429,1379 +2110,251 @@ def _file_signature(path):
         return (os.path.abspath(path), None, None)
 
 
-def _collapse_preview_cache_key(pkg_dir, yml_path, yml_txt, urdf_rel=None):
+def _variant_preview_cached(pkg_dir, graph, yml_path, yml_txt="",
+                            variant="", urdf_rel=None):
+    """:func:`_variant_preview` behind a small process-local cache.
+
+    The panel, the tree and the preview robot ask for the same variant in
+    quick succession; graph.json + joints.yaml content + variant name key
+    the cache.  Callers get their own copy of the payload."""
     graph_path = os.path.join(pkg_dir, "graph.json")
     digest = hashlib.sha256((yml_txt or "").encode("utf-8")).hexdigest()
-    urdf_path = os.path.join(pkg_dir, *str(urdf_rel).split("/")) \
-        if urdf_rel else ""
-    return (_file_signature(graph_path), os.path.abspath(yml_path), digest,
-            _file_signature(urdf_path) if urdf_path else None)
+    key = (_file_signature(graph_path), os.path.abspath(yml_path), digest,
+           str(variant or ""), str(urdf_rel or ""))
+    with _VARIANT_PREVIEW_CACHE_LOCK:
+        cached = _VARIANT_PREVIEW_CACHE.get(key)
+    if cached is None:
+        cached = _variant_preview(graph, yml_txt, variant, pkg_dir=pkg_dir,
+                                  urdf_rel=urdf_rel)
+        with _VARIANT_PREVIEW_CACHE_LOCK:
+            if len(_VARIANT_PREVIEW_CACHE) >= _VARIANT_PREVIEW_CACHE_MAX:
+                _VARIANT_PREVIEW_CACHE.pop(next(iter(_VARIANT_PREVIEW_CACHE)))
+            _VARIANT_PREVIEW_CACHE[key] = cached
+    out = dict(cached)
+    out["payload"] = copy.deepcopy(cached["payload"])
+    return out
 
 
-def _collapse_preview_payload_cached(pkg_dir, graph, yml_path, yml_txt="",
-                                     urdf_rel=None):
-    """Cached collapse preview for HTTP calls that repeat the same input.
-
-    The canonical expanded tree is the expensive part.  The preview panel,
-    right-hand subassembly tree, and collapsed robot preview can all request it
-    in quick succession with identical graph/yaml input, so keep a tiny
-    process-local cache keyed by graph.json + joints.yaml content.
-    """
-    key = _collapse_preview_cache_key(pkg_dir, yml_path, yml_txt, urdf_rel)
-    with _COLLAPSE_PREVIEW_CACHE_LOCK:
-        cached = _COLLAPSE_PREVIEW_CACHE.get(key)
-        if cached is not None:
-            return copy.deepcopy(cached)
-    current_joints = _current_urdf_joints(pkg_dir, urdf_rel) \
-        if urdf_rel else None
-    payload = _collapse_preview_payload(
-        graph, yml_txt, current_joints=current_joints)
-    with _COLLAPSE_PREVIEW_CACHE_LOCK:
-        if len(_COLLAPSE_PREVIEW_CACHE) >= _COLLAPSE_PREVIEW_CACHE_MAX:
-            _COLLAPSE_PREVIEW_CACHE.pop(next(iter(_COLLAPSE_PREVIEW_CACHE)))
-        _COLLAPSE_PREVIEW_CACHE[key] = copy.deepcopy(payload)
-    return payload
+def _variant_preview_rel(urdf_rel, name):
+    """The served (never written) path of a variant's preview URDF."""
+    stem = os.path.splitext(os.path.basename(urdf_rel))[0]
+    safe = re.sub(r"[^A-Za-z0-9_.-]", "_", name)
+    return posixpath.join(posixpath.dirname(urdf_rel),
+                          f".{stem}.{safe}.variant-preview.urdf")
 
 
-def _collapse_parent_choices(collapsed, collapse_link, parent_overrides):
-    """List attach-parent candidates for collapsed sub-assemblies.
+# ---- variant edits: each validates against the current plan, then changes
+# the parsed settings; the handler saves them all at once
+def _choice_link(row):
+    link = str(row.get("link") or row.get("edge") or row.get("name")
+               or "").strip()
+    if not link:
+        raise ValueError("link required")
+    return link
 
-    The candidates are computed before any override is applied so the UI can
-    still change an existing choice after it resolves the validation warning.
-    """
-    choices = []
-    for sub in collapsed:
-        by_parent = {}
-        link_name = sub.get("link_name")
-        for j in sub.get("boundary_joints") or []:
-            parent = collapse_link.get(j["parent"], j["parent"])
-            child = collapse_link.get(j["child"], j["child"])
-            if child == link_name and parent != child:
-                by_parent.setdefault(parent, []).append(j.get("name"))
-        raw_selected = parent_overrides.get(sub.get("name"), "")
-        selected = raw_selected if raw_selected in by_parent else ""
-        if len(by_parent) <= 1 and not selected:
+
+def _edit_link(spec, link):
+    from sw2robot.exporter.variant import JointSpec, LinkSpec
+
+    ls = spec.links.setdefault(link, LinkSpec())
+    if ls.joint is None:
+        ls.joint = JointSpec()
+    return ls
+
+
+def _tidy_spec(spec):
+    """Drop empty per-link settings."""
+    for link in list(spec.links):
+        ls = spec.links[link]
+        if ls.joint is not None and not any(
+                v is not None for v in vars(ls.joint).values()):
+            ls.joint = None
+        if not (ls.parent or ls.origin or ls.joint):
+            del spec.links[link]
+
+
+def _apply_mode(spec, preview, row):
+    from sw2robot.exporter.variant import MODES
+
+    name = str(row.get("name") or "").strip()
+    mode = str(row.get("mode") or "").strip()
+    if mode not in MODES:
+        raise ValueError(f"mode must be one of {list(MODES)}")
+    if name not in {r["name"] for r in preview["plan"].rows}:
+        raise ValueError(f"no CAD sub-assembly '{name}'")
+    spec.subassemblies[name] = mode
+
+
+def _apply_parent(spec, preview, row):
+    link = _choice_link(row)
+    parent = str(row.get("parent") or "").strip()
+    if parent == "auto":
+        parent = ""
+    choices = {c["link_name"]: c for c in preview["payload"]["parent_choices"]}
+    if parent and parent not in {
+            p["link"] for p in choices.get(link, {}).get("parents", [])}:
+        raise ValueError(f"'{parent}' is not a parent candidate for {link}")
+    _edit_link(spec, link).parent = parent or None
+
+
+def _apply_frame(spec, preview, row):
+    link = _choice_link(row)
+    source = str(row.get("source") or "origin_link").strip()
+    frame_name = str(row.get("frame_name") or row.get("origin_link")
+                     or "").strip()
+    if frame_name == "auto":
+        frame_name = ""
+    kind = _KIND_OF_FRAME_SOURCE.get(source)
+    if kind is None:
+        raise ValueError("unknown sub-assembly frame source")
+    choice = {c["link_name"]: c
+              for c in preview["payload"]["frame_choices"]}.get(link)
+    if choice is None:
+        raise ValueError(f"'{link}' has no coordinate-frame choice")
+    allowed = {"origin_link": choice["origin_links"],
+               "subassembly_coordinate_system":
+                   choice["subassembly_coordinate_systems"],
+               "top_level_coordinate_system":
+                   choice["top_level_coordinate_systems"]}[source]
+    if kind != "link" and not frame_name:
+        raise ValueError("coordinate system name required")
+    if frame_name and frame_name not in allowed:
+        raise ValueError(f"'{frame_name}' is not a {source} candidate "
+                         f"for {link}")
+    _edit_link(spec, link).origin = (kind, frame_name) if frame_name else None
+
+
+def _apply_driver(spec, preview, row):
+    link = _choice_link(row)
+    source = str(row.get("source_joint") or "").strip()
+    if source == "auto":
+        source = ""
+    choice = {c["edge"]: c for c in
+              preview["payload"]["driver_joint_choices"]}.get(link)
+    if source and (choice is None or source not in {
+            c["source_joint"] for c in choice["candidates"]
+            if c["role"] != "stale"}):
+        raise ValueError(f"'{source}' is not a boundary joint candidate "
+                         f"for {link}")
+    _edit_link(spec, link).joint.source = source or None
+
+
+def _apply_axis(spec, preview, row):
+    link = _choice_link(row)
+    source = str(row.get("source") or "normal_joint").strip()
+    axis_name = str(row.get("axis_name") or "").strip()
+    choice = {c["edge"]: c for c in
+              preview["payload"]["joint_axis_choices"]}.get(link)
+    if choice is None:
+        raise ValueError(f"'{link}' has no joint-axis choice")
+    if source == "normal_joint":
+        _edit_link(spec, link).joint.axis_reference = None
+        return
+    if source != "top_level_reference_axis":
+        raise ValueError("unknown joint axis source")
+    if not axis_name:
+        raise ValueError("reference axis name required")
+    if axis_name not in choice["top_level_reference_axes"]:
+        raise ValueError(f"'{axis_name}' is not a top-level reference axis "
+                         f"candidate for {link}")
+    _edit_link(spec, link).joint.axis_reference = axis_name
+
+
+def _apply_type(spec, preview, row):
+    from sw2robot.exporter.variant import JOINT_TYPES
+
+    link = _choice_link(row)
+    if link not in {c["edge"] for c in
+                    preview["payload"]["joint_type_choices"]}:
+        raise ValueError(f"'{link}' has no joint-type choice")
+    jtype = str(row.get("type") or "").strip()
+    if jtype == "auto":
+        jtype = ""
+    if jtype and jtype not in JOINT_TYPES:
+        raise ValueError(f"joint type must be one of {list(JOINT_TYPES)}")
+    joint = _edit_link(spec, link).joint
+    joint.type = jtype or None
+    for key in ("lower", "upper", "effort", "velocity"):
+        value = row.get(key)
+        if value is None or value == "":
+            setattr(joint, key, None)
             continue
-        choices.append({
-            "subassembly": sub.get("name"),
-            "link_name": link_name,
-            "selected_parent": selected,
-            "parents": [
-                {"link": p, "joints": sorted(x for x in js if x)}
-                for p, js in sorted(by_parent.items())
-            ],
-        })
-    return choices
+        try:
+            setattr(joint, key, float(value))
+        except (TypeError, ValueError):
+            raise ValueError(f"{key} must be a number") from None
+    if (joint.lower is not None and joint.upper is not None
+            and joint.lower > joint.upper):
+        raise ValueError(f"lower {joint.lower:g} is above upper "
+                         f"{joint.upper:g}")
 
 
-def _subassembly_member_groups(sub):
-    """Connected components of a collapsed sub-assembly's expanded members."""
-    members = list(sub.get("member_links") or [])
-    if not members:
-        return []
-    member_set = set(members)
-    internal_adj = {m: set() for m in members}
-    for j in sub.get("internal_joints") or []:
-        p, c = j.get("parent"), j.get("child")
-        if p in member_set and c in member_set:
-            internal_adj[p].add(c)
-            internal_adj[c].add(p)
-    comps = []
-    todo = set(members)
-    while todo:
-        start = todo.pop()
-        comp = [start]
-        q = [start]
-        while q:
-            cur = q.pop()
-            for nxt in internal_adj.get(cur, ()):
-                if nxt in todo:
-                    todo.remove(nxt)
-                    comp.append(nxt)
-                    q.append(nxt)
-        comps.append(sorted(comp))
-    comps.sort(key=lambda x: (x[0] if x else "", len(x)))
-    return comps
+def _apply_cycle_break(spec, preview, row):
+    source = str(row.get("source_joint") or "").strip()
+    previous = str(row.get("previous_source_joint") or "").strip()
+    drop = bool(row.get("drop", True))
+    target = source or previous
+    if not target:
+        raise ValueError("source_joint required")
+    allowed = set(spec.drop_joints)
+    for choice in preview["payload"]["cycle_break_choices"]:
+        allowed.update(c["source_joint"] for c in choice["candidates"])
+    if target not in allowed:
+        raise ValueError(f"'{target}' is not a cycle-break candidate")
+    drops = [x for x in spec.drop_joints if x not in (source, previous)]
+    if drop and source:
+        drops.append(source)
+    spec.drop_joints = drops
 
 
-def _collapse_group_choices(collapsed, origin_links):
-    """List origin link candidates for disconnected collapsed member groups."""
-    choices = []
-    for sub in collapsed:
-        groups = _subassembly_member_groups(sub)
-        members = set(sub.get("member_links") or [])
-        configured = origin_links.get(sub.get("name"), "")
-        effective = sub.get("selected_origin_link", "")
-        stale = (
-            configured
-            if configured and configured not in members
-            else "")
-        if (sub.get("selected_origin_source") == "canonical_base"
-                and effective in members):
-            selected = effective
-            source = "canonical_base"
-        elif configured in members:
-            selected = configured
-            source = "user"
-        else:
-            selected = ""
-            source = ""
-        if len(groups) <= 1 and not selected and not stale:
-            continue
-        choices.append({
-            "subassembly": sub.get("name"),
-            "link_name": sub.get("link_name"),
-            "selected_origin_link": selected,
-            "selected_origin_source": source,
-            "configured_origin_link": configured,
-            "stale_origin_link": stale,
-            "groups": [
-                {"origin_link": g[0], "links": g, "size": len(g)}
-                for g in groups
-            ],
-        })
-    return choices
+# the most choices one batch may carry
+_MAX_VARIANT_CHOICES = 10000
+# POST endpoint -> the edit one request applies
+_VARIANT_SINGLE_EDITS = {
+    "/api/set_subassembly_mode": _apply_mode,
+    "/api/set_subassembly_parent": _apply_parent,
+    "/api/set_subassembly_driver_joint": _apply_driver,
+    "/api/set_collapsed_driver_joint": _apply_driver,
+    "/api/set_subassembly_cycle_break": _apply_cycle_break,
+}
+# set_collapsed_preview_choices: body list -> the edit each row applies
+_VARIANT_BATCH_EDITS = {
+    "frames": _apply_frame,
+    "drivers": _apply_driver,
+    "axes": _apply_axis,
+    "types": _apply_type,
+}
+VARIANT_POSTS = (set(_VARIANT_SINGLE_EDITS)
+                 | {"/api/set_subassembly_origin_link",
+                    "/api/set_collapsed_preview_choices"})
 
 
-def _collapse_frame_choices(graph, collapsed, canonical, frame_sources,
-                            frame_names):
-    """Resolve Option 1-3 frame choices into expanded-URDF root poses."""
-    import numpy as _np
-
-    root_from_cad_raw = canonical.get("root_from_cad") or []
-    root_from_cad = _np.asarray(root_from_cad_raw, float).reshape(4, 4) \
-        if len(root_from_cad_raw) == 16 else _np.eye(4)
-    link_frames = canonical.get("link_frames") or {}
-    top_frames = {
-        frame.name: frame
-        for frame in (getattr(graph, "coordinate_systems", None) or [])
-    }
-    graph_components = {
-        component.name: component
-        for component in (getattr(graph, "components", None) or [])
-    }
-    graph_subassemblies = getattr(graph, "subassemblies", None) or {}
-    choices = []
-
-    for sub in collapsed:
-        name = sub.get("name", "")
-        source = frame_sources.get(name, "origin_link")
-        configured_source = frame_sources.get(name, "")
-        configured_frame = frame_names.get(name, "")
-        member_links = list(sub.get("member_links") or [])
-        component = graph_components.get(name)
-        subgraph = graph_subassemblies.get(
-            getattr(component, "part_path", None)) if component else None
-        local_frames = {
-            frame.name: frame
-            for frame in (
-                getattr(subgraph, "coordinate_systems", None) or [])
-        }
-
-        selected_name = ""
-        selected_transform = []
-        selection = "manual" if configured_source else "default"
-        error = ""
-        if source == "origin_link":
-            selected_name = sub.get("selected_origin_link") or \
-                (member_links[0] if member_links else "")
-            raw = link_frames.get(selected_name) or []
-            if len(raw) == 16:
-                selected_transform = [float(x) for x in raw]
-            else:
-                error = f"representative link '{selected_name}' is unavailable"
-            origin_source = sub.get("selected_origin_source", "")
-            if origin_source == "canonical_base":
-                selection = "base_link"
-            elif origin_source == "user":
-                selection = "manual"
-            else:
-                selection = "auto"
-        elif source == "subassembly_coordinate_system":
-            selected_name = configured_frame
-            frame = local_frames.get(selected_name)
-            if not selected_name:
-                error = "no sub-assembly coordinate system is selected"
-            elif frame is None:
-                error = (f"sub-assembly coordinate system "
-                         f"'{selected_name}' is unavailable")
-            elif component is None:
-                error = f"CAD sub-assembly instance '{name}' is unavailable"
-            else:
-                cad_from_frame = component.world_matrix() @ \
-                    frame.document_from_frame_matrix()
-                selected_transform = [
-                    float(x) for x in
-                    (root_from_cad @ cad_from_frame).flatten()
-                ]
-        elif source == "top_level_coordinate_system":
-            selected_name = configured_frame
-            frame = top_frames.get(selected_name)
-            if not selected_name:
-                error = "no top-level coordinate system is selected"
-            elif frame is None:
-                error = (f"top-level coordinate system "
-                         f"'{selected_name}' is unavailable")
-            else:
-                selected_transform = [
-                    float(x) for x in
-                    (root_from_cad @
-                     frame.document_from_frame_matrix()).flatten()
-                ]
-        else:
-            error = f"unknown coordinate-frame source '{source}'"
-
-        choices.append({
-            "subassembly": name,
-            "link_name": sub.get("link_name", ""),
-            "configured_source": configured_source,
-            "configured_frame_name": configured_frame,
-            "selected_frame_source": source if not error else "",
-            "selected_frame_name": selected_name,
-            "selected_frame_transform": selected_transform,
-            "selection": selection,
-            "resolved": not error and len(selected_transform) == 16,
-            "error": error,
-            "origin_links": member_links,
-            "configured_origin_link": sub.get("configured_origin_link", ""),
-            "selected_origin_source": sub.get("selected_origin_source", ""),
-            "stale_origin_link": sub.get("stale_origin_link", ""),
-            "subassembly_coordinate_systems": sorted(local_frames),
-            "top_level_coordinate_systems": sorted(top_frames),
-        })
-    return choices
-
-
-def _add_frame_validation(validation, frame_choices):
-    """Add unresolved selected CAD frames to collapsed-tree validation."""
-    issues = list(validation.get("issues") or [])
-    for choice in frame_choices:
-        if choice.get("resolved"):
-            continue
-        issues.append({
-            "severity": "error",
-            "code": "unresolved_coordinate_frame",
-            "subassembly": choice.get("subassembly"),
-            "link": choice.get("link_name"),
-            "frame_source": choice.get("configured_source") or
-                            "origin_link",
-            "frame_name": choice.get("configured_frame_name") or
-                          choice.get("selected_frame_name"),
-            "message": choice.get("error") or
-                       "the selected coordinate frame could not be resolved",
-        })
-    return {
-        "ok": not any(issue.get("severity") == "error" for issue in issues),
-        "issue_count": len(issues),
-        "issues": issues,
-    }
-
-
-def _collapse_joint_axis_choices(graph, joints, canonical, driver_choices,
-                                 axis_sources, axis_names):
-    """Resolve optional official-Exporter-style Reference Joint axes.
-
-    The default path remains the final axis of the selected normal driver
-    joint.  A top-level ``RefAxis`` selection contributes only a direction,
-    matching the official SolidWorks URDF Exporter; the collapsed link frame
-    continues to determine the joint origin.
-    """
-    import numpy as _np
-
-    root_from_cad_raw = canonical.get("root_from_cad") or []
-    root_from_cad = _np.asarray(root_from_cad_raw, float).reshape(4, 4) \
-        if len(root_from_cad_raw) == 16 else _np.eye(4)
-    top_axes = {
-        axis.name: axis
-        for axis in (getattr(graph, "reference_axes", None) or [])
-    }
-    joints_by_edge = {}
-    for joint in joints:
-        if joint.get("decision") != "kept_boundary":
-            continue
-        edge = joint.get("name") or \
-            f"{joint.get('parent')}__{joint.get('child')}"
-        joints_by_edge.setdefault(edge, joint)
-    choices = []
-    movable_types = {"revolute", "continuous", "prismatic"}
-    for driver in driver_choices or []:
-        edge = driver.get("edge", "")
-        joint = joints_by_edge.get(edge, {})
-        effective_driver = driver.get("effective_driver_joint", "")
-        effective_candidate = next((
-            candidate for candidate in (driver.get("candidates") or [])
-            if candidate.get("source_joint") == effective_driver
-        ), None)
-        effective_type = (effective_candidate or {}).get("type") or \
-            joint.get("type") or "fixed"
-        applies = bool(
-            effective_driver and effective_type in movable_types)
-        configured_source = axis_sources.get(edge, "")
-        configured_name = axis_names.get(edge, "")
-        source = configured_source or "normal_joint"
-        selected_name = ""
-        selected_direction = []
-        error = ""
-
-        if source == "normal_joint":
-            selected_name = effective_driver or \
-                _joint_source_name(joint) or edge
-        elif source == "top_level_reference_axis":
-            selected_name = configured_name
-            axis = top_axes.get(selected_name)
-            if not selected_name:
-                error = "no top-level reference axis is selected"
-            elif axis is None:
-                error = (f"top-level reference axis "
-                         f"'{selected_name}' is unavailable")
-            elif applies:
-                direction = root_from_cad[:3, :3] @ _np.asarray(
-                    axis.document_direction, float)
-                norm = float(_np.linalg.norm(direction))
-                if norm <= 1e-12:
-                    error = (f"top-level reference axis "
-                             f"'{selected_name}' has no direction")
-                else:
-                    selected_direction = [
-                        float(x) for x in direction / norm
-                    ]
-        else:
-            error = f"unknown collapsed joint axis source '{source}'"
-
-        choices.append({
-            "edge": edge,
-            "parent": driver.get("parent") or joint.get("parent", ""),
-            "child": driver.get("child") or joint.get("child", ""),
-            "joint_type": effective_type,
-            "applies": applies,
-            "configured_source": configured_source,
-            "configured_axis_name": configured_name,
-            "selected_axis_source": source if not error else "",
-            "selected_axis_name": selected_name,
-            "selected_axis_direction": selected_direction,
-            "normal_source_joint": effective_driver or
-                                   _joint_source_name(joint),
-            "selection": "manual" if configured_source else "default",
-            "resolved": not error,
-            "error": error,
-            "top_level_reference_axes": sorted(top_axes),
-        })
-    return choices
-
-
-def _add_joint_axis_validation(validation, axis_choices):
-    """Block collapsed URDF output only for unresolved active axis choices."""
-    issues = list(validation.get("issues") or [])
-    for choice in axis_choices:
-        if not choice.get("applies") or choice.get("resolved"):
-            continue
-        issues.append({
-            "severity": "error",
-            "code": "unresolved_reference_axis",
-            "joint": choice.get("edge"),
-            "parent": choice.get("parent"),
-            "child": choice.get("child"),
-            "axis_source": choice.get("configured_source") or
-                           "normal_joint",
-            "axis_name": choice.get("configured_axis_name") or
-                         choice.get("selected_axis_name"),
-            "message": choice.get("error") or
-                       "the selected reference axis could not be resolved",
-        })
-    return {
-        "ok": not any(issue.get("severity") == "error" for issue in issues),
-        "issue_count": len(issues),
-        "issues": issues,
-    }
-
-
-def _collapse_driver_joint_choices(joints, current_joints, collapsed,
-                                   collapse_link, edge_driver_joints,
-                                   legacy_driver_joints=None):
-    """List source-joint candidates that can drive collapsed preview edges.
-
-    A CAD sub-assembly defines the collapsed *link*, but motion belongs to a
-    parent->child edge in the collapsed tree.  Only offer joints that already
-    exist in the normal/current robot because their axes match the working UI.
-    """
-    edge_driver_joints = edge_driver_joints or {}
-    legacy_driver_joints = legacy_driver_joints or {}
-    role_order = {
-        "normal_exact_edge": 0,
-        "normal_near_parent_child": 1,
-        "legacy_subassembly": 2,
-        "stale": 9,
-    }
-    sub_by_link = {s.get("link_name"): s for s in collapsed}
-    edge_rows = {}
-    for row in joints:
-        if row.get("decision") != "kept_boundary":
-            continue
-        edge = row.get("name") or f"{row.get('parent')}__{row.get('child')}"
-        edge_rows.setdefault(edge, {
-            "edge": edge,
-            "parent": row.get("parent"),
-            "child": row.get("child"),
-            "rows": [],
-        })["rows"].append(row)
-    choices = []
-
-    def folded_endpoint(link):
-        return collapse_link.get(link, link)
-
-    def link_tokens(*names):
-        out = set()
-        for name in names:
-            s = str(name or "")
-            if s:
-                out.add(s)
-                out.add(s.replace("__", "_"))
-        return out
-
-    def contains_link_token(value, token):
-        """Match a link token without accepting partial identifier words."""
-        value = str(value or "")
-        variants = {str(token or "")}
-        variants.add(str(token or "").replace("__", "_"))
-        return any(
-            variant and re.search(
-                rf"(?<![A-Za-z0-9]){re.escape(variant)}(?![A-Za-z0-9])",
-                value)
-            for variant in variants
-        )
-
-    for edge, edge_info in edge_rows.items():
-        parent = edge_info.get("parent")
-        child = edge_info.get("child")
-        collapsed_child = sub_by_link.get(child, {})
-        legacy = legacy_driver_joints.get(
-            collapsed_child.get("name", "")) if collapsed_child else ""
-        selected = edge_driver_joints.get(edge, "") or legacy or ""
+def _apply_variant_body(path, spec, preview, body):
+    """Apply one variant POST to ``spec`` (validated against ``preview``);
+    returns the counts to report.  All rows of a batch are validated before
+    the caller saves anything, so a batch applies entirely or not at all."""
+    if path == "/api/set_subassembly_origin_link":
+        _apply_frame(spec, preview, {**body, "source": "origin_link"})
+        return {}
+    if path in _VARIANT_SINGLE_EDITS:
+        _VARIANT_SINGLE_EDITS[path](spec, preview, body)
+        return {}
+    lists = {key: body.get(key) or [] for key in _VARIANT_BATCH_EDITS}
+    if not all(isinstance(rows, list) for rows in lists.values()):
+        raise ValueError(f"{', '.join(lists)} must be lists")
+    if sum(len(rows) for rows in lists.values()) > _MAX_VARIANT_CHOICES:
+        raise ValueError("too many variant choices")
+    for key, rows in lists.items():
         seen = set()
-        candidates = []
-        parent_tokens = link_tokens(parent)
-        child_tokens = link_tokens(child, *collapsed_child.get("member_links", []))
-
-        def add_candidate(joint, role, source_kind):
-            source = _joint_source_name(joint)
-            if not source or source in seen:
-                return
-            seen.add(source)
-            folded_parent = folded_endpoint(joint.get("parent"))
-            folded_child = folded_endpoint(joint.get("child"))
-            jtype = joint.get("type") or "fixed"
-            candidates.append({
-                "source_joint": source,
-                "joint": joint.get("name"),
-                "parent": folded_parent,
-                "child": folded_child,
-                "source_parent": joint.get("parent"),
-                "source_child": joint.get("child"),
-                "type": jtype,
-                "role": role,
-                "source_kind": source_kind,
-                "movable": jtype not in ("fixed", ""),
-            })
-
-        for joint in current_joints or []:
-            source_parent = str(joint.get("parent") or "")
-            source_child = str(joint.get("child") or "")
-            source = _joint_source_name(joint)
-            if source_parent == parent and source_child == child:
-                add_candidate(joint, "normal_exact_edge", "normal")
-                continue
-            source_fields = (source, source_parent, source_child)
-            near_child = any(
-                contains_link_token(value, token)
-                for token in child_tokens for value in source_fields)
-            near_parent = any(
-                contains_link_token(value, token)
-                for token in parent_tokens for value in source_fields)
-            if near_child and near_parent:
-                add_candidate(joint, "normal_near_parent_child", "normal")
-
-        if legacy and legacy in seen:
-            for cand in candidates:
-                if cand.get("source_joint") == legacy:
-                    cand["role"] = "legacy_subassembly"
-                    break
-
-        if selected and selected not in seen:
-            candidates.append({
-                "source_joint": selected,
-                "joint": selected,
-                "parent": "",
-                "child": "",
-                "source_parent": "",
-                "source_child": "",
-                "type": "",
-                "role": "stale",
-                "source_kind": "",
-                "movable": False,
-            })
-
-        candidates.sort(key=lambda c: (
-            role_order.get(c.get("role"), 8),
-            0 if c.get("movable") else 1,
-            c.get("source_joint") or "",
-        ))
-        auto = next((c.get("source_joint") for c in candidates
-                     if c.get("role") == "normal_exact_edge"
-                     and c.get("movable")), "")
-        if not auto:
-            auto = next((c.get("source_joint") for c in candidates
-                         if c.get("role") == "normal_exact_edge"), "")
-        selected_is_valid = any(
-            c.get("source_joint") == selected and c.get("role") != "stale"
-            for c in candidates)
-        effective = selected if selected_is_valid else (
-            auto if not selected else "")
-        requires_explicit_selection = bool(
-            not effective and
-            any(c.get("role") != "stale" for c in candidates))
-        choices.append({
-            "edge": edge,
-            "parent": parent,
-            "child": child,
-            "subassembly": collapsed_child.get("name", ""),
-            "link_name": child,
-            "selected_driver_joint": selected,
-            "auto_driver_joint": auto,
-            "effective_driver_joint": effective,
-            "requires_explicit_selection": requires_explicit_selection,
-            "candidates": candidates,
-        })
-    return choices
-
-
-def _joint_source_name(joint):
-    return str(joint.get("source_name") or joint.get("name") or "")
-
-
-def _directed_cycle_reports(base_link, links, joints):
-    """Return directed cycles with the preview joints that form them."""
-    link_names = {l["link_name"] for l in links}
-    by_parent = {}
-    for j in joints:
-        by_parent.setdefault(j.get("parent"), []).append(j)
-    for rows in by_parent.values():
-        rows.sort(key=lambda j: (j.get("child", ""), j.get("name", "")))
-
-    reports, seen_cycles, colour = [], set(), {}
-    stack_links, stack_edges = [], []
-
-    def add_cycle(child, back_edge):
-        try:
-            i = stack_links.index(child)
-        except ValueError:
-            return
-        cycle_links = [*stack_links[i:], child]
-        cycle_edges = [*stack_edges[i:], back_edge]
-        key = tuple(_joint_source_name(j) for j in cycle_edges)
-        if key in seen_cycles:
-            return
-        seen_cycles.add(key)
-        candidates = [{
-            "joint": j.get("name"),
-            "source_joint": _joint_source_name(j),
-            "parent": j.get("parent"),
-            "child": j.get("child"),
-        } for j in cycle_edges]
-        reports.append({
-            "links": cycle_links,
-            "joints": [j.get("name") for j in cycle_edges],
-            "source_joints": [_joint_source_name(j) for j in cycle_edges],
-            "candidates": candidates,
-        })
-
-    def dfs(node):
-        colour[node] = "gray"
-        stack_links.append(node)
-        for j in by_parent.get(node, []):
-            child = j.get("child")
-            if child not in link_names:
-                continue
-            if colour.get(child) == "gray":
-                add_cycle(child, j)
-            elif colour.get(child) != "black":
-                stack_edges.append(j)
-                dfs(child)
-                stack_edges.pop()
-        stack_links.pop()
-        colour[node] = "black"
-
-    roots = [base_link] if base_link in link_names else []
-    roots.extend(sorted(link_names - set(roots)))
-    for root in roots:
-        if colour.get(root) is None:
-            dfs(root)
-    return reports
-
-
-def _collapse_cycle_break_choices(base_link, links, joints, selected_sources):
-    """List preview source-joint candidates that can break active cycles."""
-    selected_sources = set(selected_sources or [])
-    choices = []
-    active_sources = set()
-    for cycle in _directed_cycle_reports(base_link, links, joints):
-        candidates = cycle.get("candidates", [])
-        for c in candidates:
-            if c.get("source_joint"):
-                active_sources.add(c["source_joint"])
-        selected = next((c.get("source_joint") for c in candidates
-                         if c.get("source_joint") in selected_sources), "")
-        choices.append({
-            **cycle,
-            "selected_source_joint": selected,
-            "stale": False,
-        })
-    for source in sorted(selected_sources - active_sources):
-        choices.append({
-            "links": [],
-            "joints": [],
-            "source_joints": [source],
-            "selected_source_joint": source,
-            "stale": True,
-            "candidates": [{
-                "joint": source,
-                "source_joint": source,
-                "parent": "",
-                "child": "",
-            }],
-        })
-    return choices
-
-
-def _validate_collapsed_tree(base_link, links, joints, collapsed,
-                             collapse_link=None):
-    """Report structural hazards in a collapsed preview tree."""
-    collapse_link = collapse_link or {}
-    issues = []
-    link_names = {row.get("link_name") for row in links
-                  if row.get("link_name")}
-
-    children = {j.get("child") for j in joints
-                if j.get("child") in link_names}
-    roots = sorted(link_names - children)
-    if base_link not in link_names:
-        issues.append({
-            "severity": "error",
-            "code": "invalid_base_link",
-            "base_link": base_link,
-            "message": f"collapsed tree base link {base_link} does not exist",
-        })
-    if roots != [base_link]:
-        issues.append({
-            "severity": "error",
-            "code": "invalid_roots",
-            "base_link": base_link,
-            "roots": roots,
-            "message": (
-                "collapsed tree must have exactly one root matching "
-                f"base_link; found {len(roots)} root(s)"),
-        })
-
-    reachable = set()
-    if base_link in link_names:
-        by_parent = {}
-        for joint in joints:
-            parent = joint.get("parent")
-            child = joint.get("child")
-            if parent in link_names and child in link_names:
-                by_parent.setdefault(parent, []).append(child)
-        todo = [base_link]
-        while todo:
-            link = todo.pop()
-            if link in reachable:
-                continue
-            reachable.add(link)
-            todo.extend(by_parent.get(link, []))
-    unreachable = sorted(link_names - reachable)
-    if unreachable:
-        issues.append({
-            "severity": "error",
-            "code": "unreachable_links",
-            "base_link": base_link,
-            "links": unreachable,
-            "message": (
-                f"{len(unreachable)} collapsed tree link(s) are not reachable "
-                f"from {base_link}"),
-        })
-
-    incoming = {}
-    for j in joints:
-        incoming.setdefault(j["child"], []).append(j)
-    for child, rows in sorted(incoming.items()):
-        parents = sorted({j["parent"] for j in rows})
-        if len(parents) > 1:
-            issues.append({
-                "severity": "warning",
-                "code": "multiple_parents",
-                "link": child,
-                "parents": parents,
-                "joints": [j.get("name") for j in rows],
-                "source_joints": [j.get("source_name") for j in rows],
-                "message": (
-                    f"{child} has {len(parents)} parent candidates after "
-                    "sub-assembly collapse"),
-            })
-
-    for cycle in _directed_cycle_reports(base_link, links, joints):
-        issues.append({
-            "severity": "error",
-            "code": "cycle",
-            "links": cycle["links"],
-            "joints": cycle["joints"],
-            "source_joints": cycle["source_joints"],
-            "candidates": cycle["candidates"],
-            "message": "collapsed tree contains a directed cycle",
-        })
-
-    for sub in collapsed:
-        comps = _subassembly_member_groups(sub)
-        stale_origin_link = sub.get("stale_origin_link")
-        if stale_origin_link:
-            issues.append({
-                "severity": "warning",
-                "code": "invalid_origin_link",
-                "subassembly": sub.get("name"),
-                "link": sub.get("link_name"),
-                "origin_link": stale_origin_link,
-                "components": comps,
-                "message": (
-                    f"{sub.get('name')} uses stale origin link "
-                    f"{stale_origin_link}"),
-            })
-        selected_origin_link = sub.get("selected_origin_link")
-        explicit_frame_source = sub.get("selected_frame_source") in {
-            "subassembly_coordinate_system",
-            "top_level_coordinate_system",
-        }
-        resolved_explicit_frame = bool(
-            explicit_frame_source and sub.get("frame_resolved"))
-        if len(comps) <= 1:
-            continue
-        if selected_origin_link or resolved_explicit_frame:
-            frame_name = sub.get("selected_frame_name", "")
-            resolution = (
-                f"framed at {frame_name}"
-                if resolved_explicit_frame
-                else f"anchored at {selected_origin_link}"
-            )
-            issues.append({
-                "severity": "info",
-                "code": "disconnected_members",
-                "subassembly": sub.get("name"),
-                "link": sub.get("link_name"),
-                "origin_link": selected_origin_link,
-                "frame_source": sub.get("selected_frame_source", ""),
-                "frame_name": frame_name,
-                "components": comps,
-                "message": (
-                    f"{sub.get('name')} maps to {len(comps)} disconnected "
-                    f"member groups; {resolution}"),
-            })
-        else:
-            issues.append({
-                "severity": "warning",
-                "code": "disconnected_members",
-                "subassembly": sub.get("name"),
-                "link": sub.get("link_name"),
-                "components": comps,
-                "message": (
-                    f"{sub.get('name')} maps to {len(comps)} disconnected "
-                    "member groups in the expanded tree"),
-            })
-
-        incoming_boundary = []
-        selected_parent = sub.get("selected_parent")
-        for j in sub.get("boundary_joints") or []:
-            parent = collapse_link.get(j["parent"], j["parent"])
-            child = collapse_link.get(j["child"], j["child"])
-            if selected_parent and parent != selected_parent:
-                continue
-            if child == sub.get("link_name") and parent != child:
-                incoming_boundary.append({
-                    "parent": parent,
-                    "joint": j.get("name"),
-                })
-        parents = sorted({x["parent"] for x in incoming_boundary})
-        if len(parents) > 1:
-            issues.append({
-                "severity": "warning",
-                "code": "multiple_boundary_parents",
-                "subassembly": sub.get("name"),
-                "link": sub.get("link_name"),
-                "parents": parents,
-                "joints": [x["joint"] for x in incoming_boundary],
-                "message": (
-                    f"{sub.get('name')} has {len(parents)} external parent "
-                    "candidates after collapse"),
-            })
-
-    return {
-        "ok": not any(i["severity"] == "error" for i in issues),
-        "issue_count": len(issues),
-        "issues": issues,
-    }
-
-
-def _collapse_plan_payload(base_link, links, joints, collapsed, collapse_link,
-                           dropped_internal, dropped_parent_override,
-                           dropped_cycle, validation, driver_choices=None,
-                           axis_choices=None):
-    """Stable preview IR shared by the UI and future collapsed URDF output."""
-    sub_by_link = {s.get("link_name"): s for s in collapsed}
-    driver_by_sub = {
-        c.get("subassembly"): c for c in (driver_choices or [])
-    }
-    driver_by_edge = {}
-    for choice in driver_choices or []:
-        edge = choice.get("edge")
-        candidates = {
-            c.get("source_joint"): c for c in choice.get("candidates", [])
-        }
-        selected = choice.get("selected_driver_joint") or ""
-        driver = candidates.get(selected) if selected else None
-        if driver and driver.get("role") == "stale":
-            driver = None
-        if not selected:
-            auto = choice.get("auto_driver_joint") or ""
-            auto_candidate = candidates.get(auto)
-            if auto_candidate and \
-                    auto_candidate.get("role") == "normal_exact_edge":
-                selected = auto
-                driver = auto_candidate
-        if edge and selected and driver:
-            driver_by_edge[edge] = {
-                **driver,
-                "source_joint": selected,
-            }
-    axis_by_edge = {
-        choice.get("edge"): choice for choice in (axis_choices or [])
-        if choice.get("edge")
-    }
-
-    def plan_link(row):
-        link = row.get("link_name")
-        sub = sub_by_link.get(link, {})
-        collapsed_row = bool(row.get("collapsed"))
-        return {
-            "link": link,
-            "name": row.get("name", link),
-            "kind": "collapsed_subassembly" if collapsed_row
-                    else "expanded_link",
-            "source_subassembly": sub.get("name", "") if collapsed_row else "",
-            "member_links": list(row.get("member_links") or []),
-            "member_components": list(sub.get("member_components") or []),
-            "selected_parent": sub.get("selected_parent", ""),
-            "selected_origin_link": sub.get("selected_origin_link", ""),
-            "selected_origin_source": sub.get("selected_origin_source", ""),
-            "configured_origin_link": sub.get("configured_origin_link", ""),
-            "configured_frame_source": sub.get(
-                "configured_frame_source", ""),
-            "configured_frame_name": sub.get("configured_frame_name", ""),
-            "selected_frame_source": sub.get("selected_frame_source", ""),
-            "selected_frame_name": sub.get("selected_frame_name", ""),
-            "selected_frame_transform": list(
-                sub.get("selected_frame_transform") or []),
-            "frame_selection": sub.get("frame_selection", ""),
-            "selected_driver_joint": sub.get("selected_driver_joint", ""),
-        }
-
-    def plan_joint(row, decision=None):
-        out = {
-            "name": row.get("name"),
-            "parent": row.get("parent"),
-            "child": row.get("child"),
-            "type": row.get("type"),
-            "source_joint": _joint_source_name(row),
-            "decision": decision or row.get("decision", ""),
-        }
-        driver = driver_by_edge.get(out["name"])
-        if driver:
-            out.update({
-                "driver_source_joint": driver.get("source_joint", ""),
-                "driver_role": driver.get("role", ""),
-                "driver_source_kind": driver.get("source_kind", ""),
-                "driver_type": driver.get("type", ""),
-            })
-        axis = axis_by_edge.get(out["name"])
-        if axis:
-            out.update({
-                "configured_axis_source": axis.get(
-                    "configured_source", ""),
-                "configured_axis_name": axis.get(
-                    "configured_axis_name", ""),
-                "selected_axis_source": axis.get(
-                    "selected_axis_source", ""),
-                "selected_axis_name": axis.get("selected_axis_name", ""),
-                "selected_axis_direction": list(
-                    axis.get("selected_axis_direction") or []),
-                "axis_selection": axis.get("selection", ""),
-                "axis_resolved": axis.get("resolved", False),
-            })
-        return out
-
-    dropped_joints = []
-    for row in dropped_internal:
-        dropped_joints.append(plan_joint(
-            row, "dropped_internal_to_collapsed_subassembly"))
-    for row in dropped_parent_override:
-        dropped_joints.append(plan_joint(row, "dropped_parent_override"))
-    for row in dropped_cycle:
-        dropped_joints.append(plan_joint(row, "dropped_cycle_break"))
-
-    planned_joints = []
-    seen_boundary_edges = set()
-    for row in joints:
-        edge = (row.get("parent"), row.get("child"))
-        if row.get("decision") == "kept_boundary":
-            if edge in seen_boundary_edges:
-                dropped_joints.append(plan_joint(
-                    row, "dropped_duplicate_boundary"))
-                continue
-            seen_boundary_edges.add(edge)
-        planned_joints.append(plan_joint(row))
-
-    blocking_issue_count = sum(
-        issue.get("severity") != "info"
-        for issue in (validation.get("issues") or []))
-
-    return {
-        "version": 1,
-        "base_link": base_link,
-        "ready_for_urdf": blocking_issue_count == 0,
-        "blocking_issue_count": blocking_issue_count,
-        "links": [plan_link(row) for row in links],
-        "joints": planned_joints,
-        "dropped_joints": dropped_joints,
-        "collapsed_subassemblies": [{
-            "name": s.get("name"),
-            "link": s.get("link_name"),
-            "member_links": list(s.get("member_links") or []),
-            "member_components": list(s.get("member_components") or []),
-            "selected_parent": s.get("selected_parent", ""),
-            "selected_origin_link": s.get("selected_origin_link", ""),
-            "selected_origin_source": s.get("selected_origin_source", ""),
-            "configured_origin_link": s.get("configured_origin_link", ""),
-            "configured_frame_source": s.get(
-                "configured_frame_source", ""),
-            "configured_frame_name": s.get("configured_frame_name", ""),
-            "selected_frame_source": s.get("selected_frame_source", ""),
-            "selected_frame_name": s.get("selected_frame_name", ""),
-            "selected_frame_transform": list(
-                s.get("selected_frame_transform") or []),
-            "frame_selection": s.get("frame_selection", ""),
-            "selected_driver_joint": s.get("selected_driver_joint", ""),
-            "auto_driver_joint": driver_by_sub.get(
-                s.get("name"), {}).get("auto_driver_joint", ""),
-            "driver_joint_candidates": driver_by_sub.get(
-                s.get("name"), {}).get("candidates", []),
-        } for s in collapsed],
-        "driver_joint_choices": list(driver_choices or []),
-        "joint_axis_choices": list(axis_choices or []),
-        "link_replacements": [
-            {"source_link": src, "collapsed_link": dst}
-            for src, dst in sorted(collapse_link.items())
-        ],
-    }
-
-
-def _tree_rows_from_collapse_plan(plan):
-    """Flatten a collapse plan into the existing preview tree row shape."""
-    links = [{
-        "link_name": row.get("link"),
-        "name": row.get("name"),
-        "collapsed": row.get("kind") == "collapsed_subassembly",
-        "member_links": row.get("member_links") or [],
-    } for row in plan.get("links", [])]
-    joints = [{
-        "name": row.get("name"),
-        "parent": row.get("parent"),
-        "child": row.get("child"),
-        "type": row.get("type"),
-        "source_name": row.get("source_joint"),
-    } for row in plan.get("joints", [])]
-    return _tree_rows_payload(plan.get("base_link"), links, joints)
-
-
-def _urdf_vec(s, n=3):
-    vals = [float(x) for x in str(s or "").split()]
-    return vals if len(vals) == n else [0.0] * n
-
-
-def _urdf_origin_matrix(elem):
-    """The served URDF's ``<origin>`` parser -- non-strict, because the editor
-    also opens URDFs sw2robot did not write, and one hand-typed ``xyz="0 0"``
-    must not abort a load that the user could still fix in the editor."""
-    from sw2robot.exporter.geometry import urdf_origin_matrix
-
-    return urdf_origin_matrix(elem, strict=False)
-
-
-def _set_urdf_origin(elem, T):
-    """Write ``elem``'s ``<origin>`` from a 4x4 -- the exporter's writer, so an
-    edited URDF is formatted exactly like a freshly exported one."""
-    from sw2robot.exporter.geometry import set_urdf_origin
-
-    set_urdf_origin(elem, T)
-
-
-def _set_urdf_axis(joint, axis):
-    import xml.etree.ElementTree as _ET
-
-    import numpy as _np
-
-    from sw2robot.exporter.geometry import fmt_urdf_vec
-
-    if axis is None:
-        return
-    axis = _np.asarray(axis, float)
-    n = float(_np.linalg.norm(axis))
-    if n <= 1e-12:
-        return
-    axis = axis / n
-    elem = joint.find("axis")
-    if elem is None:
-        elem = _ET.Element("axis")
-        insert_at = 3
-        joint.insert(min(insert_at, len(list(joint))), elem)
-    elem.set("xyz", fmt_urdf_vec(axis))
-
-
-def _collapse_plan_name_map(plan, link_elems):
-    """Map plan link names to the current URDF names where they differ."""
-    names = set(link_elems)
-    mapping = {}
-    base = plan.get("base_link")
-    if base and base not in names and "base_link" in names:
-        mapping[base] = "base_link"
-    return mapping
-
-
-def _urdf_root_link_names(root):
-    links = {ln.get("name") for ln in root.findall("link") if ln.get("name")}
-    child_links = set()
-    for j in root.findall("joint"):
-        c = j.find("child")
-        child = c.get("link") if c is not None else ""
-        if child:
-            child_links.add(child)
-    return sorted(links - child_links)
-
-
-def _collapsed_preview_urdf_text(urdf_text, plan, robot_name=None,
-                                 driver_urdf_text=None, source_names=None):
-    """Build a dry-run URDF from a collapse_plan without touching normal export.
-
-    This is intentionally conservative: it preserves the current URDF's mesh
-    elements and rewires only the links/joints selected by the preview plan.
-
-    ``source_names`` maps the plan's component link / joint names to the names
-    the source URDFs were written with (write_urdf's ``emitted_names``): those
-    carry the package's ``link_names`` / ``joint_names`` renames, the plan does
-    not.  It is used only to find links and joints; the output keeps the
-    plan's names.
-    """
-    import copy as _copy
-    import xml.etree.ElementTree as _ET
-
-    import numpy as _np
-    from skrobot.coordinates.math import matrix_relative
-
-    if not plan.get("ready_for_urdf"):
-        raise ValueError("collapse plan is not ready for URDF output")
-    root = _ET.fromstring(urdf_text)
-    driver_root = _ET.fromstring(driver_urdf_text) \
-        if driver_urdf_text else root
-    if robot_name:
-        root.set("name", robot_name)
-    link_elems = {ln.get("name"): ln for ln in root.findall("link")
-                  if ln.get("name")}
-    joint_elems = {j.get("name"): j for j in root.findall("joint")
-                   if j.get("name")}
-    driver_joint_elems = {
-        j.get("name"): j for j in driver_root.findall("joint")
-        if j.get("name")
-    }
-    name_map = _collapse_plan_name_map(plan, link_elems)
-    source_roots = _urdf_root_link_names(root)
-    source_root = source_roots[0] if len(source_roots) == 1 else ""
-    if source_root:
-        for plan_link in plan.get("links") or []:
-            if plan_link.get("selected_origin_source") != "canonical_base":
-                continue
-            selected = plan_link.get("selected_origin_link")
-            if selected and selected not in link_elems:
-                name_map[selected] = source_root
-
-    def nm(name):
-        return name_map.get(name, name)
-
-    source_links = (source_names or {}).get("links") or {}
-    source_joints = (source_names or {}).get("joints") or {}
-
-    def src_link(name):
-        return source_links.get(name) or nm(name)
-
-    def src_joint(name):
-        return source_joints.get(name) or name
-
-    from sw2robot.exporter.geometry import urdf_link_world_poses
-    link_poses = urdf_link_world_poses(root)
-    driver_link_poses = urdf_link_world_poses(driver_root)
-
-    def source_joint_elem(source, fallback_name=""):
-        if source in driver_joint_elems:
-            return driver_joint_elems[source], driver_link_poses
-        if source in joint_elems:
-            return joint_elems[source], link_poses
-        if fallback_name in driver_joint_elems:
-            return driver_joint_elems[fallback_name], driver_link_poses
-        if fallback_name in joint_elems:
-            return joint_elems[fallback_name], link_poses
-        return None, link_poses
-
-    def collapsed_pose(plan_link):
-        selected_frame = list(
-            plan_link.get("selected_frame_transform") or [])
-        if len(selected_frame) == 16:
-            from skrobot.coordinates.math import orthonormalize_rotation_matrix
-            M = _np.asarray(selected_frame, float).reshape(4, 4)
-            # downstream origin math (matrix_relative) takes the rigid
-            # inverse (R^T), so a scaled/sheared plan matrix would silently
-            # produce wrong origins -- absorb float drift, reject real scale
-            R_fixed = orthonormalize_rotation_matrix(M[:3, :3])
-            if _np.abs(R_fixed - M[:3, :3]).max() > 1e-6:
-                raise ValueError(
-                    "selected_frame_transform must be a rigid transform; "
-                    f"its rotation block has scale/shear (link "
-                    f"{plan_link.get('link')!r})")
-            M[:3, :3] = R_fixed
-            return M
-        selected = plan_link.get("selected_origin_link")
-        candidates = ([selected] if selected else []) + \
-            list(plan_link.get("member_links") or [])
-        for cand in candidates:
-            mapped = src_link(cand)
-            if mapped in link_poses:
-                return link_poses[mapped]
-        return link_poses.get(src_link(plan_link.get("link")), _np.eye(4))
-
-    plan_links = list(plan.get("links") or [])
-    out_root = _ET.Element("robot", {"name": root.get("name") or "robot"})
-    out_poses = {}
-    for plan_link in plan_links:
-        link_name = nm(plan_link.get("link"))
-        src = link_elems.get(src_link(plan_link.get("link")))
-        out_link = _copy.deepcopy(src) if src is not None \
-            else _ET.Element("link", {"name": link_name})
-        out_link.set("name", link_name)
-        if plan_link.get("kind") == "collapsed_subassembly":
-            out_poses[link_name] = collapsed_pose(plan_link)
-            for child in list(out_link):
-                if child.tag in ("visual", "collision", "inertial"):
-                    out_link.remove(child)
-            target_T = out_poses[link_name]
-            for member in plan_link.get("member_links") or []:
-                member_name = src_link(member)
-                member_el = link_elems.get(member_name)
-                member_T = link_poses.get(member_name)
-                if member_el is None or member_T is None:
-                    continue
-                for child in member_el:
-                    if child.tag not in ("visual", "collision"):
-                        continue
-                    moved = _copy.deepcopy(child)
-                    old_origin = moved.find("origin")
-                    visual_T = _urdf_origin_matrix(old_origin)
-                    _set_urdf_origin(
-                        moved, matrix_relative(target_T, member_T @ visual_T))
-                    out_link.append(moved)
-        else:
-            out_poses[link_name] = link_poses.get(
-                src_link(plan_link.get("link")), _np.eye(4))
-        out_root.append(out_link)
-
-    used_joint_names = set()
-    for row in plan.get("joints") or []:
-        raw = row.get("source_joint") or row.get("name")
-        canonical = src_joint(raw)
-        source = row.get("driver_source_joint") or canonical
-        if source == canonical != raw and canonical in joint_elems:
-            # a renamed joint's name is the one the expanded source was
-            # written with; the normal URDF may use it for another joint
-            src, src_link_poses = joint_elems[canonical], link_poses
-        else:
-            src, src_link_poses = source_joint_elem(source, row.get("name"))
-        joint = _copy.deepcopy(src) if src is not None else _ET.Element("joint")
-        desired_name = row.get("name") or source or ""
-        i, base_name = 1, desired_name
-        while desired_name in used_joint_names:
-            i += 1
-            desired_name = f"{base_name}_{i}"
-        used_joint_names.add(desired_name)
-        joint.set("name", desired_name)
-        joint.set("type", row.get("driver_type") or row.get("type") or
-                  joint.get("type") or "fixed")
-        parent = nm(row.get("parent"))
-        child = nm(row.get("child"))
-        pe = joint.find("parent")
-        if pe is None:
-            pe = _ET.Element("parent")
-            joint.insert(1, pe)
-        pe.set("link", parent)
-        ce = joint.find("child")
-        if ce is None:
-            ce = _ET.Element("child")
-            joint.insert(2, ce)
-        ce.set("link", child)
-        parent_T = out_poses.get(parent, link_poses.get(parent, _np.eye(4)))
-        child_T = out_poses.get(child, link_poses.get(child, _np.eye(4)))
-        _set_urdf_origin(joint, matrix_relative(parent_T, child_T))
-        axis_elem = joint.find("axis")
-        src_child = ""
-        if src is not None:
-            src_ce = src.find("child")
-            src_child = src_ce.get("link") if src_ce is not None else ""
-        src_child_T = src_link_poses.get(src_child)
-        selected_axis = list(row.get("selected_axis_direction") or [])
-        if len(selected_axis) == 3 and joint.get("type") in (
-                "revolute", "continuous", "prismatic"):
-            # Reference Joint axes are stored in the expanded URDF root frame.
-            # The official SolidWorks exporter expresses the selected RefAxis
-            # in the selected Reference Coordinate System, which is the child
-            # joint frame here.
-            world_axis = _np.asarray(selected_axis, float)
-            _set_urdf_axis(joint, child_T[:3, :3].T @ world_axis)
-        elif axis_elem is not None and src_child_T is not None:
-            axis = _np.asarray(_urdf_vec(axis_elem.get("xyz"), 3), float)
-            # Both source URDFs describe the zero pose with their root at the
-            # identity, so their link poses share one world frame.  Convert the
-            # normal joint axis through that frame into the collapsed child.
-            world_axis = src_child_T[:3, :3] @ axis
-            _set_urdf_axis(joint, child_T[:3, :3].T @ world_axis)
-        out_root.append(joint)
-
-    try:
-        _ET.indent(out_root, space="  ")
-    except AttributeError:
-        pass
-    return '<?xml version="1.0"?>\n' + \
-        _ET.tostring(out_root, encoding="unicode") + "\n"
-
-
-def _expanded_preview_source_urdf_text(pkg_dir, urdf_rel, graph, yml_txt,
-                                       source_names=None):
-    """Build an all-expanded temporary URDF for collapsed-preview meshes.
-
-    ``source_names``, when a dict, receives write_urdf's ``emitted_names``."""
-    import tempfile as _tempfile
-
-    import yaml as _yaml
-
-    from sw2robot.exporter import model as _M
-    from sw2robot.exporter.urdf_writer import write_urdf
-
-    try:
-        cfg = _yaml.safe_load(yml_txt) or {}
-    except _yaml.YAMLError as e:
-        raise ValueError(f"invalid joints.yaml: {e}") from e
-    if not isinstance(cfg, dict):
-        raise ValueError("invalid joints.yaml: document root must be a mapping")
-    full_cfg = dict(cfg)
-    full_cfg["expand"] = [""]
-    full_cfg["no_expand"] = []
-    model = _M.build_model(graph, config=full_cfg)
-
-    stem = os.path.splitext(os.path.basename(urdf_rel))[0]
-    urdf_dir = os.path.join(pkg_dir, *posixpath.dirname(urdf_rel).split("/"))
-    os.makedirs(urdf_dir, exist_ok=True)
-    kwargs = {}
-    if cfg.get("density") is not None:
-        kwargs["density"] = float(cfg.get("density"))
-    kwargs["link_overrides"] = cfg.get("link_names") or {}
-    kwargs["joint_overrides"] = cfg.get("joint_names") or {}
-    fd, src_path = _tempfile.mkstemp(
-        prefix=f".{stem}.", suffix=".expanded-preview-source.urdf",
-        dir=urdf_dir)
-    os.close(fd)
-    try:
-        write_urdf(model, src_path, emitted_names=source_names, **kwargs)
-        with open(src_path, encoding="utf-8") as f:
-            return f.read()
-    finally:
-        try:
-            os.unlink(src_path)
-        except FileNotFoundError:
-            pass
-
-
-def _collapsed_preview_mesh_report(urdf_text, plan, source_names=None):
-    import xml.etree.ElementTree as _ET
-
-    root = _ET.fromstring(urdf_text)
-    link_elems = {ln.get("name"): ln for ln in root.findall("link")
-                  if ln.get("name")}
-    source_links = (source_names or {}).get("links") or {}
-    report = []
-    for row in plan.get("links") or []:
-        if row.get("kind") != "collapsed_subassembly":
-            continue
-        members = list(row.get("member_links") or [])
-        missing = [m for m in members
-                   if (source_links.get(m) or m) not in link_elems]
-        visual = 0
-        collision = 0
-        for member in members:
-            elem = link_elems.get(source_links.get(member) or member)
-            if elem is None:
-                continue
-            visual += len(elem.findall("visual"))
-            collision += len(elem.findall("collision"))
-        report.append({
-            "link": row.get("link"),
-            "source_subassembly": row.get("source_subassembly", ""),
-            "members": len(members),
-            "missing_links": missing[:20],
-            "missing_count": len(missing),
-            "visuals": visual,
-            "collisions": collision,
-        })
-    return report
-
-
-def _write_collapsed_preview_urdf(pkg_dir, urdf_rel, plan,
-                                  graph=None, yml_txt=""):
-    """Write a hidden dry-run collapsed URDF and return (abs_path, rel_path)."""
-    stem = os.path.splitext(os.path.basename(urdf_rel))[0]
-    out_rel = posixpath.join(posixpath.dirname(urdf_rel),
-                             f".{stem}.collapsed-preview.urdf")
-    in_path = os.path.join(pkg_dir, *urdf_rel.split("/"))
-    out_path = os.path.join(pkg_dir, *out_rel.split("/"))
-    driver_text = None
-    if os.path.exists(in_path):
-        with open(in_path, encoding="utf-8") as f:
-            driver_text = f.read()
-    source_names = {}
-    if graph is not None:
-        text = _expanded_preview_source_urdf_text(
-            pkg_dir, urdf_rel, graph, yml_txt, source_names=source_names)
-    else:
-        text = driver_text
-    if text is None:
-        raise FileNotFoundError(in_path)
-    out_text = _collapsed_preview_urdf_text(
-        text, plan, robot_name=f"{stem}_collapsed_preview",
-        driver_urdf_text=driver_text, source_names=source_names)
-    os.makedirs(os.path.dirname(out_path), exist_ok=True)
-    tmp = out_path + ".tmp"
-    with open(tmp, "w", encoding="utf-8", newline="\n") as f:
-        f.write(out_text)
-    os.replace(tmp, out_path)
-    return out_path, out_rel, _collapsed_preview_mesh_report(
-        text, plan, source_names=source_names)
+        for row in rows:
+            if not isinstance(row, dict):
+                raise ValueError(f"each {key} choice must be a map")
+            link = _choice_link(row)
+            if link in seen:
+                raise ValueError(f"duplicate {key} choice for '{link}'")
+            seen.add(link)
+            _VARIANT_BATCH_EDITS[key](spec, preview, row)
+    return {f"{key}_applied": len(rows) for key, rows in lists.items()}
 
 
 def _tree_rows_payload(base_link, links, joints):
@@ -5494,6 +4047,110 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         except OSError:
             pass
 
+    # -- build variants (the sub-assembly mode) ---------------------------
+    def _variant_inputs(self):
+        """``(graph, joints.yaml path, its text)`` of the open CAD package;
+        ValueError when there is none."""
+        from sw2robot.exporter.state import GraphState
+
+        cls = type(self)
+        if not cls.pkg_dir:
+            raise ValueError("no package open")
+        if not _cad_mode(cls.pkg_dir):
+            raise ValueError("build variants need the CAD graph.json")
+        graph = GraphState.load(os.path.join(cls.pkg_dir, "graph.json"))
+        name = os.path.splitext(os.path.basename(cls.urdf_rel))[0]
+        yml = os.path.join(cls.pkg_dir, name + ".joints.yaml")
+        txt = ""
+        if os.path.exists(yml):
+            with open(yml, encoding="utf-8") as f:
+                txt = f.read()
+        return graph, yml, txt
+
+    def _variant_get(self, path, variant):
+        from sw2robot.exporter.variant import VariantError
+
+        cls = type(self)
+        if path == "/api/subassemblies" and cls.pkg_dir \
+                and not _cad_mode(cls.pkg_dir):
+            return self._send_json({"subassemblies": [], "variants": [],
+                                    "mode": "urdf"})
+        try:
+            graph, yml, txt = self._variant_inputs()
+            if path == "/api/canonical_tree":
+                payload = _canonical_tree_payload(graph, txt)
+                payload["mode"] = "cad"
+                return self._send_json(payload)
+            preview = _variant_preview_cached(cls.pkg_dir, graph, yml, txt,
+                                              variant, cls.urdf_rel)
+        except (ValueError, VariantError) as e:
+            return self._send_json({"error": str(e)}, 400)
+        payload = preview["payload"]
+        payload["mode"] = "cad"
+        if path != "/api/collapsed_preview_urdf":
+            return self._send_json(payload)
+        if preview["urdf"] is None:
+            return self._send_json({
+                "error": "the variant has unresolved errors",
+                "validation": payload["validation"],
+                "collapse_plan": payload["collapse_plan"]}, 400)
+        rel = _variant_preview_rel(cls.urdf_rel, preview["name"])
+        with _VARIANT_PREVIEW_CACHE_LOCK:
+            _VARIANT_PREVIEW_URDF[(cls.pkg_dir, rel)] = preview["urdf"]
+        return self._send_json({
+            "ok": True, "variant": preview["name"],
+            "urdf": "/pkg/" + urllib.parse.quote(rel),
+            "collapse_plan": payload["collapse_plan"],
+            "preview_counts": payload["preview_counts"]})
+
+    def _variant_post(self, path):
+        from sw2robot.exporter.variant import (
+            VariantError,
+            has_legacy_keys,
+            unparse_variant,
+            variant_names,
+        )
+
+        cls = type(self)
+        n = int(self.headers.get("Content-Length", 0))
+        body = json.loads(self.rfile.read(n) or b"{}")
+        if not isinstance(body, dict):
+            return self._send_json({"error": "body must be a JSON object"},
+                                   400)
+        try:
+            graph, yml, txt = self._variant_inputs()
+            if not os.path.exists(yml):
+                raise ValueError("joints.yaml not found -- re-extract once")
+            preview = _variant_preview_cached(
+                cls.pkg_dir, graph, yml, txt, body.get("variant") or "",
+                cls.urdf_rel)
+            spec = copy.deepcopy(preview["spec"])
+            counts = _apply_variant_body(path, spec, preview, body)
+            _tidy_spec(spec)
+            cfg = preview["config"]
+            changed = (unparse_variant(spec) != unparse_variant(
+                preview["spec"]) or preview["name"] not in variant_names(cfg)
+                or has_legacy_keys(cfg))
+            new_txt = txt
+            if changed:
+                new_txt = _save_variant_yaml(
+                    txt, preview["name"], spec, graph, preview["known_links"])
+                _snapshot(cls.pkg_dir, yml, f"variant {preview['name']}: "
+                          f"{path.rsplit('/', 1)[-1]}")
+                with open(yml, "w", encoding="utf-8") as f:
+                    f.write(new_txt)
+            fresh = _variant_preview_cached(cls.pkg_dir, graph, yml, new_txt,
+                                            preview["name"], cls.urdf_rel)
+        except (ValueError, VariantError) as e:
+            return self._send_json({"error": str(e)}, 400)
+        payload = fresh["payload"]
+        payload.update(counts)
+        payload.update({"ok": True, "changed": changed, "rebuilt": False,
+                        "mode": "cad"})
+        print(f"[sw2robot.web] {path.rsplit('/', 1)[-1]}: variant "
+              f"{preview['name']} (changed={changed})")
+        return self._send_json(payload)
+
     # -- helpers ----------------------------------------------------------
     def _send_bytes(self, data, ctype, code=200):
         self.send_response(code)
@@ -5775,102 +4432,11 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                                         # and offer to undo it
                                         "mirror_limbs": _read_mirror_limbs(
                                             cls.pkg_dir, cls.urdf_rel)})
-            if path == "/api/subassemblies":
-                cls = type(self)
-                if not cls.pkg_dir:
-                    return self._send_json({"error": "no package open"}, 400)
-                if not _cad_mode(cls.pkg_dir):
-                    return self._send_json({"subassemblies": [],
-                                            "expand": [], "no_expand": [],
-                                            "mode": "urdf"})
-                from sw2robot.exporter.state import GraphState
-                gs = GraphState.load(os.path.join(cls.pkg_dir, "graph.json"))
-                name = os.path.splitext(os.path.basename(cls.urdf_rel))[0]
-                yml = os.path.join(cls.pkg_dir, name + ".joints.yaml")
-                txt = open(yml, encoding="utf-8").read() \
-                    if os.path.exists(yml) else ""
-                payload = _subassemblies_payload(gs, txt)
-                payload["mode"] = "cad"
-                return self._send_json(payload)
-            if path == "/api/canonical_tree":
-                cls = type(self)
-                if not cls.pkg_dir:
-                    return self._send_json({"error": "no package open"}, 400)
-                if not _cad_mode(cls.pkg_dir):
-                    return self._send_json(
-                        {"error": "canonical tree needs the CAD graph.json"},
-                        400)
-                from sw2robot.exporter.state import GraphState
-                gs = GraphState.load(os.path.join(cls.pkg_dir, "graph.json"))
-                name = os.path.splitext(os.path.basename(cls.urdf_rel))[0]
-                yml = os.path.join(cls.pkg_dir, name + ".joints.yaml")
-                txt = open(yml, encoding="utf-8").read() \
-                    if os.path.exists(yml) else ""
-                payload = _canonical_tree_payload(gs, txt)
-                payload["mode"] = "cad"
-                return self._send_json(payload)
-            if path == "/api/collapse_preview":
-                cls = type(self)
-                if not cls.pkg_dir:
-                    return self._send_json({"error": "no package open"}, 400)
-                if not _cad_mode(cls.pkg_dir):
-                    return self._send_json(
-                        {"error": "collapse preview needs the CAD graph.json"},
-                        400)
-                from sw2robot.exporter.state import GraphState
-                gs = GraphState.load(os.path.join(cls.pkg_dir, "graph.json"))
-                name = os.path.splitext(os.path.basename(cls.urdf_rel))[0]
-                yml = os.path.join(cls.pkg_dir, name + ".joints.yaml")
-                txt = open(yml, encoding="utf-8").read() \
-                    if os.path.exists(yml) else ""
-                payload = _collapse_preview_payload_cached(
-                    cls.pkg_dir, gs, yml, txt, cls.urdf_rel)
-                payload["mode"] = "cad"
-                return self._send_json(payload)
-            if path == "/api/collapsed_preview_urdf":
-                cls = type(self)
-                if not cls.pkg_dir:
-                    return self._send_json({"error": "no package open"}, 400)
-                if not _cad_mode(cls.pkg_dir):
-                    return self._send_json(
-                        {"error": "collapsed preview URDF needs the CAD "
-                                  "graph.json"},
-                        400)
-                from sw2robot.exporter.state import GraphState
-                gs = GraphState.load(os.path.join(cls.pkg_dir, "graph.json"))
-                name = os.path.splitext(os.path.basename(cls.urdf_rel))[0]
-                yml = os.path.join(cls.pkg_dir, name + ".joints.yaml")
-                txt = open(yml, encoding="utf-8").read() \
-                    if os.path.exists(yml) else ""
-                preview = _collapse_preview_payload_cached(
-                    cls.pkg_dir, gs, yml, txt, cls.urdf_rel)
-                plan = preview.get("collapse_plan") or {}
-                if not plan.get("ready_for_urdf"):
-                    return self._send_json({
-                        "error": "collapse plan has unresolved validation "
-                                 "issues",
-                        "validation": preview.get("validation"),
-                        "collapse_plan": plan,
-                    }, 400)
-                try:
-                    out_path, out_rel, mesh_report = \
-                        _write_collapsed_preview_urdf(
-                            cls.pkg_dir, cls.urdf_rel, plan,
-                            graph=gs, yml_txt=txt)
-                except ValueError as e:
-                    return self._send_json({"error": str(e)}, 400)
-                except Exception as e:
-                    return self._send_json({"error": repr(e)}, 500)
-                return self._send_json({
-                    "ok": True,
-                    "preview_only": True,
-                    "rebuilt": False,
-                    "path": out_path,
-                    "urdf": "/pkg/" + out_rel,
-                    "collapse_plan": plan,
-                    "mesh_report": mesh_report,
-                    "preview_counts": preview.get("preview_counts"),
-                })
+            if path in ("/api/subassemblies", "/api/canonical_tree",
+                        "/api/collapse_preview",
+                        "/api/collapsed_preview_urdf"):
+                return self._variant_get(
+                    path, (query.get("variant") or [""])[0])
             if path == "/api/fs":
                 # tiny server-side file browser: the OS file dialog cannot
                 # hand a PATH to the page, so the page browses through us
@@ -6332,6 +4898,14 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                     merge_fixed_links(
                         root, force_merge=_read_mass_only(cls.pkg_dir))
                     return _ET.tostring(root, encoding="unicode")
+                # a build variant's preview, rendered in memory
+                with _VARIANT_PREVIEW_CACHE_LOCK:
+                    preview_urdf = _VARIANT_PREVIEW_URDF.get(
+                        (cls.pkg_dir, urllib.parse.unquote(rel)))
+                if preview_urdf is not None:
+                    return self._send_bytes(
+                        _maybe_merge(preview_urdf).encode("utf-8"),
+                        "application/xml")
                 # URDF-input mode: the URDF URL is the overlay-applied URDF,
                 # computed on the fly so the on-disk file stays the pristine base
                 # (decode first -- urdf_rel is decoded, but the URL may carry %20)
@@ -6726,485 +5300,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 return self._send_json(
                     {"detected": len(applied) + len(missed),
                      "applied": applied, "missed": missed})
-            if parsed.path == "/api/set_subassembly_mode":
-                cls = type(self)
-                n = int(self.headers.get("Content-Length", 0))
-                body = json.loads(self.rfile.read(n) or b"{}")
-                name_in = (body.get("name") or "").strip()
-                mode = (body.get("mode") or "").strip()
-                if not cls.pkg_dir:
-                    return self._send_json({"error": "no package open"}, 400)
-                if not _cad_mode(cls.pkg_dir):
-                    return self._send_json(
-                        {"error": "sub-assembly modes need the CAD graph.json"},
-                        400)
-                if not name_in:
-                    return self._send_json({"error": "name required"}, 400)
-                from sw2robot.exporter.state import GraphState
-                graph = GraphState.load(os.path.join(cls.pkg_dir, "graph.json"))
-                name = os.path.splitext(os.path.basename(cls.urdf_rel))[0]
-                yml = os.path.join(cls.pkg_dir, name + ".joints.yaml")
-                if not os.path.exists(yml):
-                    return self._send_json(
-                        {"error": "joints.yaml not found -- re-extract once"},
-                        400)
-                with open(yml, encoding="utf-8") as f:
-                    txt = f.read()
-                try:
-                    txt, members = _set_subassembly_mode_yaml(
-                        txt, graph, name_in, mode)
-                except ValueError as e:
-                    return self._send_json({"error": str(e)}, 400)
-                _snapshot(cls.pkg_dir, yml,
-                          f"sub-assembly {name_in} -> {mode}")
-                with open(yml, "w", encoding="utf-8") as f:
-                    f.write(txt)
-                payload = _subassemblies_payload(graph, txt)
-                payload.update({"ok": True, "name": name_in, "mode": mode,
-                                "preview_only": True, "rebuilt": False,
-                                **members})
-                print(f"[sw2robot.web] set_subassembly_mode: "
-                      f"{name_in} -> {mode} (preview only)")
-                return self._send_json(payload)
-            if parsed.path == "/api/set_subassembly_parent":
-                cls = type(self)
-                n = int(self.headers.get("Content-Length", 0))
-                body = json.loads(self.rfile.read(n) or b"{}")
-                name_in = (body.get("name") or "").strip()
-                parent = (body.get("parent") or "").strip()
-                if parent == "auto":
-                    parent = ""
-                if not cls.pkg_dir:
-                    return self._send_json({"error": "no package open"}, 400)
-                if not _cad_mode(cls.pkg_dir):
-                    return self._send_json(
-                        {"error": "sub-assembly parent choices need the CAD "
-                                  "graph.json"},
-                        400)
-                if not name_in:
-                    return self._send_json({"error": "name required"}, 400)
-                from sw2robot.exporter.state import GraphState
-                graph = GraphState.load(os.path.join(cls.pkg_dir, "graph.json"))
-                name = os.path.splitext(os.path.basename(cls.urdf_rel))[0]
-                yml = os.path.join(cls.pkg_dir, name + ".joints.yaml")
-                if not os.path.exists(yml):
-                    return self._send_json(
-                        {"error": "joints.yaml not found -- re-extract once"},
-                        400)
-                with open(yml, encoding="utf-8") as f:
-                    txt = f.read()
-                try:
-                    preview = _collapse_preview_payload_cached(
-                        cls.pkg_dir, graph, yml, txt, cls.urdf_rel)
-                    choices = {
-                        c.get("subassembly"): c
-                        for c in preview.get("parent_choices", [])
-                    }
-                    if parent:
-                        allowed = {
-                            p.get("link")
-                            for p in choices.get(name_in, {}).get("parents", [])
-                        }
-                        if parent not in allowed:
-                            return self._send_json(
-                                {"error": f"'{parent}' is not a parent "
-                                          f"candidate for {name_in}"},
-                                400)
-                    txt = _set_subassembly_parent_override_yaml(
-                        txt, graph, name_in, parent)
-                except ValueError as e:
-                    return self._send_json({"error": str(e)}, 400)
-                label = parent or "auto"
-                _snapshot(cls.pkg_dir, yml,
-                          f"sub-assembly parent {name_in} -> {label}")
-                with open(yml, "w", encoding="utf-8") as f:
-                    f.write(txt)
-                payload = _collapse_preview_payload_cached(
-                    cls.pkg_dir, graph, yml, txt, cls.urdf_rel)
-                payload.update({"ok": True, "name": name_in,
-                                "parent": parent, "preview_only": True,
-                                "rebuilt": False})
-                print(f"[sw2robot.web] set_subassembly_parent: "
-                      f"{name_in} -> {label} (preview only)")
-                return self._send_json(payload)
-            if parsed.path == "/api/set_subassembly_origin_link":
-                cls = type(self)
-                n = int(self.headers.get("Content-Length", 0))
-                body = json.loads(self.rfile.read(n) or b"{}")
-                name_in = (body.get("name") or "").strip()
-                origin_link = (body.get("origin_link") or "").strip()
-                if origin_link == "auto":
-                    origin_link = ""
-                if not cls.pkg_dir:
-                    return self._send_json({"error": "no package open"}, 400)
-                if not _cad_mode(cls.pkg_dir):
-                    return self._send_json(
-                        {"error": "sub-assembly origin links need the CAD "
-                                  "graph.json"},
-                        400)
-                if not name_in:
-                    return self._send_json({"error": "name required"}, 400)
-                from sw2robot.exporter.state import GraphState
-                graph = GraphState.load(os.path.join(cls.pkg_dir, "graph.json"))
-                name = os.path.splitext(os.path.basename(cls.urdf_rel))[0]
-                yml = os.path.join(cls.pkg_dir, name + ".joints.yaml")
-                if not os.path.exists(yml):
-                    return self._send_json(
-                        {"error": "joints.yaml not found -- re-extract once"},
-                        400)
-                with open(yml, encoding="utf-8") as f:
-                    txt = f.read()
-                try:
-                    preview = _collapse_preview_payload_cached(
-                        cls.pkg_dir, graph, yml, txt, cls.urdf_rel)
-                    choices = {
-                        c.get("subassembly"): c
-                        for c in preview.get("group_choices", [])
-                    }
-                    if origin_link:
-                        allowed = {
-                            link
-                            for group in choices.get(name_in, {}).get("groups", [])
-                            for link in group.get("links", [])
-                        }
-                        if origin_link not in allowed:
-                            return self._send_json(
-                                {"error": f"'{origin_link}' is not a member "
-                                          f"origin link candidate for {name_in}"},
-                                400)
-                    txt = _set_subassembly_origin_link_yaml(
-                        txt, graph, name_in, origin_link)
-                except ValueError as e:
-                    return self._send_json({"error": str(e)}, 400)
-                label = origin_link or "auto"
-                _snapshot(cls.pkg_dir, yml,
-                          f"sub-assembly origin link {name_in} -> {label}")
-                with open(yml, "w", encoding="utf-8") as f:
-                    f.write(txt)
-                payload = _collapse_preview_payload_cached(
-                    cls.pkg_dir, graph, yml, txt, cls.urdf_rel)
-                payload.update({"ok": True, "name": name_in,
-                                "origin_link": origin_link,
-                                "preview_only": True,
-                                "rebuilt": False})
-                print(f"[sw2robot.web] set_subassembly_origin_link: "
-                      f"{name_in} -> {label} (preview only)")
-                return self._send_json(payload)
-            if parsed.path == "/api/set_subassembly_driver_joint":
-                cls = type(self)
-                n = int(self.headers.get("Content-Length", 0))
-                body = json.loads(self.rfile.read(n) or b"{}")
-                name_in = (body.get("name") or "").strip()
-                source_joint = (body.get("source_joint") or "").strip()
-                if source_joint == "auto":
-                    source_joint = ""
-                if not cls.pkg_dir:
-                    return self._send_json({"error": "no package open"}, 400)
-                if not _cad_mode(cls.pkg_dir):
-                    return self._send_json(
-                        {"error": "sub-assembly driver joints need the CAD "
-                                  "graph.json"},
-                        400)
-                if not name_in:
-                    return self._send_json({"error": "name required"}, 400)
-                from sw2robot.exporter.state import GraphState
-                graph = GraphState.load(os.path.join(cls.pkg_dir, "graph.json"))
-                name = os.path.splitext(os.path.basename(cls.urdf_rel))[0]
-                yml = os.path.join(cls.pkg_dir, name + ".joints.yaml")
-                if not os.path.exists(yml):
-                    return self._send_json(
-                        {"error": "joints.yaml not found -- re-extract once"},
-                        400)
-                with open(yml, encoding="utf-8") as f:
-                    txt = f.read()
-                try:
-                    preview = _collapse_preview_payload_cached(
-                        cls.pkg_dir, graph, yml, txt, cls.urdf_rel)
-                    choices = {
-                        c.get("subassembly"): c
-                        for c in preview.get("driver_joint_choices", [])
-                    }
-                    if source_joint:
-                        allowed = {
-                            c.get("source_joint")
-                            for c in choices.get(name_in, {}).get(
-                                "candidates", [])
-                        }
-                        if source_joint not in allowed:
-                            return self._send_json(
-                                {"error": f"'{source_joint}' is not a driver "
-                                          f"joint candidate for {name_in}"},
-                                400)
-                    txt = _set_subassembly_driver_joint_yaml(
-                        txt, graph, name_in, source_joint)
-                except ValueError as e:
-                    return self._send_json({"error": str(e)}, 400)
-                label = source_joint or "auto"
-                _snapshot(cls.pkg_dir, yml,
-                          f"sub-assembly driver joint {name_in} -> {label}")
-                with open(yml, "w", encoding="utf-8") as f:
-                    f.write(txt)
-                payload = _collapse_preview_payload_cached(
-                    cls.pkg_dir, graph, yml, txt, cls.urdf_rel)
-                payload.update({"ok": True, "name": name_in,
-                                "source_joint": source_joint,
-                                "preview_only": True,
-                                "rebuilt": False})
-                print(f"[sw2robot.web] set_subassembly_driver_joint: "
-                      f"{name_in} -> {label} (preview only)")
-                return self._send_json(payload)
-            if parsed.path == "/api/set_collapsed_driver_joint":
-                cls = type(self)
-                n = int(self.headers.get("Content-Length", 0))
-                body = json.loads(self.rfile.read(n) or b"{}")
-                edge = (body.get("edge") or "").strip()
-                source_joint = (body.get("source_joint") or "").strip()
-                if source_joint == "auto":
-                    source_joint = ""
-                if not cls.pkg_dir:
-                    return self._send_json({"error": "no package open"}, 400)
-                if not _cad_mode(cls.pkg_dir):
-                    return self._send_json(
-                        {"error": "collapsed driver joints need the CAD "
-                                  "graph.json"},
-                        400)
-                if not edge:
-                    return self._send_json({"error": "edge required"}, 400)
-                from sw2robot.exporter.state import GraphState
-                graph = GraphState.load(os.path.join(cls.pkg_dir, "graph.json"))
-                name = os.path.splitext(os.path.basename(cls.urdf_rel))[0]
-                yml = os.path.join(cls.pkg_dir, name + ".joints.yaml")
-                if not os.path.exists(yml):
-                    return self._send_json(
-                        {"error": "joints.yaml not found -- re-extract once"},
-                        400)
-                with open(yml, encoding="utf-8") as f:
-                    txt = f.read()
-                try:
-                    preview = _collapse_preview_payload_cached(
-                        cls.pkg_dir, graph, yml, txt, cls.urdf_rel)
-                    choices = {
-                        c.get("edge"): c
-                        for c in preview.get("driver_joint_choices", [])
-                    }
-                    _validate_collapsed_driver_selection(
-                        choices.get(edge), edge, source_joint)
-                    txt = _set_collapsed_driver_joint_yaml(
-                        txt, edge, source_joint)
-                except ValueError as e:
-                    return self._send_json({"error": str(e)}, 400)
-                label = source_joint or "auto"
-                _snapshot(cls.pkg_dir, yml,
-                          f"collapsed driver joint {edge} -> {label}")
-                with open(yml, "w", encoding="utf-8") as f:
-                    f.write(txt)
-                payload = _collapse_preview_payload_cached(
-                    cls.pkg_dir, graph, yml, txt, cls.urdf_rel)
-                payload.update({"ok": True, "edge": edge,
-                                "source_joint": source_joint,
-                                "preview_only": True,
-                                "rebuilt": False})
-                print(f"[sw2robot.web] set_collapsed_driver_joint: "
-                      f"{edge} -> {label} (preview only)")
-                return self._send_json(payload)
-            if parsed.path == "/api/set_collapsed_preview_choices":
-                cls = type(self)
-                n = int(self.headers.get("Content-Length", 0))
-                body = json.loads(self.rfile.read(n) or b"{}")
-                frames = body.get("frames") or []
-                drivers = body.get("drivers") or []
-                axes = body.get("axes") or []
-                if (not isinstance(frames, list)
-                        or not isinstance(drivers, list)
-                        or not isinstance(axes, list)):
-                    return self._send_json(
-                        {"error": "frames, drivers, and axes must be lists"},
-                        400)
-                if len(frames) + len(drivers) + len(axes) > 10000:
-                    return self._send_json(
-                        {"error": "too many collapsed preview choices"}, 400)
-                if not cls.pkg_dir:
-                    return self._send_json({"error": "no package open"}, 400)
-                if not _cad_mode(cls.pkg_dir):
-                    return self._send_json(
-                        {"error": "collapsed coordinate choices need the CAD "
-                                  "graph.json"}, 400)
-                from sw2robot.exporter.state import GraphState
-                graph = GraphState.load(os.path.join(cls.pkg_dir, "graph.json"))
-                name = os.path.splitext(os.path.basename(cls.urdf_rel))[0]
-                yml = os.path.join(cls.pkg_dir, name + ".joints.yaml")
-                if not os.path.exists(yml):
-                    return self._send_json(
-                        {"error": "joints.yaml not found -- re-extract once"},
-                        400)
-                with open(yml, encoding="utf-8") as f:
-                    txt = f.read()
-                try:
-                    # The panel was built from this same payload, so this is
-                    # normally a cache hit.  Validate every staged selection
-                    # before changing the YAML, then rebuild the collapse
-                    # payload once after all choices have been applied.
-                    preview = _collapse_preview_payload_cached(
-                        cls.pkg_dir, graph, yml, txt, cls.urdf_rel)
-                    frame_choices = {
-                        choice.get("subassembly"): choice
-                        for choice in preview.get("frame_choices", [])
-                    }
-                    driver_choices = {
-                        choice.get("edge"): choice
-                        for choice in preview.get("driver_joint_choices", [])
-                    }
-                    axis_choices = {
-                        choice.get("edge"): choice
-                        for choice in preview.get("joint_axis_choices", [])
-                    }
-                    next_txt = txt
-                    seen_frames = set()
-                    for row in frames:
-                        if not isinstance(row, dict):
-                            raise ValueError("each frame choice must be a map")
-                        name_in = str(row.get("name") or "").strip()
-                        source = str(
-                            row.get("source") or "origin_link").strip()
-                        frame_name = str(
-                            row.get("frame_name") or "").strip()
-                        if not name_in:
-                            raise ValueError("frame choice name required")
-                        if name_in in seen_frames:
-                            raise ValueError(
-                                f"duplicate frame choice for '{name_in}'")
-                        seen_frames.add(name_in)
-                        _validate_subassembly_frame_selection(
-                            frame_choices.get(name_in), name_in, source,
-                            frame_name)
-                        next_txt = _set_subassembly_frame_yaml(
-                            next_txt, graph, name_in, source, frame_name)
-                    seen_drivers = set()
-                    for row in drivers:
-                        if not isinstance(row, dict):
-                            raise ValueError(
-                                "each driver choice must be a map")
-                        edge = str(row.get("edge") or "").strip()
-                        source_joint = str(
-                            row.get("source_joint") or "").strip()
-                        if not edge:
-                            raise ValueError("driver choice edge required")
-                        if edge in seen_drivers:
-                            raise ValueError(
-                                f"duplicate driver choice for '{edge}'")
-                        seen_drivers.add(edge)
-                        _validate_collapsed_driver_selection(
-                            driver_choices.get(edge), edge, source_joint)
-                        next_txt = _set_collapsed_driver_joint_yaml(
-                            next_txt, edge, source_joint)
-                    seen_axes = set()
-                    for row in axes:
-                        if not isinstance(row, dict):
-                            raise ValueError("each axis choice must be a map")
-                        edge = str(row.get("edge") or "").strip()
-                        source = str(
-                            row.get("source") or "normal_joint").strip()
-                        axis_name = str(
-                            row.get("axis_name") or "").strip()
-                        if not edge:
-                            raise ValueError("axis choice edge required")
-                        if edge in seen_axes:
-                            raise ValueError(
-                                f"duplicate axis choice for '{edge}'")
-                        seen_axes.add(edge)
-                        _validate_collapsed_joint_axis_selection(
-                            axis_choices.get(edge), edge, source, axis_name)
-                        next_txt = _set_collapsed_joint_axis_yaml(
-                            next_txt, edge, source, axis_name)
-                except ValueError as e:
-                    return self._send_json({"error": str(e)}, 400)
-
-                changed = next_txt != txt
-                if changed:
-                    _snapshot(
-                        cls.pkg_dir, yml,
-                        f"collapsed preview choices: {len(frames)} "
-                        f"frame(s), {len(drivers)} driver(s), "
-                        f"{len(axes)} axis/axes")
-                    with open(yml, "w", encoding="utf-8") as f:
-                        f.write(next_txt)
-                payload = _collapse_preview_payload_cached(
-                    cls.pkg_dir, graph, yml, next_txt, cls.urdf_rel)
-                payload.update({
-                    "ok": True,
-                    "frames_applied": len(frames),
-                    "drivers_applied": len(drivers),
-                    "axes_applied": len(axes),
-                    "changed": changed,
-                    "preview_only": True,
-                    "rebuilt": False,
-                })
-                print("[sw2robot.web] set_collapsed_preview_choices: "
-                      f"{len(frames)} frame(s), {len(drivers)} driver(s), "
-                      f"{len(axes)} axis/axes "
-                      f"(changed={changed}, preview only)")
-                return self._send_json(payload)
-            if parsed.path == "/api/set_subassembly_cycle_break":
-                cls = type(self)
-                n = int(self.headers.get("Content-Length", 0))
-                body = json.loads(self.rfile.read(n) or b"{}")
-                source_joint = (body.get("source_joint") or "").strip()
-                previous_source_joint = (
-                    body.get("previous_source_joint") or "").strip()
-                drop = bool(body.get("drop", True))
-                target = source_joint or previous_source_joint
-                if not cls.pkg_dir:
-                    return self._send_json({"error": "no package open"}, 400)
-                if not _cad_mode(cls.pkg_dir):
-                    return self._send_json(
-                        {"error": "sub-assembly cycle breaks need the CAD "
-                                  "graph.json"},
-                        400)
-                if not target:
-                    return self._send_json(
-                        {"error": "source_joint required"}, 400)
-                from sw2robot.exporter.state import GraphState
-                graph = GraphState.load(os.path.join(cls.pkg_dir, "graph.json"))
-                name = os.path.splitext(os.path.basename(cls.urdf_rel))[0]
-                yml = os.path.join(cls.pkg_dir, name + ".joints.yaml")
-                if not os.path.exists(yml):
-                    return self._send_json(
-                        {"error": "joints.yaml not found -- re-extract once"},
-                        400)
-                with open(yml, encoding="utf-8") as f:
-                    txt = f.read()
-                try:
-                    preview = _collapse_preview_payload_cached(
-                        cls.pkg_dir, graph, yml, txt, cls.urdf_rel)
-                    selected = _subassembly_cycle_break_joints(txt)
-                    allowed = set(selected)
-                    for choice in preview.get("cycle_break_choices", []):
-                        for cand in choice.get("candidates", []):
-                            if cand.get("source_joint"):
-                                allowed.add(cand["source_joint"])
-                    if target not in allowed:
-                        return self._send_json(
-                            {"error": f"'{target}' is not a cycle-break "
-                                      "candidate"},
-                            400)
-                    txt = _set_subassembly_cycle_break_joint_yaml(
-                        txt, source_joint, drop, previous_source_joint)
-                except ValueError as e:
-                    return self._send_json({"error": str(e)}, 400)
-                label = source_joint if drop else "auto"
-                _snapshot(cls.pkg_dir, yml,
-                          f"sub-assembly cycle break {target} -> {label}")
-                with open(yml, "w", encoding="utf-8") as f:
-                    f.write(txt)
-                payload = _collapse_preview_payload_cached(
-                    cls.pkg_dir, graph, yml, txt, cls.urdf_rel)
-                payload.update({"ok": True, "source_joint": source_joint,
-                                "previous_source_joint": previous_source_joint,
-                                "drop": drop, "preview_only": True,
-                                "rebuilt": False})
-                print(f"[sw2robot.web] set_subassembly_cycle_break: "
-                      f"{target} -> {label} (preview only)")
-                return self._send_json(payload)
+            if parsed.path in VARIANT_POSTS:
+                return self._variant_post(parsed.path)
             if parsed.path == "/api/set_base":
                 cls = type(self)
                 n = int(self.headers.get("Content-Length", 0))
