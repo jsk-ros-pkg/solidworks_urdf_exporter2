@@ -1,6 +1,6 @@
 """CLI: build URDF from a cached graph.json (fast, no SolidWorks).
 
-    uv run python -m sw2robot.exporter.build <pkg_dir> [--config c.yaml] [--base S] [--exclude a,b] [--ros-pkg] [--ros2] [--mujoco]
+    uv run python -m sw2robot.exporter.build <pkg_dir> [--config c.yaml] [--base S] [--exclude a,b] [--ros-pkg] [--ros2] [--mujoco] [--variant NAME]
 """
 from __future__ import annotations
 
@@ -66,6 +66,11 @@ def main():
                     help="do not write each joint's effort/velocity damping "
                          "into the --mujoco model; for a consumer that brings "
                          "its own actuator model")
+    ap.add_argument("--variant", default=None, metavar="NAME",
+                    help="build the variant NAME of the --config's "
+                         "`variants:` instead (CAD sub-assemblies as single "
+                         "links): writes urdf/<robot>_<NAME>.urdf, and the "
+                         "requested packages from it")
     args = ap.parse_args()
     exclude = [x.strip() for x in args.exclude.split(",")] if args.exclude else None
     build(args.pkg_dir, config_path=args.config, base_hint=args.base,
@@ -80,7 +85,8 @@ def main():
           mujoco_actuator=args.mujoco_actuator, mujoco_kp=args.mujoco_kp,
           mujoco_armature=args.mujoco_armature,
           mujoco_self_collision=args.mujoco_self_collision,
-          mujoco_backemf_damping=not args.mujoco_no_backemf_damping)
+          mujoco_backemf_damping=not args.mujoco_no_backemf_damping,
+          variant=args.variant)
 
 
 if __name__ == "__main__":

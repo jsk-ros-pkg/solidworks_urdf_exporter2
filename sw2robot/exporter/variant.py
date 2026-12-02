@@ -532,11 +532,17 @@ def expanded_config(config):
     return cfg
 
 
-def expanded_model(graph, config=None, meshes_dir=None):
-    """The model with every CAD sub-assembly expanded."""
+def expanded_model(graph, config=None, meshes_dir=None, base_hint=None,
+                   exclude=None):
+    """The model with every CAD sub-assembly expanded.
+
+    ``base_hint`` / ``exclude`` / ``meshes_dir`` are passed to
+    :func:`~sw2robot.exporter.model.build_model` as for the normal build.
+    """
     from .model import build_model
 
-    return build_model(graph, config=expanded_config(config),
+    return build_model(graph, base_hint=base_hint,
+                       config=expanded_config(config), exclude=exclude,
                        meshes_dir=meshes_dir)
 
 
