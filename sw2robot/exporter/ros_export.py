@@ -22,6 +22,7 @@ zip it in memory and the CLI can write it to disk.
 from __future__ import annotations
 
 import copy
+import dataclasses
 import hashlib
 import io
 import json
@@ -70,9 +71,107 @@ _DEFAULT_VISUAL_RGBA = (191, 191, 191, 255)   # neutral light grey (~0.75)
 # package-relative paths of the ROS 2 control configs
 _CONTROLLERS_YAML = "config/ros2_controllers.yaml"
 _GZ_BRIDGE_YAML = "config/ros_gz_bridge.yaml"
+# build() writes the joint config's `gazebo_sensors:` here, beside the
+# package, for the ROS export (CLI or editor ZIP) that only sees the package
+GZ_SENSORS_SIDECAR = "gazebo_sensors.yaml"
+_GZ_SENSOR_KEYS = ("name", "type", "link", "topic", "update_rate")
 
 
-def _ros2_control_files(urdf_text, root, pkg, urdf_stem, spawn_z=0.0):
+def gz_sensors_from_config(entries):
+    """The joint config's ``gazebo_sensors:`` list -> ``[GzSensor]``.
+
+    Each entry is ``{name, type, link}`` plus optional ``topic`` (default
+    ``/<name>``) and ``update_rate`` (Hz, default 100); ``type`` is ``imu``
+    or ``contact``.  ``link`` is a link of the exported URDF.  Raises
+    ``ValueError`` naming the entry for anything malformed."""
+    from skrobot.urdf.ros_config import GzSensor
+
+    if not entries:
+        return []
+    if not isinstance(entries, list):
+        raise ValueError("gazebo_sensors: must be a list of "
+                         "{name, type, link[, topic, update_rate]}")
+    sensors = []
+    for i, entry in enumerate(entries):
+        where = f"gazebo_sensors[{i}]"
+        if not isinstance(entry, dict):
+            raise ValueError(f"{where}: must be a mapping, not {entry!r}")
+        unknown = sorted(set(entry) - set(_GZ_SENSOR_KEYS))
+        if unknown:
+            raise ValueError(f"{where}: unknown key(s) {unknown}; "
+                             f"use {list(_GZ_SENSOR_KEYS)}")
+        missing = [k for k in ("name", "type", "link") if not entry.get(k)]
+        if missing:
+            raise ValueError(f"{where}: missing {missing}")
+        kwargs = {k: str(entry[k]) for k in ("name", "type", "link")}
+        if entry.get("topic"):
+            kwargs["topic"] = str(entry["topic"])
+        if entry.get("update_rate") is not None:
+            kwargs["update_rate"] = float(entry["update_rate"])
+        try:
+            sensors.append(GzSensor(**kwargs))
+        except ValueError as e:
+            raise ValueError(f"{where}: {e}") from None
+    return sensors
+
+
+def _read_gz_sensors(pkg_dir):
+    """The ``gazebo_sensors:`` entries build() persisted beside the package,
+    or ``[]`` when there is no sidecar."""
+    side = os.path.join(pkg_dir, GZ_SENSORS_SIDECAR)
+    if not os.path.isfile(side):
+        return []
+    import yaml
+    with open(side, encoding="utf-8") as f:
+        return yaml.safe_load(f) or []
+
+
+def _gz_sensor_elements(urdf_text, sensors):
+    """``<gazebo>`` sensor blocks (and their system plugins) for the ros2_control
+    xacro macro, every link name ``${prefix}``-ed as the robot macro writes it.
+
+    Gazebo's collision names follow the link and joint names, and the macro
+    hangs the robot from a ``world`` link, so they are worked out on a copy
+    of the URDF renamed and hung the same way."""
+    from skrobot.urdf.ros_config import build_gz_sensor_elements
+
+    src = ET.fromstring(urdf_text)
+    links = [el.get("name") for el in src.findall("link")]
+    for sensor in sensors:
+        if sensor.link not in links:
+            raise ValueError(
+                f"gazebo_sensors: {sensor.name!r} is on link {sensor.link!r}, "
+                f"which the exported URDF does not have; its links are "
+                f"{sorted(links)}")
+    pre = "${prefix}"
+    renamed = ET.Element("robot", attrib={"name": src.get("name", "robot")})
+    ET.SubElement(renamed, "link", attrib={"name": "world"})
+    children = {j.find("child").get("link") for j in src.findall("joint")}
+    root_link = next(n for n in links if n not in children)
+    hang = ET.SubElement(renamed, "joint", attrib={
+        "name": f"world_to_{pre}{root_link}_joint", "type": "fixed"})
+    ET.SubElement(hang, "parent", attrib={"link": "world"})
+    ET.SubElement(hang, "child", attrib={"link": pre + root_link})
+    for el in src:
+        if el.tag not in ("link", "joint", "gazebo"):
+            continue
+        el = copy.deepcopy(el)
+        if el.tag == "gazebo":
+            if el.get("reference"):
+                el.set("reference", pre + el.get("reference"))
+        else:
+            el.set("name", pre + el.get("name"))
+            for end in ("parent", "child"):
+                node = el.find(end)
+                if node is not None:
+                    node.set("link", pre + node.get("link"))
+        renamed.append(el)
+    return build_gz_sensor_elements(
+        renamed, [dataclasses.replace(s, link=pre + s.link) for s in sensors])
+
+
+def _ros2_control_files(urdf_text, root, pkg, urdf_stem, spawn_z=0.0,
+                        gz_sensors=()):
     """``[(arc, bytes)]``: the xacro and ros2_control half of a ROS 2 package.
 
     ``urdf/<stem>.urdf.xacro`` is the robot as a macro (skrobot's
@@ -84,7 +183,8 @@ def _ros2_control_files(urdf_text, root, pkg, urdf_stem, spawn_z=0.0):
     ``config/ros_gz_bridge.yaml`` run the same xacro in Gazebo with
     ``plugin:=gz_ros2_control/GazeboSimSystem``, which also switches on the
     gz_ros2_control system plugin in the ros2_control xacro; the robot is
-    spawned ``spawn_z`` metres up (:func:`_gz_spawn_z`).  A mimic joint
+    spawned ``spawn_z`` metres up (:func:`_gz_spawn_z`) and ``gz_sensors``
+    (``[GzSensor]``) are added to it and bridged to ROS.  A mimic joint
     follows its leader and a fixed one does not move, so neither gets an
     interface."""
     from lxml import etree
@@ -96,6 +196,7 @@ def _ros2_control_files(urdf_text, root, pkg, urdf_stem, spawn_z=0.0):
         generate_gz_sim_launch,
         generate_ros_gz_bridge_yaml,
         gz_ros2_control_xacro_conditional,
+        gz_sensor_bridge_topics,
         parse_urdf_content,
     )
     from skrobot.urdf.ros_config.gazebo_generator import build_ros2_control_elements
@@ -132,6 +233,8 @@ def _ros2_control_files(urdf_text, root, pkg, urdf_stem, spawn_z=0.0):
                       and j["lower_limit"] < j["upper_limit"]})
     ET.indent(ros2_control, space="  ", level=2)
     gazebo = gz_ros2_control_xacro_conditional(gazebo)
+    # sensors only exist in Gazebo, so they sit in the same conditional
+    gazebo.extend(_gz_sensor_elements(urdf_text, gz_sensors) if gz_sensors else [])
     ET.indent(gazebo, space="  ", level=2)
     controllers = generate_controllers_yaml(
         [{"name": "joint_trajectory_controller", "joints": joints}]
@@ -163,7 +266,8 @@ def _ros2_control_files(urdf_text, root, pkg, urdf_stem, spawn_z=0.0):
          .encode("utf-8")),
         (f"{pkg}/launch/gz_sim.launch.py", gz_launch.encode("utf-8")),
         (f"{pkg}/{_GZ_BRIDGE_YAML}",
-         generate_ros_gz_bridge_yaml().encode("utf-8")),
+         generate_ros_gz_bridge_yaml(gz_sensor_bridge_topics(gz_sensors))
+         .encode("utf-8")),
     ]
 
 
@@ -1317,7 +1421,8 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
                           coacd_quality="balanced", merge_fixed=False,
                           mesh_dir=None, loop_closures=None,
                           zero_origins=True, progress=None, should_cancel=None,
-                          materials=None, url_style="package", glb_up="z"):
+                          materials=None, url_style="package", glb_up="z",
+                          gazebo_sensors=None):
     """``pkg_dir`` (a built package) -> ``[(arcname, bytes), ...]`` for a portable
     ROS package, all behind ``package://`` URLs.  The package is named
     ``pkg_name`` if given (validated, see :func:`ros_pkg_name`), else
@@ -1393,6 +1498,11 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
     editor's applied edits).  A missing/unconvertible mesh aborts the export
     before any entries are emitted, so a half-rewritten package never ships.
 
+    ``gazebo_sensors`` (ROS 2 only) is the joint config's ``gazebo_sensors:``
+    list (see :func:`gz_sensors_from_config`); ``None`` reads the copy build()
+    left beside the package.  Each sensor goes into the Gazebo half of the
+    ros2_control xacro and is bridged to ROS by ``gz_sim.launch.py``.
+
     ``progress`` -- if given -- is called ``progress(stage, done, total, detail)``
     as work advances, with ``stage`` one of ``"collision"`` (per unique
     CoACD/primitive source warmed) or ``"meshes"`` (per unique mesh converted),
@@ -1411,6 +1521,10 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
         raise ValueError(f"unsupported glb_up: {glb_up!r} "
                          f"(use one of {GLB_UP_AXES})")
     materials = materials or {}
+    if gazebo_sensors is None:
+        gazebo_sensors = _read_gz_sensors(pkg_dir)
+    # malformed entries fail here, before any mesh work
+    gz_sensors = gz_sensors_from_config(gazebo_sensors) if ros_version == 2 else []
     if collision not in COLLISION_MODES:
         raise ValueError(f"unsupported collision mode: {collision!r} "
                          f"(use one of {COLLISION_MODES})")
@@ -1858,7 +1972,7 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
                       .encode("utf-8")))
         spawn_z = _gz_spawn_z(files, f"{pkg}/urdf/{urdf_stem}.urdf", pkg)
         files.extend(_ros2_control_files(new_urdf, root, pkg, urdf_stem,
-                                         spawn_z=spawn_z))
+                                         spawn_z=spawn_z, gz_sensors=gz_sensors))
         if coupled:
             files.append((f"{pkg}/config/loop_closures.yaml",
                           _loop_closures_yaml(loop_closures).encode("utf-8")))

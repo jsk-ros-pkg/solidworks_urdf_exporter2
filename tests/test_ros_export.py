@@ -516,6 +516,84 @@ def test_ros2_package_runs_in_gz_sim(tmp_path):
     assert gz_plugin_findings(text) == []
 
 
+def test_gz_sensors_from_the_joint_config_reach_gazebo_and_ros(tmp_path):
+    """``gazebo_sensors:`` (as build() leaves it beside the package) puts each
+    sensor in the Gazebo half of the ros2_control xacro, ``${prefix}``-ed
+    like the robot macro, names contact collisions as Gazebo renames them,
+    and bridges every topic to ROS."""
+    import xml.etree.ElementTree as ET
+
+    import yaml
+    from skrobot.urdf.ros_config import GZ_HARDWARE_PLUGIN
+
+    from sw2robot.exporter.check import gz_plugin_findings
+    from sw2robot.exporter.ros_export import GZ_SENSORS_SIDECAR, build_ros_description
+
+    pkg_dir = _make_joint_kinds_pkg(tmp_path)
+    urdf_path = tmp_path / "urdf" / "jk.urdf"
+    urdf_path.write_text(urdf_path.read_text(encoding="utf-8").replace(
+        '<link name="base_link"><visual><geometry>'
+        '<mesh filename="../meshes/part.3dxml"/></geometry></visual></link>',
+        '<link name="base_link"><visual><geometry>'
+        '<mesh filename="../meshes/part.3dxml"/></geometry></visual>'
+        '<collision><geometry><box size="0.1 0.1 0.1"/></geometry></collision>'
+        '</link>'), encoding="utf-8")
+    (tmp_path / GZ_SENSORS_SIDECAR).write_text(yaml.safe_dump([
+        {"name": "body_imu", "type": "imu", "link": "d", "update_rate": 200},
+        {"name": "base_contact", "type": "contact", "link": "base_link",
+         "topic": "contacts/base"}]), encoding="utf-8")
+    files = dict(build_ros_description(pkg_dir, "jk", ros_version=2))
+    pkg = "jk_description/"
+
+    xacro_ns = "{http://ros.org/wiki/xacro}"
+    control = ET.fromstring(
+        files[pkg + "urdf/jk_description.ros2_control.xacro"].decode())
+    cond = control.find(xacro_ns + "macro").find(xacro_ns + "if")
+    refs = {g.get("reference"): g.find("sensor") for g in cond.findall("gazebo")
+            if g.get("reference")}
+    assert refs["${prefix}d"].findtext("gz_frame_id") == "${prefix}d"
+    assert refs["${prefix}d"].findtext("update_rate") == "200"
+    # the macro hangs base_link from world, so base_link is not lumped and
+    # keeps its own collision name
+    assert [c.text for c in refs["${prefix}base_link"].findall("contact/collision")] \
+        == ["${prefix}base_link_collision"]
+    assert refs["${prefix}base_link"].findtext("contact/topic") == "/contacts/base"
+
+    bridge = yaml.safe_load(files[pkg + "config/ros_gz_bridge.yaml"])
+    assert [e["ros_topic_name"] for e in bridge] == \
+        ["/clock", "/body_imu", "/contacts/base"]
+
+    # what xacro makes of it: the sensors pass the Gazebo lint
+    macro = control.find(xacro_ns + "macro")
+    robot = ET.fromstring(files[pkg + "urdf/jk_description.urdf"].decode())
+    expanded = ET.Element("robot", name="jk")
+    expanded.append(ET.Element("link", name="world"))
+    hang = ET.SubElement(expanded, "joint", name="world_to_base_link_joint", type="fixed")
+    ET.SubElement(hang, "parent", link="world")
+    ET.SubElement(hang, "child", link="base_link")
+    expanded.extend(el for el in robot if el.tag in ("link", "joint"))
+    for el in macro:
+        expanded.extend(el if el.tag == xacro_ns + "if" else [el])
+    text = ET.tostring(expanded, encoding="unicode").replace(
+        "${plugin}", GZ_HARDWARE_PLUGIN).replace("${prefix}", "")
+    assert gz_plugin_findings(text) == []
+
+
+@pytest.mark.parametrize("entries, match", [
+    ([{"name": "s", "type": "camera", "link": "base_link"}], "type"),
+    ([{"name": "s", "type": "imu"}], "missing"),
+    ([{"name": "s", "type": "imu", "link": "base_link", "rate": 5}], "unknown key"),
+    ([{"name": "s", "type": "imu", "link": "nowhere"}], "nowhere"),
+    ({"name": "s"}, "list"),
+])
+def test_gz_sensors_reject_a_bad_config(tmp_path, entries, match):
+    from sw2robot.exporter.ros_export import build_ros_description
+
+    pkg_dir = _make_joint_kinds_pkg(tmp_path)
+    with pytest.raises(ValueError, match=match):
+        build_ros_description(pkg_dir, "jk", ros_version=2, gazebo_sensors=entries)
+
+
 def test_gz_spawn_height_keeps_a_swinging_link_off_the_ground():
     """The Gazebo spawn height comes from the package's own collision
     meshes and clears the ground for every joint value: a 0.1 m arm on a
