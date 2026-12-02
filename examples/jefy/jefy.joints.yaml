@@ -1,0 +1,211 @@
+# Joint config -- this IS the kinematic tree.  Edit parent/child to
+# re-wire the chain and 'type' per edge, then re-run:
+#   uv run python -m sw2robot.exporter.export <asm> --config this_file.yaml
+# type: fixed | revolute | prismatic | continuous
+# Sub-assemblies with moving internals expand automatically;
+# override with  expand: [name-substr]  /  no_expand: [name-substr]
+# Embedded SW2URDF CoordSys/RefAxis config auto-applies when present;
+# set sw2urdf_config: off | require  to disable or enforce it, or
+#   sw2urdf_config: sw2urdf_compat  to migrate the add-in's OWN output --
+#   authored axis signs and its mass/inertia, instead of re-deriving
+# A CAD-only part (a dummy axis) can stay in the tree but export as a
+# bare frame -- no visual, no collision, no inertial:
+#   frame_only: [<part or link name>, ...]   (editor: the row checkbox)
+# Named SolidWorks coordinate systems become frame-only links (an
+# empty dummy_link on a fixed joint -- no visual/collision/inertial),
+# on the part/sub-assembly they were drawn in.  Turn off or pick:
+#   coordinate_system_links: off | all | [<CoordSys name>, ...]
+# Model only half a symmetric robot and generate the rest -- links,
+# joints, inertials and meshes reflected through a base_link plane
+# (same q on both sides = mirror pose; limits carry over unchanged):
+#   mirror_limbs:
+#     - {root: right_arm_0, plane: xz, rename: {right: left}}
+# A CAD reference axis can define ONE joint the mates do not show:
+#   axis_joints: [{axis: <RefAxis name>, parent: <part>, child: <part>}]
+#   (the pair may have no mate at all -- a forgotten constraint)
+# Optional per-joint actuator/physics (movable joints only):
+#   effort: 5   velocity: 2   dynamics: {damping: 0.1, friction: 0.0}
+#   safety_controller: {soft_lower_limit: -1, soft_upper_limit: 1, k_position: 100, k_velocity: 10}   calibration: {rising: 0.0}
+base: body_servo_krs_1__body_krs_1
+joints:
+  - parent: body_servo_krs_1__body_krs_1
+    child:  body_servo_krs_1__M2x8_lowhead_17
+    type:   fixed # mates: CONCENTRIC, COINCIDENT, CONCENTRIC, COINCIDENT | fastener welded fixed
+  - parent: body_servo_krs_1__body_krs_1
+    child:  body_servo_krs_1__M2x8_lowhead_18
+    type:   fixed # mates: CONCENTRIC, COINCIDENT, CONCENTRIC, COINCIDENT | fastener welded fixed
+  - parent: body_servo_krs_1__body_krs_1
+    child:  body_servo_krs_1__M2x8_lowhead_19
+    type:   fixed # mates: CONCENTRIC, COINCIDENT, CONCENTRIC, COINCIDENT | fastener welded fixed
+  - parent: body_servo_krs_1__body_krs_1
+    child:  body_servo_krs_1__M2x8_lowhead_20
+    type:   fixed # mates: CONCENTRIC, COINCIDENT, CONCENTRIC, COINCIDENT | fastener welded fixed
+  - parent: body_servo_krs_1__body_krs_1
+    child:  body_servo_krs_1__M2x8_lowhead_21
+    type:   fixed # mates: CONCENTRIC, COINCIDENT, CONCENTRIC, COINCIDENT | fastener welded fixed
+  - parent: body_servo_krs_1__body_krs_1
+    child:  body_servo_krs_1__M2x8_lowhead_22
+    type:   fixed # mates: CONCENTRIC, COINCIDENT, CONCENTRIC, COINCIDENT | fastener welded fixed
+  - parent: body_servo_krs_1__body_krs_1
+    child:  body_servo_krs_1__M2x8_lowhead_23
+    type:   fixed # mates: CONCENTRIC, COINCIDENT, CONCENTRIC, COINCIDENT | fastener welded fixed
+  - parent: body_servo_krs_1__body_krs_1
+    child:  body_servo_krs_1__M2x8_lowhead_24
+    type:   fixed # mates: CONCENTRIC, COINCIDENT, CONCENTRIC, COINCIDENT | fastener welded fixed
+  - parent: body_servo_krs_1__body_krs_1
+    child:  body_servo_krs_1__KRS3300_1__KRS3300_scale_1
+    type:   fixed # mates: CONCENTRIC, CONCENTRIC, COINCIDENT, CONCENTRIC, CONCENTRIC, COINCIDENT | geo: fully constrained
+  - parent: body_servo_krs_1__body_krs_1
+    child:  body_servo_krs_1__KRS3300_2__KRS3300_scale_1
+    type:   fixed # mates: CONCENTRIC, CONCENTRIC, COINCIDENT, CONCENTRIC, CONCENTRIC, COINCIDENT | geo: fully constrained
+  - parent: body_servo_krs_1__body_krs_1
+    child:  body_servo_krs_1__KRS3300_3__KRS3300_scale_1
+    type:   fixed # mates: CONCENTRIC, CONCENTRIC, COINCIDENT, CONCENTRIC, CONCENTRIC, COINCIDENT | geo: fully constrained
+  - parent: body_servo_krs_1__body_krs_1
+    child:  body_servo_krs_1__KRS3300_4__KRS3300_scale_1
+    type:   fixed # mates: CONCENTRIC, CONCENTRIC, COINCIDENT, CONCENTRIC, CONCENTRIC, COINCIDENT | geo: fully constrained
+  - parent: body_servo_krs_1__body_krs_1
+    child:  lid_krs_2
+    type:   fixed # mates: COINCIDENT, DISTANCE, DISTANCE, COINCIDENT, DISTANCE, DISTANCE | geo: fully constrained
+  - parent: body_servo_krs_1__KRS3300_1__KRS3300_scale_1
+    child:  body_servo_krs_1__KRS3300_1__small_diameter_hornB_1
+    type:   revolute # mates: CONCENTRIC, DISTANCE, CONCENTRIC, DISTANCE | geo: free rotation about mate axis (1 DOF)
+    lower: -3.14159
+    upper: 3.14159
+  - parent: body_servo_krs_1__KRS3300_1__small_diameter_hornB_1
+    child:  body_servo_krs_1__KRS3300_1__M3x6_horn_lowhead_1
+    type:   fixed # mates: CONCENTRIC, COINCIDENT, CONCENTRIC, COINCIDENT | fastener welded fixed
+  - parent: body_servo_krs_1__KRS3300_1__small_diameter_hornB_1
+    child:  leg_right_krs_1
+    type:   fixed # mates: CONCENTRIC, CONCENTRIC, COINCIDENT, CONCENTRIC, CONCENTRIC, COINCIDENT | geo: fully constrained
+  - parent: leg_right_krs_1
+    child:  M2x4_lowhead_5
+    type:   fixed # mates: CONCENTRIC, COINCIDENT, CONCENTRIC, COINCIDENT | fastener welded fixed
+  - parent: leg_right_krs_1
+    child:  M2x4_lowhead_6
+    type:   fixed # mates: CONCENTRIC, COINCIDENT, CONCENTRIC, COINCIDENT | fastener welded fixed
+  - parent: leg_right_krs_1
+    child:  M2x4_lowhead_7
+    type:   fixed # mates: CONCENTRIC, COINCIDENT, CONCENTRIC, COINCIDENT | fastener welded fixed
+  - parent: leg_right_krs_1
+    child:  M2x4_lowhead_8
+    type:   fixed # mates: CONCENTRIC, COINCIDENT, CONCENTRIC, COINCIDENT | fastener welded fixed
+  - parent: body_servo_krs_1__KRS3300_2__KRS3300_scale_1
+    child:  body_servo_krs_1__KRS3300_2__small_diameter_hornB_1
+    type:   revolute # mates: CONCENTRIC, DISTANCE, CONCENTRIC, DISTANCE | geo: free rotation about mate axis (1 DOF)
+    lower: -3.14159
+    upper: 3.14159
+  - parent: body_servo_krs_1__KRS3300_2__small_diameter_hornB_1
+    child:  body_servo_krs_1__KRS3300_2__M3x6_horn_lowhead_1
+    type:   fixed # mates: CONCENTRIC, COINCIDENT, CONCENTRIC, COINCIDENT | fastener welded fixed
+  - parent: body_servo_krs_1__KRS3300_2__small_diameter_hornB_1
+    child:  leg_left_krs_2
+    type:   fixed # mates: CONCENTRIC, CONCENTRIC, COINCIDENT, CONCENTRIC, CONCENTRIC, COINCIDENT | geo: fully constrained
+  - parent: leg_left_krs_2
+    child:  M2x4_lowhead_1
+    type:   fixed # mates: CONCENTRIC, COINCIDENT, CONCENTRIC, COINCIDENT | fastener welded fixed
+  - parent: leg_left_krs_2
+    child:  M2x4_lowhead_2
+    type:   fixed # mates: CONCENTRIC, COINCIDENT, CONCENTRIC, COINCIDENT | fastener welded fixed
+  - parent: leg_left_krs_2
+    child:  M2x4_lowhead_3
+    type:   fixed # mates: CONCENTRIC, COINCIDENT, CONCENTRIC, COINCIDENT | fastener welded fixed
+  - parent: leg_left_krs_2
+    child:  M2x4_lowhead_4
+    type:   fixed # mates: CONCENTRIC, COINCIDENT, CONCENTRIC, COINCIDENT | fastener welded fixed
+  - parent: body_servo_krs_1__KRS3300_3__KRS3300_scale_1
+    child:  body_servo_krs_1__KRS3300_3__small_diameter_hornB_1
+    type:   revolute # mates: CONCENTRIC, DISTANCE, CONCENTRIC, DISTANCE | geo: free rotation about mate axis (1 DOF)
+    lower: -3.14159
+    upper: 3.14159
+  - parent: body_servo_krs_1__KRS3300_3__small_diameter_hornB_1
+    child:  body_servo_krs_1__KRS3300_3__M3x6_horn_lowhead_1
+    type:   fixed # mates: CONCENTRIC, COINCIDENT, CONCENTRIC, COINCIDENT | fastener welded fixed
+  - parent: body_servo_krs_1__KRS3300_3__small_diameter_hornB_1
+    child:  leg_right_krs_2
+    type:   fixed # mates: CONCENTRIC, CONCENTRIC, COINCIDENT, CONCENTRIC, CONCENTRIC, COINCIDENT | geo: fully constrained
+  - parent: leg_right_krs_2
+    child:  M2x4_lowhead_10
+    type:   fixed # mates: CONCENTRIC, COINCIDENT, CONCENTRIC, COINCIDENT | fastener welded fixed
+  - parent: leg_right_krs_2
+    child:  M2x4_lowhead_11
+    type:   fixed # mates: CONCENTRIC, COINCIDENT, CONCENTRIC, COINCIDENT | fastener welded fixed
+  - parent: leg_right_krs_2
+    child:  M2x4_lowhead_12
+    type:   fixed # mates: CONCENTRIC, COINCIDENT, CONCENTRIC, COINCIDENT | fastener welded fixed
+  - parent: leg_right_krs_2
+    child:  M2x4_lowhead_9
+    type:   fixed # mates: CONCENTRIC, COINCIDENT, CONCENTRIC, COINCIDENT | fastener welded fixed
+  - parent: body_servo_krs_1__KRS3300_4__KRS3300_scale_1
+    child:  body_servo_krs_1__KRS3300_4__small_diameter_hornB_1
+    type:   revolute # mates: CONCENTRIC, DISTANCE, CONCENTRIC, DISTANCE | geo: free rotation about mate axis (1 DOF)
+    lower: -3.14159
+    upper: 3.14159
+  - parent: body_servo_krs_1__KRS3300_4__small_diameter_hornB_1
+    child:  body_servo_krs_1__KRS3300_4__M3x6_horn_lowhead_1
+    type:   fixed # mates: CONCENTRIC, COINCIDENT, CONCENTRIC, COINCIDENT | fastener welded fixed
+  - parent: body_servo_krs_1__KRS3300_4__small_diameter_hornB_1
+    child:  leg_left_krs_1
+    type:   fixed # mates: CONCENTRIC, CONCENTRIC, COINCIDENT, CONCENTRIC, CONCENTRIC, COINCIDENT | geo: fully constrained
+  - parent: leg_left_krs_1
+    child:  M2x4_lowhead_13
+    type:   fixed # mates: CONCENTRIC, COINCIDENT, CONCENTRIC, COINCIDENT | fastener welded fixed
+  - parent: leg_left_krs_1
+    child:  M2x4_lowhead_14
+    type:   fixed # mates: CONCENTRIC, COINCIDENT, CONCENTRIC, COINCIDENT | fastener welded fixed
+  - parent: leg_left_krs_1
+    child:  M2x4_lowhead_15
+    type:   fixed # mates: CONCENTRIC, COINCIDENT, CONCENTRIC, COINCIDENT | fastener welded fixed
+  - parent: leg_left_krs_1
+    child:  M2x4_lowhead_16
+    type:   fixed # mates: CONCENTRIC, COINCIDENT, CONCENTRIC, COINCIDENT | fastener welded fixed
+
+# --- robot-compiler module interface (optional) ---
+# root_link_name: base_link   # input port; '' keeps the part name
+# ports:                       # output connectors (-> dummy_link)
+#   - parent: <tip link>       # xyz/rpy in that link's frame,
+#     xyz: [0, 0, 0]           # +Z = outgoing connector axis
+#     rpy: [0, 0, 0]
+
+# --- all mate-connected pairs (for reference; re-wire above) ---
+#   M2x4_lowhead_11  <->  leg_right_krs_2   (CONCENTRIC, COINCIDENT, CONCENTRIC, COINCIDENT)
+#   M2x4_lowhead_12  <->  leg_right_krs_2   (CONCENTRIC, COINCIDENT, CONCENTRIC, COINCIDENT)
+#   M2x4_lowhead_15  <->  leg_left_krs_1   (CONCENTRIC, COINCIDENT, CONCENTRIC, COINCIDENT)
+#   M2x4_lowhead_5  <->  leg_right_krs_1   (CONCENTRIC, COINCIDENT, CONCENTRIC, COINCIDENT)
+#   M2x4_lowhead_6  <->  leg_right_krs_1   (CONCENTRIC, COINCIDENT, CONCENTRIC, COINCIDENT)
+#   M2x4_lowhead_7  <->  leg_right_krs_1   (CONCENTRIC, COINCIDENT, CONCENTRIC, COINCIDENT)
+#   M2x4_lowhead_8  <->  leg_right_krs_1   (CONCENTRIC, COINCIDENT, CONCENTRIC, COINCIDENT)
+#   body_servo_krs_1__KRS3300_1__small_diameter_hornB_1  <->  body_servo_krs_1__KRS3300_1__KRS3300_scale_1   (CONCENTRIC, DISTANCE, CONCENTRIC, DISTANCE)
+#   body_servo_krs_1__KRS3300_1__small_diameter_hornB_1  <->  body_servo_krs_1__KRS3300_1__M3x6_horn_lowhead_1   (CONCENTRIC, COINCIDENT, CONCENTRIC, COINCIDENT)
+#   body_servo_krs_1__KRS3300_1__small_diameter_hornB_1  <->  leg_right_krs_1   (CONCENTRIC, CONCENTRIC, COINCIDENT, CONCENTRIC, CONCENTRIC, COINCIDENT)
+#   body_servo_krs_1__KRS3300_2__small_diameter_hornB_1  <->  body_servo_krs_1__KRS3300_2__KRS3300_scale_1   (CONCENTRIC, DISTANCE, CONCENTRIC, DISTANCE)
+#   body_servo_krs_1__KRS3300_2__small_diameter_hornB_1  <->  body_servo_krs_1__KRS3300_2__M3x6_horn_lowhead_1   (CONCENTRIC, COINCIDENT, CONCENTRIC, COINCIDENT)
+#   body_servo_krs_1__KRS3300_3__KRS3300_scale_1  <->  body_servo_krs_1__body_krs_1   (CONCENTRIC, CONCENTRIC, COINCIDENT, CONCENTRIC, CONCENTRIC, COINCIDENT)
+#   body_servo_krs_1__KRS3300_3__small_diameter_hornB_1  <->  body_servo_krs_1__KRS3300_3__KRS3300_scale_1   (CONCENTRIC, DISTANCE, CONCENTRIC, DISTANCE)
+#   body_servo_krs_1__KRS3300_3__small_diameter_hornB_1  <->  body_servo_krs_1__KRS3300_3__M3x6_horn_lowhead_1   (CONCENTRIC, COINCIDENT, CONCENTRIC, COINCIDENT)
+#   body_servo_krs_1__KRS3300_4__small_diameter_hornB_1  <->  body_servo_krs_1__KRS3300_4__KRS3300_scale_1   (CONCENTRIC, DISTANCE, CONCENTRIC, DISTANCE)
+#   body_servo_krs_1__KRS3300_4__small_diameter_hornB_1  <->  body_servo_krs_1__KRS3300_4__M3x6_horn_lowhead_1   (CONCENTRIC, COINCIDENT, CONCENTRIC, COINCIDENT)
+#   body_servo_krs_1__KRS3300_4__small_diameter_hornB_1  <->  leg_left_krs_1   (CONCENTRIC, CONCENTRIC, COINCIDENT, CONCENTRIC, CONCENTRIC, COINCIDENT)
+#   body_servo_krs_1__M2x8_lowhead_17  <->  body_servo_krs_1__body_krs_1   (CONCENTRIC, COINCIDENT, CONCENTRIC, COINCIDENT)
+#   body_servo_krs_1__M2x8_lowhead_18  <->  body_servo_krs_1__body_krs_1   (CONCENTRIC, COINCIDENT, CONCENTRIC, COINCIDENT)
+#   body_servo_krs_1__M2x8_lowhead_20  <->  body_servo_krs_1__body_krs_1   (CONCENTRIC, COINCIDENT, CONCENTRIC, COINCIDENT)
+#   body_servo_krs_1__body_krs_1  <->  body_servo_krs_1__KRS3300_1__KRS3300_scale_1   (CONCENTRIC, CONCENTRIC, COINCIDENT, CONCENTRIC, CONCENTRIC, COINCIDENT)
+#   body_servo_krs_1__body_krs_1  <->  body_servo_krs_1__KRS3300_2__KRS3300_scale_1   (CONCENTRIC, CONCENTRIC, COINCIDENT, CONCENTRIC, CONCENTRIC, COINCIDENT)
+#   body_servo_krs_1__body_krs_1  <->  body_servo_krs_1__KRS3300_4__KRS3300_scale_1   (CONCENTRIC, CONCENTRIC, COINCIDENT, CONCENTRIC, CONCENTRIC, COINCIDENT)
+#   body_servo_krs_1__body_krs_1  <->  body_servo_krs_1__M2x8_lowhead_19   (CONCENTRIC, COINCIDENT, CONCENTRIC, COINCIDENT)
+#   body_servo_krs_1__body_krs_1  <->  body_servo_krs_1__M2x8_lowhead_21   (CONCENTRIC, COINCIDENT, CONCENTRIC, COINCIDENT)
+#   body_servo_krs_1__body_krs_1  <->  body_servo_krs_1__M2x8_lowhead_22   (CONCENTRIC, COINCIDENT, CONCENTRIC, COINCIDENT)
+#   body_servo_krs_1__body_krs_1  <->  body_servo_krs_1__M2x8_lowhead_23   (CONCENTRIC, COINCIDENT, CONCENTRIC, COINCIDENT)
+#   body_servo_krs_1__body_krs_1  <->  body_servo_krs_1__M2x8_lowhead_24   (CONCENTRIC, COINCIDENT, CONCENTRIC, COINCIDENT)
+#   body_servo_krs_1__body_krs_1  <->  lid_krs_2   (COINCIDENT, DISTANCE, DISTANCE, COINCIDENT, DISTANCE, DISTANCE)
+#   leg_left_krs_1  <->  M2x4_lowhead_13   (CONCENTRIC, COINCIDENT, CONCENTRIC, COINCIDENT)
+#   leg_left_krs_1  <->  M2x4_lowhead_14   (CONCENTRIC, COINCIDENT, CONCENTRIC, COINCIDENT)
+#   leg_left_krs_1  <->  M2x4_lowhead_16   (CONCENTRIC, COINCIDENT, CONCENTRIC, COINCIDENT)
+#   leg_left_krs_2  <->  M2x4_lowhead_1   (CONCENTRIC, COINCIDENT, CONCENTRIC, COINCIDENT)
+#   leg_left_krs_2  <->  M2x4_lowhead_2   (CONCENTRIC, COINCIDENT, CONCENTRIC, COINCIDENT)
+#   leg_left_krs_2  <->  M2x4_lowhead_3   (CONCENTRIC, COINCIDENT, CONCENTRIC, COINCIDENT)
+#   leg_left_krs_2  <->  M2x4_lowhead_4   (CONCENTRIC, COINCIDENT, CONCENTRIC, COINCIDENT)
+#   leg_left_krs_2  <->  body_servo_krs_1__KRS3300_2__small_diameter_hornB_1   (CONCENTRIC, CONCENTRIC, COINCIDENT, CONCENTRIC, CONCENTRIC, COINCIDENT)
+#   leg_right_krs_2  <->  M2x4_lowhead_10   (CONCENTRIC, COINCIDENT, CONCENTRIC, COINCIDENT)
+#   leg_right_krs_2  <->  M2x4_lowhead_9   (CONCENTRIC, COINCIDENT, CONCENTRIC, COINCIDENT)
+#   leg_right_krs_2  <->  body_servo_krs_1__KRS3300_3__small_diameter_hornB_1   (CONCENTRIC, CONCENTRIC, COINCIDENT, CONCENTRIC, CONCENTRIC, COINCIDENT)
