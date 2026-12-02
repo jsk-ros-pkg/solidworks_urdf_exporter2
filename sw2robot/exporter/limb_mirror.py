@@ -380,6 +380,8 @@ def _mirrored_component(comp, source_link, new_name, signs, mesh_file):
     S = _reflection(signs)
     visual = S @ origin_matrix(comp.visual_xyz, comp.visual_rpy) @ S
     out.visual_xyz, out.visual_rpy = matrix_to_xyz_rpy(visual)
+    if getattr(comp, "collision", None) is not None:
+        out.collision = comp.collision.mirrored(S, source_link)
     if comp.sw_com is not None and comp.sw_inertia is not None:
         _mass, com, inertia = reflect_inertial(
             comp.sw_mass or 0.0, comp.sw_com, comp.sw_inertia, signs)

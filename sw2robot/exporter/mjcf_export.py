@@ -61,6 +61,12 @@ _MIN_FOOT_RADIUS = 1e-3     # 1 mm: below this a contact sphere is pointless
 
 _SITE_MARKER_SIZE = "0.005"
 
+# A URDF capsule (cylinder + two end spheres) is recognised when the spheres'
+# radius and centres match the cylinder's to within this: the MJCF converter
+# prints 9 significant digits, so a real capsule matches far more tightly.
+CAPSULE_MATCH_TOLERANCE_M = 1e-6
+CAPSULE_MATCH_TOLERANCE_RELATIVE = 1e-4
+
 
 def mjcf_pkg_name(robot_name, pkg_name=None):
     """Directory name for the exported MuJoCo package.
@@ -145,6 +151,75 @@ def _world_frames(worldbody, home):
 
     walk(worldbody, np.eye(3), np.zeros(3))
     return frames
+
+
+def _same_point(a, b, radius):
+    """True when two geom positions agree to within the capsule-matching
+    tolerance (absolute, plus a fraction of the capsule's radius)."""
+    return bool(np.linalg.norm(np.asarray(a) - np.asarray(b))
+                <= CAPSULE_MATCH_TOLERANCE_M
+                + CAPSULE_MATCH_TOLERANCE_RELATIVE * radius)
+
+
+def merge_capsules(root):
+    """Turn each collision cylinder with a sphere of its radius on each end of
+    its axis back into one native ``capsule`` geom.
+
+    URDF has no capsule, so a joint-config capsule primitive reaches the
+    converter as exactly that cylinder + two spheres (see
+    :func:`sw2robot.exporter.collision.urdf_shapes`).  Their union IS the
+    capsule, so the merge changes no geometry; MuJoCo just gets the shape it
+    collides fastest and smoothest.
+
+    Parameters
+    ----------
+    root : xml.etree.ElementTree.Element
+        The MJCF ``<mujoco>`` element, changed in place.
+
+    Returns
+    -------
+    int
+        Number of capsules made.
+    """
+    made = 0
+    for body in root.iter("body"):
+        geoms = [g for g in body.findall("geom")
+                 if g.get("group") == _COLLISION_GROUP]
+        spheres = [g for g in geoms if g.get("type") == "sphere"]
+        for cyl in [g for g in geoms if g.get("type") == "cylinder"]:
+            radius, half = _floats(cyl.get("size"), (0.0, 0.0))[:2]
+            pos = _floats(cyl.get("pos"), (0.0, 0.0, 0.0))
+            axis = _quat_matrix(_floats(cyl.get("quat"),
+                                        (1.0, 0.0, 0.0, 0.0)))[:, 2]
+            caps = []
+            for end in (pos + half * axis, pos - half * axis):
+                match = next(
+                    (s for s in spheres if s not in caps
+                     and abs(_floats(s.get("size"), (0.0,))[0] - radius)
+                     <= CAPSULE_MATCH_TOLERANCE_RELATIVE * radius
+                     and _same_point(_floats(s.get("pos"), (0.0, 0.0, 0.0)),
+                                     end, radius)), None)
+                if match is None:
+                    break
+                caps.append(match)
+            if len(caps) != 2:
+                continue
+            for cap in caps:
+                body.remove(cap)
+                spheres.remove(cap)
+            cyl.set("type", "capsule")
+            made += 1
+    return made
+
+
+def _merge_capsules_file(mjcf_path):
+    """:func:`merge_capsules` on an MJCF file; returns the count."""
+    tree = ET.parse(mjcf_path)
+    made = merge_capsules(tree.getroot())
+    if made:
+        ET.indent(tree, space="  ")
+        tree.write(mjcf_path, encoding="unicode", xml_declaration=False)
+    return made
 
 
 def _mesh_vertices(asset_dir, filename, scale=None):
@@ -614,6 +689,9 @@ def _produce_mjcf_package(pkg_dir, robot_name, out_root, *, pkg,
     finally:
         shutil.rmtree(staging, ignore_errors=True)
 
+    # joint-config capsules reach the converter as cylinder + two spheres
+    # (URDF has none); MuJoCo has a native capsule, so give it that
+    _merge_capsules_file(mjcf_path)
     _set_model_name(mjcf_path, robot_name)
 
     # 3. the parts that need to know what the links MEAN: which are feet, and
