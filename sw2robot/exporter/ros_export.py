@@ -1422,7 +1422,7 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
                           mesh_dir=None, loop_closures=None,
                           zero_origins=True, progress=None, should_cancel=None,
                           materials=None, url_style="package", glb_up="z",
-                          gazebo_sensors=None):
+                          gazebo_sensors=None, mass_only=None):
     """``pkg_dir`` (a built package) -> ``[(arcname, bytes), ...]`` for a portable
     ROS package, all behind ``package://`` URLs.  The package is named
     ``pkg_name`` if given (validated, see :func:`ros_pkg_name`), else
@@ -1502,6 +1502,10 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
     list (see :func:`gz_sensors_from_config`); ``None`` reads the copy build()
     left beside the package.  Each sensor goes into the Gazebo half of the
     ros2_control xacro and is bridged to ROS by ``gz_sim.launch.py``.
+
+    ``mass_only`` is the set of (emitted) mass-only link names to fold into
+    their fixed parents; ``None`` reads the list build() left beside the
+    package.
 
     ``progress`` -- if given -- is called ``progress(stage, done, total, detail)``
     as work advances, with ``stage`` one of ``"collision"`` (per unique
@@ -1585,7 +1589,9 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
     # Mass-only links (weight kept, geometry dropped) are folded into their fixed
     # parent on every export, independent of merge_fixed; build() persisted their
     # (final) names beside the package so this detached step knows them.
-    mass_only = _read_mass_only(pkg_dir)
+    if mass_only is None:
+        mass_only = _read_mass_only(pkg_dir)
+    mass_only = set(mass_only)
     from skrobot.urdf import merge_fixed_links
     if merge_fixed:
         # lump ALL fixed-joint children with geometry into their parents (and the
@@ -1994,7 +2000,8 @@ def write_ros_description_package(pkg_dir, robot_name, dest_dir,
                                   coacd_quality="balanced",
                                   merge_fixed=False, mesh_dir=None,
                                   loop_closures=None, zero_origins=True,
-                                  ctx_fmt=None, materials=None, glb_up="z"):
+                                  ctx_fmt=None, materials=None, glb_up="z",
+                                  gazebo_sensors=None, mass_only=None):
     """Write the ROS package under ``dest_dir`` and return its directory path.
     The package is named ``pkg_name`` if given, else ``<robot_name>_description``;
     the URDF inside is named ``urdf_name`` if given, else the package name, and
@@ -2006,8 +2013,8 @@ def write_ros_description_package(pkg_dir, robot_name, dest_dir,
     ``loop_couplings`` (ROS 2 closed-loop relay node + config), ``ctx_fmt``
     (per-context mesh format, default ``.dae`` visual + ``.stl`` collision)
     ``materials`` (per-link PBR overrides for ``glb`` visuals) and ``glb_up``
-    (``"y"`` writes ``.glb`` in the glTF Y-up convention) are passed through
-    to :func:`build_ros_description`."""
+    (``"y"`` writes ``.glb`` in the glTF Y-up convention), ``gazebo_sensors``
+    and ``mass_only`` are passed through to :func:`build_ros_description`."""
     pkg = ros_pkg_name(robot_name, pkg_name)
     files = build_ros_description(pkg_dir, robot_name, email=email,
                                   ros_version=ros_version, pkg_name=pkg,
@@ -2019,7 +2026,9 @@ def write_ros_description_package(pkg_dir, robot_name, dest_dir,
                                   loop_closures=loop_closures,
                                   zero_origins=zero_origins,
                                   ctx_fmt=ctx_fmt or _CTX_FMT,
-                                  materials=materials, glb_up=glb_up)
+                                  materials=materials, glb_up=glb_up,
+                                  gazebo_sensors=gazebo_sensors,
+                                  mass_only=mass_only)
     _write_files(dest_dir, files)
     return os.path.join(os.path.abspath(dest_dir), pkg)
 
@@ -2064,7 +2073,7 @@ def write_isaac_package(pkg_dir, robot_name, dest_dir, pkg_name=None,
                         urdf_name=None, robot_tag=None, colors=None,
                         materials=None, collision="copy",
                         coacd_quality="balanced", merge_fixed=False,
-                        mesh_dir=None, zero_origins=True):
+                        mesh_dir=None, zero_origins=True, mass_only=None):
     """Write an Isaac Sim package under ``dest_dir``; return its directory.
 
     The layout is the ROS description package's (``urdf/`` + ``meshes/``)
@@ -2073,8 +2082,8 @@ def write_isaac_package(pkg_dir, robot_name, dest_dir, pkg_name=None,
     visuals that carry a PBR material (:data:`ISAAC_CTX_FMT`, :mod:`pbr`) and
     ``.stl`` collision.  The package is named ``pkg_name`` if given, else
     ``<robot_name>_isaac``; ``urdf_name`` / ``robot_tag`` / ``colors`` /
-    ``materials`` / ``collision`` / ``merge_fixed`` / ``mesh_dir`` are as for
-    :func:`write_ros_description_package`."""
+    ``materials`` / ``collision`` / ``merge_fixed`` / ``mesh_dir`` /
+    ``mass_only`` are as for :func:`write_ros_description_package`."""
     pkg = ros_pkg_name(robot_name, pkg_name) if pkg_name \
         else ros_pkg_name(robot_name + "_isaac", None)
     if not pkg_name:
@@ -2088,7 +2097,7 @@ def write_isaac_package(pkg_dir, robot_name, dest_dir, pkg_name=None,
                                   merge_fixed=merge_fixed, mesh_dir=mesh_dir,
                                   zero_origins=zero_origins,
                                   ctx_fmt=ISAAC_CTX_FMT, materials=materials,
-                                  url_style="relative")
+                                  url_style="relative", mass_only=mass_only)
     files = [(arc, data) for arc, data in files
              if not arc.endswith(("/package.xml", "/CMakeLists.txt"))]
     files.append((f"{pkg}/README.md",

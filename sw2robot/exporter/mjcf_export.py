@@ -447,7 +447,7 @@ def write_mjcf_package(pkg_dir, robot_name, dest_dir, *, pkg_name=None,
                        armature=0.0, self_collision=False, add_ground=True,
                        backemf_damping=True, foot_contacts=None,
                        foot_links=None, imu_sensors=None, home=None,
-                       progress=None):
+                       progress=None, mass_only=None):
     """Write a MuJoCo package under ``dest_dir`` and return its directory.
 
     Parameters
@@ -460,7 +460,7 @@ def write_mjcf_package(pkg_dir, robot_name, dest_dir, *, pkg_name=None,
         The robot/URDF name inside ``pkg_dir``.
     dest_dir : str
         Where the ``<robot>_mjcf`` directory is created.
-    collision, coacd_quality, merge_fixed, colors, loop_closures
+    collision, coacd_quality, merge_fixed, colors, loop_closures, mass_only
         Passed through to the URDF rebuild; see
         :func:`sw2robot.exporter.ros_export.build_ros_description`.
         ``merge_fixed`` defaults to True here because MuJoCo has no use for one
@@ -515,7 +515,7 @@ def write_mjcf_package(pkg_dir, robot_name, dest_dir, *, pkg_name=None,
         self_collision=self_collision, add_ground=add_ground,
         backemf_damping=backemf_damping, foot_contacts=foot_contacts,
         foot_links=foot_links, imu_sensors=imu_sensors, home=home,
-        progress=progress)
+        progress=progress, mass_only=mass_only)
     return out_root
 
 
@@ -552,7 +552,8 @@ def _produce_mjcf_package(pkg_dir, robot_name, out_root, *, pkg,
                           actuator_kv=1.0, armature=0.0, self_collision=False,
                           add_ground=True, backemf_damping=True,
                           foot_contacts=None, foot_links=None,
-                          imu_sensors=None, home=None, progress=None):
+                          imu_sensors=None, home=None, progress=None,
+                          mass_only=None):
     """Fill ``out_root`` with the MuJoCo package; return the extras report."""
     from skrobot.urdf import urdf_to_mjcf
 
@@ -584,7 +585,7 @@ def _produce_mjcf_package(pkg_dir, robot_name, out_root, *, pkg,
             pkg_dir, robot_name, staging, colors=colors,
             collision=collision, coacd_quality=coacd_quality,
             merge_fixed=merge_fixed, loop_closures=loop_closures,
-            zero_origins=True)
+            zero_origins=True, mass_only=mass_only)
         urdf_dir = os.path.join(ros_pkg, "urdf")
         urdfs = sorted(f for f in os.listdir(urdf_dir) if f.endswith(".urdf"))
         if not urdfs:
