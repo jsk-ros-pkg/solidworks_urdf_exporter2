@@ -278,6 +278,14 @@ which sub-assemblies collapse, each link's parent, origin frame, boundary joint,
 axis, joint type and limits, and preview the variant robot. The settings are
 saved under `variants:` in `joints.yaml`; the normal robot is untouched.
 
+**Collision geometry** — the link panel's *Collision* section picks the link's
+collision source (CAD mesh / convex hull / CoACD / a mesh file / none) and
+adds box, cylinder, sphere and capsule primitives that replace or add to it:
+move / rotate / resize them with a gizmo or exact numbers, copy them along a
+line or round an axis, or fit spheres / a capsule chain to the link (or a
+picked region of it). Saved under `collision:` in `joints.yaml` (see
+*Collision geometry per link* under Use); **⬭ prims** shows every link's.
+
 **Authoring aids** — live self-collision highlight as you drag a joint, an
 **auto joint-limit** sweep, per-link materials/densities, a `tf` view (frame
 triads + parent links), and a sizeable ground grid.
@@ -577,6 +585,99 @@ builds and exports it. Configs that still
 carry the older top-level `subassembly_modes:` / `subassembly_*` /
 `collapsed_*` keys are read as the variant `collapsed` (with a deprecation
 warning) and saved in the new form on the next edit.
+
+**Collision geometry per link.** By default a link's `<collision>` is the same
+CAD mesh as its `<visual>`, and simulators reduce that mesh to its convex
+hull — so the concave features a robot relies on (the inner arc of a hook it
+hangs from, a slot, a cradle) are filled in. The joint config's `collision:`
+mapping sets each link's collision apart from its visual. Keys are component
+link names (or SolidWorks names, as for `densities:`); the entry is validated
+when the config is read and unknown keys are an error:
+
+```yaml
+collision:
+  hook_1:
+    mode: coacd                    # mesh | hull | coacd | file | none
+    coacd: {quality: fine, threshold: 0.05, max_convex_hull: 12}
+  bracket_2:
+    mode: file
+    file: meshes/bracket_2_collision.stl   # relative to the package
+  hanger_3:
+    combine: replace               # the primitives replace the mode (default)
+    primitives:                    #   ... or add to it: combine: add
+      - {name: arc_0, type: cylinder, xyz: [0, 0.02, 0], rpy: [1.5708, 0, 0],
+         radius: 0.006, length: 0.03}
+      - {name: tip, type: sphere, xyz: [0, 0.05, 0], radius: 0.008}
+      - {name: shank, type: box, xyz: [0, 0, -0.02], size: [0.01, 0.01, 0.04]}
+      - {name: grip, type: capsule, xyz: [0, 0, 0.01], radius: 0.005, length: 0.02}
+```
+
+* `mode` is the collision *source*: `mesh` (the CAD mesh, the default — an
+  export's global `--collision` mode still converts it), `hull` (its convex
+  hull), `coacd` (a CoACD convex decomposition with this link's `quality`
+  preset and optional `threshold` / `max_convex_hull`; needs the optional
+  `coacd` package), `file` (your mesh, placed like the visual: export it from
+  CAD in the part's own coordinates; `.stl` / `.obj` / `.dae` / `.glb` in
+  metres, `.3dxml` in mm; a missing file fails the build) or `none`.
+* `primitives` are in the **link frame** (metres, URDF `xyz` / `rpy`):
+  `box` (`size`), `cylinder` (`radius`, `length`), `sphere` (`radius`) and
+  `capsule` (`radius`, `length` = the straight part between its end-sphere
+  centres). Cylinders and capsules run along their local Z. Each one's
+  `name` becomes its `<collision name>`, so a Gazebo contact sensor can report
+  exactly it (`gazebo_sensors: [{..., type: contact, collisions: [arc_0]}]`).
+  With primitives, `combine: replace` (the default) drops the source and
+  `combine: add` keeps it.
+* Inertia never depends on any of this: it stays the SolidWorks mass
+  properties (or the visual mesh with its density).
+
+What each output writes: the **working URDF** has the hull / CoACD parts as
+`meshes/collision/<link>_hull.stl` / `<link>_coacd_<i>.stl` (cached by the
+source mesh's content), and primitives as native `<box>` / `<cylinder>` /
+`<sphere>`. **URDF has no capsule**, so a capsule is written as a cylinder
+plus a sphere at each end, all three carrying the capsule's name. The **ROS 1
+/ ROS 2 packages** (and the Gazebo xacro) take that URDF as it is; a global
+`--collision hull|coacd|primitive` there converts only the links left on
+`mesh` (configured collisions carry a `<!-- sw2robot: collision from
+joints.yaml -->` marker), and primitives keep their pose when the export
+re-centres a fixed link. The **MuJoCo** export turns each capsule's cylinder
++ spheres back into one native `capsule` geom. **Build variants** keep every
+folded part's own collision, re-expressed in the variant link's frame and
+named after the part; `mirror_limbs` reflects the primitives onto the
+generated side (a `file` mesh cannot be mirrored, so a generated link of a
+`file` link needs its own entry).
+
+In the **editor**, the link panel's *Collision* section edits all of it for the
+selected link: the source selector (with the CoACD settings or the file path),
+*replace / add*, `+ box` / `+ cylinder` / `+ sphere` / `+ capsule`, and a list
+of the primitives. Click one to edit it: a gizmo in the 3D view (move /
+rotate / resize) and numeric fields in mm and degrees; copy it N times along a
+line to an end offset, or round an axis through a point by an angle;
+duplicate or delete. Primitives are drawn orange under their link (the
+selected one blue) and a configured hull / CoACD / file mesh teal; the
+toolbar's **⬭ prims** shows every link's, the selected link's always show.
+Each change is one undo step, rebuilds the URDF, and is rolled back with the
+reason if the build refuses it (a missing file, CoACD not installed).
+
+**Fitting.** *Fit and add* in the same section fits primitives to the link's
+mesh — or, after *pick region*, to the part of it within `r` of the clicked
+point (that needs a watertight mesh, as the cut is capped) — and adds them as
+ordinary primitives to tune by hand:
+
+* **spheres** cover the solid the mesh encloses (scikit-robot's
+  `compute_fitted_spheres` on the mesh itself, not its hull, so an inner arc
+  stays open), to a *max error* (how far a sphere may reach past the part) or
+  a target *count*;
+* a **capsule chain** follows a curve-like part (a hook, a rod, a handle) in N
+  *segments*, or with as many as a *max error* needs; each capsule encloses
+  the surface nearest to it.
+
+On the test hook (a 240° bend of an 8 mm-radius wire on a 50 mm radius) every
+fit covers the whole surface; spheres at 2 mm max error take 60 spheres that
+reach at most 4.8 mm past it, and 6 capsules reach at most 6.3 mm past it
+(mostly at the flat wire ends, where a round cap has to overhang); the hook's
+centre stays 34–38 mm clear of every primitive. The fits are also a Python
+API: `sw2robot.exporter.collision_fit.fit_spheres` / `fit_capsule_chain` /
+`crop_to_box` / `fit_report`.
 
 **Fast re-extract while debugging.** Keep the assembly open in SolidWorks, then:
 
