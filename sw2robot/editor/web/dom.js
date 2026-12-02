@@ -20,6 +20,7 @@ export const exppkg = document.getElementById('exppkg');
 export const expurdf = document.getElementById('expurdf');
 export const exprobot = document.getElementById('exprobot');
 export const expmeshdir = document.getElementById('expmeshdir');
+export const expvariant = document.getElementById('expvariant');
 export const expLinks = ['expdae', 'expros2', 'expmjcf']
   .map(id => document.getElementById(id)).filter(Boolean);
 export const expFixedBase = document.getElementById('expfixedbase');

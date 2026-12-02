@@ -1,0 +1,132 @@
+"""Exporting a build variant from the editor, and opening the editor (or the
+headless editor CLI) on a variant."""
+import io
+import json
+import sys
+import urllib.error
+import urllib.request
+import xml.etree.ElementTree as ET
+import zipfile
+
+import pytest
+import yaml
+from test_expand import _server, make_coordinate_frame_graph
+
+from sw2robot.editor import cli, webserver
+
+VARIANTS = {"servo": {"links": {"servo_1": {
+    "origin": {"coordinate_system": "top_servo_frame"},
+    "joint": {"type": "revolute", "lower": -1, "upper": 1,
+              "axis_reference": "fl_hip"}}}},
+    "broken": {"links": {"servo_1": {"joint": {"type": "continuous"}}}}}
+CONFIG = yaml.safe_dump({"base": "plate-1", "variants": VARIANTS})
+
+
+def _zip(base, query):
+    with urllib.request.urlopen(f"{base}/api/export/zip?{query}") as r:
+        return zipfile.ZipFile(io.BytesIO(r.read()))
+
+
+def _error(url):
+    with pytest.raises(urllib.error.HTTPError) as caught:
+        urllib.request.urlopen(url)
+    return caught.value.code, json.loads(caught.value.read())
+
+
+def test_export_a_variant_ros2_package(tmp_path):
+    with _server(tmp_path, make_coordinate_frame_graph(), CONFIG) as (base, _):
+        normal = _zip(base, "ros=2&ack=1")
+        assert "t_description/urdf/t_description.urdf" in normal.namelist()
+        z = _zip(base, "ros=2&ack=1&variant=servo")
+        names = z.namelist()
+        assert "t_servo_description/launch/gz_sim.launch.py" in names
+        robot = ET.fromstring(z.read(
+            "t_servo_description/urdf/t_servo_description.urdf"))
+        joint = next(j for j in robot.findall("joint")
+                     if j.find("child").get("link") == "servo_1")
+        assert joint.get("type") == "revolute"
+        # the normal export is the same with or without a variant around
+        assert _zip(base, "ros=2&ack=1").namelist() == normal.namelist()
+
+
+def test_unresolvable_variant_export_lists_the_issues(tmp_path):
+    with _server(tmp_path, make_coordinate_frame_graph(), CONFIG) as (base, _):
+        for path in ("/api/export/zip", "/api/export/zip/start"):
+            code, payload = _error(
+                f"{base}{path}?ros=1&ack=1&variant=broken")
+            assert code == 400
+            assert "cannot be exported" in payload["error"]
+            assert [i["code"] for i in payload["validation"]["issues"]] == [
+                "missing_axis"]
+        # no job was started
+        assert webserver._prog_snapshot()["job"] != "export" or \
+            not webserver._prog_snapshot()["running"]
+
+
+def test_export_mujoco_variant(tmp_path):
+    with _server(tmp_path, make_coordinate_frame_graph(), CONFIG) as (base, _):
+        z = _zip(base, "target=mujoco&ack=1&variant=servo")
+        assert any(n.startswith("t_servo_mjcf/") for n in z.namelist())
+
+
+def test_editor_opens_with_a_variant(tmp_path):
+    with _server(tmp_path, make_coordinate_frame_graph(), CONFIG) as (base,
+                                                                       yml):
+        webserver._require_variant(str(yml.parent), "urdf/t.urdf", "servo")
+        with pytest.raises(ValueError, match=r"no variant 'nope'.*broken"):
+            webserver._require_variant(str(yml.parent), "urdf/t.urdf", "nope")
+        webserver._Handler.default_variant = "broken"
+        try:
+            with urllib.request.urlopen(base + "/api/info") as r:
+                assert json.loads(r.read())["variant"] == "broken"
+            with urllib.request.urlopen(base + "/api/collapse_preview") as r:
+                assert json.loads(r.read())["variant"] == "broken"
+        finally:
+            webserver._Handler.default_variant = None
+
+
+def test_serve_rejects_an_unknown_variant_before_serving(tmp_path,
+                                                         monkeypatch):
+    with _server(tmp_path, make_coordinate_frame_graph(), CONFIG) as (_b,
+                                                                       yml):
+        with pytest.raises(ValueError, match="no variant 'nope'"):
+            webserver.serve(str(yml.parent), variant="nope",
+                            open_browser=False)
+        monkeypatch.setattr(sys, "argv", [
+            "sw2robot-web", str(yml.parent), "--variant", "nope"])
+        with pytest.raises(SystemExit, match="no variant 'nope'"):
+            webserver.main()
+
+
+@pytest.fixture
+def pkg(tmp_path):
+    pkg = tmp_path / "t"
+    pkg.mkdir()
+    make_coordinate_frame_graph().save(str(pkg / "graph.json"))
+    (pkg / "t.joints.yaml").write_text(CONFIG)
+    return pkg
+
+
+def test_headless_cli_variant(pkg, tmp_path):
+    state = cli.main([str(pkg), "--config", str(pkg / "t.joints.yaml"),
+                      "--variant", "servo",
+                      "--export-mujoco", str(tmp_path / "mj")])
+    assert state.robot_name == "t_servo"
+    assert {j["name"]: j["type"] for j in state.joints}[
+        "plate_1__servo_1__case_1"] == "revolute"
+    assert (tmp_path / "mj" / "t_servo_mjcf").is_dir()
+
+
+@pytest.mark.parametrize("argv, message", [
+    (["--variant", "nope"], "no variant 'nope'"),
+    (["--variant", "broken"], "cannot be built"),
+])
+def test_headless_cli_variant_errors(pkg, argv, message):
+    with pytest.raises(SystemExit, match=message):
+        cli.main([str(pkg), "--config", str(pkg / "t.joints.yaml"), *argv])
+
+
+def test_headless_cli_variant_needs_a_config(pkg, capsys):
+    with pytest.raises(SystemExit):
+        cli.main([str(pkg), "--variant", "servo"])
+    assert "--variant needs --config" in capsys.readouterr().err

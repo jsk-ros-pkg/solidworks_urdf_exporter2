@@ -452,6 +452,16 @@
       <div style="color:#8fd99f;font-size:11px;margin-bottom:4px">
         📦 Export</div>
       <div style="display:flex;gap:4px;align-items:center;margin-bottom:4px">
+        <span style="color:#8a93a3;min-width:54px" data-i18n="ui.expvariant">robot</span>
+        <select id="expvariant" data-i18n-title="t.expvariant"
+                title="export the normal robot, or one of the joint config's build variants (CAD sub-assemblies as single links)"
+                style="flex:1;min-width:0;background:#15171a;color:#cfe3ff;
+                       border:1px solid #2d4a35;border-radius:3px;padding:2px 4px;
+                       font-size:11px">
+          <option value="" data-i18n="ui.expnormal">normal robot</option>
+        </select>
+      </div>
+      <div style="display:flex;gap:4px;align-items:center;margin-bottom:4px">
         <span style="color:#8a93a3;min-width:54px" data-i18n="ui.exppkgname">package</span>
         <input id="exppkg" type="text" spellcheck="false"
                data-i18n-title="t.exppkgname"
