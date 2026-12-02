@@ -439,7 +439,8 @@ jobs:
             "{trajectory: {joint_names: [$joint], points: [{positions: [0.3], time_from_start: {sec: 1}}]}}" \
             | tee /tmp/goal.log
           grep -q SUCCEEDED /tmp/goal.log
-          ros2 topic echo --once /joint_states > /tmp/js.txt
+          # a lost-message report would land in the parsed output
+          ros2 topic echo --once --no-lost-messages /joint_states > /tmp/js.txt
           cat /tmp/js.txt
           pos=$(sed -n '/^position:/,/^[a-z]/p' /tmp/js.txt | grep -oE -- '-?[0-9]+\.?[0-9]*(e-?[0-9]+)?' | head -1)
           echo "joint position after the goal: $pos"
@@ -509,7 +510,8 @@ jobs:
             "{trajectory: {joint_names: [$joint], points: [{positions: [0.3], time_from_start: {sec: 2}}]}}" \
             | tee /tmp/goal.log
           grep -q SUCCEEDED /tmp/goal.log
-          ros2 topic echo --once /joint_states > /tmp/js.txt
+          # a lost-message report would land in the parsed output
+          ros2 topic echo --once --no-lost-messages /joint_states > /tmp/js.txt
           cat /tmp/js.txt
           pos=$(sed -n '/^position:/,/^[a-z]/p' /tmp/js.txt | grep -oE -- '-?[0-9]+\.?[0-9]*(e-?[0-9]+)?' | head -1)
           echo "joint position after the goal: $pos"
