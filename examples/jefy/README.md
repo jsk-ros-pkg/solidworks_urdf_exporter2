@@ -1,6 +1,8 @@
 # jefy — a quadruped built from sub-assemblies
 
-A four-legged robot driven by four KRS-3300 servos, one per hip. Unlike
+JEFY (**J**SK **E**ducational **F**our-legged walk**Y** robot) is the
+quadruped of [build-your-own-arduino-rtos](https://github.com/iory/build-your-own-arduino-rtos),
+driven by four KRS-3300 servos, one per hip. Unlike
 `examples/quadruped`, its CAD is organised as SolidWorks sub-assemblies:
 the body with its servos (`body_servo_krs`), a left and a right leg design
 (`leg_left_krs`, `leg_right_krs`, each used twice) with their feet, and the
