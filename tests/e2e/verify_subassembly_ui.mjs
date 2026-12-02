@@ -5,7 +5,9 @@
 // shows only the collapsed tree, plus a one-line pointer to the card when the
 // preview has unresolved issues.  The script checks that each piece appears in
 // exactly one of the two places, that a choice made in the card still applies
-// (and is undone again), and that the pointer opens the card.
+// (and is undone again), and that the pointer opens the card.  It also checks
+// the card's layout: long expanded-model names show short with the full name
+// as a tooltip, per-row details start folded, and nothing scrolls sideways.
 //
 // Prereqs (needs a CAD package WITH sub-assemblies, e.g. examples/jefy):
 //   1. build once:  cp -r examples/jefy <pkg> && \
@@ -116,6 +118,43 @@ check('card does not repeat the collapsed tree',
       await page.$$eval('#renamelist .subasmrow', els => els.length) === 0);
 check('tree panel still renders no choice rows with the card open',
       sum(await countIn('#joints')) === 0);
+
+// ---- card layout: short names, folded details, no sideways scroll --------
+const longJoint = (api.joint_type_choices || [])
+  .map(c => c.source_joint).find(n => (n || '').includes('__'));
+const shown = await page.evaluate(full => {
+  const span = [...document.querySelectorAll('#renamelist .subasm-name')]
+    .find(s => s.title === full);
+  return span ? span.textContent : null;
+}, longJoint);
+check('a long expanded-model name renders short with the full name as title',
+      !!longJoint && shown !== null && shown.length < longJoint.length
+      && !shown.includes('__'), `${shown} <- ${longJoint}`);
+const options = await page.$$eval(
+  '#renamelist .subasm-driver-joint-choice option', os =>
+    os.filter(o => o.value.includes('__'))
+      .map(o => ({ v: o.value, text: o.textContent, title: o.title })));
+check('long option values keep the full name, show a short text with a title',
+      options.length > 0 && options.every(o => !o.text.includes(o.v)
+        && o.title.includes(o.v)), JSON.stringify(options[0]));
+const folded = await page.$$eval('#renamelist .subasm-details',
+  ds => ({ n: ds.length, open: ds.filter(d => d.open).length }));
+check('per-row details are folded by default',
+      folded.n > 0 && folded.open === 0, JSON.stringify(folded));
+const overflow = () => page.$eval('#renamelist .card',
+  c => ({ sw: c.scrollWidth, cw: c.clientWidth }));
+const closedWidth = await overflow();
+check('card has no horizontal overflow',
+      closedWidth.sw <= closedWidth.cw, JSON.stringify(closedWidth));
+await page.$$eval('#renamelist .subasm-details', ds => ds.forEach(d => {
+  d.open = true;
+}));
+const openWidth = await overflow();
+check('card has no horizontal overflow with every detail open',
+      openWidth.sw <= openWidth.cw, JSON.stringify(openWidth));
+await page.$$eval('#renamelist .subasm-details', ds => ds.forEach(d => {
+  d.open = false;
+}));
 
 // ---- a choice made in the card still applies ------------------------------
 const edge = api.joint_type_choices?.[0]?.edge;

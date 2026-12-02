@@ -228,6 +228,7 @@
     'subasm.cycleBreakChoicesTitle': { en: 'Cycle break joints',
                                        ja: 'cycle解消joint' },
     'subasm.cycleBreakAuto': { en: 'auto', ja: 'auto' },
+    'subasm.details': { en: 'details', ja: '詳細' },
     'subasm.cycleBreakStale': {
       en: 'saved drop is not on an active cycle; reset to auto if no longer needed',
       ja: '保存済みdropは現在のcycle候補にありません。不要ならautoに戻してください' },

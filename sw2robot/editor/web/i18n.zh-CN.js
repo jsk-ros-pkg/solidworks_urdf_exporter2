@@ -148,6 +148,7 @@
   'subasm.typeUpper': '上限',
   'subasm.cycleBreakChoicesTitle': '断环关节',
   'subasm.cycleBreakAuto': 'auto',
+  'subasm.details': '详情',
   'subasm.cycleBreakStale': '已保存的断开关节不在当前的环路中；如不再需要，请重置为 auto',
   'subasm.cycleBreakSetOk': a => `断环关节 ${a.sourceJoint} ✓`,
   'subasm.cycleBreakSetting': a => `正在保存断环关节：${a.sourceJoint} ...`,
