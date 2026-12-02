@@ -2,6 +2,7 @@ import { viewer } from './dom.js';
 import { refreshHistory } from './root-frame.js';
 import { op } from './session-log.js';
 import { treeState } from './state.js';
+import { expandedNamesIn, shortNames } from './short-names.js';
 import { openSubassemblyPreview } from './subassembly-preview.js';
 import { buildJointRows, effectiveTreeViewMode } from './tree.js';
 // dock a floating list panel (#renamelist / #masslist) just below the viewer's
@@ -28,13 +29,54 @@ export function htmlEsc(s) {
   }[c]));
 }
 
-export function validationIssuesHtml(validation) {
+// display names for one card: every expanded-model name in the payload maps
+// to a short form that is unique across the card (see short-names.js)
+export function cardNames(payload) {
+  return shortNames(expandedNamesIn(payload));
+}
+
+export function shortName(nm, full) {
+  return nm?.get(full) ?? String(full ?? '');
+}
+
+// a name as it is shown in the card: short text, the full name as a tooltip
+export function nameHtml(nm, full) {
+  if (!full) { return ''; }
+  return `<span class="subasm-name" title="${htmlEsc(full)}">` +
+    `${htmlEsc(shortName(nm, full))}</span>`;
+}
+
+export function edgeHtml(nm, parent, child) {
+  return `${nameHtml(nm, parent)} → ${nameHtml(nm, child)}`;
+}
+
+export function edgeText(nm, parent, child) {
+  return `${shortName(nm, parent)} → ${shortName(nm, child)}`;
+}
+
+// an <option> whose text is shortened; the title keeps the full text
+export function optionHtml(value, label, fullLabel, selected, disabled = false) {
+  return `<option value="${htmlEsc(value)}"` +
+    `${fullLabel && fullLabel !== label ? ` title="${htmlEsc(fullLabel)}"` : ''}` +
+    `${selected ? ' selected' : ''}${disabled ? ' disabled' : ''}>` +
+    `${htmlEsc(label)}</option>`;
+}
+
+// per-row candidate / diagnostic lines, folded away until asked for;
+// anything that needs attention is rendered outside this
+export function detailsHtml(inner) {
+  if (!inner) { return ''; }
+  return `<details class="subasm-details"><summary>` +
+    `${htmlEsc(t('subasm.details'))}</summary>${inner}</details>`;
+}
+
+export function validationIssuesHtml(validation, nm) {
   const issues = validation?.issues || [];
   if (!issues.length) { return ''; }
   function previewList(values, limit = 5) {
     const arr = (values || []).filter(v => v !== null && v !== undefined);
     if (!arr.length) { return ''; }
-    const head = arr.slice(0, limit).map(htmlEsc).join(', ');
+    const head = arr.slice(0, limit).map(v => nameHtml(nm, v)).join(', ');
     const more = arr.length > limit ? `, +${arr.length - limit} more` : '';
     return head + more;
   }
@@ -65,7 +107,7 @@ export function validationIssuesHtml(validation) {
     }
     if (!parts.length) { return ''; }
     return `<div style="color:#c6ad79;margin:2px 0 5px 12px">` +
-      parts.join('') + `</div>`;
+      detailsHtml(parts.join('')) + `</div>`;
   }
   const rows = issues.slice(0, 6).map(issue =>
     `<div style="margin-top:2px">` +
@@ -78,11 +120,11 @@ export function validationIssuesHtml(validation) {
   return `<div style="border:1px solid #6b5730;background:#2b251b;` +
     `color:#f0d49a;border-radius:4px;padding:6px 8px;margin:8px 0;` +
     `font-size:11px">` +
-    `<div>${t('tree.validationTitle', { n: issues.length })}</div>` +
+    `<div>${t('subasm.validationTitle', { n: issues.length })}</div>` +
     rows + more + `</div>`;
 }
 
-export function parentChoicesHtml(parentChoices) {
+export function parentChoicesHtml(parentChoices, nm) {
   const choices = (parentChoices || []).filter(c =>
     (c.parents || []).length > 1 || c.selected_parent);
   if (!choices.length) { return ''; }
@@ -90,21 +132,22 @@ export function parentChoicesHtml(parentChoices) {
     const selected = c.selected_parent || '';
     const opts = [`<option value=""${selected ? '' : ' selected'}>` +
       `${t('subasm.parentAuto')}</option>`].concat((c.parents || []).map(p =>
-      `<option value="${htmlEsc(p.link)}"${selected === p.link ? ' selected' : ''}>` +
-      `${htmlEsc(p.link)}</option>`)).join('');
+      optionHtml(p.link, shortName(nm, p.link), p.link, selected === p.link)))
+      .join('');
     const joints = (c.parents || []).map(p => {
-      const js = (p.joints || []).slice(0, 3).map(htmlEsc).join(', ');
+      const js = (p.joints || []).slice(0, 3).map(j => nameHtml(nm, j)).join(', ');
       const more = (p.joints || []).length > 3
         ? `, +${(p.joints || []).length - 3} more` : '';
-      return `<div style="color:#6b7480">${htmlEsc(p.link)}: ${js}${more}</div>`;
+      return `<div style="color:#6b7480">${nameHtml(nm, p.link)}: ${js}${more}</div>`;
     }).join('');
-    return `<div style="display:grid;grid-template-columns:minmax(110px,1fr) ` +
-      `minmax(120px,1.4fr);gap:6px;align-items:start;margin-top:5px">` +
-      `<div><div style="color:#cfe3ff">${htmlEsc(c.subassembly)}</div>` +
-      `<div style="color:#6b7480">${htmlEsc(c.link_name)}</div></div>` +
+    return `<div class="subasm-grid" style="display:grid;` +
+      `grid-template-columns:minmax(0,1fr) minmax(0,1.4fr);` +
+      `gap:6px;align-items:start;margin-top:5px">` +
+      `<div><div style="color:#cfe3ff">${nameHtml(nm, c.subassembly)}</div>` +
+      `<div style="color:#6b7480">${nameHtml(nm, c.link_name)}</div></div>` +
       `<div><select class="subasm-parent-choice" ` +
       `data-link="${htmlEsc(c.link_name)}">` +
-      opts + `</select>${joints}</div></div>`;
+      opts + `</select>${detailsHtml(joints)}</div></div>`;
   }).join('');
   return `<div style="border:1px solid #3c4654;background:#1f242c;` +
     `border-radius:4px;padding:6px 8px;margin:8px 0;font-size:11px">` +
@@ -126,19 +169,13 @@ async function setSubassemblyParentChoice(link, parent, ov) {
     if (!resp.ok || r.error) { throw new Error(r.error ?? resp.status); }
     log(t('subasm.parentSetOk', { name, parent: label }), 'ok');
     refreshHistory();
-    if (ov) {
-      await openSubassemblyPreview(ov);
-    }
+    await openSubassemblyPreview(ov);
     if (viewer.robot && effectiveTreeViewMode() === 'subassembly') {
       buildJointRows(viewer.robot);
     }
   } catch (e) {
     log(t('subasm.parentSetFail', { e: e.message ?? e }), 'err');
-    if (ov) {
-      await openSubassemblyPreview(ov);
-    } else if (viewer.robot && effectiveTreeViewMode() === 'subassembly') {
-      buildJointRows(viewer.robot);
-    }
+    await openSubassemblyPreview(ov);
   }
 }
 
@@ -170,17 +207,18 @@ function subassemblyFrameSelectionLabel(selection) {
   return t('subasm.frameSelectionAuto');
 }
 
-function subassemblyFrameDiagnosticsHtml(choice) {
+function subassemblyFrameDiagnosticsHtml(choice, nm) {
   const source = choice.selected_frame_source || choice.configured_source ||
     choice.configured_frame_source || 'origin_link';
   const name = choice.selected_frame_name || choice.configured_frame_name ||
     t('subasm.frameAutoRepresentative');
   const selection = choice.selection || choice.frame_selection || 'auto';
-  let html = `<div style="color:#a9bdd8">${htmlEsc(t('subasm.frameUsed'))}: ` +
-    `<span style="color:#cfe3ff">${htmlEsc(name)}</span> ` +
+  const used = `<div style="color:#a9bdd8">${htmlEsc(t('subasm.frameUsed'))}: ` +
+    `<span style="color:#cfe3ff">${nameHtml(nm, name)}</span> ` +
     `<span style="color:#6b7480">(` +
     `${htmlEsc(subassemblyFrameSourceLabel(source))}, ` +
     `${htmlEsc(subassemblyFrameSelectionLabel(selection))})</span></div>`;
+  let html = '';
   if (choice.error || choice.frame_error) {
     html += `<div style="color:#d68c8c">` +
       `${htmlEsc(choice.error || choice.frame_error)}</div>`;
@@ -190,10 +228,10 @@ function subassemblyFrameDiagnosticsHtml(choice) {
     html += `<div style="color:#d68c8c">` +
       `${htmlEsc(t('subasm.originStaleFallback', { link: stale }))}</div>`;
   }
-  return html;
+  return html + detailsHtml(used);
 }
 
-export function subassemblyFrameChoicesHtml(frameChoices) {
+export function subassemblyFrameChoicesHtml(frameChoices, nm) {
   const choices = frameChoices || [];
   if (!choices.length) { return ''; }
   const rows = choices.map(choice => {
@@ -228,29 +266,30 @@ export function subassemblyFrameChoicesHtml(frameChoices) {
       selected = choice.configured_frame_name || choice.selected_frame_name || '';
     }
     if (selected && !candidates.includes(selected)) {
-      nameOptions.push(`<option value="${htmlEsc(selected)}" selected disabled>` +
-        `${htmlEsc(selected)} (${htmlEsc(t('subasm.frameUnavailable'))})</option>`);
+      const unavailable = ` (${t('subasm.frameUnavailable')})`;
+      nameOptions.push(optionHtml(selected, shortName(nm, selected) + unavailable,
+        selected + unavailable, true, true));
     }
     for (const name of candidates) {
-      nameOptions.push(`<option value="${htmlEsc(name)}"` +
-        `${selected === name ? ' selected' : ''}>${htmlEsc(name)}</option>`);
+      nameOptions.push(optionHtml(name, shortName(nm, name), name,
+        selected === name));
     }
     if (!nameOptions.length) {
       nameOptions.push(`<option value="" selected disabled>` +
         `${htmlEsc(t('subasm.frameNoneFound'))}</option>`);
     }
-    return `<div class="subasm-frame-row" style="display:grid;` +
-      `grid-template-columns:minmax(110px,1fr) minmax(170px,2fr);` +
+    return `<div class="subasm-frame-row subasm-grid" style="display:grid;` +
+      `grid-template-columns:minmax(0,1fr) minmax(0,2fr);` +
       `gap:6px;align-items:start;margin-top:7px">` +
-      `<div><div style="color:#cfe3ff">${htmlEsc(choice.subassembly)}</div>` +
-      `<div style="color:#6b7480">${htmlEsc(choice.link_name)}</div></div>` +
+      `<div><div style="color:#cfe3ff">${nameHtml(nm, choice.subassembly)}</div>` +
+      `<div style="color:#6b7480">${nameHtml(nm, choice.link_name)}</div></div>` +
       `<div><select class="subasm-frame-source" ` +
       `data-link="${htmlEsc(choice.link_name)}">${sourceOptions}</select> ` +
       `<select class="subasm-frame-name" ` +
       `data-link="${htmlEsc(choice.link_name)}">` +
       `${nameOptions.join('')}</select>` +
       `<div style="margin-top:3px">` +
-      `${subassemblyFrameDiagnosticsHtml(choice)}</div></div></div>`;
+      `${subassemblyFrameDiagnosticsHtml(choice, nm)}</div></div></div>`;
   }).join('');
   return `<div style="border:1px solid #4d4536;background:#24231d;` +
     `border-radius:4px;padding:6px 8px;margin:8px 0;font-size:11px">` +
@@ -273,13 +312,14 @@ function replaceSelectOptions(select, rows, selected) {
     const option = document.createElement('option');
     option.value = row.value;
     option.textContent = row.label;
+    if (row.title && row.title !== row.label) { option.title = row.title; }
     option.disabled = !!row.disabled;
     return option;
   }));
   select.value = selected;
 }
 
-function populateSubassemblyFrameName(row, choice, source, preferred) {
+function populateSubassemblyFrameName(row, choice, source, preferred, nm) {
   const select = row.querySelector('.subasm-frame-name');
   let candidates = choice.origin_links || [];
   const options = [];
@@ -291,7 +331,7 @@ function populateSubassemblyFrameName(row, choice, source, preferred) {
     candidates = choice.top_level_coordinate_systems || [];
   }
   for (const name of candidates) {
-    options.push({ value: name, label: name });
+    options.push({ value: name, label: shortName(nm, name), title: name });
   }
   if (!options.length) {
     options.push({ value: '', label: t('subasm.frameNoneFound'), disabled: true });
@@ -303,7 +343,7 @@ function populateSubassemblyFrameName(row, choice, source, preferred) {
   return selected;
 }
 
-export function bindSubassemblyFrameChoices(root, frameChoices) {
+export function bindSubassemblyFrameChoices(root, frameChoices, nm) {
   const byLink = new Map((frameChoices || []).map(choice =>
     [choice.link_name, choice]));
   root.querySelectorAll('.subasm-frame-row').forEach(row => {
@@ -324,7 +364,7 @@ export function bindSubassemblyFrameChoices(root, frameChoices) {
         preferred = choice.configured_frame_name || '';
       }
       const selected = populateSubassemblyFrameName(
-        row, choice, source, preferred || '');
+        row, choice, source, preferred || '', nm);
       remembered.set(source, selected);
       row.dataset.frameSource = source;
       markCollapsedPreviewChoicesDirty(root, row);
@@ -336,11 +376,7 @@ export function bindSubassemblyFrameChoices(root, frameChoices) {
   });
 }
 
-export function subassemblyFrameSummaryHtml(s) {
-  return subassemblyFrameDiagnosticsHtml(s);
-}
-
-export function driverJointChoicesHtml(driverChoices) {
+export function driverJointChoicesHtml(driverChoices, nm) {
   const choices = (driverChoices || []).filter(c =>
     (c.candidates || []).length || c.selected_driver_joint);
   if (!choices.length) { return ''; }
@@ -351,49 +387,56 @@ export function driverJointChoicesHtml(driverChoices) {
     const effective = c.effective_driver_joint || '';
     const edge = c.edge || '';
     const edgeLabel = c.parent && c.child
-      ? `${c.parent} → ${c.child}` : edge;
-    const opts = [`<option value=""${selected ? '' : ' selected'}>` +
-      `${t('subasm.driverJointAuto')}${auto ? `: ${htmlEsc(auto)}` : ''}` +
-      `</option>`].concat((c.candidates || []).map(j => {
+      ? edgeHtml(nm, c.parent, c.child) : nameHtml(nm, edge);
+    const autoLabel = t('subasm.driverJointAuto');
+    const opts = [optionHtml('',
+      auto ? `${autoLabel}: ${shortName(nm, auto)}` : autoLabel,
+      auto ? `${autoLabel}: ${auto}` : autoLabel, !selected)]
+      .concat((c.candidates || []).map(j => {
         const source = j.source_joint || j.joint || '';
-        const edge = j.source_parent && j.source_child
-          ? `${j.source_parent} → ${j.source_child}`
-          : (j.parent && j.child ? `${j.parent} → ${j.child}` : source);
-        const label = `${j.role || 'joint'} ${j.type || ''}: ${edge}`;
-        return `<option value="${htmlEsc(source)}"` +
-          `${selected === source ? ' selected' : ''}>` +
-          `${htmlEsc(label)}</option>`;
+        const [ep, ec] = j.source_parent && j.source_child
+          ? [j.source_parent, j.source_child] : [j.parent, j.child];
+        const head = `${j.role || 'joint'} ${j.type || ''}: `;
+        const label = ep && ec ? head + edgeText(nm, ep, ec)
+          : head + shortName(nm, source);
+        const full = ep && ec ? `${head}${ep} → ${ec}\n${source}` : head + source;
+        return optionHtml(source, label, full, selected === source);
       })).join('');
     const details = (c.candidates || []).slice(0, 5).map(j => {
       const source = j.source_joint || j.joint || '';
-      const edge = j.source_parent && j.source_child
-        ? `${j.source_parent} → ${j.source_child}` : '';
       const mov = j.movable ? 'movable' : 'fixed';
+      const edge = j.source_parent && j.source_child
+        ? ` (${edgeHtml(nm, j.source_parent, j.source_child)})` : '';
       return `<div style="color:#6b7480">${htmlEsc(j.role || 'joint')}: ` +
-        `${htmlEsc(source)} ${htmlEsc(j.type || '')} ${htmlEsc(mov)}` +
-        `${edge ? ` (${htmlEsc(edge)})` : ''}</div>`;
+        `${nameHtml(nm, source)} ${htmlEsc(j.type || '')} ${htmlEsc(mov)}` +
+        `${edge}</div>`;
     }).join('');
     const more = (c.candidates || []).length > 5
       ? `<div style="color:#6b7480">+${(c.candidates || []).length - 5} more</div>`
       : '';
-    const diag = `<div style="color:#a9bdd8;margin-top:3px">` +
+    // no driver at all needs a decision, so it stays in view
+    const effectiveLine = `<div style="color:#a9bdd8;margin-top:3px">` +
       `${htmlEsc(t('subasm.driverEffective'))}: ` +
-      `<span style="color:#cfe3ff">` +
-      `${htmlEsc(effective || t('subasm.driverJointNotSelected'))}</span>` +
-      `</div>` +
-      (selected ? `<div style="color:#6b7480">` +
-        `${htmlEsc(t('subasm.driverConfigured'))}: ${htmlEsc(selected)}</div>` : '');
-    return `<div class="subasm-driver-row" style="display:grid;` +
-      `grid-template-columns:minmax(110px,1fr) ` +
-      `minmax(150px,1.7fr);gap:6px;align-items:start;margin-top:5px">` +
-      `<div><div style="color:#cfe3ff">${htmlEsc(edgeLabel)}</div>` +
-      `<div style="color:#6b7480">${htmlEsc(c.subassembly || c.link_name || edge)}</div></div>` +
+      `<span style="color:${effective ? '#cfe3ff' : '#e0b45d'}">` +
+      `${effective ? nameHtml(nm, effective)
+        : htmlEsc(t('subasm.driverJointNotSelected'))}</span></div>`;
+    const configured = selected ? `<div style="color:#6b7480">` +
+      `${htmlEsc(t('subasm.driverConfigured'))}: ${nameHtml(nm, selected)}</div>`
+      : '';
+    const shown = effective ? '' : effectiveLine;
+    const folded = (effective ? effectiveLine : '') + configured;
+    return `<div class="subasm-driver-row subasm-grid" style="display:grid;` +
+      `grid-template-columns:minmax(0,1fr) minmax(0,1.7fr);` +
+      `gap:6px;align-items:start;margin-top:5px">` +
+      `<div><div style="color:#cfe3ff">${edgeLabel}</div>` +
+      `<div style="color:#6b7480">` +
+      `${nameHtml(nm, c.subassembly || c.link_name || edge)}</div></div>` +
       `<div><select class="subasm-driver-joint-choice" ` +
       `data-edge="${htmlEsc(edge)}">` +
       opts + `</select>` +
       `${ambiguous ? `<div style="color:#e0b45d;margin-top:3px">` +
         `${htmlEsc(t('subasm.driverJointAmbiguous'))}</div>` : ''}` +
-      `${diag}${details}${more}</div></div>`;
+      `${shown}${detailsHtml(folded + details + more)}</div></div>`;
   }).join('');
   return `<div style="border:1px solid #3d5244;background:#1f2a25;` +
     `border-radius:4px;padding:6px 8px;margin:8px 0;font-size:11px">` +
@@ -412,7 +455,7 @@ export function bindSubassemblyDriverJointChoices(root) {
   });
 }
 
-export function collapsedJointAxisChoicesHtml(axisChoices) {
+export function collapsedJointAxisChoicesHtml(axisChoices, nm) {
   const choices = (axisChoices || []).filter(choice =>
     choice.applies || choice.configured_source);
   if (!choices.length) { return ''; }
@@ -437,7 +480,7 @@ export function collapsedJointAxisChoicesHtml(axisChoices) {
       choice.selected_axis_name || '';
     const nameOptions = [];
     if (source === 'normal_joint') {
-      nameOptions.push(`<option value="" selected>${htmlEsc(normal)}</option>`);
+      nameOptions.push(optionHtml('', shortName(nm, normal), normal, true));
     } else {
       if (selected && !axes.includes(selected)) {
         nameOptions.push(`<option value="${htmlEsc(selected)}" selected disabled>` +
@@ -453,20 +496,20 @@ export function collapsedJointAxisChoicesHtml(axisChoices) {
       }
     }
     const edgeLabel = choice.parent && choice.child
-      ? `${choice.parent} → ${choice.child}` : choice.edge;
+      ? edgeHtml(nm, choice.parent, choice.child) : nameHtml(nm, choice.edge);
     const used = choice.selected_axis_name || selected || normal;
     const selection = choice.selection === 'manual'
       ? t('subasm.axisSelectionManual') : t('subasm.axisSelectionDefault');
-    const diagnostics = `<div style="color:#a9bdd8;margin-top:3px">` +
-      `${htmlEsc(t('subasm.axisUsed'))}: ` +
-      `<span style="color:#cfe3ff">${htmlEsc(used)}</span> ` +
-      `<span style="color:#6b7480">(${htmlEsc(selection)})</span></div>` +
-      (choice.error ? `<div style="color:#d68c8c">` +
-        `${htmlEsc(choice.error)}</div>` : '');
-    return `<div class="subasm-axis-row" style="display:grid;` +
-      `grid-template-columns:minmax(110px,1fr) minmax(170px,2fr);` +
+    const diagnostics = (choice.error ? `<div style="color:#d68c8c">` +
+        `${htmlEsc(choice.error)}</div>` : '') +
+      detailsHtml(`<div style="color:#a9bdd8;margin-top:3px">` +
+        `${htmlEsc(t('subasm.axisUsed'))}: ` +
+        `<span style="color:#cfe3ff">${nameHtml(nm, used)}</span> ` +
+        `<span style="color:#6b7480">(${htmlEsc(selection)})</span></div>`);
+    return `<div class="subasm-axis-row subasm-grid" style="display:grid;` +
+      `grid-template-columns:minmax(0,1fr) minmax(0,2fr);` +
       `gap:6px;align-items:start;margin-top:7px">` +
-      `<div><div style="color:#cfe3ff">${htmlEsc(edgeLabel)}</div>` +
+      `<div><div style="color:#cfe3ff">${edgeLabel}</div>` +
       `<div style="color:#6b7480">${htmlEsc(choice.joint_type || '')}</div></div>` +
       `<div><select class="subasm-axis-source" ` +
       `data-edge="${htmlEsc(choice.edge)}">${sourceOptions}</select> ` +
@@ -482,13 +525,14 @@ export function collapsedJointAxisChoicesHtml(axisChoices) {
     `${htmlEsc(t('subasm.axisChoicesHelp'))}</div>${rows}</div>`;
 }
 
-function populateCollapsedJointAxisName(row, choice, source, preferred) {
+function populateCollapsedJointAxisName(row, choice, source, preferred, nm) {
   const select = row.querySelector('.subasm-axis-name');
   const axes = choice.top_level_reference_axes || [];
   if (source === 'normal_joint') {
     const normal = choice.normal_source_joint ||
       choice.selected_axis_name || t('subasm.driverJointNotSelected');
-    replaceSelectOptions(select, [{ value: '', label: normal }], '');
+    replaceSelectOptions(select,
+      [{ value: '', label: shortName(nm, normal), title: normal }], '');
     select.disabled = true;
     return '';
   }
@@ -501,7 +545,7 @@ function populateCollapsedJointAxisName(row, choice, source, preferred) {
   return selected;
 }
 
-export function bindCollapsedJointAxisChoices(root, axisChoices) {
+export function bindCollapsedJointAxisChoices(root, axisChoices, nm) {
   const byEdge = new Map((axisChoices || []).map(choice =>
     [choice.edge, choice]));
   root.querySelectorAll('.subasm-axis-row').forEach(row => {
@@ -519,7 +563,7 @@ export function bindCollapsedJointAxisChoices(root, axisChoices) {
         preferred = choice.configured_axis_name || '';
       }
       const selected = populateCollapsedJointAxisName(
-        row, choice, source, preferred || '');
+        row, choice, source, preferred || '', nm);
       remembered.set(source, selected);
       row.dataset.axisSource = source;
       markCollapsedPreviewChoicesDirty(root, row);
@@ -594,7 +638,7 @@ function setCollapsedPreviewControlsDisabled(root, disabled) {
   if (apply) { apply.disabled = disabled; }
 }
 
-export async function applyCollapsedPreviewChoices(root, ov, onApplied = null) {
+export async function applyCollapsedPreviewChoices(root, ov) {
   if (root.dataset.previewChoicesDirty !== '1') { return; }
   const choices = collapsedPreviewChoicePayload(root);
   op('collapsed_coordinate_choices', choices);
@@ -617,13 +661,8 @@ export async function applyCollapsedPreviewChoices(root, ov, onApplied = null) {
       types: result.types_applied ?? choices.types.length,
     }), 'ok');
     refreshHistory();
-    if (onApplied) {
-      await onApplied(result);
-    } else {
-      await openSubassemblyPreview(ov, result);
-    }
-    if (!onApplied && viewer.robot &&
-        effectiveTreeViewMode() === 'subassembly') {
+    await openSubassemblyPreview(ov, result);
+    if (viewer.robot && effectiveTreeViewMode() === 'subassembly') {
       buildJointRows(viewer.robot);
     }
   } catch (e) {
@@ -639,7 +678,7 @@ function typeLimitValue(value) {
   return value === null || value === undefined ? '' : String(value);
 }
 
-export function jointTypeChoicesHtml(typeChoices) {
+export function jointTypeChoicesHtml(typeChoices, nm) {
   const choices = typeChoices || [];
   if (!choices.length) { return ''; }
   const rows = choices.map(c => {
@@ -655,12 +694,13 @@ export function jointTypeChoicesHtml(typeChoices) {
       `<input class="${cls}" type="number" step="any" style="width:64px" ` +
       `value="${htmlEsc(typeLimitValue(c['configured_' + key]))}" ` +
       `placeholder="${htmlEsc(typeLimitValue(c[key]))}"></label>`;
-    const edgeLabel = c.parent && c.child ? `${c.parent} → ${c.child}` : c.edge;
-    return `<div class="subasm-type-row" data-link="${htmlEsc(c.edge)}" ` +
-      `style="display:grid;grid-template-columns:minmax(110px,1fr) ` +
-      `minmax(170px,2fr);gap:6px;align-items:start;margin-top:7px">` +
-      `<div><div style="color:#cfe3ff">${htmlEsc(edgeLabel)}</div>` +
-      `<div style="color:#6b7480">${htmlEsc(c.source_joint || '')}</div></div>` +
+    const edgeLabel = c.parent && c.child
+      ? edgeHtml(nm, c.parent, c.child) : nameHtml(nm, c.edge);
+    return `<div class="subasm-type-row subasm-grid" data-link="${htmlEsc(c.edge)}" ` +
+      `style="display:grid;grid-template-columns:minmax(0,1fr) ` +
+      `minmax(0,2fr);gap:6px;align-items:start;margin-top:7px">` +
+      `<div><div style="color:#cfe3ff">${edgeLabel}</div>` +
+      `<div style="color:#6b7480">${nameHtml(nm, c.source_joint)}</div></div>` +
       `<div><select class="subasm-type-choice">${opts}</select>` +
       limit('subasm-type-lower', 'lower', t('subasm.typeLower')) +
       limit('subasm-type-upper', 'upper', t('subasm.typeUpper')) +
