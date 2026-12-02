@@ -3,7 +3,7 @@ import {
 } from './capture-progress.js';
 import {
   collModeSel, cqualitySel, expColFmt, expFixedBase, expLinks, expVisFmt,
-  expmeshdir, exppkg, exprobot, expurdf, mergeFixedBox, viewer,
+  expmeshdir, exppkg, exprobot, expurdf, expvariant, mergeFixedBox, viewer,
 } from './dom.js';
 import { updateCollUI } from './export-names.js';
 import { highlightLink } from './frames.js';
@@ -284,13 +284,18 @@ expLinks.forEach(a => a.addEventListener('click', async ev => {
     + (urdf ? `&urdf=${encodeURIComponent(urdf)}` : '')
     + (collMode !== 'copy' ? `&collision=${collMode}` : '')
     + (collMode === 'coacd' ? `&cquality=${cqualitySel?.value || 'balanced'}` : '');
-  const what = mujoco ? 'MuJoCo' : (ros === 2 ? 'ROS 2' : 'ROS 1');
+  // a build variant is packaged from its in-memory build, named after it
+  const variant = expvariant?.value || '';
+  const fullQuery = query +
+    (variant ? `&variant=${encodeURIComponent(variant)}` : '');
+  const what = (mujoco ? 'MuJoCo' : (ros === 2 ? 'ROS 2' : 'ROS 1')) +
+    (variant ? ` [${variant}]` : '');
   showLoadbar(t('export.bar', { what }), { indet: true });
   log(t('export.start', { what }));
   try {
     // ASYNC export: start the build (reports into _prog), watch the unified
     // progress panel live, then download the finished bytes
-    let r0 = await (await fetch('/api/export/zip/start?' + query)).json();
+    let r0 = await (await fetch('/api/export/zip/start?' + fullQuery)).json();
     // default-mass gate: some links still use a guessed SolidWorks mass. Let the
     // user fix them in the mass editor, or knowingly export anyway (&ack=1).
     if (r0.default_mass_links && r0.default_mass_links.length) {
@@ -298,7 +303,11 @@ expLinks.forEach(a => a.addEventListener('click', async ev => {
       const msg = t('mass.exportBlockedTitle', { n: links.length })
         + '\n\n' + links.join('\n') + '\n\n' + t('mass.exportAnyway');
       if (!confirm(msg)) { openMassList(); return; }
-      r0 = await (await fetch('/api/export/zip/start?' + query + '&ack=1')).json();
+      r0 = await (await fetch('/api/export/zip/start?' + fullQuery + '&ack=1')).json();
+    }
+    // an unresolvable variant: list its problems, package nothing
+    for (const issue of (r0.validation?.issues || [])) {
+      if (issue.severity === 'error') { log(`  ${issue.message}`, 'err'); }
     }
     if (r0.error) { throw new Error(r0.error); }
     setProgressStop(() => {                     // ■ stop -> cooperative cancel

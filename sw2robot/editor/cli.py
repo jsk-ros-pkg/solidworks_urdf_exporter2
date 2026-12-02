@@ -2,7 +2,7 @@
 
     uv run python -m sw2robot.editor <package_dir> [--config c.yaml]
         [--register <registry_dir>] [--export <out.zip>] [--state-out s.json]
-        [--export-mujoco <dir>]
+        [--export-mujoco <dir>] [--variant NAME]
 
 The whole pipeline runs with no GUI and no SolidWorks (it consumes the cached
 ``graph.json`` a prior ``sw2robot.exporter.export.extract`` produced).  A GUI is
@@ -46,10 +46,22 @@ def main(argv=None):
     ap.add_argument("--mujoco-armature", type=float, default=0.0,
                     help="reflected rotor inertia on every --export-mujoco "
                          "joint (kg*m^2); not derivable from CAD, default 0")
+    ap.add_argument("--variant", default=None, metavar="NAME",
+                    help="build and use the build variant NAME of --config "
+                         "(CAD sub-assemblies as single links) instead of "
+                         "the normal robot")
     args = ap.parse_args(argv)
+    if args.variant and not args.config:
+        ap.error("--variant needs --config: variants are defined in the "
+                 "joint config")
 
-    state = core.import_module(args.package_dir, config_path=args.config,
-                               base_hint=args.base)
+    from sw2robot.exporter.variant import VariantError
+
+    try:
+        state = core.import_module(args.package_dir, config_path=args.config,
+                                   base_hint=args.base, variant=args.variant)
+    except VariantError as e:
+        raise SystemExit(f"[sw2robot] {e}") from None
     print(f"[sw2robot] imported '{state.robot_name}': {len(state.joints)} joints "
           f"({len(state.movable_joints())} movable), root={state.root_link}")
 
@@ -60,8 +72,14 @@ def main(argv=None):
         out = core.export_ros_package(state, args.export)
         print(f"[sw2robot] exported  -> {out}")
     if args.export_mujoco:
+        variant_opts = {}
+        if args.variant:
+            # the package's sidecars describe the normal robot, not this one
+            urdf_text = Path(state.urdf_path).read_text(encoding="utf-8")
+            variant_opts = {"mass_only": core.mass_only_links(urdf_text),
+                            "loop_closures": {}}
         out = core.export_mjcf_package(
-            state, args.export_mujoco,
+            state, args.export_mujoco, **variant_opts,
             collision=args.mujoco_collision,
             floating_base=not args.mujoco_fixed_base,
             armature=args.mujoco_armature,

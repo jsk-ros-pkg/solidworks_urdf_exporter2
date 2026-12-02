@@ -175,15 +175,38 @@ def load_module(urdf_path, package_dir=None) -> RobotCompilerState:
 
 
 def import_module(package_dir, config_path=None, base_hint=None,
-                  exclude=None) -> RobotCompilerState:
+                  exclude=None, variant=None) -> RobotCompilerState:
     """Build the CAD module headlessly (sw2robot.exporter build half, NO
     SolidWorks) from a cached ``graph.json`` package, then load it into a
-    state."""
+    state.
+
+    With ``variant`` (a name under the config's ``variants:``) the build
+    variant is built and loaded instead; its state is named
+    ``<robot>_<variant>``."""
     from sw2robot.exporter.export import build
 
     urdf_path = build(package_dir, config_path=config_path,
-                      base_hint=base_hint, exclude=exclude)
+                      base_hint=base_hint, exclude=exclude, variant=variant)
     return load_module(urdf_path, package_dir=package_dir)
+
+
+def mass_only_links(urdf_text):
+    """Links of a URDF that carry only weight: an ``<inertial>``, no
+    ``<visual>`` or ``<collision>``, on a fixed joint.
+
+    A package's mass-only list is a sidecar the normal build writes; a URDF
+    built otherwise (a build variant) is folded by this list instead, which
+    names exactly the links that add mass and nothing else to their parent.
+    """
+    import xml.etree.ElementTree as ET
+
+    root = ET.fromstring(urdf_text)
+    fixed = {j.find("child").get("link") for j in root.findall("joint")
+             if j.get("type") == "fixed" and j.find("child") is not None}
+    return {link.get("name") for link in root.findall("link")
+            if link.get("name") in fixed and link.find("inertial") is not None
+            and link.find("visual") is None
+            and link.find("collision") is None}
 
 
 def extract_and_import(assembly_path, out_dir=None, robot_name=None,

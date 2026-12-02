@@ -272,6 +272,12 @@ Everything below edits the package server-side and rebuilds the URDF in place
   [<name>, ...]` in `joints.yaml`; the default skips frames an embedded SW2URDF
   config already uses as link origins.
 
+**Build variants** — the **sub-assemblies** panel turns CAD sub-assemblies
+into single links of a variant robot (see *Build variants* under Use): choose
+which sub-assemblies collapse, each link's parent, origin frame, boundary joint,
+axis, joint type and limits, and preview the variant robot. The settings are
+saved under `variants:` in `joints.yaml`; the normal robot is untouched.
+
 **Authoring aids** — live self-collision highlight as you drag a joint, an
 **auto joint-limit** sweep, per-link materials/densities, a `tf` view (frame
 triads + parent links), and a sizeable ground grid.
@@ -503,6 +509,66 @@ convert the package with scikit-robot's `urdf_to_usd` instead (it binds a
 `UsdPreviewSurface` per finish from the glTF material and the result renders
 as expected); add a dome light with an HDRI before judging the metals.
 three.js and trimesh read the glb materials directly.
+
+**Build variants: sub-assemblies as single links.** A robot assembled from
+CAD modules (a servo with its bracket, a leg) is often wanted twice: once with
+every part, and once with each module as one rigid link. A *variant* is that
+second robot, built from the same model: every sub-assembly is expanded, the
+links of each collapsed sub-assembly are folded into one link named after it
+(visuals, collisions and inertials combined by skrobot's `merge_fixed_links`,
+so the total mass is unchanged), and the joints between them are the expanded
+model's own joints. When a module is only screwed onto a servo horn, the servo
+joint that turns the horn becomes the module's joint and the horn moves with
+the module, as it does in the CAD. Variants live in `joints.yaml` and never
+change the normal build:
+
+```yaml
+variants:
+  modules:                        # variant name
+    default: no_expand            # mode of sub-assemblies not listed below
+    subassemblies:                # CAD instance -> auto | expand | no_expand
+      arm-1: expand               #   expand keeps its parts as links;
+      gripper-1: auto             #   auto: one link unless it moves inside
+    links:                        # per variant link (a collapsed
+      leg_left_1:                 #   sub-assembly's link name)
+        parent: body_1            # pick the parent when several fit
+        origin: {subassembly_coordinate_system: hip_frame}
+        #   or {link: <member link>} / {coordinate_system: <top-level frame>}
+        joint:                    # the joint into this link
+          source: <expanded joint name>  # when detection is ambiguous
+          type: revolute          # override the type and limits ...
+          lower: -1.57
+          upper: 1.57
+          axis_reference: hip_axis       # ... or take the axis from a
+                                         # top-level reference axis
+    drop_joints: [<expanded joint name>] # break a loop
+```
+
+Names are the expanded model's link and joint names; `link_names:` /
+`joint_names:` renames apply to the variant's output as they do to the normal
+build's. Build one with `--variant`:
+
+```bash
+python -m sw2robot.exporter.build output/<robot> --config output/<robot>/<robot>.joints.yaml \
+    --variant modules --ros2
+```
+
+This writes `urdf/<robot>_modules.urdf` beside the normal URDF, and every
+package option (`--ros-pkg`, `--ros2` with its Gazebo launch, `--isaac`,
+`--mujoco`) makes its package from the variant, named after it. A variant that
+cannot be resolved -- a link entered by two joints with no `parent` or `joint`
+choice, a loop, a rotary joint whose link origin is off its axis, a name that
+is not in the model -- fails with the list of problems instead of guessing.
+In the editor, the **sub-assemblies** panel and the tree's *subassembly* mode
+show and edit a variant (pick or create one at the top of the panel),
+**preview robot** loads the variant exactly as it is built, and the export
+box's **robot** selector exports a variant instead of the normal robot.
+`sw2robot-web <pkg> --variant NAME` opens the editor on that variant, and the
+headless `python -m sw2robot.editor <pkg> --config <yaml> --variant NAME`
+builds and exports it. Configs that still
+carry the older top-level `subassembly_modes:` / `subassembly_*` /
+`collapsed_*` keys are read as the variant `collapsed` (with a deprecation
+warning) and saved in the new form on the next edit.
 
 **Fast re-extract while debugging.** Keep the assembly open in SolidWorks, then:
 

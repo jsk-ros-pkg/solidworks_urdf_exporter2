@@ -73,10 +73,12 @@ export const treeState = {
                             // matches -- so select-all / Set / Delete scope
                             // to exactly the matches (see buildJointRows)
   treeViewMode: 'expanded', // expanded = editable URDF tree; subassembly =
-                            // read-only collapse_preview tree
+                            // the build variant's tree (collapse_preview)
   robotViewMode: 'normal',  // normal | collapsed_preview
   pendingRobotViewMode: null,
   subasmTreeRequest: 0,     // discard stale async preview responses
+  variant: null,            // build variant the sub-assembly panels show
+                            // (null: the server picks the config's first)
   playMode: false,          // movable-joints-only panel active
 };
 

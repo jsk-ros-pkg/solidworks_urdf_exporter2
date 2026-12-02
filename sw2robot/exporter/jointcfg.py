@@ -50,6 +50,20 @@ generated links are exact reflections and have no CAD behind them, so anything
 genuinely asymmetric on that side (a cable tray, a one-sided gripper) is NOT
 modelled; each generated link is listed in the build log.
 
+Build variants: coarser robots from the same model, each collapsed CAD
+sub-assembly one link (see :mod:`sw2robot.exporter.variant`; built with
+``--variant NAME``, never read by the normal build)::
+
+    variants:
+      modules:
+        default: no_expand              # auto | expand | no_expand
+        subassemblies: {arm-1: expand}
+        links:
+          leg_left_1:
+            origin: {link: leg_left_1__thigh_1}
+            joint: {type: revolute, lower: -1.57, upper: 1.57}
+        drop_joints: []
+
 Module interface (robot-compiler / NejiNeji).  The emitted URDF renames the root
 link to ``base_link`` (= input port / ``from_coords``); override or disable::
 
@@ -132,6 +146,10 @@ def write_template(model, path):
         "# (same q on both sides = mirror pose; limits carry over unchanged):",
         "#   mirror_limbs:",
         "#     - {root: right_arm_0, plane: xz, rename: {right: left}}",
+        "# Build variants (--variant NAME): the same model with CAD",
+        "# sub-assemblies as single links; the normal build ignores them:",
+        "#   variants:",
+        "#     modules: {default: no_expand, subassemblies: {arm-1: expand}}",
         "# A CAD reference axis can define ONE joint the mates do not show:",
         "#   axis_joints: [{axis: <RefAxis name>, parent: <part>, child: <part>}]",
         "#   (the pair may have no mate at all -- a forgotten constraint)",

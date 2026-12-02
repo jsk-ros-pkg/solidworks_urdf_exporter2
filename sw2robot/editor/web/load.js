@@ -268,6 +268,11 @@ export function loadRobot(info, { drop = false, keepPose = false,
   } else {
     viewer.urlModifierFunc = null;
     if (!previewOnly) {
+      // a freshly opened package starts on the variant it was opened with
+      // (--variant), an edit reload keeps the one the panels show
+      if (!keepPose && info?.urdf !== packageState.currentInfo?.urdf) {
+        treeState.variant = info?.variant ?? null;
+      }
       packageState.currentInfo = info;
     }
   }

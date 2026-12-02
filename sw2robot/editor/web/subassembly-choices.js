@@ -1,6 +1,7 @@
 import { viewer } from './dom.js';
 import { refreshHistory } from './root-frame.js';
 import { op } from './session-log.js';
+import { treeState } from './state.js';
 import { openSubassemblyPreview } from './subassembly-preview.js';
 import { buildJointRows, effectiveTreeViewMode } from './tree.js';
 // dock a floating list panel (#renamelist / #masslist) just below the viewer's
@@ -8,6 +9,17 @@ import { buildJointRows, effectiveTreeViewMode } from './tree.js';
 export function dockPanelBelowViews(ov) {
   const v = document.getElementById('views');
   if (v) { ov.style.top = (v.offsetTop + v.offsetHeight + 6) + 'px'; }
+}
+
+// every sub-assembly request names the build variant the panel shows; none
+// (before the first answer) lets the server pick the config's first variant
+export function variantQuery() {
+  return treeState.variant
+    ? `?variant=${encodeURIComponent(treeState.variant)}` : '';
+}
+
+export function withVariant(body) {
+  return treeState.variant ? { ...body, variant: treeState.variant } : body;
 }
 
 export function htmlEsc(s) {
@@ -91,7 +103,7 @@ export function parentChoicesHtml(parentChoices) {
       `<div><div style="color:#cfe3ff">${htmlEsc(c.subassembly)}</div>` +
       `<div style="color:#6b7480">${htmlEsc(c.link_name)}</div></div>` +
       `<div><select class="subasm-parent-choice" ` +
-      `data-name="${htmlEsc(c.subassembly)}">` +
+      `data-link="${htmlEsc(c.link_name)}">` +
       opts + `</select>${joints}</div></div>`;
   }).join('');
   return `<div style="border:1px solid #3c4654;background:#1f242c;` +
@@ -100,15 +112,16 @@ export function parentChoicesHtml(parentChoices) {
     rows + `</div>`;
 }
 
-async function setSubassemblyParentChoice(name, parent, ov) {
+async function setSubassemblyParentChoice(link, parent, ov) {
   const label = parent || t('subasm.parentAuto');
-  op('subassembly_parent', { name, parent });
+  const name = link;
+  op('subassembly_parent', { link, parent });
   log(t('subasm.parentSetting', { name, parent: label }));
   try {
     const resp = await fetch('/api/set_subassembly_parent', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name, parent }) });
+      body: JSON.stringify(withVariant({ link, parent })) });
     const r = await resp.json();
     if (!resp.ok || r.error) { throw new Error(r.error ?? resp.status); }
     log(t('subasm.parentSetOk', { name, parent: label }), 'ok');
@@ -132,11 +145,11 @@ async function setSubassemblyParentChoice(name, parent, ov) {
 export function bindSubassemblyParentChoices(root, ov) {
   root.querySelectorAll('.subasm-parent-choice').forEach(sel => {
     sel.addEventListener('change', () => {
-      const name = sel.dataset.name;
+      const link = sel.dataset.link;
       const parent = sel.value;
       root.querySelectorAll('.subasm-parent-choice')
         .forEach(x => { x.disabled = true; });
-      setSubassemblyParentChoice(name, parent, ov);
+      setSubassemblyParentChoice(link, parent, ov);
     });
   });
 }
@@ -232,9 +245,9 @@ export function subassemblyFrameChoicesHtml(frameChoices) {
       `<div><div style="color:#cfe3ff">${htmlEsc(choice.subassembly)}</div>` +
       `<div style="color:#6b7480">${htmlEsc(choice.link_name)}</div></div>` +
       `<div><select class="subasm-frame-source" ` +
-      `data-name="${htmlEsc(choice.subassembly)}">${sourceOptions}</select> ` +
+      `data-link="${htmlEsc(choice.link_name)}">${sourceOptions}</select> ` +
       `<select class="subasm-frame-name" ` +
-      `data-name="${htmlEsc(choice.subassembly)}">` +
+      `data-link="${htmlEsc(choice.link_name)}">` +
       `${nameOptions.join('')}</select>` +
       `<div style="margin-top:3px">` +
       `${subassemblyFrameDiagnosticsHtml(choice)}</div></div></div>`;
@@ -291,13 +304,13 @@ function populateSubassemblyFrameName(row, choice, source, preferred) {
 }
 
 export function bindSubassemblyFrameChoices(root, frameChoices) {
-  const byName = new Map((frameChoices || []).map(choice =>
-    [choice.subassembly, choice]));
+  const byLink = new Map((frameChoices || []).map(choice =>
+    [choice.link_name, choice]));
   root.querySelectorAll('.subasm-frame-row').forEach(row => {
     const sourceSelect = row.querySelector('.subasm-frame-source');
     const nameSelect = row.querySelector('.subasm-frame-name');
-    const name = sourceSelect?.dataset.name || '';
-    const choice = byName.get(name) || {};
+    const link = sourceSelect?.dataset.link || '';
+    const choice = byLink.get(link) || {};
     const remembered = new Map([[sourceSelect.value, nameSelect.value]]);
     row.dataset.frameSource = sourceSelect.value;
     sourceSelect.addEventListener('change', () => {
@@ -346,8 +359,7 @@ export function driverJointChoicesHtml(driverChoices) {
         const edge = j.source_parent && j.source_child
           ? `${j.source_parent} → ${j.source_child}`
           : (j.parent && j.child ? `${j.parent} → ${j.child}` : source);
-        const kind = j.source_kind ? `${j.source_kind} ` : '';
-        const label = `${kind}${j.role || 'joint'} ${j.type || ''}: ${edge}`;
+        const label = `${j.role || 'joint'} ${j.type || ''}: ${edge}`;
         return `<option value="${htmlEsc(source)}"` +
           `${selected === source ? ' selected' : ''}>` +
           `${htmlEsc(label)}</option>`;
@@ -356,9 +368,8 @@ export function driverJointChoicesHtml(driverChoices) {
       const source = j.source_joint || j.joint || '';
       const edge = j.source_parent && j.source_child
         ? `${j.source_parent} → ${j.source_child}` : '';
-      const kind = j.source_kind ? `${j.source_kind} ` : '';
       const mov = j.movable ? 'movable' : 'fixed';
-      return `<div style="color:#6b7480">${htmlEsc(kind + (j.role || 'joint'))}: ` +
+      return `<div style="color:#6b7480">${htmlEsc(j.role || 'joint')}: ` +
         `${htmlEsc(source)} ${htmlEsc(j.type || '')} ${htmlEsc(mov)}` +
         `${edge ? ` (${htmlEsc(edge)})` : ''}</div>`;
     }).join('');
@@ -527,7 +538,7 @@ function collapsedPreviewChoicePayload(root) {
       const source = row.querySelector('.subasm-frame-source');
       const name = row.querySelector('.subasm-frame-name');
       return {
-        name: source?.dataset.name || '',
+        link: source?.dataset.link || '',
         source: source?.value || 'origin_link',
         frame_name: name?.value || '',
       };
@@ -537,7 +548,7 @@ function collapsedPreviewChoicePayload(root) {
   ].map(row => {
     const select = row.querySelector('.subasm-driver-joint-choice');
     return {
-      edge: select?.dataset.edge || '',
+      link: select?.dataset.edge || '',
       source_joint: select?.value || '',
     };
   });
@@ -546,17 +557,28 @@ function collapsedPreviewChoicePayload(root) {
       const source = row.querySelector('.subasm-axis-source');
       const name = row.querySelector('.subasm-axis-name');
       return {
-        edge: source?.dataset.edge || '',
+        link: source?.dataset.edge || '',
         source: source?.value || 'normal_joint',
         axis_name: name?.value || '',
       };
     });
-  return { frames, drivers, axes };
+  const types = [...root.querySelectorAll(`.subasm-type-row${changed}`)]
+    .map(row => {
+      const value = cls => row.querySelector(cls)?.value ?? '';
+      return {
+        link: row.dataset.link || '',
+        type: value('.subasm-type-choice'),
+        lower: value('.subasm-type-lower'),
+        upper: value('.subasm-type-upper'),
+      };
+    });
+  return { frames, drivers, axes, types };
 }
 
 function setCollapsedPreviewControlsDisabled(root, disabled) {
   root.querySelectorAll(
-    '.subasm-frame-source, .subasm-driver-joint-choice, .subasm-axis-source')
+    '.subasm-frame-source, .subasm-driver-joint-choice, .subasm-axis-source, ' +
+    '.subasm-type-choice, .subasm-type-lower, .subasm-type-upper')
     .forEach(select => { select.disabled = disabled; });
   root.querySelectorAll('.subasm-frame-name').forEach(select => {
     const available = [...select.options].some(option => !option.disabled);
@@ -582,7 +604,7 @@ export async function applyCollapsedPreviewChoices(root, ov, onApplied = null) {
     const resp = await fetch('/api/set_collapsed_preview_choices', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(choices),
+      body: JSON.stringify(withVariant(choices)),
     });
     const result = await resp.json();
     if (!resp.ok || result.error) {
@@ -592,6 +614,7 @@ export async function applyCollapsedPreviewChoices(root, ov, onApplied = null) {
       frames: result.frames_applied ?? choices.frames.length,
       drivers: result.drivers_applied ?? choices.drivers.length,
       axes: result.axes_applied ?? choices.axes.length,
+      types: result.types_applied ?? choices.types.length,
     }), 'ok');
     refreshHistory();
     if (onApplied) {
@@ -611,3 +634,51 @@ export async function applyCollapsedPreviewChoices(root, ov, onApplied = null) {
   }
 }
 
+
+function typeLimitValue(value) {
+  return value === null || value === undefined ? '' : String(value);
+}
+
+export function jointTypeChoicesHtml(typeChoices) {
+  const choices = typeChoices || [];
+  if (!choices.length) { return ''; }
+  const rows = choices.map(c => {
+    const configured = c.configured_type || '';
+    const opts = [`<option value=""${configured ? '' : ' selected'}>` +
+      `${htmlEsc(t('subasm.typeAuto', { type: c.source_type || '' }))}` +
+      `</option>`].concat((c.types || []).map(type =>
+      `<option value="${htmlEsc(type)}"` +
+      `${configured === type ? ' selected' : ''}>${htmlEsc(type)}</option>`))
+      .join('');
+    const limit = (cls, key, label) =>
+      `<label style="color:#8a93a3;margin-left:6px">${htmlEsc(label)} ` +
+      `<input class="${cls}" type="number" step="any" style="width:64px" ` +
+      `value="${htmlEsc(typeLimitValue(c['configured_' + key]))}" ` +
+      `placeholder="${htmlEsc(typeLimitValue(c[key]))}"></label>`;
+    const edgeLabel = c.parent && c.child ? `${c.parent} → ${c.child}` : c.edge;
+    return `<div class="subasm-type-row" data-link="${htmlEsc(c.edge)}" ` +
+      `style="display:grid;grid-template-columns:minmax(110px,1fr) ` +
+      `minmax(170px,2fr);gap:6px;align-items:start;margin-top:7px">` +
+      `<div><div style="color:#cfe3ff">${htmlEsc(edgeLabel)}</div>` +
+      `<div style="color:#6b7480">${htmlEsc(c.source_joint || '')}</div></div>` +
+      `<div><select class="subasm-type-choice">${opts}</select>` +
+      limit('subasm-type-lower', 'lower', t('subasm.typeLower')) +
+      limit('subasm-type-upper', 'upper', t('subasm.typeUpper')) +
+      (c.error ? `<div style="color:#d68c8c">${htmlEsc(c.error)}</div>` : '') +
+      `</div></div>`;
+  }).join('');
+  return `<div style="border:1px solid #4a4458;background:#221f29;` +
+    `border-radius:4px;padding:6px 8px;margin:8px 0;font-size:11px">` +
+    `<div style="color:#c6b4e8">${htmlEsc(t('subasm.typeChoicesTitle'))}</div>` +
+    `<div style="color:#8a93a3;margin:2px 0 5px">` +
+    `${htmlEsc(t('subasm.typeChoicesHelp'))}</div>${rows}</div>`;
+}
+
+export function bindJointTypeChoices(root) {
+  root.querySelectorAll('.subasm-type-row').forEach(row => {
+    row.querySelectorAll('select, input').forEach(el => {
+      el.addEventListener('change', () =>
+        markCollapsedPreviewChoicesDirty(root, row));
+    });
+  });
+}

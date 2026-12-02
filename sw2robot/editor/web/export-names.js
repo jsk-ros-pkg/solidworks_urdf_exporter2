@@ -3,7 +3,7 @@ import {
   setCollisionShown,
 } from './coacd-preview.js';
 import {
-  collModeSel, cqualitySel, expmeshdir, exppkg, exprobot, expurdf,
+  collModeSel, cqualitySel, expmeshdir, exppkg, exprobot, expurdf, expvariant,
 } from './dom.js';
 import { collisionState, packageState } from './state.js';
 // ---- export names: thread the chosen package + URDF + robot names into the
@@ -14,8 +14,10 @@ import { collisionState, packageState } from './state.js';
 function exportDefaultName() {
   // mirror the server: sanitise the assembly name to a valid ROS package name
   // ('Assem1' -> 'assem1_description') so the placeholder matches what ships
-  const n = packageState.currentInfo?.name;
-  if (!n) { return 'robot_description'; }
+  const robot = packageState.currentInfo?.name;
+  if (!robot) { return 'robot_description'; }
+  // a build variant's package is named after it: <robot>_<variant>
+  const n = expvariant?.value ? `${robot}_${expvariant.value}` : robot;
   let base = n.toLowerCase().replace(/[^a-z0-9_]/g, '_').replace(/^_+|_+$/g, '');
   if (!base || !/[a-z]/.test(base[0])) { base = base ? 'robot_' + base : 'robot'; }
   return `${base}_description`;
@@ -35,7 +37,42 @@ function refreshNamePlaceholders() {
 export function refreshExportName() {
   if (exppkg) { exppkg.placeholder = exportDefaultName(); }
   refreshNamePlaceholders();
+  refreshExportVariants();
 }
+
+// the build variants the export box offers: the joint config's, re-read when
+// a package loads and whenever the list is opened (the sub-assembly panel may
+// have created one since).  The choice survives a refresh; a package opened
+// with --variant starts on that variant.
+let exportVariantPackage = null;
+async function refreshExportVariants() {
+  if (!expvariant) { return; }
+  const info = packageState.currentInfo;
+  const fresh = info?.urdf !== exportVariantPackage;
+  exportVariantPackage = info?.urdf ?? null;
+  let names = [];
+  if (info?.mode === 'cad') {
+    try {
+      const r = await (await fetch('/api/subassemblies')).json();
+      names = r.error ? [] : (r.variants || []);
+    } catch { names = []; }
+  }
+  const keep = fresh ? (info?.variant || '') : expvariant.value;
+  const normal = expvariant.options[0];
+  expvariant.replaceChildren(normal, ...names.map(n => {
+    const o = document.createElement('option');
+    o.value = n; o.textContent = n;     // a variant name is the config's key
+    return o;
+  }));
+  expvariant.value = names.includes(keep) ? keep : '';
+  if (exppkg) { exppkg.placeholder = exportDefaultName(); }
+  refreshNamePlaceholders();
+}
+expvariant?.addEventListener('focus', () => refreshExportVariants());
+expvariant?.addEventListener('change', () => {
+  if (exppkg) { exppkg.placeholder = exportDefaultName(); }
+  refreshNamePlaceholders();
+});
 // keep the package field a valid ROS package name as the user types (lowercase,
 // digits, underscore; must start with a letter) -- matches the server check
 exppkg?.addEventListener('input', () => {

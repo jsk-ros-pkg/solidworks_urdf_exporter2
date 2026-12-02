@@ -1422,7 +1422,7 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
                           mesh_dir=None, loop_closures=None,
                           zero_origins=True, progress=None, should_cancel=None,
                           materials=None, url_style="package", glb_up="z",
-                          gazebo_sensors=None, mass_only=None):
+                          gazebo_sensors=None, mass_only=None, urdf_text=None):
     """``pkg_dir`` (a built package) -> ``[(arcname, bytes), ...]`` for a portable
     ROS package, all behind ``package://`` URLs.  The package is named
     ``pkg_name`` if given (validated, see :func:`ros_pkg_name`), else
@@ -1503,6 +1503,10 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
     left beside the package.  Each sensor goes into the Gazebo half of the
     ros2_control xacro and is bridged to ROS by ``gz_sim.launch.py``.
 
+    ``urdf_text``, when given, is the URDF to package instead of the on-disk
+    ``urdf/<robot_name>.urdf`` (a model rendered in memory, written as if at
+    that path, so its mesh references resolve the same way).
+
     ``mass_only`` is the set of (emitted) mass-only link names to fold into
     their fixed parents; ``None`` reads the list build() left beside the
     package.
@@ -1580,7 +1584,10 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
     # merges into the link's text).  Comment nodes have a non-string tag, so the
     # findall()/iter() traversals below ignore them.
     _parser = ET.XMLParser(target=ET.TreeBuilder(insert_comments=True))
-    root = ET.parse(urdf_path, parser=_parser).getroot()
+    if urdf_text is not None:
+        root = ET.fromstring(urdf_text, parser=_parser)
+    else:
+        root = ET.parse(urdf_path, parser=_parser).getroot()
     # the parsed <robot name> is the CAD assembly name; the export renames it so
     # the package, the .urdf file and the robot inside agree
     root.set("name", robot_tag_name)
@@ -2001,7 +2008,8 @@ def write_ros_description_package(pkg_dir, robot_name, dest_dir,
                                   merge_fixed=False, mesh_dir=None,
                                   loop_closures=None, zero_origins=True,
                                   ctx_fmt=None, materials=None, glb_up="z",
-                                  gazebo_sensors=None, mass_only=None):
+                                  gazebo_sensors=None, mass_only=None,
+                                  urdf_text=None):
     """Write the ROS package under ``dest_dir`` and return its directory path.
     The package is named ``pkg_name`` if given, else ``<robot_name>_description``;
     the URDF inside is named ``urdf_name`` if given, else the package name, and
@@ -2013,8 +2021,8 @@ def write_ros_description_package(pkg_dir, robot_name, dest_dir,
     ``loop_couplings`` (ROS 2 closed-loop relay node + config), ``ctx_fmt``
     (per-context mesh format, default ``.dae`` visual + ``.stl`` collision)
     ``materials`` (per-link PBR overrides for ``glb`` visuals) and ``glb_up``
-    (``"y"`` writes ``.glb`` in the glTF Y-up convention), ``gazebo_sensors``
-    and ``mass_only`` are passed through to :func:`build_ros_description`."""
+    (``"y"`` writes ``.glb`` in the glTF Y-up convention), ``gazebo_sensors``,
+    ``mass_only`` and ``urdf_text`` are passed through to :func:`build_ros_description`."""
     pkg = ros_pkg_name(robot_name, pkg_name)
     files = build_ros_description(pkg_dir, robot_name, email=email,
                                   ros_version=ros_version, pkg_name=pkg,
@@ -2028,7 +2036,7 @@ def write_ros_description_package(pkg_dir, robot_name, dest_dir,
                                   ctx_fmt=ctx_fmt or _CTX_FMT,
                                   materials=materials, glb_up=glb_up,
                                   gazebo_sensors=gazebo_sensors,
-                                  mass_only=mass_only)
+                                  mass_only=mass_only, urdf_text=urdf_text)
     _write_files(dest_dir, files)
     return os.path.join(os.path.abspath(dest_dir), pkg)
 
