@@ -1,11 +1,11 @@
 {
   "robot_name": "quadruped",
-  "source_assembly": "C:\\Users\\abior\\src\\github.com\\jsk-ros-pkg\\solidworks_urdf_exporter2\\examples\\quadruped\\cad\\quadruped.SLDASM",
+  "source_assembly": "C:\\_____\\_____\\___\\__________\\___________\\_________________________\\________\\_________\\___\\quadruped.SLDASM",
   "components": [
     {
       "name": "body-1",
       "link_name": "body_1",
-      "part_path": "C:\\Users\\abior\\AppData\\Local\\Temp\\sw2urdf_ys273jps\\body.SLDPRT",
+      "part_path": "C:\\_____\\_____\\_______\\_____\\____\\________________\\body.SLDPRT",
       "is_subassembly": false,
       "world": [
         1.0,
@@ -55,7 +55,7 @@
     {
       "name": "shin-1",
       "link_name": "shin_1",
-      "part_path": "C:\\Users\\abior\\AppData\\Local\\Temp\\sw2urdf_ys273jps\\shin.SLDPRT",
+      "part_path": "C:\\_____\\_____\\_______\\_____\\____\\________________\\shin.SLDPRT",
       "is_subassembly": false,
       "world": [
         1.0,
@@ -105,7 +105,7 @@
     {
       "name": "shin-2",
       "link_name": "shin_2",
-      "part_path": "C:\\Users\\abior\\AppData\\Local\\Temp\\sw2urdf_ys273jps\\shin.SLDPRT",
+      "part_path": "C:\\_____\\_____\\_______\\_____\\____\\________________\\shin.SLDPRT",
       "is_subassembly": false,
       "world": [
         -1.0,
@@ -155,7 +155,7 @@
     {
       "name": "shin-3",
       "link_name": "shin_3",
-      "part_path": "C:\\Users\\abior\\AppData\\Local\\Temp\\sw2urdf_ys273jps\\shin.SLDPRT",
+      "part_path": "C:\\_____\\_____\\_______\\_____\\____\\________________\\shin.SLDPRT",
       "is_subassembly": false,
       "world": [
         1.0,
@@ -205,7 +205,7 @@
     {
       "name": "shin-4",
       "link_name": "shin_4",
-      "part_path": "C:\\Users\\abior\\AppData\\Local\\Temp\\sw2urdf_ys273jps\\shin.SLDPRT",
+      "part_path": "C:\\_____\\_____\\_______\\_____\\____\\________________\\shin.SLDPRT",
       "is_subassembly": false,
       "world": [
         -1.0,
@@ -255,7 +255,7 @@
     {
       "name": "thigh-1",
       "link_name": "thigh_1",
-      "part_path": "C:\\Users\\abior\\AppData\\Local\\Temp\\sw2urdf_ys273jps\\thigh.SLDPRT",
+      "part_path": "C:\\_____\\_____\\_______\\_____\\____\\________________\\thigh.SLDPRT",
       "is_subassembly": false,
       "world": [
         1.0,
@@ -305,7 +305,7 @@
     {
       "name": "thigh-2",
       "link_name": "thigh_2",
-      "part_path": "C:\\Users\\abior\\AppData\\Local\\Temp\\sw2urdf_ys273jps\\thigh.SLDPRT",
+      "part_path": "C:\\_____\\_____\\_______\\_____\\____\\________________\\thigh.SLDPRT",
       "is_subassembly": false,
       "world": [
         -1.0,
@@ -355,7 +355,7 @@
     {
       "name": "thigh-3",
       "link_name": "thigh_3",
-      "part_path": "C:\\Users\\abior\\AppData\\Local\\Temp\\sw2urdf_ys273jps\\thigh.SLDPRT",
+      "part_path": "C:\\_____\\_____\\_______\\_____\\____\\________________\\thigh.SLDPRT",
       "is_subassembly": false,
       "world": [
         1.0,
@@ -405,7 +405,7 @@
     {
       "name": "thigh-4",
       "link_name": "thigh_4",
-      "part_path": "C:\\Users\\abior\\AppData\\Local\\Temp\\sw2urdf_ys273jps\\thigh.SLDPRT",
+      "part_path": "C:\\_____\\_____\\_______\\_____\\____\\________________\\thigh.SLDPRT",
       "is_subassembly": false,
       "world": [
         -1.0,

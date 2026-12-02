@@ -158,3 +158,55 @@ def test_numeric_properties_are_left_alone(blob):
     cleaned, _ = m.clean_blob(blob)
     custom = {e.name: e.data for e in m.read_entries(cleaned)}["docProps/custom.xml"]
     assert b"<vt:i4>27</vt:i4><FPVals><vt:i4>27</vt:i4>" in custom
+
+
+GRAPH = {
+    "robot_name": "r",
+    "source_assembly": "C:\\Users\\alice\\cad\\robot.SLDASM",
+    "components": [
+        {"name": "a-1", "part_path": "C:\\Users\\alice\\cad\\arm.SLDPRT"},
+        {"name": "a-2", "part_path": "C:\\Users\\alice\\cad\\arm.SLDPRT"},
+        {"name": "b-1", "part_path": "C:\\Program Files\\SOLIDWORKS\\lib\\bolt.SLDPRT"},
+    ],
+}
+
+
+def _graph(tmp_path, document=GRAPH):
+    import json
+
+    path = tmp_path / "pkg" / "graph.json"
+    path.parent.mkdir()
+    path.write_text(json.dumps(document, indent=2), encoding="utf-8")
+    return path
+
+
+def test_graph_check_reports_paths_and_account(tmp_path):
+    report = m.check([str(_graph(tmp_path).parent)])
+    assert not report["ok"]
+    assert report["accounts"] == {"alice"}
+
+
+def test_graph_clean_keeps_file_names_layout_and_sameness(tmp_path):
+    import json
+
+    path = _graph(tmp_path)
+    before = path.read_text(encoding="utf-8")
+    assert m.main(["clean", "--in-place", str(path)]) == 0
+    after = path.read_text(encoding="utf-8")
+    assert len(after) == len(before) and "alice" not in after
+    doc = json.loads(after)
+    assert doc["source_assembly"].endswith("\\robot.SLDASM")
+    parts = [c["part_path"] for c in doc["components"]]
+    assert parts[0] == parts[1] and parts[0].endswith("\\arm.SLDPRT")
+    assert parts[2] == GRAPH["components"][2]["part_path"]   # install folder kept
+    assert m.check([str(path)])["ok"]
+
+
+def test_graph_clean_refuses_to_merge_two_parts(tmp_path):
+    document = {"components": [
+        {"part_path": "C:\\Users\\alice\\one\\arm.SLDPRT"},
+        {"part_path": "C:\\Users\\alice\\two\\arm.SLDPRT"},
+    ]}
+    path = _graph(tmp_path, document)
+    with pytest.raises(ValueError, match="all read"):
+        m.clean_graph(path.read_text(encoding="utf-8"))
