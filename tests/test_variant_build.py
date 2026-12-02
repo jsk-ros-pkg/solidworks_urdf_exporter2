@@ -85,3 +85,84 @@ def test_unresolvable_variant_fails(pkg, tmp_path):
     path.write_text(yaml.safe_dump(cfg))
     with pytest.raises(VariantError, match="off the axis"):
         build(str(pkg), config_path=str(path), variant="bad")
+
+
+# ----------------------------------------------------------- gazebo sensors
+def _sensor_setup():
+    from sw2robot.exporter.model import build_model
+    from sw2robot.exporter.variant import build_variant, expanded_model
+
+    graph = make_coordinate_frame_graph()
+    normal = build_model(graph, config=CONFIG)
+    expanded = expanded_model(graph, CONFIG)
+    model, plan = build_variant(graph, CONFIG, "servo", model=expanded)
+    return normal, expanded, plan, model
+
+
+def test_imu_on_a_folded_link_moves_onto_the_variant_link():
+    import numpy as np
+
+    from sw2robot.exporter.variant import (
+        _pose_matrix,
+        link_frames,
+        variant_gz_sensors,
+    )
+
+    normal, expanded, plan, model = _sensor_setup()
+    own = [0.0, 0.01, 0.0, 0.0, 0.3, 0.0]
+    entries = [{"name": "horn_imu", "type": "imu", "link": "servo_1__horn_1",
+                "pose": own},
+               {"name": "plate_imu", "type": "imu", "link": "base_link"}]
+    moved, kept = variant_gz_sensors(entries, normal, expanded, plan, model)
+    assert kept == entries[1]
+    assert (moved["name"], moved["link"]) == ("horn_imu", "servo_1")
+    world = link_frames(normal)["servo_1__horn_1"] \
+        @ _pose_matrix(own[:3], own[3:])
+    np.testing.assert_allclose(
+        plan.frames["servo_1"] @ _pose_matrix(moved["pose"][:3],
+                                              moved["pose"][3:]),
+        world, atol=1e-9)
+
+
+def test_contact_sensor_without_a_collision_fails_by_name():
+    from sw2robot.exporter.variant import variant_gz_sensors
+
+    normal, expanded, plan, model = _sensor_setup()
+    with pytest.raises(VariantError, match=r"'horn_contact'.*no collision"):
+        variant_gz_sensors([{"name": "horn_contact", "type": "contact",
+                             "link": "servo_1__horn_1"}],
+                           normal, expanded, plan, model)
+
+
+@pytest.mark.parametrize("entry, message", [
+    ({"pose": [0, 0, 0]}, "pose must be"),
+    ({"pose": ["a"] * 6}, "pose must be numbers"),
+    ({"collisions": ["c"]}, "contact sensor only"),
+    ({"type": "contact", "collisions": []}, "list of collision names"),
+])
+def test_sensor_placement_is_validated(entry, message):
+    from sw2robot.exporter.ros_export import gz_sensors_from_config
+
+    with pytest.raises(ValueError, match=message):
+        gz_sensors_from_config([{"name": "s", "type": "imu", "link": "l",
+                                 **entry}])
+
+
+def test_contact_sensor_collisions_must_be_on_the_link():
+    from skrobot.urdf.ros_config import GzSensor
+
+    from sw2robot.exporter.ros_export import _gz_sensor_elements
+
+    urdf = ('<robot name="r"><link name="a"><collision name="x">'
+            '<geometry><box size="1 1 1"/></geometry></collision></link>'
+            '</robot>')
+    sensor = GzSensor(name="touch", type="contact", link="a")
+    with pytest.raises(ValueError, match=r"'touch'.*none of them"):
+        _gz_sensor_elements(urdf, [sensor],
+                            {"touch": {"pose": None, "collisions": ["y"]}})
+    gazebo = _gz_sensor_elements(
+        urdf, [sensor], {"touch": {"pose": [1, 2, 3, 0, 0, 0],
+                                   "collisions": ["x"]}})[0]
+    assert gazebo.find("sensor/pose").text == "1 2 3 0 0 0"
+    assert [c.text for c in gazebo.iter("collision")] == [
+        "${prefix}a_fixed_joint_lump__x_collision"]

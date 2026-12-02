@@ -439,6 +439,10 @@ class Component:
     # part is not real, so there is no honest mass to keep.
     # (config `frame_only:` / the editor's per-link checkbox)
     frame_only: bool = False
+    # a ``name`` for this link's <collision> elements: set on the parts of a
+    # build variant's link, so each folded collision still says which part it
+    # came from (a Gazebo contact sensor on that part selects them by it)
+    collision_name: str | None = None
 
 
 @dataclass

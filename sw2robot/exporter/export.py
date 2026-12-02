@@ -949,7 +949,7 @@ def _build_variant(pkg_dir, graph, config, name, urdf_kwargs, package_opts,
                    base_hint=None, exclude=None):
     """Write variant ``name`` as ``urdf/<robot>_<name>.urdf`` (+ packages)."""
     from .ros_export import gz_sensors_from_config
-    from .variant import build_variant, expanded_model
+    from .variant import build_variant, expanded_model, variant_gz_sensors
 
     print(f"[build] variant {name!r} from the expanded model ...")
     expanded = expanded_model(graph, config, base_hint=base_hint,
@@ -964,11 +964,18 @@ def _build_variant(pkg_dir, graph, config, name, urdf_kwargs, package_opts,
     stem = f"{graph.robot_name}_{name}"
     urdf_path = os.path.join(pkg_dir, "urdf", stem + ".urdf")
     mass_only = write_urdf(model, urdf_path, **urdf_kwargs)
-    sensors = (config.get("gazebo_sensors")
-               if isinstance(config, dict) else None) or []
+    cfg = config if isinstance(config, dict) else {}
+    sensors = cfg.get("gazebo_sensors") or []
+    if sensors:
+        normal = build_model(graph, base_hint=base_hint, config=config,
+                             exclude=exclude,
+                             meshes_dir=os.path.join(pkg_dir, "meshes"))
+        sensors = variant_gz_sensors(sensors, normal, expanded, plan, model,
+                                     cfg.get("link_names"))
     gz_sensors_from_config(sensors)
+    closures = _loop_closures_cfg(model, cfg.get("joint_names") or {}) or {}
     desc_dir, isaac_dir, mjcf_dir = _write_packages(
-        pkg_dir, stem, config, {}, mass_only=mass_only,
+        pkg_dir, stem, config, closures, mass_only=mass_only,
         gazebo_sensors=sensors, **package_opts)
     print(f"\nDONE. Variant {name!r} of {pkg_dir}")
     print(f"  URDF:   {urdf_path}")

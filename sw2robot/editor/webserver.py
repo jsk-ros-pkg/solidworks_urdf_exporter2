@@ -1110,15 +1110,18 @@ def _variant_export_params(pkg_dir, urdf_rel, robot_name, params):
     (str, dict)
         The variant's robot name (``<robot>_<variant>``, so the package is
         named after it) and the params carrying its in-memory URDF, its
-        mass-only links, its Gazebo sensors and no loop closures.
+        mass-only links, its Gazebo sensors (re-placed onto the variant's
+        links) and its closed-loop data.
 
     Raises
     ------
     _VariantExportError
         When the variant's plan has errors: nothing is packaged.
     """
+    from sw2robot.exporter.export import _loop_closures_cfg
     from sw2robot.exporter.ros_export import gz_sensors_from_config
     from sw2robot.exporter.state import GraphState
+    from sw2robot.exporter.variant import variant_gz_sensors
 
     name = params.get("variant") or ""
     if not name:
@@ -1137,10 +1140,20 @@ def _variant_export_params(pkg_dir, urdf_rel, robot_name, params):
         raise _VariantExportError(
             f"variant {preview['name']!r} cannot be exported: "
             + "; ".join(errors), preview["payload"]["validation"])
+    cfg = preview["config"]
+    closures = _loop_closures_cfg(preview["model"],
+                                  cfg.get("joint_names") or {}) or {}
     out = dict(params, urdf_text=preview["urdf"],
-               mass_only=set(preview["mass_only"]), loop_closures={})
+               mass_only=set(preview["mass_only"]), loop_closures=closures)
     if out.get("target") != "mujoco":
-        sensors = preview["config"].get("gazebo_sensors") or []
+        sensors = cfg.get("gazebo_sensors") or []
+        if sensors:
+            from sw2robot.exporter.model import build_model
+
+            normal = build_model(graph, config=cfg)
+            sensors = variant_gz_sensors(
+                sensors, normal, preview["expanded"], preview["plan"],
+                preview["model"], cfg.get("link_names"))
         gz_sensors_from_config(sensors)
         out["gazebo_sensors"] = sensors
     return f"{robot_name}_{preview['name']}", out

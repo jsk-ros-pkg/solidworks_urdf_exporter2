@@ -386,3 +386,63 @@ def test_new_form_wins_over_legacy_keys():
     with pytest.warns(FutureWarning, match="ignored"):
         spec = variant_spec(cfg, "collapsed", make_graph())
     assert spec.subassemblies == {}
+
+
+# ------------------------------------------------------------- closed loops
+def _loop_model(closure_links):
+    """servo-1 (case, horn) on a plate, a bracket on the horn; one closed
+    loop between the two links named."""
+    comps = [_comp("plate-1", "plate", (0, 0, 0)),
+             _comp("servo-1/case-1", "case", (0.1, 0, 0)),
+             _comp("servo-1/horn-1", "horn", (0.1, 0, 0.02)),
+             _comp("bracket-1", "bracket", (0.1, 0, 0.05))]
+    joints = [Joint("plate__case", "plate", "case", "fixed", xyz=[0.1, 0, 0]),
+              Joint("case__horn", "case", "horn", "revolute",
+                    xyz=[0, 0, 0.02], axis=[0, 0, 1], lower=-1, upper=1),
+              Joint("horn__bracket", "horn", "bracket", "revolute",
+                    xyz=[0, 0, 0.03], axis=[1, 0, 0], lower=-1, upper=1)]
+    a, b = closure_links
+    return RobotModel(
+        name="t", components=comps, joints=joints, base_link="plate",
+        loop_closures={"closures": [{"link_a": a, "link_b": b,
+                                     "point": [0.1, 0.0, 0.05],
+                                     "axis": [0.0, 1.0, 0.0]}],
+                       "dependent": ["horn__bracket"],
+                       "independent": ["case__horn"]})
+
+
+def test_loop_between_two_variant_links_is_carried():
+    model, plan = _plan({}, _loop_model(("base_link", "bracket")))
+    assert plan.ok, plan.issues
+    built = variant_model(model, plan)
+    # the hinge stays where it was (the base frame is unchanged); the servo
+    # joint the variant freezes leaves the loop's joint list
+    assert built.loop_closures == {
+        "closures": [{"link_a": "base_link", "link_b": "bracket",
+                      "point": [0.1, 0.0, 0.05], "axis": [0.0, 1.0, 0.0]}],
+        "dependent": ["horn__bracket"], "independent": []}
+
+
+def test_loop_point_follows_a_moved_base_frame():
+    graph = _graph_with_instance()
+    cfg = {"variants": {"v": {"links": {"servo_1": {
+        "origin": {"link": "horn"}}}}}}
+    model = _loop_model(("case", "bracket"))
+    model.base_link = "case"
+    model.joints[0] = Joint("case__plate", "case", "plate", "fixed",
+                            xyz=[-0.1, 0, 0])
+    plan = plan_variant(model, graph, variant_spec(cfg, "v", graph), cfg)
+    assert plan.ok, plan.issues
+    closure = variant_model(model, plan).loop_closures["closures"][0]
+    # the root link's frame moved 20 mm up onto the horn: the hinge point,
+    # fixed in the world, is 20 mm lower in it
+    assert closure["link_a"] == "base_link"
+    np.testing.assert_allclose(closure["point"], [0.1, 0.0, 0.03],
+                               atol=1e-9)
+
+
+def test_loop_inside_one_variant_link_is_dropped(capsys):
+    model, plan = _plan({}, _loop_model(("case", "horn")))
+    built = variant_model(model, plan)
+    assert built.loop_closures is None
+    assert "redundant" in capsys.readouterr().out

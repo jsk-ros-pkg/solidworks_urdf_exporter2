@@ -546,7 +546,12 @@ variants:
 
 Names are the expanded model's link and joint names; `link_names:` /
 `joint_names:` renames apply to the variant's output as they do to the normal
-build's. Build one with `--variant`:
+build's. A `gazebo_sensors:` entry on a part the variant folds into a bigger
+link moves onto that link with its name, at the same place (its `pose` is
+re-expressed in the variant link's frame), and a contact sensor there reports
+only the collisions of its own part; a closed loop whose two ends become
+different variant links is carried over, one that closes inside a single
+variant link is dropped with a note (that link is rigid). Build one with `--variant`:
 
 ```bash
 python -m sw2robot.exporter.build output/<robot> --config output/<robot>/<robot>.joints.yaml \
