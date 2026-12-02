@@ -1771,6 +1771,87 @@ def _set_top_level_block(txt, key, block):
     return txt[:start] + block + rest
 
 
+# ---- per-link collision geometry (`collision:`, see exporter.collision) ----
+def _collision_block_yaml(raw):
+    """The top-level ``collision:`` block for the mapping ``raw`` (None when
+    it is empty), number lists (xyz / rpy / size) in flow style."""
+    import yaml as _yaml
+
+    from sw2robot.exporter.collision import COLLISION_KEY
+
+    if not raw:
+        return None
+
+    class _Dumper(_yaml.SafeDumper):
+        pass
+
+    def _list(dumper, data):
+        flow = all(isinstance(v, (int, float)) and not isinstance(v, bool)
+                   for v in data)
+        return dumper.represent_sequence("tag:yaml.org,2002:seq", data,
+                                         flow_style=flow)
+
+    _Dumper.add_representer(list, _list)
+    return _yaml.dump({COLLISION_KEY: raw}, Dumper=_Dumper, sort_keys=False,
+                      default_flow_style=False, allow_unicode=True)
+
+
+def _collision_display_names(txt):
+    """``{config key -> URDF link name}`` for the joint config ``txt``: the
+    inverse of the editor's display -> component map, else the key's safe
+    name (what the URDF writer emits for an un-renamed link)."""
+    from sw2robot.exporter.model import safe_name
+
+    inverse = _link_names_inverse(txt)
+    forward = {key: disp for disp, key in inverse.items()}
+    return lambda key: forward.get(key) or safe_name(key)
+
+
+def _collision_payload(txt):
+    """What the editor's collision panel reads: every configured link's
+    entry keyed by its URDF link name, plus the choices the panel offers."""
+    from skrobot.utils.convex_decomposition import COACD_PRESETS
+
+    from sw2robot.exporter import collision as C
+
+    cfg = _yaml_config(txt)
+    raw = cfg.get(C.COLLISION_KEY) or {}
+    specs = C.parse_collision_config(raw)
+    display = _collision_display_names(txt)
+    links = {display(key): {"key": key, "entry": spec.to_config()}
+             for key, spec in specs.items()}
+    return {"links": links, "modes": list(C.MODES),
+            "default_mode": C.DEFAULT_MODE, "combines": list(C.COMBINES),
+            "default_combine": C.DEFAULT_COMBINE,
+            "types": {k: list(v) for k, v in C.PRIMITIVE_SIZE_KEYS.items()},
+            "coacd_qualities": sorted(COACD_PRESETS)}
+
+
+def _set_link_collision_yaml(txt, link, entry, key=None):
+    """joints.yaml text with link ``link``'s ``collision:`` entry set to
+    ``entry`` (None or all-defaults removes it).
+
+    ``link`` is the URDF link name; ``key`` the config key the entry already
+    has, if any (it may be a SolidWorks name).  Returns ``(text, key,
+    normalised entry)``; CollisionConfigError for a malformed entry."""
+    from sw2robot.exporter import collision as C
+
+    cfg = _yaml_config(txt)
+    raw = dict(cfg.get(C.COLLISION_KEY) or {})
+    if not key or key not in raw:
+        key = _link_names_inverse(txt).get(link, link)
+    normal = {}
+    if entry is not None:
+        normal = C.parse_link_collision(
+            entry, f"{C.COLLISION_KEY}.{key}").to_config()
+    if normal:
+        raw[key] = normal
+    else:
+        raw.pop(key, None)
+    return (_set_top_level_block(txt, C.COLLISION_KEY,
+                                 _collision_block_yaml(raw)), key, normal)
+
+
 def _save_variant_yaml(txt, name, spec, graph, known_links=()):
     """joints.yaml text with variant ``name`` set to ``spec``.
 
@@ -4384,6 +4465,20 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             if path == "/api/recent":
                 from . import core
                 return self._send_json(core.sw_recent_assemblies())
+            if path == "/api/collision_config":
+                # per-link collision geometry (`collision:`) for the panel
+                if not cls.pkg_dir or not _cad_mode(cls.pkg_dir):
+                    return self._send_json(
+                        {"error": "collision geometry is set in a CAD "
+                                  "package's joints.yaml"}, 400)
+                name = os.path.splitext(os.path.basename(cls.urdf_rel))[0]
+                yml = os.path.join(cls.pkg_dir, name + ".joints.yaml")
+                txt = open(yml, encoding="utf-8").read() \
+                    if os.path.exists(yml) else ""
+                try:
+                    return self._send_json(_collision_payload(txt))
+                except ValueError as e:
+                    return self._send_json({"error": str(e)}, 400)
             if path == "/api/root_pose":
                 cls = type(self)
                 if not cls.pkg_dir:
@@ -5898,6 +5993,101 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                       f"applied={applied}")
                 return self._send_json({"link": link, "on": on,
                                         "applied": applied})
+            if parsed.path == "/api/set_collision":
+                # one link's `collision:` entry (mode + primitives); entry
+                # None clears it.  Validated, saved with an undo step, and
+                # rebuilt -- a build the entry breaks (a missing file, CoACD
+                # not installed) rolls the config back and says why.
+                cls = type(self)
+                n = int(self.headers.get("Content-Length", 0))
+                body = json.loads(self.rfile.read(n) or b"{}")
+                link = body.get("link")
+                if not cls.pkg_dir or not link:
+                    return self._send_json({"error": "no package/link"}, 400)
+                if not _cad_mode(cls.pkg_dir):
+                    return self._send_json(
+                        {"error": "collision geometry is set in a CAD "
+                                  "package's joints.yaml"}, 400)
+                name = os.path.splitext(os.path.basename(cls.urdf_rel))[0]
+                yml = os.path.join(cls.pkg_dir, name + ".joints.yaml")
+                if not os.path.exists(yml):
+                    return self._send_json(
+                        {"error": "joints.yaml not found"}, 400)
+                with open(yml, encoding="utf-8") as f:
+                    before = f.read()
+                try:
+                    txt, key, entry = _set_link_collision_yaml(
+                        before, link, body.get("entry"), key=body.get("key"))
+                except ValueError as e:
+                    return self._send_json({"error": str(e)}, 400)
+                if txt == before:
+                    return self._send_json({"link": link, "key": key,
+                                            "entry": entry, "changed": False})
+                _snapshot(cls.pkg_dir, yml, body.get("label")
+                          or f"collision of {link[:30]}")
+                with open(yml, "w", encoding="utf-8") as f:
+                    f.write(txt)
+                from sw2robot.exporter.export import build
+                try:
+                    build(cls.pkg_dir, config_path=yml, check_geometry=False)
+                except Exception as e:
+                    with open(yml, "w", encoding="utf-8") as f:
+                        f.write(before)
+                    _hist(cls.pkg_dir)["undo"].pop()
+                    try:
+                        build(cls.pkg_dir, config_path=yml,
+                              check_geometry=False)
+                    except Exception as e2:
+                        print(f"[sw2robot.web] set_collision: restoring the "
+                              f"previous build failed too: {e2!r}")
+                    return self._send_json(
+                        {"error": f"rebuild failed, collision of {link} not "
+                                  f"changed: {e}"}, 400)
+                print(f"[sw2robot.web] set_collision: {link} ({key}) -> {entry}")
+                return self._send_json({"link": link, "key": key,
+                                        "entry": entry, "changed": True})
+            if parsed.path == "/api/collision/fit":
+                # fit primitives to a link's mesh (or a box of it); returns
+                # them for the panel to add -- nothing is saved here
+                cls = type(self)
+                n = int(self.headers.get("Content-Length", 0))
+                body = json.loads(self.rfile.read(n) or b"{}")
+                link = body.get("link")
+                if not cls.pkg_dir or not link:
+                    return self._send_json({"error": "no package/link"}, 400)
+                import xml.etree.ElementTree as ET
+
+                from sw2robot.exporter import collision_fit as F
+                try:
+                    urdf_path = os.path.join(cls.pkg_dir, cls.urdf_rel)
+                    mesh = F.link_mesh(ET.parse(urdf_path).getroot(),
+                                       cls.pkg_dir, link)
+                    region = body.get("region")
+                    if region:
+                        mesh = F.crop_to_box(mesh, region.get("center"),
+                                             region.get("half_extents"))
+                    taken = set(body.get("taken") or [])
+                    method = body.get("method")
+                    if method == "spheres":
+                        prims = F.fit_spheres(
+                            mesh, max_error=body.get("max_error"),
+                            count=body.get("count"), taken=taken)
+                    elif method == "capsules":
+                        prims = F.fit_capsule_chain(
+                            mesh, segments=body.get("segments"),
+                            max_error=body.get("max_error"), taken=taken)
+                    else:
+                        return self._send_json(
+                            {"error": f"method must be 'spheres' or "
+                                      f"'capsules', got {method!r}"}, 400)
+                    report = F.fit_report(mesh, prims)
+                except (ValueError, TypeError) as e:
+                    return self._send_json({"error": str(e)}, 400)
+                print(f"[sw2robot.web] collision fit: {link} {method} -> "
+                      f"{len(prims)} primitive(s), {report}")
+                return self._send_json(
+                    {"link": link, "primitives": [p.to_config() for p in prims],
+                     "report": report})
             if parsed.path == "/api/set_frame_only":
                 # toggle a link's frame-only flag: the link stays in the tree
                 # (it may carry a joint axis) but exports as a BARE FRAME -- no

@@ -1,6 +1,7 @@
 import { clearBoxSelection } from './box-select.js';
 import { highlightJoint } from './bulk-edit.js';
 import { pickAxis, pickHit, pickLink } from './camera-reroot.js';
+import { collGizmoActive, collPick, collPickArmed } from './collision-edit.js';
 import { alignBtn, hovertip, portBtn, viewer } from './dom.js';
 import {
   alignOn, alignRootTo, clearFaceOverlay, faceOverlay, portOn, removePort,
@@ -271,12 +272,14 @@ function ecApplyPanelToFrame() {
 viewer.setAttribute('tabindex', '-1');
 let downAt = null;
 let ecDownOnGizmo = false;        // did this press start on a gizmo handle?
+let collDownOnGizmo = false;      // ... on the collision primitive gizmo?
 viewer.addEventListener('pointerdown', ev => {
   viewer.focus();
   downAt = [ev.clientX, ev.clientY];
   // capture it NOW: TransformControls may clear .axis/.dragging before our
   // bubbling pointerup runs, so a no-drag handle click would otherwise re-fit
   ecDownOnGizmo = !!(ecTool && (ecTool.tc.dragging || ecTool.tc.axis));
+  collDownOnGizmo = collGizmoActive();
 });
 viewer.addEventListener('pointerup', ev => {
   if (!downAt) { return; }
@@ -284,6 +287,8 @@ viewer.addEventListener('pointerup', ev => {
   downAt = null;
   if (moved > 8 || ev.button !== 0) { return; }    // it was a drag/orbit
   if (mimicState.mimicMode) { mimicPick(ev); return; }        // click = toggle a follower
+  if (collDownOnGizmo) { return; }      // a click on a primitive's gizmo handle
+  if (collPickArmed()) { collPick(ev); return; }   // the fit region's centre
   if (alignOn()) {
     const ph = pickHit(ev);
     alignBtn.classList.remove('active');

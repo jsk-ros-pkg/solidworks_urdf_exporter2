@@ -3,6 +3,7 @@ import { escAttr } from './bootstrap.js';
 import { boxSelected, clearBoxSelection } from './box-select.js';
 import { reRoot } from './camera-reroot.js';
 import { refreshCompMeta } from './capture-progress.js';
+import { mountCollisionPanel, unmountCollisionPanel } from './collision-edit.js';
 import { viewer } from './dom.js';
 import { _tintLink } from './frames.js';
 import { playRows, rows } from './joint-rows.js';
@@ -250,8 +251,20 @@ export function fillLinkInfo(name) {
         `<div class="mass-note">${t('li.mirrorHint')}</div></td></tr>`);
     }
   }
+  // collision geometry (joints.yaml `collision:`): CAD packages, links that
+  // export a shape
+  const collisionPanel = !urdfMode && !frameOnly;
+  if (collisionPanel) {
+    rowsHtml.push(`<tr><td colspan="2"><div class="cl-hd">${t('coll.title')}`
+      + `</div><div id="li_coll"></div></td></tr>`);
+  }
   const jointHtml = j ? jointPanelHtml(j, jParentLink, name) : '';
   el.innerHTML = jointHtml + `<table>${rowsHtml.join('')}</table>`;
+  if (collisionPanel) {
+    mountCollisionPanel(el.querySelector('#li_coll'), name);
+  } else {
+    unmountCollisionPanel();
+  }
   // re-insert the selection bar as the panel header (its buttons keep their
   // listeners since the element was only moved, never recreated)
   if (selbar) {
@@ -488,6 +501,7 @@ export function selectLink(linkName) {
     revealSelectedJointAxis(null);        // hide the de-selected joint's axis
     selectionState.jpSync = null;
     document.getElementById('linkinfo').style.display = 'none';
+    unmountCollisionPanel();
     viewer.redraw();
   }
 }

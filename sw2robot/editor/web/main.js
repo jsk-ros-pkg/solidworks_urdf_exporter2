@@ -26,6 +26,7 @@ import './coacd-preview.js';
 import './camera-reroot.js';
 import './face-pick.js';
 import './endcoords-gizmo.js';
+import './collision-edit.js';
 import './box-select.js';
 import './mimic.js';
 import './batch-look.js';
