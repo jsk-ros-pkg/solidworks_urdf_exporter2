@@ -1,11 +1,11 @@
 {
   "robot_name": "fingertip",
-  "source_assembly": "G:\\共有ドライブ\\KXR\\kxr-design\\designed-kxr-parts\\NejiNeji\\subasm\\fingertip.SLDASM",
+  "source_assembly": "G:\\__________________\\___\\__________\\__________________\\________\\______\\fingertip.SLDASM",
   "components": [
     {
       "name": "fingertip_back-1",
       "link_name": "fingertip_back_1",
-      "part_path": "G:\\共有ドライブ\\KXR\\kxr-design\\designed-kxr-parts\\NejiNeji\\parts\\fingertip_back.SLDPRT",
+      "part_path": "G:\\__________________\\___\\__________\\__________________\\________\\_____\\fingertip_back.SLDPRT",
       "is_subassembly": false,
       "world": [
         -1.0,
@@ -34,7 +34,7 @@
     {
       "name": "fingertip_front-2",
       "link_name": "fingertip_front_2",
-      "part_path": "G:\\共有ドライブ\\KXR\\kxr-design\\designed-kxr-parts\\NejiNeji\\parts\\fingertip_front.SLDPRT",
+      "part_path": "G:\\__________________\\___\\__________\\__________________\\________\\_____\\fingertip_front.SLDPRT",
       "is_subassembly": false,
       "world": [
         1.0,
@@ -63,7 +63,7 @@
     {
       "name": "screwlock_male_hard_jointbase_v4-1",
       "link_name": "screwlock_male_hard_jointbase_v4_1",
-      "part_path": "G:\\共有ドライブ\\KXR\\kxr-design\\designed-kxr-parts\\NejiNeji\\parts\\test_hardversion\\screwlock_male_hard_jointbase_v4.SLDPRT",
+      "part_path": "G:\\__________________\\___\\__________\\__________________\\________\\_____\\________________\\screwlock_male_hard_jointbase_v4.SLDPRT",
       "is_subassembly": false,
       "world": [
         -1.0,

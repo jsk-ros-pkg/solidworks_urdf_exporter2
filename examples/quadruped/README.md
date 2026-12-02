@@ -7,7 +7,7 @@ It has 9 links and 8 revolute joints, a hip and a knee per leg.
 
 | Path | What it is |
 | --- | --- |
-| `cad/` | the SolidWorks files (open `quadruped.SLDASM`; SolidWorks 2024 SP5+) |
+| `cad/` | the SolidWorks files (open `quadruped.SLDASM`; SolidWorks 2024 or later) |
 | `build_cad.py` | builds `cad/` from scratch over the SolidWorks API |
 | `graph.json`, `meshes/` | what `sw2urdf` extracted from `cad/` |
 | `quadruped.joints.yaml` | the joint config, edited in step 4 of the tutorial |

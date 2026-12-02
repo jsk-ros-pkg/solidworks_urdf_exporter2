@@ -22,7 +22,9 @@ streams carry:
   not masked).
 
 ``sw2robot-scrub check`` reports them; ``sw2robot-scrub clean`` writes
-copies with them masked, without SolidWorks.
+copies with them masked, without SolidWorks.  The same goes for an
+extracted ``graph.json``, which records the absolute path of the assembly
+and of every part file it read.
 
 Each local entry is the ZIP header from its version field on::
 
@@ -77,6 +79,8 @@ from dataclasses import asdict, dataclass
 MARKER = b"\x14\x00\x06\x00\x08\x00"
 LOCAL = struct.Struct("<HHIIIHH")  # time, date, crc, csize, usize, nlen, xlen
 SUFFIXES = (".sldprt", ".sldasm", ".slddrw")
+#: Extracted files that record CAD paths, picked up when a folder is given.
+GRAPH_FILES = ("graph.json",)
 MASK = "_"
 #: Install / system folders every file mentions; not personal.
 SYSTEM_PATH = re.compile(
@@ -510,6 +514,113 @@ def scan_file(path: str, terms=()) -> list[Finding]:
     return scan_entries(entries, terms)
 
 
+# ---------------------------------------------------------------- graph.json
+
+
+def _strings(node):
+    """Every string value in a parsed JSON document."""
+    if isinstance(node, str):
+        yield node
+    elif isinstance(node, dict):
+        for value in node.values():
+            yield from _strings(value)
+    elif isinstance(node, list):
+        for value in node:
+            yield from _strings(value)
+
+
+def _string_paths(text: str):
+    """The personal absolute paths inside one JSON string value."""
+    for start, end, path in _utf8_paths(text.encode("utf-8")):
+        if not SYSTEM_PATH.match(path):
+            yield start, end, path
+
+
+def _graph_masks(document, terms=()) -> dict:
+    """``{original string: masked string}`` for a parsed ``graph.json``.
+
+    Raises
+    ------
+    ValueError
+        If two different strings would become the same: ``graph.json``
+        compares part paths to find instances of one part file, so a mask
+        that merged two of them would change the robot.
+    """
+    masks = {}
+    for text in set(_strings(document)):
+        raw = text.encode("utf-8")
+        out, at = bytearray(), 0
+        for start, end, path in _string_paths(text):
+            out += raw[at:start] + _mask_bytes(
+                Span(start, end, "utf-8", "path", "absolute path", path))
+            at = end
+        new = (bytes(out) + raw[at:]).decode("utf-8")
+        for term in terms:
+            if term:
+                new = new.replace(term, MASK * len(term))
+        if new != text:
+            masks[text] = new
+    merged = {}
+    for old, new in masks.items():
+        merged.setdefault(new, set()).add(old)
+    for text in set(_strings(document)) - set(masks):
+        if text in merged:
+            merged[text].add(text)
+    clashes = {new: olds for new, olds in merged.items() if len(olds) > 1}
+    if clashes:
+        new, olds = next(iter(clashes.items()))
+        raise ValueError(f"masking would make {sorted(olds)} all read {new!r}")
+    return masks
+
+
+def scan_graph(path: str, terms=()) -> list[Finding]:
+    """Personal paths and ``terms`` in an extracted ``graph.json``.
+
+    Raises
+    ------
+    ValueError
+        If the file is not JSON.
+    """
+    with open(path, encoding="utf-8") as f:
+        document = json.load(f)
+    findings, seen = [], set()
+
+    def add(kind, name, value):
+        if (kind, value) not in seen:
+            seen.add((kind, value))
+            findings.append(Finding(kind, True, "graph.json", name, value))
+
+    for text in _strings(document):
+        for _start, _end, found in _string_paths(text):
+            folder = found.rsplit("\\", 1)[0] + "\\" if PATH_WITH_FILE.match(found) \
+                else found
+            if _masked(folder):
+                continue
+            add("path", "absolute path", found)
+            user = USER_DIR.match(found)
+            if user and user.group(1).strip(MASK):
+                add("account", "account in a path", user.group(1))
+        for term in terms:
+            if term and term in text:
+                add("name", "term", term)
+    return findings
+
+
+def clean_graph(text: str, terms=()) -> tuple[str, int]:
+    """``graph.json`` text with its personal paths masked, and how many
+    strings changed.  Paths keep their drive and file name, and the text
+    keeps its layout: only the masked characters change."""
+    masks = _graph_masks(json.loads(text), terms)
+    for old in sorted(masks, key=len, reverse=True):
+        text = text.replace(json.dumps(old, ensure_ascii=False)[1:-1],
+                            json.dumps(masks[old], ensure_ascii=False)[1:-1])
+    return text, len(masks)
+
+
+def _is_graph(path: str) -> bool:
+    return path.lower().endswith(".json")
+
+
 # ---------------------------------------------------------------- clean
 
 def _mask_bytes(span: Span) -> bytes:
@@ -607,13 +718,15 @@ def clean_blob(blob: bytes, terms=(), keep_custom: bool = False):
 # ---------------------------------------------------------------- CLI
 
 def collect(paths) -> list[str]:
-    """The SOLIDWORKS files among ``paths``, walking folders."""
+    """The SOLIDWORKS files and ``graph.json`` files among ``paths``,
+    walking folders."""
     files = []
     for path in paths:
         if os.path.isdir(path):
             for root, _, names in os.walk(path):
                 files.extend(os.path.join(root, n) for n in sorted(names)
-                             if n.lower().endswith(SUFFIXES) and not n.startswith("~$"))
+                             if (n.lower().endswith(SUFFIXES) or n in GRAPH_FILES)
+                             and not n.startswith("~$"))
         else:
             files.append(path)
     return files
@@ -632,7 +745,8 @@ def check(paths, terms=()) -> dict:
     report = {"files": [], "accounts": set(), "ok": True}
     for path in collect(paths):
         try:
-            findings = scan_file(path, terms)
+            findings = (scan_graph(path, terms) if _is_graph(path)
+                        else scan_file(path, terms))
         except (OSError, ValueError) as exc:
             report["files"].append({"file": path, "error": str(exc)})
             report["ok"] = False
@@ -669,7 +783,7 @@ def format_report(report: dict) -> str:
 def _clean_command(args) -> int:
     files = collect(args.paths)
     if not files:
-        print("no SOLIDWORKS files found", file=sys.stderr)
+        print("no SOLIDWORKS or graph.json files found", file=sys.stderr)
         return 2
     roots = [os.path.abspath(p) for p in args.paths]
     status = 0
@@ -680,6 +794,23 @@ def _clean_command(args) -> int:
             base = next((r for r in roots if os.path.abspath(path).startswith(r + os.sep)), None)
             rel = os.path.relpath(path, base) if base else os.path.basename(path)
             target = os.path.join(args.output, rel)
+        if _is_graph(path):
+            try:
+                with open(path, encoding="utf-8", newline="") as f:
+                    text, changed = clean_graph(f.read(), args.term)
+            except (OSError, ValueError) as exc:
+                print(f"{path}: NOT CLEANED: {exc}")
+                status = 1
+                continue
+            os.makedirs(os.path.dirname(os.path.abspath(target)), exist_ok=True)
+            with open(target, "w", encoding="utf-8", newline="") as f:
+                f.write(text)
+            left = [x for x in scan_graph(target, args.term) if x.personal]
+            print(f"{path} -> {target}: {changed} string(s) masked"
+                  + (f", {len(left)} finding(s) left" if left else ""))
+            if left:
+                status = 1
+            continue
         try:
             with open(path, "rb") as f:
                 blob = f.read()
@@ -726,7 +857,7 @@ def main(argv=None):
         return _clean_command(args)
     report = check(args.paths, args.term)
     if not report["files"]:
-        print("no SOLIDWORKS files found", file=sys.stderr)
+        print("no SOLIDWORKS or graph.json files found", file=sys.stderr)
         return 2
     if args.json:
         print(json.dumps({**report, "accounts": sorted(report["accounts"])},
