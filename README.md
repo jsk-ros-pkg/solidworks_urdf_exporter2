@@ -560,8 +560,12 @@ cannot be resolved -- a link entered by two joints with no `parent` or `joint`
 choice, a loop, a rotary joint whose link origin is off its axis, a name that
 is not in the model -- fails with the list of problems instead of guessing.
 In the editor, the **sub-assemblies** panel and the tree's *subassembly* mode
-show and edit a variant (pick or create one at the top of the panel), and
-**preview robot** loads the variant exactly as it is built. Configs that still
+show and edit a variant (pick or create one at the top of the panel),
+**preview robot** loads the variant exactly as it is built, and the export
+box's **robot** selector exports a variant instead of the normal robot.
+`sw2robot-web <pkg> --variant NAME` opens the editor on that variant, and the
+headless `python -m sw2robot.editor <pkg> --config <yaml> --variant NAME`
+builds and exports it. Configs that still
 carry the older top-level `subassembly_modes:` / `subassembly_*` /
 `collapsed_*` keys are read as the variant `collapsed` (with a deprecation
 warning) and saved in the new form on the next edit.
