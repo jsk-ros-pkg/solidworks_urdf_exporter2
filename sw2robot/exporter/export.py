@@ -735,21 +735,8 @@ def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
     # The working URDF KEEPS each mass-only link (geometry stripped) so it stays
     # selectable in the editor tree; only the exported package folds it away.
     mass_only_links = write_urdf(model, urdf_path, **urdf_kwargs)
-    # An SW2URDF config may bundle several loose components into ONE link;
-    # they leave the tree as fixed children, so lump exactly those back into
-    # their parent to reproduce the authored link granularity.
-    if getattr(model, "lumped_links", None):
-        import xml.etree.ElementTree as _ET
-
-        from skrobot.urdf import merge_fixed_links
-        _tree = _ET.parse(urdf_path)
-        _root = _tree.getroot()          # skrobot merges IN PLACE
-        _res = merge_fixed_links(_root, only=list(model.lumped_links))
-        _n = _res[0] if isinstance(_res, tuple) else _res
-        if _n:
-            _tree.write(urdf_path, encoding="utf-8", xml_declaration=True)
-            print(f"      SW2URDF config: lumped {_n} member link(s) into "
-                  "their configured link")
+    # (an SW2URDF config's member components, lumped into their configured
+    # link, are folded by write_urdf itself)
     # Surface parts that resolved + got a mesh but whose geometry never makes it
     # into the URDF (classic case: a sub-assembly kept as one composed mesh whose
     # 3DXML export config suppresses some children).  Best-effort: warn_dropped_

@@ -382,7 +382,11 @@ def write_urdf(model, urdf_path, ros_pkg=None, density=None,
 
     Returns the set of FINAL (emitted) link names that are mass-only -- the
     export step folds these into their fixed parent.  write_urdf owns the name
-    sanitising, so it is the authoritative source of those names."""
+    sanitising, so it is the authoritative source of those names.
+
+    ``model.lumped_links`` (component link names) are folded into their
+    fixed parents before the file is written, so the URDF has one link per
+    group of lumped components."""
     os.makedirs(os.path.dirname(urdf_path), exist_ok=True)
     link_overrides = link_overrides or {}
     joint_overrides = joint_overrides or {}
@@ -473,9 +477,34 @@ def write_urdf(model, urdf_path, ros_pkg=None, density=None,
         parts.append(_port_xml(port, rn, link_names[("port", i)],
                                joint_names[("port", i)]))
     parts.append("</robot>\n")
+    text = "\n".join(parts)
+    lumped = [rn(n) for n in getattr(model, "lumped_links", None) or []]
+    if lumped:
+        text = _fold_lumped_links(text, lumped)
+        mass_only_links -= set(lumped)
     with open(urdf_path, "w", encoding="utf-8") as f:
-        f.write("\n".join(parts))
+        f.write(text)
     return mass_only_links
+
+
+def _fold_lumped_links(text, lumped):
+    """Fold the ``lumped`` links into their fixed parents.
+
+    A model lists links in ``lumped_links`` when several of its components
+    form one link (an SW2URDF config's member components, a build variant's
+    collapsed sub-assembly).  skrobot's ``merge_fixed_links`` moves their
+    visuals and collisions into the parent and combines the inertials.
+    """
+    import xml.etree.ElementTree as ET
+
+    from skrobot.urdf import merge_fixed_links
+
+    parser = ET.XMLParser(target=ET.TreeBuilder(insert_comments=True))
+    root = ET.fromstring(text, parser=parser)
+    merge_fixed_links(root, keep_frames=False, only=lumped)
+    ET.indent(root, space="  ")
+    return ('<?xml version="1.0"?>\n'
+            + ET.tostring(root, encoding="unicode") + "\n")
 
 
 PACKAGE_XML = """<?xml version="1.0"?>
