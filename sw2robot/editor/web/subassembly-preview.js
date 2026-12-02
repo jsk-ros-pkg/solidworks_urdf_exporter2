@@ -9,11 +9,10 @@ import {
   bindSubassemblyFrameChoices, bindSubassemblyParentChoices,
   collapsedJointAxisChoicesHtml, dockPanelBelowViews, driverJointChoicesHtml,
   htmlEsc, jointTypeChoicesHtml, parentChoicesHtml,
-  subassemblyFrameChoicesHtml, subassemblyFrameSummaryHtml,
-  validationIssuesHtml, variantQuery, withVariant,
+  subassemblyFrameChoicesHtml, validationIssuesHtml, variantQuery, withVariant,
 } from './subassembly-choices.js';
 import { buildJointRows, effectiveTreeViewMode } from './tree.js';
-export function cycleBreakChoicesHtml(cycleChoices) {
+function cycleBreakChoicesHtml(cycleChoices) {
   const choices = (cycleChoices || []).filter(c =>
     (c.candidates || []).length || c.selected_source_joint);
   if (!choices.length) { return ''; }
@@ -81,30 +80,17 @@ async function setSubassemblyCycleBreakChoice(sourceJoint, previousSourceJoint, 
     if (!resp.ok || r.error) { throw new Error(r.error ?? resp.status); }
     log(t('subasm.cycleBreakSetOk', { sourceJoint: target || label }), 'ok');
     refreshHistory();
-    if (ov) {
-      await openSubassemblyPreview(ov);
-    } else {
-      document.querySelectorAll('.subasm-cycle-break-choice')
-        .forEach(x => { x.disabled = false; });
-    }
+    await openSubassemblyPreview(ov);
     if (viewer.robot && effectiveTreeViewMode() === 'subassembly') {
       buildJointRows(viewer.robot);
     }
   } catch (e) {
     log(t('subasm.cycleBreakSetFail', { e: e.message ?? e }), 'err');
-    if (ov) {
-      await openSubassemblyPreview(ov);
-    } else {
-      document.querySelectorAll('.subasm-cycle-break-choice')
-        .forEach(x => { x.disabled = false; });
-      if (viewer.robot && effectiveTreeViewMode() === 'subassembly') {
-        buildJointRows(viewer.robot);
-      }
-    }
+    await openSubassemblyPreview(ov);
   }
 }
 
-export function bindSubassemblyCycleBreakChoices(root, ov) {
+function bindSubassemblyCycleBreakChoices(root, ov) {
   root.querySelectorAll('.subasm-cycle-break-choice').forEach(sel => {
     sel.addEventListener('change', () => {
       const sourceJoint = sel.value;
@@ -292,9 +278,11 @@ export async function openSubassemblyList(ov) {
 
 export async function openSubassemblyPreview(ov, preparedPayload = null) {
   if (!viewer.robot && !packageState.currentInfo) { log(t('common.openFirst'), 'wrn'); return; }
+  if (!ov) { document.getElementById('masslist')?.remove(); }
   const owned = ov || document.getElementById('renamelist') ||
     document.createElement('div');
   owned.id = 'renamelist';
+  dockPanelBelowViews(owned);
   try {
     let r = preparedPayload;
     if (!r) {
@@ -332,7 +320,6 @@ export async function openSubassemblyPreview(ov, preparedPayload = null) {
         t('subasm.thName') + '</th><th>' + t('subasm.thLink') +
         '</th><th>' + t('subasm.thMembers') + '</th><th>' +
         t('subasm.thDropped') + '</th><th>' +
-        t('subasm.thOrigin') + '</th><th>' +
         t('subasm.thMode') + '</th></tr></thead><tbody>';
       for (const s of rows) {
         html += `<tr title="${htmlEsc(s.reason)}">` +
@@ -340,28 +327,7 @@ export async function openSubassemblyPreview(ov, preparedPayload = null) {
           `<td style="color:#cfe3ff">${htmlEsc(s.link_name)}</td>` +
           `<td>${s.member_links?.length ?? 0}</td>` +
           `<td>${s.internal_joints?.length ?? 0}</td>` +
-          `<td>${subassemblyFrameSummaryHtml(s)}</td>` +
           `<td>${subasmOverrideLabel(s.override)}</td></tr>`;
-      }
-      html += '</tbody></table>';
-    }
-    const treeRows = r.tree_rows || [];
-    if (treeRows.length) {
-      html += '<div style="font-size:13px;margin:12px 0 4px;color:#9fe0a8">' +
-        t('subasm.previewTreeTitle') + '</div>' +
-        '<table class="rntable"><thead><tr><th>' +
-        t('subasm.thTreeLink') + '</th><th>' + t('subasm.thTreeJoint') +
-        '</th><th>' + t('rename.thType') + '</th></tr></thead><tbody>';
-      for (const row of treeRows) {
-        const indent = Math.max(0, Number(row.depth || 0)) * 14;
-        const marker = row.root ? '⌂' : '·';
-        const collapsed = row.collapsed
-          ? ` <span style="color:#d6b36b">(${t('subasm.collapsedTag')})</span>`
-          : '';
-        html += `<tr><td><span style="display:inline-block;margin-left:${indent}px">` +
-          `${marker} ${htmlEsc(row.link)}${collapsed}</span></td>` +
-          `<td>${htmlEsc(row.joint || '')}</td>` +
-          `<td>${htmlEsc(row.joint_type || '')}</td></tr>`;
       }
       html += '</tbody></table>';
     }
@@ -400,6 +366,12 @@ export async function openSubassemblyPreview(ov, preparedPayload = null) {
     if (!owned.parentElement) {
       (document.getElementById('viewer').parentElement || document.body)
         .appendChild(owned);
+    }
+    // the card holds the decisions; the collapsed tree they produce is shown
+    // in the tree panel, so bring that into its sub-assembly view
+    if (treeState.treeViewMode !== 'subassembly') {
+      treeState.treeViewMode = 'subassembly';
+      if (viewer.robot) { buildJointRows(viewer.robot); }
     }
   } catch (e) {
     log(t('subasm.fail', { e: e.message ?? e }), 'err');

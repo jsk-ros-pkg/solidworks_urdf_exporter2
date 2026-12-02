@@ -78,7 +78,7 @@ export function validationIssuesHtml(validation) {
   return `<div style="border:1px solid #6b5730;background:#2b251b;` +
     `color:#f0d49a;border-radius:4px;padding:6px 8px;margin:8px 0;` +
     `font-size:11px">` +
-    `<div>${t('tree.validationTitle', { n: issues.length })}</div>` +
+    `<div>${t('subasm.validationTitle', { n: issues.length })}</div>` +
     rows + more + `</div>`;
 }
 
@@ -126,19 +126,13 @@ async function setSubassemblyParentChoice(link, parent, ov) {
     if (!resp.ok || r.error) { throw new Error(r.error ?? resp.status); }
     log(t('subasm.parentSetOk', { name, parent: label }), 'ok');
     refreshHistory();
-    if (ov) {
-      await openSubassemblyPreview(ov);
-    }
+    await openSubassemblyPreview(ov);
     if (viewer.robot && effectiveTreeViewMode() === 'subassembly') {
       buildJointRows(viewer.robot);
     }
   } catch (e) {
     log(t('subasm.parentSetFail', { e: e.message ?? e }), 'err');
-    if (ov) {
-      await openSubassemblyPreview(ov);
-    } else if (viewer.robot && effectiveTreeViewMode() === 'subassembly') {
-      buildJointRows(viewer.robot);
-    }
+    await openSubassemblyPreview(ov);
   }
 }
 
@@ -334,10 +328,6 @@ export function bindSubassemblyFrameChoices(root, frameChoices) {
       markCollapsedPreviewChoicesDirty(root, row);
     });
   });
-}
-
-export function subassemblyFrameSummaryHtml(s) {
-  return subassemblyFrameDiagnosticsHtml(s);
 }
 
 export function driverJointChoicesHtml(driverChoices) {
@@ -594,7 +584,7 @@ function setCollapsedPreviewControlsDisabled(root, disabled) {
   if (apply) { apply.disabled = disabled; }
 }
 
-export async function applyCollapsedPreviewChoices(root, ov, onApplied = null) {
+export async function applyCollapsedPreviewChoices(root, ov) {
   if (root.dataset.previewChoicesDirty !== '1') { return; }
   const choices = collapsedPreviewChoicePayload(root);
   op('collapsed_coordinate_choices', choices);
@@ -617,13 +607,8 @@ export async function applyCollapsedPreviewChoices(root, ov, onApplied = null) {
       types: result.types_applied ?? choices.types.length,
     }), 'ok');
     refreshHistory();
-    if (onApplied) {
-      await onApplied(result);
-    } else {
-      await openSubassemblyPreview(ov, result);
-    }
-    if (!onApplied && viewer.robot &&
-        effectiveTreeViewMode() === 'subassembly') {
+    await openSubassemblyPreview(ov, result);
+    if (viewer.robot && effectiveTreeViewMode() === 'subassembly') {
       buildJointRows(viewer.robot);
     }
   } catch (e) {
