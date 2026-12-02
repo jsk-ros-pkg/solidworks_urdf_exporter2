@@ -297,9 +297,9 @@ class ReferenceAxisState(BaseModel):
 
     SolidWorks exposes a reference axis as two points.  ``document_point`` is
     one point on that line and ``document_direction`` follows the direction
-    convention used by the official SolidWorks URDF Exporter.  The collapsed
-    exporter currently consumes only the direction, but retaining the point
-    keeps the extracted CAD geometry complete for future diagnostics.
+    convention used by the official SolidWorks URDF Exporter.  A build
+    variant's ``axis_reference`` takes its direction, and checks that a
+    rotary joint's link origin lies on the line through the point.
     """
     name: str
     document_point: list[float]
