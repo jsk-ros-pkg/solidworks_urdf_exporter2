@@ -96,7 +96,8 @@ def test_capsule_is_a_cylinder_and_two_end_spheres():
     shapes = urdf_shapes(prim)
     assert [s[0] for s in shapes] == ["cylinder", "sphere", "sphere"]
     axis = prim.matrix()[:3, 2]
-    ends = sorted(tuple(np.round(s[1][:3, 3], 9)) for s in shapes[1:])
+    assert all(s[2] == prim.rpy for s in shapes)
+    ends = sorted(tuple(np.round(s[1], 9)) for s in shapes[1:])
     want = sorted(tuple(np.round(np.array([1, 2, 3]) + k * 0.2 * axis, 9))
                   for k in (1, -1))
     assert ends == want

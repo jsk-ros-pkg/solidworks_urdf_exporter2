@@ -116,8 +116,9 @@ CONFIG_MARKER = "sw2robot: collision from joints.yaml"
 # mesh formats a ``file`` collision may use (the ones every export converts)
 FILE_MESH_EXTENSIONS = (".stl", ".obj", ".dae", ".glb", ".3dxml")
 
-# suffixes of the two spheres a URDF capsule is written as
-CAPSULE_CAP_SUFFIXES = ("cap_a", "cap_b")
+# a computed coordinate (a capsule's end-sphere centre) below this is
+# floating-point noise and written as exactly 0
+ORIGIN_SNAP = 1e-12
 
 
 class CollisionConfigError(ValueError):
@@ -737,34 +738,37 @@ def urdf_shapes(prim):
 
     Returns
     -------
-    list of (str, numpy.ndarray, dict)
-        ``(URDF geometry tag, 4x4 pose in the link frame, attributes)``.
-        A capsule is a cylinder plus a sphere at each end.
+    list of (str, tuple, tuple, dict)
+        ``(URDF geometry tag, xyz, rpy, attributes)``, the pose in the link
+        frame.  The primitive's own ``rpy`` is kept as written (no matrix
+        round trip, which would re-pick the angles at a gimbal lock).  A
+        capsule is a cylinder plus a sphere at each end.
     """
     from .geometry import fmt_urdf_num, fmt_urdf_vec
 
-    M = prim.matrix()
+    xyz, rpy = tuple(prim.xyz), tuple(prim.rpy)
     if prim.type == BOX:
-        return [("box", M, {"size": fmt_urdf_vec(prim.size)})]
+        return [("box", xyz, rpy, {"size": fmt_urdf_vec(prim.size)})]
     if prim.type == SPHERE:
-        return [("sphere", M, {"radius": fmt_urdf_num(prim.radius)})]
-    cyl = ("cylinder", M, {"radius": fmt_urdf_num(prim.radius),
-                           "length": fmt_urdf_num(prim.length)})
+        return [("sphere", xyz, rpy, {"radius": fmt_urdf_num(prim.radius)})]
+    cyl = ("cylinder", xyz, rpy, {"radius": fmt_urdf_num(prim.radius),
+                                  "length": fmt_urdf_num(prim.length)})
     if prim.type == CYLINDER:
         return [cyl]
     shapes = [cyl]
+    axis = prim.matrix()[:3, 2]
     for sign in (1.0, -1.0):
-        end = M.copy()
-        end[:3, 3] = M[:3, 3] + sign * 0.5 * prim.length * M[:3, 2]
-        shapes.append(("sphere", end, {"radius": fmt_urdf_num(prim.radius)}))
+        end = np.asarray(xyz) + sign * 0.5 * prim.length * axis
+        shapes.append(("sphere", tuple(float(v) for v in end), rpy,
+                       {"radius": fmt_urdf_num(prim.radius)}))
     return shapes
 
 
-def _origin_line(M, indent):
-    from .geometry import fmt_urdf_vec, matrix_to_xyz_rpy
+def _origin_line(xyz, rpy, indent):
+    from .geometry import fmt_urdf_vec
 
-    xyz, rpy = matrix_to_xyz_rpy(M)
-    return (f'{indent}<origin xyz="{fmt_urdf_vec(xyz)}" '
+    snap = [0.0 if abs(v) < ORIGIN_SNAP else float(v) for v in xyz]
+    return (f'{indent}<origin xyz="{fmt_urdf_vec(snap)}" '
             f'rpy="{fmt_urdf_vec(rpy)}"/>')
 
 
@@ -824,9 +828,9 @@ def collision_xml_lines(comp, mesh_ref, vorigin, pkg_root):
             for rel in source_mesh_refs(comp, pkg_root):
                 mesh_block(rel, marked=True)
     for prim in spec.primitives:
-        for tag, M, attrs in urdf_shapes(prim):
+        for tag, xyz, rpy, attrs in urdf_shapes(prim):
             open_tag(forced or prim.name)
-            lines.append(_origin_line(M, "      "))
+            lines.append(_origin_line(xyz, rpy, "      "))
             lines.append("      <geometry>")
             attr_text = " ".join(f'{k}="{v}"' for k, v in attrs.items())
             lines.append(f"        <{tag} {attr_text}/>")
