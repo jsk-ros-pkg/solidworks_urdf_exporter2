@@ -1153,6 +1153,8 @@
       ja: a => `${a.link} の衝突形状を保存しました` },
     'coll.saveFail': { en: a => `collision not saved: ${a.e}`,
       ja: a => `衝突形状を保存できません: ${a.e}` },
+    'coll.sourceFail': { en: a => `could not draw the collision mesh ${a.file}: ${a.e}`,
+      ja: a => `衝突メッシュ ${a.file} を表示できません: ${a.e}` },
     'coll.badNumber': { en: "enter a number in every field",
       ja: "全ての欄に数値を入れてください" },
     'ui.mergeview': { en: '🔗 merge fixed', ja: '🔗 固定リンク統合' },

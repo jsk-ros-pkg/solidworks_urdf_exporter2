@@ -21,6 +21,8 @@ export function ownLinkBox(link, out) {
   if (!link) { return out; }
   for (const c of link.children) {
     if (c.isURDFJoint || c.type === 'URDFJoint') { continue; }
+    // collision shapes and editor overlays are not the link's own geometry
+    if (c.isURDFCollider || c.userData?.sw2robotMarker) { continue; }
     if (c.isMesh && c.geometry) {
       if (!c.geometry.boundingBox) { c.geometry.computeBoundingBox(); }
       const b = c.geometry.boundingBox.clone()

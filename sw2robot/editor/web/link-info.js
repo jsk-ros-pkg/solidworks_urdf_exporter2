@@ -44,7 +44,8 @@ export function fillLinkInfo(name) {
   let tris = 0, mat = null, meshFile = null;
   (function walk(n) {
     for (const c of n.children) {
-      if (c.isURDFJoint || c.userData.sw2robotMarker) { continue; }
+      // the link's own (visual) meshes: not colliders, not editor overlays
+      if (c.isURDFJoint || c.isURDFCollider || c.userData.sw2robotMarker) { continue; }
       if (c.isMesh) {
         const idx = c.geometry.index;
         tris += (idx ? idx.count : c.geometry.attributes.position.count) / 3;

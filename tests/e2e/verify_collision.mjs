@@ -115,6 +115,23 @@ try {
       .find(c => c.isTransformControls || c.type === 'TransformControls'
                  || c.constructor?.name === 'TransformControls'));
   check('the selected primitive has a gizmo', gizmo);
+  // a drag, as TransformControls reports it: the object moves, then the
+  // drag ends -- the field follows and the pose is saved
+  await page.evaluate(() => {
+    const tc = document.getElementById('viewer').scene.children
+      .find(c => c.constructor?.name === 'TransformControls' || c.isTransformControls);
+    tc.dispatchEvent({ type: 'dragging-changed', value: true });
+    tc.object.position.z += 0.003;
+    tc.dispatchEvent({ type: 'objectChange' });
+    tc.dispatchEvent({ type: 'dragging-changed', value: false });
+  });
+  check('a gizmo drag moves the field and saves the pose', await waitFor(async () => {
+    const p = (await entry())?.primitives?.[0];
+    const field = await page.$eval('#li_coll .cl-xyz2', e => Number(e.value));
+    return p && Math.abs(p.xyz[2] - 0.003) < 1e-9 && Math.abs(field - 3) < 1e-6;
+  }), JSON.stringify((await entry())?.primitives?.[0]?.xyz));
+  await setValue('#li_coll .cl-xyz2', 0);
+  await waitFor(async () => (await entry())?.primitives?.[0]?.xyz?.[2] === 0);
   await shot('01_primitive_selected');
 
   // --- the rebuilt URDF carries it -----------------------------------------
@@ -157,6 +174,14 @@ try {
   check('URDF: the hull mesh plus the primitives', await waitFor(async () =>
     /collision\/fingertip_back_1_hull\.stl/.test(await linkXml())
     && /<collision name="cylinder_0">/.test(await linkXml())));
+  const hullDrawn = await waitFor(() => page.evaluate(l => {
+    const lo = document.getElementById('viewer').robot?.links?.[l];
+    const src = lo?.children.find(c => c.name === `collision-source:${l}`);
+    let meshes = 0;
+    src?.traverse(o => { if (o.isMesh) { meshes += 1; } });
+    return meshes > 0;
+  }, LINK));
+  check('the hull mesh is drawn as the collision source', hullDrawn);
   await shot('03_hull_plus_primitives');
 
   // --- delete one -----------------------------------------------------------

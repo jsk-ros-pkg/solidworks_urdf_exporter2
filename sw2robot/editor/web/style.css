@@ -467,7 +467,7 @@
                       gap: 3px; margin: 2px 0; color: #9aa7b3; }
   #linkinfo .cl-in { background: #15171a; color: #ddd; border: 1px solid #444;
                      border-radius: 3px; font-size: 11px; padding: 1px 3px; }
-  #linkinfo input.cl-in[type=number] { width: 52px; }
+  #linkinfo input.cl-in[type=number] { width: 60px; }
   #linkinfo input.cl-name, #linkinfo input.cl-file { width: 150px; }
   #linkinfo .cl-btn { background: #232c34; color: #cdd6df; border: 1px solid #3a4750;
                       border-radius: 3px; padding: 1px 6px; font-size: 11px;

@@ -763,6 +763,7 @@
   'coll.fitPickMiss': a => `点击未命中 ${a.link}；请重新选择区域`,
   'coll.saved': a => `已保存 ${a.link} 的碰撞`,
   'coll.saveFail': a => `碰撞未保存：${a.e}`,
+  'coll.sourceFail': a => `无法显示碰撞网格 ${a.file}：${a.e}`,
   'coll.badNumber': "请在每个字段中输入数字",
   'ui.mergeview': '🔗 合并固定',
   't.mergeview': '将固定关节的子连杆合并到其父连杆后显示机器人（每个运动体一个刚性连杆）；保留无网格的坐标系',

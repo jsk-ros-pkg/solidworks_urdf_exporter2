@@ -3,8 +3,10 @@ import { pickHit } from './camera-reroot.js';
 import { viewer } from './dom.js';
 import { refreshHistory } from './root-frame.js';
 import { op } from './session-log.js';
-import { selectionState } from './state.js';
-import { THREE, TransformControls } from './three-setup.js';
+import { packageState, selectionState } from './state.js';
+import {
+  ColladaLoader, GLTFLoader, OBJLoader, STLLoader, THREE, TransformControls,
+} from './three-setup.js';
 // ===== per-link collision geometry (joints.yaml `collision:`) ===============
 // The link panel's "Collision" section: the link's collision SOURCE (mesh /
 // hull / CoACD / a file / none) and its primitives (box, cylinder, sphere,
@@ -21,6 +23,10 @@ const MM = 1000;
 const DEG = 180 / Math.PI;
 const PRIM_COLOR = 0xff9f1a;        // orange: distinct from the red self-hit tint
 const PRIM_SELECTED_COLOR = 0x3fd0ff;
+const SOURCE_COLOR = 0x2ec4b6;      // teal: a configured hull / CoACD / file mesh
+// the comment the exporter puts in a configured <collision> (exporter.collision)
+const CONFIG_MARKER = 'sw2robot: collision from joints.yaml';
+const SOURCE_MODES = ['hull', 'coacd', 'file'];
 const PRIM_OPACITY = 0.32;
 const SPHERE_SEGMENTS = [24, 16];
 const ROUND_SEGMENTS = 24;
@@ -35,7 +41,8 @@ const DEFAULT_FIT_MAX_ERROR_MM = 2;
 const DEFAULT_REGION_RADIUS_MM = 20;
 const SNAP_TRANSLATE_M = 0.001;
 const SNAP_ROTATE_DEG = 15;
-const NUM_DIGITS = 4;
+const NUM_DIGITS = 3;
+const ROTATION_EPS = 1e-9;          // rad: below this the gizmo did not turn it
 
 export const collState = {
   data: null,            // /api/collision_config payload
@@ -45,7 +52,9 @@ export const collState = {
   sel: null,             // index of the selected primitive in draft.primitives
   tc: null,              // TransformControls of the selected primitive
   gizmoMode: 'translate',
-  groups: {},            // link -> THREE.Group drawn under the link
+  groups: {},            // link -> THREE.Group of its primitives (by index)
+  sources: {},           // link -> THREE.Group of its hull / CoACD / file mesh
+  urdfLinks: {},         // link -> its <link> element in the built URDF
   pickArmed: false,      // the next click on the link sets the fit region
   region: null,          // {center: [x, y, z] link frame (m), radius (m)}
   fit: { method: 'spheres', by: 'count', count: DEFAULT_FIT_COUNT,
@@ -119,12 +128,7 @@ function primGeometry(p) {
   }
   return g;
 }
-function primObject(p, selected) {
-  const pose = new THREE.Group();
-  pose.position.set(...(p.xyz ?? [0, 0, 0]));
-  pose.quaternion.copy(rpyToQuat(...(p.rpy ?? [0, 0, 0])));
-  const color = selected ? PRIM_SELECTED_COLOR : PRIM_COLOR;
-  const geo = primGeometry(p);
+function styled(geo, color) {
   const fill = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({
     color, transparent: true, opacity: PRIM_OPACITY, depthWrite: false }));
   fill.renderOrder = 998;
@@ -132,10 +136,64 @@ function primObject(p, selected) {
     new THREE.EdgesGeometry(geo, 30),
     new THREE.LineBasicMaterial({ color, transparent: true, opacity: 0.9 }));
   edges.renderOrder = 998;
-  pose.add(fill, edges);
+  return [fill, edges];
+}
+function primObject(p, selected) {
+  const pose = new THREE.Group();
+  pose.position.set(...(p.xyz ?? [0, 0, 0]));
+  pose.quaternion.copy(rpyToQuat(...(p.rpy ?? [0, 0, 0])));
+  pose.add(...styled(primGeometry(p),
+                     selected ? PRIM_SELECTED_COLOR : PRIM_COLOR));
   pose.userData.collPrim = p.name;
   markHelper(pose);
   return pose;
+}
+// the configured hull / CoACD / file meshes of a link, as the built URDF has
+// them (marked <collision> elements), loaded into `grp` in the source style
+function addSourceMeshes(link, grp) {
+  const urdfUrl = packageState.currentInfo?.urdf;
+  const node = collState.urdfLinks?.[link];
+  if (!urdfUrl || !node) { return; }
+  const base = new URL(urdfUrl, location.href);
+  for (const col of node.children) {
+    if (col.tagName !== 'collision') { continue; }
+    const marked = [...col.childNodes].some(n =>
+      n.nodeType === Node.COMMENT_NODE && n.textContent.includes(CONFIG_MARKER));
+    const file = col.querySelector('geometry > mesh')?.getAttribute('filename');
+    if (!marked || !file || file.includes('://')) { continue; }
+    const url = new URL(file, base).pathname + `?v=${Date.now()}`;
+    const o = col.querySelector('origin');
+    const holder = new THREE.Group();
+    const xyz = (o?.getAttribute('xyz') ?? '0 0 0').trim().split(/\s+/).map(Number);
+    const rpy = (o?.getAttribute('rpy') ?? '0 0 0').trim().split(/\s+/).map(Number);
+    holder.position.set(...xyz);
+    holder.quaternion.copy(rpyToQuat(...rpy));
+    grp.add(holder);
+    const place = obj => {
+      obj.updateMatrixWorld(true);
+      obj.traverse(m => {
+        if (!m.isMesh || !m.geometry) { return; }
+        const g = m.geometry.clone();
+        g.applyMatrix4(m.matrixWorld);
+        holder.add(...styled(g, SOURCE_COLOR));
+      });
+      markHelper(holder);
+      viewer.redraw?.();
+    };
+    const fail = e => log(t('coll.sourceFail', { file, e: e?.message ?? e }), 'wrn');
+    const lower = file.toLowerCase();
+    if (lower.endsWith('.stl')) {
+      new STLLoader().load(url, g => place(new THREE.Mesh(g)), null, fail);
+    } else if (lower.endsWith('.glb') || lower.endsWith('.gltf')) {
+      new GLTFLoader().load(url, g => place(g.scene), null, fail);
+    } else if (lower.endsWith('.3dxml')) {
+      new GLTFLoader().load(url + '&glb=1', g => place(g.scene), null, fail);
+    } else if (lower.endsWith('.dae')) {
+      new ColladaLoader().load(url, d => place(d.scene), null, fail);
+    } else if (lower.endsWith('.obj')) {
+      new OBJLoader().load(url, place, null, fail);
+    }
+  }
 }
 function disposeGroup(grp) {
   grp.parent?.remove(grp);
@@ -144,7 +202,9 @@ function disposeGroup(grp) {
 export function renderCollisionOverlay() {
   detachGizmo();
   for (const grp of Object.values(collState.groups)) { disposeGroup(grp); }
+  for (const grp of Object.values(collState.sources)) { disposeGroup(grp); }
   collState.groups = {};
+  collState.sources = {};
   const robot = viewer.robot;
   if (!robot || !collState.data) { viewer.redraw?.(); return; }
   const links = new Set(Object.keys(collState.data.links));
@@ -154,16 +214,29 @@ export function renderCollisionOverlay() {
     if (!lo) { continue; }
     const editing = link === collState.link && collState.draft;
     const entry = editing ? collState.draft : entryOf(link);
-    if (!entry.primitives?.length) { continue; }
+    const saved = entryOf(link);       // what the built URDF already carries
+    const source = SOURCE_MODES.includes(saved.mode)
+      && !(saved.primitives.length && saved.combine === 'replace');
+    if (!entry.primitives?.length && !source) { continue; }
+    const visible = collState.shown || link === collState.link;
     const grp = new THREE.Group();
     grp.name = `collision-primitives:${link}`;
     entry.primitives.forEach((p, i) => {
       grp.add(primObject(p, editing && i === collState.sel));
     });
-    grp.visible = collState.shown || link === collState.link;
+    grp.visible = visible;
     markHelper(grp);
     lo.add(grp);
     collState.groups[link] = grp;
+    if (source) {
+      const src = new THREE.Group();
+      src.name = `collision-source:${link}`;
+      src.visible = visible;
+      markHelper(src);
+      lo.add(src);
+      collState.sources[link] = src;
+      addSourceMeshes(link, src);
+    }
   }
   if (collState.sel != null && collState.link) { attachGizmo(); }
   viewer.redraw?.();
@@ -175,6 +248,23 @@ export async function refreshCollisionConfig() {
     if (!r.ok || data.error) { collState.data = null; return; }
     collState.data = data;
   } catch { collState.data = null; return; }
+  // the built URDF's <link> elements: a collision edit rebuilds the URDF
+  // without reloading the robot, so the loaded robot's own nodes are stale
+  collState.urdfLinks = {};
+  const urdfUrl = packageState.currentInfo?.urdf;
+  if (urdfUrl && Object.values(collState.data.links).some(
+    l => SOURCE_MODES.includes(l.entry?.mode))) {
+    try {
+      const text = await (await fetch(urdfUrl, { cache: 'no-store' })).text();
+      const doc = new DOMParser().parseFromString(text, 'application/xml');
+      for (const el of doc.documentElement.children) {
+        if (el.tagName === 'link') { collState.urdfLinks[el.getAttribute('name')] = el; }
+      }
+    } catch (e) { log(t('coll.sourceFail', { file: urdfUrl, e: e.message ?? e }), 'wrn'); }
+  }
+  // an edit made while this was reading is newer than what it read: keep it
+  // (the save queue re-reads once it drains)
+  if (pendingSaves > 0) { return; }
   if (collState.link) { collState.draft = entryOf(collState.link); }
   renderCollisionOverlay();
   if (collState.container?.isConnected) { renderPanel(); }
@@ -215,8 +305,11 @@ function attachGizmo() {
 }
 // the gizmo's pose (and scale) folded into the selected primitive
 function primFromObject(p, obj) {
+  // an unturned primitive keeps its angles as written (re-deriving them
+  // from the quaternion re-picks them at a gimbal lock)
+  const turned = obj.quaternion.angleTo(rpyToQuat(...p.rpy)) > ROTATION_EPS;
   const q = { ...p, xyz: obj.position.toArray().map(round),
-              rpy: quatToRpy(obj.quaternion).map(round) };
+              rpy: turned ? quatToRpy(obj.quaternion).map(round) : [...p.rpy] };
   const s = obj.scale;
   if (p.type === 'box') {
     q.size = p.size.map((v, i) => round(v * Math.abs([s.x, s.y, s.z][i])));
@@ -244,6 +337,7 @@ function commitGizmo() {
 
 // ---- save --------------------------------------------------------------------
 let saveChain = Promise.resolve();
+let pendingSaves = 0;      // saves queued or in flight
 function save(label) {
   const link = collState.link;
   const entry = cleanEntry(collState.draft);
@@ -251,7 +345,9 @@ function save(label) {
   op('setCollision', { link });
   renderCollisionOverlay();
   renderPanel();
+  pendingSaves += 1;
   saveChain = saveChain.then(async () => {
+    let failed = false;
     try {
       const resp = await fetch('/api/set_collision', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -261,9 +357,13 @@ function save(label) {
       if (r.changed) { log(t('coll.saved', { link }), 'ok'); }
       refreshHistory();
     } catch (e) {
+      failed = true;
       log(t('coll.saveFail', { e: e.message ?? e }), 'err');
     }
-    await refreshCollisionConfig();
+    pendingSaves -= 1;
+    // re-read the server's state once the queue is drained (sooner, it would
+    // put a draft the next queued edit already changed back in the panel)
+    if (pendingSaves === 0 || failed) { await refreshCollisionConfig(); }
   });
   return saveChain;
 }
@@ -433,13 +533,13 @@ function newPrimitive(type) {
   if (type === 'cylinder' || type === 'capsule') { p.length = NEW_PRIM_SIZE_M * 2; }
   return p;
 }
-function addPrimitives(list, label) {
+function addPrimitives(list, label, select = true) {
   const d = collState.draft;
   if (!d.primitives.length && d.mode !== collState.data.default_mode) {
     d.combine = 'add';            // keep the source the user already chose
   }
   d.primitives.push(...list);
-  collState.sel = d.primitives.length - 1;
+  collState.sel = select ? d.primitives.length - 1 : null;
   return save(label);
 }
 // the array copies of primitive p (p itself excluded), along a line to an
@@ -500,7 +600,8 @@ async function runFit(el) {
     log(t('coll.fitOk', { n: r.primitives.length,
                           u: (r.report.uncovered * MM).toFixed(2),
                           o: (r.report.overreach * MM).toFixed(2) }), 'ok');
-    await addPrimitives(r.primitives, `fit ${f.method} on ${collState.link}`);
+    await addPrimitives(r.primitives, `fit ${f.method} on ${collState.link}`,
+                        false);
   } catch (e) {
     log(t('coll.fitFail', { e: e.message ?? e }), 'err');
     if (report?.isConnected) { report.textContent = ''; }
