@@ -174,27 +174,30 @@ def _gz_spawn_z(files, urdf_arc, pkg):
     first contact, and one fixed to ``world`` can also swing a link into
     it, so this is skrobot's ``gz_spawn_height(any_pose=True)``: clear of
     the ground for every joint value.  The package exists only as ``files``
-    (``[(arc, bytes)]``) here, so the URDF at ``urdf_arc`` and the
-    collision meshes it names inside ``pkg`` are written to a scratch
-    directory first; geometry from other packages is not measured."""
+    (``[(arc, bytes)]``) here, so the URDF at ``urdf_arc`` is measured as
+    text and its collision meshes are read from ``files``; geometry from
+    other packages is not measured."""
+    import trimesh
     from skrobot.urdf.ros_config import gz_spawn_height
 
     by_arc = dict(files)
     prefix = f"package://{pkg}/"
-    needed = {urdf_arc}
-    for mesh in ET.fromstring(by_arc[urdf_arc]).iterfind(
-            "link/collision/geometry/mesh"):
-        filename = mesh.get("filename") or ""
-        if filename.startswith(prefix):
-            needed.add(f"{pkg}/{filename[len(prefix):]}")
-    with tempfile.TemporaryDirectory() as tmp:
-        for arc in needed & set(by_arc):
-            path = os.path.join(tmp, *arc.split("/"))
-            os.makedirs(os.path.dirname(path), exist_ok=True)
-            with open(path, "wb") as f:
-                f.write(by_arc[arc])
-        return gz_spawn_height(os.path.join(tmp, *urdf_arc.split("/")),
-                               any_pose=True)
+
+    def vertices(filename):
+        if not filename.startswith(prefix):
+            return None
+        data = by_arc.get(f"{pkg}/{filename[len(prefix):]}")
+        if data is None:
+            return None
+        mesh = trimesh.load(io.BytesIO(data), force="mesh",
+                            file_type=os.path.splitext(filename)[1][1:].lower())
+        # gz_spawn_height wants metres before <mesh scale>
+        if mesh.units:
+            mesh = mesh.convert_units("meter")
+        return mesh.vertices
+
+    return gz_spawn_height(by_arc[urdf_arc].decode("utf-8"), any_pose=True,
+                           mesh_loader=vertices)
 
 
 def _with_exec_depends(package_xml, depends):
