@@ -816,6 +816,22 @@ def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
     elif os.path.exists(mside):
         os.remove(mside)
 
+    # Gazebo sensors (joint config `gazebo_sensors:`), persisted the same way
+    # for the ROS 2 export; a malformed entry fails the build here, not later
+    # in the export.  Link names are the emitted URDF link names.
+    from .ros_export import GZ_SENSORS_SIDECAR, gz_sensors_from_config
+    sensors_cfg = (config.get("gazebo_sensors")
+                   if isinstance(config, dict) else None) or []
+    gz_sensors_from_config(sensors_cfg)
+    sside = os.path.join(pkg_dir, GZ_SENSORS_SIDECAR)
+    if sensors_cfg:
+        with open(sside, "w", encoding="utf-8") as f:
+            f.write("# Gazebo sensors for the ROS 2 export (joint config "
+                    "`gazebo_sensors:`).\n")
+            _yaml.safe_dump(sensors_cfg, f, sort_keys=False)
+    elif os.path.exists(sside):
+        os.remove(sside)
+
     desc_dir = None
     if ros_pkg:
         # a standalone package next to pkg_dir (default <robot_name>_description,

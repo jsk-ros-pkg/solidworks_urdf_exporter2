@@ -321,6 +321,15 @@ jobs:
           for ver in 1 2; do
             rm -rf work && cp -r examples/fingertip work
             flag=$([ "$ver" = 2 ] && echo --ros2 || echo --ros-pkg)
+            # Gazebo sensors (ROS 2 only): an IMU on the moving link and a
+            # contact sensor on the fixed one Gazebo lumps into base_link;
+            # the ros2-gz-sim job checks both
+            if [ "$ver" = 2 ]; then
+              printf '%s\n' 'gazebo_sensors:' \
+                '  - {name: fingertip_imu, type: imu, link: fingertip_back_1}' \
+                '  - {name: front_contact, type: contact, link: fingertip_front_2}' \
+                >> work/fingertip.joints.yaml
+            fi
             python -m sw2robot.exporter.build work \
               --config work/fingertip.joints.yaml "$flag"
             # build() writes <name>_description next to the package dir (here ./)
@@ -472,7 +481,7 @@ jobs:
           colcon build
           test -f install/fingertip_description/share/fingertip_description/launch/gz_sim.launch.py
 
-      - name: headless gz sim, controllers active, joint follows a trajectory
+      - name: headless gz sim, controllers active, joint follows a trajectory, sensors publish
         shell: bash
         run: |
           set -e
@@ -506,3 +515,6 @@ jobs:
           echo "joint position after the goal: $pos"
           # simulated physics: close, not exact as with mock hardware
           python3 -c "import sys; sys.exit(abs(float('$pos') - 0.3) > 0.05)"
+          # the IMU reads gravity through the bridge, and the contact sensor
+          # names a collision Gazebo really has
+          .github/scripts/gz-sensor-check.sh "$share" fingertip_description
