@@ -131,7 +131,7 @@ def warn_dropped_geometry(pkg_dir, urdf_path, graph, tol_mm=3.0, min_frac=0.15,
               for link in root.findall("link")
               for vis in link.findall("visual")
               for me in [vis.find("geometry/mesh")] if me is not None)
-    link_mesh = {}                      # link name -> [(glb_verts, visual_origin)]
+    link_mesh = {}          # link name -> [(glb_verts, visual_origin, mesh file)]
     for link in root.findall("link"):
         items = []
         for vis in link.findall("visual"):
@@ -141,7 +141,7 @@ def warn_dropped_geometry(pkg_dir, urdf_path, graph, tol_mm=3.0, min_frac=0.15,
             fn = os.path.basename(me.get("filename") or "")
             verts = _verts(os.path.join(meshes_dir, fn))
             if verts is not None:
-                items.append((verts, _origin_mat(vis.find("origin"))))
+                items.append((verts, _origin_mat(vis.find("origin")), fn))
         if items:
             link_mesh[link.get("name")] = items
     for link in root.findall("link"):
@@ -155,7 +155,7 @@ def warn_dropped_geometry(pkg_dir, urdf_path, graph, tol_mm=3.0, min_frac=0.15,
         if ln not in L:
             continue
         W = L[ln].worldcoords().T()
-        for verts, vo in items:
+        for verts, vo, _fn in items:
             T = W @ vo
             pts.append((T[:3, :3] @ verts.T).T + T[:3, 3])
     if not pts:
@@ -164,31 +164,97 @@ def warn_dropped_geometry(pkg_dir, urdf_path, graph, tol_mm=3.0, min_frac=0.15,
     kd = cKDTree(scene)
 
     # The URDF is rooted at base_link (skrobot frame); graph worlds are in the
-    # SolidWorks world frame.  Recover the align transform from ONE present link
-    # so component placements below land in the URDF scene frame.
+    # SolidWorks world frame.  Recover the align transform from a present
+    # visual whose part is known, so component placements below land in the
+    # URDF scene frame.
     import re as _re
     def _san(s):
         return _re.sub(r"[^a-z0-9]", "", s.lower())
     dwld = graph.get("deep_worlds") or {}
-    dw_by_leaf = {_san(k.split("/")[-1]): np.array(v, float).reshape(4, 4)
-                  for k, v in dwld.items()}
-    T_align = None
+    # Which part a visual draws: the URDF names each visual's mesh after the
+    # part (or kept sub-assembly) it came from, so a file no other part uses
+    # names it, whatever the link is called.  A renamed link, a part lumped
+    # into another part's link and a `mirror_limbs:` copy (drawn from its own
+    # __mirrored file) cannot mislead that.  Identical parts share one file;
+    # among those, the link's name still picks the part, when it picks one
+    # (the same part name can recur in two sub-assemblies).
+    subassemblies = graph.get("subassemblies") or {}
+
+    def _mesh_file(key):
+        """Mesh file of the instance at ``key``, walked down its path: one
+        part name can recur in two sub-assemblies, on two different files."""
+        comps, comp = graph.get("components", []), None
+        for name in key.split("/"):
+            comp = next((c for c in comps if c.get("name") == name), None)
+            if comp is None:
+                return None
+            comps = (subassemblies.get(comp.get("part_path")) or {}).get(
+                "components", [])
+        return comp.get("mesh_file")
+
+    parts_of_file = {}                  # mesh file -> deep_worlds keys
+    for key in dwld:
+        mf = _mesh_file(key)
+        if mf:
+            parts_of_file.setdefault(
+                os.path.basename(package_path(pkg_dir, mf)), []).append(key)
+
+    # each instance's whole path and part name, sanitized once: a part can
+    # have hundreds of copies (screws), and every visual is looked up
+    sanitized = {key: (_san(key), _san(key.split("/")[-1])) for key in dwld}
+
+    def _named(sln, key, whole):
+        path, part = sanitized[key]
+        name = path if whole else part
+        return len(part) >= 6 and (sln.endswith(name) or name.endswith(sln))
+
+    def _part_drawn(ln, fn):
+        keys = parts_of_file.get(fn, [])
+        if len(keys) == 1:
+            return keys[0]
+        # identical parts: the link's name against each instance's whole path
+        # (an expanded sub-assembly's part link carries it), exactly and then
+        # as an ending, then against the part name alone
+        sln = _san(ln)
+        for match in (lambda key: sanitized[key][0] == sln,
+                      lambda key: _named(sln, key, whole=True),
+                      lambda key: _named(sln, key, whole=False)):
+            named = [key for key in keys if match(key)]
+            if len(named) == 1:
+                return named[0]
+        return None
+
+    # Every visual whose part is known proposes an alignment, and normally they
+    # all agree.  One that does not is a part whose pose the build changed (it
+    # moves a part saved off its mate axis back onto it, while graph.json
+    # keeps the saved pose) or a part taken for an identical one.  Keep the
+    # alignment the most visuals whose file names their part agree on (a
+    # name can be off by one: links renamed from 0 over parts numbered from
+    # 1), then the most visuals; on a tie, one whose link is also named after
+    # its part, then the first.
+    votes = []                  # [alignment, by file, visuals, named]
     for ln, items in link_mesh.items():
         if ln not in L:
             continue
-        key = None
-        for lk in dw_by_leaf:
-            if len(lk) >= 6 and (_san(ln).endswith(lk) or lk.endswith(_san(ln))):
-                key = lk
-                break
-        if key is None:
-            continue
-        # scene pose of this link's first mesh vs its graph world
-        W = L[ln].worldcoords().T() @ items[0][1]
-        T_align = W @ np.linalg.inv(dw_by_leaf[key])
-        break
-    if T_align is None:
-        T_align = np.eye(4)
+        for _mesh, vo, fn in items:
+            key = _part_drawn(ln, fn)
+            if key is None:
+                continue
+            # scene pose of this mesh vs its part's graph world
+            W = L[ln].worldcoords().T() @ vo
+            T = W @ np.linalg.inv(np.array(dwld[key], float).reshape(4, 4))
+            by_file = int(len(parts_of_file[fn]) == 1)
+            named = _named(_san(ln), key, whole=False)
+            for vote in votes:
+                if np.abs(T - vote[0]).max() <= 1e-3:      # 1 mm, at any origin
+                    vote[1] += by_file
+                    vote[2] += 1
+                    vote[3] = vote[3] or named
+                    break
+            else:
+                votes.append([T, by_file, 1, named])
+    T_align = (max(votes, key=lambda vote: vote[1:])[0] if votes
+               else np.eye(4))
 
     # --- every LEAF component with an exported mesh + its world -------------
     # sub-assembly roots are represented by their composed mesh OR their
