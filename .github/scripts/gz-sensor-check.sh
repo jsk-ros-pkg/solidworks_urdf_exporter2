@@ -49,7 +49,11 @@ for gazebo in ET.parse(sys.argv[1]).getroot().findall("gazebo"):
         print(sensor.findtext("topic"), gazebo.get("reference"))
 PY
 while read -r topic link; do
-  timeout 30 ros2 topic echo --once "$topic" sensor_msgs/msg/Imu > /tmp/imu.txt
+  # --no-lost-messages: otherwise a dropped message is reported on stdout
+  # ("A message was lost!!!" and tab-indented counts) and the YAML read
+  # below fails on it, depending only on timing
+  timeout 30 ros2 topic echo --once --no-lost-messages "$topic" \
+    sensor_msgs/msg/Imu > /tmp/imu.txt
   python3 - "$topic" "$link" /tmp/imu.txt <<'PY'
 import math
 import sys
