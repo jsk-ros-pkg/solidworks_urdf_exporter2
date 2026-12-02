@@ -1,0 +1,176 @@
+"""The official example assemblies of ros/solidworks_urdf_exporter, built without SolidWorks.
+
+``tests/fixtures/ros_examples/<name>`` holds what an extract of each example wrote (``graph.json``
+and the meshes) and the URDF the add-in itself exported for it (``addin.urdf``); see the README
+there.  The graphs carry the add-in's ``URDF Export Configuration (v1.4)`` payload.
+
+The tests marked ``xfail(strict=True)`` reproduce known problems: they fail today and start to
+pass (and so break the run, as a reminder to drop the mark) once the problem is fixed.
+
+- #2: the naming route only knows ``<link>_origin`` / ``base_origin``.
+- #3: the geometric route and the fallback disagree with the add-in on these examples.
+"""
+import json
+import math
+import os
+import shutil
+import xml.etree.ElementTree as ET
+
+import pytest
+
+from sw2robot.exporter.export import build
+from sw2robot.exporter.state import GraphState
+from sw2robot.exporter.sw2urdf_import import reconstruct_sw2urdf_config
+
+FIXTURES = os.path.join(os.path.dirname(__file__), "fixtures", "ros_examples")
+
+
+def _package(tmp_path, name, payload=True):
+    """A writable copy of one example; ``payload=False`` keeps the marker but drops the payload."""
+    pkg = tmp_path / name
+    shutil.copytree(os.path.join(FIXTURES, name), pkg)
+    if not payload:
+        graph_path = pkg / "graph.json"
+        graph = json.loads(graph_path.read_text(encoding="utf-8"))
+        graph["sw2urdf_config_xml"] = None
+        graph_path.write_text(json.dumps(graph), encoding="utf-8")
+    return pkg
+
+
+def _build(pkg, capsys, compat=True):
+    """Build the package; returns (log, parsed URDF root, add-in URDF root)."""
+    config = None
+    if compat:
+        config = pkg / "compat.yaml"
+        config.write_text("sw2urdf_config: sw2urdf_compat\n", encoding="utf-8")
+    capsys.readouterr()
+    build(str(pkg), config_path=str(config) if config else None)
+    log = capsys.readouterr().out
+    (urdf,) = list((pkg / "urdf").glob("*.urdf"))
+    return log, ET.parse(urdf).getroot(), ET.parse(pkg / "addin.urdf").getroot()
+
+
+def _numbers(element, attribute):
+    return [float(x) for x in element.get(attribute).split()]
+
+
+def _joints(root):
+    return {j.get("name"): j for j in root.findall("joint")}
+
+
+def _movable(root):
+    return [j.get("name") for j in root.findall("joint") if j.get("type") != "fixed"]
+
+
+def _assert_same_robot(ours, addin, tol=1e-6):
+    links = {l.get("name"): l for l in ours.findall("link")}
+    for link in addin.findall("link"):
+        mine = links[link.get("name")]
+        assert float(mine.find("inertial/mass").get("value")) == pytest.approx(
+            float(link.find("inertial/mass").get("value")), abs=1e-9)
+    joints = _joints(ours)
+    for joint in addin.findall("joint"):
+        mine = joints[joint.get("name")]
+        assert mine.get("type") == joint.get("type")
+        assert mine.find("parent").get("link") == joint.find("parent").get("link")
+        assert mine.find("child").get("link") == joint.find("child").get("link")
+        for tag, attribute in (("origin", "xyz"), ("origin", "rpy"), ("axis", "xyz")):
+            assert _numbers(mine.find(tag), attribute) == pytest.approx(
+                _numbers(joint.find(tag), attribute), abs=tol), (joint.get("name"), tag, attribute)
+
+
+# --- what works: the payload route reproduces the add-in's URDF ---------------------------------
+
+@pytest.mark.parametrize("name", ["3_DOF_ARM", "4_WHEELER"])
+def test_payload_route_reproduces_the_addin_urdf(tmp_path, capsys, name):
+    log, ours, addin = _build(_package(tmp_path, name), capsys)
+    assert "SW2URDF config: applied (payload route)" in log
+    _assert_same_robot(ours, addin)
+
+
+# --- #2: naming route --------------------------------------------------------------------------
+
+@pytest.mark.xfail(strict=True, reason="#2: the naming route only matches '<link>_origin' / "
+                   "'base_origin', the add-in writes 'Origin_global' / 'Origin_<joint>'")
+@pytest.mark.parametrize("name", ["3_DOF_ARM", "4_WHEELER", "ORIGINAL_3_DOF_ARM"])
+def test_naming_route_reads_the_addin_default_frame_names(name):
+    graph = GraphState.load(os.path.join(FIXTURES, name, "graph.json"))
+    names = {c.name for c in graph.coordinate_systems}
+    assert "Origin_global" in names or any(n.startswith("Origin_") for n in names)
+    config = reconstruct_sw2urdf_config(graph.components, graph.coordinate_systems,
+                                        graph.reference_axes, graph.edges, graph.ground)
+    assert config is not None
+
+
+# --- #3: geometric route, fallback, sub-assemblies, log -----------------------------------------
+
+@pytest.mark.xfail(strict=True, reason="#3: two instances of one part ('3_DOF_ARM_SEGMENT-1/-2') "
+                   "get the same link name and the geometric route is dropped")
+def test_geometric_route_keeps_two_instances_of_one_part_apart(tmp_path, capsys):
+    log, _ours, _addin = _build(_package(tmp_path, "3_DOF_ARM", payload=False), capsys, compat=False)
+    assert "link name collision" not in log
+    assert "SW2URDF config: applied (geometric route)" in log
+
+
+@pytest.mark.xfail(strict=True, reason="#3: identical wheels match several reference axes and "
+                   "the geometric route is dropped")
+def test_geometric_route_tells_identical_wheels_apart(tmp_path, capsys):
+    log, _ours, _addin = _build(_package(tmp_path, "4_WHEELER", payload=False), capsys, compat=False)
+    assert "matched by multiple axes" not in log
+    assert "SW2URDF config: applied (geometric route)" in log
+
+
+@pytest.mark.xfail(strict=True, reason="#3: with no usable config the base is the part most "
+                   "others attach to (a middle segment), not the part carrying 'Origin_global'")
+def test_fallback_base_is_the_part_with_the_root_frame(tmp_path, capsys):
+    log, _ours, _addin = _build(_package(tmp_path, "3_DOF_ARM", payload=False), capsys, compat=False)
+    assert "base link: c_3_DOF_ARM_BASE_1" in log
+
+
+@pytest.mark.xfail(strict=True, reason="#3: limit mates of expanded sub-assemblies are dropped, "
+                   "so joint2 / joint3 become fixed")
+def test_expanded_sub_assemblies_keep_their_joints(tmp_path, capsys):
+    log, ours, _addin = _build(_package(tmp_path, "ORIGINAL_3_DOF_ARM", payload=False), capsys,
+                               compat=False)
+    assert "SW2URDF config: applied (geometric route)" in log
+    assert "not applied" not in log
+    assert len(_movable(ours)) == 3
+
+
+@pytest.mark.xfail(strict=True, reason="#3: reference axes inside sub-assemblies "
+                   "('Primary Axis <Arm_link-2>') are not found")
+def test_reference_axes_inside_sub_assemblies_are_found(tmp_path, capsys):
+    log, ours, addin = _build(_package(tmp_path, "ORIGINAL_3_DOF_ARM"), capsys)
+    assert "SW2URDF config: applied (payload route)" in log
+    assert "is missing" not in log
+    joints = _joints(ours)
+    for joint in addin.findall("joint"):
+        # the add-in's URDF rounds to 5 significant digits
+        mine = _numbers(joints[joint.get("name")].find("axis"), "xyz")
+        assert mine == pytest.approx(_numbers(joint.find("axis"), "xyz"), abs=1e-3)
+
+
+def test_reference_axes_inside_sub_assemblies_reproduce_today(tmp_path, capsys):
+    """Pins the current behaviour behind the xfail above, so the fixture keeps reproducing it."""
+    log, ours, _addin = _build(_package(tmp_path, "ORIGINAL_3_DOF_ARM"), capsys)
+    assert "reference axis 'Primary Axis <Arm_link-2>' is missing" in log
+    axis = _numbers(_joints(ours)["joint2"].find("axis"), "xyz")
+    assert math.isclose(sum(a * a for a in axis), 1.0, abs_tol=1e-6)
+
+
+@pytest.mark.xfail(strict=True, reason="#3: the build log counts the payload route's continuous "
+                   "joints as fixed")
+def test_log_counts_continuous_joints(tmp_path, capsys):
+    log, ours, _addin = _build(_package(tmp_path, "3_DOF_ARM"), capsys)
+    assert [j.get("type") for j in ours.findall("joint")] == ["continuous"] * 3
+    assert "0 revolute, 0 prismatic, 3 fixed" not in log
+
+
+@pytest.mark.xfail(strict=True, reason="#3: every part is reported MISSING although each link's "
+                   "mesh is in the URDF")
+@pytest.mark.parametrize("name", ["3_DOF_ARM", "4_WHEELER"])
+def test_no_missing_geometry_warning_when_every_mesh_is_written(tmp_path, capsys, name):
+    log, ours, _addin = _build(_package(tmp_path, name), capsys)
+    for link in ours.findall("link"):
+        assert link.find("visual/geometry/mesh") is not None, link.get("name")
+    assert "MISSING from the URDF" not in log
