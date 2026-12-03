@@ -86,7 +86,8 @@ def server(tmp_path):
     build(str(pkg))
     httpd, port = webserver._bind_free_port(webserver._Handler, _free_port())
     httpd.daemon_threads = True
-    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    threading.Thread(target=httpd.serve_forever,
+                     kwargs={"poll_interval": 0.01}, daemon=True).start()
     base = f"http://127.0.0.1:{port}"
     try:
         with urllib.request.urlopen(f"{base}/api/open?path={pkg}") as r:

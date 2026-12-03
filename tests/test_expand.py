@@ -531,7 +531,8 @@ class _server:
         handler.root_dir = str(self.pkg)
         self.httpd, port = webserver._bind_free_port(handler, _free_port())
         self.httpd.daemon_threads = True
-        threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
+        threading.Thread(target=self.httpd.serve_forever,
+                         kwargs={"poll_interval": 0.01}, daemon=True).start()
         return f"http://127.0.0.1:{port}", self.yml
 
     def __exit__(self, *exc):

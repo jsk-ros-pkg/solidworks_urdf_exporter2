@@ -26,7 +26,8 @@ def server(tmp_path, monkeypatch):
     s.close()
     httpd, port = webserver._bind_free_port(webserver._Handler, port)
     httpd.daemon_threads = True
-    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    threading.Thread(target=httpd.serve_forever,
+                     kwargs={"poll_interval": 0.01}, daemon=True).start()
     try:
         yield f"http://127.0.0.1:{port}", webserver
     finally:
