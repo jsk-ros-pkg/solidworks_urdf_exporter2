@@ -22,7 +22,10 @@ import pytest
 
 from sw2robot.exporter.export import build
 from sw2robot.exporter.state import GraphState
-from sw2robot.exporter.sw2urdf_import import reconstruct_sw2urdf_config
+from sw2robot.exporter.sw2urdf_import import (
+    detect_sw2urdf_reference_geometry,
+    reconstruct_sw2urdf_config,
+)
 
 FIXTURES = os.path.join(os.path.dirname(__file__), "fixtures", "ros_examples")
 
@@ -101,14 +104,80 @@ def test_payload_route_reproduces_the_addin_urdf(tmp_path, capsys, name):
 
 # --- #2: naming route --------------------------------------------------------------------------
 
+# Per example: the fixed component (the add-in's base_link) and, per joint, its
+# (parent, child) components.  The joint names are the ``Axis_<joint>`` suffixes.
+_ADDIN_TREES = {
+    "3_DOF_ARM": ("3_DOF_ARM_BASE-1", {
+        "prox_joint": ("3_DOF_ARM_BASE-1", "3_DOF_ARM_SEGMENT-1"),
+        "dist_joint": ("3_DOF_ARM_SEGMENT-1", "3_DOF_ARM_SEGMENT-2"),
+        "effector_joint": ("3_DOF_ARM_SEGMENT-2", "3_DOF_ARM_END_EFFECTOR-1"),
+    }),
+    "4_WHEELER": ("4_WHEELER_CHASSIS-1", {
+        "front_right_joint": ("4_WHEELER_CHASSIS-1", "4_WHEELER_WHEEL-2"),
+        "back_right_joint": ("4_WHEELER_CHASSIS-1", "4_WHEELER_WHEEL-1"),
+        "front_left_joint": ("4_WHEELER_CHASSIS-1", "4_WHEELER_WHEEL-3"),
+        "back_left_joint": ("4_WHEELER_CHASSIS-1", "4_WHEELER_WHEEL-4"),
+    }),
+    "ORIGINAL_3_DOF_ARM": ("Arm_base-1", {
+        "joint1": ("Arm_base-1", "Arm_link-1"),
+    }),
+}
+
+
 @pytest.mark.parametrize("name", ["3_DOF_ARM", "4_WHEELER", "ORIGINAL_3_DOF_ARM"])
 def test_naming_route_reads_the_addin_default_frame_names(name):
+    """The name route needs no payload: it reads ``Origin_global`` / ``Origin_<joint>`` /
+    ``Axis_<joint>`` and rebuilds the add-in's tree from them."""
     graph = GraphState.load(os.path.join(FIXTURES, name, "graph.json"))
     names = {c.name for c in graph.coordinate_systems}
     assert "Origin_global" in names or any(n.startswith("Origin_") for n in names)
     config = reconstruct_sw2urdf_config(graph.components, graph.coordinate_systems,
                                         graph.reference_axes, graph.edges, graph.ground)
     assert config is not None
+    root, tree = _ADDIN_TREES[name]
+    assert config["root_link"] == root
+    assert {j["name"]: (j["parent"], j["child"]) for j in config["joints"]} == tree
+    assert config["links"][root]["origin_name"] == "Origin_global"
+    for joint, (_parent, child) in tree.items():
+        assert config["links"][child]["origin_name"] == f"Origin_{joint}"
+    assert detect_sw2urdf_reference_geometry(graph.components, graph.coordinate_systems,
+                                             graph.reference_axes) is True
+
+
+def _unit(v):
+    n = math.sqrt(sum(a * a for a in v))
+    return [a / n for a in v]
+
+
+@pytest.mark.parametrize("name", ["3_DOF_ARM", "4_WHEELER"])
+def test_naming_route_reproduces_the_addin_joints(tmp_path, capsys, name):
+    """Without the payload the name route places every joint where the add-in does.
+
+    Not checked: the joint type and the link names.  Without the payload they are revolute and
+    the component stems, while the add-in writes continuous and its own link names.
+    """
+    log, ours, addin = _build(_package(tmp_path, name, payload=False), capsys, compat=False)
+    lines = [line.strip() for line in log.splitlines()]
+    assert "SW2URDF config: applied" in lines
+    assert "SW2URDF config: applied (payload route)" not in log
+    assert "SW2URDF config: applied (geometric route)" not in log
+    assert "name route failed" not in log
+
+    joints = _joints(ours)
+    children = {j.find("child").get("link") for j in ours.findall("joint")}
+    (our_root,) = [l.get("name") for l in ours.findall("link") if l.get("name") not in children]
+    for joint in addin.findall("joint"):
+        jname = joint.get("name")
+        assert jname in joints, (jname, sorted(joints))
+        mine = joints[jname]
+        for attribute in ("xyz", "rpy"):
+            assert _numbers(mine.find("origin"), attribute) == pytest.approx(
+                _numbers(joint.find("origin"), attribute), abs=1e-6), (jname, attribute)
+        dot = sum(a * b for a, b in zip(_unit(_numbers(mine.find("axis"), "xyz")),
+                                        _unit(_numbers(joint.find("axis"), "xyz"))))
+        assert dot == pytest.approx(1.0, abs=1e-6), (jname, "axis")
+        addin_parent_is_root = joint.find("parent").get("link") == "base_link"
+        assert (mine.find("parent").get("link") == our_root) == addin_parent_is_root, jname
 
 
 # --- #3: geometric route, fallback, sub-assemblies, log -----------------------------------------
