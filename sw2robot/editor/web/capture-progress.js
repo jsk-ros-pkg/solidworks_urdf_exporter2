@@ -255,41 +255,70 @@ function meshTick(name, ok, detail) {
                 t('mesh.barSub'));
 }
 
-// Every glTF mesh we load arrives as a MIRROR, and has to be talked out of it.
+// glTF defaults missing metalness to 1. With no environment map, fully
+// metallic CAD parts lose their diffuse colour. Keep the existing override
+// for metalness 1 and preserve partial metalness. Use Lambert for non-metals
+// so the camera headlight does not add a white specular highlight across
+// flat faces.
 //
-// glTF's `metallicFactor` defaults to 1.0 when unspecified, and three's
-// GLTFLoader honours that -- its createDefaultMaterial() (for a primitive with
-// no material at all) is literally `MeshStandardMaterial({metalness: 1,
-// roughness: 1})`.  Our 3DXML->GLB converter writes no material on most parts
-// (98 of 101 files in a typical package) and omits metallicFactor on the rest,
-// so EVERY CAD part renders as metal.  A metal has no diffuse term: its colour
-// only shows as reflections of an environment -- and urdf-loader's viewer sets
-// up a HemisphereLight and a DirectionalLight and no envMap / scene.environment
-// at all (urdf-viewer-element.js).  So the parts are lit by a single dim, very
-// rough specular lobe and nothing else.
-//
-// Measured against three r160's own BRDF: a colour we assign as #ef002f reaches
-// the screen as #83003c, and #4463ff as #485787.  The distance between the two
-// ends of the mass ramp collapses from 219 to 129 (of 441) -- 41% of the colour
-// separation is thrown away before anything is drawn.  That is why every
-// palette looked muddy no matter how it was chosen.
-//
-// metalness === 1 is the "unspecified" sentinel AND, with no environment to
-// reflect, a degenerate value whatever the author intended -- so that exact
-// value is the one we override.  An explicit partial metalness is left alone.
-// Materials are shared with the mesh cache, so this runs once per file.
-function _unmetal(obj) {
-  obj.traverse(o => {
-    const mats = Array.isArray(o.material) ? o.material
-      : (o.material ? [o.material] : []);
-    for (const m of mats) {
-      if (m.isMeshStandardMaterial && m.metalness === 1) {
-        m.metalness = 0;
-        m.needsUpdate = true;
+// Trimesh writes CAD colour values as sRGB, although glTF base colour factors
+// and vertex colours are defined as linear. Decode only trimesh assets.
+// Process shared materials and colour attributes once before caching the
+// scene, so repeat loads clone the already-corrected appearance.
+function _unmetal(gltf) {
+  const decode = /trimesh/i.test(gltf.asset?.generator ?? '');
+  const materials = new Map();
+  const colours = new Map();
+  const decodedGeometries = new Set();
+  const rgb = new THREE.Color();
+
+  function cadMaterial(material) {
+    if (materials.has(material)) return materials.get(material);
+    if (decode) material.color?.convertSRGBToLinear();
+
+    let result = material;
+    if (material.isMeshStandardMaterial) {
+      if (material.metalness === 1) material.metalness = 0;
+      if (material.metalness === 0) {
+        result = new THREE.MeshLambertMaterial();
+        THREE.Material.prototype.copy.call(result, material);
+        result.color.copy(material.color);
+        result.map = material.map;
+        result.emissive.copy(material.emissive);
+        result.emissiveMap = material.emissiveMap;
+        result.emissiveIntensity = material.emissiveIntensity;
+        result.flatShading = material.flatShading;
       }
     }
+    materials.set(material, result);
+    return result;
+  }
+
+  gltf.scene.traverse(o => {
+    if (o.material) {
+      o.material = Array.isArray(o.material)
+        ? o.material.map(cadMaterial) : cadMaterial(o.material);
+    }
+    const geometry = o.geometry;
+    if (!decode || !geometry || decodedGeometries.has(geometry)) return;
+    decodedGeometries.add(geometry);
+    const colour = geometry.getAttribute('color');
+    if (!colour) return;
+    if (!colours.has(colour)) {
+      const values = new Float32Array(colour.count * colour.itemSize);
+      for (let i = 0; i < colour.count; i++) {
+        // Getters normalize integer components and handle interleaved data.
+        rgb.setRGB(colour.getX(i), colour.getY(i), colour.getZ(i))
+          .convertSRGBToLinear();
+        const offset = i * colour.itemSize;
+        rgb.toArray(values, offset);
+        if (colour.itemSize === 4) values[offset + 3] = colour.getW(i);
+      }
+      colours.set(colour, new THREE.BufferAttribute(values, colour.itemSize));
+    }
+    geometry.setAttribute('color', colours.get(colour));
   });
-  return obj;
+  return gltf.scene;
 }
 
 // NOTE: the element property is loadMeshFunc (NOT the loader's loadMeshCb)
@@ -322,9 +351,9 @@ viewer.loadMeshFunc = (path, manager, done) => {
   };
   if (lower.endsWith('.3dxml')) {
     const url = packageState.dropMode ? path : path + '?glb=1';
-    new GLTFLoader(manager).load(url, g => ok(_unmetal(g.scene)), null, fail);
+    new GLTFLoader(manager).load(url, g => ok(_unmetal(g)), null, fail);
   } else if (lower.endsWith('.glb') || lower.endsWith('.gltf')) {
-    new GLTFLoader(manager).load(path, g => ok(_unmetal(g.scene)), null, fail);
+    new GLTFLoader(manager).load(path, g => ok(_unmetal(g)), null, fail);
   } else if (lower.endsWith('.stl')) {
     new STLLoader(manager).load(path, geom => ok(new THREE.Mesh(geom,
       new THREE.MeshPhongMaterial({ color: 0x999999 }))), null, fail);
