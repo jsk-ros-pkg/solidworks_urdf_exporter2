@@ -7,7 +7,9 @@ there.  The graphs carry the add-in's ``URDF Export Configuration (v1.4)`` paylo
 The tests marked ``xfail(strict=True)`` reproduce known problems: they fail today and start to
 pass (and so break the run, as a reminder to drop the mark) once the problem is fixed.
 
-- #2: the naming route only knows ``<link>_origin`` / ``base_origin``.
+- #2 (default Origin_/Axis_ names handled; user mapping still open, see #36):
+  the naming route reads ``Origin_global`` /
+  ``Origin_<joint>`` with ``Axis_<joint>``, and rebuilds the joints without the payload.
 - #3: the geometric route and the fallback disagree with the add-in on these examples.
 """
 import json
@@ -25,14 +27,23 @@ from sw2robot.exporter.sw2urdf_import import reconstruct_sw2urdf_config
 FIXTURES = os.path.join(os.path.dirname(__file__), "fixtures", "ros_examples")
 
 
-def _package(tmp_path, name, payload=True):
-    """A writable copy of one example; ``payload=False`` keeps the marker but drops the payload."""
+def _package(tmp_path, name, payload=True, rename_joint_origins=False):
+    """A writable copy of one example.
+
+    ``payload=False`` keeps the marker but drops the payload.
+    ``rename_joint_origins=True`` breaks the add-in name pairs while preserving the root frame.
+    """
     pkg = tmp_path / name
     shutil.copytree(os.path.join(FIXTURES, name), pkg)
-    if not payload:
+    if not payload or rename_joint_origins:
         graph_path = pkg / "graph.json"
         graph = json.loads(graph_path.read_text(encoding="utf-8"))
-        graph["sw2urdf_config_xml"] = None
+        if not payload:
+            graph["sw2urdf_config_xml"] = None
+        if rename_joint_origins:
+            for frame in graph["coordinate_systems"]:
+                if frame["name"].startswith("Origin_") and frame["name"] != "Origin_global":
+                    frame["name"] = f"X_{frame['name']}"
         graph_path.write_text(json.dumps(graph), encoding="utf-8")
     return pkg
 
@@ -90,8 +101,6 @@ def test_payload_route_reproduces_the_addin_urdf(tmp_path, capsys, name):
 
 # --- #2: naming route --------------------------------------------------------------------------
 
-@pytest.mark.xfail(strict=True, reason="#2: the naming route only matches '<link>_origin' / "
-                   "'base_origin', the add-in writes 'Origin_global' / 'Origin_<joint>'")
 @pytest.mark.parametrize("name", ["3_DOF_ARM", "4_WHEELER", "ORIGINAL_3_DOF_ARM"])
 def test_naming_route_reads_the_addin_default_frame_names(name):
     graph = GraphState.load(os.path.join(FIXTURES, name, "graph.json"))
@@ -107,7 +116,8 @@ def test_naming_route_reads_the_addin_default_frame_names(name):
 @pytest.mark.xfail(strict=True, reason="#3: two instances of one part ('3_DOF_ARM_SEGMENT-1/-2') "
                    "get the same link name and the geometric route is dropped")
 def test_geometric_route_keeps_two_instances_of_one_part_apart(tmp_path, capsys):
-    log, _ours, _addin = _build(_package(tmp_path, "3_DOF_ARM", payload=False), capsys, compat=False)
+    pkg = _package(tmp_path, "3_DOF_ARM", payload=False, rename_joint_origins=True)
+    log, _ours, _addin = _build(pkg, capsys, compat=False)
     assert "link name collision" not in log
     assert "SW2URDF config: applied (geometric route)" in log
 
@@ -115,7 +125,8 @@ def test_geometric_route_keeps_two_instances_of_one_part_apart(tmp_path, capsys)
 @pytest.mark.xfail(strict=True, reason="#3: identical wheels match several reference axes and "
                    "the geometric route is dropped")
 def test_geometric_route_tells_identical_wheels_apart(tmp_path, capsys):
-    log, _ours, _addin = _build(_package(tmp_path, "4_WHEELER", payload=False), capsys, compat=False)
+    pkg = _package(tmp_path, "4_WHEELER", payload=False, rename_joint_origins=True)
+    log, _ours, _addin = _build(pkg, capsys, compat=False)
     assert "matched by multiple axes" not in log
     assert "SW2URDF config: applied (geometric route)" in log
 
@@ -123,15 +134,16 @@ def test_geometric_route_tells_identical_wheels_apart(tmp_path, capsys):
 @pytest.mark.xfail(strict=True, reason="#3: with no usable config the base is the part most "
                    "others attach to (a middle segment), not the part carrying 'Origin_global'")
 def test_fallback_base_is_the_part_with_the_root_frame(tmp_path, capsys):
-    log, _ours, _addin = _build(_package(tmp_path, "3_DOF_ARM", payload=False), capsys, compat=False)
+    pkg = _package(tmp_path, "3_DOF_ARM", payload=False, rename_joint_origins=True)
+    log, _ours, _addin = _build(pkg, capsys, compat=False)
     assert "base link: c_3_DOF_ARM_BASE_1" in log
 
 
 @pytest.mark.xfail(strict=True, reason="#3: limit mates of expanded sub-assemblies are dropped, "
                    "so joint2 / joint3 become fixed")
 def test_expanded_sub_assemblies_keep_their_joints(tmp_path, capsys):
-    log, ours, _addin = _build(_package(tmp_path, "ORIGINAL_3_DOF_ARM", payload=False), capsys,
-                               compat=False)
+    pkg = _package(tmp_path, "ORIGINAL_3_DOF_ARM", payload=False, rename_joint_origins=True)
+    log, ours, _addin = _build(pkg, capsys, compat=False)
     assert "SW2URDF config: applied (geometric route)" in log
     assert "not applied" not in log
     assert len(_movable(ours)) == 3
