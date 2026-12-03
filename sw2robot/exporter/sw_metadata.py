@@ -24,7 +24,21 @@ streams carry:
 ``sw2robot-scrub check`` reports them; ``sw2robot-scrub clean`` writes
 copies with them masked, without SolidWorks.  The same goes for an
 extracted ``graph.json``, which records the absolute path of the assembly
-and of every part file it read.
+and of every part file it read, and for the ``.3dxml`` meshes an extract
+writes to ``meshes/``.
+
+A ``.3dxml`` is a plain ZIP of XML files.  SolidWorks writes the Windows
+account of whoever exported it into the ``<Header><Author>`` of the root
+structure file (``SW2URDF_3DXML_AUTHOR`` at extract time replaces it; a
+mesh written without it keeps the account).  In the XML entries ``check``
+reports ``<Author>``, absolute paths and ``--term`` / account names found
+in text and attribute values (never in all-numeric ones, which is what the
+geometry is made of), and the ``<Created>`` / manifest ``<Date>`` dates;
+``clean`` masks all but the dates the same way, and rewrites the archive
+with every entry's name, order, timestamp, flags and compression method
+kept.  Entries that do not change -- the tessellated geometry, textures --
+keep their compressed bytes as they are; non-XML entries (texture images)
+are neither read nor changed.
 
 Each local entry is the ZIP header from its version field on::
 
@@ -67,11 +81,13 @@ reported, never half-cleaned.
 from __future__ import annotations
 
 import argparse
+import io
 import json
 import os
 import re
 import struct
 import sys
+import zipfile
 import zlib
 from collections import Counter
 from dataclasses import asdict, dataclass
@@ -81,6 +97,9 @@ LOCAL = struct.Struct("<HHIIIHH")  # time, date, crc, csize, usize, nlen, xlen
 SUFFIXES = (".sldprt", ".sldasm", ".slddrw")
 #: Extracted files that record CAD paths, picked up when a folder is given.
 GRAPH_FILES = ("graph.json",)
+#: Mesh archives an extract writes to ``meshes/``: plain ZIPs of XML files.
+ARCHIVE_SUFFIXES = (".3dxml",)
+NOTHING_FOUND = "no SOLIDWORKS, .3dxml or graph.json files found"
 MASK = "_"
 #: Install / system folders every file mentions; not personal.
 SYSTEM_PATH = re.compile(
@@ -465,6 +484,23 @@ def scan_entries(entries: list[Entry], terms=()) -> list[Finding]:
     """Findings in the streams of one file; see :func:`scan_file`."""
     names = sorted(people_in(entries) | {t for t in terms if t})
     customs = sorted(custom_values(entries))
+    return _findings((entry.name, stream_spans(entry.name, entry.data, names, customs))
+                     for entry in entries)
+
+
+def _findings(spans_by_stream) -> list[Finding]:
+    """Findings from ``(stream name, spans)`` pairs, each reported once.
+
+    Parameters
+    ----------
+    spans_by_stream : iterable of (str, list of Span)
+
+    Returns
+    -------
+    list of Finding
+        Masked values (all ``_``, or a path with only its drive, separators
+        and file name left) are not reported.
+    """
     findings, seen = [], set()
 
     def add(kind, personal, stream, name, value):
@@ -473,10 +509,10 @@ def scan_entries(entries: list[Entry], terms=()) -> list[Finding]:
             seen.add(key)
             findings.append(Finding(kind, personal, stream, name, value))
 
-    for entry in entries:
-        for span in stream_spans(entry.name, entry.data, names, customs):
+    for stream, spans in spans_by_stream:
+        for span in spans:
             if span.kind == "date":
-                add("date", False, entry.name, span.name, span.text)
+                add("date", False, stream, span.name, span.text)
                 continue
             if span.kind == "path":
                 text = span.text
@@ -484,16 +520,16 @@ def scan_entries(entries: list[Entry], terms=()) -> list[Finding]:
                     text = text.rsplit("\\", 1)[0] + "\\"
                 if _masked(text):
                     continue
-                add("path", True, entry.name, "absolute path", span.text)
+                add("path", True, stream, "absolute path", span.text)
                 user = USER_DIR.match(span.text)
                 if user and user.group(1).strip(MASK):
-                    add("account", True, entry.name, "account in a path",
+                    add("account", True, stream, "account in a path",
                         user.group(1))
                 continue
             if span.name == "folder" and _masked(span.text):
                 continue
             if span.text.strip(MASK + " "):
-                add(span.kind, True, entry.name, span.name, span.text)
+                add(span.kind, True, stream, span.name, span.text)
     return findings
 
 
@@ -715,17 +751,372 @@ def clean_blob(blob: bytes, terms=(), keep_custom: bool = False):
     return bytes(out), changed
 
 
+# ---------------------------------------------------------------- .3dxml
+
+ZIP_LOCAL = b"PK\x03\x04"
+ZIP_CENTRAL = b"PK\x01\x02"
+ZIP_END = b"PK\x05\x06"
+#: signature, version, flags, method, time, date, crc, csize, usize,
+#: name length, extra length
+ZIP_LOCAL_HEADER = struct.Struct("<4sHHHHHIIIHH")
+#: signature, made by, version, flags, method, time, date, crc, csize,
+#: usize, name / extra / comment length, disk, internal and external
+#: attributes, local-header offset
+ZIP_CENTRAL_HEADER = struct.Struct("<4sHHHHHHIIIHHHHHII")
+#: signature, disk, central-directory disk, records here, records,
+#: central-directory size and offset, comment length
+ZIP_END_RECORD = struct.Struct("<4sHHHHIIH")
+#: Byte offsets of the CRC-32 (sizes follow it) in a local / central header,
+#: and of the local-header offset in a central header.
+ZIP_LOCAL_CRC_AT = 14
+ZIP_CENTRAL_CRC_AT = 16
+ZIP_CENTRAL_LOCAL_AT = 42
+#: End-record offsets of the central-directory size and offset.
+ZIP_END_SIZE_AT = 12
+ZIP_END_OFFSET_AT = 16
+ZIP_STORED, ZIP_DEFLATED = 0, 8
+ZIP_FLAG_ENCRYPTED = 0x1
+ZIP_FLAG_DESCRIPTOR = 0x8
+#: Deflate level for each value of general-purpose flag bits 1-2 (APPNOTE
+#: 4.4.4: normal, maximum, fast, super fast), so a re-compressed entry asks
+#: for the effort its flags still declare.
+ZIP_DEFLATE_LEVELS = {0: 6, 1: 9, 2: 1, 3: 1}
+#: A 32-bit field at this value means the real one is in a ZIP64 record.
+ZIP64_MARK = 0xFFFFFFFF
+#: Entries of a 3DXML that are XML text and so are scanned; the rest
+#: (texture images) are left as they are.
+ARCHIVE_XML_ENTRIES = (".xml", ".3dxml", ".3drep")
+#: ``<Header>`` fields of a 3DXML entry: who exported it, and when.
+ARCHIVE_PEOPLE = {"Author": "author"}
+ARCHIVE_DATES = {"Created": "created"}
+_ARCHIVE_HEADER = re.compile(rb"<Header>.*?</Header>", re.S)
+_ARCHIVE_FIELD = re.compile(rb"<(\w+)>([^<]*)</\1>")
+_MANIFEST_DATE = re.compile(rb"<Date>([^<]*)</Date>")
+#: Text between tags and attribute values: where a name can be written.
+_XML_VALUE = re.compile(rb'>([^<]+)<|="([^"]*)"')
+#: Values made only of numbers (vertex, normal and index lists).
+_NUMERIC_VALUE = re.compile(rb"^[\s0-9eE+\-.,;\[\]]*$")
+
+
+@dataclass
+class Member:
+    """One entry of a ZIP archive (a ``.3dxml``).
+
+    Attributes
+    ----------
+    name : str
+    local : int
+        Offset of its local header.
+    central : int
+        Offset of its central-directory record.
+    flags, method : int
+        General-purpose flags and compression method.
+    packed : bytes
+        The compressed data as stored.
+    data : bytes
+        The decompressed data.
+    """
+
+    name: str
+    local: int
+    central: int
+    flags: int
+    method: int
+    packed: bytes
+    data: bytes
+
+
+def _inflate(method: int, packed: bytes) -> bytes:
+    if method == ZIP_STORED:
+        return packed
+    return zlib.decompress(packed, -15)
+
+
+def _deflate(method: int, flags: int, data: bytes) -> bytes:
+    if method == ZIP_STORED:
+        return data
+    level = ZIP_DEFLATE_LEVELS[(flags >> 1) & 0x3]
+    comp = zlib.compressobj(level, zlib.DEFLATED, -15)
+    return comp.compress(data) + comp.flush()
+
+
+def read_archive(blob: bytes) -> tuple[list[Member], int]:
+    """The entries of a ZIP archive, in central-directory order.
+
+    Parameters
+    ----------
+    blob : bytes
+        The archive.
+
+    Returns
+    -------
+    list of Member
+    int
+        Offset of the end-of-central-directory record.
+
+    Raises
+    ------
+    ValueError
+        If ``blob`` is not a single-disk ZIP of stored / deflated,
+        unencrypted entries without data descriptors or ZIP64 records, or
+        an entry does not inflate to its stated size and CRC.  Such an
+        archive is reported, never taken for a clean one.
+    """
+    end = blob.rfind(ZIP_END)
+    if end < 0 or end + ZIP_END_RECORD.size > len(blob):
+        raise ValueError("not a ZIP archive")
+    _, disk, cd_disk, here, count, _, cd_at, _ = ZIP_END_RECORD.unpack_from(blob, end)
+    if disk or cd_disk or here != count or cd_at == ZIP64_MARK:
+        raise ValueError("multi-disk or ZIP64 archives are not supported")
+    members = []
+    at = cd_at
+    for _ in range(count):
+        if blob[at:at + len(ZIP_CENTRAL)] != ZIP_CENTRAL:
+            raise ValueError(f"no central-directory record at {at}")
+        (_, _, _, flags, method, _, _, crc, packed, size, nlen, xlen, clen,
+         _, _, _, local) = ZIP_CENTRAL_HEADER.unpack_from(blob, at)
+        name = blob[at + ZIP_CENTRAL_HEADER.size:
+                    at + ZIP_CENTRAL_HEADER.size + nlen].decode("utf-8", "replace")
+        if flags & (ZIP_FLAG_ENCRYPTED | ZIP_FLAG_DESCRIPTOR):
+            raise ValueError(f"{name}: encrypted or data-descriptor entries "
+                             "are not supported")
+        if method not in (ZIP_STORED, ZIP_DEFLATED):
+            raise ValueError(f"{name}: compression method {method} is not supported")
+        if ZIP64_MARK in (packed, size, local):
+            raise ValueError(f"{name}: ZIP64 entries are not supported")
+        if blob[local:local + len(ZIP_LOCAL)] != ZIP_LOCAL:
+            raise ValueError(f"{name}: no local header at {local}")
+        lnlen, lxlen = ZIP_LOCAL_HEADER.unpack_from(blob, local)[-2:]
+        body = local + ZIP_LOCAL_HEADER.size + lnlen + lxlen
+        raw = blob[body:body + packed]
+        try:
+            data = _inflate(method, raw)
+        except zlib.error as exc:
+            raise ValueError(f"{name}: {exc}") from exc
+        if len(data) != size or zlib.crc32(data) != crc:
+            raise ValueError(f"{name}: size or CRC does not match")
+        members.append(Member(name, local, at, flags, method, raw, data))
+        at += ZIP_CENTRAL_HEADER.size + nlen + xlen + clen
+    if not members:
+        raise ValueError("empty ZIP archive")
+    return members, end
+
+
+def _is_archive_xml(name: str) -> bool:
+    return name.lower().endswith(ARCHIVE_XML_ENTRIES)
+
+
+def archive_spans(name: str, data: bytes, names=()) -> list[Span]:
+    """Every metadata span of one entry of a ``.3dxml``.
+
+    Parameters
+    ----------
+    name : str
+        The entry's name; only XML entries are scanned.
+    data : bytes
+        Its content.
+    names : iterable of str
+        People's names (and ``--term`` strings), found as UTF-8 in text and
+        attribute values that are not all-numeric -- so geometry, which is
+        numbers only, is never touched.
+
+    Returns
+    -------
+    list of Span
+        ``<Author>`` as ``property`` ``author``; ``<Created>`` and the
+        manifest's ``<Date>`` as ``date``; absolute paths; names.
+    """
+    if not _is_archive_xml(name):
+        return []
+    spans = []
+    header = _ARCHIVE_HEADER.search(data)
+    if header:
+        for m in _ARCHIVE_FIELD.finditer(header.group(0)):
+            tag = m.group(1).decode("ascii")
+            kind = ("property" if tag in ARCHIVE_PEOPLE
+                    else "date" if tag in ARCHIVE_DATES else None)
+            if kind is None:
+                continue
+            label = ARCHIVE_PEOPLE.get(tag) or ARCHIVE_DATES[tag]
+            start = header.start() + m.start(2)
+            spans.append(Span(start, start + len(m.group(2)), "utf-8", kind,
+                              label, m.group(2).decode("utf-8", "replace")))
+    if name == "Manifest.xml":
+        for m in _MANIFEST_DATE.finditer(data):
+            spans.append(Span(m.start(1), m.end(1), "utf-8", "date", "date",
+                              m.group(1).decode("utf-8", "replace")))
+    for start, end, text in _utf8_paths(data):
+        if not SYSTEM_PATH.match(text):
+            spans.append(Span(start, end, "utf-8", "path", "absolute path", text))
+    needles = [(person, person.encode("utf-8")) for person in names if person]
+    if needles:
+        for m in _XML_VALUE.finditer(data):
+            group = 1 if m.group(1) is not None else 2
+            value = m.group(group)
+            if _NUMERIC_VALUE.match(value):
+                continue
+            for person, needle in needles:
+                at = value.find(needle)
+                while at >= 0:
+                    start = m.start(group) + at
+                    spans.append(Span(start, start + len(needle), "utf-8",
+                                      "name", "name", person))
+                    at = value.find(needle, at + 1)
+    return spans
+
+
+def archive_people(members: list[Member]) -> set[str]:
+    """Names from ``<Author>`` and from ``Users\\<name>`` paths."""
+    found = set()
+    for member in members:
+        for span in archive_spans(member.name, member.data):
+            if span.kind == "property" and span.name in PEOPLE_FIELDS:
+                found.add(span.text)
+            if span.kind == "path":
+                user = USER_DIR.match(span.text)
+                if user and user.group(1).lower() not in GENERIC_ACCOUNTS:
+                    found.add(user.group(1))
+    return {n for n in found if n.strip(MASK + " ")}
+
+
+def scan_archive(blob: bytes, terms=()) -> list[Finding]:
+    """Metadata in one ``.3dxml``.
+
+    Raises
+    ------
+    ValueError
+        If the archive cannot be read (see :func:`read_archive`).
+    """
+    members, _ = read_archive(blob)
+    people = archive_people(members)
+    names = sorted(people | {t for t in terms if t})
+    findings = _findings((m.name, archive_spans(m.name, m.data, names))
+                         for m in members)
+    # an author or account is reported once as such, not again as a name
+    # each place it occurs (all of them are masked by clean_archive)
+    return [f for f in findings if not (f.kind == "name" and f.value in people)]
+
+
+def clean_archive(blob: bytes, terms=()):
+    """Masked copy of a ``.3dxml``.
+
+    Parameters
+    ----------
+    blob : bytes
+        The archive.
+    terms : iterable of str
+        Extra strings to mask (see :func:`archive_spans` for where).
+
+    Returns
+    -------
+    bytes
+        The masked archive; ``blob`` itself when nothing was found.  Entry
+        names, order, timestamps, flags and compression methods are kept,
+        and every unchanged entry keeps its compressed bytes.
+    list of str
+        Names of the entries that changed.
+
+    Raises
+    ------
+    ValueError
+        If the archive cannot be read, or the rewritten one does not read
+        back with the same entries -- nothing is returned half-cleaned.
+    """
+    members, end = read_archive(blob)
+    names = sorted(archive_people(members) | {t for t in terms if t})
+    new_data = {}
+    for member in members:
+        data = bytearray(member.data)
+        for span in archive_spans(member.name, member.data, names):
+            if span.kind == "date":
+                continue
+            new = _mask_bytes(span)
+            if len(new) != span.end - span.start:
+                raise ValueError(f"{member.name}: mask changed a length")
+            data[span.start:span.end] = new
+        if bytes(data) != member.data:
+            new_data[member.local] = bytes(data)
+    if not new_data:
+        return blob, []
+    out = _rewrite_archive(blob, members, end, new_data)
+    cleaned, _ = read_archive(out)
+    if [m.name for m in cleaned] != [m.name for m in members]:
+        raise ValueError("the masked archive does not read back")
+    with zipfile.ZipFile(io.BytesIO(out)) as check_zip:
+        bad = check_zip.testzip()
+    if bad is not None:
+        raise ValueError(f"the masked archive fails its CRC check at {bad}")
+    return out, [m.name for m in members if m.local in new_data]
+
+
+def _rewrite_archive(blob: bytes, members: list[Member], end: int,
+                     new_data: dict[int, bytes]) -> bytes:
+    """``blob`` with the entries at the local offsets in ``new_data`` replaced.
+
+    Every header is copied byte for byte; only the CRC, the sizes and the
+    offsets that the new data moves are rewritten.
+
+    Raises
+    ------
+    ValueError
+        If there are bytes before, between or after the entries that this
+        rewrite would not carry over.
+    """
+    by_local = sorted(members, key=lambda m: m.local)
+    _, _, _, _, _, cd_size, cd_at, _ = ZIP_END_RECORD.unpack_from(blob, end)
+    out = bytearray()
+    moved = {}
+    expected = 0
+    for member in by_local:
+        if member.local != expected:
+            raise ValueError(f"{member.name}: unexpected bytes before its entry")
+        lnlen, lxlen = ZIP_LOCAL_HEADER.unpack_from(blob, member.local)[-2:]
+        head_end = member.local + ZIP_LOCAL_HEADER.size + lnlen + lxlen
+        header = bytearray(blob[member.local:head_end])
+        packed = member.packed
+        if member.local in new_data:
+            data = new_data[member.local]
+            packed = _deflate(member.method, member.flags, data)
+            struct.pack_into("<III", header, ZIP_LOCAL_CRC_AT,
+                             zlib.crc32(data), len(packed), len(data))
+        moved[member.local] = (len(out), packed)
+        out += header + packed
+        expected = head_end + len(member.packed)
+    if expected != cd_at or cd_at + cd_size != end:
+        raise ValueError("unexpected bytes around the central directory")
+    new_cd_at = len(out)
+    for member in members:
+        nlen, xlen, clen = ZIP_CENTRAL_HEADER.unpack_from(blob, member.central)[10:13]
+        record = bytearray(blob[member.central:member.central
+                                + ZIP_CENTRAL_HEADER.size + nlen + xlen + clen])
+        local, packed = moved[member.local]
+        if member.local in new_data:
+            data = new_data[member.local]
+            struct.pack_into("<III", record, ZIP_CENTRAL_CRC_AT,
+                             zlib.crc32(data), len(packed), len(data))
+        struct.pack_into("<I", record, ZIP_CENTRAL_LOCAL_AT, local)
+        out += record
+    tail = bytearray(blob[end:])
+    struct.pack_into("<II", tail, ZIP_END_SIZE_AT, len(out) - new_cd_at, new_cd_at)
+    return bytes(out + tail)
+
+
+def _is_archive(path: str) -> bool:
+    return path.lower().endswith(ARCHIVE_SUFFIXES)
+
+
 # ---------------------------------------------------------------- CLI
 
 def collect(paths) -> list[str]:
-    """The SOLIDWORKS files and ``graph.json`` files among ``paths``,
-    walking folders."""
+    """The SOLIDWORKS files, ``.3dxml`` meshes and ``graph.json`` files
+    among ``paths``, walking folders."""
     files = []
     for path in paths:
         if os.path.isdir(path):
             for root, _, names in os.walk(path):
                 files.extend(os.path.join(root, n) for n in sorted(names)
-                             if (n.lower().endswith(SUFFIXES) or n in GRAPH_FILES)
+                             if (n.lower().endswith(SUFFIXES + ARCHIVE_SUFFIXES)
+                                 or n in GRAPH_FILES)
                              and not n.startswith("~$"))
         else:
             files.append(path)
@@ -745,8 +1136,13 @@ def check(paths, terms=()) -> dict:
     report = {"files": [], "accounts": set(), "ok": True}
     for path in collect(paths):
         try:
-            findings = (scan_graph(path, terms) if _is_graph(path)
-                        else scan_file(path, terms))
+            if _is_graph(path):
+                findings = scan_graph(path, terms)
+            elif _is_archive(path):
+                with open(path, "rb") as f:
+                    findings = scan_archive(f.read(), terms)
+            else:
+                findings = scan_file(path, terms)
         except (OSError, ValueError) as exc:
             report["files"].append({"file": path, "error": str(exc)})
             report["ok"] = False
@@ -783,7 +1179,7 @@ def format_report(report: dict) -> str:
 def _clean_command(args) -> int:
     files = collect(args.paths)
     if not files:
-        print("no SOLIDWORKS or graph.json files found", file=sys.stderr)
+        print(NOTHING_FOUND, file=sys.stderr)
         return 2
     roots = [os.path.abspath(p) for p in args.paths]
     status = 0
@@ -814,7 +1210,10 @@ def _clean_command(args) -> int:
         try:
             with open(path, "rb") as f:
                 blob = f.read()
-            cleaned, changed = clean_blob(blob, args.term, args.keep_custom)
+            if _is_archive(path):
+                cleaned, changed = clean_archive(blob, args.term)
+            else:
+                cleaned, changed = clean_blob(blob, args.term, args.keep_custom)
         except (OSError, ValueError) as exc:
             print(f"{path}: NOT CLEANED: {exc}")
             status = 1
@@ -822,9 +1221,12 @@ def _clean_command(args) -> int:
         os.makedirs(os.path.dirname(os.path.abspath(target)), exist_ok=True)
         with open(target, "wb") as f:
             f.write(cleaned)
-        left = [f for f in scan_entries(read_entries(cleaned), args.term) if f.personal
+        found = (scan_archive(cleaned, args.term) if _is_archive(path)
+                 else scan_entries(read_entries(cleaned), args.term))
+        left = [f for f in found if f.personal
                 and not (args.keep_custom and f.kind == "custom-property")]
-        print(f"{path} -> {target}: {len(changed)} stream(s) masked"
+        unit = "entry(ies)" if _is_archive(path) else "stream(s)"
+        print(f"{path} -> {target}: {len(changed)} {unit} masked"
               + (f", {len(left)} finding(s) left" if left else ""))
         for f in left:
             print(f"    ! {f.kind} {f.name}: {f.value}  [{f.stream}]")
@@ -857,7 +1259,7 @@ def main(argv=None):
         return _clean_command(args)
     report = check(args.paths, args.term)
     if not report["files"]:
-        print("no SOLIDWORKS or graph.json files found", file=sys.stderr)
+        print(NOTHING_FOUND, file=sys.stderr)
         return 2
     if args.json:
         print(json.dumps({**report, "accounts": sorted(report["accounts"])},
