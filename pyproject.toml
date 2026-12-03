@@ -35,7 +35,9 @@ dependencies = [
     # embreex is just an optional ray/mesh accelerator; trimesh runs without it,
     # so linux-arm64 loses nothing user-visible.  This mirrors trimesh 4.x's
     # [easy] set; keep it in sync when bumping trimesh (see release.yml arm job).
-    "trimesh>=3.9",
+    # 4.4.9 is the oldest release the test suite passes on: older ones use
+    # ndarray.ptp (gone in numpy 2) or lack Scene.to_geometry.
+    "trimesh>=4.4.9",
     "colorlog",
     "manifold3d>=2.3.0",
     "charset-normalizer",
