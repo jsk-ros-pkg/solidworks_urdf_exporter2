@@ -129,7 +129,7 @@ jobs:
           uv pip install --system ".[ui,test,coacd]"
 
       - name: Run tests
-        run: pytest -q -rs -n auto
+        run: pytest -q -rs -n auto --durations=25
 
   build-check:
     name: PyInstaller freeze (x64)
