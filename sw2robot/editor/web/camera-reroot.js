@@ -27,8 +27,8 @@ export function robotBox() {
 }
 
 // up="Z" rotates the world so URDF (x,y,z) renders as three (x, z, -y)
-const U2T = v => new THREE.Vector3(v[0], v[2], -v[1]);
-const VIEWS = {
+export const U2T = v => new THREE.Vector3(v[0], v[2], -v[1]);
+export const VIEWS = {
   front:  [1, 0, 0], back: [-1, 0, 0],
   right:  [0, 1, 0], left: [0, -1, 0],
   top:    [0, 0, 1], bottom: [0, 0, -1],
@@ -51,18 +51,22 @@ function seatModel() {
 document.getElementById('vorigin').addEventListener('click', seatModel);
 
 export function setView(name) {
+  const up = name === 'top' ? new THREE.Vector3(0, 0, -1)
+    : name === 'bottom' ? new THREE.Vector3(0, 0, 1)
+    : new THREE.Vector3(0, 1, 0);
+  setViewDir(U2T(VIEWS[name]), up);
+}
+
+export function setViewDir(dirThree, upThree) {
   const box = robotBox();
   if (!box) { return; }
   const center = box.getCenter(new THREE.Vector3());
   const diag = box.getSize(new THREE.Vector3()).length();
-  const dir = U2T(VIEWS[name]).normalize();
+  const dir = dirThree.clone().normalize();
   // distance that actually FILLS the screen: fit the extent along the
   // camera's UP axis to the vertical FOV and the extent along its RIGHT
   // axis to the horizontal FOV, plus the depth toward the camera
-  const upVec = name === 'top' ? new THREE.Vector3(0, 0, -1)
-    : name === 'bottom' ? new THREE.Vector3(0, 0, 1)
-    : new THREE.Vector3(0, 1, 0);
-  const right = new THREE.Vector3().crossVectors(dir, upVec).normalize();
+  const right = new THREE.Vector3().crossVectors(dir, upThree).normalize();
   const upOrtho = new THREE.Vector3().crossVectors(right, dir).normalize();
   let rUp = 0, rRight = 0, rPar = 0;
   const corner = new THREE.Vector3();
@@ -81,10 +85,7 @@ export function setView(name) {
   const dist = Math.max(
     Math.max(rUp / tanV, rRight / tanH) * 1.08 + rPar, 0.1);
   viewer.camera.position.copy(center.clone().add(dir.multiplyScalar(dist)));
-  // looking straight down/up: keep "front" toward the screen bottom
-  viewer.camera.up.set(0, 1, 0);
-  if (name === 'top') { viewer.camera.up.set(0, 0, -1); }
-  if (name === 'bottom') { viewer.camera.up.set(0, 0, 1); }
+  viewer.camera.up.copy(upThree);
   // small near floor so dollying right up to a small inner part doesn't clip it
   viewer.camera.near = Math.max(diag / 1000, 1e-4);
   viewer.camera.far = Math.max(diag * 100, 50);

@@ -10,10 +10,12 @@ import {
 } from './state.js';
 import { THREE } from './three-setup.js';
 // ---- RGB triads (red=X green=Y blue=Z) -----------------------------------
+export const TRIAD_COLORS = { x: 0xe53935, y: 0x43a047, z: 0x1e88e5 };
+
 export function makeTriad(len, r) {
   const triad = new THREE.Group();
-  const DIRS = [[[1, 0, 0], 0xe53935], [[0, 1, 0], 0x43a047],
-                [[0, 0, 1], 0x1e88e5]];
+  const DIRS = [[[1, 0, 0], TRIAD_COLORS.x], [[0, 1, 0], TRIAD_COLORS.y],
+                [[0, 0, 1], TRIAD_COLORS.z]];
   for (const [d, color] of DIRS) {
     const dir = new THREE.Vector3(...d);
     const mat = new THREE.MeshBasicMaterial({
