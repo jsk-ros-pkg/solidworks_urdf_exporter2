@@ -140,13 +140,16 @@ def test_coacd_on_a_cad_part(tmp_path):
         pytest.skip("fingertip example not present")
     pkg = tmp_path / "fingertip"
     shutil.copytree(EXAMPLE, pkg)
+    # the plain preset: the tighter COACD_SETTINGS add nothing this test
+    # checks (the hook test covers per-link overrides) and cost ~75 s on the
+    # Windows runner
     cfg = _configure(pkg, "fingertip", {BACK: {"mode": "coacd",
-                                               "coacd": COACD_SETTINGS}})
+                                               "coacd": {"quality": "balanced"}}})
     build(str(pkg), config_path=str(cfg))
     urdf = _parse(pkg / "urdf" / "fingertip.urdf")
     back = _link(urdf, BACK)
     parts = _collision_parts(pkg, back)
-    assert 1 <= len(parts) <= COACD_SETTINGS["max_convex_hull"]
+    assert 1 <= len(parts) <= ros_export.COACD_PRESETS["balanced"]["max_convex_hull"]
     visual = ros_export._load_mesh_metres(str(pkg / "meshes" / f"{BACK}.3dxml"))
     visual.apply_transform(urdf_origin_matrix(back.find("visual/origin")))
     lo = np.min([p.bounds[0] for p in parts], axis=0)
