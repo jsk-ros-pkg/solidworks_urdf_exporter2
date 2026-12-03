@@ -53,9 +53,13 @@ jobs:
         with:
           python-version: '3.12'
 
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v10.4.2
+        with:
+          cache-suffix: ${{ github.job }}
+
       - name: Install
         run: |
-          python -m pip install --upgrade pip
           # ui    -> skrobot (loads the exported URDF + resolves package:// meshes)
           # test  -> catkin_pkg (validates the exported package.xml)
           # coacd -> exercise the REAL convex-decomposition wheel (the smoke test
@@ -66,14 +70,14 @@ jobs:
           # step  -> build123d + python-fcl: the STEP importer
           #          (test_import_step.py) and the code-CAD path of
           #          GraphBuilder (test_graph_builder.py)
-          pip install ".[ui,test,coacd,mcp,sim,step]"
+          uv pip install --system ".[ui,test,coacd,mcp,sim,step]"
 
       - name: Run tests
         # the extras installed above must import: a broken wheel fails the
         # job instead of quietly skipping the MCP and simulation tests
         env:
           SW2ROBOT_REQUIRE_EXTRAS: mcp,mujoco,build123d,fcl
-        run: pytest -q
+        run: pytest -q -n auto
 
   # Separate (non-required) job so the cross-platform coacd/python-fcl wheels are
   # exercised on macOS without touching the required "pytest" check name above.
@@ -88,13 +92,17 @@ jobs:
         with:
           python-version: '3.12'
 
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v10.4.2
+        with:
+          cache-suffix: ${{ github.job }}
+
       - name: Install
         run: |
-          python -m pip install --upgrade pip
-          pip install ".[ui,test,coacd]"
+          uv pip install --system ".[ui,test,coacd]"
 
       - name: Run tests
-        run: pytest -q
+        run: pytest -q -n auto
 
   # Separate (non-required) job, like macOS: the Win32-only tests (named mutexes,
   # SLDWORKS.exe launch/stop in tests/test_sw_dedicated.py) are skipped on Linux
@@ -111,13 +119,17 @@ jobs:
         with:
           python-version: '3.12'
 
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v10.4.2
+        with:
+          cache-suffix: ${{ github.job }}
+
       - name: Install
         run: |
-          python -m pip install --upgrade pip
-          pip install ".[ui,test,coacd]"
+          uv pip install --system ".[ui,test,coacd]"
 
       - name: Run tests
-        run: pytest -q -rs
+        run: pytest -q -rs -n auto
 
   build-check:
     name: PyInstaller freeze (x64)
@@ -130,13 +142,17 @@ jobs:
         with:
           python-version: '3.12'
 
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v10.4.2
+        with:
+          cache-suffix: ${{ github.job }}
+
       - name: Install build dependencies
         run: |
-          python -m pip install --upgrade pip
           # the exe is the full-feature build, so install the same optional extras
           # it bundles ([ui] = skrobot/fcl, [coacd]); trimesh[easy] (core) already
           # pulls the pycollada/scipy/networkx mesh backends the freeze needs.
-          pip install ".[ui,coacd]" pyinstaller
+          uv pip install --system ".[ui,coacd]" pyinstaller
 
       - name: Freeze the web editor .exe (no release)
         run: |
@@ -157,6 +173,11 @@ jobs:
         with:
           python-version: '3.12'
 
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v10.4.2
+        with:
+          cache-suffix: ${{ github.job }}
+
       - name: Set up Node
         uses: actions/setup-node@v4
         with:
@@ -170,8 +191,7 @@ jobs:
 
       - name: Install Python dependencies
         run: |
-          python -m pip install --upgrade pip
-          pip install ".[ui]"
+          uv pip install --system ".[ui]"
 
       - name: Build the fingertip example into a URDF package
         run: |
@@ -277,6 +297,11 @@ jobs:
         with:
           python-version: '3.12'
 
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v10.4.2
+        with:
+          cache-suffix: ${{ github.job }}
+
       - name: Set up Node
         uses: actions/setup-node@v4
         with:
@@ -292,8 +317,7 @@ jobs:
         # no [ui]/mesh deps: the fixture is a box-geometry URDF (no meshes), so
         # the viewer renders it without the glb converter
         run: |
-          python -m pip install --upgrade pip
-          pip install .
+          uv pip install --system .
 
       - name: Start the web editor on the box URDF fixture (URDF-input mode)
         run: |
@@ -337,12 +361,16 @@ jobs:
         with:
           python-version: '3.12'
 
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v10.4.2
+        with:
+          cache-suffix: ${{ github.job }}
+
       - name: Install
         run: |
-          python -m pip install --upgrade pip
           # trimesh[easy] (a core dep) pulls the .dae writer (pycollada) plus the
           # scipy/networkx mesh-processing deps the converter needs.
-          pip install .
+          uv pip install --system .
 
       - name: Build ROS 1 + ROS 2 <name>_description packages from the example
         run: |

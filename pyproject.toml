@@ -114,6 +114,8 @@ step = [
 test = [
     "catkin_pkg",
     "pytest",
+    # `pytest -n auto` in CI: the suite is ~1100 independent tests
+    "pytest-xdist",
     "packaging",
     # validates graph.json against graph.schema.json (test_graph_schema.py)
     "jsonschema",

@@ -75,7 +75,8 @@ def server(_built_template, tmp_path):
     httpd, port = webserver._bind_free_port(webserver._Handler,
                                             _free_port())
     httpd.daemon_threads = True
-    t = threading.Thread(target=httpd.serve_forever, daemon=True)
+    t = threading.Thread(target=httpd.serve_forever,
+                         kwargs={"poll_interval": 0.01}, daemon=True)
     t.start()
     base = f"http://127.0.0.1:{port}"
     try:
@@ -406,7 +407,8 @@ def test_reexport_of_imported_package_urdf(tmp_path):
         '</robot>', encoding="utf-8")
 
     httpd, port = webserver._bind_free_port(webserver._Handler, _free_port())
-    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    threading.Thread(target=httpd.serve_forever,
+                     kwargs={"poll_interval": 0.01}, daemon=True).start()
     base = f"http://127.0.0.1:{port}"
     try:
         assert _get_json(base, f"/api/open?path={pkg}")["mode"] == "urdf"
@@ -433,7 +435,8 @@ def _start(pkg):
     """Start a server on `pkg`, open it, return (base, httpd)."""
     from sw2robot.editor import webserver
     httpd, port = webserver._bind_free_port(webserver._Handler, _free_port())
-    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    threading.Thread(target=httpd.serve_forever,
+                     kwargs={"poll_interval": 0.01}, daemon=True).start()
     base = f"http://127.0.0.1:{port}"
     _get_json(base, f"/api/open?path={pkg}")
     return base, httpd
@@ -713,7 +716,8 @@ def test_package_uris_rewritten_for_viewer(tmp_path):
         '</geometry></collision></link></robot>', encoding="utf-8")
 
     httpd, port = webserver._bind_free_port(webserver._Handler, _free_port())
-    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    threading.Thread(target=httpd.serve_forever,
+                     kwargs={"poll_interval": 0.01}, daemon=True).start()
     base = f"http://127.0.0.1:{port}"
     try:
         info = _get_json(base, f"/api/open?path={pkg}")
@@ -758,7 +762,8 @@ def test_external_package_uri_served_from_ros_environment(tmp_path, monkeypatch)
     monkeypatch.setenv("ROS_PACKAGE_PATH", str(tmp_path / "src"))
 
     httpd, port = webserver._bind_free_port(webserver._Handler, _free_port())
-    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    threading.Thread(target=httpd.serve_forever,
+                     kwargs={"poll_interval": 0.01}, daemon=True).start()
     base = f"http://127.0.0.1:{port}"
     try:
         info = _get_json(base, f"/api/open?path={urdf}")
@@ -845,7 +850,8 @@ def test_urdf_mode_undo_redo(tmp_path):
         '<axis xyz="0 0 1"/><limit lower="-1" upper="1" effort="1" velocity="1"/>'
         '</joint></robot>', encoding="utf-8")
     httpd, port = webserver._bind_free_port(webserver._Handler, _free_port())
-    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    threading.Thread(target=httpd.serve_forever,
+                     kwargs={"poll_interval": 0.01}, daemon=True).start()
     base = f"http://127.0.0.1:{port}"
 
     def _limit():
@@ -882,7 +888,8 @@ def test_export_rejects_nonstandard_layout(_built_template, tmp_path):
             shutil.copy2(f, flat / "meshes" / f.name)
 
     httpd, port = webserver._bind_free_port(webserver._Handler, _free_port())
-    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    threading.Thread(target=httpd.serve_forever,
+                     kwargs={"poll_interval": 0.01}, daemon=True).start()
     base = f"http://127.0.0.1:{port}"
     try:
         _get_json(base, f"/api/open?path={flat}")
