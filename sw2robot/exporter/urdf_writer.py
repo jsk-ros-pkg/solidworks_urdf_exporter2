@@ -525,26 +525,52 @@ def render_urdf(model, urdf_path, ros_pkg=None, density=None,
     text = "\n".join(parts)
     lumped = [rn(n) for n in getattr(model, "lumped_links", None) or []]
     if lumped:
-        text = _fold_lumped_links(text, lumped)
+        # a variant link built on one of its parts is named after the
+        # sub-assembly; that part keeps its own name (its normal-build one)
+        part_names = {
+            rn(c.link_name): safe_name(link_overrides.get(c.collision_name)
+                                       or c.collision_name)
+            for c in model.components
+            if getattr(c, "collision_name", None)
+            and c.collision_name != c.link_name}
+        text = _fold_lumped_links(text, lumped, part_names)
         mass_only_links -= set(lumped)
     return text, mass_only_links
 
 
-def _fold_lumped_links(text, lumped):
+def _fold_lumped_links(text, lumped, part_names=None):
     """Fold the ``lumped`` links into their fixed parents.
 
     A model lists links in ``lumped_links`` when several of its components
     form one link (an SW2URDF config's member components, a build variant's
     collapsed sub-assembly).  skrobot's ``merge_fixed_links`` moves their
-    visuals and collisions into the parent and combines the inertials.
+    visuals and collisions into the parent and combines the inertials.  Each
+    folded part's name, material and appearance go with its blocks (see
+    :func:`sw2robot.exporter.pbr.stamp_parts`), so the package exports give
+    it its own finish and ``colors:`` / ``materials:`` entries.
+
+    Parameters
+    ----------
+    text : str
+        The URDF.
+    lumped : list of str
+        The links to fold.
+    part_names : dict or None
+        ``{link name: part name}`` for a link built on a part of another
+        name, passed to :func:`sw2robot.exporter.pbr.stamp_parts`.
+
+    Returns
+    -------
+    str
+        The folded URDF.
     """
     import xml.etree.ElementTree as ET
 
-    from skrobot.urdf import merge_fixed_links
+    from .pbr import fold_keeping_parts
 
     parser = ET.XMLParser(target=ET.TreeBuilder(insert_comments=True))
     root = ET.fromstring(text, parser=parser)
-    merge_fixed_links(root, keep_frames=False, only=lumped)
+    fold_keeping_parts(root, part_names, keep_frames=False, only=lumped)
     ET.indent(root, space="  ")
     return ('<?xml version="1.0"?>\n'
             + ET.tostring(root, encoding="unicode") + "\n")

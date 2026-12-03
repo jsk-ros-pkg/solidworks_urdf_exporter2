@@ -190,6 +190,158 @@ def provenance(link):
     return out
 
 
+# ----------------------------------------------------------- folded parts
+#: The provenance fields a folded part carries into its link's blocks: its
+#: name (what ``colors:`` / ``materials:`` key on) and what :func:`resolve`
+#: reads.
+PART_FIELDS = ("part", "material", "appearance")
+_GEOMETRY_BLOCKS = ("visual", "collision")
+
+
+def part_identity(block):
+    """The ``<!-- sw2robot part=... -->`` fields of a ``<visual>`` or
+    ``<collision>`` block, written by :func:`stamp_parts`.
+
+    Parameters
+    ----------
+    block : xml.etree.ElementTree.Element
+        A ``<visual>`` or ``<collision>`` element parsed with comments kept.
+
+    Returns
+    -------
+    dict
+        ``{"part": name, "material": ..., "appearance": ...}`` (the fields
+        the part had), or ``{}`` for a block that was never folded.
+    """
+    fields = provenance(block)
+    return fields if "part" in fields else {}
+
+
+def stamp_parts(root, part_names=None):
+    """Write each link's identity into its own ``<visual>`` / ``<collision>``
+    blocks, so it survives the link being folded into another one.
+
+    A link's PBR finish comes from its ``<!-- sw2robot ... -->`` line and its
+    ``colors:`` / ``materials:`` entries are keyed by its name; folding moves
+    only the blocks, so each block carries a copy of both.  A block stamped by
+    an earlier fold keeps its stamp.
+
+    Parameters
+    ----------
+    root : xml.etree.ElementTree.Element
+        The ``<robot>`` element, modified in place.
+    part_names : dict or None
+        ``{link name: part name}`` for a link whose own part goes by another
+        name (a build variant's link, named after its sub-assembly, built on
+        one of its parts).  Other links are their own part.
+    """
+    import xml.etree.ElementTree as ET
+    part_names = part_names or {}
+    for link in root.findall("link"):
+        name = link.get("name")
+        fields = provenance(link)
+        fields["part"] = part_names.get(name, name)
+        text = " ".join(f'{key}="{fields[key]}"' for key in PART_FIELDS
+                        if fields.get(key))
+        for block in link:
+            if block.tag not in _GEOMETRY_BLOCKS or part_identity(block):
+                continue
+            block.insert(0, ET.Comment(f" sw2robot {text} "))
+
+
+def unstamp_unfolded(root):
+    """Remove the :func:`stamp_parts` stamps of every link that holds only
+    its own part, so a link no fold touched is written as before.
+
+    Parameters
+    ----------
+    root : xml.etree.ElementTree.Element
+        The ``<robot>`` element, modified in place.
+    """
+    for link in root.findall("link"):
+        blocks = [b for b in link if b.tag in _GEOMETRY_BLOCKS]
+        parts = {part_identity(b).get("part") for b in blocks}
+        if parts - {link.get("name"), None}:
+            continue
+        for block in blocks:
+            for child in list(block):
+                if part_identity_comment(child):
+                    block.remove(child)
+
+
+def part_identity_comment(node):
+    """True for a stamp comment written by :func:`stamp_parts`.
+
+    Parameters
+    ----------
+    node : xml.etree.ElementTree.Element
+
+    Returns
+    -------
+    bool
+    """
+    import xml.etree.ElementTree as ET
+    if node.tag is not ET.Comment:
+        return False
+    text = (node.text or "").strip()
+    return text.startswith("sw2robot ") and "part" in dict(
+        _PROVENANCE.findall(text))
+
+
+def fold_keeping_parts(root, part_names=None, **merge_kwargs):
+    """skrobot's ``merge_fixed_links`` with each folded part's identity kept
+    on the blocks it brings along (see :func:`stamp_parts`).
+
+    Parameters
+    ----------
+    root : xml.etree.ElementTree.Element
+        The ``<robot>`` element, modified in place.
+    part_names : dict or None
+        Passed to :func:`stamp_parts`.
+    **merge_kwargs
+        Passed to ``merge_fixed_links``.
+
+    Returns
+    -------
+    int
+        How many links were folded away.
+    """
+    from skrobot.urdf import merge_fixed_links
+    stamp_parts(root, part_names)
+    merged = merge_fixed_links(root, **merge_kwargs)
+    unstamp_unfolded(root)
+    return merged
+
+
+def part_keys(block, link_name, folded):
+    """The names a block's ``colors:`` / ``materials:`` entries are looked up
+    by, most specific first.
+
+    A block of a folded part answers to that part's name.  The link's own
+    name also applies when the link is not itself one of its folded parts
+    (a build variant's link, named after its sub-assembly): its entry then
+    covers every part without an entry of its own.
+
+    Parameters
+    ----------
+    block : xml.etree.ElementTree.Element
+        A ``<visual>`` or ``<collision>`` element.
+    link_name : str
+        The name of the link that holds it.
+    folded : set of str
+        The parts stamped on that link's blocks.
+
+    Returns
+    -------
+    list of str
+    """
+    part = part_identity(block).get("part", link_name)
+    keys = [part]
+    if part != link_name and link_name not in folded:
+        keys.append(link_name)
+    return keys
+
+
 # ------------------------------------------------------------------ GLB write
 def _merge_by_image(textured):
     """``textured`` pieces (UVs + image) joined into one piece per distinct

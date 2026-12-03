@@ -606,6 +606,27 @@ def _hex_to_rgba(hex_color):
         return None
 
 
+def _first_entry(entries, keys):
+    """The first set value of ``entries`` (a ``colors:`` / ``materials:``
+    mapping) under ``keys``, or None.
+
+    Parameters
+    ----------
+    entries : dict
+    keys : list of str
+        Most specific first.
+
+    Returns
+    -------
+    object or None
+    """
+    for key in keys:
+        value = entries.get(key)
+        if value:
+            return value
+    return None
+
+
 def _material_hex(block):
     """The ``<material><color rgba>`` of a URDF ``<visual>`` as ``'#RRGGBBAA'``,
     or ``None`` when the block has none.  graph.json's per-part ``color`` reaches
@@ -1845,8 +1866,9 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
     from skrobot.urdf import merge_fixed_links
     if merge_fixed:
         # lump ALL fixed-joint children with geometry into their parents (and the
-        # mass-only ones too) BEFORE the mesh conversion / collision loop runs
-        merge_fixed_links(root, force_merge=mass_only)
+        # mass-only ones too) BEFORE the mesh conversion / collision loop runs;
+        # each folded part's blocks keep its name and finish for the loop below
+        _pbr.fold_keeping_parts(root, force_merge=mass_only)
     elif mass_only:
         # fold ONLY the mass-only links, leaving the rest of the fixed tree intact
         merge_fixed_links(root, only=mass_only)
@@ -2078,15 +2100,12 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
     _ckcancel()                        # cancel requested during collision warm?
     for link in root.findall("link"):
         _ckcancel()
-        # colour overrides are keyed by LINK name in URDF-input mode and by the
-        # component/mesh basename in the CAD path -- accept either
-        link_color = colors.get(link.get("name"))
-        # PBR finish for a glb <visual>: an explicit override by link name,
-        # else from the appearance / material the extract recorded on the link
-        prov = _pbr.provenance(link)
-        link_pbr = _pbr.resolve(appearance=prov.get("appearance"),
-                                material=prov.get("material"),
-                                override=materials.get(link.get("name")))
+        # colour / finish overrides are keyed by LINK name in URDF-input mode
+        # and by the component/mesh basename in the CAD path -- accept either.
+        # A folded link's blocks answer to the part they came from, and take
+        # that part's appearance / material (see pbr.stamp_parts)
+        link_prov = _pbr.provenance(link)
+        folded = {_pbr.part_identity(b).get("part") for b in link} - {None}
         if collision in ("coacd", "hull"):
             _expand_collision(link)
         elif collision in _PRIMITIVE_MODES:
@@ -2104,7 +2123,8 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
                     if src is None:
                         errors.append(f"no source mesh for '{base}'")
                         continue
-                    override = link_color or colors.get(base)
+                    keys = _pbr.part_keys(block, link.get("name"), folded)
+                    override = _first_entry(colors, [*keys, base])
                     # without an override, a <visual> takes the colour the
                     # build wrote from graph.json (a part whose mesh has none)
                     color = override or (_material_hex(block)
@@ -2118,13 +2138,11 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
                     # one file per part: a collision loader ignores materials)
                     pbr = None
                     if fmt == "glb":
-                        pbr = link_pbr
-                        if link.get("name") not in materials \
-                                and base in materials:
-                            pbr = _pbr.resolve(
-                                appearance=prov.get("appearance"),
-                                material=prov.get("material"),
-                                override=materials.get(base))
+                        prov = _pbr.part_identity(block) or link_prov
+                        pbr = _pbr.resolve(
+                            appearance=prov.get("appearance"),
+                            material=prov.get("material"),
+                            override=_first_entry(materials, [*keys, base]))
                     pkey = None if pbr is None else (
                         pbr["metallic"], pbr["roughness"], pbr["preset"])
                     key = (os.path.abspath(src), fmt, color, tkey, pkey)
