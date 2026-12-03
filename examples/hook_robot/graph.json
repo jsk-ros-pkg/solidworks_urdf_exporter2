@@ -1,0 +1,925 @@
+{
+  "schema_version": 2,
+  "source": {
+    "cad": "solidworks",
+    "cad_version": null,
+    "extractor": "sw2robot 0.5.2"
+  },
+  "robot_name": "hook_robot",
+  "source_assembly": "C:\\_____\\____\\____\\__________\\hook_robot.SLDASM",
+  "components": [
+    {
+      "name": "arm-1",
+      "link_name": "arm_1",
+      "part_path": "C:\\_____\\____\\____\\__________\\arm.SLDPRT",
+      "is_subassembly": false,
+      "world": [
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.015,
+        0.0,
+        0.0,
+        1.0,
+        0.06,
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "fixed": false,
+      "is_fastener": false,
+      "dof": 2,
+      "mesh_file": "meshes\\arm_1.3dxml",
+      "material": "ABS",
+      "density": 1020.0,
+      "appearance": "plastic/textured/White-PW-MT11050",
+      "color": null,
+      "sw_mass": 0.014498893873334601,
+      "sw_com": [
+        0.0,
+        0.005,
+        -0.04484824881682157
+      ],
+      "sw_inertia": [
+        0.00001133886840918124,
+        -0.0,
+        2.159934015498466e-22,
+        0.00001149991238027846,
+        -1.3752068078032826e-23,
+        4.026922023194629e-7
+      ],
+      "sw_mass_overridden": false,
+      "mass_inherited_from": null,
+      "mass_target": null,
+      "mass_only": false,
+      "configuration": "Default"
+    },
+    {
+      "name": "arm-2",
+      "link_name": "arm_2",
+      "part_path": "C:\\_____\\____\\____\\__________\\arm.SLDPRT",
+      "is_subassembly": false,
+      "world": [
+        -1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        -1.0,
+        2.7755575615628907e-17,
+        -0.015,
+        0.0,
+        2.7755575615628907e-17,
+        1.0,
+        0.06,
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "fixed": false,
+      "is_fastener": false,
+      "dof": 2,
+      "mesh_file": "meshes\\arm_1.3dxml",
+      "material": "ABS",
+      "density": 1020.0,
+      "appearance": "plastic/textured/White-PW-MT11050",
+      "color": null,
+      "sw_mass": 0.014498893873334601,
+      "sw_com": [
+        0.0,
+        0.005,
+        -0.04484824881682157
+      ],
+      "sw_inertia": [
+        0.00001133886840918124,
+        -0.0,
+        2.159934015498466e-22,
+        0.00001149991238027846,
+        -1.3752068078032826e-23,
+        4.026922023194629e-7
+      ],
+      "sw_mass_overridden": false,
+      "mass_inherited_from": null,
+      "mass_target": null,
+      "mass_only": false,
+      "configuration": "Default"
+    },
+    {
+      "name": "body-1",
+      "link_name": "body_1",
+      "part_path": "C:\\_____\\____\\____\\__________\\body.SLDPRT",
+      "is_subassembly": false,
+      "world": [
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "fixed": true,
+      "is_fastener": false,
+      "dof": 2,
+      "mesh_file": "meshes\\body_1.3dxml",
+      "material": "ABS",
+      "density": 1020.0000000000001,
+      "appearance": "plastic/textured/White-PW-MT11050",
+      "color": null,
+      "sw_mass": 0.14796950433226497,
+      "sw_com": [
+        4.710284378248875e-19,
+        7.41261854728094e-19,
+        0.040095286308438595
+      ],
+      "sw_inertia": [
+        0.0000900214013107865,
+        -1.349958759686547e-23,
+        -2.0351597252381862e-22,
+        0.00012242517846725978,
+        4.228136637642132e-23,
+        0.00005574014883332488
+      ],
+      "sw_mass_overridden": false,
+      "mass_inherited_from": null,
+      "mass_target": null,
+      "mass_only": false,
+      "configuration": "Default"
+    },
+    {
+      "name": "hook-1",
+      "link_name": "hook_1",
+      "part_path": "C:\\_____\\____\\____\\__________\\hook.SLDPRT",
+      "is_subassembly": false,
+      "world": [
+        -1.0,
+        0.0,
+        0.0,
+        0.025,
+        0.0,
+        1.0,
+        0.0,
+        -8.673617379884035e-19,
+        0.0,
+        0.0,
+        -1.0,
+        0.13,
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "fixed": false,
+      "is_fastener": false,
+      "dof": 2,
+      "mesh_file": "meshes\\hook_1.3dxml",
+      "material": "ABS",
+      "density": 1020.0,
+      "appearance": "plastic/textured/White-PW-MT11050",
+      "color": null,
+      "sw_mass": 0.008445312320587733,
+      "sw_com": [
+        0.005799365232941469,
+        3.0649468360308253e-36,
+        0.005199740610212781
+      ],
+      "sw_inertia": [
+        5.03021225488106e-6,
+        9.887393259422909e-24,
+        1.746332844037918e-6,
+        8.534174411972083e-6,
+        -2.6366382025127757e-23,
+        3.571524655655724e-6
+      ],
+      "sw_mass_overridden": false,
+      "mass_inherited_from": null,
+      "mass_target": null,
+      "mass_only": false,
+      "configuration": "Default"
+    }
+  ],
+  "edges": [
+    {
+      "a": "body-1",
+      "b": "arm-1",
+      "types": [
+        "CONCENTRIC",
+        "COINCIDENT",
+        "CONCENTRIC",
+        "COINCIDENT"
+      ],
+      "axis_point": [
+        0.0,
+        0.025,
+        0.06
+      ],
+      "axis_dir": [
+        -0.0,
+        -1.0,
+        -0.0
+      ],
+      "mates": [
+        {
+          "type": "CONCENTRIC",
+          "etypes": [
+            4,
+            4
+          ],
+          "points": [
+            [
+              0.0,
+              0.025,
+              0.06
+            ],
+            [
+              0.0,
+              0.025,
+              0.06
+            ]
+          ],
+          "dirs": [
+            [
+              -0.0,
+              -1.0,
+              -0.0
+            ],
+            [
+              -0.0,
+              -1.0,
+              -0.0
+            ]
+          ],
+          "radii": [
+            0.005,
+            0.005
+          ],
+          "owners": [
+            "body-1",
+            "arm-1"
+          ]
+        },
+        {
+          "type": "COINCIDENT",
+          "etypes": [
+            3,
+            3
+          ],
+          "points": [
+            [
+              -0.03,
+              0.015,
+              0.07
+            ],
+            [
+              0.0,
+              0.015,
+              0.06
+            ]
+          ],
+          "dirs": [
+            [
+              -0.0,
+              1.0,
+              -0.0
+            ],
+            [
+              0.0,
+              -1.0,
+              0.0
+            ]
+          ],
+          "radii": [
+            0.0,
+            0.0
+          ],
+          "owners": [
+            "body-1",
+            "arm-1"
+          ]
+        },
+        {
+          "type": "CONCENTRIC",
+          "etypes": [
+            4,
+            4
+          ],
+          "points": [
+            [
+              0.0,
+              0.025,
+              0.06
+            ],
+            [
+              0.0,
+              0.025,
+              0.06
+            ]
+          ],
+          "dirs": [
+            [
+              -0.0,
+              -1.0,
+              -0.0
+            ],
+            [
+              -0.0,
+              -1.0,
+              -0.0
+            ]
+          ],
+          "radii": [
+            0.005,
+            0.005
+          ],
+          "owners": [
+            "body-1",
+            "arm-1"
+          ]
+        },
+        {
+          "type": "COINCIDENT",
+          "etypes": [
+            3,
+            3
+          ],
+          "points": [
+            [
+              -0.03,
+              0.015,
+              0.07
+            ],
+            [
+              0.0,
+              0.015,
+              0.06
+            ]
+          ],
+          "dirs": [
+            [
+              -0.0,
+              1.0,
+              -0.0
+            ],
+            [
+              0.0,
+              -1.0,
+              0.0
+            ]
+          ],
+          "radii": [
+            0.0,
+            0.0
+          ],
+          "owners": [
+            "body-1",
+            "arm-1"
+          ]
+        }
+      ],
+      "force_fixed": false
+    },
+    {
+      "a": "body-1",
+      "b": "arm-2",
+      "types": [
+        "CONCENTRIC",
+        "COINCIDENT",
+        "CONCENTRIC",
+        "COINCIDENT"
+      ],
+      "axis_point": [
+        0.0,
+        -0.025,
+        0.06
+      ],
+      "axis_dir": [
+        0.0,
+        1.0,
+        0.0
+      ],
+      "mates": [
+        {
+          "type": "CONCENTRIC",
+          "etypes": [
+            4,
+            4
+          ],
+          "points": [
+            [
+              0.0,
+              -0.025,
+              0.06
+            ],
+            [
+              0.0,
+              -0.025,
+              0.06
+            ]
+          ],
+          "dirs": [
+            [
+              0.0,
+              1.0,
+              0.0
+            ],
+            [
+              0.0,
+              1.0,
+              -2.7755575615628907e-17
+            ]
+          ],
+          "radii": [
+            0.005,
+            0.005
+          ],
+          "owners": [
+            "body-1",
+            "arm-2"
+          ]
+        },
+        {
+          "type": "COINCIDENT",
+          "etypes": [
+            3,
+            3
+          ],
+          "points": [
+            [
+              -0.03,
+              -0.015,
+              0.07
+            ],
+            [
+              0.0,
+              -0.015,
+              0.06
+            ]
+          ],
+          "dirs": [
+            [
+              -0.0,
+              -1.0,
+              -0.0
+            ],
+            [
+              0.0,
+              1.0,
+              -2.7755575615628907e-17
+            ]
+          ],
+          "radii": [
+            0.0,
+            0.0
+          ],
+          "owners": [
+            "body-1",
+            "arm-2"
+          ]
+        },
+        {
+          "type": "CONCENTRIC",
+          "etypes": [
+            4,
+            4
+          ],
+          "points": [
+            [
+              0.0,
+              -0.025,
+              0.06
+            ],
+            [
+              0.0,
+              -0.025,
+              0.06
+            ]
+          ],
+          "dirs": [
+            [
+              0.0,
+              1.0,
+              0.0
+            ],
+            [
+              0.0,
+              1.0,
+              -2.7755575615628907e-17
+            ]
+          ],
+          "radii": [
+            0.005,
+            0.005
+          ],
+          "owners": [
+            "body-1",
+            "arm-2"
+          ]
+        },
+        {
+          "type": "COINCIDENT",
+          "etypes": [
+            3,
+            3
+          ],
+          "points": [
+            [
+              -0.03,
+              -0.015,
+              0.07
+            ],
+            [
+              0.0,
+              -0.015,
+              0.06
+            ]
+          ],
+          "dirs": [
+            [
+              -0.0,
+              -1.0,
+              -0.0
+            ],
+            [
+              0.0,
+              1.0,
+              -2.7755575615628907e-17
+            ]
+          ],
+          "radii": [
+            0.0,
+            0.0
+          ],
+          "owners": [
+            "body-1",
+            "arm-2"
+          ]
+        }
+      ],
+      "force_fixed": false
+    },
+    {
+      "a": "hook-1",
+      "b": "body-1",
+      "types": [
+        "CONCENTRIC",
+        "COINCIDENT",
+        "COINCIDENT",
+        "CONCENTRIC",
+        "COINCIDENT",
+        "COINCIDENT"
+      ],
+      "axis_point": [
+        0.0,
+        0.0,
+        0.08
+      ],
+      "axis_dir": [
+        -0.0,
+        -0.0,
+        -1.0
+      ],
+      "mates": [
+        {
+          "type": "CONCENTRIC",
+          "etypes": [
+            4,
+            4
+          ],
+          "points": [
+            [
+              0.0,
+              0.0,
+              0.08
+            ],
+            [
+              0.0,
+              -8.673617379884035e-19,
+              0.07
+            ]
+          ],
+          "dirs": [
+            [
+              -0.0,
+              -0.0,
+              -1.0
+            ],
+            [
+              0.0,
+              -0.0,
+              1.0
+            ]
+          ],
+          "radii": [
+            0.004,
+            0.003999999999999999
+          ],
+          "owners": [
+            "body-1",
+            "hook-1"
+          ]
+        },
+        {
+          "type": "COINCIDENT",
+          "etypes": [
+            3,
+            3
+          ],
+          "points": [
+            [
+              0.0,
+              0.0,
+              0.07
+            ],
+            [
+              0.0,
+              -8.673617379884035e-19,
+              0.07
+            ]
+          ],
+          "dirs": [
+            [
+              -0.0,
+              -0.0,
+              1.0
+            ],
+            [
+              0.0,
+              0.0,
+              -1.0
+            ]
+          ],
+          "radii": [
+            0.0,
+            0.0
+          ],
+          "owners": [
+            "body-1",
+            "hook-1"
+          ]
+        },
+        {
+          "type": "COINCIDENT",
+          "etypes": [
+            3,
+            3
+          ],
+          "points": [
+            [
+              0.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.025,
+              -8.673617379884035e-19,
+              0.13
+            ]
+          ],
+          "dirs": [
+            [
+              0.0,
+              1.0,
+              0.0
+            ],
+            [
+              0.0,
+              1.0,
+              0.0
+            ]
+          ],
+          "radii": [
+            0.0,
+            0.0
+          ],
+          "owners": [
+            "body-1",
+            "hook-1"
+          ]
+        },
+        {
+          "type": "CONCENTRIC",
+          "etypes": [
+            4,
+            4
+          ],
+          "points": [
+            [
+              0.0,
+              0.0,
+              0.08
+            ],
+            [
+              0.0,
+              -8.673617379884035e-19,
+              0.07
+            ]
+          ],
+          "dirs": [
+            [
+              -0.0,
+              -0.0,
+              -1.0
+            ],
+            [
+              0.0,
+              -0.0,
+              1.0
+            ]
+          ],
+          "radii": [
+            0.004,
+            0.003999999999999999
+          ],
+          "owners": [
+            "body-1",
+            "hook-1"
+          ]
+        },
+        {
+          "type": "COINCIDENT",
+          "etypes": [
+            3,
+            3
+          ],
+          "points": [
+            [
+              0.0,
+              0.0,
+              0.07
+            ],
+            [
+              0.0,
+              -8.673617379884035e-19,
+              0.07
+            ]
+          ],
+          "dirs": [
+            [
+              -0.0,
+              -0.0,
+              1.0
+            ],
+            [
+              0.0,
+              0.0,
+              -1.0
+            ]
+          ],
+          "radii": [
+            0.0,
+            0.0
+          ],
+          "owners": [
+            "body-1",
+            "hook-1"
+          ]
+        },
+        {
+          "type": "COINCIDENT",
+          "etypes": [
+            3,
+            3
+          ],
+          "points": [
+            [
+              0.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.025,
+              -8.673617379884035e-19,
+              0.13
+            ]
+          ],
+          "dirs": [
+            [
+              0.0,
+              1.0,
+              0.0
+            ],
+            [
+              0.0,
+              1.0,
+              0.0
+            ]
+          ],
+          "radii": [
+            0.0,
+            0.0
+          ],
+          "owners": [
+            "body-1",
+            "hook-1"
+          ]
+        }
+      ],
+      "force_fixed": false
+    }
+  ],
+  "ground": [],
+  "base": null,
+  "assembly_mesh": "hook_robot_assembly.3dxml",
+  "coordinate_systems": [],
+  "part_coordinate_systems": {},
+  "reference_axes": [],
+  "sw2urdf_marker": null,
+  "sw2urdf_config_xml": null,
+  "subassemblies": {},
+  "deep_worlds": {
+    "body-1": [
+      1.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      1.0
+    ],
+    "arm-1": [
+      1.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.015,
+      0.0,
+      0.0,
+      1.0,
+      0.06,
+      0.0,
+      0.0,
+      0.0,
+      1.0
+    ],
+    "hook-1": [
+      -1.0,
+      0.0,
+      0.0,
+      0.025,
+      0.0,
+      1.0,
+      0.0,
+      -8.673617379884035e-19,
+      0.0,
+      0.0,
+      -1.0,
+      0.13,
+      0.0,
+      0.0,
+      0.0,
+      1.0
+    ],
+    "arm-2": [
+      -1.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      -1.0,
+      2.7755575615628907e-17,
+      -0.015,
+      0.0,
+      2.7755575615628907e-17,
+      1.0,
+      0.06,
+      0.0,
+      0.0,
+      0.0,
+      1.0
+    ]
+  },
+  "hidden": [],
+  "limit_joints": [],
+  "joints": [],
+  "configuration": "Default",
+  "configurations": [
+    "Default"
+  ]
+}
