@@ -967,7 +967,8 @@ class SolidWorks:
         if doc_type_for(path) == SW_DOC_ASSEMBLY:
             asm = as_iface(doc, "IAssemblyDoc")
             try:
-                asm.ResolveAllLightWeightComponents(True)
+                # WarnUser=True opens a modal confirmation that blocks unattended runs.
+                asm.ResolveAllLightWeightComponents(False)
             except Exception:
                 pass
             # Components SAVED lightweight survive both the 0x80 open flag
