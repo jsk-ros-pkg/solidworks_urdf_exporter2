@@ -318,9 +318,13 @@ recentre the orbit on it, or **`c`** for a full view reset.
 | `0` / `Home` | reset **pose** (all joints to 0) |
 | `c` | reset the **view** (pose, iso camera, orbit back on the model) |
 | `v` | **recentre** the orbit on the focused link (or model), keeping your angle/zoom |
-| `Esc` | clear selection / cancel the current mode |
+| `Space` | open the view orientation menu at the pointer when it is over the viewer |
+| `Esc` | close the view orientation menu, clear selection, or cancel the current mode |
 | `click` · `dbl-click` · `Shift+drag` | select · **focus** (orbit around it + jump to its tree row) · box-select a range |
 | mouse | left-drag orbit · right-drag pan · wheel zoom (dollies right inside the model) |
+
+Click an axis tip on the lower-right navigation gizmo to switch views, or drag the gizmo to orbit.
+The menu offers **Normal to selected face** only when a face is selected in align or port mode.
 
 In a port/end-coords placement session the gizmo owns the keys: `g` move,
 `r` rotate, `Esc` cancel.
