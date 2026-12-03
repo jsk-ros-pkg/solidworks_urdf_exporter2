@@ -66,6 +66,29 @@ class FitError(ValueError):
     """A fit that cannot run on the given mesh / region / settings."""
 
 
+def _surface_samples(mesh, count):
+    """``count`` reproducible points on ``mesh``'s surface.
+
+    ``trimesh.sample.sample_surface`` takes ``seed`` from trimesh 4.0 on;
+    the ``Trimesh.sample(seed=)`` shortcut only from 5.0, and it returns the
+    same points.
+
+    Parameters
+    ----------
+    mesh : trimesh.Trimesh
+    count : int
+
+    Returns
+    -------
+    numpy.ndarray
+        ``(count, 3)``.
+    """
+    import trimesh.sample
+
+    points, _ = trimesh.sample.sample_surface(mesh, count, seed=REPORT_SEED)
+    return points
+
+
 # ------------------------------------------------------------------ input
 def link_mesh(urdf_root, pkg_dir, link_name):
     """A link's visual mesh(es) as one trimesh in the link frame (metres).
@@ -408,7 +431,7 @@ def fit_capsule_chain(mesh, segments=None, max_error=None,
         raise FitError("give exactly one of segments or max_error")
     points, depth, pitch = _solid_points(mesh)
     surface = np.vstack([np.asarray(mesh.vertices),
-                         mesh.sample(REPORT_SURFACE_SAMPLES, seed=REPORT_SEED)])
+                         _surface_samples(mesh, REPORT_SURFACE_SAMPLES)])
     if segments is not None:
         if int(segments) != segments or segments < 1:
             raise FitError(f"segments must be a positive integer, "
@@ -518,12 +541,11 @@ def fit_report(mesh, prims):
     if not prims:
         raise FitError("no primitives to measure")
     surface = np.vstack([np.asarray(mesh.vertices),
-                         mesh.sample(REPORT_SURFACE_SAMPLES, seed=REPORT_SEED)])
+                         _surface_samples(mesh, REPORT_SURFACE_SAMPLES)])
     uncovered = float(max(0.0, union_signed_distance(prims, surface).max()))
     outer = []
     for i, p in enumerate(prims):
-        pts = primitive_mesh(p).sample(REPORT_PRIMITIVE_SAMPLES,
-                                       seed=REPORT_SEED)
+        pts = _surface_samples(primitive_mesh(p), REPORT_PRIMITIVE_SAMPLES)
         others = [q for j, q in enumerate(prims) if j != i]
         if others:
             pts = pts[union_signed_distance(others, pts) > -UNION_SURFACE_EPS_M]
