@@ -135,7 +135,7 @@ sw2robot-sim = "sw2robot.exporter.sim_check:main"  # run an MJCF (needs [sim])
 sw2robot-mcp = "sw2robot.mcp_server:main"      # MCP tools (needs [mcp])
 sw2robot-solidworks = "sw2robot.exporter.swinstance:main"  # one SolidWorks per runner
 sw2robot-import-step = "sw2robot.exporter.import_step:main"  # STEP -> package (needs [step])
-sw2robot-scrub = "sw2robot.exporter.sw_metadata:main"  # find / mask personal metadata in .SLD* files
+sw2robot-scrub = "sw2robot.exporter.sw_metadata:main"  # find / mask personal metadata in .SLD* / .3dxml files
 
 # hatchling's default sdist sweeps in every non-gitignored path in the repo --
 # INCLUDING untracked scratch directories.  A local docs/ tree took the sdist

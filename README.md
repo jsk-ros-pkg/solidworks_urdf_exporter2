@@ -393,6 +393,12 @@ find their parts next to them), the account names, summary fields and
 custom-property values. Dates are reported, not changed. Run it as the last
 step: saving in SolidWorks again writes the current account and folder back.
 
+A folder run also picks up an extracted package's `graph.json` (absolute CAD
+paths) and its `meshes/*.3dxml`, whose `<Header><Author>` holds the Windows
+account of whoever exported them. In a `.3dxml` the author, absolute paths and
+`--term` strings are masked in the XML entries; entry names, order, timestamps
+and compression are kept, and the geometry entries are copied byte for byte.
+
 **Open the browser editor** on an already-extracted package (no SolidWorks
 needed — a sample is included):
 
@@ -820,7 +826,8 @@ sw2urdf-extract robot.SLDASM
 ```
 
 Every `.3dxml` in the package is stamped at the end of the extract, meshes
-reused from the cache included. Unset, the login stays. The exporter's temp
+reused from the cache included. Unset, the login stays; `sw2robot-scrub clean
+meshes/ --in-place` masks it afterwards. The exporter's temp
 name `~sw2robot` in `<Title>` is replaced by the file's own name either way.
 
 ## Mass of parts modelled solid
