@@ -224,36 +224,8 @@ jobs:
           E2E_SMOKE: '1'
         run: node run.mjs http://localhost:8090
 
-      # run.mjs does not touch the op-log / replay / recording / frame-only
-      # paths.  Those live in focused scripts next to it that nothing ever
-      # ran, so they have been guarding nothing on pull requests.  They need
-      # no extra setup: same server, same Chrome, same flags.
-      #
-      # The other three scripts in that directory stay out for now:
-      # verify_bulk_types, verify_shiftclick and verify_type_optimistic
-      # hard-code their Chrome args instead of reading CHROME_ARGS (so they
-      # cannot launch on a headless runner), need a fixture with more than one
-      # movable joint, and verify_type_optimistic edits the tracked
-      # examples/fingertip/fingertip.joints.yaml without restoring it.
-      - name: Run the focused e2e scripts run.mjs does not cover
-        working-directory: tests/e2e
-        env:
-          CHROME_PATH: ${{ steps.chrome.outputs.chrome-path }}
-          CHROME_ARGS: '--no-sandbox,--disable-setuid-sandbox,--enable-unsafe-swiftshader,--use-gl=angle,--use-angle=swiftshader'
-        run: |
-          node verify_frameonly.mjs http://localhost:8090
-          node verify_logexport.mjs http://localhost:8090
-          node verify_record.mjs    http://localhost:8090
-          node verify_replay.mjs    http://localhost:8090
-          node verify_jointrec.mjs  http://localhost:8090
-          node verify_mirrorlimb.mjs http://localhost:8090
-          node verify_variant_export.mjs http://localhost:8090
-          node verify_collision.mjs http://localhost:8090
-          # LAST on purpose: proving the bare 'f' shortcut still works POSTs
-          # /api/set_axis, which edits the served URDF.  The script flips back
-          # when the count is odd, but keeping it after the others means no
-          # script above ever observes a mid-flip model.
-          node verify_shortcuts.mjs http://localhost:8090
+      # The focused scripts run.mjs does not cover are in the e2e-focused job,
+      # in parallel with this one.
 
       # fingertip has no CAD sub-assemblies, so the sub-assembly view (tree
       # panel vs collapse-preview card) runs against a copy of jefy, which
@@ -285,6 +257,93 @@ jobs:
         run: |
           cat server.log
           cat server-jefy.log 2>/dev/null || true
+
+  # Split out of the e2e job so the two run side by side (~1 min each instead
+  # of ~2 min in a row).  Same fixture, server, Chrome and flags as e2e.
+  e2e-focused:
+    name: web e2e -- focused scripts (puppeteer)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v10.4.2
+        with:
+          cache-suffix: ${{ github.job }}
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install Chrome
+        id: chrome
+        uses: browser-actions/setup-chrome@v1
+        with:
+          chrome-version: stable
+
+      - name: Install Python dependencies
+        run: |
+          uv pip install --system ".[ui]"
+
+      - name: Build the fingertip example into a URDF package
+        run: |
+          python -m sw2robot.exporter.build examples/fingertip \
+            --config examples/fingertip/fingertip.joints.yaml
+
+      - name: Start the web editor server
+        run: |
+          nohup python -m sw2robot.editor.webserver examples/fingertip --port 8090 \
+            > server.log 2>&1 &
+          for i in $(seq 1 60); do
+            if curl -fsS http://localhost:8090/api/info >/dev/null 2>&1; then
+              echo "server up"; exit 0
+            fi
+            sleep 1
+          done
+          echo "server did not come up"; cat server.log; exit 1
+
+      - name: Install e2e dependencies
+        working-directory: tests/e2e
+        run: npm install
+
+      # run.mjs does not touch the op-log / replay / recording / frame-only
+      # paths.  Those live in focused scripts next to it.
+      #
+      # The other three scripts in that directory stay out for now:
+      # verify_bulk_types, verify_shiftclick and verify_type_optimistic
+      # hard-code their Chrome args instead of reading CHROME_ARGS (so they
+      # cannot launch on a headless runner), need a fixture with more than one
+      # movable joint, and verify_type_optimistic edits the tracked
+      # examples/fingertip/fingertip.joints.yaml without restoring it.
+      - name: Run the focused e2e scripts run.mjs does not cover
+        working-directory: tests/e2e
+        env:
+          CHROME_PATH: ${{ steps.chrome.outputs.chrome-path }}
+          CHROME_ARGS: '--no-sandbox,--disable-setuid-sandbox,--enable-unsafe-swiftshader,--use-gl=angle,--use-angle=swiftshader'
+        run: |
+          node verify_frameonly.mjs http://localhost:8090
+          node verify_logexport.mjs http://localhost:8090
+          node verify_record.mjs    http://localhost:8090
+          node verify_replay.mjs    http://localhost:8090
+          node verify_jointrec.mjs  http://localhost:8090
+          node verify_mirrorlimb.mjs http://localhost:8090
+          node verify_variant_export.mjs http://localhost:8090
+          node verify_collision.mjs http://localhost:8090
+          # LAST on purpose: proving the bare 'f' shortcut still works POSTs
+          # /api/set_axis, which edits the served URDF.  The script flips back
+          # when the count is odd, but keeping it after the others means no
+          # script above ever observes a mid-flip model.
+          node verify_shortcuts.mjs http://localhost:8090
+
+      - name: Server log (on failure)
+        if: failure()
+        run: cat server.log
 
   e2e-urdf:
     name: web e2e -- URDF-input mode (puppeteer)
