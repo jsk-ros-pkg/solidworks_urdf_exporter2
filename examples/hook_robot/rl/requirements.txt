@@ -1,0 +1,8 @@
+# Training and evaluation (Linux, NVIDIA GPU with CUDA 12).
+# brax 0.14.2 calls jax.device_put_replicated, which JAX 0.10 removed.
+jax[cuda12]==0.9.2
+brax==0.14.2
+mujoco
+mujoco-mjx
+pillow
+# build_scene.py also needs sw2robot itself: pip install -e <this repository>

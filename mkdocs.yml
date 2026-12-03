@@ -78,8 +78,10 @@ plugins:
             Home: ホーム
             "Tutorial: a quadruped": "チュートリアル: 4脚ロボット"
             "Make it walk in MuJoCo": "MuJoCo で歩かせる"
+            "Collision geometry for simulation": "シミュレーション用の衝突形状"
 
 nav:
   - Home: index.md
   - "Tutorial: a quadruped": tutorial.md
   - "Make it walk in MuJoCo": walk.md
+  - "Collision geometry for simulation": collision.md
