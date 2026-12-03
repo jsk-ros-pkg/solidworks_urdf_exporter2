@@ -298,6 +298,9 @@ Measured on WSL 2 with ROS 2 Jazzy, the build took 3.4 s.
 
 - [Make it walk in MuJoCo](walk.md): export this robot to MuJoCo and
   train it to trot with reinforcement learning, on a CPU.
+- [Collision geometry for simulation](collision.md): replace a link's CAD
+  mesh with primitives where its shape matters for contact, such as a hook
+  that hangs on a bar.
 - Real servos: put the servo body and its horn in the assembly and mate the
   horn concentric to the servo shaft. The same two-mate rule applies, and
   everything bolted together comes out `fixed`.
