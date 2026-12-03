@@ -558,6 +558,117 @@ def _collapsed_anchor_for(comps, ref):
     return sorted(cands, key=lambda c: (-len(c), c))[0] if cands else None
 
 
+def _expanded_members(comps, ref):
+    """Components inside the expanded sub-assembly ``ref`` names.
+
+    A joints.yaml written by a build that kept a sub-assembly whole names it
+    by its link name (``leg_1__foot_1``) or instance path (``leg-1/foot-1``).
+    Once a later build expands that sub-assembly, no component carries the
+    name; its parts are named below it (``leg_1__foot_1__horn_1``).
+
+    Parameters
+    ----------
+    comps : list of Component
+        The model's components.
+    ref : str
+        A joints.yaml link reference.
+
+    Returns
+    -------
+    list of str
+        Name2 of every component below ``ref``, in ``comps`` order; empty when
+        a component matches ``ref`` exactly or nothing sits below it.
+    """
+    raw = str(ref)
+    if any(c.link_name == raw or c.name == raw for c in comps):
+        return []
+    link_prefix = safe_name(raw) + "__"
+    path_prefix = raw + "/"
+    return [c.name for c in comps
+            if c.link_name.startswith(link_prefix)
+            or c.name.startswith(path_prefix)]
+
+
+def _edge_has_axis(rec):
+    """Whether a mate edge carries a motion axis a movable joint can use.
+
+    The same sources ``_config_parent_map`` reads a configured joint's axis
+    from: a limit / declared joint, a CAD reference axis, the concentric mate
+    axis, or the axis the mate geometry leaves free.
+    """
+    if rec.get("limit_joint") or rec.get("reference_axis"):
+        return True
+    if rec.get("axis") is not None:
+        return True
+    if not rec.get("mates"):
+        return False
+    try:
+        geo = classify_edge_geo(rec["mates"])
+    except Exception:
+        return False
+    return bool(geo) and geo[1] is not None
+
+
+def _bind_expanded(members, others, adjacency, movable, ref, other_ref):
+    """Pick the member of an expanded sub-assembly a joint row means.
+
+    The row's joint is the mate that carries the sub-assembly to the row's
+    other end, so the member mated to that end is the one the joint binds to
+    (a servo horn, not the first-listed screw).  For a movable row the mate
+    must carry an axis.
+
+    Parameters
+    ----------
+    members : list of str
+        Name2 of the expanded sub-assembly's components.
+    others : list of str
+        Name2 candidates for the row's other end.
+    adjacency : dict
+        ``frozenset((a, b)) -> mate edge record``.
+    movable : bool
+        Whether the row's type is revolute / continuous / prismatic.
+    ref, other_ref : str
+        The row's references, for the warnings.
+
+    Returns
+    -------
+    str or None
+        The chosen member, or None when no member mates with the other end.
+    """
+    other_set = set(others)
+    hits = []
+    for m in members:
+        for o in others:
+            rec = adjacency.get(frozenset((m, o)))
+            if rec is None or m in other_set:
+                continue
+            if movable and not _edge_has_axis(rec):
+                continue
+            hits.append(m)
+            break
+    if not hits:
+        need = "a mate with an axis" if movable else "a mate"
+        print(f"      WARN: joint config '{ref}' names an expanded "
+              f"sub-assembly, and none of its {len(members)} parts has "
+              f"{need} to '{other_ref}'")
+        return None
+    if len(hits) > 1:
+        print(f"      WARN: joint config '{ref}' names an expanded "
+              f"sub-assembly with {len(hits)} parts mated to '{other_ref}' "
+              f"({', '.join(hits)}); using '{hits[0]}' -- name the part "
+              "in joints.yaml to choose another")
+    return hits[0]
+
+
+def _resolve_row_end(comps, ref):
+    """``(Name2 candidates, expanded)`` for one end of a joint row."""
+    members = _expanded_members(comps, ref)
+    if members:
+        return members, True
+    name = _match_component(comps, ref) or _collapsed_anchor_for(comps, ref)
+    return ([name] if name else []), False
+
+
 def _num(v):
     """Coerce a YAML scalar to float, or None if absent / unparseable."""
     if v is None:
@@ -598,12 +709,17 @@ def physics_from_cfg(j):
     }
 
 
-def resolve_directed(comps, joints_cfg):
+def resolve_directed(comps, joints_cfg, adjacency=None):
     """Config 'joints' -> ordered list of directed edges.
 
     Each entry uses ``parent``/``child`` (preferred, defines the kinematic
     chain) or legacy ``between: [parent, child]``.  Returns dicts with resolved
-    component Name2 plus type/limits/axis overrides."""
+    component Name2 plus type/limits/axis overrides.
+
+    An end naming a sub-assembly this build expanded (a row written by a build
+    that kept it whole) binds to the part whose mate carries the joint to the
+    row's other end -- see ``_bind_expanded``.  ``adjacency`` supplies those
+    mates; without it such an end resolves by substring, as any other name."""
     out = []
     for j in joints_cfg or []:
         if "parent" in j and "child" in j:
@@ -614,6 +730,17 @@ def resolve_directed(comps, joints_cfg):
             continue
         np_ = _match_component(comps, pa) or _collapsed_anchor_for(comps, pa)
         nc = _match_component(comps, ca) or _collapsed_anchor_for(comps, ca)
+        if adjacency is not None:
+            movable = j.get("type", "fixed") in _MOVABLE_TYPES
+            p_cands, p_exp = _resolve_row_end(comps, pa)
+            c_cands, c_exp = _resolve_row_end(comps, ca)
+            if p_exp:
+                np_ = _bind_expanded(p_cands, c_cands, adjacency, movable,
+                                     pa, ca) or np_
+                p_cands = [np_] if np_ else p_cands
+            if c_exp:
+                nc = _bind_expanded(c_cands, p_cands, adjacency, movable,
+                                    ca, pa) or nc
         if np_ and nc and np_ == nc:
             continue
         if not (np_ and nc):
@@ -5347,7 +5474,7 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
     root_link_name = "base_link"
     if config:
         base_hint = base_hint or config.get("base")
-        directed = resolve_directed(comps, config.get("joints"))
+        directed = resolve_directed(comps, config.get("joints"), adjacency)
         root_rpy = config.get("root_rpy")
         ports = resolve_ports(comps, config.get("ports"))
         if "root_link_name" in config:
