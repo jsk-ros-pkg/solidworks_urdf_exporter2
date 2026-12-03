@@ -1064,8 +1064,9 @@ def _export_by_opening(app, path, out, config=None):
         from .swcom import SW_DOC_ASSEMBLY, resolve_lightweight_components
         if doc_type_for(path) == SW_DOC_ASSEMBLY:
             try:
+                # WarnUser=True opens a modal confirmation that blocks unattended runs.
                 as_iface(md, "IAssemblyDoc") \
-                    .ResolveAllLightWeightComponents(True)
+                    .ResolveAllLightWeightComponents(False)
             except Exception:
                 pass
             n_lw = resolve_lightweight_components(md, deep=True)
