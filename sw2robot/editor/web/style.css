@@ -59,6 +59,26 @@
   #app { display: flex; height: 100%; box-sizing: border-box;
          padding-top: var(--update-bar-h, 0px); }
   #viewwrap { flex: 1; position: relative; min-width: 0; }
+  #viewmenu { position: absolute; z-index: 20; padding: 6px; min-width: 9em;
+    max-width: 100%; max-height: 100%; overflow: auto; box-sizing: border-box;
+    background: #242830; border: 1px solid #545d6a; border-radius: 6px;
+    box-shadow: 0 4px 14px #0006; }
+  #viewmenu strong { display: block; padding: 3px 8px; }
+  #viewmenu button:not([hidden]) { display: block; width: 100%; text-align: left; }
+  #navcorner { position: absolute; right: 8px; bottom: 32px; z-index: 5;
+    display: flex; flex-direction: column; align-items: flex-end; gap: 8px;
+    max-height: calc(100% - 48px); pointer-events: none; }
+  #navcorner:has(> #heatlegend) { bottom: 10px; }
+  #navgizmo { flex: none; pointer-events: auto;
+    width: 104px; height: 104px; border-radius: 50%; background: #242830b3;
+    cursor: grab; touch-action: none; user-select: none; }
+  #navgizmo:active { cursor: grabbing; }
+  #navgizmo line { stroke-width: 2; }
+  #navgizmo [data-axis] { cursor: pointer; }
+  #navgizmo .rear circle { fill-opacity: .45; stroke: #ddd; stroke-width: 1; }
+  #navgizmo [data-axis]:is(:hover, :focus-visible) circle { stroke: white; stroke-width: 2; }
+  #navgizmo text { fill: white; font: bold 10px system-ui, sans-serif;
+    text-anchor: middle; dominant-baseline: central; pointer-events: none; }
   urdf-manipulator { position: absolute; inset: 0; display: block;
     /* renderer is alpha:0, so this IS the 3D background (SolidWorks-ish) */
     background: linear-gradient(#f2f4f7 0%, #d6dade 70%, #b9bec6 100%); }
@@ -354,7 +374,7 @@
   #masschip { color: #cfe3ff; }
   #masschip.warn { color: #e8b84b; }
   /* mass heat legend: bottom-RIGHT of the viewer -- bottom-left is #keyoverlay's */
-  #heatlegend { position: absolute; right: 10px; bottom: 10px; z-index: 6;
+  #heatlegend { min-height: 0; overflow: auto; pointer-events: auto;
                 background: #181b20ee; border: 1px solid #39414d;
                 border-radius: 6px; padding: 7px 9px; font-size: var(--text-compact);
                 color: #dde; min-width: 200px; max-width: 320px;

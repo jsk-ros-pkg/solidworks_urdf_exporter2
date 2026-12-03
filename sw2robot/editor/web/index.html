@@ -51,6 +51,22 @@
   <div id="viewwrap">
     <urdf-manipulator id="viewer" up="Z" highlight-color="#ffb86b">
     </urdf-manipulator>
+    <div id="viewmenu" role="group" aria-labelledby="viewmenu-title" hidden>
+      <strong id="viewmenu-title" data-i18n="vm.title">View orientation</strong>
+      <button type="button" data-v="iso" data-i18n="vm.iso">Isometric</button>
+      <button type="button" data-v="front" data-i18n="vm.front">Front</button>
+      <button type="button" data-v="back" data-i18n="vm.back">Back</button>
+      <button type="button" data-v="left" data-i18n="vm.left">Left</button>
+      <button type="button" data-v="right" data-i18n="vm.right">Right</button>
+      <button type="button" data-v="top" data-i18n="vm.top">Top</button>
+      <button type="button" data-v="bottom" data-i18n="vm.bottom">Bottom</button>
+      <button type="button" data-v="normal" data-i18n="vm.normal" hidden>Normal to selected face</button>
+    </div>
+    <div id="navcorner">
+      <svg id="navgizmo" viewBox="0 0 104 104" role="group" aria-labelledby="navgizmo-title">
+        <title id="navgizmo-title" data-i18n="t.gizmo">Click an axis to set the view or drag to orbit</title>
+      </svg>
+    </div>
     <div id="views">
       <button data-v="iso"   data-i18n-title="t.iso" title="isometric">◇ Iso</button>
       <button data-v="front" title="+X">Front</button>
