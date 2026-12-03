@@ -26,6 +26,7 @@ from skrobot.utils.inertia import (
     validate_inertia,
 )
 
+from .collision import collision_xml_lines
 from .geometry import fmt_urdf_vec, matrix_to_xyz_rpy
 from .inertia import link_inertial
 from .model import safe_name
@@ -199,34 +200,41 @@ def _link_xml(comp, ros_pkg=None, rn=lambda n: n, mesh_dir=None, density=None):
     lines = [f'  <link name="{rn(comp.link_name)}">']
     # a frame-only link is a bare coordinate frame: a CAD-only part (dummy axis)
     # has no real shape AND no real weight, so emit neither
+    shapeless = (getattr(comp, "frame_only", False)
+                 or getattr(comp, "mass_only", False))
+    if shapeless and getattr(comp, "collision", None) is not None:
+        which = "frame_only" if comp.frame_only else "mass_only"
+        raise ValueError(
+            f"collision: link {comp.link_name!r} is {which}, which drops its "
+            f"geometry; remove its collision: entry or its {which} setting")
     if getattr(comp, "frame_only", False):
         lines.append("  </link>")
         return "\n".join(lines), None, []
     # a mass-only link keeps its <inertial> but drops all geometry (its weight is
     # lumped into the fixed parent on export); skip the visual/collision block
-    if comp.mesh_file and not getattr(comp, "mass_only", False):
-        mesh_ref = ("package://{}/{}".format(ros_pkg, comp.mesh_file.replace("\\", "/"))
-                    if ros_pkg else "../" + comp.mesh_file.replace("\\", "/"))
+    if not getattr(comp, "mass_only", False):
+        def mesh_ref(rel):
+            rel = rel.replace("\\", "/")
+            return f"package://{ros_pkg}/{rel}" if ros_pkg else "../" + rel
         vorigin = (f'      <origin xyz="{fmt_urdf_vec(comp.visual_xyz)}" '
                    f'rpy="{fmt_urdf_vec(comp.visual_rpy)}"/>')
-        color = getattr(comp, "color", None)
-        collision_name = getattr(comp, "collision_name", None)
-        for tag in ("visual", "collision"):
-            if tag == "collision" and collision_name:
-                lines.append(f'    <collision name="{collision_name}">')
-            else:
-                lines.append(f"    <{tag}>")
+        if comp.mesh_file:
+            color = getattr(comp, "color", None)
+            lines.append("    <visual>")
             lines.append(vorigin)
             lines.append("      <geometry>")
-            lines.append(f'        <mesh filename="{mesh_ref}"/>')
+            lines.append(f'        <mesh filename="{mesh_ref(comp.mesh_file)}"/>')
             lines.append("      </geometry>")
-            if tag == "visual" and color is not None:
+            if color is not None:
                 # the part's colour from graph.json: the ROS/MuJoCo exports
                 # read the built URDF, so this is how it reaches them
                 lines.append(f'      <material name="{rn(comp.link_name)}_color">')
                 lines.append(f'        <color rgba="{fmt_urdf_vec(color)}"/>')
                 lines.append("      </material>")
-            lines.append(f"    </{tag}>")
+            lines.append("    </visual>")
+        # the collision is independent of the visual: the CAD mesh by
+        # default, else the joint config's `collision:` (see exporter.collision)
+        lines.extend(collision_xml_lines(comp, mesh_ref, vorigin, mesh_dir))
     inertial_lines, method, problems = _inertial_xml(comp, mesh_dir, density)
     comment = _provenance_comment(comp, method)
     if comment is not None:

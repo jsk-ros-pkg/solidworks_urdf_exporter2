@@ -40,6 +40,7 @@ from skrobot.utils.convex_decomposition import (
 )
 
 from . import pbr as _pbr
+from .collision import is_configured_collision
 from .geometry import (
     fmt_urdf_num,
     fmt_urdf_vec,
@@ -921,18 +922,25 @@ def _coacd_key_lock(key):
         return lk
 
 
-def _coacd_part_stls(src, quality, cache_dir):
+def _coacd_part_stls(src, quality, cache_dir, overrides=None):
     """``[stl_bytes, ...]`` -- the source mesh ``src`` decomposed into convex
     collision parts (each a watertight STL in metres) per the ``quality`` preset.
+
+    ``overrides`` are explicit CoACD parameters (``threshold``,
+    ``max_convex_hull``) on top of the preset -- a link's own settings from
+    the joint config's ``collision:``.
 
     Cached under ``cache_dir/<key>/`` keyed by the source file content + params,
     so repeated exports of an unchanged mesh skip the slow CoACD run."""
     params = COACD_PRESETS[quality]
+    overrides = dict(overrides or {})
     with open(src, "rb") as f:
         src_bytes = f.read()
     h = hashlib.sha1(src_bytes)
-    h.update(json.dumps([quality, params, _COACD_CACHE_VERSION],
-                        sort_keys=True).encode())
+    keyed = [quality, params, _COACD_CACHE_VERSION]
+    if overrides:
+        keyed.append(overrides)
+    h.update(json.dumps(keyed, sort_keys=True).encode())
     key = h.hexdigest()[:16]
     part_dir = os.path.join(cache_dir, key)
     manifest = os.path.join(part_dir, "parts.json")
@@ -955,7 +963,8 @@ def _coacd_part_stls(src, quality, cache_dir):
         cached = _read_cache()          # another thread may have built it first
         if cached is not None:
             return cached
-        parts = convex_decomposition(_load_mesh_metres(src), quality)
+        parts = convex_decomposition(_load_mesh_metres(src), quality,
+                                     **overrides)
         os.makedirs(part_dir, exist_ok=True)
         out, names = [], []
         for i, part in enumerate(parts):
@@ -1212,6 +1221,11 @@ def _bake_origins(root, pkg_dir, own_pkgs, cache, shifts=None):
             for block in link.findall(ctx):
                 vb = urdf_origin_matrix(block.find("origin"))
                 mb = t_neg @ vb                # bake into the mesh
+                if next(block.iter("mesh"), None) is None:
+                    # a primitive has no vertices to bake: its <origin> IS
+                    # its pose, so it only follows the re-centred frame
+                    set_urdf_origin(block, mb)
+                    continue
                 # only bake when it actually moves vertices; an identity (or pure
                 # FP-noise) origin just gets zeroed -- no lossy mesh round-trip,
                 # so a verbatim .dae copy (+ its sidecar textures) is preserved
@@ -1302,8 +1316,8 @@ def collision_preview_glbs(pkg_dir, robot_name, quality="balanced", progress=Non
         blocks = []
         for block in link.findall("collision"):
             ms = list(block.iter("mesh"))
-            if len(ms) != 1:
-                continue
+            if len(ms) != 1 or is_configured_collision(block):
+                continue                   # `collision:` set it -- not ours
             _b, src, _e = _resolve_mesh(pkg_dir, ms[0].get("filename"),
                                         own_pkgs=own_pkgs)
             if src:
@@ -1617,14 +1631,18 @@ def ros_mesh_dir(mesh_dir=None):
     return "/".join(parts)
 
 
-def _iter_sources(root, pkg_dir, own_pkgs, contexts):
+def _iter_sources(root, pkg_dir, own_pkgs, contexts, skip_configured=False):
     """Yield the resolved source-mesh path for every convertible ``<mesh>`` under
     the given URDF ``contexts`` (``'visual'`` / ``'collision'``) -- used to warm
     the mesh cache (load + measure + convert) in parallel before the serial
-    passes.  External/missing refs are skipped (they have no local source)."""
+    passes.  External/missing refs are skipped (they have no local source), and
+    with ``skip_configured`` so are the collisions the joint config's
+    ``collision:`` set (a global collision mode leaves those alone)."""
     for link in root.findall("link"):
         for ctx in contexts:
             for block in link.findall(ctx):
+                if skip_configured and is_configured_collision(block):
+                    continue
                 for mesh in block.iter("mesh"):
                     _b, src, _e = _resolve_mesh(pkg_dir, mesh.get("filename"),
                                                 own_pkgs=own_pkgs)
@@ -1911,8 +1929,11 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
         # the convex collision part(s) (one block per part -- a single hull, or N
         # CoACD parts), preserving its <origin>.  Blocks we can't convert
         # (primitive geometry, external/missing mesh, multi-mesh) are left to the
-        # normal per-mesh path below.
+        # normal per-mesh path below, and so are the ones the joint config's
+        # `collision:` set (they are already what the user asked for).
         for block in list(link.findall("collision")):
+            if is_configured_collision(block):
+                continue
             meshes = list(block.iter("mesh"))
             if len(meshes) != 1:
                 continue                   # primitive or multi-mesh -- leave it
@@ -1955,9 +1976,11 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
         # (<box>/<cylinder>/<sphere>), no mesh file: swap the <geometry> element
         # and set the block <origin> to the primitive pose in the link frame.
         # Blocks we can't fit (multi-mesh, external/missing, primitive already)
-        # are left untouched.
+        # and the ones the joint config's `collision:` set are left untouched.
         import numpy as np
         for block in list(link.findall("collision")):
+            if is_configured_collision(block):
+                continue
             meshes = list(block.iter("mesh"))
             if len(meshes) != 1:
                 continue                   # primitive or multi-mesh -- leave it
@@ -2003,7 +2026,8 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
         # expansion below is all cache hits.  'hull' is fast and not disk-cached,
         # so it needs no warming -- _emit_collision builds it inline.
         _coacd_srcs = list(set(
-            _iter_sources(root, pkg_dir, own_pkgs, ("collision",))))
+            _iter_sources(root, pkg_dir, own_pkgs, ("collision",),
+                          skip_configured=True)))
         _report("collision", 0, len(_coacd_srcs))
 
         def _warm_coacd(src):
@@ -2020,7 +2044,8 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
         # candidates by IoU) -- a few hundred ms per unique source; warm them in
         # parallel so the serial expansion below is all cache hits
         _prim_srcs = list(set(
-            _iter_sources(root, pkg_dir, own_pkgs, ("collision",))))
+            _iter_sources(root, pkg_dir, own_pkgs, ("collision",),
+                          skip_configured=True)))
         _report("collision", 0, len(_prim_srcs))
 
         def _warm_prim(src):
@@ -2067,9 +2092,10 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
         elif collision in _PRIMITIVE_MODES:
             _expand_collision_primitive(link)
         for ctx, fmt in ctx_fmt:
-            if ctx == "collision" and collision != "copy":
-                continue                   # handled by the collision expanders
             for block in link.findall(ctx):
+                if (ctx == "collision" and collision != "copy"
+                        and not is_configured_collision(block)):
+                    continue               # handled by the collision expanders
                 for mesh in block.iter("mesh"):
                     base, src, _ext = _resolve_mesh(pkg_dir, mesh.get("filename"),
                                                     own_pkgs=own_pkgs)

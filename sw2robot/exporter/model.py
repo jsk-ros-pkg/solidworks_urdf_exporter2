@@ -443,6 +443,10 @@ class Component:
     # build variant's link, so each folded collision still says which part it
     # came from (a Gazebo contact sensor on that part selects them by it)
     collision_name: str | None = None
+    # the link's collision geometry from the joint config's ``collision:``
+    # (a sw2robot.exporter.collision.LinkCollision); None = the CAD mesh, as
+    # the visual.  It never feeds the inertial.
+    collision: object | None = None
 
 
 @dataclass
@@ -5026,7 +5030,7 @@ def _expand_subassemblies(graph, comps, adjacency, ground,
 
 def apply_link_overrides(comps, config, warn=True):
     """Apply the per-link config overrides -- ``densities:``, ``masses:``,
-    ``mass_only:``, ``frame_only:`` -- to ``comps``.
+    ``mass_only:``, ``frame_only:``, ``collision:`` -- to ``comps``.
 
     Factored out because it runs TWICE: once over the extracted components,
     and again over the links ``mirror_limbs`` generates, which do not exist
@@ -5110,6 +5114,10 @@ def apply_link_overrides(comps, config, warn=True):
                 c.mass_only = False
             else:
                 warn_(f"      WARN: frame_only: '{k}' matched no link")
+
+    # per-link collision geometry (`collision:`); a malformed entry raises
+    from .collision import apply_collision_config
+    apply_collision_config(comps, config, warn=warn)
 
 
 def build_model(graph, robot_name=None, base_hint=None, config=None,

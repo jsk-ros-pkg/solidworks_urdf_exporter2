@@ -1112,6 +1112,9 @@ def variant_model(model, plan, name=None):
         if not np.allclose(T, np.eye(4)):
             nc.visual_xyz, nc.visual_rpy = matrix_to_xyz_rpy(
                 T @ _visual_matrix(c))
+            if c.collision is not None:
+                # collision primitives are in the link frame, which moves
+                nc.collision = c.collision.moved(T)
             if c.inertial_override:
                 from skrobot.utils.inertia import transform_inertial
 
