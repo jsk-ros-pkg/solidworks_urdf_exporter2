@@ -149,16 +149,24 @@ function variantPickerHtml(r) {
     `</button></div>`;
 }
 
+// the tree panel's sub-assembly view shows the variant the card edits, so a
+// switch re-renders both
+async function switchVariant(name, ov) {
+  treeState.variant = name;
+  await openSubassemblyList(ov);
+  if (viewer.robot && effectiveTreeViewMode() === 'subassembly') {
+    buildJointRows(viewer.robot);
+  }
+}
+
 function bindVariantPicker(card, ov) {
   card.querySelector('.subasm-variant')?.addEventListener('change', e => {
-    treeState.variant = e.target.value;
-    openSubassemblyList(ov);
+    switchVariant(e.target.value, ov);
   });
   card.querySelector('.subasm-variant-new')?.addEventListener('click', () => {
     const name = (prompt(t('subasm.variantNewPrompt')) || '').trim();
     if (!name) { return; }
-    treeState.variant = name;
-    openSubassemblyList(ov);
+    switchVariant(name, ov);
   });
 }
 
@@ -209,6 +217,7 @@ export async function openSubassemblyList(ov) {
     if (r.variant) { treeState.variant = r.variant; }
     const card = document.createElement('div');
     card.className = 'card subasm-card';
+    card.dataset.subasmView = 'list';
     let html =
       '<div style="font-size:14px;margin-bottom:2px;color:#9fe0a8">' +
       t('subasm.title') + '</div>' +
@@ -280,6 +289,16 @@ export async function openSubassemblyList(ov) {
   }
 }
 
+// undo / redo can change what the open card shows (a mode, parent, frame or
+// variant edit), so re-fetch the card that is open; none open, nothing to do
+function refreshOpenSubassemblyCard() {
+  const owned = document.getElementById('renamelist');
+  const view = owned?.querySelector('.subasm-card')?.dataset.subasmView;
+  if (view === 'list') { openSubassemblyList(owned); }
+  if (view === 'preview') { openSubassemblyPreview(owned); }
+}
+treeState.refreshSubasmCard = refreshOpenSubassemblyCard;
+
 export async function openSubassemblyPreview(ov, preparedPayload = null) {
   if (!viewer.robot && !packageState.currentInfo) { log(t('common.openFirst'), 'wrn'); return; }
   if (!ov) { document.getElementById('masslist')?.remove(); }
@@ -297,6 +316,7 @@ export async function openSubassemblyPreview(ov, preparedPayload = null) {
     if (r.variant) { treeState.variant = r.variant; }
     const card = document.createElement('div');
     card.className = 'card subasm-card';
+    card.dataset.subasmView = 'preview';
     const nm = cardNames(r);
     const cc = r.canonical_counts || {};
     const pc = r.preview_counts || {};
