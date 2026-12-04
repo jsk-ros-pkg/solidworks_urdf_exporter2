@@ -2296,7 +2296,7 @@ def _variant_preview(graph, yml_txt, variant="", pkg_dir=None, urdf_rel=None):
     }
     payload.update(_subassemblies_payload(plan.rows, name, cfg))
     return {"payload": payload, "spec": spec, "plan": plan, "name": name,
-            "sensors": sensors,
+            "sensors": sensors, "graph": graph,
             "expanded": expanded, "model": model, "urdf": urdf,
             "mass_only": mass_only,
             "known_links": known, "config": cfg}
@@ -2400,7 +2400,11 @@ def _tidy_spec(spec):
 
 
 def _apply_mode(spec, preview, row):
-    from sw2robot.exporter.variant import MODES
+    """Set a sub-assembly's mode, and drop the settings of the links the
+    change removes: a module expanded loses its collapsed link, a module
+    collapsed loses its member links.  Left in place, those settings name
+    no link of the variant, and the variant no longer builds."""
+    from sw2robot.exporter.variant import MODES, plan_variant
 
     name = str(row.get("name") or "").strip()
     mode = str(row.get("mode") or "").strip()
@@ -2409,6 +2413,14 @@ def _apply_mode(spec, preview, row):
     if name not in {r["name"] for r in preview["plan"].rows}:
         raise ValueError(f"no CAD sub-assembly '{name}'")
     spec.subassemblies[name] = mode
+    after = plan_variant(preview["expanded"], preview["graph"], spec,
+                         preview["config"])
+    removed = set(preview["plan"].groups) - set(after.groups)
+    for link in removed:
+        spec.links.pop(link, None)
+    for ls in spec.links.values():
+        if ls.parent in removed:
+            ls.parent = None
 
 
 def _apply_parent(spec, preview, row):
