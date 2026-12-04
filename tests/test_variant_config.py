@@ -87,6 +87,19 @@ def test_unknown_variant_and_subassembly_names_fail():
         _variant(make_graph(), {"subassemblies": {"motor-9": "expand"}})
 
 
+
+@pytest.mark.parametrize("key", [2024, True, 1.5])
+def test_a_variant_name_that_is_not_text_is_refused(key):
+    """``2024:`` reads as a number, which no ``--variant 2024`` matched:
+    the error said there was no variant '2024' while listing '2024'."""
+    config = {"base": "plate-1", "variants": {key: {}}}
+    for call in (lambda: variant_names(config),
+                 lambda: variant_spec(config, str(key))):
+        with pytest.raises(VariantError, match="quote the name"):
+            call()
+    assert variant_names({"variants": {"2024": {}}}) == ["2024"]
+    assert variant_spec({"variants": {"2024": {}}}, "2024").name == "2024"
+
 # ------------------------------------------------------------------ modes
 def test_default_collapses_every_subassembly(tmp_path):
     model, plan = _variant(make_graph(), {})

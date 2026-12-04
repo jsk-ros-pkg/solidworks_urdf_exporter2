@@ -149,6 +149,28 @@ def _require_map(value, where):
     return value
 
 
+def _variants_map(config):
+    """The ``variants:`` mapping of ``config``, its names checked.
+
+    A name YAML reads as something other than a string (``2024:``,
+    ``on:``) is refused: looked up as the string the user passes, it would
+    never match.
+
+    Raises
+    ------
+    VariantError
+        When ``variants:`` is no mapping or a name is not a string.
+    """
+    raw = _require_map(config.get(VARIANTS_KEY), VARIANTS_KEY)
+    for key in raw:
+        if not isinstance(key, str):
+            raise VariantError(
+                f"{VARIANTS_KEY}: the name {key!r} is read as "
+                f"{type(key).__name__}, not text; quote the name in the "
+                "joints.yaml")
+    return raw
+
+
 def _check_keys(raw, allowed, where):
     unknown = sorted(str(k) for k in raw if k not in allowed)
     if unknown:
@@ -317,8 +339,7 @@ def variant_names(config):
     """
     if not isinstance(config, dict):
         return []
-    raw = _require_map(config.get(VARIANTS_KEY), VARIANTS_KEY)
-    names = [str(k) for k in raw]
+    names = list(_variants_map(config))
     if has_legacy_keys(config) and LEGACY_VARIANT_NAME not in names:
         names.append(LEGACY_VARIANT_NAME)
     return names
@@ -446,7 +467,7 @@ def variant_spec(config, name, graph=None, known_links=()):
         malformed.
     """
     config = config if isinstance(config, dict) else {}
-    raw = _require_map(config.get(VARIANTS_KEY), VARIANTS_KEY)
+    raw = _variants_map(config)
     if name in raw:
         if name == LEGACY_VARIANT_NAME and has_legacy_keys(config):
             warnings.warn(
