@@ -83,6 +83,15 @@ MOVABLE = ("revolute", "continuous", "prismatic")
 _ROTARY = ("revolute", "continuous")
 _LIMITED = ("revolute", "prismatic")
 
+# the joint config's per-link settings, keyed by a link's name or its
+# SolidWorks name (model.apply_link_overrides, collision, ros_export)
+LINK_SETTING_KEYS = ("densities", "masses", "mass_only", "frame_only",
+                     "collision", "colors", "materials")
+# those a variant link's own name answers to as well (pbr.part_keys)
+VARIANT_LINK_SETTING_KEYS = ("colors", "materials")
+# the parts a folded-link error lists before "... (N more)"
+_PARTS_SHOWN = 6
+
 _VARIANT_KEYS = ("default", "subassemblies", "links", "drop_joints")
 _LINK_KEYS = ("parent", "origin", "joint")
 _JOINT_KEYS = ("source", "type", "lower", "upper", "effort", "velocity",
@@ -697,7 +706,130 @@ def subassembly_member_links(model, name):
             and getattr(c, "mirrored_from", None) is None]
 
 
-def plan_variant(model, graph, spec, config=None):
+def _setting_names(config, key):
+    """The link names under the per-link setting ``key`` of ``config``.
+
+    Parameters
+    ----------
+    config : dict or None
+    key : str
+        One of :data:`LINK_SETTING_KEYS`.
+
+    Returns
+    -------
+    list of str
+        The mapping's keys, or the list's entries; empty when unset.
+    """
+    value = config.get(key) if isinstance(config, dict) else None
+    if isinstance(value, dict):
+        return [str(k) for k in value]
+    if isinstance(value, (list, tuple)):
+        return [str(k) for k in value]
+    return []
+
+
+def quiet_normal_model(graph, config=None, meshes_dir=None,
+                       base_hint=None, exclude=None):
+    """The normal build's model, its notes kept quiet (the normal build
+    shows them itself; repeated beside a variant they read as its own).
+
+    Parameters are passed to :func:`~sw2robot.exporter.model.build_model`
+    as for the normal build.
+
+    Returns
+    -------
+    RobotModel
+    """
+    import contextlib
+    import io
+
+    from .model import build_model
+
+    with contextlib.redirect_stdout(io.StringIO()):
+        return build_model(graph, base_hint=base_hint, config=config,
+                           exclude=exclude, meshes_dir=meshes_dir)
+
+
+def _check_link_settings(plan, model, graph, config, normal_model=None):
+    """An error for each per-link setting the variant would silently drop.
+
+    The per-link settings (:data:`LINK_SETTING_KEYS`) are applied to the
+    expanded model, so a key naming a link the normal build folds -- a CAD
+    sub-assembly it keeps whole, e.g. a nested one -- matches nothing there,
+    and the variant would be built without it (another mass, colour or
+    collision than the normal build).  A setting on a whole sub-assembly
+    cannot be split among its parts without guessing, so it is an error
+    unless every part the variant has instead carries its own entry under
+    the same key.  A key that matches no link of the normal build either is
+    left to the normal build's warning: it is not a variant problem.
+
+    Parameters
+    ----------
+    plan : VariantPlan
+        Its groups set; the errors are appended to ``plan.issues``.
+    model : RobotModel
+        The expanded model.
+    graph : GraphState
+    config : dict or None
+        The joint config.
+    normal_model : callable, optional
+        Returns the normal build's RobotModel; called only when some key
+        matches no link of the expanded model.  Default: the normal build of
+        ``graph`` with ``config``.
+    """
+    names = {c.link_name for c in model.components} \
+        | {c.name for c in model.components}
+    pending = []
+    for key in LINK_SETTING_KEYS:
+        entries = _setting_names(config, key)
+        own = names | set(plan.groups) if key in VARIANT_LINK_SETTING_KEYS \
+            else names
+        pending.extend((key, k, set(entries)) for k in entries
+                       if k not in own)
+    if not pending:
+        return
+    normal = (normal_model() if normal_model is not None
+              else quiet_normal_model(graph, config))
+    by_name = {}
+    for c in normal.components:
+        by_name.setdefault(c.link_name, c)
+        by_name.setdefault(c.name, c)
+    for key, k, entries in pending:
+        comp = by_name.get(k)
+        if comp is None:
+            continue                    # no link of the normal build either
+        prefix = comp.name + "/"
+        parts = [c for c in model.components if c.name.startswith(prefix)
+                 and getattr(c, "mirrored_from", None) is None]
+        if parts and all(c.link_name in entries or c.name in entries
+                         for c in parts):
+            continue                    # the variant's parts are set one by one
+        if parts:
+            shown = ", ".join(c.link_name for c in parts[:_PARTS_SHOWN])
+            more = len(parts) - _PARTS_SHOWN
+            if more > 0:
+                shown += f", ... ({more} more)"
+            missing = [c.link_name for c in parts
+                       if c.link_name not in entries and c.name not in entries]
+            message = (
+                f"{key}: {k!r} names a link the normal build folds (CAD "
+                f"sub-assembly {comp.name!r} kept whole as one link); this "
+                f"variant is built from its {len(parts)} parts ({shown}), and "
+                "a setting on the whole cannot be split among them.  Key it "
+                f"by those parts instead -- give each its own {key}: entry "
+                f"({len(missing)} have none) -- or remove it; the normal "
+                "build only warns that the part names match no link")
+        else:
+            missing = []
+            message = (f"{key}: {k!r} names a link of the normal build that "
+                       "this variant's expanded model does not have, so the "
+                       "setting would be lost; key it by a link of the "
+                       "expanded model instead")
+        _issue(plan, "error", "folded_link_setting", message, key=key,
+               link=k, parts=[c.link_name for c in parts], missing=missing)
+
+
+def plan_variant(model, graph, spec, config=None, normal_model=None):
     """Plan variant ``spec`` on the expanded ``model``.
 
     Parameters
@@ -709,7 +841,12 @@ def plan_variant(model, graph, spec, config=None):
     spec : VariantSpec
         The variant settings.
     config : dict, optional
-        The joint config (fastener rules for ``auto``).
+        The joint config (fastener rules for ``auto``, the per-link
+        settings checked by :func:`_check_link_settings`).
+    normal_model : callable, optional
+        Returns the normal build's RobotModel; called only when a per-link
+        setting matches no link of ``model``.  Default: the normal build of
+        ``graph`` with ``config``.
 
     Returns
     -------
@@ -746,6 +883,7 @@ def plan_variant(model, graph, spec, config=None):
         _issue(plan, "error", "unknown_subassembly",
                f"{_where(spec.name, 'subassemblies')} names {name!r}, which "
                "is no CAD sub-assembly of the top assembly", subassembly=name)
+    _check_link_settings(plan, model, graph, config, normal_model)
 
     joints = {j.name: j for j in model.joints}
     children = {}
@@ -1385,7 +1523,8 @@ def _fixed_joint(name, parent, child, xyz, rpy):
                  xyz=list(xyz), rpy=list(rpy))
 
 
-def build_variant(graph, config, name, meshes_dir=None, model=None):
+def build_variant(graph, config, name, meshes_dir=None, model=None,
+                  normal_model=None):
     """Plan and build variant ``name`` of the joint config ``config``.
 
     Parameters
@@ -1399,6 +1538,9 @@ def build_variant(graph, config, name, meshes_dir=None, model=None):
         Passed to the model build (``mirror_limbs:`` writes meshes there).
     model : RobotModel, optional
         An already built expanded model to reuse.
+    normal_model : callable, optional
+        Returns the normal build's RobotModel, for the per-link settings
+        check of :func:`plan_variant` (called only when it is needed).
 
     Returns
     -------
@@ -1413,5 +1555,5 @@ def build_variant(graph, config, name, meshes_dir=None, model=None):
         model = expanded_model(graph, config, meshes_dir=meshes_dir)
     known = [c.link_name for c in model.components]
     spec = variant_spec(config, name, graph=graph, known_links=known)
-    plan = plan_variant(model, graph, spec, config)
+    plan = plan_variant(model, graph, spec, config, normal_model=normal_model)
     return variant_model(model, plan, name=f"{model.name}_{name}"), plan

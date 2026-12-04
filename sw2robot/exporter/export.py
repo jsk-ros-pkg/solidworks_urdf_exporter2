@@ -959,13 +959,29 @@ def _build_variant(pkg_dir, graph, config, name, urdf_kwargs, package_opts,
                    base_hint=None, exclude=None):
     """Write variant ``name`` as ``urdf/<robot>_<name>.urdf`` (+ packages)."""
     from .ros_export import gz_sensors_from_config, place_sensor_frames
-    from .variant import build_variant, expanded_model, variant_gz_sensors
+    from .variant import (
+        build_variant,
+        expanded_model,
+        quiet_normal_model,
+        variant_gz_sensors,
+    )
 
     print(f"[build] variant {name!r} from the expanded model ...")
     expanded = expanded_model(graph, config, base_hint=base_hint,
                               exclude=exclude,
                               meshes_dir=os.path.join(pkg_dir, "meshes"))
-    model, plan = build_variant(graph, config, name, model=expanded)
+    built = []
+
+    def normal_model():
+        # the normal build, made once and only when something needs it
+        if not built:
+            built.append(quiet_normal_model(
+                graph, config, base_hint=base_hint, exclude=exclude,
+                meshes_dir=os.path.join(pkg_dir, "meshes")))
+        return built[0]
+
+    model, plan = build_variant(graph, config, name, model=expanded,
+                                normal_model=normal_model)
     for issue in plan.issues:
         print(f"      {issue['severity']}: {issue['message']}")
     print(f"      {len(model.components) - len(model.lumped_links)} links, "
@@ -977,11 +993,8 @@ def _build_variant(pkg_dir, graph, config, name, urdf_kwargs, package_opts,
     sensors = cfg.get("gazebo_sensors") or []
     gz_sensors_from_config(sensors)
     if sensors:
-        normal = build_model(graph, base_hint=base_hint, config=config,
-                             exclude=exclude,
-                             meshes_dir=os.path.join(pkg_dir, "meshes"))
-        sensors = variant_gz_sensors(sensors, normal, expanded, plan, model,
-                                     cfg.get("link_names"))
+        sensors = variant_gz_sensors(sensors, normal_model(), expanded, plan,
+                                     model, cfg.get("link_names"))
         sensors = place_sensor_frames(model, sensors, cfg.get("link_names"),
                                       cfg.get("joint_names"))
     mass_only = write_urdf(model, urdf_path, **urdf_kwargs)
