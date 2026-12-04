@@ -105,3 +105,24 @@ def test_without_world_link_nothing_changes(tmp_path):
     assert root.find("link").get("name") == "base_link"
     assert root.find("link[@name='world']") is None
     assert len(root.findall("joint")) == 1
+
+
+def test_world_link_keeps_the_base_part_when_the_root_frame_moves(tmp_path):
+    """A moved base LINK frame (``root_rpy`` / ``root_xyz``, or a build
+    variant's root ``origin:``) re-expresses the base part through its visual
+    origin; the world joint must follow, so the part stays at its assembly
+    pose instead of the whole robot shifting by the root offset."""
+    from sw2robot.exporter import urdf_writer
+    from sw2robot.exporter.geometry import urdf_origin_matrix
+    model = _model(_pose())
+    base = model.components[0]
+    base.visual_xyz = [0.012, -0.034, 0.0215]
+    base.visual_rpy = [-np.pi / 2, 0.3, 0.1]
+    out = tmp_path / "urdf" / "rig.urdf"
+    urdf_writer.write_urdf(model, str(out), world_link=True)
+    root = ET.parse(out).getroot()
+    joint = root.find("joint[@name='world_to_base_link']")
+    visual = root.find("link[@name='base_link']/visual/origin")
+    mesh_in_world = (urdf_origin_matrix(joint.find("origin"))
+                     @ urdf_origin_matrix(visual))
+    assert np.allclose(mesh_in_world, _pose(), atol=1e-8)
