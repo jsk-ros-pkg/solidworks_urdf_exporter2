@@ -1003,3 +1003,24 @@ def test_type_edit_refuses_a_limit_that_is_not_finite(tmp_path, value):
                            "lower": value, "upper": "1"}]})
         assert code == 400 and "finite" in payload["error"]
         assert yml.read_text(encoding="utf-8") == "base: plate-1\n"
+
+
+def test_re_rooting_drops_the_settings_of_a_variant_root(tmp_path):
+    """A link that becomes a variant's root has no parent or boundary joint:
+    its settings, which the panel offers no row to clear, are dropped."""
+    import yaml
+
+    txt = yaml.safe_dump({"base": "plate-1", "variants": {"collapsed": {
+        "links": {"servo_1": {"joint": {"type": "fixed"}}}}}})
+    with _server(tmp_path, make_coordinate_frame_graph(), txt) as (base, yml):
+        code, payload = _post_json(base, "/api/set_base",
+                                   {"link": "servo_1__case_1"})
+        assert code == 200, payload
+        assert payload["variant_root_settings_dropped"] == [
+            "collapsed: servo_1"]
+        cfg = yaml.safe_load(yml.read_text(encoding="utf-8"))
+        assert cfg["base"] == "servo_1__case_1"
+        assert cfg["variants"] == {"collapsed": {}}
+        with urllib.request.urlopen(base + "/api/subassemblies") as r:
+            issues = json.loads(r.read())["validation"]["issues"]
+        assert "root_link_joint" not in [i["code"] for i in issues]

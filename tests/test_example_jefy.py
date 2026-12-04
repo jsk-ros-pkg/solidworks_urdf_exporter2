@@ -231,3 +231,64 @@ def test_one_limit_above_the_inherited_other_is_an_error():
     plan = plan_variant(model, graph, variant_spec(cfg, "modules", graph),
                         cfg)
     assert [i["code"] for i in plan.errors()] == ["inverted_limits"]
+
+
+@pytest.mark.parametrize("setting", [
+    # joint settings made for the promoted servo hinge, which stops being
+    # the hip's boundary joint once the body module is expanded
+    {"joint": {"type": "revolute", "lower": -1, "upper": 1}},
+    {"joint": {"source": "body_servo_krs_1__KRS3300_4__KRS3300_scale_1__"
+                          "body_servo_krs_1__KRS3300_4__small_diameter_"
+                          "hornB_1"}},
+    # an origin on the promoted horn, no member once the body is expanded
+    {"origin": {"link": "body_servo_krs_1__KRS3300_4__small_diameter_"
+                         "hornB_1"}},
+])
+def test_an_edit_drops_the_settings_it_strands(setting):
+    """Expanding the body changes the left hip's boundary joint and members:
+    settings made for the old ones are dropped instead of failing the
+    variant."""
+    import copy
+
+    import yaml
+
+    from sw2robot.editor import webserver as w
+    from sw2robot.exporter.state import GraphState
+
+    graph = GraphState.load(str(EXAMPLE / "graph.json"))
+    cfg = yaml.safe_load((EXAMPLE / "jefy.joints.yaml").read_text(
+        encoding="utf-8"))
+    cfg["variants"]["modules"]["links"] = {"leg_left_krs_1": setting}
+    preview = w._variant_preview(graph, yaml.safe_dump(cfg), "modules")
+    assert preview["plan"].ok
+    spec = copy.deepcopy(preview["spec"])
+    w._apply_variant_body("/api/set_subassembly_mode", spec, preview,
+                          {"name": "body_servo_krs-1", "mode": "expand"})
+    w._tidy_spec(spec)
+    assert "leg_left_krs_1" not in spec.links
+    txt = w._save_variant_yaml(yaml.safe_dump(cfg), "modules", spec, graph,
+                               preview["known_links"])
+    assert w._variant_preview(graph, txt, "modules")["plan"].ok
+
+
+def test_an_edit_keeps_the_setting_it_makes():
+    """The driver joint the user picks in the same edit is kept, even
+    though it changes the boundary joint."""
+    import copy
+
+    from sw2robot.editor import webserver as w
+    from sw2robot.exporter.state import GraphState
+
+    graph = GraphState.load(str(EXAMPLE / "graph.json"))
+    txt = (EXAMPLE / "jefy.joints.yaml").read_text(encoding="utf-8")
+    preview = w._variant_preview(graph, txt, "modules")
+    choice = next(c for c in preview["payload"]["driver_joint_choices"]
+                  if c["edge"] == "leg_left_krs_1")
+    other = next(c["source_joint"] for c in choice["candidates"]
+                 if c["role"] != "stale"
+                 and c["source_joint"] != preview["plan"].boundary[
+                     "leg_left_krs_1"])
+    spec = copy.deepcopy(preview["spec"])
+    w._apply_variant_body("/api/set_subassembly_driver_joint", spec, preview,
+                          {"link": "leg_left_krs_1", "source_joint": other})
+    assert spec.links["leg_left_krs_1"].joint.source == other
