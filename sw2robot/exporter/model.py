@@ -429,6 +429,10 @@ class Component:
     # moves relative to.  When the unit has no mates outside, the tree hangs it
     # from here -- not from whichever child sits nearest -- see _expand_one
     sub_anchor: bool = False
+    # the expanded instances whose frame this child is fixed to: its own
+    # sub-assembly, and each enclosing one whose frame-fixed child was the
+    # sub-assembly this child came from -- see _lock_mate_less_children
+    frame_anchor_of: tuple = ()
     # mass-only: emit <inertial> but no <visual>/<collision>, and lump the
     # inertial into the fixed parent on export (config `mass_only:` / the editor)
     mass_only: bool = False
@@ -2468,6 +2472,11 @@ def apply_reference_axis_overrides(comps, adjacency, reference_axes,
         rec = adjacency.setdefault(key, {"types": [], "axis": None,
                                          "mates": []})
         rec["reference_axis"] = {"name": name, "axis": line}
+        # a part locked to its sub-assembly only for having no mate now has
+        # the joint its author drew: the lock must not compete with it
+        for other in [k for k, r in adjacency.items()
+                      if r.get("mate_less_lock") and k != key and k & key]:
+            del adjacency[other]
         applied += 1
     if applied:
         print(f"      reference axes: {applied} joint(s) taken from "
@@ -4726,7 +4735,77 @@ def from_graph(graph, exclude=None, expand=None, no_expand=None,
         if n_lim:
             print(f"      limit-mate joints: {n_lim} "
                   f"(SolidWorks sliders/hinges)")
+    _lock_mate_less_children(comps, adjacency, ground)
     return comps, adjacency, ground
+
+
+def _lock_mate_less_children(comps, adjacency, ground):
+    """Fix each mate-less island of expanded sub-assembly children to the
+    child fixed to the frame of the sub-assembly that holds it.
+
+    A child with no mate at all (a component-pattern instance, typically),
+    or a group of children mated only to each other, keeps its saved place in
+    the sub-assembly, so it moves with the unit -- not with the robot's base,
+    where the tree would otherwise weld a mate-less island.  The island hangs
+    from its own frame-fixed child when it has one.  Runs after the limit
+    mates are attached, so a part a limit mate moves is not mate-less.
+    """
+    names = [c.name for c in comps]
+    by_name = {c.name: c for c in comps}
+    nbrs = {n: set() for n in names}
+    for key in adjacency:
+        if len(key) == 2 and all(n in nbrs for n in key):
+            a, b = tuple(key)
+            nbrs[a].add(b)
+            nbrs[b].add(a)
+    anchor_of = {}
+    for n in names:
+        for prefix in by_name[n].frame_anchor_of:
+            anchor_of.setdefault(prefix, n)
+    islands, island_of = [], {}
+    for n in names:
+        if n in island_of:
+            continue
+        island, todo = set(), [n]
+        while todo:
+            m = todo.pop()
+            if m in island:
+                continue
+            island.add(m)
+            todo.extend(nbrs[m] - island)
+        for m in island:
+            island_of[m] = len(islands)
+        islands.append(island)
+
+    def up(prefix):
+        return prefix.rsplit("/", 1)[0] if "/" in prefix else ""
+
+    def hub_for(island, prefix):
+        # only the frame-fixed child: hanging a unit's fixed part from one of
+        # its MOVING parts (a slider) would make the fixed part ride it
+        cand = anchor_of.get(prefix)
+        return cand if cand is not None and cand not in island else None
+
+    for island in islands:
+        if any("/" not in m or m in ground for m in island):
+            continue
+        prefix = min((m.rsplit("/", 1)[0] for m in island), key=len)
+        while prefix and not all(m.startswith(prefix + "/") for m in island):
+            prefix = up(prefix)
+        anchor = None
+        while prefix:
+            anchor = hub_for(island, prefix)
+            if anchor is not None:
+                break
+            prefix = up(prefix)
+        if anchor is None:
+            continue
+        member = min(island, key=lambda m: (not by_name[m].sub_anchor,
+                                            m.count("/"), m))
+        adjacency[frozenset((anchor, member))] = {
+            "types": ["LOCK"], "axis": None, "mate_less_lock": True,
+            "mates": [{"type": "LOCK", "etypes": [], "points": [],
+                       "dirs": [], "radii": [], "owners": []}]}
 
 
 # --------------------------------------------------------------------
@@ -4974,6 +5053,9 @@ def _expand_one(inst, sub, comps, adjacency, ground, deep=None, hidden=None,
             mass_inherited_from=getattr(cs, "mass_inherited_from", None),
             mass_target=getattr(cs, "mass_target", None),
             sub_anchor=bool(cs.fixed) or cs.name in sub.ground))
+        if children[-1].sub_anchor:
+            children[-1].frame_anchor_of = (inst.name,) + (
+                tuple(inst.frame_anchor_of) if inst.sub_anchor else ())
         name_map[cs.name] = gname
         local_of[cs.name] = local
         world_of[cs.name] = world

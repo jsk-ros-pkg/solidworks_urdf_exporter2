@@ -1024,3 +1024,74 @@ def test_re_rooting_drops_the_settings_of_a_variant_root(tmp_path):
         with urllib.request.urlopen(base + "/api/subassemblies") as r:
             issues = json.loads(r.read())["validation"]["issues"]
         assert "root_link_joint" not in [i["code"] for i in issues]
+
+
+def test_mate_less_child_moves_with_its_sub_assembly():
+    # a wheel: the hub is fixed to the sub-assembly's frame, the roller is a
+    # pattern instance with no mate; the wheel turns on the plate
+    sub = SubGraph(
+        components=[_comp("hub-1", "hub_1"),
+                    _comp("roller-1", "roller_1", xyz=(0, 0.02, 0))],
+        edges=[], ground=["hub-1"])
+    inst = _comp("wheel-1", "wheel_1", xyz=(0.1, 0, 0), sub=True,
+                 path="X:/fake/wheel.SLDASM")
+    plate = _comp("plate-1", "plate_1")
+    axle = _edge("plate-1", "wheel-1", dup(conc([0.1, 0, 0], Z)))
+    for g in axle.mates:
+        g.owners = ["plate-1", "wheel-1/hub-1"]
+    graph = GraphState(robot_name="t", source_assembly="t.SLDASM",
+                       components=[plate, inst], edges=[axle],
+                       ground=["plate-1"],
+                       subassemblies={"X:/fake/wheel.SLDASM": sub})
+    model = build_model(graph, config={"expand": ["wheel"]})
+    parent = {j.child: (j.parent, j.jtype) for j in model.joints}
+    assert parent["wheel_1__roller_1"] == ("wheel_1__hub_1", "fixed")
+    axle_joint = [j for j in model.joints
+                  if {j.parent, j.child} == {"plate_1", "wheel_1__hub_1"}]
+    assert [j.jtype for j in axle_joint] in (["revolute"], ["continuous"])
+
+
+def test_an_axis_joint_replaces_the_mate_less_lock():
+    from sw2robot.exporter.model import apply_reference_axis_overrides
+    sub = SubGraph(
+        components=[_comp("hub-1", "hub_1"),
+                    _comp("flap-1", "flap_1", xyz=(0, 0.02, 0))],
+        edges=[], ground=["hub-1"])
+    inst = _comp("unit-1", "unit_1", sub=True, path="X:/fake/unit.SLDASM")
+    plate = _comp("plate-1", "plate_1")
+    graph = GraphState(robot_name="t", source_assembly="t.SLDASM",
+                       components=[plate, inst], edges=[], ground=["plate-1"],
+                       subassemblies={"X:/fake/unit.SLDASM": sub})
+    comps, adj, _ = from_graph(graph, expand=["unit"])
+    lock = frozenset(("unit-1/hub-1", "unit-1/flap-1"))
+    assert adj[lock]["mate_less_lock"]
+    axis = ReferenceAxisState(name="hinge", document_point=[0, 0.02, 0],
+                              document_direction=[1, 0, 0])
+    assert apply_reference_axis_overrides(
+        comps, adj, [axis],
+        [{"axis": "hinge", "parent": "plate-1", "child": "unit-1/flap-1"}]) == 1
+    assert lock not in adj
+    assert frozenset(("plate-1", "unit-1/flap-1")) in adj
+
+
+def test_mate_less_child_locks_to_a_nested_frame_fixed_unit():
+    # gripper: a servo with no mate inside, and a frame sub-assembly fixed to
+    # the gripper's own frame; once both expand, the servo keeps its place
+    # against the frame's own frame-fixed part
+    frame = SubGraph(components=[_comp("bar-1", "bar_1")], edges=[],
+                     ground=["bar-1"])
+    gripper = SubGraph(
+        components=[_comp("servo-1", "servo_1", xyz=(0, 0.02, 0)),
+                    _comp("frame-1", "frame_1", sub=True,
+                          path="X:/fake/frame.SLDASM")],
+        edges=[], ground=["frame-1"])
+    inst = _comp("grip-1", "grip_1", xyz=(0.1, 0, 0), sub=True,
+                 path="X:/fake/gripper.SLDASM")
+    graph = GraphState(robot_name="t", source_assembly="t.SLDASM",
+                       components=[_comp("plate-1", "plate_1"), inst],
+                       edges=[], ground=["plate-1"],
+                       subassemblies={"X:/fake/gripper.SLDASM": gripper,
+                                      "X:/fake/frame.SLDASM": frame})
+    _, adj, _ = from_graph(graph, expand=["grip", "frame"])
+    lock = adj[frozenset(("grip-1/frame-1/bar-1", "grip-1/servo-1"))]
+    assert lock["types"] == ["LOCK"]
