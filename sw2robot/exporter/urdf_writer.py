@@ -19,6 +19,7 @@ from __future__ import annotations
 import os
 
 import numpy as np
+from skrobot.coordinates.math import rpy2homogeneous
 from skrobot.utils.inertia import (
     DEFAULT_DENSITY,
     rescale_inertial_to_mass,
@@ -246,7 +247,14 @@ def _link_xml(comp, ros_pkg=None, rn=lambda n: n, mesh_dir=None, density=None):
 
 def _world_link_xml(model, rn, name="world", frame=None):
     """A massless root link ``name`` and the fixed joint placing the base link
-    at its assembly pose (``Component.world``, metres).
+    at its assembly pose (metres).
+
+    The base LINK frame is not always the base part's own frame
+    (``Component.world``): ``root_rpy`` / ``root_xyz`` / ``root_z_offset``,
+    an authored CoordSys, or a build variant's root ``origin:`` move it, and
+    the part's mesh then sits at the visual origin in that frame.  The link
+    frame in the assembly is therefore ``world @ inv(visual origin)``, so the
+    part, and with it the whole robot, stays where the CAD puts it.
 
     ``frame`` (4x4, assembly-from-frame, metres) puts the root at an assembly
     coordinate system instead of the assembly origin, e.g. a
@@ -255,7 +263,10 @@ def _world_link_xml(model, rn, name="world", frame=None):
                 None)
     if base is None:
         raise ValueError(f"base link {model.base_link!r} is not a component")
-    pose = np.asarray(base.world, dtype=float)
+    visual = rpy2homogeneous(*[float(v) for v in base.visual_rpy])
+    visual[:3, 3] = [float(v) for v in base.visual_xyz]
+    pose = (np.asarray(base.world, dtype=float).reshape(4, 4)
+            @ np.linalg.inv(visual))
     if frame is not None:
         frame = np.asarray(frame, dtype=float).reshape(4, 4)
         pose = np.linalg.inv(frame) @ pose
