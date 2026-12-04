@@ -183,3 +183,28 @@ def test_contact_sensor_keeps_only_the_foot_collisions(sensor_packages):
     leg = next(el for el in modules.findall("link")
                if el.get("name") == "leg_left_krs_1")
     assert len(leg.findall("collision")) > len(folded)
+
+
+def test_modules_variant_keeps_a_mirrored_limb_apart(tmp_path):
+    """A ``mirror_limbs:`` copy keeps the instance name of the part it was
+    copied from; it must not join that part's sub-assembly.  It did: the
+    mirrored leg was folded into the right leg, and the variant either
+    failed (two joints entering one link) or lost the mirrored hip."""
+    pytest.importorskip("skrobot")
+    from sw2robot.exporter.export import build
+
+    pkg = tmp_path / "jefy"
+    shutil.copytree(EXAMPLE, pkg, ignore=shutil.ignore_patterns("cad"))
+    config = pkg / "jefy.joints.yaml"
+    config.write_text(config.read_text(encoding="utf-8") + (
+        "mirror_limbs:\n"
+        "- root: body_servo_krs_1__KRS3300_1__small_diameter_hornB_1\n"
+        "  plane: yz\n  prefix: mirrored_\n"), encoding="utf-8")
+    build(str(pkg), config_path=str(config), check_geometry=False)
+    build(str(pkg), config_path=str(config), check_geometry=False,
+          variant="modules")
+    normal = ET.parse(pkg / "urdf" / "jefy.urdf").getroot()
+    modules = ET.parse(pkg / "urdf" / "jefy_modules.urdf").getroot()
+    assert sorted(j.get("name") for j in _moving(modules)) == \
+        sorted(j.get("name") for j in _moving(normal))
+    assert any(j.get("name").startswith("mirrored_") for j in _moving(modules))

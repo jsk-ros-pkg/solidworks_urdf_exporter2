@@ -660,6 +660,19 @@ def _issue(plan, severity, code, message, **extra):
                         "message": message, **extra})
 
 
+def subassembly_member_links(model, name):
+    """Links of ``model`` built from the parts of CAD sub-assembly ``name``.
+
+    A ``mirror_limbs:`` copy keeps the instance name of the part it was
+    copied from (plus ``__mirrored``), but it is no part of that
+    sub-assembly: it belongs to its own, mirrored limb.
+    """
+    prefix = name + "/"
+    return [c.link_name for c in model.components
+            if c.name.startswith(prefix)
+            and getattr(c, "mirrored_from", None) is None]
+
+
 def plan_variant(model, graph, spec, config=None):
     """Plan variant ``spec`` on the expanded ``model``.
 
@@ -689,9 +702,7 @@ def plan_variant(model, graph, spec, config=None):
     for row in rows:
         if not row["collapsed"]:
             continue
-        prefix = row["name"] + "/"
-        members = [c.link_name for c in model.components
-                   if c.name.startswith(prefix)]
+        members = subassembly_member_links(model, row["name"])
         if not members:
             continue
         name = row["link_name"]

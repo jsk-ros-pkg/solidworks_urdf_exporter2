@@ -1887,9 +1887,9 @@ def _save_variant_yaml(txt, name, spec, graph, known_links=()):
 
 
 def _subassembly_member_links(model, name):
-    prefix = name + "/"
-    return [c.link_name for c in model.components
-            if c.name.startswith(prefix)]
+    from sw2robot.exporter.variant import subassembly_member_links
+
+    return subassembly_member_links(model, name)
 
 
 def _canonical_tree_payload(graph, yml_txt=""):
