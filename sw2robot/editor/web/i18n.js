@@ -143,6 +143,8 @@
     'subasm.parentChoicesTitle': { en: 'Attach parent choices',
                                    ja: '接続先parent候補' },
     'subasm.parentAuto': { en: 'auto', ja: 'auto' },
+    'subasm.parentUnavailable': {
+      en: 'saved choice is unavailable', ja: '保存済みの選択を利用できません' },
     'subasm.parentSetOk': { en: a => `${a.name}: attach parent ${a.parent} ✓`,
                             ja: a => `${a.name}: attach parent ${a.parent} ✓` },
     'subasm.parentSetting': { en: a => `saving attach parent: ${a.name} → ${a.parent} ...`,
