@@ -292,3 +292,59 @@ def test_an_edit_keeps_the_setting_it_makes():
     w._apply_variant_body("/api/set_subassembly_driver_joint", spec, preview,
                           {"link": "leg_left_krs_1", "source_joint": other})
     assert spec.links["leg_left_krs_1"].joint.source == other
+
+
+# per-link settings keyed by FOOT, which the normal build keeps whole (a
+# nested sub-assembly) and the modules variant builds from its six parts
+FOOT_INSTANCE = "leg_left_krs-1/foot_left_krs-1"
+FOOT_PARTS = ["M2x6_lowhead_1", "M2x6_lowhead_2", "M2x6_lowhead_3",
+              "M2x6_lowhead_4", "bracket_outline_krs_1",
+              "small_diameter_hornB_1"]
+
+
+def _jefy_variant(**settings):
+    from sw2robot.exporter import jointcfg
+    from sw2robot.exporter.state import GraphState
+    from sw2robot.exporter.variant import build_variant
+
+    graph = GraphState.load(str(EXAMPLE / "graph.json"))
+    config = jointcfg.load(str(EXAMPLE / "jefy.joints.yaml"))
+    config.update(settings)
+    return build_variant(graph, config, "modules")
+
+
+@pytest.mark.parametrize("settings", [
+    {"masses": {FOOT: 0.5}},
+    {"frame_only": [FOOT]},
+    {"colors": {FOOT: "#ff0000"}},
+], ids=["masses", "frame_only", "colors"])
+def test_variant_refuses_a_setting_on_a_link_the_normal_build_folds(settings):
+    pytest.importorskip("skrobot")
+    from sw2robot.exporter.variant import VariantError
+
+    key = next(iter(settings))
+    with pytest.raises(VariantError) as err:
+        _jefy_variant(**settings)
+    message = str(err.value)
+    assert f"{key}: {FOOT!r} names a link the normal build folds" in message
+    assert f"{FOOT}__bracket_outline_krs_1" in message
+
+
+def test_variant_takes_a_folded_link_setting_given_for_each_part():
+    pytest.importorskip("skrobot")
+
+    parts = {f"{FOOT}__{p}": 0.05 for p in FOOT_PARTS}
+    model, plan = _jefy_variant(masses={FOOT: 0.5, **parts})
+    assert plan.ok
+    targets = {c.collision_name or c.link_name: c.mass_target
+               for c in model.components
+               if c.name.startswith(FOOT_INSTANCE + "/")}
+    assert targets == parts
+
+
+def test_variant_leaves_a_setting_on_no_link_at_all_to_a_warning(capsys):
+    pytest.importorskip("skrobot")
+
+    _model, plan = _jefy_variant(masses={"no_such_link": 0.5})
+    assert plan.ok
+    assert "masses: 'no_such_link' matched no link" in capsys.readouterr().out

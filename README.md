@@ -581,6 +581,11 @@ package option (`--ros-pkg`, `--ros2` with its Gazebo launch, `--isaac`,
 cannot be resolved -- a link entered by two joints with no `parent` or `joint`
 choice, a loop, a rotary joint whose link origin is off its axis, a name that
 is not in the model -- fails with the list of problems instead of guessing.
+So does a per-link setting (`masses:`, `densities:`, `mass_only:`,
+`frame_only:`, `collision:`, `colors:`, `materials:`) keyed by a link the
+normal build folds (a sub-assembly it keeps whole) when the variant builds that
+sub-assembly from its parts: a setting on the whole is not split among the
+parts. Key it by the parts instead (one entry each) or remove it.
 In the editor, the **sub-assemblies** panel and the tree's *subassembly* mode
 show and edit a variant (pick or create one at the top of the panel),
 **preview robot** loads the variant exactly as it is built, and the export
