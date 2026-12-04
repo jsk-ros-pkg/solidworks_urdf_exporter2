@@ -26,6 +26,7 @@ import copy
 import hashlib
 import http.server
 import json
+import math
 import os
 import posixpath
 import re
@@ -2404,11 +2405,9 @@ def _tidy_spec(spec):
 
 
 def _apply_mode(spec, preview, row):
-    """Set a sub-assembly's mode, and drop the settings of the links the
-    change removes: a module expanded loses its collapsed link, a module
-    collapsed loses its member links.  Left in place, those settings name
-    no link of the variant, and the variant no longer builds."""
-    from sw2robot.exporter.variant import MODES, plan_variant
+    """Set a sub-assembly's mode (the settings it strands are dropped by
+    :func:`_drop_stranded_settings`)."""
+    from sw2robot.exporter.variant import MODES
 
     name = str(row.get("name") or "").strip()
     mode = str(row.get("mode") or "").strip()
@@ -2417,14 +2416,91 @@ def _apply_mode(spec, preview, row):
     if name not in {r["name"] for r in preview["plan"].rows}:
         raise ValueError(f"no CAD sub-assembly '{name}'")
     spec.subassemblies[name] = mode
+
+
+def _drop_stranded_settings(spec, preview):
+    """Drop the settings an edit strands, so the variant still builds.
+
+    An edit to one link or sub-assembly can change what another link's
+    settings refer to.  A mode change removes links (a module expanded
+    loses its collapsed link, a module collapsed its member links); it, or
+    a new driver joint, can change a surviving link's boundary joint, make
+    its origin link no member of it, or make it the variant's root.  Left
+    in place, those settings name what the variant no longer has, and it
+    stops building.  Only settings this edit did not set itself are
+    dropped: the user's own choice is kept and reported.
+
+    Parameters
+    ----------
+    spec : VariantSpec
+        The variant after the edit; changed in place.
+    preview : dict
+        :func:`_variant_preview` of the variant before the edit.
+    """
+    from sw2robot.exporter.variant import LinkSpec, plan_variant
+
+    before = preview["plan"]
+    old_links = preview["spec"].links
     after = plan_variant(preview["expanded"], preview["graph"], spec,
                          preview["config"])
-    removed = set(preview["plan"].groups) - set(after.groups)
+
+    def codes(plan, link):
+        return {i["code"] for i in plan.issues if i.get("link") == link}
+
+    removed = set(before.groups) - set(after.groups)
     for link in removed:
         spec.links.pop(link, None)
-    for ls in spec.links.values():
-        if ls.parent in removed:
+    for link, ls in spec.links.items():
+        old = old_links.get(link, LinkSpec())
+        if ls.parent in removed and ls.parent == old.parent:
             ls.parent = None
+        new_codes = codes(after, link) - codes(before, link)
+        if ls.joint is not None and ls.joint == old.joint and (
+                before.boundary.get(link) != after.boundary.get(link)
+                or "root_link_joint" in new_codes):
+            ls.joint = None
+        if (ls.parent is not None and ls.parent == old.parent
+                and "root_link_joint" in new_codes):
+            ls.parent = None
+        if (ls.origin is not None and ls.origin == old.origin
+                and "invalid_origin_link" in new_codes):
+            ls.origin = None
+
+
+def _drop_root_variant_settings(txt, graph):
+    """joints.yaml text with the parent and joint settings of each build
+    variant's root link dropped, after a re-root (``/api/set_base``).
+
+    A link that becomes a variant's root has no parent and no boundary joint,
+    so such settings fail the variant (``root_link_joint``), and the panel
+    offers no row to clear them.  A variant that does not plan is left as it
+    is: its own errors already say why.
+
+    Returns
+    -------
+    (str, list of str)
+        The text and the ``<variant>: <link>`` entries dropped.
+    """
+    from sw2robot.exporter.variant import VariantError, variant_names
+
+    dropped = []
+    for name in variant_names(_yaml_config(txt)):
+        try:
+            preview = _variant_preview(graph, txt, name)
+        except VariantError:
+            continue
+        root = preview["plan"].base_link
+        ls = preview["spec"].links.get(root)
+        if ls is None or (ls.parent is None and ls.joint is None):
+            continue
+        spec = copy.deepcopy(preview["spec"])
+        spec.links[root].parent = None
+        spec.links[root].joint = None
+        _tidy_spec(spec)
+        txt = _save_variant_yaml(txt, name, spec, graph,
+                                 preview["known_links"])
+        dropped.append(f"{name}: {root}")
+    return txt, dropped
 
 
 def _apply_parent(spec, preview, row):
@@ -2529,9 +2605,12 @@ def _apply_type(spec, preview, row):
             setattr(joint, key, None)
             continue
         try:
-            setattr(joint, key, float(value))
+            number = float(value)
         except (TypeError, ValueError):
             raise ValueError(f"{key} must be a number") from None
+        if not math.isfinite(number):
+            raise ValueError(f"{key} must be a finite number")
+        setattr(joint, key, number)
     if (joint.lower is not None and joint.upper is not None
             and joint.lower > joint.upper):
         raise ValueError(f"lower {joint.lower:g} is above upper "
@@ -2584,9 +2663,11 @@ def _apply_variant_body(path, spec, preview, body):
     the caller saves anything, so a batch applies entirely or not at all."""
     if path == "/api/set_subassembly_origin_link":
         _apply_frame(spec, preview, {**body, "source": "origin_link"})
+        _drop_stranded_settings(spec, preview)
         return {}
     if path in _VARIANT_SINGLE_EDITS:
         _VARIANT_SINGLE_EDITS[path](spec, preview, body)
+        _drop_stranded_settings(spec, preview)
         return {}
     lists = {key: body.get(key) or [] for key in _VARIANT_BATCH_EDITS}
     if not all(isinstance(rows, list) for rows in lists.values()):
@@ -2603,6 +2684,7 @@ def _apply_variant_body(path, spec, preview, body):
                 raise ValueError(f"duplicate {key} choice for '{link}'")
             seen.add(link)
             _VARIANT_BATCH_EDITS[key](spec, preview, row)
+    _drop_stranded_settings(spec, preview)
     return {f"{key}_applied": len(rows) for key, rows in lists.items()}
 
 
@@ -5648,6 +5730,13 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 # nonsense place -- re-rooting starts from the new
                 # component's own frame (undo restores the whole yaml)
                 txt = re.sub(r"(?m)^root_(rpy|xyz|z_offset):.*$\n?", "", txt)
+                dropped = []
+                if _cad_mode(cls.pkg_dir):
+                    from sw2robot.exporter.state import GraphState
+
+                    txt, dropped = _drop_root_variant_settings(
+                        txt, GraphState.load(
+                            os.path.join(cls.pkg_dir, "graph.json")))
                 _snapshot(cls.pkg_dir, yml, f"re-root to {new_root}")
                 with open(yml, "w", encoding="utf-8") as f:
                     f.write(txt)
@@ -5659,7 +5748,13 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                         {"error": f"rebuild failed: {e}"}, 500)
                 print(f"[sw2robot.web] set_base: {new_root} "
                       f"({flips} edges re-rooted)")
-                return self._send_json({"base": new_root, "flipped": flips})
+                if dropped:
+                    print("[sw2robot.web] set_base: dropped the parent/joint "
+                          "settings of variant root links: "
+                          + ", ".join(dropped))
+                return self._send_json({"base": new_root, "flipped": flips,
+                                        "variant_root_settings_dropped":
+                                        dropped})
             if parsed.path == "/api/set_root_pose":
                 # click-to-align: origin at `xyz`, +Z along `zdir` (both in
                 # the CURRENT root frame).  Compose with the existing

@@ -184,9 +184,12 @@ def _number(value, where):
     if isinstance(value, bool):
         raise VariantError(f"{where} must be a number")
     try:
-        return float(value)
+        number = float(value)
     except (TypeError, ValueError):
         raise VariantError(f"{where} must be a number") from None
+    if not np.isfinite(number):
+        raise VariantError(f"{where} must be a finite number")
+    return number
 
 
 def _parse_mode(value, where):
@@ -1080,6 +1083,11 @@ def _plan_joints(plan, model, graph, joints):
             _issue(plan, "error", "missing_limits",
                    f"{g}: a {jtype} joint needs lower and upper limits",
                    link=g, joint=name)
+        elif (jtype in _LIMITED and out["lower"] > out["upper"]):
+            # one limit configured, the other taken from the source joint
+            _issue(plan, "error", "inverted_limits",
+                   f"{g}: lower {out['lower']:g} is above upper "
+                   f"{out['upper']:g}", link=g, joint=name)
         if jtype == "continuous":
             out["lower"] = out["upper"] = None
 
