@@ -2512,8 +2512,13 @@ def _apply_type(spec, preview, row):
         raise ValueError(f"joint type must be one of {list(JOINT_TYPES)}")
     joint = _edit_link(spec, link).joint
     joint.type = jtype or None
+    # a limit the row leaves out is kept (the panel edits only lower and
+    # upper; effort and velocity written in the joints.yaml stay); one sent
+    # empty is cleared
     for key in ("lower", "upper", "effort", "velocity"):
-        value = row.get(key)
+        if key not in row:
+            continue
+        value = row[key]
         if value is None or value == "":
             setattr(joint, key, None)
             continue
