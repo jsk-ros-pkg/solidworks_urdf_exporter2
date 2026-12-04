@@ -866,3 +866,45 @@ def test_unmated_subassembly_hangs_from_its_fixed_child():
     assert by_child["Hinge_1__HCase_1"].jtype == "fixed"
     assert by_child["Hinge_1__Arm_1"].parent == "Hinge_1__HCase_1"
     assert by_child["Hinge_1__Arm_1"].jtype == "revolute"
+
+
+def test_mode_change_drops_the_settings_of_the_links_it_removes(tmp_path):
+    """Expanding a collapsed module removes its link, and collapsing an
+    expanded one removes its member links: their settings go with them
+    instead of naming no link of the variant."""
+    import yaml
+
+    def variant(yml):
+        return yaml.safe_load(yml.read_text(encoding="utf-8"))["variants"]
+
+    with _server(tmp_path, make_coordinate_frame_graph(),
+                 "base: plate-1\n") as (base, yml):
+        code, payload = _post_json(
+            base, "/api/set_collapsed_preview_choices", {
+                "types": [{"link": "servo_1", "type": "revolute",
+                           "lower": -1, "upper": 1}]})
+        assert code == 200, payload
+        assert "servo_1" in variant(yml)["collapsed"]["links"]
+
+        code, payload = _post_json(base, "/api/set_subassembly_mode",
+                                   {"name": "servo-1", "mode": "expand"})
+        assert code == 200, payload
+        assert "unknown_link" not in [
+            i["code"] for i in payload["validation"]["issues"]]
+        assert variant(yml) == {
+            "collapsed": {"subassemblies": {"servo-1": "expand"}}}
+
+        # the panel offers settings only for collapsed links; a member
+        # link's setting comes from the joints.yaml
+        yml.write_text(yaml.safe_dump({"base": "plate-1", "variants": {
+            "collapsed": {"subassemblies": {"servo-1": "expand"},
+                          "links": {"servo_1__horn_1": {"joint": {
+                              "lower": -1, "upper": 1}}}}}}),
+                       encoding="utf-8")
+        code, payload = _post_json(base, "/api/set_subassembly_mode",
+                                   {"name": "servo-1", "mode": "no_expand"})
+        assert code == 200, payload
+        assert "unknown_link" not in [
+            i["code"] for i in payload["validation"]["issues"]]
+        assert variant(yml) == {
+            "collapsed": {"subassemblies": {"servo-1": "no_expand"}}}
