@@ -54,7 +54,7 @@ async function refreshExportVariants() {
   if (info?.mode === 'cad') {
     try {
       const r = await (await fetch('/api/subassemblies')).json();
-      names = r.error ? [] : (r.variants || []);
+      names = r.error ? [] : (r.defined_variants || []);
     } catch { names = []; }
   }
   const keep = fresh ? (info?.variant || '') : expvariant.value;
