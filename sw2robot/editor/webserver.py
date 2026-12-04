@@ -1117,6 +1117,9 @@ def _variant_export_params(pkg_dir, urdf_rel, robot_name, params):
     ------
     _VariantExportError
         When the variant's plan has errors: nothing is packaged.
+    ValueError
+        When the joint config does not define the variant, as
+        ``build --variant`` refuses it.
     """
     from sw2robot.exporter.export import _loop_closures_cfg
     from sw2robot.exporter.state import GraphState
@@ -1124,6 +1127,7 @@ def _variant_export_params(pkg_dir, urdf_rel, robot_name, params):
     name = params.get("variant") or ""
     if not name:
         return robot_name, params
+    _require_variant(pkg_dir, urdf_rel, name)
     graph = GraphState.load(os.path.join(pkg_dir, "graph.json"))
     stem = os.path.splitext(os.path.basename(urdf_rel))[0]
     yml = os.path.join(pkg_dir, stem + ".joints.yaml")
@@ -1930,7 +1934,10 @@ def _subassemblies_payload(rows, name, cfg):
     names = variant_names(cfg)
     return {
         "variant": name,
+        # the panel also lists the variant it works on before it is saved;
+        # the export box offers only the ones the joint config defines
         "variants": names if name in names else [*names, name],
+        "defined_variants": names,
         "subassemblies": [{
             "name": r["name"], "link_name": r["link_name"], "path": r["path"],
             "children": r["children"], "internal_edges": r["internal_edges"],

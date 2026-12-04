@@ -63,6 +63,28 @@ def test_unresolvable_variant_export_lists_the_issues(tmp_path):
             not webserver._prog_snapshot()["running"]
 
 
+def test_export_offers_and_accepts_only_defined_variants(tmp_path):
+    """With no variant defined, the panel's working name (``collapsed``) is
+    no export choice, and exporting it, or any other name, is refused."""
+    with _server(tmp_path, make_coordinate_frame_graph(),
+                 "base: plate-1\n") as (base, _):
+        with urllib.request.urlopen(base + "/api/subassemblies") as r:
+            payload = json.loads(r.read())
+        assert payload["variants"] == ["collapsed"]
+        assert payload["defined_variants"] == []
+        for name in ("collapsed", "zzz"):
+            for path in ("/api/export/zip", "/api/export/zip/start"):
+                code, err = _error(
+                    f"{base}{path}?ros=2&ack=1&variant={name}")
+                assert code == 400
+                assert f"no variant {name!r}" in err["error"]
+    with _server(tmp_path / "defined", make_coordinate_frame_graph(),
+                 CONFIG) as (base, _):
+        with urllib.request.urlopen(base + "/api/subassemblies") as r:
+            assert sorted(json.loads(r.read())["defined_variants"]) == [
+                "broken", "servo"]
+
+
 def test_export_mujoco_variant(tmp_path):
     with _server(tmp_path, make_coordinate_frame_graph(), CONFIG) as (base, _):
         z = _zip(base, "target=mujoco&ack=1&variant=servo")
