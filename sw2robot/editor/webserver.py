@@ -2495,7 +2495,9 @@ def _apply_axis(spec, preview, row):
     if axis_name not in choice["top_level_reference_axes"]:
         raise ValueError(f"'{axis_name}' is not a top-level reference axis "
                          f"candidate for {link}")
-    _edit_link(spec, link).joint.axis_reference = axis_name
+    joint = _edit_link(spec, link).joint
+    joint.axis_reference = axis_name
+    joint.axis = None       # the reference axis replaces a written one
 
 
 def _apply_type(spec, preview, row):
@@ -4354,6 +4356,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             has_legacy_keys,
             unparse_variant,
             variant_names,
+            variant_spec,
         )
 
         cls = type(self)
@@ -4381,6 +4384,10 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             if changed:
                 new_txt = _save_variant_yaml(
                     txt, preview["name"], spec, graph, preview["known_links"])
+                # refuse an edit whose variant no longer parses before
+                # writing it: written, it would break every later request
+                variant_spec(_yaml_config(new_txt), preview["name"], graph,
+                             preview["known_links"])
                 _snapshot(cls.pkg_dir, yml, f"variant {preview['name']}: "
                           f"{path.rsplit('/', 1)[-1]}")
                 with open(yml, "w", encoding="utf-8") as f:

@@ -930,3 +930,47 @@ def test_type_edit_keeps_limits_the_row_leaves_out(tmp_path):
             "collapsed"]["links"]["servo_1"]["joint"] == {
                 "type": "revolute", "lower": -1.0,
                 "effort": 5.0, "velocity": 2.0}
+
+
+def test_reference_axis_replaces_a_written_axis(tmp_path):
+    """Picking a reference axis for a link whose joints.yaml gives ``axis:``
+    replaces it, instead of saving both (which no longer parses and broke
+    every later request)."""
+    import yaml
+
+    txt = yaml.safe_dump({"base": "plate-1", "variants": {"collapsed": {
+        "links": {"servo_1": {"joint": {
+            "type": "revolute", "lower": -1, "upper": 1,
+            "axis": [0.0, 0.0, 1.0]}}}}}})
+    with _server(tmp_path, make_coordinate_frame_graph(), txt) as (base, yml):
+        code, payload = _post_json(
+            base, "/api/set_collapsed_preview_choices", {"axes": [{
+                "link": "servo_1", "source": "top_level_reference_axis",
+                "axis_name": "fl_hip"}]})
+        assert code == 200, payload
+        joint = yaml.safe_load(yml.read_text(encoding="utf-8"))["variants"][
+            "collapsed"]["links"]["servo_1"]["joint"]
+        assert joint["axis_reference"] == "fl_hip" and "axis" not in joint
+        with urllib.request.urlopen(base + "/api/subassemblies") as r:
+            assert r.status == 200
+
+
+def test_an_edit_whose_variant_does_not_parse_is_not_written(tmp_path,
+                                                             monkeypatch):
+    """Should an edit ever produce a variant that does not parse, it is
+    refused before the joints.yaml is written."""
+    from sw2robot.editor import webserver
+
+    def both(spec, preview, row):
+        joint = webserver._edit_link(spec, "servo_1").joint
+        joint.axis, joint.axis_reference = [0.0, 0.0, 1.0], "fl_hip"
+
+    monkeypatch.setitem(webserver._VARIANT_BATCH_EDITS, "axes", both)
+    with _server(tmp_path, make_coordinate_frame_graph(),
+                 "base: plate-1\n") as (base, yml):
+        code, payload = _post_json(
+            base, "/api/set_collapsed_preview_choices",
+            {"axes": [{"link": "servo_1"}]})
+        assert code == 400
+        assert "not both" in payload["error"]
+        assert yml.read_text(encoding="utf-8") == "base: plate-1\n"
