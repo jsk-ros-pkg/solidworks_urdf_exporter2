@@ -79,6 +79,9 @@ export const treeState = {
   subasmTreeRequest: 0,     // discard stale async preview responses
   variant: null,            // build variant the sub-assembly panels show
                             // (null: the server picks the config's first)
+  refreshSubasmCard: null,  // re-fetches the open sub-assembly card, set by
+                            // subassembly-preview.js; undo / redo call it
+                            // (root-frame.js cannot import that module back)
   playMode: false,          // movable-joints-only panel active
 };
 

@@ -3,7 +3,7 @@ import { originTriad } from './frames.js';
 import { typePersistChain } from './joint-type.js';
 import { loadRobot } from './load.js';
 import { op } from './session-log.js';
-import { packageState } from './state.js';
+import { packageState, treeState } from './state.js';
 import { THREE } from './three-setup.js';
 // ---- root frame box: +-90 deg buttons + numeric rpy(deg)/xyz(mm) --------
 // Root-frame edits NEVER reload the robot: the model's internal geometry is
@@ -136,6 +136,8 @@ export async function doHistory(which) {
     loadRobot(packageState.currentInfo, { keepPose: true });
     refreshRootBox();
     refreshHistory();
+    // the open sub-assembly card shows yaml state the undo just changed
+    treeState.refreshSubasmCard?.();
   } catch (e) {
     log(t('hist.fail', { which, e: e.message ?? e }), 'wrn');
   }
