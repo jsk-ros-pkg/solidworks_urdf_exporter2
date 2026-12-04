@@ -60,6 +60,8 @@ def _vec(el, attr="xyz"):
      "exactly one"),
     ({"links": {"a": {"joint": {"type": "ball"}}}}, "type must be one of"),
     ({"links": {"a": {"joint": {"lower": 1, "upper": 0}}}}, "is above"),
+    ({"links": {"a": {"joint": {"lower": float("nan")}}}}, "finite"),
+    ({"links": {"a": {"joint": {"upper": float("inf")}}}}, "finite"),
     ({"links": {"a": {"joint": {"axis": [0, 0]}}}}, "axis must be"),
     ({"links": {"a": {"joint": {"axis": [0, 0, 1],
                                 "axis_reference": "r"}}}}, "not both"),

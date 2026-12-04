@@ -208,3 +208,26 @@ def test_modules_variant_keeps_a_mirrored_limb_apart(tmp_path):
     assert sorted(j.get("name") for j in _moving(modules)) == \
         sorted(j.get("name") for j in _moving(normal))
     assert any(j.get("name").startswith("mirrored_") for j in _moving(modules))
+
+
+def test_one_limit_above_the_inherited_other_is_an_error():
+    """``lower: 4`` alone on a hip whose source joint ends at pi gave a
+    plan that resolved and a URDF limit with lower above upper."""
+    import yaml
+
+    from sw2robot.exporter.state import GraphState
+    from sw2robot.exporter.variant import (
+        expanded_model,
+        plan_variant,
+        variant_spec,
+    )
+
+    graph = GraphState.load(str(EXAMPLE / "graph.json"))
+    cfg = yaml.safe_load((EXAMPLE / "jefy.joints.yaml").read_text(
+        encoding="utf-8"))
+    cfg["variants"]["modules"]["links"] = {
+        "leg_left_krs_1": {"joint": {"lower": 4}}}
+    model = expanded_model(graph, cfg)
+    plan = plan_variant(model, graph, variant_spec(cfg, "modules", graph),
+                        cfg)
+    assert [i["code"] for i in plan.errors()] == ["inverted_limits"]

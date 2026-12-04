@@ -991,4 +991,15 @@ def test_an_edit_whose_variant_does_not_parse_is_not_written(tmp_path,
             {"axes": [{"link": "servo_1"}]})
         assert code == 400
         assert "not both" in payload["error"]
+
+
+@pytest.mark.parametrize("value", ["nan", "-inf", "inf"])
+def test_type_edit_refuses_a_limit_that_is_not_finite(tmp_path, value):
+    with _server(tmp_path, make_coordinate_frame_graph(),
+                 "base: plate-1\n") as (base, yml):
+        code, payload = _post_json(
+            base, "/api/set_collapsed_preview_choices", {
+                "types": [{"link": "servo_1", "type": "revolute",
+                           "lower": value, "upper": "1"}]})
+        assert code == 400 and "finite" in payload["error"]
         assert yml.read_text(encoding="utf-8") == "base: plate-1\n"

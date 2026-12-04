@@ -26,6 +26,7 @@ import copy
 import hashlib
 import http.server
 import json
+import math
 import os
 import posixpath
 import re
@@ -2529,9 +2530,12 @@ def _apply_type(spec, preview, row):
             setattr(joint, key, None)
             continue
         try:
-            setattr(joint, key, float(value))
+            number = float(value)
         except (TypeError, ValueError):
             raise ValueError(f"{key} must be a number") from None
+        if not math.isfinite(number):
+            raise ValueError(f"{key} must be a finite number")
+        setattr(joint, key, number)
     if (joint.lower is not None and joint.upper is not None
             and joint.lower > joint.upper):
         raise ValueError(f"lower {joint.lower:g} is above upper "
