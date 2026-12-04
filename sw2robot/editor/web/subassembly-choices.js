@@ -130,8 +130,16 @@ export function parentChoicesHtml(parentChoices, nm) {
   if (!choices.length) { return ''; }
   const rows = choices.map(c => {
     const selected = c.selected_parent || '';
+    const parents = c.parents || [];
+    // a saved parent that is no longer a candidate stays shown (and
+    // selected) rather than reading as "auto", so picking auto clears it
+    const stale = selected && !parents.some(p => p.link === selected)
+      ? [optionHtml(selected,
+        `${shortName(nm, selected)} (${t('subasm.parentUnavailable')})`,
+        `${selected} (${t('subasm.parentUnavailable')})`, true, true)]
+      : [];
     const opts = [`<option value=""${selected ? '' : ' selected'}>` +
-      `${t('subasm.parentAuto')}</option>`].concat((c.parents || []).map(p =>
+      `${t('subasm.parentAuto')}</option>`].concat(stale, parents.map(p =>
       optionHtml(p.link, shortName(nm, p.link), p.link, selected === p.link)))
       .join('');
     const joints = (c.parents || []).map(p => {

@@ -104,6 +104,7 @@
   'subasm.collapsedTag': '已折叠',
   'subasm.parentChoicesTitle': '连接的父连杆选择',
   'subasm.parentAuto': 'auto',
+  'subasm.parentUnavailable': '已保存的选择不可用',
   'subasm.parentSetOk': a => `${a.name}：连接到父连杆 ${a.parent} ✓`,
   'subasm.parentSetting': a => `正在保存连接父连杆：${a.name} → ${a.parent} ...`,
   'subasm.parentSetFail': a => `保存连接父连杆失败：${a.e}`,
