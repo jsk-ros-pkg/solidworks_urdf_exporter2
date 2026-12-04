@@ -908,3 +908,25 @@ def test_mode_change_drops_the_settings_of_the_links_it_removes(tmp_path):
             i["code"] for i in payload["validation"]["issues"]]
         assert variant(yml) == {
             "collapsed": {"subassemblies": {"servo-1": "no_expand"}}}
+
+
+def test_type_edit_keeps_limits_the_row_leaves_out(tmp_path):
+    """The panel sends only type, lower and upper: effort and velocity
+    written in the joints.yaml survive the edit, and an empty value sent
+    still clears its limit."""
+    import yaml
+
+    txt = yaml.safe_dump({"base": "plate-1", "variants": {"collapsed": {
+        "links": {"servo_1": {"joint": {
+            "type": "revolute", "lower": -0.5, "upper": 0.5,
+            "effort": 5.0, "velocity": 2.0}}}}}})
+    with _server(tmp_path, make_coordinate_frame_graph(), txt) as (base, yml):
+        code, payload = _post_json(
+            base, "/api/set_collapsed_preview_choices", {
+                "types": [{"link": "servo_1", "type": "revolute",
+                           "lower": "-1", "upper": ""}]})
+        assert code == 200, payload
+        assert yaml.safe_load(yml.read_text(encoding="utf-8"))["variants"][
+            "collapsed"]["links"]["servo_1"]["joint"] == {
+                "type": "revolute", "lower": -1.0,
+                "effort": 5.0, "velocity": 2.0}
