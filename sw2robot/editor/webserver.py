@@ -1740,19 +1740,23 @@ def _editor_variant_spec(cfg, graph, name, known_links=()):
 
 def _top_level_block_span(txt, key):
     """``(start, end)`` of the top-level ``key:`` block in YAML text (the key
-    line plus its indented / list continuation lines), or None."""
+    line plus its indented / list continuation lines), or None.
+
+    A column-0 comment (a commented-out entry) inside the block is part of
+    it when the block goes on after it; comments before the next key are
+    left to that key."""
     m = re.search(r"(?m)^" + _yaml_key_re(key) + r":[^\n]*(?:\n|$)", txt)
     if not m:
         return None
     end = m.end()
     tail = []
     for line in txt[end:].splitlines(keepends=True):
-        if (not line.strip() or line[0] in " \t"
+        if (not line.strip() or line[0] in " \t#"
                 or line.startswith("-")):
             tail.append(line)
             continue
         break
-    while tail and not tail[-1].strip():
+    while tail and (not tail[-1].strip() or tail[-1].startswith("#")):
         tail.pop()
     return m.start(), end + sum(len(x) for x in tail)
 
