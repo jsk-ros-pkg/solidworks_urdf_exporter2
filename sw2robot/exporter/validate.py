@@ -15,6 +15,7 @@ import xml.etree.ElementTree as ET
 
 import numpy as np
 
+from .inertia import mesh_scale_to_metres
 from .state import package_path
 
 # Below this many meshes a pool costs more to start than it saves, and past
@@ -25,7 +26,11 @@ _PREFETCH_MAX_WORKERS = 8
 
 
 def _load_glb_verts(path):
-    """Vertices of the mesh at ``path`` (or its .glb sibling), or None.
+    """Vertices of the mesh at ``path`` (or its .glb sibling) in metres, or
+    None.
+
+    A ``.3dxml`` is tessellated in millimetres, so its vertices are scaled to
+    metres to match the poses they are placed with.
 
     Returned read-only: callers memoise this (see :func:`warn_dropped_geometry`)
     so the array is shared, and a mutation would corrupt every other user."""
@@ -40,7 +45,8 @@ def _load_glb_verts(path):
             try:
                 m = trimesh.load(cand, force="mesh")
                 if len(m.vertices):
-                    verts = np.asarray(m.vertices, float)
+                    verts = (np.asarray(m.vertices, float)
+                             * mesh_scale_to_metres(cand))
                     verts.setflags(write=False)
                     break
             except Exception:
@@ -53,9 +59,14 @@ def _origin_mat(el):
     return urdf_origin_matrix(el)
 
 
-def warn_dropped_geometry(pkg_dir, urdf_path, graph, tol_mm=3.0, min_frac=0.15,
+def warn_dropped_geometry(pkg_dir, urdf_path, graph, tol_mm=0.1, min_frac=0.15,
                           skip_components=None):
     """Print a WARNING per component whose geometry is absent from the URDF.
+
+    ``tol_mm`` -- how close (millimetres) a part's own vertices must lie to the
+    URDF's surface to count as drawn.  A drawn part's vertices coincide with
+    the URDF's to float precision, while a dropped part still touches its
+    neighbours: a millimetre already lets a small part read as present.
 
     ``skip_components`` -- component names whose geometry was left out ON
     PURPOSE (the ``frame_only:`` / ``mass_only:`` links).  Without it they read

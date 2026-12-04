@@ -343,3 +343,13 @@ def test_links_renamed_from_zero_over_parts_numbered_from_one(tmp_path):
 
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-v"]))
+
+
+def test_load_glb_verts_reads_3dxml_in_metres():
+    # a .3dxml is tessellated in millimetres; the check places vertices with
+    # metre poses, so they must come back in metres (the foot is ~13 cm long)
+    foot = EXAMPLES / "jefy" / "meshes" / "leg_left_krs__foot_left_krs_1.3dxml"
+    verts = _load_glb_verts(str(foot))
+    assert verts is not None
+    extents = verts.max(axis=0) - verts.min(axis=0)
+    assert 0.1 < extents.max() < 0.2
