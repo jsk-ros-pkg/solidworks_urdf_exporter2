@@ -1095,3 +1095,23 @@ def test_mate_less_child_locks_to_a_nested_frame_fixed_unit():
     _, adj, _ = from_graph(graph, expand=["grip", "frame"])
     lock = adj[frozenset(("grip-1/frame-1/bar-1", "grip-1/servo-1"))]
     assert lock["types"] == ["LOCK"]
+
+
+def test_mate_less_island_uses_another_frame_fixed_child():
+    # two parts both fixed to the unit's frame: the one with no mate at all
+    # keeps its place against the other, not against the robot's base
+    # (SolidWorks' Fix on each, not the sub-assembly's ground list)
+    arm, cap = _comp("arm-1", "arm_1"), _comp("cap-1", "cap_1", xyz=(0, 0.02, 0))
+    arm.fixed = cap.fixed = True
+    sub = SubGraph(components=[arm, cap], edges=[], ground=[])
+    inst = _comp("unit-1", "unit_1", sub=True, path="X:/fake/unit.SLDASM")
+    mount = _edge("plate-1", "unit-1", dup(conc([0, 0.02, 0], Z)))
+    for g in mount.mates:
+        g.owners = ["plate-1", "unit-1/cap-1"]
+    graph = GraphState(robot_name="t", source_assembly="t.SLDASM",
+                       components=[_comp("plate-1", "plate_1"), inst],
+                       edges=[mount], ground=["plate-1"],
+                       subassemblies={"X:/fake/unit.SLDASM": sub})
+    _, adj, _ = from_graph(graph, expand=["unit"])
+    assert adj[frozenset(("unit-1/arm-1", "unit-1/cap-1"))]["types"] \
+        == ["LOCK"]

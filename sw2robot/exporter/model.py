@@ -4761,7 +4761,7 @@ def _lock_mate_less_children(comps, adjacency, ground):
     anchor_of = {}
     for n in names:
         for prefix in by_name[n].frame_anchor_of:
-            anchor_of.setdefault(prefix, n)
+            anchor_of.setdefault(prefix, []).append(n)
     islands, island_of = [], {}
     for n in names:
         if n in island_of:
@@ -4781,10 +4781,11 @@ def _lock_mate_less_children(comps, adjacency, ground):
         return prefix.rsplit("/", 1)[0] if "/" in prefix else ""
 
     def hub_for(island, prefix):
-        # only the frame-fixed child: hanging a unit's fixed part from one of
-        # its MOVING parts (a slider) would make the fixed part ride it
-        cand = anchor_of.get(prefix)
-        return cand if cand is not None and cand not in island else None
+        # only a frame-fixed child (a unit can fix several): hanging a unit's
+        # fixed part from one of its MOVING parts (a slider) would make the
+        # fixed part ride it
+        return next((a for a in anchor_of.get(prefix, ())
+                     if a not in island), None)
 
     for island in islands:
         if any("/" not in m or m in ground for m in island):
