@@ -4853,6 +4853,23 @@ def _sw2urdf_claim_rows(sw2cfg, sw2_raw, sw2_directed, rows):
     return claimed, rest
 
 
+def _joint_type_summary(joints):
+    """``"2 revolute, 0 prismatic, 5 fixed"`` for the build log.
+
+    Continuous joints get their own count, shown when there are any: counted
+    with the fixed ones they made a robot of wheels or endless servos read
+    as if nothing moved.
+    """
+    count = {t: sum(1 for j in joints if j.jtype == t)
+             for t in ("revolute", "continuous", "prismatic")}
+    parts = [f"{count['revolute']} revolute"]
+    if count["continuous"]:
+        parts.append(f"{count['continuous']} continuous")
+    parts.append(f"{count['prismatic']} prismatic")
+    parts.append(f"{len(joints) - sum(count.values())} fixed")
+    return ", ".join(parts)
+
+
 def _sw2urdf_merge_directed(sw2_directed, user_directed):
     """Merge user ``joints:`` entries onto the SW2URDF directed tree.
 
@@ -5875,10 +5892,7 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
                                          for p in cad_ports))
         ports = list(ports) + cad_ports
 
-    nrev = sum(1 for j in joints if j.jtype == "revolute")
-    npri = sum(1 for j in joints if j.jtype == "prismatic")
-    print(f"      joint types: {nrev} revolute, {npri} prismatic, "
-          f"{len(joints) - nrev - npri} fixed")
+    print(f"      joint types: {_joint_type_summary(joints)}")
 
     # mass-only is valid only on a FIXED child (its inertial lumps into the fixed
     # parent on export); a movable or root link must keep its geometry, so clear
