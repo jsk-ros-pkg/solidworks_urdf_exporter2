@@ -208,6 +208,8 @@ _ACTUATOR_NAME = re.compile(
 # and its propellers by the brand ("T-motor-CFProp-15x5"): neither is a motor.
 _NOT_ACTUATOR_NAME = re.compile(
     r"(?i)(?<![a-z])esc(?![a-z])|horn|prop|blade|(?<![a-z0-9])(?:f|air[\s_-]?)\d+a(?![a-z0-9])")
+# the drive classes of joints no motor turns (Joint.drive)
+UNDRIVEN = ("shaft", "hardware", "free")
 # a joint counts as on a motor's axis within these (metres, |cos|)
 _ACTUATED_AXIS_TOL = 2e-3
 _ACTUATED_PARALLEL = 0.999
@@ -502,7 +504,7 @@ def keep_actuated_joints(joints, comps, adjacency, extra=None, keep=None,
     fixed = []
     for j in joints:
         cls, why = decisions.get(j.name, (None, None))
-        if cls in ("shaft", "hardware", "free"):
+        if cls in UNDRIVEN:
             _fix_joint(j)
             fixed.append((j.name, why))
     kept = sum(j.jtype in ("revolute", "continuous", "prismatic")
