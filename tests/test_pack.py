@@ -90,11 +90,22 @@ class FakeApp:
             stack += self.refs.get(ref, ())
         return out
 
-    def CopyDocument(self, src, dst, old, new, option):
+    def CopyDocument(self, src, dst, old, new, option, rewrite=True):
+        """Copy ``src`` and every child the map names, as SolidWorks does:
+        one call on the top writes the whole tree."""
         mapping = dict(zip(old, new))
-        with open(src, "rb") as f, open(dst, "wb") as g:
-            g.write(f.read())
-        self.refs[dst] = [mapping.get(r, r) for r in self.refs.get(src, ())]
+        todo = [(src, dst)]
+        done = set()
+        while todo:
+            a, b = todo.pop(0)
+            if a in done:
+                continue
+            done.add(a)
+            with open(a, "rb") as f, open(b, "wb") as g:
+                g.write(f.read())
+            kids = self.refs.get(a, ())
+            self.refs[b] = [mapping.get(r, r) if rewrite else r for r in kids]
+            todo += [(r, mapping[r]) for r in kids if r in mapping]
         self.copied.append(os.path.basename(src))
         return 0
 
@@ -125,7 +136,8 @@ def test_pack_writes_a_folder_that_refers_only_to_itself(project):
                                        "sub.SLDASM", "top.SLDASM"]
     assert report["references"] == 3
     # each assembly went through CopyDocument, the top one last
-    assert app.copied == ["sub.SLDASM", "top.SLDASM"]
+    # one CopyDocument call, on the top document
+    assert app.copied == ["top.SLDASM"]
     # and the sources are untouched
     assert open(paths["leg"]).read() == "leg.SLDPRT"
 
@@ -167,8 +179,8 @@ def test_pack_refuses_when_a_reference_is_not_rewritten(project, monkeypatch):
     real = app.CopyDocument
 
     def forgetful(src, dst, old, new, option):
-        # SolidWorks copied the file but kept the stored references
-        return real(src, dst, [], [], option)
+        # SolidWorks copied the files but kept the stored references
+        return real(src, dst, old, new, option, rewrite=False)
 
     monkeypatch.setattr(app, "CopyDocument", forgetful)
     with pytest.raises(P.PackError, match="still references"):
@@ -209,3 +221,18 @@ def test_a_component_kept_inside_its_parent_needs_no_copy():
     assert [c[1] for c in p["copies"]] == ["C:\\out\\leg.SLDPRT",
                                            "C:\\out\\top.SLDASM"]
     assert not P.is_embedded("C:\\work\\swx\\IC~~.SLDPRT")
+
+
+def test_a_file_the_copy_did_not_write_is_refused(project, monkeypatch):
+    tmp_path, paths, refs = project
+    app = FakeApp(refs)
+    real = app.CopyDocument
+
+    def top_only(src, dst, old, new, option):
+        # the top was copied but none of its children
+        return real(src, dst, [], [], option)
+
+    monkeypatch.setattr(app, "CopyDocument", top_only)
+    with pytest.raises(P.PackError, match="did not write 3 of 4"):
+        P.pack(app, paths["top"], str(tmp_path / "out"), check=False,
+               progress=lambda line: None)

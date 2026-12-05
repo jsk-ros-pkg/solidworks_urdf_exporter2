@@ -14,9 +14,9 @@ How, and why this way:
   not optional", and through the vtable it saved the open source assembly
   in place at the end of every ``SavePackAndGo`` (measured in
   solidworks-mcp's ``portable.py``, 2026-11-28, SolidWorks 2024).
-- Parts are copied as files; each assembly, sub-assemblies first, goes
-  through ``CopyDocument`` with the whole old-to-new path map, so every
-  level of the tree points into the new folder.
+- One ``CopyDocument`` call on the top document, given the whole
+  old-to-new path map, copies every file and rewrites every level of the
+  tree to point into the new folder.
 - Everything lands flat in one folder.  SolidWorks looks for a reference
   at its stored path and then in the referencing document's own folder;
   a flat folder keeps the second look working after the folder moves.
@@ -44,22 +44,19 @@ import filecmp
 import ntpath
 import os
 import re
-import shutil
 import sys
 
 from .swcom import (
     SW_DOC_ASSEMBLY,
-    SW_OPEN_SILENT,
     doc_type_for,
-    open_doc6,
+    resolve_lightweight_components,
     safe_call,
     safe_prop,
 )
 
-#: ``swMoveCopyOptions_e.swMoveCopyOptionsOverwriteExistingDocs``.  The
-#: target folder is new and checked empty, so the only files it can
-#: overwrite are the part copies this module wrote a moment earlier.
-COPY_OVERWRITE = 1
+#: ``swMoveCopyOptions_e``: 0 is no options.  The target folder is new and
+#: checked empty, so nothing there needs overwriting.
+COPY_PLAIN = 0
 
 #: ``swSearchFolderTypes_e.swDocumentType``: the "Referenced Documents"
 #: folders of Tools > Options > File Locations.
@@ -80,6 +77,13 @@ DRIVE_FOLDER_NAMES = (
 #: loaded those components fully from ``swx6156`` (sw-asus, 2026-12-05).
 #: So the stored path never exists, and nothing has to be copied.
 EMBEDDED = re.compile(r"(?i)\\swx\d+\\[iv]c~~\\")
+
+
+#: A Toolbox part: SolidWorks' standard-part library, under its data
+#: folder's ``browser`` (``C:\\SOLIDWORKS Data 2024\\browser\\jis\\...`` on
+#: sw-asus, 2026-12-05).  The assembly does not list it as a reference and
+#: SolidWorks loads it from the library on any PC with Toolbox installed.
+TOOLBOX = re.compile(r"(?i)\\solidworks data[^\\]*\\browser\\")
 
 
 def is_embedded(path):
@@ -178,14 +182,16 @@ def plan(document, references, out_dir, aliases=(), exists=os.path.exists,
             continue
         name = ntpath.basename(stored)
         target = join(out_dir, name)
+        source = resolve(stored, aliases, exists)
+        if source is None:
+            # left as stored: mapping it would point the copy at a file
+            # that is not there either
+            missing.append(stored)
+            continue
         for form in path_variants(stored, aliases):
             if form not in old:
                 old.append(form)
                 new.append(target)
-        source = resolve(stored, aliases, exists)
-        if source is None:
-            missing.append(stored)
-            continue
         by_name.setdefault(name.lower(), []).append((source, target, stored))
     clashes = {}
     copies = []
@@ -237,6 +243,20 @@ def _open_documents(app):
             for d in docs]
 
 
+def _close_left_open(app, folder, before):
+    """Close documents in ``folder`` that the open check left open.
+
+    Closing the copied assembly does not close every document it brought
+    in: after dynleg's check two parts of the copy stayed open, and the
+    next ``pack`` in that SolidWorks refused to run (sw-asus, 2026-12-05).
+    Only documents of the copy that were not open before are closed.
+    """
+    for doc in safe_call(app, "GetDocuments") or ():
+        path = safe_prop(doc, "GetPathName") or ""
+        if path and _inside(path, folder) and _norm(path) not in before:
+            safe_call(app, "CloseDoc", safe_prop(doc, "GetTitle"))
+
+
 def _search_folders(app):
     return safe_call(app, "GetSearchFolders", SEARCH_REFERENCED_DOCUMENTS)
 
@@ -245,6 +265,31 @@ def _known(path, missing):
     """True if ``path`` is one of ``missing``, in any of its forms."""
     forms = {_norm(f) for m in missing for f in path_variants(m)}
     return _norm(path) in forms
+
+
+def _open_editable(app, document):
+    """Open ``document`` silently, never in Large Design Review.
+
+    ``OpenDoc6`` lets SolidWorks open an assembly above the Large Design
+    Review threshold (5000 components on sw-asus) view-only, ``[Viewing]``
+    in the title; there, resolving components one by one hung SolidWorks
+    for an hour on a 1841-component robot.  ``OpenDoc7`` with ``ViewOnly``
+    off opened the same copy normally in 13 s (sw-asus, 2026-12-05).
+    https://help.solidworks.com/2026/English/api/sldworksapi/SolidWorks.Interop.sldworks~SolidWorks.Interop.sldworks.ISldWorks~OpenDoc7.html
+    """
+    spec = app.GetOpenDocSpec(document)
+    spec.Silent = True
+    spec.ViewOnly = False
+    doc = app.OpenDoc7(spec)
+    if doc is None:
+        raise PackError(f"the copy at {document} would not open "
+                        f"(error {spec.Error})")
+    if safe_call(doc, "IsOpenedViewOnly"):
+        safe_call(app, "CloseDoc", safe_prop(doc, "GetTitle"))
+        raise PackError(f"the copy at {document} opened view-only (Large "
+                        f"Design Review), where its components cannot be "
+                        f"checked")
+    return doc
 
 
 def open_check(app, document, folder, missing=()):
@@ -267,27 +312,32 @@ def open_check(app, document, folder, missing=()):
     Returns
     -------
     dict
-        ``components``, ``suppressed``, ``missing`` and ``embedded``
-        (counts) and ``unresolved`` (a list of ``{"name", "path", "suppression"}``).
+        ``components``, ``suppressed``, ``missing``, ``embedded`` and
+        ``lightweight`` (counts), ``toolbox`` (the Toolbox files used) and
+        ``unresolved`` (a list of ``{"name", "path", "suppression"}``).
     """
     saved = _search_folders(app)
+    before = {_norm(d) for d in _open_documents(app) if d}
     app.SetSearchFolders(SEARCH_REFERENCED_DOCUMENTS, "")
     try:
-        doc, err, _warn = open_doc6(app, document, doc_type_for(document),
-                                    SW_OPEN_SILENT)
-        if doc is None:
-            raise PackError(f"the copy at {document} would not open "
-                            f"(error {err})")
+        doc = _open_editable(app, document)
         try:
             if doc_type_for(document) != SW_DOC_ASSEMBLY:
                 return {"components": 0, "suppressed": 0, "missing": 0,
-                        "embedded": 0, "unresolved": []}
+                        "embedded": 0, "lightweight": 0, "toolbox": [],
+                        "unresolved": []}
             safe_call(doc, "ResolveAllLightWeightComponents", False)
+            # that call is a silent no-op on a document that is not active
+            # (see resolve_lightweight_components): tnasu_v7 kept 1653
+            # components lightweight after it; resolve them one by one
+            resolve_lightweight_components(doc)
             comps = safe_call(doc, "GetComponents", False) or ()
             unresolved = []
             suppressed = 0
             absent = 0
             embedded = 0
+            lightweight = 0
+            toolbox = []
             for comp in comps:
                 path = safe_prop(comp, "GetPathName") or ""
                 state = safe_prop(comp, "GetSuppression")
@@ -298,9 +348,12 @@ def open_check(app, document, folder, missing=()):
                     # loaded from the copied parent, through a temp folder
                     embedded += 1
                     continue
+                if TOOLBOX.search(path):
+                    # from the Toolbox library, as the source loads it
+                    toolbox.append(path)
+                    continue
                 # swComponentSuppressionState_e: 0 suppressed, 1 lightweight,
-                # 2 fully resolved, 3 resolved, 4 fully lightweight.  Only a
-                # resolved component has really been loaded from a file.
+                # 2 fully resolved, 3 resolved, 4 fully lightweight.
                 if state == 0:
                     # never loaded, so it reports its STORED path: what
                     # matters is that its file came along
@@ -310,13 +363,23 @@ def open_check(app, document, folder, missing=()):
                         continue
                 elif state in (2, 3) and _inside(path, folder):
                     continue
+                elif state in (1, 4) and _inside(path, folder) \
+                        and os.path.exists(path):
+                    # read lightweight from its file in the folder (the
+                    # search folders are empty, so from nowhere else); one
+                    # tnasu_v7 part stayed lightweight however resolved
+                    lightweight += 1
+                    continue
                 unresolved.append({"name": safe_prop(comp, "Name2"),
                                    "path": path, "suppression": state})
             return {"components": len(comps), "suppressed": suppressed,
                     "missing": absent, "embedded": embedded,
+                    "lightweight": lightweight,
+                    "toolbox": sorted(set(toolbox)),
                     "unresolved": unresolved}
         finally:
             safe_call(app, "CloseDoc", safe_prop(doc, "GetTitle"))
+            _close_left_open(app, folder, before)
     finally:
         app.SetSearchFolders(SEARCH_REFERENCED_DOCUMENTS, saved or "")
         if (_search_folders(app) or "") != (saved or ""):
@@ -391,31 +454,33 @@ def pack(app, document, out_dir, aliases=(), check=True,
             "different files share a name, and one flat folder cannot hold "
             f"both: {dict(list(p['clashes'].items())[:5])}")
 
-    os.makedirs(out_dir, exist_ok=True)
-    asms = []
-    for src, dst, _stored in p["copies"]:
+    for _src, dst, _stored in p["copies"]:
         if not _inside(dst, out_dir):
             raise PackError(f"refusing to write outside {out_dir}: {dst}")
-        if doc_type_for(src) == SW_DOC_ASSEMBLY:
-            asms.append((src, dst))
-        else:
-            shutil.copy2(src, dst)
-    progress(f"[pack] copied {len(p['copies']) - len(asms)} part file(s); "
-             f"rewriting {len(asms)} assembly file(s)")
-    old, new = _bstr_array(p["old"]), _bstr_array(p["new"])
-    # sub-assemblies before the top, which plan() put last.  The return
-    # code is swMoveCopyError_e: 0 none, 1 source does not exist, 2 fail.
-    # 1 came back for every assembly of eleven robots whose copies were
-    # written and fully rewritten (sw-asus, 2026-12-05); probably because
-    # the path map names forms of each reference that do not exist on this
-    # PC.  So only 2 is taken as failure here, and the check below decides.
+    os.makedirs(out_dir, exist_ok=True)
+    top_src, copy, _stored = p["copies"][-1]
+    progress(f"[pack] copying {len(p['copies'])} file(s)")
+    # ONE call on the top: CopyDocument copies every child named in the map
+    # and rewrites the references at every level.  Calling it per assembly
+    # instead copied each sub-assembly's whole subtree again: MEVIUS took
+    # 90 s that way and 9 s in one call, the same 53 files and the same
+    # open check (sw-asus, 2026-12-05); a 65-assembly leg ran for hours.
+    # The return code is swMoveCopyError_e: 0 none, 1 source does not
+    # exist, 2 fail.  1 came back for every successful copy of twelve robots
+    # (sw-asus, 2026-12-05), probably because the map names forms of each
+    # reference that do not exist on this PC; so only other codes fail
+    # here, and the checks below decide.
     # https://help.solidworks.com/2023/english/api/swconst/SOLIDWORKS.Interop.swconst~SOLIDWORKS.Interop.swconst.swMoveCopyError_e.html
-    for src, dst in asms:
-        code = app.CopyDocument(src, dst, old, new, COPY_OVERWRITE)
-        if code not in (0, 1) or not os.path.exists(dst):
-            raise PackError(f"CopyDocument returned {code!r} for {src}")
+    code = app.CopyDocument(top_src, copy, _bstr_array(p["old"]),
+                            _bstr_array(p["new"]), COPY_PLAIN)
+    if code not in (0, 1):
+        raise PackError(f"CopyDocument returned {code!r} for {top_src}")
+    unwritten = [dst for _src, dst, _stored in p["copies"]
+                 if not os.path.exists(dst)]
+    if unwritten:
+        raise PackError(f"CopyDocument did not write {len(unwritten)} of "
+                        f"{len(p['copies'])} file(s): {unwritten[:5]}")
 
-    copy = p["copies"][-1][1]
     now = references(app, copy)
     outside = [r for r in now
                if not _inside(r, out_dir) and not _known(r, p["missing"])
@@ -441,7 +506,13 @@ def pack(app, document, out_dir, aliases=(), check=True,
                  f"component(s) load from the folder "
                  f"({report['suppressed']} suppressed, {report['embedded']} "
                  f"inside their parent, {report['missing_components']} "
-                 f"missing as in the source)")
+                 f"missing as in the source, {report['lightweight']} "
+                 f"lightweight)")
+        if report["toolbox"]:
+            progress(f"[pack] {len(report['toolbox'])} Toolbox part(s) load "
+                     f"from the SolidWorks library, as in the source; a PC "
+                     f"that opens the copy needs Toolbox: "
+                     f"{report['toolbox'][:3]}")
     return report
 
 

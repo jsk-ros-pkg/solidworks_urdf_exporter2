@@ -23,16 +23,16 @@ that points only at itself. Use it to:
 sw2robot-pack "G:\Shared drives\Designs\robot\robot.SLDASM" -o C:\work\robot --allow-missing
 ```
 
-A quadruped of 56 files on Google Drive, packed in 100 s:
+A quadruped of 56 files on Google Drive, packed in 18 s:
 
 ```text
 [pack] robot.SLDASM: 56 references
 [pack] 2 of them are kept inside their parent assembly (imported or virtual) and travel with it
 [pack] missing (left as stored): G:\マイドライブ\Dropbox\designs\common\circuit\A603_pcba.SLDASM
 [pack] missing (left as stored): G:\マイドライブ\Dropbox\designs\common\circuit\MCADID0005216_3D-simplified.SLDPRT
-[pack] copied 41 part file(s); rewriting 12 assembly file(s)
+[pack] copying 53 file(s)
 [pack] 56 reference(s): all inside C:\work\robot, except the 2 missing
-[pack] opened the copy: 144 component(s) load from the folder (18 suppressed, 2 inside their parent, 2 missing as in the source)
+[pack] opened the copy: 144 component(s) load from the folder (18 suppressed, 20 inside their parent, 2 missing as in the source, 0 lightweight)
 [pack] done: C:\work\robot\robot.SLDASM
 ```
 
@@ -50,9 +50,13 @@ closed, and closing a document throws away its unsaved edits, so
 ## 2. What it does
 
 1. It asks SolidWorks for every file the assembly references, at every level.
-2. It copies the parts as files into the folder.
-3. It copies each assembly with `CopyDocument`, which rewrites the references
-   inside it to the copies. Sub-assemblies go first, the top one last.
+2. It copies the whole tree with one `CopyDocument` call on the top
+   assembly, given every old path and its new one, so SolidWorks writes every
+   file and rewrites the references at every level in one pass. It then
+   checks every planned file was written.
+3. (Copying assembly by assembly instead recopies each sub-tree again for
+   every level above it: 9 s against about 90 s for the quadruped below, and
+   over two hours for a 272-file leg.)
 4. It reads the copy's references back and requires every one to be inside
    the folder.
 5. It opens the copy and requires every component to load from the folder.
@@ -60,6 +64,12 @@ closed, and closing a document throws away its unsaved edits, so
    (Tools > Options > File Locations) and puts them back afterwards: SolidWorks
    looks there before the copy's own folder, so a listed project folder
    would load the originals and the check would prove nothing.
+   It opens the copy with `OpenDoc7` and *View only* off: above the Large
+   Design Review threshold SolidWorks would otherwise open it view-only, where
+   its components cannot be checked. Lightweight components are resolved
+   first; one that stays lightweight but whose file is in the folder counts
+   as loaded. A Toolbox part (stored under `SOLIDWORKS Data\browser\`)
+   is reported, not refused: it comes from the Toolbox library on each PC.
    `--no-check` skips this step.
 
 Components kept inside their parent assembly (a STEP imported into it, a
@@ -83,6 +93,8 @@ it, so a flat folder still opens after you move or zip it.
 | `document(s) are open in this SolidWorks` | the SolidWorks it uses has documents open | close them, or let it start its own SolidWorks |
 | `reference(s) are not on this PC` | the assembly refers to a file that is not at its stored path or at any alias | find the file, pass `--alias OLD=NEW`, or `--allow-missing` (both below) |
 | `different files share a name` | two folders hold different parts with the same file name, and one flat folder can hold only one of them | rename one of them in SolidWorks first |
+| `CopyDocument did not write` | SolidWorks skipped files of the copy | report it, with the assembly if you can |
+| `opened view-only (Large Design Review)` | the copy could not be opened for editing | report it, with the SolidWorks version |
 | `still references ... outside` / `did not load from` | the copy came out pointing at the originals | report it, with the assembly if you can |
 
 Two references with the same name *and the same contents* are fine: the folder
