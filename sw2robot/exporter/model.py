@@ -193,6 +193,106 @@ def is_fastener_part(name, part_path, extra=None, keep=None):
     return False
 
 
+# Motors and servos by catalogue name: Robstride, Dynamixel (XL/XM/XC/XH/XD
+# + three digits, MX-), and any brushless motor named by its KV rating.  The
+# bare word "motor" counts too, unless the part is a mount or a speed
+# controller named after one ("motor_mount", "esc_t_motor_air_40A").
+_ACTUATOR_NAME = re.compile(
+    r"(?i)robstride|dynamixel|(?<![a-z])(?:x[lmchd]|mx)[\s_-]?\d{3}"
+    r"|(?<![a-z0-9])kv\d{3,}"
+    r"|(?<![a-z])motor(?![\s_-]*(?:mount|holder|bracket|base|plate|cover|cap|box))")
+# A T-Motor speed controller is named by its current rating ("F35A", "air_40A").
+_NOT_ACTUATOR_NAME = re.compile(
+    r"(?i)(?<![a-z])esc(?![a-z])|horn|(?<![a-z0-9])(?:f|air[\s_-]?)\d+a(?![a-z0-9])")
+# a joint counts as on a motor's axis within these (metres, |cos|)
+_ACTUATED_AXIS_TOL = 2e-3
+_ACTUATED_PARALLEL = 0.999
+
+
+def is_actuator_part(name, extra=None, keep=None):
+    """True if component ``name`` looks like a motor or servo.
+
+    ``extra`` -- substrings that also mark one (config ``actuators:``);
+    ``keep`` -- substrings that veto the match (config ``not_actuator:``).
+    """
+    own = (name or "").split("/")[-1]
+    low = own.lower()
+    if keep and any(k.lower() in low for k in keep):
+        return False
+    if extra and any(e.lower() in low for e in extra):
+        return True
+    if _NOT_ACTUATOR_NAME.search(own):
+        return False
+    return bool(_ACTUATOR_NAME.search(own))
+
+
+def _on_line(point, direction, line):
+    """True if the axis ``(point, direction)`` lies on ``line`` (point, dir)."""
+    lp, ld = (np.asarray(v, float) for v in line)
+    d = np.asarray(direction, float)
+    nd, nl = float(np.linalg.norm(d)), float(np.linalg.norm(ld))
+    if nd < 1e-9 or nl < 1e-9:
+        return False
+    d, ld = d / nd, ld / nl
+    if abs(float(d @ ld)) < _ACTUATED_PARALLEL:
+        return False
+    v = np.asarray(point, float) - lp
+    return float(np.linalg.norm(v - ld * float(v @ ld))) <= _ACTUATED_AXIS_TOL
+
+
+def keep_actuated_joints(joints, comps, adjacency, extra=None, keep=None):
+    """Fix every movable joint that no motor turns (config
+    ``actuated_joints_only: true``).
+
+    A motor's axes are those of its mates that carry one (the output shaft
+    and its bearings) and of the movable joints on the motor itself.  A
+    movable joint stays when its axis lies on one of
+    them -- the motor's own joint, and a propeller or horn on its shaft --
+    and becomes fixed otherwise: a spacer or clamp left free by its mates
+    turns about no motor.  A joint driven through a belt, gear, wire or air
+    is off every motor axis and is fixed too; list its parts under
+    ``actuators:`` to keep it.  Joints without a recorded world axis are
+    left as they are.
+
+    Returns the names of the joints made fixed.
+    """
+    actuators = {c.name for c in comps
+                 if is_actuator_part(c.name, extra=extra, keep=keep)}
+    lines = []
+    for key, rec in adjacency.items():
+        if rec.get("axis") is not None and any(n in actuators for n in key):
+            lines.append(rec["axis"])
+    # a motor mated only by faces (a propeller seated by two tangent mates)
+    # has no mate axis; the joint the tree gives the motor itself carries it
+    motor_links = {c.link_name for c in comps if c.name in actuators}
+    for j in joints:
+        if (j.jtype in ("revolute", "continuous", "prismatic")
+                and (j.parent in motor_links or j.child in motor_links)
+                and j.sw_axis_dir is not None and j.sw_axis_point is not None):
+            lines.append((j.sw_axis_point, j.sw_axis_dir))
+    fixed = []
+    for j in joints:
+        if j.jtype not in ("revolute", "continuous", "prismatic"):
+            continue
+        if j.sw_axis_dir is None or j.sw_axis_point is None:
+            continue
+        if any(_on_line(j.sw_axis_point, j.sw_axis_dir, ln) for ln in lines):
+            continue
+        j.jtype, j.lower, j.upper = "fixed", None, None
+        j.effort = j.velocity = j.dynamics = j.safety = j.calibration = None
+        j.mimic = None
+        fixed.append(j.name)
+    kept = sum(j.jtype != "fixed" for j in joints)
+    print(f"      actuated joints only: {len(actuators)} motor(s), {len(lines)} "
+          f"motor axis/axes; {kept} movable joint(s) kept, {len(fixed)} "
+          "fixed")
+    for name in fixed[:20]:
+        print(f"        fixed (no motor on its axis): {name}")
+    if len(fixed) > 20:
+        print(f"        ... and {len(fixed) - 20} more")
+    return fixed
+
+
 def _sw_mass_props(mp):
     """(mass, com3, inertia6) of a part from its SolidWorks ``IMassProperty``.
 
@@ -5980,6 +6080,11 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
               f"link(s) -- " + ", ".join(f"{p.name} on {p.parent_link}"
                                          for p in cad_ports))
         ports = list(ports) + cad_ports
+
+    if config and config.get("actuated_joints_only"):
+        keep_actuated_joints(joints, comps, adjacency,
+                             extra=config.get("actuators"),
+                             keep=config.get("not_actuator"))
 
     print(f"      joint types: {_joint_type_summary(joints)}")
 
