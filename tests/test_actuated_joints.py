@@ -1,6 +1,7 @@
 """``actuated_joints_only``: keep only the movable joints a motor turns."""
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
 
 from sw2robot.exporter.model import Joint, is_actuator_part, keep_actuated_joints
@@ -17,6 +18,9 @@ from sw2robot.exporter.model import Joint, is_actuator_part, keep_actuated_joint
     ("t_motor_F35A-1", False),
     ("XC330_horn-1", False),
     ("main_body-1", False),
+    ("arm-1/XL,XC-330.stp-1/DC15_A01_CASE_F_DUMMY.stp-1", True),
+    ("arm-1/XL,XC-330.stp-1/DC15_A01_HORN_DUMMY.stp-1", False),
+    ("arm-1/motor_module-1/guard-1", False),
 ])
 def test_actuator_names(name, expected):
     assert is_actuator_part(name) is expected
@@ -28,7 +32,8 @@ def test_actuator_name_overrides():
 
 
 def _comp(name):
-    return SimpleNamespace(name=name, link_name=name.replace("-", "_"))
+    return SimpleNamespace(name=name, link_name=name.replace("-", "_"),
+                           world=np.eye(4))
 
 
 def _joint(parent, child, point, direction, jtype="revolute"):
@@ -55,10 +60,10 @@ def test_only_joints_on_a_motor_axis_stay_movable():
     adjacency = {frozenset({"XL430-1", "horn_link-1"}):
                  {"types": ["CONCENTRIC"], "axis": ([0.1, 0, 0.02], [0, 0, 1])}}
     fixed = keep_actuated_joints(joints, comps, adjacency)
-    # the propeller rides on the motor's joint: one shaft, one joint
-    assert fixed == ["frame_1__spacer_1", "motor_2205_kv2300_1__prop_1"]
+    # one motor turns one joint: the propeller's, not the motor can's
+    assert fixed == ["frame_1__spacer_1", "frame_1__motor_2205_kv2300_1"]
     assert [j.jtype for j in joints] == [
-        "revolute", "fixed", "continuous", "fixed"]
+        "revolute", "fixed", "fixed", "continuous"]
     assert joints[1].lower is None and joints[1].effort is None
 
 
@@ -66,8 +71,6 @@ def test_a_belt_driven_shaft_stays_movable():
     comps = [_comp(n) for n in ("frame-1", "XL430-1", "servo_pulley-1",
                                 "shaft_pulley-1", "link-1", "far_pulley-1",
                                 "far_link-1")]
-    for c in comps:
-        c.world = [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]]
     comps[3].world = [[1, 0, 0, 0.05], [0, 1, 0, 0], [0, 0, 1, 0],
                       [0, 0, 0, 1]]
     comps[5].world = [[1, 0, 0, 1.0], [0, 1, 0, 0], [0, 0, 1, 0],
@@ -89,3 +92,36 @@ def test_a_belt_driven_shaft_stays_movable():
     ]
     fixed = keep_actuated_joints(joints, comps, adjacency)
     assert fixed == ["frame_1__far_link_1"]
+
+
+def test_the_horn_side_turns_not_the_servo_body():
+    # the tree hangs both the servo and the rotor it tilts off one holder,
+    # each free about the servo axis
+    comps = [_comp(n) for n in ("holder-1", "XL330-1", "rotor-1")]
+    joints = [_joint("holder_1", "XL330_1", [0, 0, 0], [1, 0, 0]),
+              _joint("holder_1", "rotor_1", [0, 0, 0], [1, 0, 0])]
+    assert keep_actuated_joints(joints, comps, {}) == ["holder_1__XL330_1"]
+
+
+def test_coaxial_joints_of_two_motors_both_stay():
+    comps = [_comp(n) for n in ("body-1", "XL430-1", "XL430-2", "leg-1",
+                                "leg-2")]
+    comps[1].world = np.eye(4)
+    comps[1].world[:3, 3] = [0, 0.1, 0]
+    comps[2].world = np.eye(4)
+    comps[2].world[:3, 3] = [0, -0.1, 0]
+    adjacency = {
+        frozenset({"XL430-1", "leg-1"}):
+            {"types": ["CONCENTRIC"], "axis": ([0, 0.12, 0], [0, 1, 0])},
+        frozenset({"XL430-2", "leg-2"}):
+            {"types": ["CONCENTRIC"], "axis": ([0, -0.12, 0], [0, 1, 0])},
+    }
+    joints = [_joint("body_1", "leg_1", [0, 0.12, 0], [0, 1, 0]),
+              _joint("body_1", "leg_2", [0, -0.12, 0], [0, 1, 0])]
+    assert keep_actuated_joints(joints, comps, adjacency) == []
+
+
+def test_a_belt_on_a_driven_pulley_is_fixed():
+    comps = [_comp(n) for n in ("frame-1", "XL430-1", "S3M219-1")]
+    joints = [_joint("XL430_1", "S3M219_1", [0, 0, 0], [0, 0, 1])]
+    assert keep_actuated_joints(joints, comps, {}) == ["XL430_1__S3M219_1"]

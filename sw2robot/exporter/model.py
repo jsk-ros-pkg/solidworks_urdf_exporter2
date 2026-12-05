@@ -197,9 +197,12 @@ def is_fastener_part(name, part_path, extra=None, keep=None):
 # + three digits, MX-), and any brushless motor named by its KV rating.  The
 # bare word "motor" counts too, unless the part is a mount or a speed
 # controller named after one ("motor_mount", "esc_t_motor_air_40A").
+_SERVO_NAME = r"robstride|dynamixel|(?<![a-z])(?:x[lmchd]|mx)[\s_-]?\d{3}"
+_SERVO_ASSEMBLY = re.compile(
+    r"(?i)(?:x[lmchd]|mx)[\s_,.-]?(?:x[lmchd][\s_,.-]?)?\d{3}[\w,.\s-]{0,16}"
+    r"|(?:robstride|dynamixel)[\w,.\s-]{0,16}")
 _ACTUATOR_NAME = re.compile(
-    r"(?i)robstride|dynamixel|(?<![a-z])(?:x[lmchd]|mx)[\s_-]?\d{3}"
-    r"|(?<![a-z0-9])kv\d{3,}"
+    r"(?i)" + _SERVO_NAME + r"|(?<![a-z0-9])kv\d{3,}"
     r"|(?<![a-z])motor(?![\s_-]*(?:mount|holder|bracket|base|plate|cover|cap|box))")
 # A T-Motor speed controller is named by its current rating ("F35A", "air_40A").
 _NOT_ACTUATOR_NAME = re.compile(
@@ -207,6 +210,8 @@ _NOT_ACTUATOR_NAME = re.compile(
 # a joint counts as on a motor's axis within these (metres, |cos|)
 _ACTUATED_AXIS_TOL = 2e-3
 _ACTUATED_PARALLEL = 0.999
+# fixed joints listed one by one in the build log before "... and N more"
+_ACTUATED_REPORT = int(os.environ.get("SW2ROBOT_ACTUATED_REPORT", "20"))
 
 
 def is_actuator_part(name, extra=None, keep=None):
@@ -215,7 +220,8 @@ def is_actuator_part(name, extra=None, keep=None):
     ``extra`` -- substrings that also mark one (config ``actuators:``);
     ``keep`` -- substrings that veto the match (config ``not_actuator:``).
     """
-    own = (name or "").split("/")[-1]
+    path = (name or "").split("/")
+    own = path[-1]
     low = own.lower()
     if keep and any(k.lower() in low for k in keep):
         return False
@@ -223,7 +229,12 @@ def is_actuator_part(name, extra=None, keep=None):
         return True
     if _NOT_ACTUATOR_NAME.search(own):
         return False
-    return bool(_ACTUATOR_NAME.search(own))
+    # a servo modelled as an assembly (its case and horn as parts): the case
+    # is named for the servo only through the sub-assembly that holds it.
+    # That sub-assembly must be the servo itself ("XL,XC-330.stp-1"), not a
+    # module that merely mounts one ("gimbal_xh430_module-1").
+    return bool(_ACTUATOR_NAME.search(own)
+                or (len(path) > 1 and _SERVO_ASSEMBLY.fullmatch(path[-2])))
 
 
 def _on_line(point, direction, line):
@@ -240,13 +251,40 @@ def _on_line(point, direction, line):
     return float(np.linalg.norm(v - ld * float(v @ ld))) <= _ACTUATED_AXIS_TOL
 
 
-# Pulleys, gears and sprockets carry a motor's turn to another shaft.  Idlers
-# and tensioners only guide a belt, and a cap, holder or belt is not a shaft.
+# Pulleys, gears and sprockets carry a motor's turn to another shaft
+# ("HTPB50S3M060": a 50-tooth S3M pulley).  Idlers and tensioners only guide
+# a belt, and a cap, holder or belt ("S3M219", "60S3M276U") is not a shaft.
 _TRANSMISSION_NAME = re.compile(
-    r"(?i)pulley|pully|gear|sprocket|htp[bm]\d|(?<![a-z])s\dm\d")
+    r"(?i)pulley|pully|gear|sprocket|htp[bm]\d|(?<=\d)s\dm\d")
 _NOT_TRANSMISSION_NAME = re.compile(r"(?i)idler|tensioner|cap|holder|belt")
+# a timing belt: wraps the pulleys, so it lies on their axis, but is no link
+_BELT_NAME = re.compile(r"(?i)belt|(?<![a-z0-9])s\dm\d+(?![a-z])")
 # a belt or gear pair joins two parallel shafts at most this far apart (metres)
 _TRANSMISSION_REACH = 0.3
+
+
+def _mate_lines(comps, adjacency, names):
+    """``(point, direction, link)`` for each mate axis on a part in ``names``.
+
+    Adjacency is keyed by component name, which an expanded assembly can
+    repeat; of the parts so named, the axis goes to the one nearest it.
+    """
+    named = {}
+    for c in comps:
+        if c.name in names:
+            named.setdefault(c.name, []).append(c)
+    out = []
+    for key, rec in adjacency.items():
+        if rec.get("axis") is None:
+            continue
+        p, d = rec["axis"]
+        here = np.asarray(p, float)
+        for n in key:
+            if named.get(n):
+                c = min(named[n], key=lambda c: float(
+                    np.linalg.norm(np.asarray(c.world)[:3, 3] - here)))
+                out.append((p, d, c.link_name))
+    return out
 
 
 def _transmission_lines(comps, adjacency, actuators, lines):
@@ -255,38 +293,40 @@ def _transmission_lines(comps, adjacency, actuators, lines):
     A pulley or gear is driven when it sits on a motor axis, touches a motor,
     or is named for one ("servo_pulley"); a parallel one within
     ``_TRANSMISSION_REACH`` of a driven one is then taken to share its belt or
-    mesh with it.  The axes of their mates are returned.  Belts are rarely
-    mated, so the coupling is read from where the parts are, not from mates.
+    mesh with it.  Belts are rarely mated, so the coupling is read from where
+    the parts are, not from mates.  Returns ``(point, direction, part)`` for
+    the axes of the driven parts' mates, ``part`` being the pulley's or
+    gear's link name.
     """
-    parts = {c.name: c for c in comps
+    names = {c.name for c in comps
              if _TRANSMISSION_NAME.search(c.name.split("/")[-1])
              and not _NOT_TRANSMISSION_NAME.search(c.name.split("/")[-1])}
-    if not parts:
+    if not names:
         return []
+    parts = {c.link_name: c for c in comps if c.name in names}
     axes = {n: [] for n in parts}
-    touches = set()
-    for key, rec in adjacency.items():
-        for n in key:
-            if n in parts:
-                if rec.get("axis") is not None:
-                    axes[n].append(rec["axis"])
-                if any(m in actuators for m in key if m != n):
-                    touches.add(n)
+    for p, d, link in _mate_lines(comps, adjacency, names):
+        axes[link].append((p, d))
+    touches = {c.link_name for c in comps if c.name in names
+               and any(c.name in key and any(m in actuators for m in key
+                                             if m != c.name)
+                       for key in adjacency)}
     lines = list(lines)
     found = []
 
     def on_shaft(n):
-        return any(_on_line(p, d, ln) for p, d in axes[n] for ln in lines)
+        return any(_on_line(p, d, ln[:2]) for p, d in axes[n] for ln in lines)
 
     driven = {n for n in parts
               if axes[n] and (n in touches or on_shaft(n)
                               or re.search(r"(?i)servo|motor",
-                                           n.split("/")[-1]))}
+                                           parts[n].name.split("/")[-1]))}
     todo = list(driven)
     while todo:
         n = todo.pop()
-        new = [ax for ax in axes[n]
-               if not any(_on_line(ax[0], ax[1], ln) for ln in lines)]
+        # every driven part keeps its own axes, even on a line another part
+        # already gave: which driver a joint goes to is decided by distance
+        new = [(p, d, n) for p, d in axes[n]]
         lines += new
         found += new
         here = np.asarray(parts[n].world)[:3, 3]
@@ -316,72 +356,106 @@ def keep_actuated_joints(joints, comps, adjacency, extra=None, keep=None):
     ``actuated_joints_only: true``).
 
     A motor's axes are those of its mates that carry one (the output shaft
-    and its bearings) and of the movable joints on the motor itself.  A
-    movable joint stays when its axis lies on one of
-    them -- the motor's own joint, and a propeller or horn on its shaft --
-    or on a shaft a motor turns through pulleys or gears (see
-    ``_transmission_lines``), and becomes fixed otherwise: a spacer or clamp
-    left free by its mates turns about no motor.  A joint driven by a wire
-    or air is fixed too; list its parts under ``actuators:`` to keep it.  Joints without a recorded world axis are
-    left as they are.
+    and its bearings) and of the movable joints on the motor itself; to these
+    come the shafts it turns through pulleys and gears
+    (``_transmission_lines``).  Each axis belongs to the motor, pulley or
+    gear it came from, its *driver*.  A movable joint off every axis becomes
+    fixed: a spacer or clamp left free by its mates turns about no motor.  A
+    joint driven by a wire or air is fixed too; list its parts under
+    ``actuators:`` to keep it.
+
+    A driver turns one joint.  The others on its axes -- the motor body free
+    in its mount while the horn turns the next link, a clamp or bearing on
+    the shaft a pulley turns -- are fixed as well.  The one kept is, of the
+    joints that do not carry a motor driver on their moving side (the horn's
+    link, not the servo body; the propeller, not the motor can), the one that
+    moves the most parts.  A joint on several drivers' axes (left and right
+    hips on one line) goes to the driver nearest it.  Joints without a
+    recorded world axis are left as they are.
 
     Returns the names of the joints made fixed.
     """
+    movable = ("revolute", "continuous", "prismatic")
     actuators = {c.name for c in comps
                  if is_actuator_part(c.name, extra=extra, keep=keep)}
-    lines = []
-    for key, rec in adjacency.items():
-        if rec.get("axis") is not None and any(n in actuators for n in key):
-            lines.append(rec["axis"])
+    motor_links = {c.link_name for c in comps if c.name in actuators}
+    by_link = {c.link_name: c for c in comps}
+    # Drivers are named by LINK: an expanded assembly can hold several parts
+    # of one component name (four servos all "XL330-1", one per arm module).
+    # the horn of a servo modelled as an assembly turns on its output shaft:
+    # its mates give that axis though the horn is not the motor
+    horns = {c.name for c in comps
+             if len(c.name.split("/")) > 1
+             and _SERVO_ASSEMBLY.fullmatch(c.name.split("/")[-2])}
+    lines = [(p, d, ln) for p, d, ln in
+             _mate_lines(comps, adjacency, actuators | horns)]
     # a motor mated only by faces (a propeller seated by two tangent mates)
     # has no mate axis; the joint the tree gives the motor itself carries it
-    motor_links = {c.link_name for c in comps if c.name in actuators}
     for j in joints:
-        if (j.jtype in ("revolute", "continuous", "prismatic")
-                and (j.parent in motor_links or j.child in motor_links)
-                and j.sw_axis_dir is not None and j.sw_axis_point is not None):
-            lines.append((j.sw_axis_point, j.sw_axis_dir))
+        if j.jtype not in movable or j.sw_axis_dir is None:
+            continue
+        for end in (j.parent, j.child):
+            if end in motor_links:
+                lines.append((j.sw_axis_point, j.sw_axis_dir, end))
     lines += _transmission_lines(comps, adjacency, actuators, lines)
+
+    children = {}
+    for j in joints:
+        children.setdefault(j.parent, []).append(j.child)
+
+    def subtree(link):
+        out, todo = set(), [link]
+        while todo:
+            n = todo.pop()
+            if n not in out:
+                out.add(n)
+                todo += children.get(n, [])
+        return out
+
+    def where(link):
+        return np.asarray(by_link[link].world)[:3, 3]
+
     fixed = []
+    groups = {}
     for j in joints:
-        if j.jtype not in ("revolute", "continuous", "prismatic"):
+        if j.jtype not in movable or j.sw_axis_dir is None:
             continue
-        if j.sw_axis_dir is None or j.sw_axis_point is None:
+        drivers = {ln[2] for ln in lines
+                   if _on_line(j.sw_axis_point, j.sw_axis_dir, ln[:2])}
+        child = by_link.get(j.child)
+        if child is not None and _BELT_NAME.search(child.name.split("/")[-1]):
+            _fix_joint(j)
+            fixed.append((j.name, "a belt"))
             continue
-        if any(_on_line(j.sw_axis_point, j.sw_axis_dir, ln) for ln in lines):
+        if not drivers:
+            _fix_joint(j)
+            fixed.append((j.name, "no motor on its axis"))
             continue
-        _fix_joint(j)
-        fixed.append(j.name)
-    # A part strung on a driven shaft (a clamp, bearing or collar on the
-    # pipe a pulley turns) is left free about the same axis as the shaft's
-    # own joint.  Only the joint nearest the root turns; one below it on the
-    # same axis rides along with it.
-    by_child = {j.child: j for j in joints}
-    riding = []
-    for j in joints:
-        if j.jtype not in ("revolute", "continuous", "prismatic"):
+        pt = np.asarray(j.sw_axis_point, float)
+        driver = min(sorted(drivers),
+                     key=lambda n: float(np.linalg.norm(where(n) - pt)))
+        groups.setdefault(driver, []).append(j)
+    for driver, js in groups.items():
+        if len(js) < 2:
             continue
-        up = by_child.get(j.parent)
-        while up is not None:
-            if (up.jtype in ("revolute", "continuous", "prismatic")
-                    and up.sw_axis_dir is not None
-                    and _on_line(j.sw_axis_point, j.sw_axis_dir,
-                                 (up.sw_axis_point, up.sw_axis_dir))):
-                riding.append(j)
-                break
-            up = by_child.get(up.parent)
-    for j in riding:
-        _fix_joint(j)
-        fixed.append(j.name)
-    kept = sum(j.jtype != "fixed" for j in joints)
-    print(f"      actuated joints only: {len(actuators)} motor(s), {len(lines)} "
-          f"motor axis/axes; {kept} movable joint(s) kept, {len(fixed)} "
-          "fixed")
-    for name in fixed[:20]:
-        print(f"        fixed (no motor on its axis): {name}")
-    if len(fixed) > 20:
-        print(f"        ... and {len(fixed) - 20} more")
-    return fixed
+        moving = {j.name: subtree(j.child) for j in js}
+        carries = {j.name: driver in motor_links and driver in moving[j.name]
+                   for j in js}
+        best = min(js, key=lambda j: (carries[j.name], -len(moving[j.name]),
+                                      j.name))
+        for j in js:
+            if j is not best:
+                _fix_joint(j)
+                fixed.append((j.name, f"rides with {best.name}"))
+    kept = sum(j.jtype in movable for j in joints)
+    print(f"      actuated joints only: {len(actuators)} motor(s), "
+          f"{len(lines)} driven axis/axes; {kept} movable joint(s) kept, "
+          f"{len(fixed)} fixed")
+    for name, why in fixed[:_ACTUATED_REPORT]:
+        print(f"        fixed ({why}): {name}")
+    if len(fixed) > _ACTUATED_REPORT:
+        print(f"        ... and {len(fixed) - _ACTUATED_REPORT} more")
+    return [n for n, _ in fixed]
 
 
 def _sw_mass_props(mp):
