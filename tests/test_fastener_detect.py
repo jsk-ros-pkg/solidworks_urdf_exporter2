@@ -65,6 +65,8 @@ CASES = [
     ("dynarm", "SCB2_5_6", True),         # SCB2.5-6 as a file name
     ("dynarm", "SLBNR3", True),
     ("dynarm", "LBNR4-2", True),
+    ("tnasu", "CBSS2_4", True),           # extra-low-head cap screw
+    ("tnasu", "CBSTS4-5-1", True),        # its stainless version
     ("Circuit", "CB1-2_board", False),    # only the whole name is a code
     ("Parts", "CBR-10", False),
 ]

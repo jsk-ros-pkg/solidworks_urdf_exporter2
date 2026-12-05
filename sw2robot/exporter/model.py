@@ -107,13 +107,15 @@ _FASTENER_CATALOG_CODE = re.compile(
     r"(?i)(?<![a-z0-9])[pkt][abm]\d+(?:\.\d+)?\s*[x*" + chr(0xD7) + r"]\s*\d+")
 # MISUMI catalogue numbers used as the part name: CB<d>-<L> socket head cap
 # screw, SCB the stainless one ("SCB2.5-6", saved as "SCB2_5_6"), LBNR / SLBNR
-# hex nut.  Matched as the WHOLE name (an instance suffix "-1" allowed), so a
+# hex nut, CBSS / CBSTS (stainless) the extra-low-head cap screw.  Matched
+# as the WHOLE name (an instance suffix "-1" allowed), so a
 # board or bracket that merely starts with "CB" stays a part.  Sources:
 # https://us.misumi-ec.com/vona2/detail/110100141750/ (CB),
 # https://us.misumi-ec.com/vona2/detail/110300239250/ (SCB),
-# https://uk.misumi-ec.com/vona2/detail/110300250630/ (SLBNR)
+# https://uk.misumi-ec.com/vona2/detail/110300250630/ (SLBNR),
+# https://uk.misumi-ec.com/vona2/detail/110302603510/ (CBSS, CBSTS)
 _FASTENER_MISUMI_CODE = re.compile(
-    r"(?i)(?:^|[/\\])(?:s?cb\d+(?:[._]\d+)?[-_]\d+|s?lbnr\d+(?:\.\d+)?)"
+    r"(?i)(?:^|[/\\])(?:s?cb(?:ss|sts)?\d+(?:[._]\d+)?[-_]\d+|s?lbnr\d+(?:\.\d+)?)"
     r"(?:-\d+)?$")
 # a bare metric thread call-out used as a stand-alone library folder (e.g. "M3")
 _FASTENER_FOLDER_BARE = re.compile(r"(?i)^(?:fs[\s_-]*)?m\d+(?:[\s_-]\w+)*$")
