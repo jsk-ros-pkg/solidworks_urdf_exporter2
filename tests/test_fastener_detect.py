@@ -69,6 +69,17 @@ CASES = [
     ("tnasu", "CBSTS4-5-1", True),        # its stainless version
     ("Circuit", "CB1-2_board", False),    # only the whole name is a code
     ("Parts", "CBR-10", False),
+    # MISUMI shim rings and frame brackets: free in their mates, fixed in use
+    ("saqiel", "CIMRS4-9-0.2", True),
+    ("saqiel", "CIMRS4-9-0.2-3", True),
+    ("saqiel", "ﾐﾗｰCIMRS4-9-0.2", True),   # a mirrored copy
+    ("ramiel2", "CIMRS8_10_0_3", True),
+    ("tricycle", "HBLFSN6_SEP_3", True),
+    ("tricycle", "HBLFSSW6-SET.stp", True),
+    ("tricycle", "HBLFSSW6_.stp", True),
+    ("saqiel", "HBLFSDK6_b", False),       # another bracket family, unverified
+    ("Parts", "CIMRSX", False),
+    ("Parts", "my_CIMRS4_holder", False),
 ]
 
 
