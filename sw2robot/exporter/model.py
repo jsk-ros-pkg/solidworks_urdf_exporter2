@@ -351,31 +351,29 @@ def _fix_joint(j):
     j.mimic = None
 
 
-def keep_actuated_joints(joints, comps, adjacency, extra=None, keep=None,
-                         authored=()):
-    """Fix every movable joint that no motor turns (config
-    ``actuated_joints_only: true``).
+def _actuated_decisions(joints, comps, adjacency, extra=None, keep=None,
+                        authored=()):
+    """Which movable joints a motor turns: ``({joint: (class, reason)},
+    n_motors, n_axes)``, the classes as ``review_joint_drives`` lists them.
 
     A motor's axes are those of its mates that carry one (the output shaft
     and its bearings) and of the movable joints on the motor itself; to these
     come the shafts it turns through pulleys and gears
     (``_transmission_lines``).  Each axis belongs to the motor, pulley or
-    gear it came from, its *driver*.  A movable joint off every axis becomes
-    fixed: a spacer or clamp left free by its mates turns about no motor.  A
-    joint driven by a wire or air is fixed too; list its parts under
-    ``actuators:`` to keep it.
+    gear it came from, its *driver*.  A movable joint off every axis is
+    ``free``: a spacer or clamp left free by its mates turns about no motor
+    (so is one driven by a wire or air; list its parts under ``actuators:``).
 
-    A driver turns one joint in each direction it has.  The others on it -- the motor body free
-    in its mount while the horn turns the next link, a clamp or bearing on
-    the shaft a pulley turns -- are fixed as well.  The one kept is, of the
-    joints that do not carry a motor driver on their moving side (the horn's
-    link, not the servo body; the propeller, not the motor can), the one that
-    moves the most parts.  A joint on several drivers' axes (left and right
-    hips on one line) goes to the driver nearest it.  Joints without a
-    recorded world axis are left as they are, and so are the joints named in
-    ``authored`` (those an SW2URDF configuration defines).
-
-    Returns the names of the joints made fixed.
+    A driver turns one joint in each direction it has (``motor``).  The
+    others on it -- the motor body free in its mount while the horn turns
+    the next link, a clamp or bearing on the shaft a pulley turns -- are
+    ``shaft``.  The one that turns is, of the joints that do not carry a
+    motor driver on their moving side (the horn's link, not the servo body;
+    the propeller, not the motor can), the one that moves the most parts.  A
+    joint on several drivers' axes (left and right hips on one line) goes to
+    the driver nearest it.  A belt or a fastener is ``hardware``; a joint
+    without a recorded world axis is ``unknown``, and one named in
+    ``authored`` (an SW2URDF configuration defines it) is ``authored``.
     """
     movable = ("revolute", "continuous", "prismatic")
     actuators = {c.name for c in comps
@@ -417,28 +415,31 @@ def keep_actuated_joints(joints, comps, adjacency, extra=None, keep=None,
     def where(link):
         return np.asarray(by_link[link].world)[:3, 3]
 
-    fixed = []
+    decisions = {}
     groups = {}
     for j in joints:
-        if (j.jtype not in movable or j.sw_axis_dir is None
-                or j.name in authored):
+        if j.jtype not in movable:
+            continue
+        if j.name in authored:
+            decisions[j.name] = ("authored", "defined by the SW2URDF "
+                                 "configuration")
+            continue
+        if j.sw_axis_dir is None:
+            decisions[j.name] = ("unknown", "no recorded axis")
             continue
         drivers = {ln[2] for ln in lines
                    if _on_line(j.sw_axis_point, j.sw_axis_dir, ln[:2])}
         child = by_link.get(j.child)
         if child is not None and _BELT_NAME.search(child.name.split("/")[-1]):
-            _fix_joint(j)
-            fixed.append((j.name, "a belt"))
+            decisions[j.name] = ("hardware", "a belt")
             continue
         if child is not None and getattr(child, "is_fastener", False):
             # a set screw in a pulley's hub lies on its shaft, and turns
             # with it
-            _fix_joint(j)
-            fixed.append((j.name, "a fastener"))
+            decisions[j.name] = ("hardware", "a fastener")
             continue
         if not drivers:
-            _fix_joint(j)
-            fixed.append((j.name, "no motor on its axis"))
+            decisions[j.name] = ("free", "no motor on its axis")
             continue
         pt = np.asarray(j.sw_axis_point, float)
         driver = min(sorted(drivers),
@@ -458,20 +459,56 @@ def keep_actuated_joints(joints, comps, adjacency, extra=None, keep=None,
         else:
             same.append([j])
     for driver, js in ((d, g) for d, gs in groups.items() for g in gs):
-        if len(js) < 2:
-            continue
+        kind = "a motor" if driver in motor_links else "a pulley or gear"
         moving = {j.name: subtree(j.child) for j in js}
         carries = {j.name: driver in motor_links and driver in moving[j.name]
                    for j in js}
         best = min(js, key=lambda j: (carries[j.name], -len(moving[j.name]),
                                       j.name))
         for j in js:
-            if j is not best:
-                _fix_joint(j)
-                fixed.append((j.name, f"rides with {best.name}"))
-    kept = sum(j.jtype in movable for j in joints)
-    print(f"      actuated joints only: {len(actuators)} motor(s), "
-          f"{len(lines)} driven axis/axes; {kept} movable joint(s) kept, "
+            decisions[j.name] = (
+                ("motor", f"turned by {kind} ({driver})") if j is best
+                else ("shaft", f"rides with {best.name}"))
+    return decisions, len(actuators), len(lines)
+
+
+def review_joint_drives(joints, comps, adjacency, extra=None, keep=None,
+                        authored=()):
+    """Tag every movable joint with how likely a motor turns it.
+
+    Sets ``Joint.drive`` to one of ``motor`` (on a motor's axis, or a shaft
+    it turns through pulleys or gears), ``authored`` (an SW2URDF joint),
+    ``shaft`` (on a driven axis, but another joint there is the one that
+    turns), ``hardware`` (a belt or fastener), ``free`` (no motor on its
+    axis: most often hardware the mates leave free) or ``unknown`` (no axis
+    recorded), and ``Joint.drive_note`` to the reason.  Changes nothing
+    else; ``keep_actuated_joints`` acts on the same decisions.
+    """
+    decisions, _, _ = _actuated_decisions(joints, comps, adjacency,
+                                          extra=extra, keep=keep,
+                                          authored=authored)
+    for j in joints:
+        j.drive, j.drive_note = decisions.get(j.name, (None, None))
+    return decisions
+
+
+def keep_actuated_joints(joints, comps, adjacency, extra=None, keep=None,
+                         authored=()):
+    """Fix every movable joint that no motor turns (config
+    ``actuated_joints_only: true``).  See ``_actuated_decisions`` for which
+    joints those are.  Returns the names of the joints made fixed."""
+    decisions, n_motors, n_lines = _actuated_decisions(
+        joints, comps, adjacency, extra=extra, keep=keep, authored=authored)
+    fixed = []
+    for j in joints:
+        cls, why = decisions.get(j.name, (None, None))
+        if cls in ("shaft", "hardware", "free"):
+            _fix_joint(j)
+            fixed.append((j.name, why))
+    kept = sum(j.jtype in ("revolute", "continuous", "prismatic")
+               for j in joints)
+    print(f"      actuated joints only: {n_motors} motor(s), "
+          f"{n_lines} driven axis/axes; {kept} movable joint(s) kept, "
           f"{len(fixed)} fixed")
     # every one, so a real joint fixed by mistake can be found and listed
     # under actuators:
@@ -812,6 +849,10 @@ class Joint:
     config_axis_point: list | None = None
     # human-readable reason from the geometric classifier (template comment)
     geo_note: str | None = None
+    # how likely a motor turns this movable joint (review_joint_drives):
+    # motor / authored / shaft / hardware / free / unknown, and why
+    drive: str | None = None
+    drive_note: str | None = None
 
 
 @dataclass
@@ -6349,11 +6390,18 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
                                          for p in cad_ports))
         ports = list(ports) + cad_ports
 
+    # a joint the SW2URDF configuration defines was authored, not inferred
+    # from mates: it stays as the author set it
+    authored = ({safe_name(str(j["name"])) for j in sw2cfg["joints"]
+                 if j.get("name")} if sw2cfg is not None else set())
+    # every movable joint is tagged with how likely a motor turns it, for
+    # the editor to list the likely ones first; nothing changes unless
+    # actuated_joints_only asks for it
+    review_joint_drives(joints, comps, adjacency,
+                        extra=(config or {}).get("actuators"),
+                        keep=(config or {}).get("not_actuator"),
+                        authored=authored)
     if config and config.get("actuated_joints_only"):
-        # a joint the SW2URDF configuration defines was authored, not
-        # inferred from mates: it stays as the author set it
-        authored = ({safe_name(str(j["name"])) for j in sw2cfg["joints"]
-                     if j.get("name")} if sw2cfg is not None else set())
         keep_actuated_joints(joints, comps, adjacency,
                              extra=config.get("actuators"),
                              keep=config.get("not_actuator"),

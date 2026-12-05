@@ -311,6 +311,21 @@
   .joint .chktag:hover { background: #6d3838; }
   .joint .chktag.done { background: #2f4a35; color: #9fe0ad;
                         border-color: #3f6046; }
+  /* how likely a motor turns a movable joint (compMeta[...].joint_drive) */
+  .joint .drvtag { font-size: 10px; padding: 0 4px; border-radius: 3px;
+                   cursor: help; white-space: nowrap; }
+  .drvtag.d-motor { background: #23452c; color: #9fe0ad; }
+  .drvtag.d-authored { background: #24395a; color: #a9cbff; }
+  .drvtag.d-unknown { background: #3a3f48; color: #c8ccd4; }
+  .drvtag.d-shaft, .drvtag.d-free, .drvtag.d-hardware {
+    background: #33302a; color: #b8a98a; }
+  .drvhead { display: flex; align-items: center; gap: 6px; margin: 10px 0 3px;
+             padding: 3px 6px; border-radius: 3px; background: #1e2630;
+             border-left: 3px solid #3d5a80; font-size: 11px; color: #cfe3ff; }
+  .drvhead.d-motor { border-left-color: #4f9a62; }
+  .drvhead.d-authored { border-left-color: #4f78a8; }
+  .drvhead .drvhelp { color: #8a93a3; font-size: 10px; flex: 1; }
+  .drvhead button { font-size: 10px; padding: 0 6px; }
   button { background: #3a3f48; color: #ddd; border: 1px solid #555;
            border-radius: 4px; padding: 4px 10px; cursor: pointer; }
   button:hover { background: #474d58; }

@@ -4,7 +4,12 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from sw2robot.exporter.model import Joint, is_actuator_part, keep_actuated_joints
+from sw2robot.exporter.model import (
+    Joint,
+    is_actuator_part,
+    keep_actuated_joints,
+    review_joint_drives,
+)
 
 
 @pytest.mark.parametrize("name, expected", [
@@ -134,3 +139,28 @@ def test_a_gimbal_whose_child_is_the_rotor_motor_keeps_both_joints():
               _joint("motor_kv470_1", "prop_1", [0, 0, 0.05], [0, 0, 1],
                      "continuous")]
     assert keep_actuated_joints(joints, comps, {}) == []
+
+
+def test_review_tags_every_movable_joint_and_changes_nothing():
+    comps = [_comp(n) for n in ("frame-1", "XL430-1", "horn_link-1",
+                                "spacer-1", "motor_2205_kv2300-1", "prop-1")]
+    joints = [
+        _joint("frame_1", "horn_link_1", [0.1, 0, 0], [0, 0, 1]),
+        _joint("frame_1", "spacer_1", [0.3, 0, 0], [0, 0, 1]),
+        _joint("frame_1", "motor_2205_kv2300_1", [0.5, 0, 0], [0, 0, 1],
+               "continuous"),
+        _joint("motor_2205_kv2300_1", "prop_1", [0.5, 0, 0.01], [0, 0, -1],
+               "continuous"),
+        _joint("frame_1", "XL430_1", None, None),
+    ]
+    adjacency = {frozenset({"XL430-1", "horn_link-1"}):
+                 {"types": ["CONCENTRIC"], "axis": ([0.1, 0, 0.02], [0, 0, 1])}}
+    review_joint_drives(joints, comps, adjacency,
+                        authored={"frame_1__XL430_1"})
+    assert [j.drive for j in joints] == [
+        "motor", "free", "shaft", "motor", "authored"]
+    assert "XL430_1" in joints[0].drive_note
+    assert joints[2].drive_note == "rides with motor_2205_kv2300_1__prop_1"
+    # a review only: every joint keeps its type
+    assert [j.jtype for j in joints] == [
+        "revolute", "revolute", "continuous", "continuous", "revolute"]

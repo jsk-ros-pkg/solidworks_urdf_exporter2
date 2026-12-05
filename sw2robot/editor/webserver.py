@@ -1674,6 +1674,36 @@ def _joint_notes_from_urdf(pkg_dir, urdf_rel):
     return out
 
 
+def _joint_drives_from_urdf(pkg_dir, urdf_rel):
+    """``{child link -> {"drive", "why"}}``: how likely a motor turns each
+    movable joint, from the ``<!-- sw2robot-drive: class; reason -->``
+    comment the build writes (exporter.model.review_joint_drives).  Empty for
+    a URDF built before it existed."""
+    if not pkg_dir or not urdf_rel:
+        return {}
+    path = os.path.join(pkg_dir, urdf_rel)
+    if not os.path.exists(path):
+        return {}
+    import xml.etree.ElementTree as ET
+    try:
+        parser = ET.XMLParser(target=ET.TreeBuilder(insert_comments=True))
+        root = ET.parse(path, parser=parser).getroot()
+    except Exception:
+        return {}
+    out = {}
+    for j in root.findall("joint"):
+        child = j.find("child")
+        if child is None or not child.get("link"):
+            continue
+        for node in j:
+            text = (node.text or "").strip() if callable(node.tag) else ""
+            if text.startswith("sw2robot-drive:"):
+                drive, _, why = text.split(":", 1)[1].partition(";")
+                out[child.get("link")] = {"drive": drive.strip(),
+                                          "why": why.strip()}
+    return out
+
+
 def _joint_notes(yml_txt):
     """The joints.yaml copy -- the fallback for packages built before the
     note was written into the URDF."""
@@ -4797,6 +4827,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 # config, and the editor always rebuilds with one.
                 jnotes = dict(_joint_notes(yml_txt))
                 jnotes.update(_joint_notes_from_urdf(cls.pkg_dir, cls.urdf_rel))
+                jdrives = _joint_drives_from_urdf(cls.pkg_dir, cls.urdf_rel)
                 colors = _read_colors(cls.pkg_dir, cls.urdf_rel)
                 # the actual per-link mass in the built URDF (after density /
                 # target-mass resolution) + which links still need review
@@ -4863,7 +4894,11 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                         "joint_attention": (
                             None if key in jreviewed
                             else (jnotes.get(key) or {}).get("attention")),
-                        "joint_reviewed": key in jreviewed}
+                        "joint_reviewed": key in jreviewed,
+                        # how likely a motor turns its parent joint (motor /
+                        # authored / shaft / hardware / free / unknown)
+                        "joint_drive": (jdrives.get(dl) or {}).get("drive"),
+                        "joint_drive_why": (jdrives.get(dl) or {}).get("why")}
                 excluded = []
                 if yml_txt:
                     m = re.search(r"(?m)^exclude:\n((?:- .*\n)*)", yml_txt)

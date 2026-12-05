@@ -220,6 +220,24 @@ async function renderSubassemblyTreeRows(robot, movable) {
   return movable;
 }
 
+// how likely a motor turns a movable joint, likeliest first
+// (exporter.model.review_joint_drives)
+const DRIVE_ORDER = ['motor', 'authored', 'unknown', 'shaft', 'free', 'hardware'];
+
+// one glyph per class, so the link name keeps the row's width; the title
+// carries the class and the reason
+const DRIVE_GLYPH = { motor: '⚙', authored: '✎', unknown: '?', shaft: '·',
+                      free: '·', hardware: '·' };
+
+function driveTagHtml(child, isMov) {
+  const meta = packageState.compMeta[child];
+  // the grouped view says the class in each group's header
+  if (!isMov || !meta?.joint_drive || treeState.jointDriveView) { return ''; }
+  const d = meta.joint_drive;
+  return `<span class="drvtag d-${escAttr(d)}" title="${escAttr(t('drive.' + d))}` +
+    `&#10;${escAttr(meta.joint_drive_why || '')}">${DRIVE_GLYPH[d] ?? '·'}</span>`;
+}
+
 export function buildJointRows(robot) {
   jointsEl.innerHTML = '';
   rows.clear();
@@ -305,6 +323,7 @@ export function buildJointRows(robot) {
         { name: j.name, parent, child })}">` +
       `${child}</span>` +
       (isMimic ? `<span class="mimictag">mimic</span>` : '') +
+      driveTagHtml(child, isMov) +
       (packageState.massOnlyLinks.has(child) ? `<span class="motag">mass</span>` : '') +
       (packageState.compMeta[child]?.frame_only
         ? `<span class="frameonlytag">frame</span>` : '') +
@@ -450,6 +469,47 @@ export function buildJointRows(robot) {
   // "needs check": the joints the server flagged as guesses
   const flagged = Object.values(robot?.joints ?? {}).filter(
     j => packageState.compMeta[linkOf(j, 'child')]?.joint_attention);
+  // "by motor": every movable joint, grouped by how likely a motor turns it
+  const movJoints = Object.values(robot?.joints ?? {})
+    .filter(j => j.jointType !== 'fixed' && !j.mimicJoint);
+  const drvOf = j => packageState.compMeta[linkOf(j, 'child')]?.joint_drive;
+  const drvBtn = document.getElementById('jdriveview');
+  const hasDrive = movJoints.some(drvOf);
+  if (drvBtn) {
+    drvBtn.style.display = movJoints.length ? '' : 'none';
+    drvBtn.style.opacity = treeState.jointDriveView ? '1' : '.6';
+  }
+  if (treeState.jointDriveView) {
+    if (countEl) { countEl.textContent = ''; }
+    if (!hasDrive) {
+      const msg = document.createElement('div');
+      msg.className = 'drvhead';
+      msg.textContent = t('drive.none');
+      jointsEl.appendChild(msg);
+      return movable;
+    }
+    for (const d of DRIVE_ORDER) {
+      const group = movJoints.filter(j => drvOf(j) === d)
+        .sort((a, b) => linkOf(a, 'child').localeCompare(linkOf(b, 'child')));
+      if (!group.length) { continue; }
+      const head = document.createElement('div');
+      head.className = 'drvhead d-' + d;
+      head.innerHTML = `<b>${htmlEsc(t('drive.' + d))} (${group.length})</b>` +
+        `<span class="drvhelp">${htmlEsc(t('drive.' + d + 'Help'))}</span>` +
+        `<button title="${escAttr(t('drive.pickGroupTitle'))}">` +
+        `${htmlEsc(t('drive.pickGroup'))}</button>`;
+      jointsEl.appendChild(head);
+      const names = group.map(j => j.name);
+      for (const j of group) { jointRow(j, 0, true); }
+      head.querySelector('button').addEventListener('click', () => {
+        for (const n of names) {
+          const r = rows.get(n);
+          if (r) { r.pick.checked = true; }
+        }
+      });
+    }
+    return movable;
+  }
   const chkBtn = document.getElementById('jcheckonly');
   if (chkBtn) {
     chkBtn.style.display = flagged.length ? '' : 'none';

@@ -165,12 +165,25 @@ const _jfilterEl = document.getElementById('jfilter');
 _jfilterEl.addEventListener('input', () => {
   treeState.jointFilter = _jfilterEl.value;
   treeState.jointCheckOnly = false;         // typing a name means "search", not "review"
+  treeState.jointDriveView = false;
   document.getElementById('selall').checked = false;
   if (viewer.robot) { buildJointRows(viewer.robot); }
 });
 document.getElementById('jcheckonly').addEventListener('click', () => {
   treeState.jointCheckOnly = !treeState.jointCheckOnly;
-  if (treeState.jointCheckOnly) { treeState.jointFilter = ''; _jfilterEl.value = ''; }
+  if (treeState.jointCheckOnly) {
+    treeState.jointFilter = ''; _jfilterEl.value = '';
+    treeState.jointDriveView = false;
+  }
+  if (viewer.robot) { buildJointRows(viewer.robot); }
+});
+document.getElementById('jdriveview').addEventListener('click', () => {
+  treeState.jointDriveView = !treeState.jointDriveView;
+  if (treeState.jointDriveView) {
+    treeState.jointFilter = ''; _jfilterEl.value = '';
+    treeState.jointCheckOnly = false;
+  }
+  document.getElementById('selall').checked = false;
   if (viewer.robot) { buildJointRows(viewer.robot); }
 });
 // Esc clears the filter (without bubbling to the global Escape handler)

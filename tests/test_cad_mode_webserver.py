@@ -313,3 +313,14 @@ def test_set_mimic_reflected_without_rebuild(server):
                     {"changes": [{"child": TIP_LINK, "clear": True}]})
     assert code == 200
     assert _joint(_served_urdf(base), REV_JOINT).find("mimic") is None
+
+
+def test_joint_drives_are_read_from_the_urdf(tmp_path):
+    from sw2robot.editor.webserver import _joint_drives_from_urdf
+    (tmp_path / "r.urdf").write_text(
+        '<robot name="r"><link name="a"/><link name="b"/>'
+        '<joint name="j" type="revolute"><parent link="a"/><child link="b"/>'
+        '<!-- sw2robot-drive: motor; turned by a motor (XL430_1) -->'
+        '</joint></robot>', encoding="utf-8")
+    assert _joint_drives_from_urdf(str(tmp_path), "r.urdf") == {
+        "b": {"drive": "motor", "why": "turned by a motor (XL430_1)"}}
