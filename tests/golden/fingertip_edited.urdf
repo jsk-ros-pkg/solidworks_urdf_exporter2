@@ -56,6 +56,7 @@
     <limit lower="-0.5" upper="0.5" effort="10" velocity="3.14"/>
     <!-- mates: CONCENTRIC, COINCIDENT, PARALLEL, CONCENTRIC, COINCIDENT, PARALLEL -->
     <!-- sw2robot-note: geo: fully constrained; config sets revolute (inference said fixed) -->
+    <!-- sw2robot-drive: free; no motor on its axis -->
   </joint>
   <joint name="bend" type="revolute">
     <origin xyz="0.02103948669 -0.0155 0.031" rpy="3.141592654 0 0"/>
@@ -66,5 +67,6 @@
     <mimic joint="fingertip_front_2__screwlock_male_hard_jointbase_v4_1" multiplier="0.5" offset="0.1"/>
     <!-- mates: COINCIDENT, COINCIDENT, COINCIDENT, COINCIDENT -->
     <!-- sw2robot-note: geo: 1 DOF rotation (derived axis) -->
+    <!-- sw2robot-drive: free; no motor on its axis -->
   </joint>
 </robot>

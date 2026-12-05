@@ -68,6 +68,9 @@ export const treeState = {
   // when on, the joint list shows ONLY the joints the classifier flagged as
   // guesses (compMeta[...].joint_attention) -- the review worklist
   jointCheckOnly: false,
+  // when on, the joint list shows every MOVABLE joint grouped by how likely
+  // a motor turns it (compMeta[...].joint_drive), the likely ones first
+  jointDriveView: false,
   jointFilter: '',          // substring filter: when set, the tree collapses
                             // to a FLAT list of joints whose link/joint name
                             // matches -- so select-all / Set / Delete scope

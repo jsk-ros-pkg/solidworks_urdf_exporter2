@@ -353,6 +353,12 @@ def _joint_xml(joint, rn=lambda n: n, jn=lambda n: n):
         # `--` cannot appear inside an XML comment
         note = str(joint.geo_note).replace("--", "- -")
         lines.append(f'    <!-- sw2robot-note: {note} -->')
+    # how likely a motor turns this joint (model.review_joint_drives); the
+    # editor lists movable joints by it.  Same reason as the note above for
+    # living in the URDF.
+    if joint.jtype != "fixed" and getattr(joint, "drive", None):
+        why = str(joint.drive_note or "").replace("--", "- -")
+        lines.append(f'    <!-- sw2robot-drive: {joint.drive}; {why} -->')
     lines.append("  </joint>")
     return "\n".join(lines)
 

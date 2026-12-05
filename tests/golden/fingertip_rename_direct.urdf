@@ -64,5 +64,6 @@
     <limit lower="-3.14159" upper="3.14159" effort="10" velocity="3.14"/>
     <!-- mates: COINCIDENT, COINCIDENT, COINCIDENT, COINCIDENT -->
     <!-- sw2robot-note: geo: 1 DOF rotation (derived axis) -->
+    <!-- sw2robot-drive: free; no motor on its axis -->
   </joint>
 </robot>
