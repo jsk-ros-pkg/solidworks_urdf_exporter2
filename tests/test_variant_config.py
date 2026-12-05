@@ -290,6 +290,31 @@ def test_parents_that_move_as_one_body_need_no_choice():
             if i["code"] == "rigid_parents"] == ["rigid_parents"]
 
 
+def test_a_movable_joint_both_of_whose_sides_are_one_body_is_locked():
+    # the case is fixed to the plate and the horn turns against the bracket,
+    # but the bracket is bolted to the case: the horn cannot turn, so the
+    # servo takes the fixed joint and the revolute is reported, not chosen
+    model = _two_parent_model()
+    for j in model.joints:
+        if j.name == "case__bracket":
+            j.jtype, j.axis, j.lower, j.upper = "fixed", None, None, None
+        if j.name == "bracket__horn":
+            j.jtype, j.axis, j.lower, j.upper = "revolute", [0, 0, 1], -1, 1
+    _model, plan = _plan({}, model)
+    assert plan.ok and plan.boundary["servo_1"] == "plate__case"
+    assert plan.cut == ["bracket__horn"]
+    locked = [i for i in plan.issues if i["code"] == "locked_joint"]
+    assert [i["joints"] for i in locked] == [["bracket__horn"]]
+    assert locked[0]["severity"] == "warning"
+
+
+def test_two_parents_are_listed_per_parent():
+    _model, plan = _plan({})
+    message = plan.errors()[0]["message"]
+    assert "from plate: plate__case (fixed)" in message
+    assert "from bracket: bracket__horn (fixed)" in message
+
+
 def test_parent_choice_cuts_the_other_joint():
     model, plan = _plan({"links": {"servo_1": {"parent": "plate"}}})
     assert plan.ok and plan.boundary["servo_1"] == "plate__case"
