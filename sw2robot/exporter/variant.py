@@ -1160,13 +1160,32 @@ def plan_variant(model, graph, spec, config=None, normal_model=None):
                        f"{group_of[chosen.parent]} is its parent",
                        link=g, parents=parents,
                        candidates=[k.name for k in cands])
+            elif (not all_fixed
+                  and any(k.jtype not in MOVABLE for k in cands)
+                  and all(rigidly_joined(cands[0].parent, k.parent)
+                          for k in cands[1:])):
+                # g is fixed to a body that also holds the other side of each
+                # movable joint into g, so none of them can move: take the
+                # fixed joint nearest the root, as for rigid parents
+                chosen = min((k for k in cands if k.jtype not in MOVABLE),
+                             key=lambda k: len(chain_up(k.parent)))
+                locked = [k.name for k in cands if k.jtype in MOVABLE]
+                _issue(plan, "warning", "locked_joint",
+                       f"{g} is fixed to {group_of[chosen.parent]}, which "
+                       f"moves as one body with the other side of "
+                       f"{', '.join(map(repr, locked))}; "
+                       f"{'that joint' if len(locked) == 1 else 'those joints'}"
+                       f" cannot move and {group_of[chosen.parent]} is its "
+                       "parent",
+                       link=g, parents=parents, joints=locked,
+                       candidates=[k.name for k in cands])
             else:
                 _issue(plan, "error",
                        "multiple_parents" if len(parents) > 1
                        else "ambiguous_boundary",
                        f"{g} is entered by {len(cands)} joints "
-                       f"({', '.join(k.name for k in cands)}); choose its "
-                       "parent or boundary joint",
+                       f"({_entries_by_parent(cands, group_of)}); choose "
+                       "its parent or boundary joint",
                        link=g, parents=parents,
                        candidates=[k.name for k in cands])
                 continue
@@ -1204,6 +1223,20 @@ def plan_variant(model, graph, spec, config=None, normal_model=None):
     if plan.ok:
         _plan_joints(plan, model, graph, joints)
     return plan
+
+
+def _entries_by_parent(cands, group_of):
+    """``cands`` listed per parent link: ``"plate: a, b (fixed); arm: c
+    (revolute)"``, so many screws into one link read as one choice."""
+    by = {}
+    for k in cands:
+        by.setdefault(group_of[k.parent], []).append(k)
+    parts = []
+    for parent, ks in by.items():
+        types = ", ".join(sorted({k.jtype for k in ks}))
+        parts.append(f"from {parent}: {', '.join(k.name for k in ks)} "
+                     f"({types})")
+    return "; ".join(parts)
 
 
 def _instance(graph, name):
