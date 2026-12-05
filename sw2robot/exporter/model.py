@@ -3976,13 +3976,13 @@ def _unlisted_riders(comps, adjacency, base, parent_of, edge_info):
     movable joint is fixed to the part it was reached from.  Parts reached
     without crossing one keep the base, as before.
 
-    A part with no mate of its own that places it -- held only on a
-    configured hinge's axis by that hinge's bearings, or only fixed in place
-    in its sub-assembly (a LOCK to that sub-assembly's ground, which names
-    the ground, not what holds the part) -- is that hinge's pin when it sits
-    on the hinge's axis next to the hinge, and rides the hinge's parent
-    side.  Bearings are never walked otherwise: a frame tube that a shaft
-    runs through sits on the shaft's axis too, and must not turn with it.
+    A part with no mate at all, only fixed in place in its sub-assembly (a
+    single LOCK to that sub-assembly's ground, which names the ground, not
+    what holds the part), is a hinge's pin when it sits on a configured
+    hinge's axis next to the hinge, and rides the hinge's parent side.
+    Bearings are never walked: a frame tube that a shaft runs through sits on
+    the shaft's axis too and must not turn with it, and the parts of a servo
+    modelled as a sub-assembly carry the chain through their own mates.
 
     Parameters
     ----------
@@ -4030,20 +4030,18 @@ def _unlisted_riders(comps, adjacency, base, parent_of, edge_info):
                 return parent
         return None
 
-    # a part held only by LOCKs and a joint's bearings -- no mate of its own
-    # that places it
+    # a part held by nothing but one LOCK to its sub-assembly's ground (the
+    # ground is LOCKed to every other fixed part, so it never qualifies)
     holds = {}
     for key, rec in adjacency.items():
         if len(key) != 2 or not key <= names:
             continue
         lock = set(rec.get("types") or []) == {"LOCK"}
         for n in key:
-            holds.setdefault(n, []).append(
-                "lock" if lock else
-                "bearing" if _is_bearing_of(rec, axes) else "bond")
+            holds.setdefault(n, []).append(lock)
     pins = {}
     for n, kinds in holds.items():
-        if "bond" not in kinds:
+        if kinds == [True]:
             parent = hinge_of(n)
             if parent is not None:
                 pins[n] = parent
@@ -4088,9 +4086,9 @@ def _unlisted_riders(comps, adjacency, base, parent_of, edge_info):
 
     walk([base.name])
     # a configured joint whose parent the base does not reach still carries
-    # what its child holds; those parents go first
-    rest = sorted(n for n in names if n != base.name and n not in parent_of)
-    for root in sorted(rest, key=lambda n: (n not in kids, n)):
+    # what its child holds
+    for root in sorted(n for n in names
+                       if n != base.name and n not in parent_of):
         if root not in seen:
             seen.add(root)
             rides[root] = False
