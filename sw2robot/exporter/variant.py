@@ -58,6 +58,7 @@ from skrobot.coordinates.math import (
 )
 
 from .geometry import matrix_to_xyz_rpy
+from .model import UNDRIVEN
 
 VARIANTS_KEY = "variants"
 # the variant the deprecated top-level sub-assembly keys are read as
@@ -80,6 +81,9 @@ DEFAULT_MODE = "no_expand"
 ORIGIN_KINDS = ("link", "subassembly_coordinate_system", "coordinate_system")
 JOINT_TYPES = ("fixed", "revolute", "continuous", "prismatic")
 MOVABLE = ("revolute", "continuous", "prismatic")
+# two joints move about (or along) one line within these (metres, |cos|)
+_COAXIAL_TOL = 2e-3
+_COAXIAL_PARALLEL = 0.999
 _ROTARY = ("revolute", "continuous")
 _LIMITED = ("revolute", "prismatic")
 
@@ -1008,8 +1012,8 @@ def plan_variant(model, graph, spec, config=None, normal_model=None):
             out.append(parent_joint[out[-1]].parent)
         return out
 
-    def rigidly_joined(a, b):
-        """No movable joint on the expanded tree's path between links."""
+    def path_between(a, b):
+        """The joints on the expanded tree's path between links, or None."""
         above_a = chain_up(a)
         seen = set(above_a)
         path_b = []
@@ -1019,10 +1023,73 @@ def plan_variant(model, graph, spec, config=None, normal_model=None):
                 break
             path_b.append(link)
         else:
+            return None
+        return [parent_joint[x]
+                for x in above_a[:above_a.index(meet)] + path_b]
+
+    def rigidly_joined(a, b):
+        """No movable joint on the expanded tree's path between links."""
+        path = path_between(a, b)
+        return path is not None and all(j.jtype not in MOVABLE
+                                        for j in path)
+
+    frames = {}
+
+    def world_axis(j):
+        if not frames:
+            frames.update(link_frames(model))
+        F = frames[j.child]
+        d = F[:3, :3] @ np.asarray(j.axis, float)
+        return F[:3, 3], d / np.linalg.norm(d)
+
+    def same_motion(j, k):
+        """``j`` and ``k`` turn about (or slide along) one line."""
+        rot = ("revolute", "continuous")
+        if (j.axis is None or k.axis is None or j.jtype not in MOVABLE
+                or (j.jtype in rot) != (k.jtype in rot)):
             return False
-        path_a = above_a[:above_a.index(meet)]
-        return all(parent_joint[x].jtype not in MOVABLE
-                   for x in path_a + path_b)
+        pj, dj = world_axis(j)
+        pk, dk = world_axis(k)
+        if abs(float(dj @ dk)) < _COAXIAL_PARALLEL:
+            return False
+        return (j.jtype not in rot
+                or _distance_to_line(pk, pj, dj) <= _COAXIAL_TOL)
+
+    def held_by_one_mount(cands):
+        """Entries a fixed one nearest the root already settles.
+
+        ``g`` fixed to that parent moves with it, so another entry adds
+        nothing when it is a joint on the line of every joint between the
+        two parents (it repeats their motion), when nothing between them
+        moves (it cannot move), or when no motor turns it or any joint
+        between them (``g`` holds those still).  Returns ``(chosen,
+        repeating, locked)``, or None when an entry would move ``g`` some
+        other way or hold still a joint a motor may turn.
+        """
+        fixed = [k for k in cands if k.jtype not in MOVABLE]
+        if not fixed:
+            return None
+        chosen = min(fixed, key=lambda k: len(chain_up(k.parent)))
+        repeating, locked = [], {}
+        for k in cands:
+            if k is chosen:
+                continue
+            path = path_between(chosen.parent, k.parent)
+            if path is None:
+                return None
+            moving = [j for j in path if j.jtype in MOVABLE]
+            if k.jtype in MOVABLE:
+                if not moving:
+                    locked[k.name] = k
+                    continue
+                if all(same_motion(j, k) for j in moving):
+                    repeating.append(k)
+                    continue
+                moving.append(k)
+            if any(j.drive not in UNDRIVEN for j in moving):
+                return None
+            locked.update((j.name, j) for j in moving)
+        return chosen, repeating, list(locked.values())
 
     def carries(driver, g):
         """Mount joints into ``g`` hanging below ``driver`` in its group."""
@@ -1179,6 +1246,25 @@ def plan_variant(model, graph, spec, config=None, normal_model=None):
                        "parent",
                        link=g, parents=parents, joints=locked,
                        candidates=[k.name for k in cands])
+            elif held_by_one_mount(cands) is not None:
+                chosen, repeating, locked = held_by_one_mount(cands)
+                at = group_of[chosen.parent]
+                for k in repeating:
+                    _issue(plan, "info", "repeated_joint",
+                           f"{g} is fixed to {at}; {k.name!r} ({k.jtype}) "
+                           "into it moves on the line of the joints "
+                           f"between {at} and {group_of[k.parent]} and "
+                           "adds no motion", link=g, joint=k.name,
+                           candidates=[c.name for c in cands])
+                if locked:
+                    names = [j.name for j in locked]
+                    _issue(plan, "warning", "locked_undriven",
+                           f"{g} is fixed to {len(parents)} links "
+                           f"({', '.join(parents)}), which holds "
+                           f"{', '.join(map(repr, names))} still: no motor "
+                           f"turns {'it' if len(names) == 1 else 'them'}; "
+                           f"{at} is its parent", link=g, parents=parents,
+                           joints=names, candidates=[c.name for c in cands])
             else:
                 _issue(plan, "error",
                        "multiple_parents" if len(parents) > 1

@@ -308,6 +308,70 @@ def test_a_movable_joint_both_of_whose_sides_are_one_body_is_locked():
     assert locked[0]["severity"] == "warning"
 
 
+def test_a_fixed_mount_across_joints_no_motor_turns_locks_them():
+    # the servo is fixed to the plate and to the bracket; nothing drives the
+    # bracket's hinge, so the servo holds it still and the plate is its parent
+    model = _two_parent_model()
+    for j in model.joints:
+        if j.name == "case__bracket":
+            j.drive = "free"
+    _model, plan = _plan({}, model)
+    assert plan.ok and plan.boundary["servo_1"] == "plate__case"
+    assert plan.cut == ["bracket__horn"]
+    locked = [i for i in plan.issues if i["code"] == "locked_undriven"]
+    assert [i["joints"] for i in locked] == [["case__bracket"]]
+    assert locked[0]["severity"] == "warning"
+
+
+def test_a_fixed_mount_across_a_motor_still_needs_a_choice():
+    model = _two_parent_model()
+    for j in model.joints:
+        if j.name == "case__bracket":
+            j.drive = "motor"
+    _model, plan = _plan({}, model)
+    assert plan.errors()[0]["code"] == "multiple_parents"
+
+
+def test_an_entry_on_the_axis_of_the_joint_it_repeats_adds_nothing():
+    # the horn turns against the bracket about the bracket's own hinge line:
+    # with the case fixed to the plate it repeats that hinge
+    model = _two_parent_model()
+    for j in model.joints:
+        if j.name == "bracket__horn":
+            j.jtype, j.axis, j.lower, j.upper = "revolute", [0, 0, 1], -1, 1
+            j.xyz = [0.0, 0.0, 0.02]
+    _model, plan = _plan({}, model)
+    assert plan.ok and plan.boundary["servo_1"] == "plate__case"
+    assert plan.cut == ["bracket__horn"]
+    assert [i["joint"] for i in plan.issues
+            if i["code"] == "repeated_joint"] == ["bracket__horn"]
+
+
+def test_an_undriven_entry_off_the_axis_is_held_still():
+    # neither the horn's slide nor the bracket's hinge has a motor: the servo
+    # fixed to the plate holds both
+    model = _two_parent_model()
+    for j in model.joints:
+        if j.name == "case__bracket":
+            j.drive = "free"
+        if j.name == "bracket__horn":
+            j.jtype, j.axis, j.lower, j.upper = "prismatic", [1, 0, 0], -1, 1
+            j.drive = "free"
+    _model, plan = _plan({}, model)
+    assert plan.ok and plan.boundary["servo_1"] == "plate__case"
+    locked = [i for i in plan.issues if i["code"] == "locked_undriven"]
+    assert sorted(locked[0]["joints"]) == ["bracket__horn", "case__bracket"]
+
+
+def test_an_entry_off_the_axis_still_needs_a_choice():
+    model = _two_parent_model()
+    for j in model.joints:
+        if j.name == "bracket__horn":
+            j.jtype, j.axis, j.lower, j.upper = "revolute", [0, 0, 1], -1, 1
+    _model, plan = _plan({}, model)
+    assert plan.errors()[0]["code"] == "multiple_parents"
+
+
 def test_two_parents_are_listed_per_parent():
     _model, plan = _plan({})
     message = plan.errors()[0]["message"]
