@@ -692,3 +692,17 @@ def test_sw2urdf_compat_refuses_a_graph_without_the_payload():
     graph.sw2urdf_config_xml = None
     with pytest.raises(RuntimeError, match="sw2urdf_compat"):
         build_model(graph, config={"sw2urdf_config": "sw2urdf_compat"})
+
+
+def test_the_build_log_counts_continuous_joints():
+    from types import SimpleNamespace
+
+    from sw2robot.exporter.model import _joint_type_summary
+
+    joints = [SimpleNamespace(jtype=t) for t in
+              ("continuous", "continuous", "revolute", "fixed")]
+    assert _joint_type_summary(joints) == \
+        "1 revolute, 2 continuous, 0 prismatic, 1 fixed"
+    # without continuous joints the line reads as it always did
+    assert _joint_type_summary(joints[2:]) == \
+        "1 revolute, 0 prismatic, 1 fixed"
