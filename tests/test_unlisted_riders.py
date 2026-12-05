@@ -1,11 +1,10 @@
 """Parts a config leaves out ride the hinge they sit on.
 
 A config may list only the hinges of a jointed arm.  The rest of the arm is
-placed through its mates, and two kinds of part have none to follow: a hinge
-pin fixed in place in its sub-assembly (only a LOCK to that sub-assembly's
-ground), and a bush held only on a hinge's axis.  Both ride the hinge's
+placed through its mates, but a hinge pin fixed in place in its sub-assembly
+has none: only a LOCK to that sub-assembly's ground.  It rides the hinge's
 parent side, on an arm the base reaches through its mates and on one it does
-not.  A part bonded by other mates is never carried by a bearing.
+not.  Bearings are never walked, so a tube a shaft runs through stays put.
 """
 import numpy as np
 
@@ -46,16 +45,14 @@ def _arm(prefix, y=0.0):
     comps = [_comp(f"{prefix}root", (0.05, y, 0.0)),
              _comp(f"{prefix}link1", (0.15, y, 0.0)),
              _comp(f"{prefix}link2", (0.25, y, 0.0)),
-             # the second hinge's pin, the screw in its end, and a bush
+             # the second hinge's pin and the screw in its end
              _comp(f"{prefix}pin", (0.2, y + 0.01, 0.0)),
              _comp(f"{prefix}screw", (0.2, y + 0.012, 0.0)),
-             _comp(f"{prefix}bush", (0.2, y - 0.01, 0.0)),
              # fixed in place, but on no hinge
              _comp(f"{prefix}label", (0.15, y + 0.3, 0.0))]
     adjacency = {
         frozenset((f"{prefix}pin", f"{prefix}root")): _lock(),
-        frozenset((f"{prefix}screw", f"{prefix}pin")): _on_axis(0.2, y),
-        frozenset((f"{prefix}bush", f"{prefix}link2")): _on_axis(0.2, y),
+        frozenset((f"{prefix}screw", f"{prefix}root")): _lock(),
         frozenset((f"{prefix}label", f"{prefix}root")): _lock(),
     }
     directed = [_hinge(f"{prefix}root", f"{prefix}link1", 0.1, y),
@@ -78,15 +75,8 @@ def test_an_unmated_pin_on_a_hinge_rides_its_parent_side():
     parent_of = _build()
     for arm in ("a_", "b_"):
         assert parent_of[f"{arm}pin"] == f"{arm}link1"
-        # the screw in the pin's end, held only on that axis, too
+        # the screw in the pin's end, fixed in place the same way
         assert parent_of[f"{arm}screw"] == f"{arm}link1"
-
-
-def test_a_part_held_only_on_a_hinge_axis_rides_its_parent_side():
-    parent_of = _build()
-    # the bush on the second hinge is held only by that hinge's bearing
-    assert parent_of["a_bush"] == "a_link1"
-    assert parent_of["b_bush"] == "b_link1"
 
 
 def test_a_frame_tube_on_a_shaft_axis_stays_with_the_frame():
@@ -113,3 +103,25 @@ def test_a_locked_part_off_every_hinge_keeps_the_base():
     parent_of = _build()
     assert parent_of["a_label"] == "base"
     assert parent_of["b_label"] == "base"
+
+
+def test_a_sub_assembly_ground_on_a_hinge_axis_is_not_a_pin():
+    """The screw a module was built around is LOCKed to every part of it;
+    sitting on the rotor's axis does not make it the rotor's pin."""
+    base = _comp("base")
+    frame = _comp("frame")
+    rotor = _comp("rotor", (0.1, 0.0, 0.0))
+    screw = _comp("screw", (0.1, 0.01, 0.0))
+    case = _comp("case", (0.1, 0.03, 0.0))
+    motor = _comp("motor", (0.12, 0.03, 0.0))
+    adjacency = {frozenset(("base", "frame")): _plate(),
+                 frozenset(("rotor", "case")): _plate(),
+                 frozenset(("screw", "case")): _lock(),
+                 frozenset(("screw", "motor")): _lock()}
+    parent_of, _edge = _config_parent_map(
+        [base, frame, rotor, screw, case, motor], adjacency, base,
+        [_hinge("frame", "rotor", 0.1)])
+    # the module rides the rotor as one piece
+    assert parent_of["case"] == "rotor"
+    assert parent_of["screw"] == "case"
+    assert parent_of["motor"] == "screw"
