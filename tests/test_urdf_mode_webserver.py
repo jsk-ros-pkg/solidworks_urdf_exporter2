@@ -798,7 +798,9 @@ def test_um_reset_on_cad_open(tmp_path):
         '<axis xyz="0 0 1"/><limit lower="-1" upper="1" effort="1" velocity="1"/>'
         '</joint>')
     cadpkg = _mini_urdf_pkg(tmp_path, "c", '<link name="a"/>')
-    (cadpkg / "graph.json").write_text("{}", encoding="utf-8")   # marks CAD mode
+    # marks CAD mode; a CAD package opens the robot its graph.json names
+    (cadpkg / "graph.json").write_text('{"robot_name": "r"}',
+                                       encoding="utf-8")
     base, httpd = _start(urdfpkg)
     try:
         _post(base, "/api/set_limits",

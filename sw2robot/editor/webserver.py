@@ -209,9 +209,48 @@ def _clear_mesh_cache(pkg_dir):
     return n, size
 
 
+def _cad_robot_name(pkg_dir):
+    """The robot a CAD package builds: graph.json's ``robot_name``.
+
+    ``build`` writes that robot to ``urdf/<robot_name>.urdf`` and a variant
+    of it to ``urdf/<robot_name>_<variant>.urdf``; the editor reads its
+    joint config from ``<robot_name>.joints.yaml``.
+
+    Parameters
+    ----------
+    pkg_dir : str
+        A package directory holding graph.json.
+
+    Returns
+    -------
+    str
+        The robot name.
+
+    Raises
+    ------
+    ValueError
+        When graph.json cannot be read or names no robot.
+    """
+    gj = os.path.join(pkg_dir, "graph.json")
+    try:
+        with open(gj, encoding="utf-8") as f:
+            name = json.load(f).get("robot_name")
+    except (OSError, ValueError, AttributeError) as e:
+        raise ValueError(f"cannot read the robot name from {gj}: {e}") from e
+    if not isinstance(name, str) or not name.strip():
+        raise ValueError(f"{gj} names no robot (robot_name: {name!r})")
+    return name
+
+
 def _resolve_package(path):
     """Accept a package dir, a dir containing urdf/, or a .urdf path; return
-    ``(pkg_dir, urdf_rel)`` or raise ValueError."""
+    ``(pkg_dir, urdf_rel)`` or raise ValueError.
+
+    A CAD package (one with graph.json) is the robot graph.json names:
+    ``urdf/<robot_name>.urdf``, whichever other URDFs (build variants)
+    ``urdf/`` holds, and whether or not that one has been built yet (see
+    :func:`_build_missing_base_urdf`).  Any other directory opens its
+    alphabetically first URDF."""
     path = os.path.abspath(os.path.expanduser(str(path).strip().strip('"')))
     if os.path.isfile(path) and path.lower().endswith(".urdf"):
         urdf_dir = os.path.dirname(path)
@@ -227,10 +266,55 @@ def _resolve_package(path):
                                if f.lower().endswith(".urdf")
                                and not f.startswith("."))
                 if urdfs:
+                    if _cad_mode(path):
+                        return path, posixpath.join(
+                            "urdf", _cad_robot_name(path) + ".urdf")
                     rel = os.path.relpath(os.path.join(d, urdfs[0]), path)
                     return path, rel.replace("\\", "/")
         raise ValueError(f"no *.urdf under {path}")
     raise ValueError(f"not a package dir or .urdf file: {path}")
+
+
+def _build_missing_base_urdf(pkg_dir, urdf_rel):
+    """Build a CAD package's robot URDF when only its variants were built.
+
+    The editor shows ``urdf_rel`` and rebuilds it on every edit, so a
+    package where ``build --variant`` wrote only ``<robot>_<variant>.urdf``
+    gets its robot built from its joint config before it is opened.
+
+    Parameters
+    ----------
+    pkg_dir, urdf_rel : str
+        :func:`_resolve_package`'s result.
+
+    Returns
+    -------
+    bool
+        True when the URDF was built, False when there was nothing to do
+        (it exists, or the package has no CAD graph to build from).
+
+    Raises
+    ------
+    ValueError
+        When the build fails or does not write ``urdf_rel``.
+    """
+    full = os.path.join(pkg_dir, *urdf_rel.split("/"))
+    if os.path.isfile(full) or not _cad_mode(pkg_dir):
+        return False
+    from sw2robot.exporter.export import build
+
+    stem = os.path.splitext(os.path.basename(urdf_rel))[0]
+    yml = os.path.join(pkg_dir, stem + ".joints.yaml")
+    config = yml if os.path.exists(yml) else None
+    print(f"[sw2robot.web] {urdf_rel} has not been built; building it from "
+          f"graph.json{' and ' + yml if config else ''}")
+    try:
+        build(pkg_dir, config_path=config, check_geometry=False)
+    except Exception as e:
+        raise ValueError(f"could not build {full}: {e}") from e
+    if not os.path.isfile(full):
+        raise ValueError(f"the build of {pkg_dir} did not write {full}")
+    return True
 
 
 def _dir_is_package(path):
@@ -5035,6 +5119,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 target = (query.get("path") or [""])[0]
                 try:
                     pkg, rel = _resolve_package(target)
+                    _build_missing_base_urdf(pkg, rel)
                 except ValueError as e:
                     return self._send_json({"error": str(e)}, 400)
                 cls.pkg_dir, cls.urdf_rel = pkg, rel
@@ -6845,6 +6930,9 @@ def serve(package_dir=None, root_dir=None, port=None, open_browser=True,
             raise ValueError("--variant needs a package_dir to open")
         pkg, rel = _resolve_package(package_dir)
         _require_variant(pkg, rel, variant)
+    if package_dir:
+        # before anything else starts: a failed build is reported, not served
+        _build_missing_base_urdf(*_resolve_package(package_dir))
     explicit_port = port is not None
     if not explicit_port:
         port = DEFAULT_PORT
