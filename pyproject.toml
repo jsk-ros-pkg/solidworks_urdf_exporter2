@@ -138,6 +138,7 @@ sw2robot-check = "sw2robot.exporter.check:main"  # graph/model findings (--json)
 sw2robot-sim = "sw2robot.exporter.sim_check:main"  # run an MJCF (needs [sim])
 sw2robot-mcp = "sw2robot.mcp_server:main"      # MCP tools (needs [mcp])
 sw2robot-solidworks = "sw2robot.exporter.swinstance:main"  # one SolidWorks per runner
+sw2robot-pack = "sw2robot.exporter.pack:main"  # copy an assembly + its references into one folder
 sw2robot-import-step = "sw2robot.exporter.import_step:main"  # STEP -> package (needs [step])
 sw2robot-scrub = "sw2robot.exporter.sw_metadata:main"  # find / mask personal metadata in .SLD* / .3dxml files
 

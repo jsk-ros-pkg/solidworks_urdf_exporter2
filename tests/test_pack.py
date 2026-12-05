@@ -1,0 +1,211 @@
+"""sw2robot-pack: copy an assembly and its references into one flat folder.
+
+The COM side runs only on Windows with SolidWorks, so a fake application
+stands in: it reports each document's stored references, and its
+CopyDocument writes the copy and records the old -> new map, which is all
+that pack relies on.
+"""
+import os
+
+import pytest
+
+from sw2robot.exporter import pack as P
+
+
+def test_drive_folder_names_swap_both_ways():
+    ja = "G:\\共有ドライブ\\Designs\\leg.SLDPRT"
+    en = "G:\\Shared drives\\Designs\\leg.SLDPRT"
+    assert P.path_variants(ja) == [ja, en]
+    assert P.path_variants(en) == [en, ja]
+
+
+def test_an_alias_is_tried_after_the_stored_path():
+    got = P.path_variants("D:\\old\\a.SLDPRT", [("D:\\old\\", "E:\\new\\")])
+    assert got == ["D:\\old\\a.SLDPRT", "E:\\new\\a.SLDPRT"]
+
+
+def test_plan_maps_every_stored_form_to_the_copy():
+    refs = ["G:\\共有ドライブ\\r\\leg.SLDPRT", "G:\\Shared drives\\r\\sub.SLDASM"]
+    here = {"G:\\Shared drives\\r\\leg.SLDPRT", "G:\\Shared drives\\r\\sub.SLDASM",
+            "G:\\Shared drives\\r\\top.SLDASM"}
+    p = P.plan("G:\\Shared drives\\r\\top.SLDASM", refs, "C:\\out",
+               exists=here.__contains__)
+    assert p["missing"] == [] and p["clashes"] == {}
+    assert dict(zip(p["old"], p["new"])) == {
+        "G:\\共有ドライブ\\r\\leg.SLDPRT": "C:\\out\\leg.SLDPRT",
+        "G:\\Shared drives\\r\\leg.SLDPRT": "C:\\out\\leg.SLDPRT",
+        "G:\\Shared drives\\r\\sub.SLDASM": "C:\\out\\sub.SLDASM",
+        "G:\\共有ドライブ\\r\\sub.SLDASM": "C:\\out\\sub.SLDASM",
+    }
+    # the part is read from where it is now; the top comes last
+    assert p["copies"][0][0] == "G:\\Shared drives\\r\\leg.SLDPRT"
+    assert p["copies"][-1] == ("G:\\Shared drives\\r\\top.SLDASM",
+                               "C:\\out\\top.SLDASM",
+                               "G:\\Shared drives\\r\\top.SLDASM")
+
+
+def test_plan_reports_a_reference_found_nowhere():
+    p = P.plan("C:\\r\\top.SLDASM", ["C:\\gone\\leg.SLDPRT"], "C:\\out",
+               exists=lambda path: path == "C:\\r\\top.SLDASM")
+    assert p["missing"] == ["C:\\gone\\leg.SLDPRT"]
+
+
+def test_one_name_for_two_different_files_is_a_clash():
+    refs = ["C:\\a\\plate.SLDPRT", "C:\\b\\plate.SLDPRT"]
+    p = P.plan("C:\\top.SLDASM", refs, "C:\\out", exists=lambda path: True,
+               same_file=lambda a, b: False)
+    assert p["clashes"] == {"plate.sldprt": refs}
+
+
+def test_one_name_for_two_identical_files_is_one_copy():
+    refs = ["C:\\a\\plate.SLDPRT", "C:\\b\\plate.SLDPRT"]
+    p = P.plan("C:\\top.SLDASM", refs, "C:\\out", exists=lambda path: True,
+               same_file=lambda a, b: True)
+    assert p["clashes"] == {}
+    assert [c[1] for c in p["copies"]] == ["C:\\out\\plate.SLDPRT",
+                                           "C:\\out\\top.SLDASM"]
+
+
+class FakeApp:
+    """Stored references per document; CopyDocument rewrites them."""
+
+    def __init__(self, refs, open_docs=()):
+        self.refs = {k: list(v) for k, v in refs.items()}
+        self.open_docs = list(open_docs)
+        self.copied = []
+
+    def GetDocuments(self):
+        return self.open_docs
+
+    def GetDocumentDependencies2(self, doc, traverse, search, readonly):
+        out = []
+        seen = []
+        stack = list(self.refs.get(doc, ()))
+        while stack:
+            ref = stack.pop(0)
+            if ref in seen:
+                continue
+            seen.append(ref)
+            out += [os.path.basename(ref), ref]
+            stack += self.refs.get(ref, ())
+        return out
+
+    def CopyDocument(self, src, dst, old, new, option):
+        mapping = dict(zip(old, new))
+        with open(src, "rb") as f, open(dst, "wb") as g:
+            g.write(f.read())
+        self.refs[dst] = [mapping.get(r, r) for r in self.refs.get(src, ())]
+        self.copied.append(os.path.basename(src))
+        return 0
+
+
+@pytest.fixture
+def project(tmp_path, monkeypatch):
+    monkeypatch.setattr(P, "_bstr_array", list)
+    src = tmp_path / "src"
+    (src / "parts").mkdir(parents=True)
+    files = {"top": src / "top.SLDASM", "sub": src / "sub.SLDASM",
+             "leg": src / "parts" / "leg.SLDPRT",
+             "foot": src / "parts" / "foot.SLDPRT"}
+    for f in files.values():
+        f.write_text(f.name)
+    paths = {k: str(v) for k, v in files.items()}
+    refs = {paths["top"]: [paths["sub"], paths["leg"]],
+            paths["sub"]: [paths["foot"]]}
+    return tmp_path, paths, refs
+
+
+def test_pack_writes_a_folder_that_refers_only_to_itself(project):
+    tmp_path, paths, refs = project
+    app = FakeApp(refs)
+    out = tmp_path / "out"
+    report = P.pack(app, paths["top"], str(out), check=False,
+                    progress=lambda line: None)
+    assert sorted(os.listdir(out)) == ["foot.SLDPRT", "leg.SLDPRT",
+                                       "sub.SLDASM", "top.SLDASM"]
+    assert report["references"] == 3
+    # each assembly went through CopyDocument, the top one last
+    assert app.copied == ["sub.SLDASM", "top.SLDASM"]
+    # and the sources are untouched
+    assert open(paths["leg"]).read() == "leg.SLDPRT"
+
+
+def test_pack_refuses_a_folder_that_is_not_empty(project):
+    tmp_path, paths, refs = project
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "keep.txt").write_text("x")
+    with pytest.raises(P.PackError, match="not empty"):
+        P.pack(FakeApp(refs), paths["top"], str(out), check=False)
+
+
+def test_pack_refuses_while_documents_are_open(project):
+    tmp_path, paths, refs = project
+
+    class Doc:
+        def GetPathName(self):
+            return "C:\\user\\unsaved.SLDPRT"
+
+    with pytest.raises(P.PackError, match="will not close them"):
+        P.pack(FakeApp(refs, open_docs=[Doc()]), paths["top"],
+               str(tmp_path / "out"), check=False)
+    assert not (tmp_path / "out").exists()
+
+
+def test_pack_refuses_a_missing_reference(project):
+    tmp_path, paths, refs = project
+    refs[paths["sub"]].append(str(tmp_path / "gone" / "motor.SLDPRT"))
+    with pytest.raises(P.PackError, match="not on this PC"):
+        P.pack(FakeApp(refs), paths["top"], str(tmp_path / "out"),
+               check=False)
+    assert not (tmp_path / "out").exists()
+
+
+def test_pack_refuses_when_a_reference_is_not_rewritten(project, monkeypatch):
+    tmp_path, paths, refs = project
+    app = FakeApp(refs)
+    real = app.CopyDocument
+
+    def forgetful(src, dst, old, new, option):
+        # SolidWorks copied the file but kept the stored references
+        return real(src, dst, [], [], option)
+
+    monkeypatch.setattr(app, "CopyDocument", forgetful)
+    with pytest.raises(P.PackError, match="still references"):
+        P.pack(app, paths["top"], str(tmp_path / "out"), check=False,
+               progress=lambda line: None)
+
+
+def test_allow_missing_copies_the_rest_and_lists_what_is_gone(project):
+    tmp_path, paths, refs = project
+    gone = str(tmp_path / "gone" / "motor.SLDPRT")
+    refs[paths["sub"]].append(gone)
+    lines = []
+    report = P.pack(FakeApp(refs), paths["top"], str(tmp_path / "out"),
+                    check=False, allow_missing=True, progress=lines.append)
+    assert report["missing"] == [gone]
+    assert "motor.SLDPRT" not in os.listdir(tmp_path / "out")
+    assert any("missing (left as stored)" in line for line in lines)
+
+
+def test_a_failed_copy_is_refused(project, monkeypatch):
+    tmp_path, paths, refs = project
+    app = FakeApp(refs)
+    monkeypatch.setattr(app, "CopyDocument", lambda *a: 2)
+    with pytest.raises(P.PackError, match="CopyDocument returned 2"):
+        P.pack(app, paths["top"], str(tmp_path / "out"), check=False,
+               progress=lambda line: None)
+
+
+def test_a_component_kept_inside_its_parent_needs_no_copy():
+    stored = ("C:\\Users\\someone\\AppData\\Local\\Temp\\swx8964\\IC~~\\"
+              "camera.stp.SLDASM")
+    virtual = ("C:\\Users\\someone\\AppData\\Local\\Temp\\swx8296\\VC~~\\"
+               "base\\HDMI^base.SLDPRT")
+    p = P.plan("C:\\r\\top.SLDASM", [stored, virtual, "C:\\r\\leg.SLDPRT"],
+               "C:\\out", exists=lambda path: "Temp" not in path)
+    assert p["embedded"] == [stored, virtual]
+    assert p["missing"] == []
+    assert [c[1] for c in p["copies"]] == ["C:\\out\\leg.SLDPRT",
+                                           "C:\\out\\top.SLDASM"]
+    assert not P.is_embedded("C:\\work\\swx\\IC~~.SLDPRT")
