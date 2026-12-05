@@ -68,6 +68,10 @@ CASES = [
     ("tnasu", "CBSS2_4", True),           # extra-low-head cap screw
     ("tnasu", "CBSTS4-5-1", True),        # its stainless version
     ("Circuit", "CB1-2_board", False),    # only the whole name is a code
+    ("Parts", "CB3_8_pla", True),         # a 3D-printed copy
+    ("Parts", "SLBNR3_pla-12", True),
+    ("Parts", "CB3_10_PETG", True),
+    ("Parts", "CB3_8_plate", False),      # a word, not a print material
     ("Parts", "CBR-10", False),
     # MISUMI shim rings and frame brackets: free in their mates, fixed in use
     ("saqiel", "CIMRS4-9-0.2", True),
