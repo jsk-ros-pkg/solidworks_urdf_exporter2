@@ -3976,13 +3976,13 @@ def _unlisted_riders(comps, adjacency, base, parent_of, edge_info):
     movable joint is fixed to the part it was reached from.  Parts reached
     without crossing one keep the base, as before.
 
-    A part held only on a joint's axis -- a hinge pin and the screw in its
-    end -- is reached through those bearings once nothing else reaches it,
-    from the part nearest the base, so it rides the joint's parent side.  So
-    does a part that has no mate at all, only fixed in place in its
-    sub-assembly (a LOCK to that sub-assembly's ground), when it sits on a
-    configured hinge's axis next to the hinge: the LOCK names the
-    sub-assembly's ground, not what holds the pin.
+    A part with no mate of its own that places it -- held only on a
+    configured hinge's axis by that hinge's bearings, or only fixed in place
+    in its sub-assembly (a LOCK to that sub-assembly's ground, which names
+    the ground, not what holds the part) -- is that hinge's pin when it sits
+    on the hinge's axis next to the hinge, and rides the hinge's parent
+    side.  Bearings are never walked otherwise: a frame tube that a shaft
+    runs through sits on the shaft's axis too, and must not turn with it.
 
     Parameters
     ----------
@@ -4030,8 +4030,8 @@ def _unlisted_riders(comps, adjacency, base, parent_of, edge_info):
                 return parent
         return None
 
-    # a part held by LOCKs and, at most, a joint's bearings -- no mate of
-    # its own that places it
+    # a part held only by LOCKs and a joint's bearings -- no mate of its own
+    # that places it
     holds = {}
     for key, rec in adjacency.items():
         if len(key) != 2 or not key <= names:
@@ -4043,40 +4043,33 @@ def _unlisted_riders(comps, adjacency, base, parent_of, edge_info):
                 "bearing" if _is_bearing_of(rec, axes) else "bond")
     pins = {}
     for n, kinds in holds.items():
-        if "lock" in kinds and "bond" not in kinds:
+        if "bond" not in kinds:
             parent = hinge_of(n)
             if parent is not None:
                 pins[n] = parent
-    bonds, bearings = {}, {}
+    bonds = {}
     for key, rec in adjacency.items():
         if len(key) != 2 or key in listed or not key <= names:
             continue
-        if set(rec.get("types") or []) == {"LOCK"} and key & pins.keys():
+        if key & pins.keys():
             continue
         positional = [t for t in rec.get("types") or []
                       if t not in _ORIENTATION_ONLY_MATES
                       and t not in _COUPLING_MATES]
-        into = bonds
         if not rec.get("fastener"):
-            if not positional:
+            if not positional or _is_bearing_of(rec, axes):
                 continue
-            if _is_bearing_of(rec, axes):
-                into = bearings
         a, b = sorted(key)
-        into.setdefault(a, []).append(b)
-        into.setdefault(b, []).append(a)
+        bonds.setdefault(a, []).append(b)
+        bonds.setdefault(b, []).append(a)
 
-    seen = {base.name}
+    seen = {base.name, *pins}
     rides = {base.name: False}
     found = {}
-    order = []
-    # a pin waits until its hinge's parent side is placed
-    blocked = set(pins)
 
-    def walk(queue, links):
+    def walk(queue):
         while queue:
             u = queue.pop(0)
-            order.append(u)
             for c in sorted(kids.get(u, ())):
                 if c in seen:
                     continue
@@ -4084,9 +4077,8 @@ def _unlisted_riders(comps, adjacency, base, parent_of, edge_info):
                 info = edge_info.get((c, u)) or {}
                 rides[c] = rides[u] or info.get("type") in _MOVABLE_TYPES
                 queue.append(c)
-            for m in sorted(set().union(*(lk.get(u, ()) for lk in links))):
-                if m in seen or m in parent_of or m == base.name \
-                        or m in blocked:
+            for m in sorted(bonds.get(u, ())):
+                if m in seen or m in parent_of or m == base.name:
                     continue
                 seen.add(m)
                 rides[m] = rides[u]
@@ -4094,32 +4086,19 @@ def _unlisted_riders(comps, adjacency, base, parent_of, edge_info):
                     found[m] = u
                 queue.append(m)
 
-    walk([base.name], (bonds,))
-    # what is reached only through a joint's bearings: from the parts
-    # already placed, nearest the base first
-    walk(list(order), (bonds, bearings))
+    walk([base.name])
     # a configured joint whose parent the base does not reach still carries
-    # what its child holds
-    def from_roots(roots):
-        for root in roots:
-            if root not in seen:
-                seen.add(root)
-                rides[root] = False
-                walk([root], (bonds, bearings))
-
-    rest = sorted(n for n in names if n != base.name
-                  and n not in parent_of and n not in pins)
-    from_roots(n for n in rest if n in kids)
-    # a pin rides its hinge's parent side; what is held on the pin follows
-    blocked.clear()
-    held = [n for n in sorted(pins) if n not in seen]
-    for n in held:
-        seen.add(n)
-        rides[n] = rides.get(pins[n], False)
-        if rides[n]:
-            found[n] = pins[n]
-    walk(held, (bonds, bearings))
-    from_roots(rest)
+    # what its child holds; those parents go first
+    rest = sorted(n for n in names if n != base.name and n not in parent_of)
+    for root in sorted(rest, key=lambda n: (n not in kids, n)):
+        if root not in seen:
+            seen.add(root)
+            rides[root] = False
+            walk([root])
+    # a pin rides its hinge's parent side
+    for n, parent in sorted(pins.items()):
+        if rides.get(parent):
+            found[n] = parent
     return found
 
 
