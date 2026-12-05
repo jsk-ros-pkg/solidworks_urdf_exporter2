@@ -161,6 +161,39 @@ def _decode_pid_blob(blob_text):
     return deduped
 
 
+def component_pid_blobs(xml_text):
+    """Every component PID the payload stores, as ``(raw, names)`` pairs.
+
+    ``raw`` is the PID's bytes, which SolidWorks resolves to the component
+    it names now (``IModelDocExtension.GetObjectByPersistReference3``);
+    ``names`` are the component names recorded in it when the configuration
+    was saved, which go stale once a component is renamed or replaced.
+    """
+    try:
+        root_elem = ET.fromstring(xml_text)
+    except (ET.ParseError, TypeError):
+        return []
+    out = []
+    seen = set()
+    for field in root_elem.iter():
+        if _local_name(field.tag) not in ("SWComponentPIDs",
+                                          "SWMainComponentPID"):
+            continue
+        for node in field.iter():
+            if _local_name(node.tag) != "base64Binary":
+                continue
+            text = (node.text or "").strip()
+            if not text or text in seen:
+                continue
+            seen.add(text)
+            try:
+                raw = base64.b64decode(text)
+            except Exception:
+                continue
+            out.append((raw, _decode_pid_blob(text)))
+    return out
+
+
 def _parse_pid_values(link_elem, field_name, id_map):
     field = _resolve_ref(_child(link_elem, field_name), id_map, field_name)
     if field is None or _is_nil(field):

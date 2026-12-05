@@ -24,8 +24,18 @@ from ._common import (
 )
 
 
-def _payload_component_name(pid_value):
-    return str(pid_value or "").split("@", 1)[0].strip()
+def _payload_component_name(pid_value, pid_names=None):
+    """The top-level component a payload PID entry names.
+
+    ``pid_names`` maps a stored PID name to the component SolidWorks
+    resolved it to at extract time (``"body-1/plate-2"``); without an entry
+    the name stored in the PID is used (``"body-1@robot/plate-2@body"``).
+    """
+    text = str(pid_value or "").strip()
+    resolved = (pid_names or {}).get(text)
+    if resolved:
+        return str(resolved).split("/", 1)[0].strip()
+    return text.split("@", 1)[0].strip()
 
 
 def _payload_float(value):
@@ -120,7 +130,8 @@ def reconstruct_sw2urdf_config_from_payload(payload, components,
                                             coordinate_systems, reference_axes,
                                             tolerance=1e-5,
                                             subassemblies=None,
-                                            compat=False):
+                                            compat=False,
+                                            pid_names=None):
     """Reconstruct SW2URDF mapping from parsed SW2URDF payload data.
 
     Parameters
@@ -148,6 +159,10 @@ def reconstruct_sw2urdf_config_from_payload(payload, components,
         keep the authored axis SIGN (no canonical normalisation, so limits
         need no mirroring) and carry each link's payload ``inertial`` through
         for the caller to apply.
+    pid_names : mapping, optional
+        ``GraphState.sw2urdf_pid_names``: the component each stored PID
+        name resolves to now.  A component renamed or replaced after the
+        configuration was saved is matched through it.
 
     Returns
     -------
@@ -187,7 +202,7 @@ def reconstruct_sw2urdf_config_from_payload(payload, components,
         """
         candidates = []
         for pid_value in pid_values or []:
-            top = _payload_component_name(pid_value)
+            top = _payload_component_name(pid_value, pid_names)
             if top and top not in candidates:
                 candidates.append(top)
         matches = [name for name in candidates if name in component_by_name]
@@ -198,7 +213,7 @@ def reconstruct_sw2urdf_config_from_payload(payload, components,
             return None, []
         main = None
         if main_pid:
-            main_name = _payload_component_name(main_pid)
+            main_name = _payload_component_name(main_pid, pid_names)
             if main_name in matches:
                 main = main_name
         if main is None:
