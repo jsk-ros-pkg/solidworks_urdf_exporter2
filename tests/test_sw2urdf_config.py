@@ -507,6 +507,54 @@ def test_sw2urdf_payload_shared_component_fails_partition_check():
     assert [j.name for j in model.joints] == ["base_link_1__hip_link_1"]
 
 
+def _fixed_hip(xml):
+    return xml.replace("<Value>revolute</Value>", "<Value>fixed</Value>")
+
+
+def test_a_fixed_link_listing_a_held_component_keeps_the_rest():
+    # A holder listed both in the base link and in a fixed accessory link
+    # stays with the base; the accessory keeps its own component.
+    xml = _fixed_hip(_payload_xml().replace(
+        _pid_blob("hip_link-1@asm"),
+        _pid_blob2("base_link-1@asm", "hip_link-1@asm")))
+    model = build_model(_payload_graph(xml), config={"sw2urdf_config": "auto"})
+    by_name = {j.name: j for j in model.joints}
+    assert by_name["hip_y"].jtype == "fixed"
+    assert (by_name["hip_y"].parent, by_name["hip_y"].child) == (
+        "base_link", "hip_link")
+
+
+def test_a_fixed_link_inside_a_held_component_becomes_a_frame():
+    # A sensor link naming only a part of the component its mount already
+    # holds: no component is left for it, so it is a frame on the mount.
+    xml = _fixed_hip(_payload_xml().replace(
+        _pid_blob("hip_link-1@asm"), _pid_blob("base_link-1@asm")))
+    model = build_model(_payload_graph(xml), config={"sw2urdf_config": "auto"})
+    assert "hip_link" in {p.name for p in model.ports}
+    assert model.base_link == "base_link"
+
+
+def test_joints_sharing_a_name_get_unique_names():
+    from sw2robot.exporter.sw2urdf_import import reconstruct_sw2urdf_config_from_payload
+
+    def link(name, parent, comp):
+        return {"link_name": name, "parent_link_name": parent,
+                "components": [f"{comp}@asm"], "main_component": None,
+                "joint": {"name": "fixed", "type": "fixed"}}
+
+    graph = GraphState(
+        robot_name="r", source_assembly="r.SLDASM",
+        components=[_comp("base-1", [0, 0, 0]), _comp("a-1", [0.1, 0, 0]),
+                    _comp("b-1", [0.2, 0, 0])],
+        coordinate_systems=[_coord("Origin_global", [0, 0, 0])])
+    payload = {"root": {"link_name": "base", "components": ["base-1@asm"],
+                        "main_component": None},
+               "links": [link("a", "base", "a-1"), link("b", "base", "b-1")]}
+    cfg = reconstruct_sw2urdf_config_from_payload(
+        payload, graph.components, graph.coordinate_systems, [])
+    assert sorted(j["name"] for j in cfg["joints"]) == ["fixed", "fixed_2"]
+
+
 def test_sw2urdf_payload_limits_mirrored_on_axis_flip():
     # The synthetic hip_y axis points -X, so normalization flips it to +X;
     # payload limits are expressed in the ORIGINAL joint coordinate and must

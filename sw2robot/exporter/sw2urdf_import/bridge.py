@@ -308,9 +308,37 @@ def reconstruct_sw2urdf_config_from_payload(payload, components,
             # rather than failing the whole route.
             frame_links.append(rec)
             continue
+        pids = list(rec.get("components") or [])
+        joint_type = str((rec.get("joint") or {}).get("type") or "").strip()
+        if joint_type == "fixed":
+            # The add-in picks a link's parts INSIDE sub-assemblies, so a
+            # fixed accessory link can name parts of a component another link
+            # already holds (a holder listed in both; a sensor inside the
+            # component its mount is).  The tree here is made of top-level
+            # components: such a part stays with the link that took its
+            # component first, and a link left with none becomes a frame.
+            # Only across a FIXED joint, where nothing moves either way.
+            claimed = set(link_to_component.values())
+            for members in members_by_component.values():
+                claimed.update(members)
+            taken = sorted({_payload_component_name(p, pid_names)
+                            for p in pids}
+                           & claimed)
+            if taken:
+                pids = [p for p in pids
+                        if _payload_component_name(p, pid_names) not in taken]
+                if not pids:
+                    _warn("payload step 1 warning: fixed link "
+                          f"{child_link_name!r} lies inside {taken!r}, "
+                          "already another link's; emitted as a frame")
+                    frame_links.append(rec)
+                    continue
+                _warn("payload step 1 warning: fixed link "
+                      f"{child_link_name!r} also lists parts of {taken!r}, "
+                      "already another link's; they stay there")
         child_component, child_members = resolve_component(
             child_link_name,
-            rec.get("components") or [],
+            pids,
             rec.get("main_component"))
         if child_component is None:
             return None
@@ -357,6 +385,21 @@ def reconstruct_sw2urdf_config_from_payload(payload, components,
         }
     }
 
+    # URDF joint names must be unique; the add-in lets several joints share
+    # one ("fixed" for every accessory), and the build keys joints by name.
+    used_joint_names = set()
+
+    def unique_joint_name(name, link_name):
+        cand, i = name, 1
+        while cand in used_joint_names:
+            i += 1
+            cand = f"{name}_{i}"
+        if cand != name:
+            _warn(f"payload step 3 warning: joint name {name!r} is used more "
+                  f"than once; the joint to {link_name!r} is named {cand!r}")
+        used_joint_names.add(cand)
+        return cand
+
     joints = []
     for rec in ordered_links:
         child_link_name = str(rec.get("link_name") or "").strip()
@@ -381,6 +424,7 @@ def reconstruct_sw2urdf_config_from_payload(payload, components,
             _warn("payload step 3 warning: missing joint name for "
                   f"{parent_link_name!r}->{child_link_name!r}; using fallback")
             joint_name = f"{parent_link_name}__{child_link_name}"
+        joint_name = unique_joint_name(joint_name, child_link_name)
 
         joint_type = str(joint.get("type") or "revolute").strip().lower()
         if joint_type not in ("revolute", "continuous", "prismatic", "fixed"):
@@ -598,7 +642,9 @@ def reconstruct_sw2urdf_config_from_payload(payload, components,
             "link_name": name,
             "parent_component": parent_component,
             "origin": origin,
-            "joint_name": str(joint.get("name") or "").strip(),
+            "joint_name": unique_joint_name(
+                str(joint.get("name") or "").strip(), name)
+            if str(joint.get("name") or "").strip() else "",
         })
     if frame_out:
         print(f"      SW2URDF config: {len(frame_out)} component-less frame "
