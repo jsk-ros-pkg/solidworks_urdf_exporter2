@@ -211,8 +211,6 @@ _NOT_ACTUATOR_NAME = re.compile(
 # a joint counts as on a motor's axis within these (metres, |cos|)
 _ACTUATED_AXIS_TOL = 2e-3
 _ACTUATED_PARALLEL = 0.999
-# fixed joints listed one by one in the build log before "... and N more"
-_ACTUATED_REPORT = int(os.environ.get("SW2ROBOT_ACTUATED_REPORT", "20"))
 
 
 def is_actuator_part(name, extra=None, keep=None):
@@ -353,7 +351,8 @@ def _fix_joint(j):
     j.mimic = None
 
 
-def keep_actuated_joints(joints, comps, adjacency, extra=None, keep=None):
+def keep_actuated_joints(joints, comps, adjacency, extra=None, keep=None,
+                         authored=()):
     """Fix every movable joint that no motor turns (config
     ``actuated_joints_only: true``).
 
@@ -373,7 +372,8 @@ def keep_actuated_joints(joints, comps, adjacency, extra=None, keep=None):
     link, not the servo body; the propeller, not the motor can), the one that
     moves the most parts.  A joint on several drivers' axes (left and right
     hips on one line) goes to the driver nearest it.  Joints without a
-    recorded world axis are left as they are.
+    recorded world axis are left as they are, and so are the joints named in
+    ``authored`` (those an SW2URDF configuration defines).
 
     Returns the names of the joints made fixed.
     """
@@ -420,7 +420,8 @@ def keep_actuated_joints(joints, comps, adjacency, extra=None, keep=None):
     fixed = []
     groups = {}
     for j in joints:
-        if j.jtype not in movable or j.sw_axis_dir is None:
+        if (j.jtype not in movable or j.sw_axis_dir is None
+                or j.name in authored):
             continue
         drivers = {ln[2] for ln in lines
                    if _on_line(j.sw_axis_point, j.sw_axis_dir, ln[:2])}
@@ -472,10 +473,10 @@ def keep_actuated_joints(joints, comps, adjacency, extra=None, keep=None):
     print(f"      actuated joints only: {len(actuators)} motor(s), "
           f"{len(lines)} driven axis/axes; {kept} movable joint(s) kept, "
           f"{len(fixed)} fixed")
-    for name, why in fixed[:_ACTUATED_REPORT]:
+    # every one, so a real joint fixed by mistake can be found and listed
+    # under actuators:
+    for name, why in fixed:
         print(f"        fixed ({why}): {name}")
-    if len(fixed) > _ACTUATED_REPORT:
-        print(f"        ... and {len(fixed) - _ACTUATED_REPORT} more")
     return [n for n, _ in fixed]
 
 
@@ -6268,9 +6269,14 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
         ports = list(ports) + cad_ports
 
     if config and config.get("actuated_joints_only"):
+        # a joint the SW2URDF configuration defines was authored, not
+        # inferred from mates: it stays as the author set it
+        authored = ({safe_name(str(j["name"])) for j in sw2cfg["joints"]
+                     if j.get("name")} if sw2cfg is not None else set())
         keep_actuated_joints(joints, comps, adjacency,
                              extra=config.get("actuators"),
-                             keep=config.get("not_actuator"))
+                             keep=config.get("not_actuator"),
+                             authored=authored)
 
     print(f"      joint types: {_joint_type_summary(joints)}")
 
