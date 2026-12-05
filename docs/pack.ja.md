@@ -23,16 +23,16 @@
 sw2robot-pack "G:\Shared drives\Designs\robot\robot.SLDASM" -o C:\work\robot --allow-missing
 ```
 
-Google ドライブ上の 56 ファイルの 4 脚ロボットで、100 秒かかりました。
+Google ドライブ上の 56 ファイルの 4 脚ロボットで、18 秒かかりました。
 
 ```text
 [pack] robot.SLDASM: 56 references
 [pack] 2 of them are kept inside their parent assembly (imported or virtual) and travel with it
 [pack] missing (left as stored): G:\マイドライブ\Dropbox\designs\common\circuit\A603_pcba.SLDASM
 [pack] missing (left as stored): G:\マイドライブ\Dropbox\designs\common\circuit\MCADID0005216_3D-simplified.SLDPRT
-[pack] copied 41 part file(s); rewriting 12 assembly file(s)
+[pack] copying 53 file(s)
 [pack] 56 reference(s): all inside C:\work\robot, except the 2 missing
-[pack] opened the copy: 144 component(s) load from the folder (18 suppressed, 2 inside their parent, 2 missing as in the source)
+[pack] opened the copy: 144 component(s) load from the folder (18 suppressed, 20 inside their parent, 2 missing as in the source, 0 lightweight)
 [pack] done: C:\work\robot\robot.SLDASM
 ```
 
@@ -50,15 +50,22 @@ sw2urdf C:\work\robot\robot.SLDASM -o out -n robot
 ## 2. 何をしているか
 
 1. アセンブリが参照するすべてのファイルを、下の階層まで SolidWorks に問い合わせます。
-2. 部品はファイルとしてフォルダにコピーします。
-3. アセンブリは `CopyDocument` でコピーし、中の参照をコピー先に書き換えます。
-   サブアセンブリが先、いちばん上のアセンブリが最後です。
+2. いちばん上のアセンブリに `CopyDocument` を 1 回だけ呼び、すべての古いパスと新しいパスを
+   渡します。SolidWorks はすべてのファイルを書き出し、どの階層の参照も一度に書き換えます。
+   そのあと、予定したファイルがすべて書かれたことを確かめます。
+3. （アセンブリごとにコピーすると、上の階層の数だけ同じサブツリーをコピーし直します。
+   下の 4 脚ロボットで 9 秒に対して約 90 秒、272 ファイルの脚では 2 時間を超えました。）
 4. コピーの参照を読み直し、すべてがフォルダの中を指していることを確かめます。
 5. コピーを開き、すべてのコンポーネントがフォルダから読み込まれることを確かめます。
    このあいだ、*参照ドキュメント* の検索フォルダ（ツール > オプション >
    ファイルの検索）を空にし、終わったら元に戻します。SolidWorks はコピー自身の
    フォルダより先にそこを探すので、元のプロジェクトのフォルダが登録されていると
    元のファイルを読んでしまい、確認の意味がなくなるためです。
+   コピーは `OpenDoc7` で *表示のみ* をオフにして開きます。大規模設計レビューのしきい値を
+   超えると、SolidWorks は表示のみで開いてしまい、コンポーネントを確かめられないためです。
+   軽量化されたコンポーネントは先に解決します。軽量のまま残っても、ファイルがフォルダに
+   あれば読み込めたものとして数えます。Toolbox の部品（`SOLIDWORKS Data\browser\` の下）は
+   止めずに表示だけします。各 PC の Toolbox ライブラリから読み込まれるためです。
    `--no-check` でこの手順を省けます。
 
 親のアセンブリの中に入っているコンポーネント（アセンブリに読み込んだ STEP、仮想部品）は
@@ -80,6 +87,8 @@ sw2urdf C:\work\robot\robot.SLDASM -o out -n robot
 | `document(s) are open in this SolidWorks` | 使う SolidWorks でドキュメントが開いている | 閉じるか、SolidWorks を自分で起動させる |
 | `reference(s) are not on this PC` | 記録されたパスにも別名の場所にもないファイルを参照している | ファイルを探すか、`--alias OLD=NEW` か `--allow-missing`（どちらも下記）を指定する |
 | `different files share a name` | 別々のフォルダに、名前が同じで中身の違う部品がある。平らなフォルダには片方しか入らない | 先に SolidWorks でどちらかの名前を変える |
+| `CopyDocument did not write` | SolidWorks がコピーの一部のファイルを書かなかった | できればアセンブリを添えて報告する |
+| `opened view-only (Large Design Review)` | コピーを編集できる状態で開けなかった | SolidWorks のバージョンを添えて報告する |
 | `still references ... outside` / `did not load from` | コピーが元のファイルを指したままになった | できればアセンブリを添えて報告する |
 
 名前が同じでも中身まで同じなら問題ありません。フォルダには 1 つだけコピーします。
