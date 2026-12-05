@@ -190,6 +190,15 @@ def write_template(model, path):
                 and j.lower is not None and j.upper is not None:
             lines.append(f"    lower: {float(j.lower):.5f}")
             lines.append(f"    upper: {float(j.upper):.5f}")
+        # round-trip an axis the pair's mates do not give back (a slide found
+        # by the closed-loop analysis, say): without it the joint reads back
+        # with no axis and silently becomes fixed.  Assembly frame, metres.
+        if getattr(j, "axis_for_config", False) and j.sw_axis_dir is not None:
+            if j.config_axis_point is not None:
+                pt = ", ".join(f"{float(x):.9g}" for x in j.config_axis_point)
+                lines.append(f"    axis_point: [{pt}]")
+            d = ", ".join(f"{float(x):.9g}" for x in j.sw_axis_dir)
+            lines.append(f"    axis_dir: [{d}]")
         # round-trip the mimic coupling: a config rebuild (the editor's path)
         # takes the directed branch, which does NOT re-run the auto four-bar /
         # gear detection -- so without this the auto-detected <mimic> (and its
