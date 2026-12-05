@@ -357,6 +357,83 @@ def variant_names(config):
     return names
 
 
+def _package_names(robot_name):
+    """The default package names a build of ``robot_name`` writes (ROS,
+    Isaac Sim and MuJoCo), lowercased: a case-insensitive file system
+    holds ``Foo_mjcf`` and ``foo_mjcf`` in one directory."""
+    from .mjcf_export import mjcf_pkg_name
+    from .ros_export import ros_pkg_name
+
+    return {ros_pkg_name(robot_name),
+            ros_pkg_name(robot_name + "_isaac"),
+            mjcf_pkg_name(robot_name).lower()}
+
+
+def variant_robot_name(robot_name, name, config=None):
+    """The robot name variant ``name`` is built and packaged under.
+
+    The variant's URDF is ``urdf/<robot>_<name>.urdf`` and its packages are
+    named after ``<robot>_<name>``, sanitised the way every package name is
+    (:func:`~sw2robot.exporter.ros_export.ros_pkg_name`,
+    :func:`~sw2robot.exporter.mjcf_export.mjcf_pkg_name`).  Sanitising drops
+    every character but ASCII letters, digits and ``_``, so ``モジュール``
+    would leave ``<robot>`` alone and overwrite the normal robot's packages;
+    such a name is refused here, the one place a variant's name becomes a
+    file or package name.
+
+    Parameters
+    ----------
+    robot_name : str
+        The normal robot's name.
+    name : str
+        The variant name.
+    config : dict, optional
+        The joint config; its other variants must not share a package name
+        with this one.
+
+    Returns
+    -------
+    str
+        ``<robot_name>_<name>``.
+
+    Raises
+    ------
+    VariantError
+        When ``name`` holds a path separator, has no ASCII letter or digit,
+        or its packages would take the normal robot's or another variant's
+        names.
+    """
+    name = str(name)
+    rule = ("a variant name needs ASCII letters or digits (a-z, 0-9) that "
+            "set its package names apart; rename the variant")
+    if "/" in name or "\\" in name:
+        raise VariantError(f"variant {name!r}: a variant name cannot hold "
+                           f"'/' or '\\'; {rule}")
+    stem = f"{robot_name}_{name}"
+    own = _package_names(stem)
+    clash = own & _package_names(robot_name)
+    if not any(c.isascii() and c.isalnum() for c in name):
+        raise VariantError(
+            f"variant {name!r} has no ASCII letter or digit, so its "
+            f"packages would take the normal robot's names "
+            f"({', '.join(sorted(clash))}); {rule}")
+    if clash:
+        raise VariantError(
+            f"variant {name!r}: its packages would be named "
+            f"{', '.join(sorted(clash))}, which the normal robot "
+            f"{robot_name!r} writes; {rule}")
+    for other in variant_names(config):
+        if other == name:
+            continue
+        clash = own & _package_names(f"{robot_name}_{other}")
+        if clash:
+            raise VariantError(
+                f"variant {name!r}: its packages would be named "
+                f"{', '.join(sorted(clash))}, like variant {other!r}'s; "
+                f"{rule}")
+    return stem
+
+
 def _split_edge(edge, known_links):
     """``parent__child`` -> (parent, child) using the known link names; link
     names contain ``__`` themselves, so only a split into two known names

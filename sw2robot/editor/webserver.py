@@ -1208,6 +1208,7 @@ def _variant_export_params(pkg_dir, urdf_rel, robot_name, params):
     """
     from sw2robot.exporter.export import _loop_closures_cfg
     from sw2robot.exporter.state import GraphState
+    from sw2robot.exporter.variant import variant_robot_name
 
     name = params.get("variant") or ""
     if not name:
@@ -1220,6 +1221,7 @@ def _variant_export_params(pkg_dir, urdf_rel, robot_name, params):
     if os.path.exists(yml):
         with open(yml, encoding="utf-8") as f:
             txt = f.read()
+    variant_robot = variant_robot_name(robot_name, name, _yaml_config(txt))
     preview = _variant_preview_cached(pkg_dir, graph, yml, txt, name,
                                       urdf_rel)
     if preview["urdf"] is None:
@@ -1234,7 +1236,7 @@ def _variant_export_params(pkg_dir, urdf_rel, robot_name, params):
                mass_only=set(preview["mass_only"]), loop_closures=closures)
     if out.get("target") != "mujoco":
         out["gazebo_sensors"] = preview["sensors"]
-    return f"{robot_name}_{preview['name']}", out
+    return variant_robot, out
 
 
 def _run_export(pkg_dir, robot_name, urdf_rel, params, gen):
@@ -4485,7 +4487,11 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         return graph, yml, txt
 
     def _variant_get(self, path, variant):
-        from sw2robot.exporter.variant import VariantError
+        from sw2robot.exporter.variant import (
+            VariantError,
+            variant_names,
+            variant_robot_name,
+        )
 
         cls = type(self)
         if path == "/api/subassemblies" and cls.pkg_dir \
@@ -4501,6 +4507,11 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             preview = _variant_preview_cached(
                 cls.pkg_dir, graph, yml, txt,
                 variant or cls.default_variant or "", cls.urdf_rel)
+            if preview["name"] not in variant_names(preview["config"]):
+                # a new variant: refuse a name whose packages would take
+                # another's before the panel offers to save it
+                variant_robot_name(graph.robot_name, preview["name"],
+                                   preview["config"])
         except (ValueError, VariantError) as e:
             return self._send_json({"error": str(e)}, 400)
         payload = preview["payload"]
@@ -4527,6 +4538,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             has_legacy_keys,
             unparse_variant,
             variant_names,
+            variant_robot_name,
             variant_spec,
         )
 
@@ -4559,6 +4571,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 # writing it: written, it would break every later request
                 variant_spec(_yaml_config(new_txt), preview["name"], graph,
                              preview["known_links"])
+                variant_robot_name(graph.robot_name, preview["name"],
+                                   _yaml_config(new_txt))
                 _snapshot(cls.pkg_dir, yml, f"variant {preview['name']}: "
                           f"{path.rsplit('/', 1)[-1]}")
                 with open(yml, "w", encoding="utf-8") as f:

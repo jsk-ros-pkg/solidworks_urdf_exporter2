@@ -87,6 +87,42 @@ def test_unresolvable_variant_fails(pkg, tmp_path):
         build(str(pkg), config_path=str(path), variant="bad")
 
 
+def test_variant_named_without_ascii_keeps_off_the_normal_packages(
+        pkg, tmp_path):
+    """``t_モジュール`` sanitises to ``t``: built, its packages would
+    overwrite the normal robot's ``t_description`` (#377)."""
+    cfg = dict(CONFIG, variants={"モジュール": CONFIG["variants"]["servo"]})
+    path = tmp_path / "ja.yaml"
+    path.write_text(yaml.safe_dump(cfg, allow_unicode=True),
+                    encoding="utf-8")
+    build(str(pkg), config_path=str(path), ros_pkg=True, ros_version=2)
+    desc = pkg.parent / "t_description" / "urdf" / "t_description.urdf"
+    normal = desc.read_text()
+    with pytest.raises(VariantError, match="no ASCII letter or digit"):
+        build(str(pkg), config_path=str(path), variant="モジュール",
+              ros_pkg=True, ros_version=2, mujoco=True)
+    assert desc.read_text() == normal
+    assert not (pkg.parent / "t_mjcf").exists()
+    assert not (pkg / "urdf" / "t_モジュール.urdf").exists()
+
+
+@pytest.mark.parametrize("name, others, message", [
+    ("_", [], "no ASCII letter or digit"),
+    ("isaac", [], "which the normal robot 't' writes"),
+    ("Servo", ["servo"], "like variant 'servo'"),
+    ("a-b", ["a_b"], "like variant 'a_b'"),
+    ("a/b", [], "cannot hold"),
+])
+def test_variant_package_names_must_stay_apart(name, others, message):
+    from sw2robot.exporter.variant import variant_robot_name
+
+    config = {"variants": {n: {} for n in [name, *others]}}
+    with pytest.raises(VariantError, match=message):
+        variant_robot_name("t", name, config)
+    assert variant_robot_name("t", "servo", {"variants": {"servo": {}}}) \
+        == "t_servo"
+
+
 # ----------------------------------------------------------- gazebo sensors
 def _sensor_setup():
     from sw2robot.exporter.model import build_model
