@@ -138,6 +138,24 @@ def test_a_mirrored_link_is_not_taken_for_its_source(tmp_path):
     assert _check(pkg, drop={"front_left_thigh"}) == ["thigh-1"]
 
 
+@pytest.mark.parametrize("example, lost", [
+    ("quadruped", {"base_link": "body-1"}),
+    ("hook_robot", {"base_link": "body-1", "arm_1": "arm-1",
+                    "arm_2": "arm-2"}),
+])
+def test_a_lost_part_sharing_vertices_with_its_neighbours(tmp_path, example,
+                                                          lost):
+    """Parts that touch share vertices: the quadruped's hip axles sit in its
+    thighs' holes, so 41% of the body's vertices are also thigh vertices.
+    Matched against every visual, a lost body met the 15% a part needs to
+    read as drawn, and so did three of hook_robot's four parts (#374).  A
+    neighbouring part's own mesh file cannot be drawing it."""
+    pkg = _package(tmp_path, example)
+    assert _check(pkg) == []
+    for link, part in lost.items():
+        assert _check(pkg, drop={link}) == [part], link
+
+
 def test_a_link_drawing_another_part(tmp_path):
     """A link can carry another part's visual: an SW2URDF config lumps its
     members into one link.  Here the front tip is lumped into the base link,
