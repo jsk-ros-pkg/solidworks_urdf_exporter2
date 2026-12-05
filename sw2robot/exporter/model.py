@@ -735,7 +735,10 @@ def resolve_directed(comps, joints_cfg, adjacency=None):
         np_ = _match_component(comps, pa) or _collapsed_anchor_for(comps, pa)
         nc = _match_component(comps, ca) or _collapsed_anchor_for(comps, ca)
         if adjacency is not None:
-            movable = j.get("type", "fixed") in _MOVABLE_TYPES
+            # a row that states its own axis needs only a mate, not one
+            # with an axis
+            movable = (j.get("type", "fixed") in _MOVABLE_TYPES
+                       and j.get("axis_dir") is None)
             p_cands, p_exp = _resolve_row_end(comps, pa)
             c_cands, c_exp = _resolve_row_end(comps, ca)
             if p_exp:
@@ -4637,6 +4640,51 @@ def _sw2urdf_directed_joints(swcfg):
     return out
 
 
+def _sw2urdf_rebind_expanded(comps, directed, adjacency):
+    """Move SW2URDF joints off components this build expanded.
+
+    A SW2URDF link names a top-level component.  When that component is a
+    sub-assembly the build expanded, the name is gone from ``comps`` and the
+    joint would be dropped, leaving every joint fixed.  Bind each such end the
+    way a joints.yaml row naming an expanded sub-assembly binds: to the part
+    whose mate carries the joint to the other end (``resolve_directed``).
+
+    Parameters
+    ----------
+    comps : list of Component
+        The model's components after expansion.
+    directed : list of dict
+        ``_sw2urdf_directed_joints`` entries.
+    adjacency : dict
+        ``frozenset((a, b)) -> mate edge record``.
+
+    Returns
+    -------
+    directed : list of dict
+        The entries, each end renamed to the part it binds to.  An entry
+        whose end binds to nothing is dropped with the resolver's warning.
+    bound : dict
+        ``{expanded component: part}``, the part that carries the SW2URDF
+        link, preferring the part that receives the link's own joint.
+    """
+    names = {c.name for c in comps}
+    out, as_child, as_parent = [], {}, {}
+    for d in directed:
+        if d["parent"] in names and d["child"] in names:
+            out.append(d)
+            continue
+        hit = resolve_directed(comps, [d], adjacency)
+        if not hit:
+            continue
+        new = dict(d, parent=hit[0]["parent"], child=hit[0]["child"])
+        if d["child"] not in names:
+            as_child.setdefault(d["child"], new["child"])
+        if d["parent"] not in names:
+            as_parent.setdefault(d["parent"], new["parent"])
+        out.append(new)
+    return out, {**as_parent, **as_child}
+
+
 def _sw2urdf_merge_directed(sw2_directed, user_directed):
     """Merge user ``joints:`` entries onto the SW2URDF directed tree.
 
@@ -5202,6 +5250,8 @@ def _expand_subassemblies(graph, comps, adjacency, ground,
     force_no_expand = {s.lower() for s in (force_no_expand or [])}
     movable = {}
     turning = observed_turning_pairs(graph, fasteners)
+    hidden = set(getattr(graph, "hidden", None) or [])
+    empty_noted = set()
 
     def want(inst):
         nm = inst.name.lower()
@@ -5211,6 +5261,13 @@ def _expand_subassemblies(graph, comps, adjacency, ground,
             return False
         sub = subs.get(inst.part_path)
         if sub is None:
+            return False
+        # every part suppressed, or its file missing: nothing to expand into
+        if all(f"{inst.name}/{cs.name}" in hidden for cs in sub.components):
+            if inst.name not in empty_noted:
+                empty_noted.add(inst.name)
+                print(f"      sub-assembly '{inst.name}' has no loaded parts "
+                      "(suppressed or missing in the CAD); kept whole")
             return False
         if any(s in nm for s in expand):
             return True
@@ -5222,7 +5279,6 @@ def _expand_subassemblies(graph, comps, adjacency, ground,
         return movable[inst.part_path]
 
     deep = getattr(graph, "deep_worlds", None) or {}
-    hidden = set(getattr(graph, "hidden", None) or [])
     while True:
         inst = next((c for c in comps if c.is_subassembly and want(c)), None)
         if inst is None:
@@ -5564,7 +5620,12 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
             # falsy -> keep the component's own link name (no rename)
             root_link_name = config.get("root_link_name") or ""
 
+    sw2_bound = {}
     if sw2cfg is not None:
+        # a SW2URDF link names a component this build expanded (a variant,
+        # or a user `expand:`): its joints move to the parts that carry them
+        sw2_directed, sw2_bound = _sw2urdf_rebind_expanded(
+            comps, _sw2urdf_directed_joints(sw2cfg), adjacency)
         # component-less config links become ports (empty dummy links); their
         # pose is the authored frame expressed in the parent link's anchor
         for fl in sw2cfg.get("frame_links") or []:
@@ -5575,6 +5636,7 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
             rel = matrix_relative(parent_anchor,
                                   np.asarray(fl["origin"], float))
             xyz, rpy = matrix_to_xyz_rpy(rel)
+            parent_comp = sw2_bound.get(parent_comp, parent_comp)
             parent_link = next((c.link_name for c in comps
                                 if c.name == parent_comp), None)
             if parent_link is None:
@@ -5585,9 +5647,9 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
                               parent_link=parent_link,
                               xyz=list(xyz), rpy=list(rpy),
                               joint_name=safe_name(fl["joint_name"] or "")))
-        base_hint = sw2cfg["root_link"]
+        base_hint = sw2_bound.get(sw2cfg["root_link"], sw2cfg["root_link"])
         directed, replaced = _sw2urdf_merge_directed(
-            _sw2urdf_directed_joints(sw2cfg), directed or [])
+            sw2_directed, directed or [])
         print("      SW2URDF config: using directed revolute tree "
               f"({len(directed)} joints)")
     base_hint = base_hint or getattr(graph, "base", None)
@@ -5601,7 +5663,7 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
     # the frames the SW2URDF config declares
     anchor_frames = None
     if sw2cfg is not None:
-        anchor_frames = {comp: rec["origin"]
+        anchor_frames = {sw2_bound.get(comp, comp): rec["origin"]
                          for comp, rec in sw2cfg["links"].items()
                          if rec.get("origin_name")}
         if anchor_frames:
