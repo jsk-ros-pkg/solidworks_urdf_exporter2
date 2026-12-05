@@ -382,6 +382,46 @@ def test_sw2urdf_payload_multi_component_link_gets_fixed_members():
     assert fixed[0].child == "bracket_1"
 
 
+def _expanded_link_graph():
+    # hip_link-1 is a sub-assembly: a horn turning on the base and a bracket
+    # fixed to the sub-assembly's frame with it
+    from test_classify_geo import X, conc, dup
+
+    from sw2robot.exporter.state import MateGeo, SubGraph
+
+    graph = _payload_graph(_payload_xml())
+    hip = next(c for c in graph.components if c.name == "hip_link-1")
+    hip.is_subassembly = True
+    hip.part_path = r"C:\cad\hip_link.SLDASM"
+    graph.subassemblies = {hip.part_path: SubGraph(
+        components=[_comp("horn-1", [0.0, 0.0, 0.0]),
+                    _comp("bracket-1", [0.0, 0.0, 0.03])],
+        edges=[], ground=["horn-1", "bracket-1"])}
+    geos = [MateGeo(**m) for m in dup(conc([0.0, 0.0, 0.1], X))]
+    for g in geos:
+        g.owners = ["base_link-1", "hip_link-1/horn-1"]
+    graph.edges = [MateEdge(a="base_link-1", b="hip_link-1",
+                            types=[g.type for g in geos],
+                            axis_point=[0.0, 0.0, 0.1], axis_dir=X,
+                            mates=geos)]
+    return graph
+
+
+def test_sw2urdf_joint_moves_to_the_part_of_an_expanded_link():
+    # a variant expands every sub-assembly, the SW2URDF link components
+    # too: the joint must land on the part that carries it, not vanish
+    model = build_model(_expanded_link_graph(),
+                        config={"sw2urdf_config": "auto",
+                                "expand": ["hip_link"]})
+    by_name = {j.name: j for j in model.joints}
+    assert by_name["hip_y"].jtype == "revolute"
+    assert by_name["hip_y"].parent == "base_link"
+    assert by_name["hip_y"].child == "hip_link_1__horn_1"
+    np.testing.assert_allclose(by_name["hip_y"].axis, [1.0, 0.0, 0.0])
+    parent = {j.child: (j.parent, j.jtype) for j in model.joints}
+    assert parent["hip_link_1__bracket_1"] == ("hip_link_1__horn_1", "fixed")
+
+
 def test_sw2urdf_payload_shared_component_fails_partition_check():
     # A component claimed by TWO links (transmission-style config) cannot
     # form a URDF tree; the payload route must fail loudly and fall back.

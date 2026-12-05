@@ -1051,6 +1051,25 @@ def test_mate_less_child_moves_with_its_sub_assembly():
     assert [j.jtype for j in axle_joint] in (["revolute"], ["continuous"])
 
 
+@pytest.mark.parametrize("hidden", [False, True])
+def test_a_sub_assembly_with_no_loaded_part_is_kept_whole(hidden, capsys):
+    # every part suppressed, or the referenced file missing: the extract
+    # records no part (or only hidden ones), so there is nothing to expand
+    parts = [_comp("board-1", "board_1")] if hidden else []
+    sub = SubGraph(components=parts, edges=[], ground=[])
+    inst = _comp("kit-1", "kit_1", xyz=(0.1, 0, 0), sub=True,
+                 path="X:/fake/kit.SLDASM")
+    plate = _comp("plate-1", "plate_1")
+    graph = GraphState(robot_name="t", source_assembly="t.SLDASM",
+                       components=[plate, inst], edges=[],
+                       ground=["plate-1"],
+                       hidden=["kit-1/board-1"] if hidden else [],
+                       subassemblies={"X:/fake/kit.SLDASM": sub})
+    model = build_model(graph, config={"expand": ["kit"]})
+    assert {c.link_name for c in model.components} == {"plate_1", "kit_1"}
+    assert "'kit-1' has no loaded parts" in capsys.readouterr().out
+
+
 def test_an_axis_joint_replaces_the_mate_less_lock():
     from sw2robot.exporter.model import apply_reference_axis_overrides
     sub = SubGraph(
