@@ -120,7 +120,7 @@ _FASTENER_CATALOG_CODE = re.compile(
 # ("CB3_8_pla", "SLBNR3_pla"); only a print material is accepted there.
 _PRINT_MATERIAL = r"(?:[-_](?:pla|abs|petg|asa|tpu|nylon|pa12|resin))?"
 _FASTENER_MISUMI_CODE = re.compile(
-    r"(?i)(?:^|[/\\])(?:s?cb(?:ss|sts)?\d+(?:[._]\d+)?[-_]\d+|s?lbnr\d+(?:\.\d+)?"
+    r"(?i)(?:^|[/\\])(?:s?cb(?:ss|sts)?\d+(?:[._]\d+)?[-_]\d+|s?lbnr\d+(?:[._]\d+)?"
     r"|mssfs?\d+(?:[._]\d+)?[-_]\d+)"
     + _PRINT_MATERIAL + r"(?:-\d+)?$")
 # MISUMI parts that sit still once assembled though their mates leave them

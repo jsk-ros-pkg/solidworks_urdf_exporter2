@@ -76,6 +76,7 @@ CASES = [
     ("Parts", "MSSF2.6-3", True),
     ("Parts", "MSSFS3-8", True),           # its stainless version
     ("Parts", "MSSF_bracket", False),
+    ("Parts", "SLBNR2_5-3", True),         # SLBNR2.5 as a file name
     ("Parts", "CBR-10", False),
     # MISUMI shim rings and frame brackets: free in their mates, fixed in use
     ("saqiel", "CIMRS4-9-0.2", True),
