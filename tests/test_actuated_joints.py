@@ -55,7 +55,37 @@ def test_only_joints_on_a_motor_axis_stay_movable():
     adjacency = {frozenset({"XL430-1", "horn_link-1"}):
                  {"types": ["CONCENTRIC"], "axis": ([0.1, 0, 0.02], [0, 0, 1])}}
     fixed = keep_actuated_joints(joints, comps, adjacency)
-    assert fixed == ["frame_1__spacer_1"]
+    # the propeller rides on the motor's joint: one shaft, one joint
+    assert fixed == ["frame_1__spacer_1", "motor_2205_kv2300_1__prop_1"]
     assert [j.jtype for j in joints] == [
-        "revolute", "fixed", "continuous", "continuous"]
+        "revolute", "fixed", "continuous", "fixed"]
     assert joints[1].lower is None and joints[1].effort is None
+
+
+def test_a_belt_driven_shaft_stays_movable():
+    comps = [_comp(n) for n in ("frame-1", "XL430-1", "servo_pulley-1",
+                                "shaft_pulley-1", "link-1", "far_pulley-1",
+                                "far_link-1")]
+    for c in comps:
+        c.world = [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]]
+    comps[3].world = [[1, 0, 0, 0.05], [0, 1, 0, 0], [0, 0, 1, 0],
+                      [0, 0, 0, 1]]
+    comps[5].world = [[1, 0, 0, 1.0], [0, 1, 0, 0], [0, 0, 1, 0],
+                      [0, 0, 0, 1]]
+    adjacency = {
+        frozenset({"XL430-1", "servo_pulley-1"}): {"types": ["COINCIDENT"]},
+        frozenset({"frame-1", "servo_pulley-1"}):
+            {"types": ["CONCENTRIC"], "axis": ([0, 0, 0], [0, 0, 1])},
+        frozenset({"frame-1", "shaft_pulley-1"}):
+            {"types": ["CONCENTRIC"], "axis": ([0.05, 0, 0], [0, 0, 1])},
+        frozenset({"frame-1", "far_pulley-1"}):
+            {"types": ["CONCENTRIC"], "axis": ([1.0, 0, 0], [0, 0, 1])},
+    }
+    joints = [
+        # the link on the shaft the belt turns
+        _joint("frame_1", "link_1", [0.05, 0, 0.1], [0, 0, 1]),
+        # a pulley a metre away shares no belt with the servo's
+        _joint("frame_1", "far_link_1", [1.0, 0, 0.1], [0, 0, 1]),
+    ]
+    fixed = keep_actuated_joints(joints, comps, adjacency)
+    assert fixed == ["frame_1__far_link_1"]

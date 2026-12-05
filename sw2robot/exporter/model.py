@@ -240,6 +240,77 @@ def _on_line(point, direction, line):
     return float(np.linalg.norm(v - ld * float(v @ ld))) <= _ACTUATED_AXIS_TOL
 
 
+# Pulleys, gears and sprockets carry a motor's turn to another shaft.  Idlers
+# and tensioners only guide a belt, and a cap, holder or belt is not a shaft.
+_TRANSMISSION_NAME = re.compile(
+    r"(?i)pulley|pully|gear|sprocket|htp[bm]\d|(?<![a-z])s\dm\d")
+_NOT_TRANSMISSION_NAME = re.compile(r"(?i)idler|tensioner|cap|holder|belt")
+# a belt or gear pair joins two parallel shafts at most this far apart (metres)
+_TRANSMISSION_REACH = 0.3
+
+
+def _transmission_lines(comps, adjacency, actuators, lines):
+    """The shafts a motor turns through pulleys and gears.
+
+    A pulley or gear is driven when it sits on a motor axis, touches a motor,
+    or is named for one ("servo_pulley"); a parallel one within
+    ``_TRANSMISSION_REACH`` of a driven one is then taken to share its belt or
+    mesh with it.  The axes of their mates are returned.  Belts are rarely
+    mated, so the coupling is read from where the parts are, not from mates.
+    """
+    parts = {c.name: c for c in comps
+             if _TRANSMISSION_NAME.search(c.name.split("/")[-1])
+             and not _NOT_TRANSMISSION_NAME.search(c.name.split("/")[-1])}
+    if not parts:
+        return []
+    axes = {n: [] for n in parts}
+    touches = set()
+    for key, rec in adjacency.items():
+        for n in key:
+            if n in parts:
+                if rec.get("axis") is not None:
+                    axes[n].append(rec["axis"])
+                if any(m in actuators for m in key if m != n):
+                    touches.add(n)
+    lines = list(lines)
+    found = []
+
+    def on_shaft(n):
+        return any(_on_line(p, d, ln) for p, d in axes[n] for ln in lines)
+
+    driven = {n for n in parts
+              if axes[n] and (n in touches or on_shaft(n)
+                              or re.search(r"(?i)servo|motor",
+                                           n.split("/")[-1]))}
+    todo = list(driven)
+    while todo:
+        n = todo.pop()
+        new = [ax for ax in axes[n]
+               if not any(_on_line(ax[0], ax[1], ln) for ln in lines)]
+        lines += new
+        found += new
+        here = np.asarray(parts[n].world)[:3, 3]
+        dirs = [np.asarray(d, float) / np.linalg.norm(d) for _, d in axes[n]]
+        for m in parts:
+            if m in driven or not axes[m]:
+                continue
+            near = (np.linalg.norm(np.asarray(parts[m].world)[:3, 3] - here)
+                    <= _TRANSMISSION_REACH)
+            parallel = any(
+                abs(float(np.asarray(d, float) @ e)) / np.linalg.norm(d)
+                >= _ACTUATED_PARALLEL for _, d in axes[m] for e in dirs)
+            if (near and parallel) or on_shaft(m):
+                driven.add(m)
+                todo.append(m)
+    return found
+
+
+def _fix_joint(j):
+    j.jtype, j.lower, j.upper = "fixed", None, None
+    j.effort = j.velocity = j.dynamics = j.safety = j.calibration = None
+    j.mimic = None
+
+
 def keep_actuated_joints(joints, comps, adjacency, extra=None, keep=None):
     """Fix every movable joint that no motor turns (config
     ``actuated_joints_only: true``).
@@ -248,10 +319,10 @@ def keep_actuated_joints(joints, comps, adjacency, extra=None, keep=None):
     and its bearings) and of the movable joints on the motor itself.  A
     movable joint stays when its axis lies on one of
     them -- the motor's own joint, and a propeller or horn on its shaft --
-    and becomes fixed otherwise: a spacer or clamp left free by its mates
-    turns about no motor.  A joint driven through a belt, gear, wire or air
-    is off every motor axis and is fixed too; list its parts under
-    ``actuators:`` to keep it.  Joints without a recorded world axis are
+    or on a shaft a motor turns through pulleys or gears (see
+    ``_transmission_lines``), and becomes fixed otherwise: a spacer or clamp
+    left free by its mates turns about no motor.  A joint driven by a wire
+    or air is fixed too; list its parts under ``actuators:`` to keep it.  Joints without a recorded world axis are
     left as they are.
 
     Returns the names of the joints made fixed.
@@ -270,6 +341,7 @@ def keep_actuated_joints(joints, comps, adjacency, extra=None, keep=None):
                 and (j.parent in motor_links or j.child in motor_links)
                 and j.sw_axis_dir is not None and j.sw_axis_point is not None):
             lines.append((j.sw_axis_point, j.sw_axis_dir))
+    lines += _transmission_lines(comps, adjacency, actuators, lines)
     fixed = []
     for j in joints:
         if j.jtype not in ("revolute", "continuous", "prismatic"):
@@ -278,9 +350,28 @@ def keep_actuated_joints(joints, comps, adjacency, extra=None, keep=None):
             continue
         if any(_on_line(j.sw_axis_point, j.sw_axis_dir, ln) for ln in lines):
             continue
-        j.jtype, j.lower, j.upper = "fixed", None, None
-        j.effort = j.velocity = j.dynamics = j.safety = j.calibration = None
-        j.mimic = None
+        _fix_joint(j)
+        fixed.append(j.name)
+    # A part strung on a driven shaft (a clamp, bearing or collar on the
+    # pipe a pulley turns) is left free about the same axis as the shaft's
+    # own joint.  Only the joint nearest the root turns; one below it on the
+    # same axis rides along with it.
+    by_child = {j.child: j for j in joints}
+    riding = []
+    for j in joints:
+        if j.jtype not in ("revolute", "continuous", "prismatic"):
+            continue
+        up = by_child.get(j.parent)
+        while up is not None:
+            if (up.jtype in ("revolute", "continuous", "prismatic")
+                    and up.sw_axis_dir is not None
+                    and _on_line(j.sw_axis_point, j.sw_axis_dir,
+                                 (up.sw_axis_point, up.sw_axis_dir))):
+                riding.append(j)
+                break
+            up = by_child.get(up.parent)
+    for j in riding:
+        _fix_joint(j)
         fixed.append(j.name)
     kept = sum(j.jtype != "fixed" for j in joints)
     print(f"      actuated joints only: {len(actuators)} motor(s), {len(lines)} "
