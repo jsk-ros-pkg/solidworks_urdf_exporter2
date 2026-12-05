@@ -117,6 +117,17 @@ _FASTENER_CATALOG_CODE = re.compile(
 _FASTENER_MISUMI_CODE = re.compile(
     r"(?i)(?:^|[/\\])(?:s?cb(?:ss|sts)?\d+(?:[._]\d+)?[-_]\d+|s?lbnr\d+(?:\.\d+)?)"
     r"(?:-\d+)?$")
+# MISUMI parts that sit still once assembled though their mates leave them
+# free: CIMRS shim rings, threaded on a shaft with only a concentric mate, and
+# HBLFSN / HBLFSSW reversing frame brackets, mated to slide in an extrusion
+# slot until their bolts are tightened.  The code starts the name (a mirrored
+# copy may carry the "ﾐﾗｰ" / "ミラー" prefix); what follows is its size and
+# option ("CIMRS4-9-0.2", "HBLFSN6_SEP_3", "HBLFSSW6-SET.stp").  Sources:
+# https://us.misumi-ec.com/vona2/detail/110302677870/ (CIMRS),
+# https://th.misumi-ec.com/en/vona2/detail/110300442340/ (HBLFSN6),
+# https://th.misumi-ec.com/en/vona2/detail/110311296629/ (HBLFSSW6)
+_FIXED_MISUMI_CODE = re.compile(
+    r"(?i)(?:^|[/\\])(?:ﾐﾗｰ|ミラー)?(?:cimrs|hblfs(?:n|sw))\d+(?![0-9a-z])")
 # a bare metric thread call-out used as a stand-alone library folder (e.g. "M3")
 _FASTENER_FOLDER_BARE = re.compile(r"(?i)^(?:fs[\s_-]*)?m\d+(?:[\s_-]\w+)*$")
 # The size pattern above only fires on the "M4x8" form, but purchased-hardware
@@ -161,7 +172,8 @@ def is_fastener_part(name, part_path, extra=None, keep=None):
     if (_FASTENER_WORD.search(hay) or _FASTENER_SIZE.search(hay)
             or _FASTENER_CATALOG_CODE.search(hay)
             or _FASTENER_THREAD_TOKEN.search(hay_name)
-            or _FASTENER_MISUMI_CODE.search(hay_name)):
+            or _FASTENER_MISUMI_CODE.search(hay_name)
+            or _FIXED_MISUMI_CODE.search(hay_name)):
         return True
     # a leaf part sitting directly in a folder whose whole name is a thread
     # call-out ("Bolt/", "M3/") -- folder is the library category, very reliable
