@@ -135,7 +135,12 @@ _FASTENER_FOLDER_BARE = re.compile(r"(?i)^(?:fs[\s_-]*)?m\d+(?:[\s_-]\w+)*$")
 # ("SSFJW8-31-M4-N4"), which would otherwise spawn a spurious revolute per screw.
 # Require the WHOLE token to be M<digits>, so longer codes that merely START
 # with M ("MB080xxxxxxDNx00", "MRA080BC055DSE00", "MAGNET") are left alone.
-_FASTENER_THREAD_TOKEN = re.compile(r"(?i)(?:^|[\s_-])m\d+(?:\.\d+)?(?=[\s_-]|$)")
+# A part of an expanded sub-assembly is named "<instance>/<part>", so the
+# token may also start the name's last segment ("unit-1/M3-10-spacer-2").
+# A metric thread is at most two digits (M1.6 ... M64); a longer number is a
+# model code ("M2006", a geared motor), not a thread.
+_FASTENER_THREAD_TOKEN = re.compile(
+    r"(?i)(?:^|[\s_/\\-])m\d{1,2}(?:\.\d+)?(?=[\s_-]|$)")
 # A lead / ball / feed screw is the DRIVEN shaft of a linear axis, not
 # hardware: it spins in its bearings and that rotation is a real motion.  The
 # bare 'screw' noun (and its M8x300-style size) would weld it, so these
