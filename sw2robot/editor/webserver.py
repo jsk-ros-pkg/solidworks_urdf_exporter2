@@ -2093,6 +2093,8 @@ def _variant_preview(graph, yml_txt, variant="", pkg_dir=None, urdf_rel=None):
     ``mass_only`` (its emitted mass-only link names) and ``sensors`` (the
     config's Gazebo sensors placed on the variant).
     """
+    from dataclasses import replace
+
     from sw2robot.exporter.model import safe_name
     from sw2robot.exporter.urdf_writer import render_urdf
     from sw2robot.exporter.variant import (
@@ -2100,7 +2102,9 @@ def _variant_preview(graph, yml_txt, variant="", pkg_dir=None, urdf_rel=None):
         MOVABLE,
         expanded_model,
         plan_variant,
+        quiet_normal_model,
         variant_model,
+        variant_ports,
     )
 
     cfg = _yaml_config(yml_txt)
@@ -2114,6 +2118,14 @@ def _variant_preview(graph, yml_txt, variant="", pkg_dir=None, urdf_rel=None):
     mass_only = set()
     emitted = {"links": {}, "joints": {}}
     sensors = []
+    if plan.ok:
+        try:
+            expanded = replace(expanded, ports=variant_ports(
+                expanded, plan, cfg,
+                lambda: quiet_normal_model(graph, cfg)))
+        except ValueError as e:
+            plan.issues.append({"severity": "error", "code": "port",
+                                "message": str(e)})
     if plan.ok:
         model = variant_model(expanded, plan,
                               name=f"{expanded.name}_{name}",

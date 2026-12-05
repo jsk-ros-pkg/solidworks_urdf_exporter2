@@ -1634,6 +1634,83 @@ def variant_gz_sensors(entries, normal, expanded, plan, model,
     return out
 
 
+def variant_ports(expanded, plan, config, normal_model):
+    """The expanded model's ports, with those on a folded link re-placed.
+
+    A ``ports:`` entry names a link of the normal build.  When that link is
+    a CAD sub-assembly the normal build keeps whole, the expanded model has
+    no link of that name, and resolving the name there would land on
+    whichever part's name contains it (a screw), its ``xyz`` / ``rpy`` then
+    applied in that part's frame.  Such a port is resolved in the normal
+    build instead and re-expressed in one of the sub-assembly's expanded
+    parts, so its world pose is the normal build's.
+
+    Parameters
+    ----------
+    expanded : RobotModel
+        The expanded model the variant was planned on.
+    plan : VariantPlan
+        The variant's plan.
+    config : dict or None
+        The joint config.
+    normal_model : callable
+        Returns the normal build's RobotModel; called only when some port
+        names no link of the expanded model.
+
+    Returns
+    -------
+    list of Port
+        The ports to build the variant from.
+
+    Raises
+    ------
+    VariantError
+        For a port whose link the variant splits over several links.
+    """
+    from .model import Port
+
+    entries = config.get("ports") if isinstance(config, dict) else None
+    names = {c.link_name for c in expanded.components} \
+        | {c.name for c in expanded.components}
+    folded = []
+    for i, p in enumerate(entries or []):
+        ref = p.get("parent") or p.get("link")
+        if ref and ref not in names:
+            # the port's name as resolve_ports gives it
+            folded.append(p.get("name") or ("dummy_link" if i == 0
+                                            else f"dummy_link{i + 1}"))
+    if not folded:
+        return list(expanded.ports)
+    normal = normal_model()
+    normal_ports = {p.name: p for p in normal.ports}
+    normal_comps = {c.link_name: c for c in normal.components}
+    normal_frames = link_frames(normal)
+    W = plan.link_world
+    placed = {}
+    for name in folded:
+        port = normal_ports.get(name)
+        if port is None or port.parent_link not in normal_comps:
+            continue                    # the normal build warned already
+        link = port.parent_link
+        sub = normal_comps[link].name
+        parts = [c.link_name for c in expanded.components
+                 if c.name == sub] \
+            + subassembly_member_links(expanded, sub)
+        groups = sorted({plan.group_of[m] for m in parts})
+        if len(groups) != 1:
+            raise VariantError(
+                f"ports: {name!r} is on {link!r}, which this variant splits "
+                f"over {groups or 'no link'}; put it on one of their parts")
+        m = parts[0]
+        xyz, rpy = matrix_to_xyz_rpy(
+            np.linalg.inv(W[m]) @ normal_frames[link]
+            @ _pose_matrix(port.xyz, port.rpy))
+        placed[name] = Port(name=name, parent_link=m, xyz=list(xyz),
+                            rpy=list(rpy), joint_name=port.joint_name)
+    out = [placed.pop(p.name, p) for p in expanded.ports]
+    return out + list(placed.values())
+
+
 def _children_of(model):
     children = {}
     for j in model.joints:
@@ -1681,5 +1758,12 @@ def build_variant(graph, config, name, meshes_dir=None, model=None,
     known = [c.link_name for c in model.components]
     spec = variant_spec(config, name, graph=graph, known_links=known)
     plan = plan_variant(model, graph, spec, config, normal_model=normal_model)
+    if plan.ok:
+        if normal_model is None:
+            def normal_model():
+                return quiet_normal_model(graph, config,
+                                          meshes_dir=meshes_dir)
+        model = replace(model, ports=variant_ports(model, plan, config,
+                                                   normal_model))
     return variant_model(model, plan, name=f"{model.name}_{name}",
                          joint_names=config.get("joint_names")), plan
