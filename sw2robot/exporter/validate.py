@@ -67,6 +67,9 @@ def warn_dropped_geometry(pkg_dir, urdf_path, graph, tol_mm=0.1, min_frac=0.15,
     URDF's surface to count as drawn.  A drawn part's vertices coincide with
     the URDF's to float precision, while a dropped part still touches its
     neighbours: a millimetre already lets a small part read as present.
+    Only visuals that can draw the part count: its own mesh file and files
+    that are no part's own, never a neighbouring part's file, however many
+    vertices the two share.
 
     ``skip_components`` -- component names whose geometry was left out ON
     PURPOSE (the ``frame_only:`` / ``mass_only:`` links).  Without it they read
@@ -161,18 +164,17 @@ def warn_dropped_geometry(pkg_dir, urdf_path, graph, tol_mm=0.1, min_frac=0.15,
                 link.remove(e)
     rb = RobotModelFromURDF(urdf=ET.tostring(root, encoding="unicode"))
     L = {l.name: l for l in rb.link_list}
-    pts = []
+    pts_of_file = {}        # mesh file -> [vertices placed in the URDF scene]
     for ln, items in link_mesh.items():
         if ln not in L:
             continue
         W = L[ln].worldcoords().T()
-        for verts, vo, _fn in items:
+        for verts, vo, fn in items:
             T = W @ vo
-            pts.append((T[:3, :3] @ verts.T).T + T[:3, 3])
-    if not pts:
+            pts_of_file.setdefault(fn, []).append(
+                (T[:3, :3] @ verts.T).T + T[:3, 3])
+    if not pts_of_file:
         return []
-    scene = np.vstack(pts)
-    kd = cKDTree(scene)
 
     # The URDF is rooted at base_link (skrobot frame); graph worlds are in the
     # SolidWorks world frame.  Recover the align transform from a present
@@ -191,9 +193,10 @@ def warn_dropped_geometry(pkg_dir, urdf_path, graph, tol_mm=0.1, min_frac=0.15,
     # (the same part name can recur in two sub-assemblies).
     subassemblies = graph.get("subassemblies") or {}
 
-    def _mesh_file(key):
-        """Mesh file of the instance at ``key``, walked down its path: one
-        part name can recur in two sub-assemblies, on two different files."""
+    def _component(key):
+        """The graph component of the instance at ``key``, walked down its
+        path (None when the path does not resolve): one part name can recur
+        in two sub-assemblies, on two different files."""
         comps, comp = graph.get("components", []), None
         for name in key.split("/"):
             comp = next((c for c in comps if c.get("name") == name), None)
@@ -201,7 +204,12 @@ def warn_dropped_geometry(pkg_dir, urdf_path, graph, tol_mm=0.1, min_frac=0.15,
                 return None
             comps = (subassemblies.get(comp.get("part_path")) or {}).get(
                 "components", [])
-        return comp.get("mesh_file")
+        return comp
+
+    def _mesh_file(key):
+        """Mesh file of the instance at ``key`` (see :func:`_component`)."""
+        comp = _component(key)
+        return comp.get("mesh_file") if comp is not None else None
 
     parts_of_file = {}                  # mesh file -> deep_worlds keys
     for key in dwld:
@@ -280,14 +288,61 @@ def warn_dropped_geometry(pkg_dir, urdf_path, graph, tol_mm=0.1, min_frac=0.15,
         if c.get("mesh_file") and not c.get("is_subassembly"):
             mesh_of[c["name"]] = c["mesh_file"]
 
+    def _leaf_mesh(key):
+        """Mesh file of the LEAF instance at ``key``, or None for a
+        sub-assembly root or a part with no mesh.  Walked down the path, as
+        the visuals that can draw the part are told apart by this file; a
+        path the graph does not resolve looks the part name up instead."""
+        comp = _component(key)
+        if comp is None:
+            return mesh_of.get(key.split("/")[-1])
+        if comp.get("is_subassembly"):
+            return None
+        return comp.get("mesh_file")
+
     _prefetch(package_path(pkg_dir, mf)
               for k in (graph.get("deep_worlds") or {})
-              for mf in [mesh_of.get(k.split("/")[-1])] if mf)
+              for mf in [_leaf_mesh(k)] if mf)
+
+    # Which visuals can draw a part.  A part's own mesh file holds that part
+    # and nothing else, so a visual on ANOTHER part's file cannot be drawing
+    # it -- yet parts that touch share vertices: the quadruped's hip axles sit
+    # in its thighs' holes, so 41% of the body's vertices are also thigh
+    # vertices, and a lost body read as drawn (#374).  So a part is looked for
+    # only on its own file and on files that are no part's own (a kept
+    # sub-assembly's composed mesh, a `mirror_limbs:` copy, a merged mesh),
+    # which may hold it.
+    def _file_of(mf):
+        return os.path.basename(package_path(pkg_dir, mf))
+
+    part_files = {_file_of(c["mesh_file"])
+                  for comps in ([graph.get("components") or []]
+                                + [sa.get("components") or []
+                                   for sa in subassemblies.values()])
+                  for c in comps
+                  if c.get("mesh_file") and not c.get("is_subassembly")}
+    open_pts = [p for fn, pts in pts_of_file.items() if fn not in part_files
+                for p in pts]
+    open_kd = cKDTree(np.vstack(open_pts)) if open_pts else None
+    own_kd = {}             # part's own mesh file -> its placed vertices' tree
+
+    def _nearest(fn, wp):
+        """Distance from each of ``wp`` to the nearest vertex of a visual
+        that can draw the part whose own mesh file is ``fn``."""
+        d = np.full(len(wp), np.inf)
+        if open_kd is not None:
+            d = np.minimum(d, open_kd.query(wp)[0])
+        if fn in pts_of_file:
+            if fn not in own_kd:
+                own_kd[fn] = cKDTree(np.vstack(pts_of_file[fn]))
+            d = np.minimum(d, own_kd[fn].query(wp)[0])
+        return d
+
     rng = np.random.RandomState(0)
     dropped = []
     for key, wl in (graph.get("deep_worlds") or {}).items():
         nm2 = key.split("/")[-1]
-        mf = mesh_of.get(nm2)
+        mf = _leaf_mesh(key)
         if not mf:
             continue
         if nm2 in skip_components or key in skip_components:
@@ -298,7 +353,7 @@ def warn_dropped_geometry(pkg_dir, urdf_path, graph, tol_mm=0.1, min_frac=0.15,
         W = T_align @ np.array(wl, float).reshape(4, 4)
         sample = verts[rng.choice(len(verts), min(60, len(verts)), replace=False)]
         wp = (W[:3, :3] @ sample.T).T + W[:3, 3]
-        d, _ = kd.query(wp)
+        d = _nearest(_file_of(mf), wp)
         frac = float((d < tol_mm / 1000.0).mean())
         if frac < min_frac:
             dropped.append(nm2)
