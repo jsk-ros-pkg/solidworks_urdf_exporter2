@@ -18,6 +18,7 @@ from sw2robot.exporter.model import Joint, is_actuator_part, keep_actuated_joint
     ("t_motor_F35A-1", False),
     ("XC330_horn-1", False),
     ("main_body-1", False),
+    ("T-motor-CFProp-15x5-1", False),       # a propeller of that brand
     ("arm-1/XL,XC-330.stp-1/DC15_A01_CASE_F_DUMMY.stp-1", True),
     ("arm-1/XL,XC-330.stp-1/DC15_A01_HORN_DUMMY.stp-1", False),
     ("arm-1/motor_module-1/guard-1", False),
@@ -125,3 +126,11 @@ def test_a_belt_on_a_driven_pulley_is_fixed():
     comps = [_comp(n) for n in ("frame-1", "XL430-1", "S3M219-1")]
     joints = [_joint("XL430_1", "S3M219_1", [0, 0, 0], [0, 0, 1])]
     assert keep_actuated_joints(joints, comps, {}) == ["XL430_1__S3M219_1"]
+
+
+def test_a_gimbal_whose_child_is_the_rotor_motor_keeps_both_joints():
+    comps = [_comp(n) for n in ("arm-1", "motor_kv470-1", "prop-1")]
+    joints = [_joint("arm_1", "motor_kv470_1", [0, 0, 0], [1, 0, 0]),
+              _joint("motor_kv470_1", "prop_1", [0, 0, 0.05], [0, 0, 1],
+                     "continuous")]
+    assert keep_actuated_joints(joints, comps, {}) == []

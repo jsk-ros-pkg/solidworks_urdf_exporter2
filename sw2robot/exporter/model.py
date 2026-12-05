@@ -204,9 +204,10 @@ _SERVO_ASSEMBLY = re.compile(
 _ACTUATOR_NAME = re.compile(
     r"(?i)" + _SERVO_NAME + r"|(?<![a-z0-9])kv\d{3,}"
     r"|(?<![a-z])motor(?![\s_-]*(?:mount|holder|bracket|base|plate|cover|cap|box))")
-# A T-Motor speed controller is named by its current rating ("F35A", "air_40A").
+# A T-Motor speed controller is named by its current rating ("F35A", "air_40A"),
+# and its propellers by the brand ("T-motor-CFProp-15x5"): neither is a motor.
 _NOT_ACTUATOR_NAME = re.compile(
-    r"(?i)(?<![a-z])esc(?![a-z])|horn|(?<![a-z0-9])(?:f|air[\s_-]?)\d+a(?![a-z0-9])")
+    r"(?i)(?<![a-z])esc(?![a-z])|horn|prop|blade|(?<![a-z0-9])(?:f|air[\s_-]?)\d+a(?![a-z0-9])")
 # a joint counts as on a motor's axis within these (metres, |cos|)
 _ACTUATED_AXIS_TOL = 2e-3
 _ACTUATED_PARALLEL = 0.999
@@ -256,9 +257,10 @@ def _on_line(point, direction, line):
 # a belt, and a cap, holder or belt ("S3M219", "60S3M276U") is not a shaft.
 _TRANSMISSION_NAME = re.compile(
     r"(?i)pulley|pully|gear|sprocket|htp[bm]\d|(?<=\d)s\dm\d")
-_NOT_TRANSMISSION_NAME = re.compile(r"(?i)idler|tensioner|cap|holder|belt")
+_NOT_TRANSMISSION_NAME = re.compile(r"(?i)idler|tensioner|cap|holder|belt|htbn")
 # a timing belt: wraps the pulleys, so it lies on their axis, but is no link
-_BELT_NAME = re.compile(r"(?i)belt|(?<![a-z0-9])s\dm\d+(?![a-z])")
+# ("S3M219"; MISUMI HTBN "HTBN171S3M-60", whose code also names its pitch)
+_BELT_NAME = re.compile(r"(?i)belt|htbn\d|(?<![a-z0-9])s\dm\d+(?![a-z])")
 # a belt or gear pair joins two parallel shafts at most this far apart (metres)
 _TRANSMISSION_REACH = 0.3
 
@@ -364,7 +366,7 @@ def keep_actuated_joints(joints, comps, adjacency, extra=None, keep=None):
     joint driven by a wire or air is fixed too; list its parts under
     ``actuators:`` to keep it.
 
-    A driver turns one joint.  The others on its axes -- the motor body free
+    A driver turns one joint in each direction it has.  The others on it -- the motor body free
     in its mount while the horn turns the next link, a clamp or bearing on
     the shaft a pulley turns -- are fixed as well.  The one kept is, of the
     joints that do not carry a motor driver on their moving side (the horn's
@@ -427,6 +429,12 @@ def keep_actuated_joints(joints, comps, adjacency, extra=None, keep=None):
             _fix_joint(j)
             fixed.append((j.name, "a belt"))
             continue
+        if child is not None and getattr(child, "is_fastener", False):
+            # a set screw in a pulley's hub lies on its shaft, and turns
+            # with it
+            _fix_joint(j)
+            fixed.append((j.name, "a fastener"))
+            continue
         if not drivers:
             _fix_joint(j)
             fixed.append((j.name, "no motor on its axis"))
@@ -434,8 +442,21 @@ def keep_actuated_joints(joints, comps, adjacency, extra=None, keep=None):
         pt = np.asarray(j.sw_axis_point, float)
         driver = min(sorted(drivers),
                      key=lambda n: float(np.linalg.norm(where(n) - pt)))
-        groups.setdefault(driver, []).append(j)
-    for driver, js in groups.items():
+        # one group per driver and DIRECTION: a gimbal joint whose child is
+        # the rotor's motor turns about another axis than the rotor does.
+        # Parallel axes stay one group -- a motor's or pulley's mounting
+        # screws are parallel to its shaft and turn nothing.
+        same = groups.setdefault(driver, [])
+        d = np.asarray(j.sw_axis_dir, float)
+        for g in same:
+            e = np.asarray(g[0].sw_axis_dir, float)
+            if abs(float(d @ e)) >= _ACTUATED_PARALLEL * float(
+                    np.linalg.norm(d) * np.linalg.norm(e)):
+                g.append(j)
+                break
+        else:
+            same.append([j])
+    for driver, js in ((d, g) for d, gs in groups.items() for g in gs):
         if len(js) < 2:
             continue
         moving = {j.name: subtree(j.child) for j in js}
