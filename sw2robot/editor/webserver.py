@@ -2030,7 +2030,8 @@ def _variant_preview(graph, yml_txt, variant="", pkg_dir=None, urdf_rel=None):
     sensors = []
     if plan.ok:
         model = variant_model(expanded, plan,
-                              name=f"{expanded.name}_{name}")
+                              name=f"{expanded.name}_{name}",
+                              joint_names=cfg.get("joint_names"))
         try:
             sensors = _variant_sensors(graph, cfg, expanded, plan, model)
         except ValueError as e:
