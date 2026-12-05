@@ -1591,7 +1591,9 @@ def choose_base(comps, ground, base_hint=None, adjacency=None):
     origin is just as arbitrary; the frame everything attaches to is the
     highest-degree node.  Ties break toward a grounded/fixed part, then the part
     nearest the assembly centroid.  (Falls back to grounded/centroid when no
-    adjacency is supplied.)"""
+    adjacency is supplied.)  Standard hardware is never picked while any other
+    part is left: a screw mated into many parts is a hub of the mate graph,
+    but the robot is not built from it."""
     if base_hint:
         h = base_hint.lower()
         for c in comps:        # exact match wins (UI sends full link names)
@@ -1620,7 +1622,8 @@ def choose_base(comps, ground, base_hint=None, adjacency=None):
         p = np.asarray(c.world, float)[:3, 3]
         return (deg[c.name], bool(c.fixed) or c.name in ground,
                 -float(np.sum((p - centroid) ** 2)))
-    return max(comps, key=score)
+    pool = [c for c in comps if not c.is_fastener] or comps
+    return max(pool, key=score)
 
 
 def classify_edge(types, axis):

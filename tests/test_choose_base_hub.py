@@ -42,3 +42,27 @@ def test_base_hint_still_wins():
     adjacency = {frozenset(("frame", "arm")): {"types": ["COINCIDENT"]}}
     base = choose_base([hub, arm], set(), base_hint="arm", adjacency=adjacency)
     assert base.name == "arm"
+
+
+def test_a_screw_mated_into_many_parts_is_not_the_base():
+    # one cap screw passes through the frame and four brackets, so it has
+    # more mates than the frame; the frame is still what the robot is built
+    # from
+    screw = _c("CB2-10-1", (0, 0, 0))
+    screw.is_fastener = True
+    frame = _c("frame", (0.1, 0, 0))
+    parts = [_c(f"bracket{i}", (0.1 * i, 0.2, 0)) for i in range(4)]
+    adjacency = {frozenset(("CB2-10-1", p.name)): {"types": ["CONCENTRIC"]}
+                 for p in [frame, *parts]}
+    for p in parts[:3]:
+        adjacency[frozenset(("frame", p.name))] = {"types": ["COINCIDENT"]}
+    base = choose_base([screw, frame, *parts], set(), adjacency=adjacency)
+    assert base.name == "frame"
+
+
+def test_only_hardware_still_gives_a_base():
+    a, b = _c("M3x6-1", (0, 0, 0)), _c("M3x6-2", (1, 0, 0))
+    a.is_fastener = b.is_fastener = True
+    adjacency = {frozenset(("M3x6-1", "M3x6-2")): {"types": ["COINCIDENT"]}}
+    assert choose_base([a, b], set(), adjacency=adjacency).name in (
+        "M3x6-1", "M3x6-2")
