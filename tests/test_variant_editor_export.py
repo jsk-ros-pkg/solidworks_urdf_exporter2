@@ -179,3 +179,30 @@ def test_variant_export_gives_a_rotated_sensor_its_frame(tmp_path):
             shown = ET.fromstring(r.read())
         assert "horn_imu_frame" in {l.get("name") for l in
                                     shown.findall("link")}
+
+
+class _Started(Exception):
+    """Stops ``serve`` once the package is resolved (nothing is bound)."""
+
+
+def test_editor_opens_a_variant_when_only_the_variant_was_built(
+        pkg, monkeypatch):
+    """Issue #375: with only ``urdf/t_servo.urdf`` built, the editor is still
+    the robot of graph.json and reads ``t.joints.yaml``, not a joint config
+    named after the variant's URDF."""
+    from sw2robot.exporter.export import build
+
+    build(str(pkg), config_path=str(pkg / "t.joints.yaml"),
+          check_geometry=False, variant="servo")
+    assert sorted(p.name for p in (pkg / "urdf").iterdir()) == ["t_servo.urdf"]
+    assert webserver._resolve_package(str(pkg)) == (str(pkg), "urdf/t.urdf")
+    monkeypatch.setattr(webserver, "_reap_orphaned_sw",
+                        lambda: (_ for _ in ()).throw(_Started()))
+    with pytest.raises(_Started):
+        webserver.serve(str(pkg), variant="servo", open_browser=False)
+    # the robot itself was built for the editor to show; the variant is kept
+    assert sorted(p.name for p in (pkg / "urdf").iterdir()) == [
+        "t.urdf", "t_servo.urdf"]
+    # with both built, the robot is still the one opened
+    assert webserver._resolve_package(str(pkg)) == (str(pkg), "urdf/t.urdf")
+    assert not webserver._build_missing_base_urdf(str(pkg), "urdf/t.urdf")
