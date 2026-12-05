@@ -597,6 +597,32 @@ carry the older top-level `subassembly_modes:` / `subassembly_*` /
 `collapsed_*` keys are read as the variant `collapsed` (with a deprecation
 warning) and saved in the new form on the next edit.
 
+**Only the joints a motor turns.** Mates often leave hardware free to spin
+(a spacer on a bolt, a clamp on a pipe), and each becomes a revolute joint.
+`actuated_joints_only: true` in `joints.yaml` keeps a movable joint only when a
+motor turns it, and fixes the rest:
+
+```yaml
+actuated_joints_only: true
+actuators: [pump_unit]        # name substrings that also mark a motor
+not_actuator: [motor_dummy]   # ... and ones that never do
+```
+
+Motors are found by name: Robstride, Dynamixel (`XL430`, `XM430`, `XC330`, also
+a servo modelled as a sub-assembly of its case and horn), a brushless motor
+named by its KV rating, and parts named `motor` (not a mount, an ESC or a
+propeller). A joint stays when it lies on a motor's axis (the motor's own
+joint, a propeller or horn on its shaft) or on a shaft the motor turns through
+pulleys or gears; parallel pulleys and gears within 0.3 m of a driven one are
+taken to share its belt or mesh, since belts are rarely mated. Each motor or
+pulley then turns ONE joint in each direction it has: of the joints on its
+axis, the one whose moving side does not carry the motor (the horn's link, not
+the servo body; the propeller, not the motor can) and that moves the most
+parts. Belts and fasteners on a driven shaft are fixed. The build log lists
+every joint it fixed and why. Joints an embedded SW2URDF configuration defines
+are left as authored. A joint driven by a wire or by air is fixed
+too; list its parts under `actuators:` to keep it.
+
 **Collision geometry per link.** By default a link's `<collision>` is the same
 CAD mesh as its `<visual>`, and simulators reduce that mesh to its convex
 hull — so the concave features a robot relies on (the inner arc of a hook it

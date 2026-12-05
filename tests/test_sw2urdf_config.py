@@ -783,3 +783,12 @@ def test_the_build_log_counts_continuous_joints():
     # without continuous joints the line reads as it always did
     assert _joint_type_summary(joints[2:]) == \
         "1 revolute, 0 prismatic, 1 fixed"
+
+
+def test_actuated_joints_only_leaves_an_sw2urdf_joint_alone():
+    # no motor anywhere, yet the configuration's author defined the hip
+    model = build_model(_payload_graph(_payload_xml()),
+                        config={"sw2urdf_config": "auto",
+                                "actuated_joints_only": True})
+    by_name = {j.name: j for j in model.joints}
+    assert by_name["hip_y"].jtype == "revolute"
