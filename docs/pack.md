@@ -1,0 +1,140 @@
+# Export from a copy: sw2robot-pack
+
+An assembly stores each of its parts as an absolute path. Copy the folder as
+it sits and the copy still points at the original files, so opening it reads
+the originals, and saving it could write to them. `sw2robot-pack` makes a copy
+that points only at itself. Use it to:
+
+- export a robot that lives on a shared or synced drive (Google Drive, a
+  server) without touching the files there;
+- hand a robot to another PC, where the original folders do not exist;
+- keep a local copy of an assembly that is slow to open from the network, so
+  that later exports start from local files.
+
+| | |
+| --- | --- |
+| You need | Windows, SolidWorks, and `pip install sw2robot` |
+| Reads | the assembly and every file it references; it never writes to them |
+| Writes | one new, empty folder |
+
+## 1. Pack an assembly
+
+```powershell
+sw2robot-pack "G:\Shared drives\Designs\robot\robot.SLDASM" -o C:\work\robot --allow-missing
+```
+
+A quadruped of 56 files on Google Drive, packed in 100 s:
+
+```text
+[pack] robot.SLDASM: 56 references
+[pack] 2 of them are kept inside their parent assembly (imported or virtual) and travel with it
+[pack] missing (left as stored): G:\マイドライブ\Dropbox\designs\common\circuit\A603_pcba.SLDASM
+[pack] missing (left as stored): G:\マイドライブ\Dropbox\designs\common\circuit\MCADID0005216_3D-simplified.SLDPRT
+[pack] copied 41 part file(s); rewriting 12 assembly file(s)
+[pack] 56 reference(s): all inside C:\work\robot, except the 2 missing
+[pack] opened the copy: 144 component(s) load from the folder (18 suppressed, 2 inside their parent, 2 missing as in the source)
+[pack] done: C:\work\robot\robot.SLDASM
+```
+
+Then export from the copy as usual:
+
+```powershell
+sw2urdf C:\work\robot\robot.SLDASM -o out -n robot
+```
+
+The command starts its own SolidWorks, or uses the one `$SOLIDWORKS_PID`
+names. That SolidWorks must have no documents open: the copy needs them
+closed, and closing a document throws away its unsaved edits, so
+`sw2robot-pack` stops and asks you to close them instead.
+
+## 2. What it does
+
+1. It asks SolidWorks for every file the assembly references, at every level.
+2. It copies the parts as files into the folder.
+3. It copies each assembly with `CopyDocument`, which rewrites the references
+   inside it to the copies. Sub-assemblies go first, the top one last.
+4. It reads the copy's references back and requires every one to be inside
+   the folder.
+5. It opens the copy and requires every component to load from the folder.
+   For this check it empties the *Referenced Documents* search folders
+   (Tools > Options > File Locations) and puts them back afterwards: SolidWorks
+   looks there before the copy's own folder, so a listed project folder
+   would load the originals and the check would prove nothing.
+   `--no-check` skips this step.
+
+Components kept inside their parent assembly (a STEP imported into it, a
+virtual component) need no copy. Their stored path points at a temporary
+folder, `...\Temp\swx<number>\IC~~\` or `VC~~`, that SolidWorks fills
+again from the parent each time it opens it, so that path never exists on
+another PC. `sw2robot-pack` reports how many there are and leaves them in
+the parent.
+
+Everything goes into **one flat folder**. SolidWorks looks for a reference at
+its stored path first and then in the folder of the document that refers to
+it, so a flat folder still opens after you move or zip it.
+
+## 3. When it refuses
+
+`sw2robot-pack` stops instead of making a copy that only looks complete.
+
+| Message | Cause | What to do |
+| --- | --- | --- |
+| `is not empty` | the target folder has files in it | pick a new folder |
+| `document(s) are open in this SolidWorks` | the SolidWorks it uses has documents open | close them, or let it start its own SolidWorks |
+| `reference(s) are not on this PC` | the assembly refers to a file that is not at its stored path or at any alias | find the file, pass `--alias OLD=NEW`, or `--allow-missing` (both below) |
+| `different files share a name` | two folders hold different parts with the same file name, and one flat folder can hold only one of them | rename one of them in SolidWorks first |
+| `still references ... outside` / `did not load from` | the copy came out pointing at the originals | report it, with the assembly if you can |
+
+Two references with the same name *and the same contents* are fine: the folder
+gets one copy.
+
+### References stored under another path
+
+A reference is stored as the path it had when the assembly was saved. When the
+file is now somewhere else, give the old and new prefix:
+
+```powershell
+sw2robot-pack D:\robot\robot.SLDASM -o C:\work\robot --alias "D:\old_server\=E:\cad\"
+```
+
+Each alias is tried in both directions. Google Drive for desktop needs none:
+it names its top folders in the user's language (`Shared drives` /
+`共有ドライブ`, `My Drive` / `マイドライブ`), and `sw2robot-pack` tries both names
+by itself.
+
+### References that are nowhere
+
+Assemblies often keep a reference to a file only its author ever had: a part
+in another user's temporary folder (`C:\Users\<name>\AppData\Local\Temp\swx...`,
+left by an imported STEP), or a folder that has since moved. SolidWorks
+cannot load these from the source either. `--allow-missing` copies everything
+else and lists them:
+
+```text
+[pack] missing (left as stored): C:\Users\someone\AppData\Local\Temp\swx8964\IC~~\camera.stp.SLDASM
+```
+
+The copy then opens as complete as the source does. These listed paths are
+the only references the copy may still hold outside its folder; any other
+one stops `sw2robot-pack` as before.
+
+## 4. What does not come along
+
+- **Appearance images.** An appearance stores its image by absolute path, so
+  textured parts open plain-coloured on another PC. Geometry, mass and mates
+  are unaffected.
+- **Files the assembly does not reference**: drawings, notes, STEP exports.
+
+## 5. From Python
+
+```python
+from sw2robot.exporter.pack import pack
+from sw2robot.exporter.swcom import SolidWorks
+
+with SolidWorks() as sw:
+    report = pack(sw.app, r"G:\Shared drives\Designs\robot\robot.SLDASM",
+                  r"C:\work\robot")
+print(report["document"], report["components"])
+```
+
+`pack` raises `PackError` with the same messages as the command.

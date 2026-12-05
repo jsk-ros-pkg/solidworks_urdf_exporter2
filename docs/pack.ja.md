@@ -1,0 +1,133 @@
+# コピーから変換する: sw2robot-pack
+
+アセンブリは、部品の場所を絶対パスで記録しています。フォルダをそのままコピーしても、
+コピーは元のファイルを指したままなので、開くと元のファイルを読み、保存すると元のファイルに
+書き込むおそれがあります。`sw2robot-pack` は、自分自身だけを指すコピーを作ります。
+次のようなときに使います。
+
+- 共有ドライブや同期ドライブ（Google ドライブ、サーバ）にあるロボットを、そこのファイルに
+  触れずに変換したいとき
+- 元のフォルダがない別の PC にロボットを渡したいとき
+- ネットワーク越しだと開くのが遅いアセンブリを手元にコピーしておき、次からの変換を
+  ローカルのファイルで始めたいとき
+
+| | |
+| --- | --- |
+| 必要なもの | Windows、SolidWorks、`pip install sw2robot` |
+| 読むもの | アセンブリと、それが参照するすべてのファイル（書き込みはしません） |
+| 書くもの | 新しい空のフォルダ 1 つ |
+
+## 1. アセンブリをまとめる
+
+```powershell
+sw2robot-pack "G:\Shared drives\Designs\robot\robot.SLDASM" -o C:\work\robot --allow-missing
+```
+
+Google ドライブ上の 56 ファイルの 4 脚ロボットで、100 秒かかりました。
+
+```text
+[pack] robot.SLDASM: 56 references
+[pack] 2 of them are kept inside their parent assembly (imported or virtual) and travel with it
+[pack] missing (left as stored): G:\マイドライブ\Dropbox\designs\common\circuit\A603_pcba.SLDASM
+[pack] missing (left as stored): G:\マイドライブ\Dropbox\designs\common\circuit\MCADID0005216_3D-simplified.SLDPRT
+[pack] copied 41 part file(s); rewriting 12 assembly file(s)
+[pack] 56 reference(s): all inside C:\work\robot, except the 2 missing
+[pack] opened the copy: 144 component(s) load from the folder (18 suppressed, 2 inside their parent, 2 missing as in the source)
+[pack] done: C:\work\robot\robot.SLDASM
+```
+
+あとは、いつもどおりコピーから変換します。
+
+```powershell
+sw2urdf C:\work\robot\robot.SLDASM -o out -n robot
+```
+
+このコマンドは自分で SolidWorks を起動するか、`$SOLIDWORKS_PID` が指す SolidWorks を
+使います。その SolidWorks では、ドキュメントを 1 つも開いていない状態にしてください。
+コピーにはドキュメントが閉じている必要がありますが、閉じると保存していない変更が
+失われるので、`sw2robot-pack` は勝手に閉じずに止まります。
+
+## 2. 何をしているか
+
+1. アセンブリが参照するすべてのファイルを、下の階層まで SolidWorks に問い合わせます。
+2. 部品はファイルとしてフォルダにコピーします。
+3. アセンブリは `CopyDocument` でコピーし、中の参照をコピー先に書き換えます。
+   サブアセンブリが先、いちばん上のアセンブリが最後です。
+4. コピーの参照を読み直し、すべてがフォルダの中を指していることを確かめます。
+5. コピーを開き、すべてのコンポーネントがフォルダから読み込まれることを確かめます。
+   このあいだ、*参照ドキュメント* の検索フォルダ（ツール > オプション >
+   ファイルの検索）を空にし、終わったら元に戻します。SolidWorks はコピー自身の
+   フォルダより先にそこを探すので、元のプロジェクトのフォルダが登録されていると
+   元のファイルを読んでしまい、確認の意味がなくなるためです。
+   `--no-check` でこの手順を省けます。
+
+親のアセンブリの中に入っているコンポーネント（アセンブリに読み込んだ STEP、仮想部品）は
+コピー不要です。記録されたパスは一時フォルダ（`...\Temp\swx<番号>\IC~~\` や `VC~~`）を
+指していて、SolidWorks は親を開くたびに親の中身からそこへ書き出します。そのため、
+そのパスはほかの PC には存在しません。`sw2robot-pack` はその数を表示し、親の中に残します。
+
+すべてを **平らな 1 つのフォルダ** に入れます。SolidWorks は参照を、まず記録された
+パスで探し、次に参照している側のドキュメントと同じフォルダで探します。平らなフォルダなら、
+移動しても zip で渡しても開けます。
+
+## 3. 止まるとき
+
+`sw2robot-pack` は、そろっているように見えるだけのコピーを作らず、止まります。
+
+| メッセージ | 原因 | 対処 |
+| --- | --- | --- |
+| `is not empty` | 出力先のフォルダにファイルがある | 新しいフォルダを指定する |
+| `document(s) are open in this SolidWorks` | 使う SolidWorks でドキュメントが開いている | 閉じるか、SolidWorks を自分で起動させる |
+| `reference(s) are not on this PC` | 記録されたパスにも別名の場所にもないファイルを参照している | ファイルを探すか、`--alias OLD=NEW` か `--allow-missing`（どちらも下記）を指定する |
+| `different files share a name` | 別々のフォルダに、名前が同じで中身の違う部品がある。平らなフォルダには片方しか入らない | 先に SolidWorks でどちらかの名前を変える |
+| `still references ... outside` / `did not load from` | コピーが元のファイルを指したままになった | できればアセンブリを添えて報告する |
+
+名前が同じでも中身まで同じなら問題ありません。フォルダには 1 つだけコピーします。
+
+### 別のパスで記録された参照
+
+参照は、アセンブリを保存したときのパスで記録されています。ファイルがいまは別の場所に
+あるときは、古い先頭部分と新しい先頭部分を指定します。
+
+```powershell
+sw2robot-pack D:\robot\robot.SLDASM -o C:\work\robot --alias "D:\old_server\=E:\cad\"
+```
+
+別名は両方向に試します。Google ドライブ（パソコン版）には指定不要です。最上位のフォルダ名は
+使う人の言語で変わります（`Shared drives` / `共有ドライブ`、`My Drive` / `マイドライブ`）。
+`sw2robot-pack` は両方の名前を自分で試します。
+
+### どこにもない参照
+
+アセンブリには、作った人の PC にしかなかったファイルへの参照がよく残っています。
+STEP を読み込んだときに残る、ほかの人の一時フォルダの部品
+（`C:\Users\<名前>\AppData\Local\Temp\swx...`）や、その後に移動したフォルダなどです。
+これらは元のアセンブリからも読み込めません。`--allow-missing` を付けると、それ以外を
+すべてコピーし、読み込めないものを一覧にします。
+
+```text
+[pack] missing (left as stored): C:\Users\someone\AppData\Local\Temp\swx8964\IC~~\camera.stp.SLDASM
+```
+
+コピーは、元のアセンブリと同じだけそろった状態で開きます。コピーがフォルダの外を
+参照してよいのは一覧にあるパスだけで、それ以外があれば今までどおり止まります。
+
+## 4. 一緒にコピーされないもの
+
+- **外観の画像。** 外観は画像を絶対パスで記録しているので、別の PC ではテクスチャが
+  付かず単色で開きます。形状・質量・合致には影響しません。
+- **アセンブリが参照していないファイル**：図面、メモ、STEP 出力など。
+
+## 5. Python から使う
+
+```python
+from sw2robot.exporter.pack import pack
+from sw2robot.exporter.swcom import SolidWorks
+
+with SolidWorks() as sw:
+    report = pack(sw.app, r"G:\Shared drives\Designs\robot\robot.SLDASM",
+                  r"C:\work\robot")
+print(report["document"], report["components"])
+```
+
+`pack` は、コマンドと同じメッセージの `PackError` を送出します。
