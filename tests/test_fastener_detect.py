@@ -59,6 +59,14 @@ CASES = [
     ("Electronics", "40ピンヘッダ", False),
     ("Hardware", "dowel_pin_3x10", True),
     ("Hardware", "スプリングピン", True),
+    # MISUMI catalogue numbers: cap screws (CB, stainless SCB) and nuts
+    ("dynarm", "CB4-10", True),
+    ("dynarm", "CB4-10-1", True),         # the component instance
+    ("dynarm", "SCB2_5_6", True),         # SCB2.5-6 as a file name
+    ("dynarm", "SLBNR3", True),
+    ("dynarm", "LBNR4-2", True),
+    ("Circuit", "CB1-2_board", False),    # only the whole name is a code
+    ("Parts", "CBR-10", False),
 ]
 
 

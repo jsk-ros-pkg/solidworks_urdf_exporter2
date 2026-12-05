@@ -105,6 +105,16 @@ _FASTENER_SIZE = re.compile(
 # https://www.ekinsun.com/custom-fasteners/fastener-types-chart/
 _FASTENER_CATALOG_CODE = re.compile(
     r"(?i)(?<![a-z0-9])[pkt][abm]\d+(?:\.\d+)?\s*[x*" + chr(0xD7) + r"]\s*\d+")
+# MISUMI catalogue numbers used as the part name: CB<d>-<L> socket head cap
+# screw, SCB the stainless one ("SCB2.5-6", saved as "SCB2_5_6"), LBNR / SLBNR
+# hex nut.  Matched as the WHOLE name (an instance suffix "-1" allowed), so a
+# board or bracket that merely starts with "CB" stays a part.  Sources:
+# https://us.misumi-ec.com/vona2/detail/110100141750/ (CB),
+# https://us.misumi-ec.com/vona2/detail/110300239250/ (SCB),
+# https://uk.misumi-ec.com/vona2/detail/110300250630/ (SLBNR)
+_FASTENER_MISUMI_CODE = re.compile(
+    r"(?i)(?:^|[/\\])(?:s?cb\d+(?:[._]\d+)?[-_]\d+|s?lbnr\d+(?:\.\d+)?)"
+    r"(?:-\d+)?$")
 # a bare metric thread call-out used as a stand-alone library folder (e.g. "M3")
 _FASTENER_FOLDER_BARE = re.compile(r"(?i)^(?:fs[\s_-]*)?m\d+(?:[\s_-]\w+)*$")
 # The size pattern above only fires on the "M4x8" form, but purchased-hardware
@@ -148,7 +158,8 @@ def is_fastener_part(name, part_path, extra=None, keep=None):
         return False
     if (_FASTENER_WORD.search(hay) or _FASTENER_SIZE.search(hay)
             or _FASTENER_CATALOG_CODE.search(hay)
-            or _FASTENER_THREAD_TOKEN.search(hay_name)):
+            or _FASTENER_THREAD_TOKEN.search(hay_name)
+            or _FASTENER_MISUMI_CODE.search(hay_name)):
         return True
     # a leaf part sitting directly in a folder whose whole name is a thread
     # call-out ("Bolt/", "M3/") -- folder is the library category, very reliable
