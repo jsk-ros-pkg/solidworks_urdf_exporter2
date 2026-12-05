@@ -4750,6 +4750,98 @@ def _sw2urdf_rebind_expanded(comps, directed, adjacency):
     return out, {**as_parent, **as_child}
 
 
+def _sw2urdf_rigid_members(comps, sw2cfg, sw2_directed, bound):
+    """Fixed rows holding each expanded SW2URDF link together.
+
+    A SW2URDF link is rigid: every component listed under it -- a whole
+    sub-assembly included -- moves as one.  Expanded, that sub-assembly's
+    parts would otherwise be placed by their mates one by one, and a part
+    mated across a joint (a motor seated on the next link's bearing, a plate
+    bolted to the motor that turns it) lands on the wrong side of it.
+
+    Parameters
+    ----------
+    comps : list of Component
+        The model's components.
+    sw2cfg : dict
+        The SW2URDF mapping.
+    sw2_directed : list of dict
+        Its directed rows after :func:`_sw2urdf_rebind_expanded`.
+    bound : dict
+        Expanded component -> the part its joint rows were bound to.
+
+    Returns
+    -------
+    list of dict
+        One fixed row per member part, from the part the link's joint
+        enters (the root link: the part its children hang from).
+    """
+    names = {c.name for c in comps}
+    children = {d["child"] for d in sw2_directed}
+    rows = []
+    for comp in sorted(sw2cfg["links"]):
+        if comp in names or comp not in bound:
+            continue
+        anchor = bound[comp]
+        for c in comps:
+            if (not c.name.startswith(comp + "/") or c.name == anchor
+                    or c.name in children):
+                continue
+            rows.append({
+                "name": None, "parent": anchor, "child": c.name,
+                "type": "fixed", "lower": None, "upper": None,
+                "axis_point": None, "axis_dir": None, "mimic": None,
+                "effort": None, "velocity": None, "dynamics": None,
+                "safety": None, "calibration": None})
+    return rows
+
+
+def _sw2urdf_claim_rows(sw2cfg, sw2_raw, sw2_directed, rows):
+    """Split joints.yaml rows into those restating a SW2URDF joint and the rest.
+
+    Parameters
+    ----------
+    sw2cfg : dict
+        The SW2URDF mapping (its ``links`` carry each link's name).
+    sw2_raw : list of dict
+        The SW2URDF directed rows, ends named by component.
+    sw2_directed : list of dict
+        The same rows after :func:`_sw2urdf_rebind_expanded`.
+    rows : list of dict
+        The config's ``joints:`` rows.
+
+    Returns
+    -------
+    claimed : list of dict
+        Rows naming both ends of a SW2URDF joint -- by component or by the
+        SW2URDF link name -- with the ends that joint was bound to.
+    rest : list of dict
+        Every other row, unchanged.
+    """
+    def aliases(comp):
+        rec = sw2cfg["links"].get(comp) or {}
+        return {str(comp), str(rec.get("link_name") or comp)}
+
+    # named joints only: the unnamed rows tie a link's extra components on
+    by_name = {d["name"]: d for d in sw2_directed if d.get("name")}
+    bound = {(r["parent"], r["child"]): by_name[r["name"]]
+             for r in sw2_raw if r.get("name") in by_name}
+    keys = {}
+    for (parent, child), new in bound.items():
+        for p in aliases(parent):
+            for c in aliases(child):
+                keys.setdefault((p, c), new)
+    claimed, rest = [], []
+    for row in rows:
+        new = keys.get((str(row.get("parent")), str(row.get("child"))))
+        if new is None:
+            rest.append(row)
+        else:
+            claimed.append(dict(row, parent=new["parent"],
+                                child=new["child"]))
+    return claimed, rest
+
+
 def _sw2urdf_merge_directed(sw2_directed, user_directed):
     """Merge user ``joints:`` entries onto the SW2URDF directed tree.
 
@@ -5676,9 +5768,11 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
     root_rpy = None
     ports = []
     root_link_name = "base_link"
+    user_rows = list((config or {}).get("joints") or [])
     if config:
         base_hint = base_hint or config.get("base")
-        directed = resolve_directed(comps, config.get("joints"), adjacency)
+        if sw2cfg is None:
+            directed = resolve_directed(comps, user_rows, adjacency)
         root_rpy = config.get("root_rpy")
         ports = resolve_ports(comps, config.get("ports"))
         if "root_link_name" in config:
@@ -5689,8 +5783,18 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
     if sw2cfg is not None:
         # a SW2URDF link names a component this build expanded (a variant,
         # or a user `expand:`): its joints move to the parts that carry them
+        sw2_raw = _sw2urdf_directed_joints(sw2cfg)
         sw2_directed, sw2_bound = _sw2urdf_rebind_expanded(
-            comps, _sw2urdf_directed_joints(sw2cfg), adjacency)
+            comps, sw2_raw, adjacency)
+        # a joints.yaml row restating a SW2URDF joint (the generated template
+        # names its links) takes the parts that joint was bound to; resolved
+        # on its own it could land on another part of an expanded link
+        claimed, user_rows = _sw2urdf_claim_rows(
+            sw2cfg, sw2_raw, sw2_directed, user_rows)
+        sw2_directed = sw2_directed + _sw2urdf_rigid_members(
+            comps, sw2cfg, sw2_directed, sw2_bound)
+        if config:
+            directed = claimed + resolve_directed(comps, user_rows, adjacency)
         # component-less config links become ports (empty dummy links); their
         # pose is the authored frame expressed in the parent link's anchor
         for fl in sw2cfg.get("frame_links") or []:
