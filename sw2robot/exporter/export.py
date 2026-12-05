@@ -964,8 +964,10 @@ def _build_variant(pkg_dir, graph, config, name, urdf_kwargs, package_opts,
         expanded_model,
         quiet_normal_model,
         variant_gz_sensors,
+        variant_robot_name,
     )
 
+    stem = variant_robot_name(graph.robot_name, name, config)
     print(f"[build] variant {name!r} from the expanded model ...")
     expanded = expanded_model(graph, config, base_hint=base_hint,
                               exclude=exclude,
@@ -987,7 +989,6 @@ def _build_variant(pkg_dir, graph, config, name, urdf_kwargs, package_opts,
     print(f"      {len(model.components) - len(model.lumped_links)} links, "
           f"{len(model.joints) - len(model.lumped_links)} joints "
           f"(expanded: {len(expanded.components)} links)")
-    stem = f"{graph.robot_name}_{name}"
     urdf_path = os.path.join(pkg_dir, "urdf", stem + ".urdf")
     cfg = config if isinstance(config, dict) else {}
     sensors = cfg.get("gazebo_sensors") or []

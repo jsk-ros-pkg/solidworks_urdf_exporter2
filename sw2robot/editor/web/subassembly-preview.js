@@ -152,8 +152,14 @@ function variantPickerHtml(r) {
 // the tree panel's sub-assembly view shows the variant the card edits, so a
 // switch re-renders both
 async function switchVariant(name, ov) {
+  const prev = treeState.variant;
   treeState.variant = name;
-  await openSubassemblyList(ov);
+  if (!await openSubassemblyList(ov)) {
+    // refused (e.g. a name whose packages would take another's): stay on
+    // the variant the panel was editing
+    treeState.variant = prev;
+    return;
+  }
   if (viewer.robot && effectiveTreeViewMode() === 'subassembly') {
     buildJointRows(viewer.robot);
   }
@@ -203,8 +209,9 @@ async function setSubassemblyMode(name, mode, ov) {
   }
 }
 
+// resolves true when the card was drawn, false when the server refused
 export async function openSubassemblyList(ov) {
-  if (!viewer.robot && !packageState.currentInfo) { log(t('common.openFirst'), 'wrn'); return; }
+  if (!viewer.robot && !packageState.currentInfo) { log(t('common.openFirst'), 'wrn'); return false; }
   document.getElementById('masslist')?.remove();
   if (!ov) { document.getElementById('renamelist')?.remove(); }
   const owned = ov || document.createElement('div');
@@ -284,8 +291,10 @@ export async function openSubassemblyList(ov) {
       (document.getElementById('viewer').parentElement || document.body)
         .appendChild(owned);
     }
+    return true;
   } catch (e) {
     log(t('subasm.fail', { e: e.message ?? e }), 'err');
+    return false;
   }
 }
 

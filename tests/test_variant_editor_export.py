@@ -4,13 +4,14 @@ import io
 import json
 import sys
 import urllib.error
+import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
 import zipfile
 
 import pytest
 import yaml
-from test_expand import _server, make_coordinate_frame_graph
+from test_expand import _post_json, _server, make_coordinate_frame_graph
 
 from sw2robot.editor import cli, webserver
 
@@ -89,6 +90,30 @@ def test_export_mujoco_variant(tmp_path):
     with _server(tmp_path, make_coordinate_frame_graph(), CONFIG) as (base, _):
         z = _zip(base, "target=mujoco&ack=1&variant=servo")
         assert any(n.startswith("t_servo_mjcf/") for n in z.namelist())
+
+
+def test_variant_named_without_ascii_is_refused(tmp_path):
+    """Its packages would be ``t_description`` / ``t_mjcf``, the normal
+    robot's (#377): the panel refuses it as a new variant, and a joints.yaml
+    that defines it cannot export it."""
+    ja = urllib.parse.quote("モジュール")
+    with _server(tmp_path, make_coordinate_frame_graph(),
+                 "base: plate-1\n") as (base, yml):
+        code, err = _error(f"{base}/api/subassemblies?variant={ja}")
+        assert code == 400 and "no ASCII letter or digit" in err["error"]
+        code, err = _post_json(base, "/api/set_subassembly_mode", {
+            "name": "servo-1", "mode": "expand", "variant": "モジュール"})
+        assert code == 400 and "no ASCII letter or digit" in err["error"]
+        assert yml.read_text(encoding="utf-8") == "base: plate-1\n"
+    cfg = yaml.safe_dump({"base": "plate-1",
+                          "variants": {"モジュール": VARIANTS["servo"]}},
+                         allow_unicode=True)
+    with _server(tmp_path / "ja", make_coordinate_frame_graph(),
+                 cfg) as (base, _):
+        for query in ("ros=2&ack=1", "target=mujoco&ack=1"):
+            code, err = _error(
+                f"{base}/api/export/zip?{query}&variant={ja}")
+            assert code == 400 and "no ASCII letter or digit" in err["error"]
 
 
 def test_editor_opens_with_a_variant(tmp_path):
