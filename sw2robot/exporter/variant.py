@@ -1278,7 +1278,7 @@ def _carrier(plan, model, g, comp_by_link):
     return info["entry"]
 
 
-def variant_model(model, plan, name=None):
+def variant_model(model, plan, name=None, joint_names=None):
     """The variant as a :class:`RobotModel` every exporter accepts.
 
     Each variant link is one component (the *carrier*) placed in the variant
@@ -1286,6 +1286,19 @@ def variant_model(model, plan, name=None):
     are listed in ``lumped_links``, which the URDF writer folds into the
     carrier with ``merge_fixed_links`` (combining visuals, collisions and
     inertials).
+
+    Parameters
+    ----------
+    model : RobotModel
+        The expanded model.
+    plan : VariantPlan
+        The variant's plan.
+    name : str, optional
+        The variant model's name.
+    joint_names : dict, optional
+        The config's ``joint_names`` renames (internal name -> new name).  A
+        ``<mimic>`` may name its master by either name; it is dropped only
+        when the variant freezes that master.
 
     Raises
     ------
@@ -1347,6 +1360,7 @@ def variant_model(model, plan, name=None):
             lumped.append(m)
     movable = {plan.boundary[g] for g, j in plan.joints.items()
                if j["type"] in MOVABLE}
+    internal = {str(v): str(k) for k, v in (joint_names or {}).items()}
     for src in _tree_order(model, _children_of(model)):
         g = plan.group_of[src.child]
         if plan.boundary.get(g) != src.name:
@@ -1356,7 +1370,8 @@ def variant_model(model, plan, name=None):
         xyz, rpy = matrix_to_xyz_rpy(
             np.linalg.inv(plan.frames[p]) @ plan.frames[g])
         mimic = src.mimic if spec["type"] in MOVABLE else None
-        if mimic and mimic.get("joint") not in movable:
+        master = str(mimic.get("joint")) if mimic else None
+        if mimic and internal.get(master, master) not in movable:
             print(f"      variant: {src.name} no longer mimics "
                   f"{mimic.get('joint')!r}, which this variant freezes")
             mimic = None
@@ -1589,4 +1604,5 @@ def build_variant(graph, config, name, meshes_dir=None, model=None,
     known = [c.link_name for c in model.components]
     spec = variant_spec(config, name, graph=graph, known_links=known)
     plan = plan_variant(model, graph, spec, config, normal_model=normal_model)
-    return variant_model(model, plan, name=f"{model.name}_{name}"), plan
+    return variant_model(model, plan, name=f"{model.name}_{name}",
+                         joint_names=config.get("joint_names")), plan

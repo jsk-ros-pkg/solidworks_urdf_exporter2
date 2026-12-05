@@ -342,6 +342,52 @@ def test_variant_takes_a_folded_link_setting_given_for_each_part():
     assert targets == parts
 
 
+HIP_1 = ("body_servo_krs_1__KRS3300_1__KRS3300_scale_1__"
+         "body_servo_krs_1__KRS3300_1__small_diameter_hornB_1")
+HIP_2 = ("body_servo_krs_1__KRS3300_2__KRS3300_scale_1__"
+         "body_servo_krs_1__KRS3300_2__small_diameter_hornB_1")
+
+
+def _hip_mimic_variant(master, freeze_master=False):
+    """The modules variant with the second hip mimicking the first, the
+    first renamed ``hip_master`` and the mimic naming it ``master``."""
+    from sw2robot.exporter import jointcfg
+    from sw2robot.exporter.state import GraphState
+    from sw2robot.exporter.variant import build_variant
+
+    graph = GraphState.load(str(EXAMPLE / "graph.json"))
+    config = jointcfg.load(str(EXAMPLE / "jefy.joints.yaml"))
+    config["joint_names"] = {HIP_1: "hip_master"}
+    row = next(r for r in config["joints"] if r["child"]
+               == "body_servo_krs_1__KRS3300_2__small_diameter_hornB_1")
+    row["mimic"] = {"joint": master, "multiplier": -1}
+    if freeze_master:
+        config["variants"]["modules"]["links"] = {
+            "leg_right_krs_1": {"joint": {"type": "fixed"}}}
+    model, _plan = build_variant(graph, config, "modules")
+    return {j.name: j for j in model.joints}[HIP_2]
+
+
+@pytest.mark.parametrize("master", ["hip_master", HIP_1],
+                         ids=["renamed", "original"])
+def test_variant_keeps_a_mimic_of_a_renamed_master(master, capsys):
+    pytest.importorskip("skrobot")
+
+    follower = _hip_mimic_variant(master)
+    assert follower.mimic is not None
+    assert follower.mimic["joint"] == master
+    assert "no longer mimics" not in capsys.readouterr().out
+
+
+def test_variant_drops_a_mimic_of_a_master_it_freezes(capsys):
+    pytest.importorskip("skrobot")
+
+    follower = _hip_mimic_variant("hip_master", freeze_master=True)
+    assert follower.mimic is None
+    assert (f"{HIP_2} no longer mimics 'hip_master', which this variant "
+            "freezes") in capsys.readouterr().out
+
+
 def test_variant_leaves_a_setting_on_no_link_at_all_to_a_warning(capsys):
     pytest.importorskip("skrobot")
 
