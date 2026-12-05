@@ -114,11 +114,14 @@ _FASTENER_CATALOG_CODE = re.compile(
 # https://us.misumi-ec.com/vona2/detail/110300239250/ (SCB),
 # https://uk.misumi-ec.com/vona2/detail/110300250630/ (SLBNR),
 # https://uk.misumi-ec.com/vona2/detail/110302603510/ (CBSS, CBSTS)
+# MSSF / MSSFS (stainless) hex-socket set screws, flat end ("MSSF2_3"):
+# https://us.misumi-ec.com/vona2/detail/110302679970/ (MSSF)
 # A 3D-printed copy of one may carry its material after the code
 # ("CB3_8_pla", "SLBNR3_pla"); only a print material is accepted there.
 _PRINT_MATERIAL = r"(?:[-_](?:pla|abs|petg|asa|tpu|nylon|pa12|resin))?"
 _FASTENER_MISUMI_CODE = re.compile(
-    r"(?i)(?:^|[/\\])(?:s?cb(?:ss|sts)?\d+(?:[._]\d+)?[-_]\d+|s?lbnr\d+(?:\.\d+)?)"
+    r"(?i)(?:^|[/\\])(?:s?cb(?:ss|sts)?\d+(?:[._]\d+)?[-_]\d+|s?lbnr\d+(?:[._]\d+)?"
+    r"|mssfs?\d+(?:[._]\d+)?[-_]\d+)"
     + _PRINT_MATERIAL + r"(?:-\d+)?$")
 # MISUMI parts that sit still once assembled though their mates leave them
 # free: CIMRS shim rings, threaded on a shaft with only a concentric mate, and

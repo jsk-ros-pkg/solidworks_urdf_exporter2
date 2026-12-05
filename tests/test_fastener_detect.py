@@ -72,6 +72,11 @@ CASES = [
     ("Parts", "SLBNR3_pla-12", True),
     ("Parts", "CB3_10_PETG", True),
     ("Parts", "CB3_8_plate", False),      # a word, not a print material
+    ("Parts", "MSSF2_3-1", True),          # set screw
+    ("Parts", "MSSF2.6-3", True),
+    ("Parts", "MSSFS3-8", True),           # its stainless version
+    ("Parts", "MSSF_bracket", False),
+    ("Parts", "SLBNR2_5-3", True),         # SLBNR2.5 as a file name
     ("Parts", "CBR-10", False),
     # MISUMI shim rings and frame brackets: free in their mates, fixed in use
     ("saqiel", "CIMRS4-9-0.2", True),
