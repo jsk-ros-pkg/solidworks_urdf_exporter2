@@ -123,6 +123,17 @@ def test_thread_callout_as_catalogue_field():
     assert is_fastener_part("part-M2.5", None) is True
 
 
+def test_thread_callout_after_the_instance_path():
+    # a part of an expanded sub-assembly is named "<instance>/<part>": the
+    # thread field starting its own name counts as it does on its own
+    assert is_fastener_part("unit-1/M3-10-female-male-2", None) is True
+    assert is_fastener_part("unit-1/sub-2/M3_10_spacer-1", None) is True
+    assert is_fastener_part("unit-1/MAGNET-1", None) is False
+    # a motor's model code is no thread call-out
+    assert is_fastener_part("frame-1/steer-1/m2006-1", None) is False
+    assert is_fastener_part("M2006", None) is False
+
+
 def test_thread_callout_does_not_overreach():
     # codes that merely START with M are structural, not threads
     for n in ("MB080xxxxxxDNx00", "MRA080BC055DSE00",
