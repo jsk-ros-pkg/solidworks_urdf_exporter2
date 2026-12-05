@@ -354,6 +354,12 @@ class GraphState(BaseModel):
     # Raw SW2URDF DataContract XML payload from the marker attribute's
     # "data" parameter. None when unreadable or absent.
     sw2urdf_config_xml: str | None = None
+    # The payload names its components by persistent ID; the name stored in
+    # one is the component's name when the configuration was saved.  This
+    # maps each stored name to the component SolidWorks resolves the PID to
+    # now (full nested Name2), so a renamed or replaced component still
+    # matches.  Empty on older extracts and when nothing could be resolved.
+    sw2urdf_pid_names: dict[str, str] = {}
     # part_path -> internals (newer extracts; empty on graphs from older ones)
     subassemblies: dict[str, SubGraph] = {}
     # full nested Name2 ("inst-1/child-2/...") -> row-major 4x4 in the ROOT

@@ -46,6 +46,7 @@ from .model import (
     extract_reference_geometry,
     extract_subgraphs,
     extract_sw2urdf_attribute,
+    resolve_sw2urdf_pids,
     safe_name,
     to_graph_state,
 )
@@ -149,6 +150,7 @@ def _extract_part_into(sw, part_path, pkg_dir, meshes_dir, robot_name, _say):
         reference_axes=reference_axes,
         sw2urdf_marker=sw2urdf_marker,
         sw2urdf_config_xml=sw2urdf_config_xml)
+    graph.sw2urdf_pid_names = resolve_sw2urdf_pids(doc, sw2urdf_config_xml)
     graph.save(os.path.join(pkg_dir, GRAPH_FILE))
     sw.close_doc(doc)
     return pkg_dir
@@ -286,6 +288,7 @@ def _extract_into(sw, assembly_path, pkg_dir, meshes_dir, robot_name, _say,
      reference_axes,
      sw2urdf_marker,
      sw2urdf_config_xml) = extract_reference_geometry(doc)
+    sw2urdf_pid_names = resolve_sw2urdf_pids(doc, sw2urdf_config_xml)
     _say(f"found {len(comps)} components, {len(adjacency)} mate pairs")
     if not comps:
         sw.close_doc(doc)
@@ -389,6 +392,7 @@ def _extract_into(sw, assembly_path, pkg_dir, meshes_dir, robot_name, _say,
                            subassembly_limit_joints=subassembly_limit_joints,
                            part_coordinate_systems=part_coordinate_systems,
                            configuration=used_cfg, configurations=cfgs)
+    graph.sw2urdf_pid_names = sw2urdf_pid_names
     graph.save(os.path.join(pkg_dir, GRAPH_FILE))
     _part_frames_cache_save(pkg_dir, part_coordinate_systems,
                             part_frames_scanned)
@@ -563,6 +567,8 @@ def refresh_frames(target, out_dir=None, robot_name=None, visible=False,
             graph.reference_axes = extract_reference_axes(doc)
             (graph.sw2urdf_marker,
              graph.sw2urdf_config_xml) = extract_sw2urdf_attribute(doc)
+            graph.sw2urdf_pid_names = resolve_sw2urdf_pids(
+                doc, graph.sw2urdf_config_xml)
             if graph.subassemblies:
                 live = _live_subassembly_docs(doc)
                 for path, sub in graph.subassemblies.items():

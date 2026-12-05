@@ -965,6 +965,14 @@
       ],
       "default": null,
       "title": "Sw2Urdf Marker"
+    },
+    "sw2urdf_pid_names": {
+      "additionalProperties": {
+        "type": "string"
+      },
+      "default": {},
+      "title": "Sw2Urdf Pid Names",
+      "type": "object"
     }
   },
   "required": [

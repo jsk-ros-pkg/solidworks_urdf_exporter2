@@ -323,6 +323,35 @@ def test_sw2urdf_payload_route_wins_without_naming_convention():
     np.testing.assert_allclose(by_name["hip_y"].axis, [1.0, 0.0, 0.0])
 
 
+def test_sw2urdf_payload_follows_a_renamed_component():
+    # The hip was replaced after the configuration was saved: the PID still
+    # stores "hip_link-1", the assembly now has "hip_link_v2-1".  SolidWorks
+    # resolves the PID to the new component at extract time.
+    graph = _payload_graph(_payload_xml())
+    graph.components[1].name = "hip_link_v2-1"
+    graph.components[1].link_name = "hip_link_v2-1"
+    graph.edges = [_edge("base_link-1", "hip_link_v2-1",
+                         [0.0, 0.0, 0.1], [1.0, 0.0, 0.0])]
+    model = build_model(graph, config={"sw2urdf_config": "auto"})
+    assert [j.name for j in model.joints] != ["hip_y"]  # the stored name fails
+
+    graph.sw2urdf_pid_names = {"hip_link-1@asm": "hip_link_v2-1"}
+    model = build_model(graph, config={"sw2urdf_config": "auto"})
+    by_name = {j.name: j for j in model.joints}
+    assert set(by_name) == {"hip_y"}
+    assert by_name["hip_y"].child == "hip_link"
+
+
+def test_component_pid_blobs_lists_every_stored_id():
+    from sw2robot.exporter.sw2urdf_import import component_pid_blobs
+
+    blobs = component_pid_blobs(_payload_xml())
+    assert sorted(n for _, names in blobs for n in names) == [
+        "base_link-1@asm", "hip_link-1@asm"]
+    assert all(isinstance(raw, bytes) and raw for raw, _ in blobs)
+    assert component_pid_blobs("<not xml") == []
+
+
 def test_sw2urdf_payload_malformed_falls_back():
     model = build_model(_payload_graph("<not-a-link/>"),
                         config={"sw2urdf_config": "auto"})

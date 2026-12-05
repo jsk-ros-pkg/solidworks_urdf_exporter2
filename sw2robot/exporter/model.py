@@ -3999,6 +3999,66 @@ def extract_sw2urdf_attribute(doc):
     return None, None
 
 
+def resolve_sw2urdf_pids(doc, payload_xml):
+    """{stored PID name: current component Name2} for the SW2URDF payload.
+
+    The add-in finds a link's components by persistent ID, which survives a
+    rename or a component replaced in place; the name recorded inside the ID
+    does not.  Each ID is resolved here through SolidWorks, as the add-in
+    does, so the build can match the component the ID means now.  An ID
+    SolidWorks cannot resolve is left out (the stored name is used, and the
+    build says when that fails).
+    """
+    if not payload_xml:
+        return {}
+    import pythoncom
+    import win32com.client.dynamic
+    from win32com.client import VARIANT
+
+    from .sw2urdf_import import component_pid_blobs
+
+    # Late-bound on purpose: the typed IModelDocExtension wrapper turns the
+    # out ErrorCode into a return value and rejects the by-reference VARIANT
+    # the late-bound call needs ("Parameter not optional" without it).
+    extension = safe_prop(doc, "Extension")
+    if extension is None:
+        return {}
+    ole = getattr(extension, "_oleobj_", None)
+    if ole is not None:
+        extension = win32com.client.dynamic.Dispatch(ole)
+    out = {}
+    unresolved = 0
+    failure = None
+    for raw, names in component_pid_blobs(payload_xml):
+        if not names:
+            continue
+        err = VARIANT(pythoncom.VT_BYREF | pythoncom.VT_I4, 0)
+        try:
+            obj = extension.GetObjectByPersistReference3(
+                VARIANT(pythoncom.VT_ARRAY | pythoncom.VT_UI1, raw), err)
+        except Exception as exc:
+            obj = None
+            failure = failure or exc
+        current = safe_prop(obj, "Name2") if obj is not None else None
+        if not current:
+            unresolved += 1
+            continue
+        for name in names:
+            out[name] = str(current)
+    renamed = sorted((k, v) for k, v in out.items()
+                     if k.split("@", 1)[0] != v.split("/", 1)[0])
+    if renamed:
+        print(f"      SW2URDF: {len(renamed)} component(s) renamed or replaced "
+              "since the configuration was saved: "
+              + ", ".join(f"{k.split('@', 1)[0]} -> {v}" for k, v in renamed[:8])
+              + (" ..." if len(renamed) > 8 else ""))
+    if unresolved:
+        print(f"      WARN: SW2URDF: {unresolved} component ID(s) in the "
+              "configuration resolve to no component; their stored names "
+              "are used" + (f" (SolidWorks: {failure!r})" if failure else ""))
+    return out
+
+
 def extract_reference_geometry(doc):
     """Return reference geometry and SW2URDF marker data in one feature walk.
 
@@ -5650,6 +5710,7 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
                     graph.reference_axes,
                     subassemblies=getattr(graph, "subassemblies", None),
                     compat=sw2_compat,
+                    pid_names=getattr(graph, "sw2urdf_pid_names", None),
                 )
             if sw2cfg is not None:
                 sw2_route = "payload"
