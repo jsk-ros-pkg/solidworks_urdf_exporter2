@@ -422,6 +422,51 @@ def test_sw2urdf_joint_moves_to_the_part_of_an_expanded_link():
     assert parent["hip_link_1__bracket_1"] == ("hip_link_1__horn_1", "fixed")
 
 
+def _bolted_across_the_joint(graph):
+    """The bracket inside hip_link-1 is also bolted to the base."""
+    from test_classify_geo import Z, conc, dup
+
+    from sw2robot.exporter.state import MateGeo
+
+    geos = [MateGeo(**m) for m in dup(conc([0.01, 0.0, 0.03], Z),
+                                      conc([-0.01, 0.0, 0.03], Z))]
+    for g in geos:
+        g.owners = ["base_link-1", "hip_link-1/bracket-1"]
+    graph.edges[0].mates.extend(geos)
+    graph.edges[0].types.extend(g.type for g in geos)
+    return graph
+
+
+def test_an_expanded_sw2urdf_link_stays_rigid():
+    # SW2URDF makes the whole sub-assembly one link: a part of it bolted to
+    # the parent link must still move with the link, not stay on the parent
+    model = build_model(_bolted_across_the_joint(_expanded_link_graph()),
+                        config={"sw2urdf_config": "auto",
+                                "expand": ["hip_link"]})
+    parent = {j.child: (j.parent, j.jtype) for j in model.joints}
+    assert parent["hip_link_1__horn_1"] == ("base_link", "revolute")
+    assert parent["hip_link_1__bracket_1"] == ("hip_link_1__horn_1", "fixed")
+
+
+def test_a_config_row_naming_sw2urdf_links_keeps_the_sw2urdf_joint():
+    # the generated joints.yaml restates each SW2URDF joint by link name;
+    # with the link expanded the row must still mean that joint -- its
+    # limits apply to it -- and not join another part of the link
+    model = build_model(
+        _bolted_across_the_joint(_expanded_link_graph()),
+        config={"sw2urdf_config": "auto", "expand": ["hip_link"],
+                "joints": [{"parent": "base_link", "child": "hip_link",
+                            "type": "revolute", "lower": -0.4,
+                            "upper": 0.7}]})
+    into = [(j.name, j.child, j.jtype) for j in model.joints
+            if j.child.startswith("hip_link_1__")
+            and not j.parent.startswith("hip_link_1__")]
+    assert into == [("hip_y", "hip_link_1__horn_1", "revolute")]
+    hip = next(j for j in model.joints if j.name == "hip_y")
+    assert (hip.lower, hip.upper) == (pytest.approx(-0.4),
+                                      pytest.approx(0.7))
+
+
 def test_sw2urdf_payload_shared_component_fails_partition_check():
     # A component claimed by TWO links (transmission-style config) cannot
     # form a URDF tree; the payload route must fail loudly and fall back.
