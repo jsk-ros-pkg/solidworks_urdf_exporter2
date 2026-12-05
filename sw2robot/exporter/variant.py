@@ -924,6 +924,29 @@ def plan_variant(model, graph, spec, config=None, normal_model=None):
             link = up.parent
         return out
 
+    def chain_up(link):
+        """``[link, its parent, ...]`` up to the root of the expanded tree."""
+        out = [link]
+        while out[-1] in parent_joint:
+            out.append(parent_joint[out[-1]].parent)
+        return out
+
+    def rigidly_joined(a, b):
+        """No movable joint on the expanded tree's path between links."""
+        above_a = chain_up(a)
+        seen = set(above_a)
+        path_b = []
+        for link in chain_up(b):
+            if link in seen:
+                meet = link
+                break
+            path_b.append(link)
+        else:
+            return False
+        path_a = above_a[:above_a.index(meet)]
+        return all(parent_joint[x].jtype not in MOVABLE
+                   for x in path_a + path_b)
+
     def carries(driver, g):
         """Mount joints into ``g`` hanging below ``driver`` in its group."""
         group = group_of[driver.child]
@@ -1046,10 +1069,20 @@ def plan_variant(model, graph, spec, config=None, normal_model=None):
                        link=g, links=[g])
                 continue
             parents = sorted({group_of[k.parent] for k in cands})
-            if len(cands) == 1 or (
-                    len(parents) == 1
-                    and all(k.jtype not in MOVABLE for k in cands)):
+            all_fixed = all(k.jtype not in MOVABLE for k in cands)
+            if len(cands) == 1 or (len(parents) == 1 and all_fixed):
                 chosen = cands[0]
+            elif all_fixed and all(rigidly_joined(cands[0].parent, k.parent)
+                                   for k in cands[1:]):
+                # the parents move as one body, so which one holds g cannot
+                # change the motion: take the one nearest the root
+                chosen = min(cands, key=lambda k: len(chain_up(k.parent)))
+                _issue(plan, "info", "rigid_parents",
+                       f"{g} is fixed to {len(parents)} links that move as "
+                       f"one body ({', '.join(parents)}); "
+                       f"{group_of[chosen.parent]} is its parent",
+                       link=g, parents=parents,
+                       candidates=[k.name for k in cands])
             else:
                 _issue(plan, "error",
                        "multiple_parents" if len(parents) > 1

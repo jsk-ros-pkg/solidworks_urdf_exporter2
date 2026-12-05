@@ -275,6 +275,21 @@ def test_two_parents_need_a_choice():
         "plate__case", "bracket__horn"}
 
 
+def test_parents_that_move_as_one_body_need_no_choice():
+    # the bracket is bolted to the servo case: plate and bracket move as one
+    # body, so either holds the servo the same way -- the plate, nearest the
+    # root, is taken
+    model = _two_parent_model()
+    for j in model.joints:
+        if j.name == "case__bracket":
+            j.jtype, j.axis, j.lower, j.upper = "fixed", None, None, None
+    _model, plan = _plan({}, model)
+    assert plan.ok and plan.boundary["servo_1"] == "plate__case"
+    assert plan.cut == ["bracket__horn"]
+    assert [i["code"] for i in plan.issues
+            if i["code"] == "rigid_parents"] == ["rigid_parents"]
+
+
 def test_parent_choice_cuts_the_other_joint():
     model, plan = _plan({"links": {"servo_1": {"parent": "plate"}}})
     assert plan.ok and plan.boundary["servo_1"] == "plate__case"
