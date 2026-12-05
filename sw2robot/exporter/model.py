@@ -482,6 +482,11 @@ class Joint:
     # debug: the SolidWorks concentric-axis line in WORLD coords (revolute only)
     sw_axis_point: list | None = None
     sw_axis_dir: list | None = None
+    # the axis is not what the pair's edge gives a joints.yaml row, so the
+    # template writes it (axis_point/axis_dir) to read back the same joint;
+    # the point is the joint origin actually used, in WORLD coords
+    axis_for_config: bool = False
+    config_axis_point: list | None = None
     # human-readable reason from the geometric classifier (template comment)
     geo_note: str | None = None
 
@@ -3341,6 +3346,74 @@ def _parent_chain(parent_of, name):
     return out
 
 
+def _row_axis(rec, jtype, child, parent):
+    """The axis a joints.yaml row with no ``axis_dir`` gets from its edge.
+
+    Parameters
+    ----------
+    rec : dict
+        The pair's mate edge record.
+    jtype : str
+        The row's joint type.
+    child, parent : Component
+        The row's ends.
+
+    Returns
+    -------
+    tuple or None
+        ``(point, direction)`` in the document frame, or None when the
+        edge gives no axis.
+    """
+    lj = rec.get("limit_joint")
+    if lj and jtype == lj["type"]:
+        # a SolidWorks LimitDistance/LimitAngle mate is authoritative -- use
+        # its CAD axis (the joints.yaml the editor rebuilds from stores the
+        # TYPE but not the axis, so without this the limit joint silently
+        # falls back to the world +Z default), oriented parent -> child
+        ax, _lo, _hi = _oriented_limit(lj, child, parent)
+        return ax
+    ax = rec.get("axis")
+    if ax is None and rec.get("mates"):
+        # No CONCENTRIC mate axis -- e.g. a MIRRORED part whose hinge is
+        # constrained by an ANGLE + coincident-plane mate set rather than
+        # a concentric cylinder.  Derive the rotation axis from the full
+        # mate geometry (the twist nullspace), the same way the auto
+        # classifier does, so the configured revolute keeps its axis
+        # instead of silently degrading to fixed.
+        try:
+            geo = classify_edge_geo(rec["mates"])
+        except Exception:
+            geo = None
+        if geo and geo[1] is not None:
+            ax = geo[1]
+    return ax
+
+
+def _same_axis(a, b, jtype):
+    """Whether two ``(point, direction)`` axes make the same joint.
+
+    The direction must agree in sign (it sets which way the joint value
+    runs).  A turning joint's line must also pass through the same place; a
+    slide's point is its child frame's origin, so it must be the same point.
+    """
+    if a is None or b is None:
+        return False
+    da = np.asarray(a[1], float)
+    db = np.asarray(b[1], float)
+    na, nb = np.linalg.norm(da), np.linalg.norm(db)
+    if na < 1e-12 or nb < 1e-12:
+        return False
+    da, db = da / na, db / nb
+    if float(da @ db) < 1.0 - 1e-6:
+        return False
+    if a[0] is None or b[0] is None:
+        return a[0] is None and b[0] is None
+    off = np.asarray(b[0], float) - np.asarray(a[0], float)
+    if jtype == "prismatic":
+        return float(np.linalg.norm(off)) < 1e-6
+    return float(np.linalg.norm(np.cross(off, da))) < 1e-6
+
+
 def _config_parent_map(comps, adjacency, base, directed):
     """Build parent_of + edge_info from an explicit directed joint list.
 
@@ -3373,27 +3446,8 @@ def _config_parent_map(comps, adjacency, base, directed):
             pt = (np.asarray(d["axis_point"], float) if d.get("axis_point")
                   else by_name[child].world[:3, 3].copy())
             ax = (pt, np.asarray(d["axis_dir"], float))
-        elif lj and jtype == lj["type"]:
-            # a SolidWorks LimitDistance/LimitAngle mate is authoritative -- use
-            # its CAD axis (the joints.yaml the editor rebuilds from stores the
-            # TYPE but not the axis, so without this the limit joint silently
-            # falls back to the world +Z default below), oriented parent -> child
-            ax, _lo, _hi = _oriented_limit(lj, by_name[child], by_name[parent])
         else:
-            ax = rec.get("axis")
-            if ax is None and rec.get("mates"):
-                # No CONCENTRIC mate axis -- e.g. a MIRRORED part whose hinge is
-                # constrained by an ANGLE + coincident-plane mate set rather than
-                # a concentric cylinder.  Derive the rotation axis from the full
-                # mate geometry (the twist nullspace), the same way the auto
-                # classifier does, so the configured revolute keeps its axis
-                # instead of silently degrading to fixed.
-                try:
-                    geo = classify_edge_geo(rec["mates"])
-                except Exception:
-                    geo = None
-                if geo and geo[1] is not None:
-                    ax = geo[1]
+            ax = _row_axis(rec, jtype, by_name[child], by_name[parent])
         parent_of[child] = parent
         lo = d.get("lower"); up = d.get("upper")
         if lj and jtype == lj["type"]:        # oriented limit-mate travel
@@ -3712,12 +3766,19 @@ def _finalize_tree(comps, adjacency, base, parent_of, edge_info, root_rpy=None,
         rec = adjacency.get(frozenset((child, parent)), {})
         jtype = info["type"]
         axis = lower = upper = sw_pt = sw_dir = None
+        axis_for_config = False
         if jtype in ("revolute", "continuous", "prismatic"):
             if info.get("axis") is None:
                 print(f"      WARN: {jtype} {pa.link_name}->{ch.link_name} "
                       f"has no axis; using fixed")
                 jtype = "fixed"
             else:
+                # an axis the pair's own edge would not give back (a
+                # closed-loop slide, a sign the inference flipped): the
+                # joints.yaml template must carry it, or reading it back
+                # loses or turns the joint
+                axis_for_config = not _same_axis(
+                    _row_axis(rec, jtype, ch, pa), info["axis"], jtype)
                 pt, d = info["axis"]
                 d = np.asarray(d, float)
                 sw_dir = [round(float(x), 8) for x in d]
@@ -3761,6 +3822,10 @@ def _finalize_tree(comps, adjacency, base, parent_of, edge_info, root_rpy=None,
             calibration=info.get("calibration") if movable else None,
             mate_types=rec.get("types", []), mimic=info.get("mimic"),
             sw_axis_point=sw_pt, sw_axis_dir=sw_dir,
+            axis_for_config=axis_for_config,
+            config_axis_point=([round(float(x), 9)
+                                for x in anchor[child][:3, 3]]
+                               if axis_for_config else None),
             geo_note=info.get("note")))
     return joints
 

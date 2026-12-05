@@ -134,3 +134,30 @@ def test_self_pair_is_refused_not_crashed(capsys):
         {"axis": "elbow_axis", "parent": "arm-1", "child": "arm-1"}]})
     assert _joint(model, "arm_1").jtype == "fixed"
     assert "same parent and child" in capsys.readouterr().out
+
+
+def test_the_generated_config_reads_back_an_axis_the_mates_lack(tmp_path):
+    # the template writes the joint's axis when the pair's own mates do not
+    # give it back: without it the configured build loses the joint
+    import yaml
+
+    from sw2robot.exporter import jointcfg
+
+    g = _welded_graph()
+    g.components.append(_comp("hand-1", (0, 0, 0.12)))
+    g.reference_axes = [ReferenceAxisState(
+        name="wrist", document_point=[0.0, 0.0, 0.12],
+        document_direction=[1.0, 0.0, 0.0])]
+    axis_joints = [{"axis": "wrist", "parent": "arm-1", "child": "hand-1"}]
+    model = build_model(g, config={"axis_joints": axis_joints})
+    path = tmp_path / "t.joints.yaml"
+    jointcfg.write_template(model, str(path))
+    cfg = yaml.safe_load(path.read_text(encoding="utf-8"))
+    cfg["axis_joints"] = axis_joints
+    again = build_model(g, config=cfg)
+    j0, j1 = _joint(model, "hand_1"), _joint(again, "hand_1")
+    assert j1.jtype == "revolute"
+    np.testing.assert_allclose(j1.axis, j0.axis, atol=1e-9)
+    np.testing.assert_allclose(j1.xyz, j0.xyz, atol=1e-9)
+    # an axis the mates do give back is not written
+    assert path.read_text(encoding="utf-8").count("axis_dir:") == 1
