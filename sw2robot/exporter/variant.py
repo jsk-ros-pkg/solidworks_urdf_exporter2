@@ -1742,16 +1742,22 @@ def variant_gz_sensors(entries, normal, expanded, plan, model,
                 "one of their parts")
         group = groups[0]
         T = np.linalg.inv(plan.frames[group]) @ normal_frames[link]
-        if (variant_names.get(group) == entry.get("link")
-                and np.allclose(T, np.eye(4))):
+        # a contact sensor on a link other parts are folded into (even one
+        # that keeps its name and frame, as the root does) still has to
+        # leave their collisions out
+        folded = (entry.get("type") == "contact"
+                  and len(plan.groups[group]["members"]) > 1)
+        kept = (variant_names.get(group) == entry.get("link")
+                and np.allclose(T, np.eye(4)))
+        if kept and not folded:
             out.append(entry)
             continue
-        own = entry.get("pose") or [0.0] * 6
-        xyz, rpy = matrix_to_xyz_rpy(T @ _pose_matrix(own[:3], own[3:]))
-        entry["link"] = variant_names[group]
-        entry["pose"] = [float(v) for v in (*xyz, *rpy)]
-        if entry.get("type") == "contact" \
-                and len(plan.groups[group]["members"]) > 1:
+        if not kept:
+            own = entry.get("pose") or [0.0] * 6
+            xyz, rpy = matrix_to_xyz_rpy(T @ _pose_matrix(own[:3], own[3:]))
+            entry["link"] = variant_names[group]
+            entry["pose"] = [float(v) for v in (*xyz, *rpy)]
+        if folded:
             solid = [c.link_name for c in parts if c.mesh_file
                      and not c.frame_only and not c.mass_only]
             if not solid:

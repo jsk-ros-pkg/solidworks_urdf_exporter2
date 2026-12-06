@@ -69,6 +69,10 @@ SENSORS = [
     {"name": "foot_accel", "type": "imu", "link": FOOT,
      "pose": [0.0, 0.01, 0.0, 0.0, 0.0, 0.0]},
 ]
+# a contact sensor on the root, which the variant folds screws and servo
+# cases into but keeps by name and frame
+BODY_CONTACT = {"name": "body_contact", "type": "contact",
+                "link": "base_link"}
 # where each sensor ends up: (normal package, modules package).  A turned
 # IMU reports in a frame link of its own; one only shifted stays on its link,
 # until a variant link's frame turns it too
@@ -93,7 +97,7 @@ def sensor_packages(tmp_path_factory):
     shutil.copytree(EXAMPLE, pkg, ignore=shutil.ignore_patterns("cad"))
     config = pkg / "jefy.joints.yaml"
     cfg = yaml.safe_load(config.read_text(encoding="utf-8"))
-    cfg["gazebo_sensors"] = SENSORS
+    cfg["gazebo_sensors"] = SENSORS + [BODY_CONTACT]
     config.write_text(yaml.safe_dump(cfg, sort_keys=False), encoding="utf-8")
     for variant in (None, "modules"):
         build(str(pkg), config_path=str(config), check_geometry=False,
@@ -183,6 +187,22 @@ def test_contact_sensor_keeps_only_the_foot_collisions(sensor_packages):
     leg = next(el for el in modules.findall("link")
                if el.get("name") == "leg_left_krs_1")
     assert len(leg.findall("collision")) > len(folded)
+
+
+def test_contact_sensor_on_the_root_keeps_only_the_body_collision(
+        sensor_packages):
+    """The root keeps its name and frame in the variant; its contact sensor
+    still reports only its own part, not the parts folded into it."""
+    normal, normal_sensors = _package(sensor_packages, "jefy")
+    modules, module_sensors = _package(sensor_packages, "jefy_modules")
+    mine = [c.text for c in normal_sensors["body_contact"][1].iter("collision")]
+    folded = [c.text for c in
+              module_sensors["body_contact"][1].iter("collision")]
+    assert mine == ["${prefix}base_link_collision"]
+    assert len(folded) == 1 and "body_krs_1" in folded[0]
+    root = next(el for el in modules.findall("link")
+                if el.get("name") == "base_link")
+    assert len(root.findall("collision")) > 1
 
 
 def test_modules_variant_keeps_a_mirrored_limb_apart(tmp_path):
