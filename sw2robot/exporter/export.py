@@ -684,6 +684,40 @@ def dropped_geometry_exempt(model):
             or getattr(c, "mass_only", False)}
 
 
+def world_link_kwargs(graph, config, world_link=None):
+    """The ``write_urdf`` / ``render_urdf`` keywords for the URDF's root.
+
+    A `world` root at the CAD assembly origin: ``world_link`` if given, else
+    the joint config's ``world_link:``, else off.  Whether the model is
+    welded to the CAD origin is a property of the model (a fixture: yes; a
+    mobile robot: no), not of the output format, so --isaac does not imply
+    it.  A NAME instead of true roots the URDF at a link of that name,
+    placed at the assembly coordinate system of that name (a mobile robot's
+    base_footprint).  The build and the editor's variant preview both take
+    their root from here, so the two agree.
+
+    Raises
+    ------
+    ValueError
+        When the name is no coordinate system of the top assembly.
+    """
+    if world_link is None:
+        world_link = (config.get("world_link") if isinstance(config, dict)
+                      and config.get("world_link") is not None else False)
+    out = {"world_link": bool(world_link)}
+    if isinstance(world_link, str):
+        frame = next((cs for cs in graph.coordinate_systems or []
+                      if cs.name == world_link), None)
+        if frame is None:
+            known = sorted(cs.name for cs in graph.coordinate_systems or [])
+            raise ValueError(
+                f"world_link: {world_link!r} names no coordinate system of "
+                f"the top assembly; it has {known}")
+        out["world_link_name"] = world_link
+        out["world_frame"] = frame.document_from_frame
+    return out
+
+
 def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
           ros_pkg=False, density=None, ros_version=1, ros_pkg_name=None,
           ros_urdf_name=None, ros_robot_name=None, collision="copy",
@@ -716,28 +750,10 @@ def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
     if isinstance(config, dict):
         urdf_kwargs["link_overrides"] = config.get("link_names") or {}
         urdf_kwargs["joint_overrides"] = config.get("joint_names") or {}
-    # a `world` root at the CAD assembly origin: explicit arg, else the joint
-    # config's `world_link:`, else off.  Whether the model is welded to the
-    # CAD origin is a property of the model (a fixture: yes; a mobile robot:
-    # no), not of the output format, so --isaac does not imply it.
-    if world_link is None:
-        world_link = (config.get("world_link") if isinstance(config, dict)
-                      and config.get("world_link") is not None else False)
-    # A NAME instead of true: root link of that name, placed at the assembly
-    # coordinate system of that name (a mobile robot's base_footprint).
-    if isinstance(world_link, str):
-        frame = next((cs for cs in graph.coordinate_systems or []
-                      if cs.name == world_link), None)
-        if frame is None:
-            known = sorted(cs.name for cs in graph.coordinate_systems or [])
-            raise ValueError(
-                f"world_link: {world_link!r} names no coordinate system of "
-                f"the top assembly; it has {known}")
-        urdf_kwargs["world_link_name"] = world_link
-        urdf_kwargs["world_frame"] = frame.document_from_frame
-        print(f"[build] root link {world_link!r} at the assembly coordinate "
-              f"system of that name")
-    urdf_kwargs["world_link"] = bool(world_link)
+    urdf_kwargs.update(world_link_kwargs(graph, config, world_link))
+    if urdf_kwargs.get("world_link_name"):
+        print(f"[build] root link {urdf_kwargs['world_link_name']!r} at the "
+              "assembly coordinate system of that name")
     package_opts = {
         "ros_pkg": ros_pkg,
         "ros_version": ros_version,
