@@ -1439,11 +1439,22 @@ def _plan_joints(plan, model, graph, joints):
                 continue
         out["axis"] = [float(x) for x in F[:3, :3].T @ direction]
         same = src.jtype == jtype
+        # an axis set against the source joint's turns its range around: a
+        # limit taken from the source is then the other one, negated
+        flipped = (same and src.axis is not None
+                   and float(direction @ (W[src.child][:3, :3]
+                                          @ np.asarray(src.axis, float)))
+                   < 0.0)
         for key in ("lower", "upper", "effort", "velocity"):
             value = getattr(js, key)
             if value is None and (same or key in ("effort", "velocity")) \
                     and src.jtype in MOVABLE:
-                value = getattr(src, key)
+                if flipped and key in ("lower", "upper"):
+                    other = getattr(src, "upper" if key == "lower"
+                                    else "lower")
+                    value = None if other is None else -other
+                else:
+                    value = getattr(src, key)
             out[key] = value
         if jtype in _LIMITED and (out["lower"] is None
                                   or out["upper"] is None):
