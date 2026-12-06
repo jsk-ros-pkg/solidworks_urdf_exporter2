@@ -62,11 +62,29 @@ def test_a_dumped_graph_validates_against_the_schema():
 
 
 def test_graph_without_a_version_loads_as_version_1(tmp_path):
+    """...and is brought up to the current one as it loads."""
     path = tmp_path / "graph.json"
     data = json.loads(_graph([]).model_dump_json())
     del data["schema_version"]
     path.write_text(json.dumps(data), encoding="utf-8")
-    assert GraphState.load(str(path)).schema_version == 1
+    assert GraphState.load(str(path)).schema_version == SCHEMA_VERSION
+
+
+@pytest.mark.parametrize("version", [1, 2])
+def test_an_older_graph_gets_urdf_products_of_inertia(tmp_path, version):
+    """Before version 3 the products were SolidWorks' (+int xy dm); they load
+    as URDF's (-int xy dm), once: saved and loaded again they stay."""
+    path = tmp_path / "graph.json"
+    data = json.loads(_graph([]).model_dump_json())
+    data["schema_version"] = version
+    tensor = [1.0, 0.1, 0.2, 2.0, 0.3, 3.0]
+    data["components"][0]["sw_inertia"] = tensor
+    path.write_text(json.dumps(data), encoding="utf-8")
+    graph = GraphState.load(str(path))
+    assert graph.components[0].sw_inertia == [1.0, -0.1, -0.2, 2.0, -0.3, 3.0]
+    graph.save(str(path))
+    again = GraphState.load(str(path))
+    assert again.components[0].sw_inertia == graph.components[0].sw_inertia
 
 
 def test_new_graphs_carry_the_current_version(tmp_path):

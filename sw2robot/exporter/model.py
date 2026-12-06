@@ -565,6 +565,16 @@ def _sw_mass_props(mp):
                 return vals
         return None
 
+    def _axis(k):
+        for name in ("PrincipalAxesOfInertia", "PrincipleAxesOfInertia"):
+            try:
+                vals = [float(x) for x in getattr(mp, name)(k)]
+            except Exception:
+                continue
+            if len(vals) == 3:
+                return vals
+        return None
+
     try:
         mass = safe_prop(mp, "Mass")
         mass = float(mass) if mass is not None else None
@@ -577,6 +587,12 @@ def _sw_mass_props(mp):
     pm = _arr(("PrincipalMomentsOfInertia", "PrincipleMomentsOfInertia"), 3)
     pax = _arr(("PrincipalAxesOfInertia", "PrincipleAxesOfInertia",
                 "IGetPrincipleAxesOfInertia"), 9)
+    if pax is None:
+        # SolidWorks 2024's late binding gives one axis per call
+        # (PrincipleAxesOfInertia(k), k = 0..2), not all nine at once
+        rows = [_axis(k) for k in range(3)]
+        if all(r is not None for r in rows):
+            pax = [x for r in rows for x in r]
     if pm and pax and np.all(np.isfinite(pm)) and np.all(np.isfinite(pax)):
         R = np.asarray(pax, float).reshape(3, 3)  # rows = principal axes (part frame)
         I = R.T @ np.diag(pm) @ R                   # tensor about COM, part axes
@@ -588,8 +604,10 @@ def _sw_mass_props(mp):
     t9 = _arr(("MomentOfInertia", "GetMomentOfInertia"), 9)
     if t9 and np.all(np.isfinite(t9)):
         I = np.asarray(t9, float).reshape(3, 3)
-        inertia6 = (float(I[0, 0]), float(I[0, 1]), float(I[0, 2]),
-                    float(I[1, 1]), float(I[1, 2]), float(I[2, 2]))
+        # SolidWorks' products are +int xy dm, URDF's (and the tensor the
+        # principal path builds) -int xy dm: off the diagonal it is negated
+        inertia6 = (float(I[0, 0]), -float(I[0, 1]), -float(I[0, 2]),
+                    float(I[1, 1]), -float(I[1, 2]), float(I[2, 2]))
         return mass, com, inertia6
     # no usable tensor: keep mass + COM (the mass editor / rescale still use
     # them); the inertia falls back to the mesh estimate downstream
