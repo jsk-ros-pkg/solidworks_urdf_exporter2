@@ -71,6 +71,10 @@ geometry data:
   ``--term``: in the XML streams as text, elsewhere only as a UTF-16
   string of 3 or more characters.
 
+A ``--term`` is masked in the cleaned files' names too, as it is in the
+names ``graph.json`` and the assemblies refer to them by, so a cleaned
+package still finds its meshes and parts.
+
 Verified on SOLIDWORKS 2024 with parts and assemblies of up to 94
 components: masked copies open with the same errors and warnings as the
 originals, rebuild, resolve every component and save again.  The format is
@@ -1176,20 +1180,64 @@ def format_report(report: dict) -> str:
     return "\n".join(lines)
 
 
+def masked_name(rel: str, terms=()) -> str:
+    """``rel`` (a relative path) with each ``terms`` string masked in its
+    folder and file names, as the files' contents and ``graph.json`` name
+    them once cleaned."""
+    parts = rel.replace("\\", "/").split("/")
+    for term in terms:
+        if term:
+            parts = [x.replace(term, MASK * len(term)) for x in parts]
+    return os.path.join(*parts)
+
+
+def _clean_targets(files, args) -> dict:
+    """``{file: cleaned copy's path}``.
+
+    Raises
+    ------
+    ValueError
+        If two files would get one name.
+    """
+    roots = [os.path.abspath(p) for p in args.paths]
+    targets = {}
+    for path in files:
+        if args.in_place:
+            folder, name = os.path.split(path)
+            targets[path] = os.path.join(folder, masked_name(name, args.term))
+        else:
+            base = next((r for r in roots if os.path.abspath(path).startswith(r + os.sep)), None)
+            rel = os.path.relpath(path, base) if base else os.path.basename(path)
+            targets[path] = os.path.join(args.output,
+                                         masked_name(rel, args.term))
+    seen = {}
+    for path, target in targets.items():
+        key = os.path.normcase(os.path.abspath(target))
+        if key in seen:
+            raise ValueError(f"{seen[key]} and {path} would both be "
+                             f"written as {target}")
+        seen[key] = path
+    if args.in_place:
+        for path, target in targets.items():
+            if target != path and os.path.exists(target):
+                raise ValueError(f"{path} would be renamed to {target}, "
+                                 "which exists")
+    return targets
+
+
 def _clean_command(args) -> int:
     files = collect(args.paths)
     if not files:
         print(NOTHING_FOUND, file=sys.stderr)
         return 2
-    roots = [os.path.abspath(p) for p in args.paths]
+    try:
+        targets = _clean_targets(files, args)
+    except ValueError as exc:
+        print(f"NOT CLEANED: {exc}", file=sys.stderr)
+        return 1
     status = 0
     for path in files:
-        if args.in_place:
-            target = path
-        else:
-            base = next((r for r in roots if os.path.abspath(path).startswith(r + os.sep)), None)
-            rel = os.path.relpath(path, base) if base else os.path.basename(path)
-            target = os.path.join(args.output, rel)
+        target = targets[path]
         if _is_graph(path):
             try:
                 with open(path, encoding="utf-8", newline="") as f:
@@ -1201,6 +1249,8 @@ def _clean_command(args) -> int:
             os.makedirs(os.path.dirname(os.path.abspath(target)), exist_ok=True)
             with open(target, "w", encoding="utf-8", newline="") as f:
                 f.write(text)
+            if target != path and args.in_place:
+                os.remove(path)
             left = [x for x in scan_graph(target, args.term) if x.personal]
             print(f"{path} -> {target}: {changed} string(s) masked"
                   + (f", {len(left)} finding(s) left" if left else ""))
@@ -1221,6 +1271,8 @@ def _clean_command(args) -> int:
         os.makedirs(os.path.dirname(os.path.abspath(target)), exist_ok=True)
         with open(target, "wb") as f:
             f.write(cleaned)
+        if target != path and args.in_place:
+            os.remove(path)
         found = (scan_archive(cleaned, args.term) if _is_archive(path)
                  else scan_entries(read_entries(cleaned), args.term))
         left = [f for f in found if f.personal
@@ -1251,7 +1303,7 @@ def main(argv=None):
     where.add_argument("--in-place", action="store_true",
                        help="overwrite the files themselves")
     cln.add_argument("--term", action="append", default=[],
-                     help="also mask this string (repeatable)")
+                     help="also mask this string, in the files and their names (repeatable)")
     cln.add_argument("--keep-custom", action="store_true",
                      help="leave the user-defined properties as they are")
     args = ap.parse_args(argv)
