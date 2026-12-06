@@ -72,3 +72,36 @@ def test_mass_is_kept(built):
 def test_every_member_visual_is_kept(built):
     _plan, _emitted, normal, modules = built
     assert len(modules.findall(".//visual")) == len(normal.findall(".//visual"))
+
+
+@pytest.mark.parametrize("reference", [False, True])
+def test_a_reversed_axis_turns_the_source_limits_around(tmp_path, reference):
+    """A joint axis set against the source joint's keeps the leg's range."""
+    from sw2robot.exporter.state import GraphState
+    from sw2robot.exporter.variant import build_variant, expanded_model
+
+    graph = GraphState.load(str(FIXTURE))
+    expanded = expanded_model(graph, CONFIG)
+    _model, plan = build_variant(graph, CONFIG, "modules", model=expanded)
+    leg = LEGS[0]
+    source = next(j for j in expanded.joints if j.name == plan.promoted[leg])
+    source.lower, source.upper = -0.3, 1.2
+    axis = [-x for x in plan.joints[leg]["axis"]]
+    joint = {"axis": axis}
+    if reference:
+        # the same reversed axis, as a CAD reference axis through the joint
+        F = plan.frames[leg]
+        graph.reference_axes = [type("Axis", (), {
+            "name": "reversed", "document_point": list(F[:3, 3]),
+            "document_direction": list(F[:3, :3] @ np.asarray(axis))})()]
+        joint = {"axis_reference": "reversed"}
+    config = {"variants": {"modules": {"links": {leg: {"joint": joint}}}}}
+    _model, plan = build_variant(graph, config, "modules", model=expanded)
+    out = plan.joints[leg]
+    np.testing.assert_allclose(out["axis"], axis, atol=1e-12)
+    assert (out["lower"], out["upper"]) == (-1.2, 0.3)
+    # a limit the row sets stays as it is; the other still turns around
+    config["variants"]["modules"]["links"][leg]["joint"]["lower"] = -0.5
+    _model, plan = build_variant(graph, config, "modules", model=expanded)
+    assert (plan.joints[leg]["lower"], plan.joints[leg]["upper"]) == (-0.5,
+                                                                      0.3)
