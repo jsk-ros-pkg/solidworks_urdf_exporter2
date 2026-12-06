@@ -2125,6 +2125,7 @@ def _variant_preview(graph, yml_txt, variant="", pkg_dir=None, urdf_rel=None):
     """
     from dataclasses import replace
 
+    from sw2robot.exporter.export import world_link_kwargs
     from sw2robot.exporter.model import safe_name
     from sw2robot.exporter.urdf_writer import render_urdf
     from sw2robot.exporter.variant import (
@@ -2139,7 +2140,10 @@ def _variant_preview(graph, yml_txt, variant="", pkg_dir=None, urdf_rel=None):
 
     cfg = _yaml_config(yml_txt)
     name = _variant_name(cfg, variant)
-    expanded = expanded_model(graph, cfg)
+    # as `build --variant` does: `mirror_limbs:` writes its reflected meshes
+    # into the package (reused while fresh, as the normal build does)
+    meshes_dir = os.path.join(pkg_dir, "meshes") if pkg_dir else None
+    expanded = expanded_model(graph, cfg, meshes_dir=meshes_dir)
     known = [c.link_name for c in expanded.components]
     spec = _editor_variant_spec(cfg, graph, name, known)
     plan = plan_variant(expanded, graph, spec, cfg)
@@ -2152,7 +2156,8 @@ def _variant_preview(graph, yml_txt, variant="", pkg_dir=None, urdf_rel=None):
         try:
             expanded = replace(expanded, ports=variant_ports(
                 expanded, plan, cfg,
-                lambda: quiet_normal_model(graph, cfg)))
+                lambda: quiet_normal_model(graph, cfg,
+                                           meshes_dir=meshes_dir)))
         except ValueError as e:
             plan.issues.append({"severity": "error", "code": "port",
                                 "message": str(e)})
@@ -2172,6 +2177,15 @@ def _variant_preview(graph, yml_txt, variant="", pkg_dir=None, urdf_rel=None):
                       "joint_overrides": cfg.get("joint_names") or {}}
             if cfg.get("density") is not None:
                 kwargs["density"] = float(cfg["density"])
+            try:
+                # the root `build --variant` gives it (`world_link:`)
+                kwargs.update(world_link_kwargs(graph, cfg))
+            except ValueError as e:
+                plan.issues.append({"severity": "error",
+                                    "code": "world_link",
+                                    "message": str(e)})
+                model = None
+        if model is not None and pkg_dir and urdf_rel:
             path = os.path.join(pkg_dir, *str(urdf_rel).split("/"))
             urdf, mass_only = render_urdf(model, path, emitted_names=emitted,
                                           **kwargs)

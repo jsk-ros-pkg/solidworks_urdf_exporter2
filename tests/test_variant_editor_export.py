@@ -50,6 +50,31 @@ def test_export_a_variant_ros2_package(tmp_path):
         assert _zip(base, "ros=2&ack=1").namelist() == normal.namelist()
 
 
+def test_variant_export_and_preview_keep_the_world_root(tmp_path):
+    """`world_link: true` roots the variant at `world`, as `build --variant`
+    does, in the exported package and in the preview the editor loads."""
+    config = yaml.safe_dump({"base": "plate-1", "world_link": True,
+                             "variants": VARIANTS})
+    with _server(tmp_path, make_coordinate_frame_graph(), config) as (base,
+                                                                      _):
+        z = _zip(base, "ros=2&ack=1&variant=servo")
+        robot = ET.fromstring(z.read(
+            "t_servo_description/urdf/t_servo_description.urdf"))
+        children = {j.find("child").get("link") for j in robot.findall("joint")}
+        roots = [ln.get("name") for ln in robot.findall("link")
+                 if ln.get("name") not in children]
+        assert roots == ["world"]
+    # the URDF that **preview robot** loads
+    pkg = tmp_path / "pkg"
+    preview = webserver._variant_preview(
+        make_coordinate_frame_graph(), config, "servo", pkg_dir=str(pkg),
+        urdf_rel="urdf/t.urdf")
+    robot = ET.fromstring(preview["urdf"])
+    assert robot.find("link").get("name") == "world"
+    assert any(j.find("parent").get("link") == "world"
+               for j in robot.findall("joint"))
+
+
 def test_unresolvable_variant_export_lists_the_issues(tmp_path):
     with _server(tmp_path, make_coordinate_frame_graph(), CONFIG) as (base, _):
         for path in ("/api/export/zip", "/api/export/zip/start"):
