@@ -97,7 +97,7 @@ def sensor_packages(tmp_path_factory):
     shutil.copytree(EXAMPLE, pkg, ignore=shutil.ignore_patterns("cad"))
     config = pkg / "jefy.joints.yaml"
     cfg = yaml.safe_load(config.read_text(encoding="utf-8"))
-    cfg["gazebo_sensors"] = SENSORS + [BODY_CONTACT]
+    cfg["gazebo_sensors"] = [*SENSORS, BODY_CONTACT]
     config.write_text(yaml.safe_dump(cfg, sort_keys=False), encoding="utf-8")
     for variant in (None, "modules"):
         build(str(pkg), config_path=str(config), check_geometry=False,
