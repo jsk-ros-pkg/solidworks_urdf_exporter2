@@ -746,8 +746,12 @@ sw2robot.
   such as an STL written from code. It reaches the URDF as a `<material>` and
   every export built from it. A joint config `colors:` entry still wins, and
   a part with neither keeps its mesh's own colours.
-- `schema_version` is 2. A file without it loads as version 1. A file newer
+- `schema_version` is 3. A file without it loads as version 1. A file newer
   than the installed sw2robot is refused.
+- A component's `sw_inertia` is `(ixx, ixy, ixz, iyy, iyz, izz)` about its
+  centre of mass, with URDF's products of inertia (−∫xy dm). Before version
+  3 they were SolidWorks' (+∫xy dm); an older file is turned around as it
+  loads.
 
 ```bash
 python -m sw2robot.exporter.schema --validate output/<robot>/graph.json

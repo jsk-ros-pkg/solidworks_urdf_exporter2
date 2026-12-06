@@ -775,7 +775,7 @@
       "type": "object"
     }
   },
-  "$id": "https://github.com/jsk-ros-pkg/solidworks_urdf_exporter2/graph.schema.v2.json",
+  "$id": "https://github.com/jsk-ros-pkg/solidworks_urdf_exporter2/graph.schema.v3.json",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "description": "The raw CAD graph extracted from the assembly (UI/build independent).",
   "properties": {
@@ -914,7 +914,7 @@
       "type": "string"
     },
     "schema_version": {
-      "default": 2,
+      "default": 3,
       "minimum": 1,
       "title": "Schema Version",
       "type": "integer"
