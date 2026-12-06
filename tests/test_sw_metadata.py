@@ -342,3 +342,35 @@ def test_archive_name_in_a_file_name_is_masked(archive):
     with zipfile.ZipFile(io.BytesIO(cleaned)) as z:
         assert b"alice" not in z.read("NameSetTree.3dxml")
         assert b"C:\\_____\\_____\\____\\___\\______arm.SLDPRT" in z.read("NameSetTree.3dxml")
+
+
+@pytest.mark.parametrize("in_place", [False, True])
+def test_a_term_is_masked_in_file_names_as_graph_json_names_them(
+        tmp_path, archive, in_place):
+    """graph.json's mesh_file loses the term, so the mesh file has to: the
+    cleaned package must still find each mesh."""
+    import json
+
+    pkg = tmp_path / "pkg"
+    (pkg / "meshes").mkdir(parents=True)
+    (pkg / "meshes" / "lid_kx7_2.3dxml").write_bytes(archive)
+    (pkg / "graph.json").write_text(json.dumps(
+        {"components": [{"mesh_file": "meshes\\lid_kx7_2.3dxml"}]}),
+        encoding="utf-8")
+    out = pkg if in_place else tmp_path / "out"
+    where = ["--in-place"] if in_place else ["-o", str(out)]
+    assert m.main(["clean", str(pkg), *where, "--term", "kx7"]) == 0
+    graph = json.loads((out / "graph.json").read_text(encoding="utf-8"))
+    name = graph["components"][0]["mesh_file"].split("\\")[-1]
+    assert name == "lid_____2.3dxml"
+    assert sorted(p.name for p in (out / "meshes").iterdir()) == [name]
+
+
+def test_two_files_one_masked_name_are_refused(tmp_path, archive):
+    pkg = tmp_path / "pkg"
+    pkg.mkdir()
+    (pkg / "a_kx7.3dxml").write_bytes(archive)
+    (pkg / "a____.3dxml").write_bytes(archive)
+    out = tmp_path / "out"
+    assert m.main(["clean", str(pkg), "-o", str(out), "--term", "kx7"]) == 1
+    assert not out.exists()

@@ -398,6 +398,9 @@ paths) and its `meshes/*.3dxml`, whose `<Header><Author>` holds the Windows
 account of whoever exported them. In a `.3dxml` the author, absolute paths and
 `--term` strings are masked in the XML entries; entry names, order, timestamps
 and compression are kept, and the geometry entries are copied byte for byte.
+A `--term` is masked in file names too (`lid_krs_2.3dxml` with `--term krs`
+is written as `lid_____2.3dxml`), as `graph.json` and the assemblies name the
+files once cleaned; two files that would get one name are refused.
 
 **Open the browser editor** on an already-extracted package (no SolidWorks
 needed — a sample is included):
