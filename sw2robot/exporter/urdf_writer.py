@@ -31,7 +31,7 @@ from skrobot.utils.inertia import (
 from .collision import collision_xml_lines
 from .geometry import fmt_urdf_vec, matrix_to_xyz_rpy
 from .inertia import link_inertial
-from .model import safe_name
+from .model import _up_axis_matrix, safe_name
 from .state import package_path
 
 # Fallback inertial when no mesh is available / its volume is unusable.
@@ -248,7 +248,7 @@ def _link_xml(comp, ros_pkg=None, rn=lambda n: n, mesh_dir=None, density=None):
 
 def _world_link_xml(model, rn, name="world", frame=None):
     """A massless root link ``name`` and the fixed joint placing the base link
-    at its assembly pose (metres).
+    at its assembly pose (metres), in a Z-up world when ``up_axis`` is z.
 
     The base LINK frame is not always the base part's own frame
     (``Component.world``): ``root_rpy`` / ``root_xyz`` / ``root_z_offset``,
@@ -271,6 +271,8 @@ def _world_link_xml(model, rn, name="world", frame=None):
     if frame is not None:
         frame = np.asarray(frame, dtype=float).reshape(4, 4)
         pose = np.linalg.inv(frame) @ pose
+    else:
+        pose = np.linalg.inv(_up_axis_matrix(getattr(model, "up_axis", "y"))) @ pose
     xyz, rpy = matrix_to_xyz_rpy(pose)
     root = rn(base.link_name)
     return [
