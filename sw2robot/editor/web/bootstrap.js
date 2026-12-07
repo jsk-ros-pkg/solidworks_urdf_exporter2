@@ -17,11 +17,20 @@ export function markHelper(o) {
   return o;
 }
 
-// brighter than the element defaults (hemi 0.5 / dir PI), which read dark
-// on small machined parts; the directional light FOLLOWS THE CAMERA
-// (SolidWorks-style headlight) so no orbit angle ends up in shadow
-viewer.ambientLight.intensity = 1.2;
-viewer.directionalLight.intensity = Math.PI * 1.1;
+// Lambert diffuse divides irradiance by PI. The neutral hemisphere supplies
+// 0.3 and the camera headlight supplies 0.7 at normal incidence, so a head-on
+// face shows its albedo. At 60 degrees the headlight contributes 0.35.
+function neutralHemisphere() {
+  viewer.ambientLight.color.set(0xffffff);
+  viewer.ambientLight.groundColor.set(0xffffff);
+}
+neutralHemisphere();
+// urdf-viewer recalculates both hemisphere colours on an ambient-color change.
+new MutationObserver(neutralHemisphere).observe(viewer, {
+  attributeFilter: ['ambient-color'],
+});
+viewer.ambientLight.intensity = 0.3 * Math.PI;
+viewer.directionalLight.intensity = 0.7 * Math.PI;
 viewer.directionalLight.castShadow = false;
 function headlight() {
   const dl = viewer.directionalLight;
