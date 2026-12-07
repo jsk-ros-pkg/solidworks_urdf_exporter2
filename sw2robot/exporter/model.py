@@ -4948,9 +4948,8 @@ def capture_deep_worlds(doc):
     EVERY component at every depth (GetComponents(False) returns the
     flattened tree), plus the names of components that are HIDDEN.  Records
     the AS-POSED state, so flexible sub-assembly instances keep their own
-    internal poses; hidden parts (stowed mechanism states, reference
-    bodies) are excluded from the build like SolidWorks excludes them from
-    rendering."""
+    internal poses. The build uses the hidden names to retain joint anchors
+    as frame-only links and omit other hidden components."""
     out, hidden = {}, []
     for c in list(safe_call(doc, "GetComponents", False) or []):
         ct = as_iface(c, "IComponent2")
@@ -4966,8 +4965,7 @@ def capture_deep_worlds(doc):
             continue
         out[name] = [float(x) for x in world.flatten()]
     if hidden:
-        print(f"      {len(hidden)} HIDDEN components recorded "
-              f"(excluded at build, like the SolidWorks render)")
+        print(f"      {len(hidden)} HIDDEN components recorded")
     return out, hidden
 
 
@@ -5439,6 +5437,52 @@ def _sw2urdf_merge_directed(sw2_directed, user_directed):
     return ordered + extra, replaced
 
 
+def _hidden_anchors(graph, names, hidden, use_limit_joints, *, strict=False,
+                    min_radius=None, hardware=None, fasteners=None, turning=()):
+    """Keep hidden parts with a moving mate to a visible part if fixed or grounded,
+    or mated to a different visible part or an already retained hidden anchor."""
+    hidden = hidden & names
+    if not hidden:
+        return set()
+
+    held = set(graph.ground) | {cs.name for cs in graph.components if cs.fixed}
+    neighbors = {name: set() for name in hidden}
+    edges = {}
+    for edge in graph.edges:
+        for a, b in ((edge.a, edge.b), (edge.b, edge.a)):
+            if a in hidden and b in names and a != b:
+                neighbors[a].add(b)
+                if b not in hidden:
+                    edges[a, b] = edge
+
+    visible = names - hidden
+    moving = set()
+    if use_limit_joints:
+        for limit in getattr(graph, "limit_joints", None) or []:
+            for a, b in ((limit.a, limit.b), (limit.b, limit.a)):
+                if a in hidden and b in visible:
+                    moving.add((a, b))
+    for (a, b), edge in edges.items():
+        if (a, b) in moving:
+            continue
+        rec = _edge_rec(edge)
+        if strict:
+            rec["strict"] = True
+            rec["strict_min_radius"] = min_radius
+            _bearing_evidence(rec, frozenset((a, b)), hardware, fasteners, turning)
+        if classify_edge_auto(rec)[0] in _MOVABLE_TYPES:
+            moving.add((a, b))
+
+    anchors = set()
+    while True:
+        supported = visible | anchors
+        added = {a for a, b in moving
+                 if a in held or (neighbors[a] - {b}) & supported}
+        if added <= anchors:
+            return anchors
+        anchors.update(added)
+
+
 def from_graph(graph, exclude=None, expand=None, no_expand=None,
                strict_min_radius_cfg=None,
                force_no_expand=None, use_limit_joints=True,
@@ -5450,14 +5494,17 @@ def from_graph(graph, exclude=None, expand=None, no_expand=None,
     sub-assemblies -- into the slider/hinge on their edge.  ``fasteners``
     is passed to :func:`observed_turning_pairs`."""
     exclude = [e.lower() for e in (exclude or [])]
-    hidden = set(getattr(graph, "hidden", None) or [])
+    included = [cs for cs in graph.components
+                if not _excluded(cs.name, cs.link_name, exclude)]
+    names = {cs.name for cs in included}
+    hidden = names.intersection(getattr(graph, "hidden", None) or [])
+    anchors = _hidden_anchors(graph, names, hidden, use_limit_joints)
     if hidden:
-        print(f"      excluding {len(hidden)} hidden components")
+        print(f"      excluding {len(hidden - anchors)} hidden top-level components, "
+              f"keeping {len(anchors)} as frame-only joint anchors")
     comps = []
-    for cs in graph.components:
-        if _excluded(cs.name, cs.link_name, exclude):
-            continue
-        if cs.name in hidden:
+    for cs in included:
+        if cs.name in hidden and cs.name not in anchors:
             continue
         comps.append(Component(
             name=cs.name, link_name=cs.link_name, part_path=cs.part_path,
@@ -5471,6 +5518,7 @@ def from_graph(graph, exclude=None, expand=None, no_expand=None,
             mass_inherited_from=getattr(cs, "mass_inherited_from", None),
             mass_target=getattr(cs, "mass_target", None),
             mass_only=getattr(cs, "mass_only", False),
+            frame_only=cs.name in anchors,
             configuration=getattr(cs, "configuration", None)))
     names = {c.name for c in comps}
     adjacency = {}
@@ -5791,6 +5839,12 @@ def _expand_one(inst, sub, comps, adjacency, ground, deep=None, hidden=None,
     hardware = _hardware_names(sub, fasteners)
     deep = deep or {}
     hidden = hidden or set()
+    names = {cs.name for cs in sub.components}
+    local_hidden = {name for name in names if f"{inst.name}/{name}" in hidden}
+    anchors = _hidden_anchors(
+        sub, names, local_hidden, use_limit_joints, strict=True,
+        min_radius=min_radius, hardware=hardware, fasteners=fasteners,
+        turning=turning)
     print(f"      expanding sub-assembly '{inst.name}' "
           f"({len(sub.components)} children)")
     used_links = {c.link_name for c in comps}
@@ -5798,7 +5852,7 @@ def _expand_one(inst, sub, comps, adjacency, ground, deep=None, hidden=None,
     flexible = 0
     for cs in sub.components:
         gname = f"{inst.name}/{cs.name}"
-        if gname in hidden:
+        if gname in hidden and cs.name not in anchors:
             continue
         ln = safe_name(f"{inst.link_name}__{cs.link_name}")
         base, i = ln, 1
@@ -5828,6 +5882,7 @@ def _expand_one(inst, sub, comps, adjacency, ground, deep=None, hidden=None,
             sw_mass_overridden=getattr(cs, "sw_mass_overridden", False),
             mass_inherited_from=getattr(cs, "mass_inherited_from", None),
             mass_target=getattr(cs, "mass_target", None),
+            frame_only=cs.name in anchors,
             sub_anchor=bool(cs.fixed) or cs.name in sub.ground))
         if children[-1].sub_anchor:
             children[-1].frame_anchor_of = (inst.name,) + (
@@ -5981,6 +6036,8 @@ def _expand_subassemblies(graph, comps, adjacency, ground,
     empty_noted = set()
 
     def want(inst):
+        if inst.frame_only:
+            return False
         nm = inst.name.lower()
         if any(s in nm for s in no_expand):
             return False
