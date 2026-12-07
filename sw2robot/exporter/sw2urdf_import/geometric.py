@@ -64,7 +64,7 @@ def reconstruct_sw2urdf_config_geometric(components, coordinate_systems,
     }
 
     axis_meta = {}
-    pair_to_axis = {}
+    candidates_by_axis = {}
     for axis in reference_axes or []:
         axis_name = str(_field(axis, "name"))
         line = _axis_line(axis)
@@ -93,31 +93,55 @@ def reconstruct_sw2urdf_config_geometric(components, coordinate_systems,
             _warn("geometric step 1 failed: axis "
                   f"{axis_name!r} matched no mate edge")
             return None
-        # Mirrored limbs make pitch axes COLLINEAR across the robot, so
-        # several component pairs can sit on one line.  The owning pair's
-        # mate geometry lies at the axis feature's own definition point --
-        # rank by that distance and require a clear winner.
-        ranked = sorted(matched_pairs.items(),
-                        key=lambda kv: (kv[1], tuple(sorted(kv[0]))))
-        if len(ranked) > 1 and ranked[1][1] - ranked[0][1] <= tolerance:
-            pairs = [tuple(sorted(kv[0])) for kv in ranked[:2]]
-            _warn("geometric step 1 failed: axis "
-                  f"{axis_name!r} is equidistant to component pairs "
-                  f"{pairs!r}")
-            return None
-
-        pair = ranked[0][0]
-        if pair in pair_to_axis:
-            _warn("geometric step 1 failed: component pair "
-                  f"{tuple(sorted(pair))!r} matched by multiple axes "
-                  f"{pair_to_axis[pair]!r} and {axis_name!r}")
-            return None
-        pair_to_axis[pair] = axis_name
+        candidates_by_axis[axis_name] = sorted(
+            matched_pairs.items(), key=lambda item: item[1])
         axis_meta[axis_name] = {
-            "pair": pair,
             "axis_point": line[0].copy(),
             "axis_direction": line[1].copy(),
         }
+
+    # Assign constrained axes first and keep the two lowest total distances.
+    axis_order = sorted(candidates_by_axis, key=lambda name: len(candidates_by_axis[name]))
+    best_assignment = None
+    best_distance = second_distance = float("inf")
+    assignment = {}
+
+    def search(index, distance):
+        nonlocal best_assignment, best_distance, second_distance
+        if distance >= second_distance:
+            return
+        if index == len(axis_order):
+            if distance < best_distance:
+                second_distance = best_distance
+                best_distance = distance
+                best_assignment = assignment.copy()
+            else:
+                second_distance = distance
+            return
+
+        axis_name = axis_order[index]
+        for pair, pair_distance in candidates_by_axis[axis_name]:
+            if pair not in assignment:
+                assignment[pair] = axis_name
+                search(index + 1, distance + pair_distance)
+                del assignment[pair]
+
+    search(0, 0.0)
+    if best_assignment is None:
+        pair_count = len({pair for candidates in candidates_by_axis.values()
+                          for pair, _distance in candidates})
+        _warn("geometric step 1 failed: the reference axes cannot each get their "
+              f"own component pair ({len(axis_order)} axes, {pair_count} distinct "
+              "pairs matched)")
+        return None
+    if second_distance - best_distance <= tolerance:
+        _warn("geometric step 1 failed: ambiguous axis/pair assignment "
+              f"(two assignments within {tolerance:g} in total distance)")
+        return None
+
+    pair_to_axis = best_assignment
+    for pair, axis_name in pair_to_axis.items():
+        axis_meta[axis_name]["pair"] = pair
 
     link_set = set()
     for pair in pair_to_axis:
@@ -215,6 +239,16 @@ def reconstruct_sw2urdf_config_geometric(components, coordinate_systems,
               f"{len(link_set) - 1} edges, got {len(axis_for_child)}")
         return None
 
+    # A part keeps its instance number only when another copy is also a link of this
+    # tree; a copy that stays out of the tree does not make the names collide.
+    links_by_stem = {}
+    for name in link_set:
+        links_by_stem.setdefault(_component_stem(name), []).append(name)
+
+    def _link_name(name):
+        stem = _component_stem(name)
+        return stem if len(links_by_stem[stem]) == 1 else name
+
     coord_entries = []
     for coord in coordinate_systems or []:
         try:
@@ -261,7 +295,7 @@ def reconstruct_sw2urdf_config_geometric(components, coordinate_systems,
             origin[:3, 3] = axis_point
 
         links[child] = {
-            "link_name": _component_stem(child),
+            "link_name": _link_name(child),
             "origin_name": origin_name,
             "origin": origin,
         }
@@ -276,7 +310,7 @@ def reconstruct_sw2urdf_config_geometric(components, coordinate_systems,
         root_origin[:3, 3] = _component_translation(component_by_name[root])
 
     links[root] = {
-        "link_name": _component_stem(root),
+        "link_name": _link_name(root),
         "origin_name": root_origin_name,
         "origin": root_origin,
     }
