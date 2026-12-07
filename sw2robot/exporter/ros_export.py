@@ -191,19 +191,28 @@ def place_sensor_frames(model, entries, link_overrides=None,
     import numpy as np
 
     from .geometry import matrix_to_xyz_rpy
-    from .model import Port
+    from .model import Port, canonical_link_key, legacy_link_aliases
     from .urdf_writer import _name_maps
 
+    aliases = legacy_link_aliases(model.components) if entries else {}
     out = []
     for entry in entries or []:
         pose = entry.get("pose")
-        if (entry.get("type") not in _FRAMED_SENSOR_TYPES or not pose
-                or _rotation_angle(pose[3:]) <= SENSOR_FRAME_ROTATION_TOLERANCE):
+        needs_frame = (entry.get("type") in _FRAMED_SENSOR_TYPES and pose
+                       and _rotation_angle(pose[3:]) > SENSOR_FRAME_ROTATION_TOLERANCE)
+        ref = entry.get("link")
+        if not needs_frame and ref not in aliases:
             out.append(entry)
             continue
         ports = list(model.ports)
         links, joints = _name_maps(model, ports, link_overrides or {},
                                    joint_overrides or {})
+        if ref in aliases and ref not in links.values():
+            current = canonical_link_key(ref, aliases)
+            entry = dict(entry, link=links[("comp", current)])
+        if not needs_frame:
+            out.append(entry)
+            continue
         carrier = None
         offset = np.eye(4)
         for key, emitted in links.items():

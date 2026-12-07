@@ -31,7 +31,12 @@ from skrobot.utils.inertia import (
 from .collision import collision_xml_lines
 from .geometry import fmt_urdf_vec, matrix_to_xyz_rpy
 from .inertia import link_inertial
-from .model import _up_axis_matrix, safe_name
+from .model import (
+    _up_axis_matrix,
+    canonical_link_overrides,
+    safe_name,
+    unique_name,
+)
 from .state import package_path
 
 # Fallback inertial when no mesh is available / its volume is unusable.
@@ -395,16 +400,10 @@ def _name_maps(model, ports, link_overrides, joint_overrides):
     root_name = getattr(model, "root_link_name", "") or model.base_link
 
     def _unique_safe(items):
-        mapping, used = {}, set()
-        for key, raw in items:
-            base = safe_name(raw)
-            cand, i = base, 1
-            while cand in used:
-                i += 1
-                cand = f"{base}_{i}"
-            mapping[key] = cand
-            used.add(cand)
-        return mapping
+        used = set()
+        return {key: unique_name(safe_name(raw), used) for key, raw in items}
+
+    link_overrides = canonical_link_overrides(model.components, link_overrides)
 
     comp_name_items = [
         (("comp", c.link_name),

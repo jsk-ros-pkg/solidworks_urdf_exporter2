@@ -22,6 +22,7 @@ import re
 from dataclasses import dataclass, field
 
 import numpy as np
+from anyascii import anyascii
 from skrobot.coordinates.math import (
     matrix_relative,
     rotation_translation2matrix,
@@ -64,11 +65,52 @@ SW2URDF_BASE_TIE_TOLERANCE = 1e-5
 
 
 def safe_name(raw):
+    return _ascii_name(anyascii(str(raw)))
+
+
+def legacy_safe_name(raw):
+    """Apply the ASCII-only naming rule used by older exports."""
+    return _ascii_name(raw)
+
+
+def _ascii_name(raw):
     s = re.sub(r"[^0-9A-Za-z_]+", "_", raw)
     s = s.strip("_")
     if not s or s[0].isdigit():
         s = "c_" + s
     return s
+
+
+def unique_name(base, used, *, case_sensitive=True):
+    """Allocate and reserve a name in traversal order.
+
+    Parameters
+    ----------
+    base : str
+        The name to use when it is still free.
+    used : set of str
+        Names (or case-folded names) already taken; the allocated name is
+        added to it.
+    case_sensitive : bool, optional
+        Compare names as written (the default, so ``Arm_1`` and ``arm_1``
+        are distinct link names).  ``False`` compares them case-folded; use
+        it only for names that become file names, which collide on a
+        case-insensitive file system such as Windows'.
+
+    Returns
+    -------
+    str
+        ``base``, or ``base_2``, ``base_3`` ... for the first free one.
+    """
+    def key(name):
+        return name if case_sensitive else name.casefold()
+
+    name, suffix = base, 2
+    while key(name) in used:
+        name = f"{base}_{suffix}"
+        suffix += 1
+    used.add(key(name))
+    return name
 
 
 # Standard-hardware nomenclature, matched (case-insensitively) against BOTH a
@@ -918,11 +960,96 @@ class RobotModel:
     up_axis: str = "y"
 
 
-def _match_component(comps, ref):
+_NOTED_SHADOWED_LEGACY_KEYS = set()
+
+
+def legacy_link_aliases(comps):
+    """Map old ASCII-only link keys of non-ASCII parts to their components.
+
+    Before non-ASCII names were transliterated, ``座標系1-3`` became
+    ``c_1_3``.  Such old keys keep resolving to their part.  Parts named in
+    ASCII have no alias: their link name never changed.
+
+    An old key that is also the current name of another part cannot be an
+    alias -- the current name wins -- and a note says so once, so a config
+    written before the change does not silently land on the other part.
+
+    Parameters
+    ----------
+    comps : list of Component
+        The components, in extraction order (the order old suffixes were
+        allocated in).
+
+    Returns
+    -------
+    dict
+        ``{old key: Component}`` for the unambiguous old keys.
+    """
+    current = {}
+    for c in comps:
+        for name in (c.name, c.link_name):
+            current.setdefault(name, c)
+    used, aliases = set(), {}
+    for comp in comps:
+        old = unique_name(legacy_safe_name(comp.name), used)
+        if old == comp.link_name or str(comp.name).isascii():
+            continue
+        owner = current.get(old)
+        if owner is None:
+            aliases[old] = comp
+        elif owner is not comp:
+            key = (old, comp.name, owner.name)
+            if key not in _NOTED_SHADOWED_LEGACY_KEYS:
+                _NOTED_SHADOWED_LEGACY_KEYS.add(key)
+                print(f"note: '{old}' was the old link name of part "
+                      f"'{comp.name}' (now '{comp.link_name}'), but it is "
+                      f"now the link name of part '{owner.name}'; a config "
+                      f"key '{old}' refers to '{owner.name}'.  Use "
+                      f"'{comp.link_name}' for '{comp.name}'.")
+    return aliases
+
+
+def _note_legacy_link(comp, old):
+    if not isinstance(comp, Component):
+        return
+    noted = getattr(comp, "_noted_legacy_links", None)
+    if noted is None:
+        noted = comp._noted_legacy_links = set()
+    if old not in noted:
+        print(f"note: joints.yaml key '{old}' is the old name of link "
+              f"'{comp.link_name}'; use '{comp.link_name}'")
+        noted.add(old)
+
+
+def canonical_link_key(ref, aliases):
+    comp = aliases.get(ref)
+    if comp is None:
+        return ref
+    _note_legacy_link(comp, ref)
+    return comp.link_name
+
+
+def canonical_link_overrides(comps, overrides):
+    """Resolve old mapping keys, preferring explicitly supplied current keys."""
+    aliases = legacy_link_aliases(comps) if overrides else {}
+    resolved = {}
+    for key, value in overrides.items():
+        current = canonical_link_key(key, aliases)
+        if key == current or current not in overrides:
+            resolved[current] = value
+    return resolved
+
+
+def _match_component(comps, ref, aliases=None):
     """Resolve a config reference (link name, exact or substring) to Name2."""
     for c in comps:
         if c.link_name == ref or c.name == ref:
             return c.name
+    if aliases is None:
+        aliases = legacy_link_aliases(comps)
+    if ref in aliases:
+        _note_legacy_link(aliases[ref], ref)
+        return aliases[ref].name
     for c in comps:
         if ref in c.link_name or ref in c.name:
             return c.name
@@ -948,6 +1075,11 @@ def _collapsed_ref_candidates(comps, ref):
         )
         if raw.startswith(prefs) or safe.startswith(c.link_name + "__"):
             out.append(c.name)
+    if not out:
+        for old, comp in legacy_link_aliases(comps).items():
+            if raw.startswith(old + "__"):
+                _note_legacy_link(comp, old)
+                out.append(comp.name)
     return out
 
 
@@ -1100,12 +1232,12 @@ def _bind_expanded(members, others, adjacency, movable, ref, other_ref):
     return hits[0]
 
 
-def _resolve_row_end(comps, ref):
+def _resolve_row_end(comps, ref, aliases):
     """``(Name2 candidates, expanded)`` for one end of a joint row."""
     members = _expanded_members(comps, ref)
     if members:
         return members, True
-    name = _match_component(comps, ref) or _collapsed_anchor_for(comps, ref)
+    name = _match_component(comps, ref, aliases) or _collapsed_anchor_for(comps, ref)
     return ([name] if name else []), False
 
 
@@ -1161,6 +1293,7 @@ def resolve_directed(comps, joints_cfg, adjacency=None):
     row's other end -- see ``_bind_expanded``.  ``adjacency`` supplies those
     mates; without it such an end resolves by substring, as any other name."""
     out = []
+    aliases = legacy_link_aliases(comps) if joints_cfg else {}
     for j in joints_cfg or []:
         if "parent" in j and "child" in j:
             pa, ca = j["parent"], j["child"]
@@ -1168,15 +1301,15 @@ def resolve_directed(comps, joints_cfg, adjacency=None):
             pa, ca = j["between"][0], j["between"][1]
         else:
             continue
-        np_ = _match_component(comps, pa) or _collapsed_anchor_for(comps, pa)
-        nc = _match_component(comps, ca) or _collapsed_anchor_for(comps, ca)
+        np_ = _match_component(comps, pa, aliases) or _collapsed_anchor_for(comps, pa)
+        nc = _match_component(comps, ca, aliases) or _collapsed_anchor_for(comps, ca)
         if adjacency is not None:
             # a row that states its own axis needs only a mate, not one
             # with an axis
             movable = (j.get("type", "fixed") in _MOVABLE_TYPES
                        and j.get("axis_dir") is None)
-            p_cands, p_exp = _resolve_row_end(comps, pa)
-            c_cands, c_exp = _resolve_row_end(comps, ca)
+            p_cands, p_exp = _resolve_row_end(comps, pa, aliases)
+            c_cands, c_exp = _resolve_row_end(comps, ca, aliases)
             if p_exp:
                 np_ = _bind_expanded(p_cands, c_cands, adjacency, movable,
                                      pa, ca) or np_
@@ -1209,9 +1342,10 @@ def resolve_ports(comps, ports_cfg):
     (+Z = outgoing connector axis); ``name`` (optional, defaults to
     ``dummy_link``, ``dummy_link2`` ...)."""
     out = []
+    aliases = legacy_link_aliases(comps) if ports_cfg else {}
     for i, p in enumerate(ports_cfg or []):
         ref = p.get("parent") or p.get("link")
-        nm = _match_component(comps, ref) if ref else None
+        nm = _match_component(comps, ref, aliases) if ref else None
         parent_link = next((c.link_name for c in comps if c.name == nm), None)
         if parent_link is None:
             print(f"      WARN: port parent '{ref}' did not match a link; "
@@ -1281,10 +1415,8 @@ def _instances(graph):
 def _frame_link_name(cad_name):
     """A URDF link name for a coordinate system named in CAD.
 
-    ``safe_name`` keeps only ASCII, which erases a name written in the CAD
-    UI's own language -- SolidWorks in Japanese names its coordinate systems
-    '座標系1', and that sanitizes to the meaningless 'c_1'.  Keep the trailing
-    number and say what the link IS instead."""
+    Preserve the coordinate-system convention for labels without ASCII
+    letters. For example, the Japanese label '座標系1' becomes 'coord1'."""
     raw = str(cad_name or "")
     if not re.search(r"[A-Za-z]", raw):
         digits = re.sub(r"[^0-9]", "", raw)
@@ -1548,13 +1680,7 @@ def extract_components(doc, exclude=None, progress=None,
             dof = ct.GetRemainingDOFs()[0]
         except Exception:
             dof = None
-        ln = safe_name(name)
-        base = ln
-        i = 1
-        while ln in used:
-            i += 1
-            ln = f"{base}_{i}"
-        used.add(ln)
+        ln = unique_name(safe_name(name), used)
         if progress:
             progress(ln)
         cfg = safe_prop(ct, "ReferencedConfiguration") or None
@@ -2111,6 +2237,11 @@ def choose_base(comps, ground, base_hint=None, adjacency=None):
         for c in comps:        # exact match wins (UI sends full link names)
             if h == c.name.lower() or h == c.link_name.lower():
                 return c
+        # an old ASCII-only key of a non-ASCII part, before any substring match
+        aliases = legacy_link_aliases(comps)
+        if base_hint in aliases:
+            _note_legacy_link(aliases[base_hint], base_hint)
+            return aliases[base_hint]
         # a sub-assembly the normal build keeps whole, expanded here (a build
         # variant's source model): root at the part it is fixed by, so the
         # root frame is the normal build's -- not its first part by name
@@ -6388,13 +6519,19 @@ def apply_link_overrides(comps, config, warn=True):
         if warn:
             print(msg)
 
+    aliases = legacy_link_aliases(comps) if config else {}
+    by_ln = {c.link_name: c for c in comps}
+    by_nm = {c.name: c for c in comps}
+
+    def component(key):
+        current = canonical_link_key(str(key), aliases)
+        return by_ln.get(current) or by_nm.get(current)
+
     if config and config.get("densities"):
         # per-link density overrides (kg/m^3) -- the web editor's material
         # setting; wins over the part's SolidWorks material
-        by_ln = {c.link_name: c for c in comps}
-        by_nm = {c.name: c for c in comps}
         for k, v in config["densities"].items():
-            c = by_ln.get(str(k)) or by_nm.get(str(k))
+            c = component(k)
             if c is not None:
                 c.density = float(v)
                 # explicit density => drive mass from the mesh, not the
@@ -6409,10 +6546,8 @@ def apply_link_overrides(comps, config, warn=True):
         # override: a target mass rescales the inertial to an exact weight, so
         # clear any density override on the same link (mass wins).  Consumed in
         # urdf_writer._inertial_xml via skrobot.utils.inertia.rescale_inertial_to_mass.
-        by_ln = {c.link_name: c for c in comps}
-        by_nm = {c.name: c for c in comps}
         for k, v in config["masses"].items():
-            c = by_ln.get(str(k)) or by_nm.get(str(k))
+            c = component(k)
             if c is not None:
                 try:
                     m = float(v)
@@ -6431,10 +6566,8 @@ def apply_link_overrides(comps, config, warn=True):
         # mass-only links: keep the weight, drop the geometry.  Same name
         # matching as densities (link name or SolidWorks name).  The only-fixed
         # check happens below, once the tree (and so each part's joint) is known.
-        by_ln = {c.link_name: c for c in comps}
-        by_nm = {c.name: c for c in comps}
         for k in config["mass_only"]:
-            c = by_ln.get(str(k)) or by_nm.get(str(k))
+            c = component(k)
             if c is not None:
                 c.mass_only = True
             else:
@@ -6445,10 +6578,8 @@ def apply_link_overrides(comps, config, warn=True):
         # and weight are both fictional -- keep the frame, drop everything else.
         # Same name matching as mass_only; no only-fixed check, a dummy part is
         # just as fictional when it sits on a revolute joint.
-        by_ln = {c.link_name: c for c in comps}
-        by_nm = {c.name: c for c in comps}
         for k in config["frame_only"]:
-            c = by_ln.get(str(k)) or by_nm.get(str(k))
+            c = component(k)
             if c is not None:
                 c.frame_only = True
                 # a frame carries no weight: drop any mass/density override that

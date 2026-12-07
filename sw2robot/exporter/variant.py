@@ -1736,6 +1736,7 @@ def variant_gz_sensors(entries, normal, expanded, plan, model,
         For a sensor whose link the variant splits over several links, or a
         contact sensor whose link has no collision left to report.
     """
+    from .model import canonical_link_key, legacy_link_aliases
     from .urdf_writer import emitted_link_names
 
     if not entries:
@@ -1744,11 +1745,15 @@ def variant_gz_sensors(entries, normal, expanded, plan, model,
               emitted_link_names(normal, link_overrides).items()}
     variant_names = emitted_link_names(model, link_overrides)
     normal_comps = {c.link_name: c for c in normal.components}
+    aliases = legacy_link_aliases(normal.components)
     normal_frames = link_frames(normal)
     out = []
     for entry in entries:
         entry = dict(entry)
-        link = source.get(str(entry.get("link")))
+        ref = str(entry.get("link"))
+        link = source.get(ref)
+        if link is None and ref in aliases:
+            link = canonical_link_key(ref, aliases)
         if link not in normal_comps:
             out.append(entry)           # a frame link, or not the model's
             continue

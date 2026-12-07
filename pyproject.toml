@@ -28,6 +28,7 @@ classifiers = [
     "Topic :: Multimedia :: Graphics :: 3D Modeling",
 ]
 dependencies = [
+    "anyascii",  # transliterate non-ASCII CAD names for readable link/mesh names (ISC)
     "numpy>=2",
     # trimesh core + the backends its [easy] extra pulls, listed EXPLICITLY
     # instead of as `trimesh[easy]` so we can drop exactly ONE of them --
