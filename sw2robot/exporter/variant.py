@@ -361,6 +361,11 @@ def variant_names(config):
     return names
 
 
+# characters a Windows file name cannot hold; a variant's name is part of its
+# URDF's file name, so a name holding one is refused on every platform
+_FILE_NAME_FORBIDDEN = '<>:"/\\|?*'
+
+
 def _package_names(robot_name):
     """The default package names a build of ``robot_name`` writes (ROS,
     Isaac Sim and MuJoCo), lowercased: a case-insensitive file system
@@ -383,7 +388,10 @@ def variant_robot_name(robot_name, name, config=None):
     every character but ASCII letters, digits and ``_``, so ``モジュール``
     would leave ``<robot>`` alone and overwrite the normal robot's packages;
     such a name is refused here, the one place a variant's name becomes a
-    file or package name.
+    file or package name.  So is a name the URDF's file name cannot carry on
+    Windows (:data:`_FILE_NAME_FORBIDDEN`, a control character, a trailing
+    ``.`` or space), on every platform, so a joint config builds the same
+    everywhere; ``&`` and ``'`` are fine, the URDF escapes them.
 
     Parameters
     ----------
@@ -403,16 +411,29 @@ def variant_robot_name(robot_name, name, config=None):
     Raises
     ------
     VariantError
-        When ``name`` holds a path separator, has no ASCII letter or digit,
+        When ``name`` holds a character a Windows file name cannot (a path
+        separator among them) or ends with ``.`` or a space, has no ASCII
+        letter or digit,
         or its packages would take the normal robot's or another variant's
         names.
     """
     name = str(name)
     rule = ("a variant name needs ASCII letters or digits (a-z, 0-9) that "
             "set its package names apart; rename the variant")
-    if "/" in name or "\\" in name:
-        raise VariantError(f"variant {name!r}: a variant name cannot hold "
-                           f"'/' or '\\'; {rule}")
+    bad = sorted({c for c in name
+                  if c in _FILE_NAME_FORBIDDEN or ord(c) < 32})
+    if bad:
+        shown = ", ".join(repr(c) for c in bad)
+        raise VariantError(
+            f"variant {name!r}: a variant name cannot hold {shown}, since "
+            f"it names the file urdf/<robot>_<name>.urdf and a file name "
+            f"(on Windows) cannot hold {_FILE_NAME_FORBIDDEN} or a control "
+            f"character; rename the variant")
+    if name.endswith((".", " ")):
+        raise VariantError(
+            f"variant {name!r}: a variant name cannot end with '.' or ' ', "
+            f"since it names the file urdf/<robot>_<name>.urdf and Windows "
+            f"drops them from a file name; rename the variant")
     stem = f"{robot_name}_{name}"
     own = _package_names(stem)
     clash = own & _package_names(robot_name)

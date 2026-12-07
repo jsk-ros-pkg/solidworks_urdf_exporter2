@@ -246,6 +246,10 @@ def test_variant_named_with_an_ampersand_previews(tmp_path):
             preview = json.loads(r.read())
         with urllib.request.urlopen(base + preview["urdf"]) as r:
             assert ET.fromstring(r.read()).get("name") == "t_servo & limbs"
+        # a name its URDF file could not carry on Windows is refused
+        code, err = _error(f"{base}/api/subassemblies?variant="
+                           + urllib.parse.quote("servo <limbs>"))
+        assert code == 400 and "cannot hold '<', '>'" in err["error"]
 
 
 class _Started(Exception):

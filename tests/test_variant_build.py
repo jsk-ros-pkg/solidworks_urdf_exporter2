@@ -1,5 +1,6 @@
 """``build(..., variant=NAME)`` and ``--variant``: the variant's own URDF and
 packages, written beside the normal build without touching it."""
+import re
 import sys
 import xml.etree.ElementTree as ET
 
@@ -106,18 +107,34 @@ def test_variant_named_without_ascii_keeps_off_the_normal_packages(
     assert not (pkg / "urdf" / "t_モジュール.urdf").exists()
 
 
-def test_variant_named_with_xml_special_characters_builds(pkg):
-    """A variant name is free text: its ``&``, ``<`` and quotes are escaped
-    in ``<robot name>``, and the packages take the sanitised name (#415)."""
-    name = "servo & <limbs> \"x\""
+def test_variant_named_with_an_ampersand_builds(pkg):
+    """A variant name is free text: its ``&`` and ``'`` are escaped in
+    ``<robot name>``, and the packages take the sanitised name (#415)."""
+    name = "servo & limb's"
     cfg = dict(CONFIG, variants={name: CONFIG["variants"]["servo"]})
     (pkg / "t.joints.yaml").write_text(yaml.safe_dump(cfg))
     build(str(pkg), config_path=str(pkg / "t.joints.yaml"), variant=name,
           ros_pkg=True, ros_version=2)
     assert _robot(pkg / "urdf" / f"t_{name}.urdf").get("name") == f"t_{name}"
-    desc = pkg.parent / "t_servo____limbs___x_description"
+    desc = pkg.parent / "t_servo___limb_s_description"
     assert _robot(desc / "urdf" / f"{desc.name}.urdf").get("name") \
         == desc.name
+
+
+@pytest.mark.parametrize("name, shown", [
+    ("servo <limbs>", "'<', '>'"),
+    ('servo "x"', "'\"'"),
+    ("servo: a|b?", "':', '?', '|'"),
+])
+def test_variant_name_a_file_name_cannot_hold_is_refused(pkg, name, shown):
+    """Its URDF is ``urdf/t_<name>.urdf``: a name Windows cannot give a file
+    is refused before anything is written, on every platform (#415)."""
+    cfg = dict(CONFIG, variants={name: CONFIG["variants"]["servo"]})
+    (pkg / "t.joints.yaml").write_text(yaml.safe_dump(cfg))
+    with pytest.raises(VariantError, match=f"cannot hold {re.escape(shown)}, "
+                       "since it names the file"):
+        build(str(pkg), config_path=str(pkg / "t.joints.yaml"), variant=name)
+    assert not (pkg / "urdf").exists()
 
 
 @pytest.mark.parametrize("name, others, message", [
@@ -126,6 +143,7 @@ def test_variant_named_with_xml_special_characters_builds(pkg):
     ("Servo", ["servo"], "like variant 'servo'"),
     ("a-b", ["a_b"], "like variant 'a_b'"),
     ("a/b", [], "cannot hold"),
+    ("ab.", [], "cannot end with"),
 ])
 def test_variant_package_names_must_stay_apart(name, others, message):
     from sw2robot.exporter.variant import variant_robot_name
