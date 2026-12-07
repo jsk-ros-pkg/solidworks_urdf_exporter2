@@ -78,8 +78,27 @@ def _ascii_name(raw):
     return s
 
 
-def unique_name(base, used, *, case_sensitive=False):
-    """Allocate and reserve a name in traversal order."""
+def unique_name(base, used, *, case_sensitive=True):
+    """Allocate and reserve a name in traversal order.
+
+    Parameters
+    ----------
+    base : str
+        The name to use when it is still free.
+    used : set of str
+        Names (or case-folded names) already taken; the allocated name is
+        added to it.
+    case_sensitive : bool, optional
+        Compare names as written (the default, so ``Arm_1`` and ``arm_1``
+        are distinct link names).  ``False`` compares them case-folded; use
+        it only for names that become file names, which collide on a
+        case-insensitive file system such as Windows'.
+
+    Returns
+    -------
+    str
+        ``base``, or ``base_2``, ``base_3`` ... for the first free one.
+    """
     def key(name):
         return name if case_sensitive else name.casefold()
 
@@ -938,14 +957,52 @@ class RobotModel:
     up_axis: str = "y"
 
 
+_NOTED_SHADOWED_LEGACY_KEYS = set()
+
+
 def legacy_link_aliases(comps):
-    """Map unambiguous old link keys to their components."""
-    current = {name for c in comps for name in (c.name, c.link_name)}
+    """Map old ASCII-only link keys of non-ASCII parts to their components.
+
+    Before non-ASCII names were transliterated, ``座標系1-3`` became
+    ``c_1_3``.  Such old keys keep resolving to their part.  Parts named in
+    ASCII have no alias: their link name never changed.
+
+    An old key that is also the current name of another part cannot be an
+    alias -- the current name wins -- and a note says so once, so a config
+    written before the change does not silently land on the other part.
+
+    Parameters
+    ----------
+    comps : list of Component
+        The components, in extraction order (the order old suffixes were
+        allocated in).
+
+    Returns
+    -------
+    dict
+        ``{old key: Component}`` for the unambiguous old keys.
+    """
+    current = {}
+    for c in comps:
+        for name in (c.name, c.link_name):
+            current.setdefault(name, c)
     used, aliases = set(), {}
     for comp in comps:
-        old = unique_name(legacy_safe_name(comp.name), used, case_sensitive=True)
-        if old not in current:
+        old = unique_name(legacy_safe_name(comp.name), used)
+        if old == comp.link_name or str(comp.name).isascii():
+            continue
+        owner = current.get(old)
+        if owner is None:
             aliases[old] = comp
+        elif owner is not comp:
+            key = (old, comp.name, owner.name)
+            if key not in _NOTED_SHADOWED_LEGACY_KEYS:
+                _NOTED_SHADOWED_LEGACY_KEYS.add(key)
+                print(f"note: '{old}' was the old link name of part "
+                      f"'{comp.name}' (now '{comp.link_name}'), but it is "
+                      f"now the link name of part '{owner.name}'; a config "
+                      f"key '{old}' refers to '{owner.name}'.  Use "
+                      f"'{comp.link_name}' for '{comp.name}'.")
     return aliases
 
 
@@ -2173,17 +2230,15 @@ def choose_base(comps, ground, base_hint=None, adjacency=None):
     part is left: a screw mated into many parts is a hub of the mate graph,
     but the robot is not built from it."""
     if base_hint:
-        for c in comps:
-            if base_hint in (c.name, c.link_name):
-                return c
-        aliases = legacy_link_aliases(comps)
-        if base_hint in aliases:
-            _note_legacy_link(aliases[base_hint], base_hint)
-            return aliases[base_hint]
         h = base_hint.lower()
         for c in comps:        # exact match wins (UI sends full link names)
             if h == c.name.lower() or h == c.link_name.lower():
                 return c
+        # an old ASCII-only key of a non-ASCII part, before any substring match
+        aliases = legacy_link_aliases(comps)
+        if base_hint in aliases:
+            _note_legacy_link(aliases[base_hint], base_hint)
+            return aliases[base_hint]
         # a sub-assembly the normal build keeps whole, expanded here (a build
         # variant's source model): root at the part it is fixed by, so the
         # root frame is the normal build's -- not its first part by name

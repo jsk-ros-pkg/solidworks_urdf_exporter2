@@ -33,9 +33,9 @@ frame). ``up_axis: z`` turns SolidWorks Y-up into URDF Z-up; the default
 
 Rename links / joints in the emitted URDF (the web editor writes these when you
 rename in the viewer).  Keyed by the COMPONENT link name / the ``parent__child``
-joint name. Non-ASCII names are transliterated (擋板模組 -> DangBanMoZu),
-clashes get _2, _3, and mesh filenames follow the final link name. Legacy
-c_... keys still work and print a note. The value is the display name::
+joint name; the value is the display name (sanitised on write).  Non-ASCII
+names are transliterated (擋板模組 -> DangBanMoZu) and clashes get _2, _3;
+old c_... keys of non-ASCII parts still work and print a note::
 
     link_names:
       fingertip_back_1: distal          # <link name="distal"> + refs follow

@@ -750,13 +750,6 @@ def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
     if isinstance(config, dict):
         urdf_kwargs["link_overrides"] = config.get("link_names") or {}
         urdf_kwargs["joint_overrides"] = config.get("joint_names") or {}
-        if urdf_kwargs["link_overrides"]:
-            # Excluded and collapsed components still own their extracted meshes.
-            groups = [graph.components, *(sub.components for sub in
-                      (graph.subassemblies or {}).values())]
-            urdf_kwargs["extracted_meshes"] = {
-                comp.mesh_file for group in groups for comp in group
-                if comp.mesh_file}
     urdf_kwargs.update(world_link_kwargs(graph, config, world_link))
     if urdf_kwargs.get("world_link_name"):
         print(f"[build] root link {urdf_kwargs['world_link_name']!r} at the "

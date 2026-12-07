@@ -855,7 +855,9 @@ def export_subgraph_meshes(app, subgraphs, meshes_dir, by_path=None):
     for path in paths:
         scomps, _adj, _ground = subgraphs[path]
         stem = os.path.splitext(os.path.basename(path))[0]
-        prefix = unique_name(safe_name(stem), used)
+        # case-folded: the prefix names mesh files, and Windows file names
+        # ignore case, so `Arm` and `arm` would overwrite each other
+        prefix = unique_name(safe_name(stem), used, case_sensitive=False)
         for sc in scomps:
             p = sc.part_path
             cfg = getattr(sc, "configuration", None)

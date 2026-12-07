@@ -2248,8 +2248,6 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
                 and not job.get("pbr"))
 
     # ---- phase 1: plan conversions, allocating names in tree order -----------
-    from .urdf_writer import SOURCE_MESH_VISUAL_PREFIX
-
     # one job per unique (src, fmt, colour, bake) key; mesh elements sharing a key
     # share its single conversion + output name (so a source reused by N links is
     # loaded + converted once).  Names are allocated here in deterministic tree
@@ -2282,13 +2280,8 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
                     if src is None:
                         errors.append(f"no source mesh for '{base}'")
                         continue
-                    keys = [*_pbr.part_keys(block, link.get("name"), folded), base]
-                    visual_name = block.get("name", "")
-                    if (ctx == "visual"
-                            and visual_name.startswith(SOURCE_MESH_VISUAL_PREFIX)):
-                        source_mesh = visual_name.removeprefix(SOURCE_MESH_VISUAL_PREFIX)
-                        keys.append(os.path.splitext(source_mesh)[0])
-                    override = _first_entry(colors, keys)
+                    keys = _pbr.part_keys(block, link.get("name"), folded)
+                    override = _first_entry(colors, [*keys, base])
                     # without an override, a <visual> takes the colour the
                     # build wrote from graph.json (a part whose mesh has none)
                     color = override or (_material_hex(block)
@@ -2306,7 +2299,7 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
                         pbr = _pbr.resolve(
                             appearance=prov.get("appearance"),
                             material=prov.get("material"),
-                            override=_first_entry(materials, keys))
+                            override=_first_entry(materials, [*keys, base]))
                     pkey = None if pbr is None else (
                         pbr["metallic"], pbr["roughness"], pbr["preset"])
                     key = (os.path.abspath(src), fmt, color, tkey, pkey)

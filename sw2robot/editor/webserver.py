@@ -1371,6 +1371,9 @@ def _link_names_inverse(yml_txt, pkg_dir=None, *, joint_entries=False):
         return inv
     aliases = {old: comp.link_name
                for old, comp in legacy_link_aliases(graph.components).items()}
+    if not aliases:
+        # no non-ASCII part had an old key: nothing to translate
+        return inv
     current = {name: c.link_name for c in graph.components
                for name in (c.name, c.link_name)}
     current.update(aliases)
@@ -6725,10 +6728,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 cur = _urdf_names(cls.pkg_dir, cls.urdf_rel, tag)
                 if old not in cur:
                     return self._send_json({"error": f"no {kind} '{old}'"}, 400)
-                names = set(cur) - {old}
-                clashes = (new.casefold() in {name.casefold() for name in names}
-                           if kind == "link" else new in names)
-                if not reset and clashes:
+                if not reset and new in cur and new != old:
                     return self._send_json(
                         {"error": f"'{new}' already names another {kind}"}, 400)
                 if old == new:
