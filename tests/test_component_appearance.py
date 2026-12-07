@@ -148,8 +148,10 @@ def _green_mesh(path):
 
 
 def _dae_colours(data):
+    """The diffuse colours of a COLLADA file as 0..255 RGB triples."""
     return {tuple(round(float(x) * 255) for x in c.split()[:3])
-            for c in re.findall(r"<color[^>]*>([^<]+)</color>", data.decode())}
+            for c in re.findall(r"<diffuse>\s*<color[^>]*>([^<]+)</color>",
+                                data.decode())}
 
 
 def test_override_reaches_urdf_material_and_visual_mesh(assembly, tmp_path):
@@ -159,9 +161,9 @@ def test_override_reaches_urdf_material_and_visual_mesh(assembly, tmp_path):
     comps = model.extract_components(assembly)
     pkg = tmp_path / "cart"
     (pkg / "meshes").mkdir(parents=True)
-    _green_mesh(str(pkg / "meshes" / "cart.ply"))
+    _green_mesh(str(pkg / "meshes" / "cart.glb"))
     for c in comps:
-        c.mesh_file = "meshes/cart.ply"          # one mesh per part file
+        c.mesh_file = "meshes/cart.glb"          # one mesh per part file
     graph = model.to_graph_state(comps, {}, {"cart-1"}, "cart", "cart.SLDASM")
     graph.save(str(pkg / "graph.json"))
 
@@ -189,3 +191,75 @@ def test_override_reaches_urdf_material_and_visual_mesh(assembly, tmp_path):
     green = _dae_colours(by_arc[os.path.basename(visual[plain])])
     assert blue == {OVERRIDE_BLUE}
     assert green == {PART_GREEN}
+
+
+class _SubAssembly(_Component):
+    """A sub-assembly instance in the top assembly."""
+
+    def __init__(self, name, sub_doc, override=None):
+        super().__init__(name, sub_doc, (0.0, 0.0, 0.0), override=override)
+
+    def GetPathName(self):
+        return r"C:\cad\rack.SLDASM"
+
+
+def _subgraph_children(outer_override):
+    part = _PartDoc()
+    sub_doc = _AssemblyDoc([
+        _Component("cart-1", part, (0.0, 0.0, 0.0)),
+        _Component("cart-2", part, (1.0, 0.0, 0.0), override=OVERRIDE_BLUE),
+    ])
+    top = _AssemblyDoc([_SubAssembly("rack-1", sub_doc, outer_override)])
+    comps = model.extract_components(top)
+    subgraphs = model.extract_subgraphs(top, comps)
+    (children, _adj, _ground), = subgraphs.values()
+    return {c.name: c.color for c in children}
+
+
+def test_override_inside_a_sub_assembly_reaches_its_child(assembly):
+    colors = _subgraph_children(outer_override=None)
+
+    np.testing.assert_allclose(colors["cart-2"], _rgba(OVERRIDE_BLUE),
+                               atol=1e-6)
+    assert colors["cart-1"] is None
+
+
+def test_an_outer_override_wins_over_the_childrens(assembly):
+    red = (200, 30, 30)
+    colors = _subgraph_children(outer_override=red)
+
+    for name in ("cart-1", "cart-2"):
+        np.testing.assert_allclose(colors[name], _rgba(red), atol=1e-6)
+
+
+def test_composed_sub_assembly_mesh_paints_overridden_children(
+        assembly, monkeypatch, tmp_path):
+    from sw2robot.exporter import mesh
+
+    def fake_save(_doc, out):
+        box = trimesh.creation.box((10.0, 10.0, 10.0))       # mm
+        box.visual.face_colors = np.tile([*PART_GREEN, 255],
+                                         (len(box.faces), 1))
+        box.export(out, file_type="glb")
+        return True
+
+    real_load = trimesh.load
+    monkeypatch.setattr(mesh, "_save_3dxml", fake_save)
+    monkeypatch.setattr(trimesh, "load",
+                        lambda f, **kw: real_load(f, file_type="glb"))
+    sub_doc = _AssemblyDoc([
+        _Component("cart-1", _PartDoc(), (0.0, 0.0, 0.0)),
+        _Component("cart-2", _PartDoc(), (1.0, 0.0, 0.0),
+                   override=OVERRIDE_BLUE),
+    ])
+    out = str(tmp_path / "rack.glb")
+
+    assert mesh._compose_from_parts(None, sub_doc, r"C:\cad\rack.SLDASM", out)
+
+    merged = real_load(out, file_type="glb")
+    merged = merged.to_mesh() if isinstance(merged, trimesh.Scene) else merged
+    visual = merged.visual
+    if visual.kind == "texture":
+        visual = visual.to_color()
+    colours = {tuple(int(v) for v in c[:3]) for c in visual.face_colors}
+    assert colours == {PART_GREEN, OVERRIDE_BLUE}
