@@ -304,13 +304,47 @@ def _declared_counts(path):
             for ch in e:
                 if tag(ch) == "IsAggregatedBy":
                     with_geometry.add(ch.text)
-    instances = 0
+    # An Instance3D element is written once under its parent reference, but a
+    # sub-assembly instanced k times repeats every placement inside it k
+    # times -- and the loader yields one node per EXPANDED placement.  So walk
+    # the instance tree down from the root and count leaves, not elements.
+    children = {}
+    instanced = set()
+    root_id = None
     for e in root.iter():
-        if tag(e) == "Instance3D":
+        t = tag(e)
+        if t == "ProductStructure":
+            root_id = e.get("root") or root_id
+        elif t == "Instance3D":
+            parent = child = None
             for ch in e:
-                if tag(ch) == "IsInstanceOf" and ch.text in with_geometry:
-                    instances += 1
-    return len(with_geometry), instances
+                if tag(ch) == "IsAggregatedBy":
+                    parent = ch.text
+                elif tag(ch) == "IsInstanceOf":
+                    child = ch.text
+            if child is not None:
+                children.setdefault(parent, []).append(child)
+                instanced.add(child)
+    if root_id is not None:
+        # an Instance3D with no parent recorded hangs off the root
+        children.setdefault(root_id, []).extend(children.pop(None, []))
+        roots = [root_id]
+    else:
+        roots = [r for r in children if r not in instanced]
+
+    placements = {}
+
+    def leaves(ref, seen=()):
+        if ref in placements:
+            return placements[ref]
+        if ref in seen:                 # a malformed, cyclic tree
+            return 0
+        n = sum((c in with_geometry) + leaves(c, seen + (ref,))
+                for c in children.get(ref, ()))
+        placements[ref] = n
+        return n
+
+    return len(with_geometry), sum(leaves(r) for r in roots)
 
 
 def verify_mesh(path):
