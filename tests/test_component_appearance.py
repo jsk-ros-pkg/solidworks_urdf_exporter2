@@ -203,6 +203,30 @@ class _SubAssembly(_Component):
         return r"C:\cad\rack.SLDASM"
 
 
+def test_repeated_subassemblies_keep_their_own_overrides(assembly):
+    green, blue = (48, 165, 84), (44, 97, 185)
+    sub_doc = _AssemblyDoc([_Component("cart-1", _PartDoc(), (0, 0, 0))])
+    top = _AssemblyDoc([
+        _SubAssembly("rack-1", sub_doc, green),
+        _SubAssembly("rack-2", sub_doc, blue),
+        _SubAssembly("rack-3", sub_doc),
+    ])
+    comps = model.extract_components(top)
+    graph = model.to_graph_state(
+        comps, {}, set(), "rack", "rack.SLDASM",
+        subassemblies=model.extract_subgraphs(top, comps),
+    )
+    children, _, _ = model._expand_subassemblies(
+        graph, comps, {}, set(), expand=["rack"])
+    colors = {child.name: child.color for child in children}
+
+    assert colors == {
+        "rack-1/cart-1": _rgba(green),
+        "rack-2/cart-1": _rgba(blue),
+        "rack-3/cart-1": None,
+    }
+
+
 def _subgraph_children(outer_override):
     part = _PartDoc()
     sub_doc = _AssemblyDoc([
