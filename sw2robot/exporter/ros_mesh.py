@@ -197,6 +197,9 @@ def _decode_mesh_metres(src):
     if loaded is None:
         loaded = trimesh.load(src)
     if isinstance(loaded, trimesh.Scene):
+        if len(loaded.geometry) > 1:
+            # before they are joined: see restore_glb_face_colors
+            _pbr.restore_glb_face_colors(loaded)
         # to_geometry() is trimesh's current single-mesh flatten; fall back to
         # the older dump() on versions that predate it
         if hasattr(loaded, "to_geometry"):
@@ -399,7 +402,7 @@ def _mesh_to_glb_bytes(src, color=None, transform=None, mesh=None, pbr=None):
     if pbr:
         return _pbr.glb_with_materials(m, pbr["metallic"], pbr["roughness"],
                                        name=pbr.get("preset"))
-    return m.export(file_type="glb")
+    return _pbr.mesh_to_glb(m)
 
 
 def _obj_num(value, digits):

@@ -3,7 +3,7 @@ import logging
 import os
 import threading
 
-from ..._cached_file import make_keyed
+from ..._cached_file import make_keyed, write_bytes
 
 logger = logging.getLogger(__name__)
 
@@ -49,10 +49,12 @@ def _convert_3dxml_to_glb(src, made=None):
     def write(tmp):
         print(f"[sw2robot.web] converting {os.path.basename(src)} -> glb ...")
         import trimesh
+
+        from sw2robot.exporter.pbr import mesh_to_glb
         mesh = _to_single_mesh(trimesh.load(src))
         mesh.apply_scale(0.001)
         mesh.units = "meter"
-        mesh.export(tmp, file_type="glb")
+        write_bytes(tmp, mesh_to_glb(mesh))
         if made is not None:
             made.append(src)
 

@@ -286,6 +286,7 @@ def mirror_mesh_file(src_path, dst_path, signs):
     from sw2robot._cached_file import make_once, write_bytes
 
     from .mesh import _cache_is_fresh
+    from .pbr import mesh_to_glb
     from .ros_mesh import _load_mesh_metres
 
     if _cache_is_fresh(dst_path, src_path):
@@ -306,7 +307,7 @@ def mirror_mesh_file(src_path, dst_path, signs):
     # put in place whole: another build (the editor's, a variant's) may read
     # the file while this one writes it
     return make_once(
-        dst_path, lambda tmp: write_bytes(tmp, mesh.export(file_type="glb")),
+        dst_path, lambda tmp: write_bytes(tmp, mesh_to_glb(mesh)),
         fresh=lambda p: _cache_is_fresh(p, src_path))
 
 
