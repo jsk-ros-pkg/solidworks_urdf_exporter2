@@ -4370,10 +4370,8 @@ def _document_features(doc):
     return out
 
 
-def _sw2urdf_attribute_payload_xml(feature):
+def _sw2urdf_attribute_payload_xml(attribute):
     """Best-effort extraction of the SW2URDF attribute payload XML."""
-    specific = safe_call(feature, "GetSpecificFeature2")
-    attribute = as_iface(specific, "IAttribute")
     parameter_obj = safe_call(attribute, "GetParameter", "data")
     parameter = as_iface(parameter_obj, "IParameter")
     value = safe_call(parameter, "GetStringValue")
@@ -4387,22 +4385,52 @@ def _sw2urdf_attribute_payload_xml(feature):
         return None
 
 
-def extract_sw2urdf_attribute(doc):
-    """Return ``(marker, payload_xml)`` for the SW2URDF attribute feature.
+# The SW2URDF attribute names, in the order the add-in looks them up
+# (ConfigurationSerialization.cs).
+_SW2URDF_ATTRIBUTE_NAMES = (
+    "URDF Export Configuration (v1.4)",
+    "URDF Export Configuration (v1.3)",
+    "URDF Export Configuration",
+)
 
-    ``(None, None)`` when the document carries no ``URDF Export
-    Configuration`` feature.  Kept separate from the frame readers so the
-    frame-refresh path can update the marker without going through them.
+
+def _find_sw2urdf_attribute(features):
+    """Return ``(marker, payload_xml)`` for the attribute the add-in reads.
+
+    Like the add-in, only ``Attribute`` features are looked at and they are
+    matched by the attribute's own name, not the feature's: the add-in's
+    feature-tree folder carries the attribute name, and the attribute feature
+    itself need not.  An assembly can keep several of these attributes (the
+    add-in leaves the old entry when it saves in a newer format); the first
+    name found in ``_SW2URDF_ATTRIBUTE_NAMES`` order wins.
     """
-    for fi in _document_features(doc):
-        name = str(safe_prop(fi, "Name") or "")
-        if name.startswith("URDF Export Configuration"):
-            payload = _sw2urdf_attribute_payload_xml(fi)
+    found = {}
+    for fi in features:
+        if safe_call(fi, "GetTypeName2") != "Attribute":
+            continue
+        attribute = as_iface(
+            safe_call(fi, "GetSpecificFeature2"), "IAttribute")
+        name = str(safe_call(attribute, "GetName") or "")
+        if name in _SW2URDF_ATTRIBUTE_NAMES:
+            found.setdefault(name, attribute)
+    for name in _SW2URDF_ATTRIBUTE_NAMES:
+        if name in found:
+            payload = _sw2urdf_attribute_payload_xml(found[name])
             if payload is None:
                 print("      WARN: SW2URDF marker found but attribute payload "
                       "could not be read")
             return name, payload
     return None, None
+
+
+def extract_sw2urdf_attribute(doc):
+    """Return ``(marker, payload_xml)`` for the SW2URDF attribute feature.
+
+    ``(None, None)`` when the document carries no ``URDF Export
+    Configuration`` attribute.  Kept separate from the frame readers so the
+    frame-refresh path can update the marker without going through them.
+    """
+    return _find_sw2urdf_attribute(_document_features(doc))
 
 
 def resolve_sw2urdf_pids(doc, payload_xml):
@@ -4476,21 +4504,13 @@ def extract_reference_geometry(doc):
     """
     coordinate_systems = []
     reference_axes = []
-    sw2urdf_marker = None
-    sw2urdf_config_xml = None
+    features = _document_features(doc)
+    sw2urdf_marker, sw2urdf_config_xml = _find_sw2urdf_attribute(features)
 
     extension = as_iface(
         safe_prop(doc, "Extension"), "IModelDocExtension")
-    for fi in _document_features(doc):
+    for fi in features:
         name = str(safe_prop(fi, "Name") or "")
-        if (sw2urdf_marker is None and
-                name.startswith("URDF Export Configuration")):
-            sw2urdf_marker = name
-            sw2urdf_config_xml = _sw2urdf_attribute_payload_xml(fi)
-            if sw2urdf_config_xml is None:
-                print("      WARN: SW2URDF marker found but attribute payload "
-                      "could not be read")
-
         kind = safe_call(fi, "GetTypeName2")
         if kind == "CoordSys":
             data = None
