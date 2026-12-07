@@ -135,7 +135,7 @@ class GraphBuilder:
         if name in self._parts:
             raise ValueError(f"part {name!r} already added")
         link = safe_name(name)
-        if any(p["link"] == link for p in self._parts.values()):
+        if any(p["link"].casefold() == link.casefold() for p in self._parts.values()):
             raise ValueError(f"part {name!r} sanitises to link {link!r}, "
                              "which another part already uses")
         if mass is not None and density is not None:

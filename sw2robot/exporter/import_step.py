@@ -44,7 +44,7 @@ import numpy as np
 
 from .. import __version__
 from .inertia import MM_TO_M
-from .model import safe_name
+from .model import safe_name, unique_name
 from .state import ComponentState, GraphState, MateEdge, MateGeo, SourceInfo
 
 GRAPH_FILE = "graph.json"
@@ -525,12 +525,7 @@ def import_step(step_path, out_dir=None, robot_name=None, verbose=False):
     for (_, _, solid, world_mm), part in zip(leaves, identity):
         counts[part] = counts.get(part, 0) + 1
         name = f"{part}-{counts[part]}"
-        link = safe_name(name)
-        suffix = 2
-        while link in links:
-            link = f"{safe_name(name)}_{suffix}"
-            suffix += 1
-        links.add(link)
+        link = unique_name(safe_name(name), links)
         mesh_mm = _tessellate(solid)
         contact[name] = _fcl_object(mesh_mm)
         # The mesh is written in metres in the component's own frame (its

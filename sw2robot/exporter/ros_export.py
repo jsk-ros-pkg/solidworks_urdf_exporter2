@@ -191,19 +191,28 @@ def place_sensor_frames(model, entries, link_overrides=None,
     import numpy as np
 
     from .geometry import matrix_to_xyz_rpy
-    from .model import Port
+    from .model import Port, canonical_link_key, legacy_link_aliases
     from .urdf_writer import _name_maps
 
+    aliases = legacy_link_aliases(model.components) if entries else {}
     out = []
     for entry in entries or []:
         pose = entry.get("pose")
-        if (entry.get("type") not in _FRAMED_SENSOR_TYPES or not pose
-                or _rotation_angle(pose[3:]) <= SENSOR_FRAME_ROTATION_TOLERANCE):
+        needs_frame = (entry.get("type") in _FRAMED_SENSOR_TYPES and pose
+                       and _rotation_angle(pose[3:]) > SENSOR_FRAME_ROTATION_TOLERANCE)
+        ref = entry.get("link")
+        if not needs_frame and ref not in aliases:
             out.append(entry)
             continue
         ports = list(model.ports)
         links, joints = _name_maps(model, ports, link_overrides or {},
                                    joint_overrides or {})
+        if ref in aliases and ref not in links.values():
+            current = canonical_link_key(ref, aliases)
+            entry = dict(entry, link=links[("comp", current)])
+        if not needs_frame:
+            out.append(entry)
+            continue
         carrier = None
         offset = np.eye(4)
         for key, emitted in links.items():
@@ -2139,6 +2148,8 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
                 and not job.get("pbr"))
 
     # ---- phase 1: plan conversions, allocating names in tree order -----------
+    from .urdf_writer import SOURCE_MESH_VISUAL_PREFIX
+
     # one job per unique (src, fmt, colour, bake) key; mesh elements sharing a key
     # share its single conversion + output name (so a source reused by N links is
     # loaded + converted once).  Names are allocated here in deterministic tree
@@ -2171,8 +2182,13 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
                     if src is None:
                         errors.append(f"no source mesh for '{base}'")
                         continue
-                    keys = _pbr.part_keys(block, link.get("name"), folded)
-                    override = _first_entry(colors, [*keys, base])
+                    keys = [*_pbr.part_keys(block, link.get("name"), folded), base]
+                    visual_name = block.get("name", "")
+                    if (ctx == "visual"
+                            and visual_name.startswith(SOURCE_MESH_VISUAL_PREFIX)):
+                        source_mesh = visual_name.removeprefix(SOURCE_MESH_VISUAL_PREFIX)
+                        keys.append(os.path.splitext(source_mesh)[0])
+                    override = _first_entry(colors, keys)
                     # without an override, a <visual> takes the colour the
                     # build wrote from graph.json (a part whose mesh has none)
                     color = override or (_material_hex(block)
@@ -2190,7 +2206,7 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
                         pbr = _pbr.resolve(
                             appearance=prov.get("appearance"),
                             material=prov.get("material"),
-                            override=_first_entry(materials, [*keys, base]))
+                            override=_first_entry(materials, keys))
                     pkey = None if pbr is None else (
                         pbr["metallic"], pbr["roughness"], pbr["preset"])
                     key = (os.path.abspath(src), fmt, color, tkey, pkey)

@@ -138,6 +138,8 @@ def warn_dropped_geometry(pkg_dir, urdf_path, graph, tol_mm=0.1, min_frac=0.15,
         from skrobot.models.urdf import RobotModelFromURDF
     except Exception:
         return []
+    from .urdf_writer import SOURCE_MESH_VISUAL_PREFIX
+
     # strip visuals so skrobot loads even with .3dxml refs, then FK link frames
     tree = ET.parse(urdf_path)
     root = tree.getroot()
@@ -155,7 +157,12 @@ def warn_dropped_geometry(pkg_dir, urdf_path, graph, tol_mm=0.1, min_frac=0.15,
             fn = os.path.basename(me.get("filename") or "")
             verts = _verts(os.path.join(meshes_dir, fn))
             if verts is not None:
-                items.append((verts, _origin_mat(vis.find("origin")), fn))
+                # Copied meshes carry the extract basename in the visual name.
+                # This survives moving the visual to another link when merging.
+                name = vis.get("name", "")
+                source = (name.removeprefix(SOURCE_MESH_VISUAL_PREFIX)
+                          if name.startswith(SOURCE_MESH_VISUAL_PREFIX) else fn)
+                items.append((verts, _origin_mat(vis.find("origin")), source))
         if items:
             link_mesh[link.get("name")] = items
     for link in root.findall("link"):
@@ -184,9 +191,8 @@ def warn_dropped_geometry(pkg_dir, urdf_path, graph, tol_mm=0.1, min_frac=0.15,
     def _san(s):
         return _re.sub(r"[^a-z0-9]", "", s.lower())
     dwld = graph.get("deep_worlds") or {}
-    # Which part a visual draws: the URDF names each visual's mesh after the
-    # part (or kept sub-assembly) it came from, so a file no other part uses
-    # names it, whatever the link is called.  A renamed link, a part lumped
+    # Which part a visual draws: its original mesh identifies the part
+    # (or kept sub-assembly) it came from when no other part uses that file.  A renamed link, a part lumped
     # into another part's link and a `mirror_limbs:` copy (drawn from its own
     # __mirrored file) cannot mislead that.  Identical parts share one file;
     # among those, the link's name still picks the part, when it picks one

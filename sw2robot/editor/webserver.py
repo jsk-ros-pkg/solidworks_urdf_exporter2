@@ -1300,7 +1300,7 @@ def _names_inverse(yml_txt, mapkey):
     return {disp: key for key, disp in m.items() if disp}
 
 
-def _link_names_inverse(yml_txt):
+def _link_names_inverse(yml_txt, pkg_dir=None, *, joint_entries=False):
     inv = _names_inverse(yml_txt, "link_names")
     import yaml as _yaml
     try:
@@ -1311,6 +1311,39 @@ def _link_names_inverse(yml_txt):
     root_name = cfg.get("root_link_name", "base_link")
     if base and root_name:
         inv[root_name] = base
+    if not pkg_dir:
+        return inv
+
+    from sw2robot.exporter.model import legacy_link_aliases
+    from sw2robot.exporter.state import GraphState
+
+    try:
+        graph = GraphState.load(os.path.join(pkg_dir, "graph.json"))
+    except (OSError, ValueError):
+        return inv
+    aliases = {old: comp.link_name
+               for old, comp in legacy_link_aliases(graph.components).items()}
+    current = {name: c.link_name for c in graph.components
+               for name in (c.name, c.link_name)}
+    current.update(aliases)
+    explicit = cfg.get("link_names") or {}
+    inv = {display: current.get(key, key) for display, key in inv.items()
+           if key not in aliases or aliases[key] not in explicit
+           or display == root_name}
+    for old, key in aliases.items():
+        inv.setdefault(old, key)
+
+    if joint_entries:
+        # Line-based joint edits need the spelling already used by the entry.
+        stored = {}
+        for entry in cfg.get("joints") or []:
+            between = entry.get("between") or []
+            child = entry.get("child") or (between[1] if len(between) == 2 else None)
+            if child in current:
+                stored[current[child]] = child
+        inv = {display: stored.get(key, key) for display, key in inv.items()}
+        for key, child in stored.items():
+            inv.setdefault(key, child)
     return inv
 
 
@@ -3069,7 +3102,7 @@ def _flip_joint_in_yaml(txt, child, joint_names):
     return "\n".join(lines), True
 
 
-def _flip_in_package_yaml(yml_txt, urdf_txt, joint_name):
+def _flip_in_package_yaml(yml_txt, urdf_txt, joint_name, pkg_dir=None):
     """joints.yaml text with the movable joint ``joint_name`` of the served
     URDF flipped (see :func:`_flip_joint_in_yaml`); unchanged for a fixed
     joint or one the URDF does not have.  Raises ValueError for a movable
@@ -3084,7 +3117,8 @@ def _flip_in_package_yaml(yml_txt, urdf_txt, joint_name):
     if not cm or not tm or tm.group(1) not in ("revolute", "continuous",
                                                 "prismatic"):
         return yml_txt
-    child = _link_names_inverse(yml_txt).get(cm.group(1), cm.group(1))
+    child = _link_names_inverse(yml_txt, pkg_dir, joint_entries=True).get(
+        cm.group(1), cm.group(1))
     key = _names_inverse(yml_txt, "joint_names").get(joint_name, joint_name)
     new_txt, applied = _flip_joint_in_yaml(yml_txt, child, {joint_name, key})
     if not applied:
@@ -4855,7 +4889,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 # renamed links included -- so the mass editor lists them all, not
                 # just top-level graph components.  Resolve each display name back
                 # through the rename map to its graph component for material etc.
-                inv = _link_names_inverse(yml_txt)     # display name -> component key
+                inv = _link_names_inverse(yml_txt, cls.pkg_dir)
                 # links exported as a bare frame (no shape, no weight)
                 frame_only = _read_frame_only(cls.pkg_dir, cls.urdf_rel)
                 mirror_sources = _link_mirror_sources(cls.pkg_dir, cls.urdf_rel)
@@ -5523,7 +5557,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                         {"error": "joints.yaml not found"}, 400)
                 with open(yml, encoding="utf-8") as f:
                     txt = f.read()
-                linv = _link_names_inverse(txt)   # display -> component
+                linv = _link_names_inverse(txt, cls.pkg_dir, joint_entries=True)
                 applied, missed = [], []
                 changed_yaml = False
                 for lm in limits:
@@ -5568,7 +5602,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                         {"error": "joints.yaml not found"}, 400)
                 with open(yml, encoding="utf-8") as f:
                     txt = f.read()
-                linv = _link_names_inverse(txt)   # display -> component
+                linv = _link_names_inverse(txt, cls.pkg_dir, joint_entries=True)
                 applied, missed = [], []
                 changed_yaml = False
                 for it in items:
@@ -5617,7 +5651,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 if ytxt is not None:
                     try:
                         for jn in names:
-                            new_ytxt = _flip_in_package_yaml(new_ytxt, utxt, jn)
+                            new_ytxt = _flip_in_package_yaml(new_ytxt, utxt, jn, cls.pkg_dir)
                     except Exception as e:
                         return self._send_json(
                             {"error": f"flip failed: {e}"}, 500)
@@ -5666,7 +5700,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 from . import core
                 with open(yml, encoding="utf-8") as f:
                     txt = f.read()
-                linv = _link_names_inverse(txt)   # display -> component
+                linv = _link_names_inverse(txt, cls.pkg_dir, joint_entries=True)
                 applied, missed = [], []
                 # "mass_only" is a front-end-only joint type: it maps to a fixed
                 # joint PLUS the child component on the `mass_only:` list (weight
@@ -5727,7 +5761,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                                   f"this package once"}, 400)
                 with open(yml, encoding="utf-8") as f:
                     txt = f.read()
-                linv = _link_names_inverse(txt)   # display -> component
+                linv = _link_names_inverse(txt, cls.pkg_dir, joint_entries=True)
                 applied, missed = [], []
                 changed_yaml = False
                 for ch in changes:
@@ -5849,7 +5883,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 with open(yml, encoding="utf-8") as f:
                     txt = f.read()
                 # a renamed link comes back as its display name -> component
-                new_root = _link_names_inverse(txt).get(new_root, new_root)
+                inv = _link_names_inverse(txt, cls.pkg_dir, joint_entries=True)
+                new_root = inv.get(new_root, new_root)
                 # a directed joints list must stay a tree rooted at `base:`
                 # or _config_parent_map drops edges.  FIRST compute the
                 # path new_root -> old_root from the original text, THEN
@@ -6024,7 +6059,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                         {"error": "joints.yaml not found"}, 400)
                 with open(yml, encoding="utf-8") as f:
                     txt = f.read()
-                linv = _link_names_inverse(txt)    # renamed link -> component
+                linv = _link_names_inverse(txt, cls.pkg_dir)    # renamed link -> component
                 names = [linv.get(x, x) for x in names]
                 _snapshot(cls.pkg_dir, yml,
                           "restore excluded" if body.get("clear")
@@ -6113,7 +6148,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                         {"error": "joints.yaml not found"}, 400)
                 with open(yml, encoding="utf-8") as f:
                     txt = f.read()
-                link = _link_names_inverse(txt).get(link, link)
+                link = _link_names_inverse(txt, cls.pkg_dir).get(link, link)
                 _snapshot(cls.pkg_dir, yml, f"material of {link[:30]}")
                 txt = _set_number_override(txt, "densities", link, density)
                 if density:
@@ -6163,7 +6198,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                         {"error": "joints.yaml not found"}, 400)
                 with open(yml, encoding="utf-8") as f:
                     txt = f.read()
-                link = _link_names_inverse(txt).get(link, link)
+                link = _link_names_inverse(txt, cls.pkg_dir).get(link, link)
                 _snapshot(cls.pkg_dir, yml, f"mass of {link[:30]}")
                 txt = _set_number_override(txt, "masses", link, mass)
                 if mass is not None:
@@ -6200,7 +6235,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                         {"error": "joints.yaml not found"}, 400)
                 with open(yml, encoding="utf-8") as f:
                     txt = f.read()
-                link = _link_names_inverse(txt).get(link, link)
+                link = _link_names_inverse(txt, cls.pkg_dir).get(link, link)
                 _snapshot(cls.pkg_dir, yml, f"review mass of {link[:30]}")
                 txt, reviewed = _set_yaml_list_block(
                     txt, "mass_reviewed",
@@ -6234,7 +6269,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                     txt = f.read()
                 # joints.yaml keys off the COMPONENT name; the browser sends
                 # the display name, which differs after a rename
-                link = _link_names_inverse(txt).get(link, link)
+                link = _link_names_inverse(txt, cls.pkg_dir).get(link, link)
                 _snapshot(cls.pkg_dir, yml, f"review joint of {link[:30]}")
                 txt, jrev = _set_yaml_list_block(
                     txt, "joint_reviewed",
@@ -6266,7 +6301,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                         {"error": "joints.yaml not found"}, 400)
                 with open(yml, encoding="utf-8") as f:
                     txt = f.read()
-                link = _link_names_inverse(txt).get(link, link)
+                link = _link_names_inverse(txt, cls.pkg_dir).get(link, link)
                 _snapshot(cls.pkg_dir, yml, f"mass-only {link[:30]}")
                 txt = _set_mass_only_members(
                     txt, {link} if on else set(), set() if on else {link})
@@ -6403,7 +6438,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                         {"error": "joints.yaml not found"}, 400)
                 with open(yml, encoding="utf-8") as f:
                     txt = f.read()
-                link = _link_names_inverse(txt).get(link, link)
+                link = _link_names_inverse(txt, cls.pkg_dir).get(link, link)
                 _snapshot(cls.pkg_dir, yml, f"frame-only {link[:30]}")
                 txt = _set_frame_only_members(
                     txt, {link} if on else set(), set() if on else {link})
@@ -6456,7 +6491,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                     return self._send_json(
                         {"error": "mirror_limbs: is in inline/flow style; "
                                   "reformat it to a block list first"}, 400)
-                comp = _link_names_inverse(txt).get(link, link)
+                comp = _link_names_inverse(txt, cls.pkg_dir).get(link, link)
                 specs = _read_mirror_limbs(cls.pkg_dir, cls.urdf_rel)
                 idx = next((i for i, sp in enumerate(specs)
                             if sp.get("root") in (link, comp)), None)
@@ -6576,7 +6611,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                         {"error": "joints.yaml not found"}, 400)
                 with open(yml, encoding="utf-8") as f:
                     txt = f.read()
-                comp = _link_names_inverse(txt).get(link, link)
+                comp = _link_names_inverse(txt, cls.pkg_dir).get(link, link)
                 _snapshot(cls.pkg_dir, yml, f"color of {comp[:30]}")
                 m = re.search(r"(?m)^colors:\n((?:[ \t]+\S+:.*\n)*)", txt)
                 block = m.group(1) if m else ""
@@ -6642,7 +6677,10 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 cur = _urdf_names(cls.pkg_dir, cls.urdf_rel, tag)
                 if old not in cur:
                     return self._send_json({"error": f"no {kind} '{old}'"}, 400)
-                if not reset and new in cur and new != old:
+                names = set(cur) - {old}
+                clashes = (new.casefold() in {name.casefold() for name in names}
+                           if kind == "link" else new in names)
+                if not reset and clashes:
                     return self._send_json(
                         {"error": f"'{new}' already names another {kind}"}, 400)
                 if old == new:
@@ -6717,7 +6755,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 # the rest of joints.yaml is keyed by the COMPONENT link name;
                 # reverse-map the on-screen (display) name so resolve_ports'
                 # _match_component finds the tip link
-                comp = _link_names_inverse(txt).get(link, link)
+                comp = _link_names_inverse(txt, cls.pkg_dir).get(link, link)
                 import math
 
                 def _vec3(v, default):
