@@ -66,7 +66,7 @@ check('load: no page errors', pageErrors.length === 0, pageErrors[0] ?? '');
 // chrome from that language's catalogue, and switching back restores it
 const langs = await page.evaluate(() =>
   [...document.querySelectorAll('#langbar button')].map(b => b.dataset.lang));
-check('lang: one button per language', langs.join(',') === 'en,ja,zh-CN',
+check('lang: one button per language', langs.join(',') === 'en,ja,zh-TW,zh-CN',
       langs.join(','));
 const switched = await page.evaluate(() => {
   const bar = document.getElementById('langbar');
@@ -74,12 +74,20 @@ const switched = await page.evaluate(() => {
   click('zh-CN');
   const zh = { lang: document.documentElement.lang, title: bar.title,
                active: bar.querySelector('button.active')?.dataset.lang };
+  click('zh-TW');
+  const tw = { lang: document.documentElement.lang, title: bar.title,
+               active: bar.querySelector('button.active')?.dataset.lang,
+               label: bar.querySelector('button[data-lang="zh-TW"]').textContent };
   click('ja');
-  return { zh, ja: { lang: document.documentElement.lang, title: bar.title } };
+  return { zh, tw, ja: { lang: document.documentElement.lang, title: bar.title } };
 });
 check('lang: switches to zh-CN', switched.zh.lang === 'zh-CN'
       && switched.zh.active === 'zh-CN' && switched.zh.title === '显示语言',
       JSON.stringify(switched.zh));
+check('lang: switches to zh-TW', switched.tw.lang === 'zh-TW'
+      && switched.tw.active === 'zh-TW' && switched.tw.title === '顯示語言'
+      && switched.tw.label === '繁體中文',
+      JSON.stringify(switched.tw));
 check('lang: switches back to ja', switched.ja.lang === 'ja'
       && switched.ja.title === '表示言語', JSON.stringify(switched.ja));
 
