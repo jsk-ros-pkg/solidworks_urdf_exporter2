@@ -901,3 +901,32 @@ def test_actuated_joints_only_leaves_an_sw2urdf_joint_alone():
                                 "actuated_joints_only": True})
     by_name = {j.name: j for j in model.joints}
     assert by_name["hip_y"].jtype == "revolute"
+
+
+def test_sw2urdf_geometric_tied_assignment_of_collinear_axes_is_ambiguous(capsys):
+    # Two axes on one line, each pair's mate geometry on that line too.  Both ways of giving
+    # the axes to the pairs cost the same (0.2 + 0.2 == 0.3 + 0.1), so step 1 must refuse to
+    # pick one instead of guessing.
+    from sw2robot.exporter.sw2urdf_import.geometric import (
+        reconstruct_sw2urdf_config_geometric,
+    )
+    comps = [
+        _comp("body-1", [0.0, 0.0, 0.0]),
+        _comp("left-1", [0.2, 0.0, 0.1]),
+        _comp("right-1", [0.3, 0.0, 0.1]),
+    ]
+    coords = [_coord("Origin_global", [0.0, 0.0, 0.0])]
+    axes = [
+        _axis("axis_a", [0.0, 0.0, 0.1], [1.0, 0.0, 0.0]),
+        _axis("axis_b", [0.1, 0.0, 0.1], [1.0, 0.0, 0.0]),
+    ]
+    edges = [
+        _edge("body-1", "left-1", [0.2, 0.0, 0.1], [1.0, 0.0, 0.0]),
+        _edge("body-1", "right-1", [0.3, 0.0, 0.1], [1.0, 0.0, 0.0]),
+    ]
+    capsys.readouterr()
+    cfg = reconstruct_sw2urdf_config_geometric(comps, coords, axes, edges, ["body-1"])
+    out = capsys.readouterr().out
+    assert cfg is None
+    assert "geometric step 1 failed" in out
+    assert "ambiguous" in out
