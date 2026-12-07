@@ -745,6 +745,8 @@ def _reconstruct_sw2urdf(graph, config, sw2_mode, sw2_compat, sw2_marker):
                     pid_names=getattr(graph, "sw2urdf_pid_names", None),
                     part_coordinate_systems=getattr(
                         graph, "part_coordinate_systems", None),
+                    part_reference_axes=getattr(
+                        graph, "part_reference_axes", None),
                     tree=payload_tree,
                     keep_whole=_sw2urdf_joint_end_instances(
                         payload_tree, joints_section(config), payload),

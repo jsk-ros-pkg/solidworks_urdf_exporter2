@@ -520,7 +520,7 @@ def _resolve_component(paths, named_by_link, payload_link_name, pid_values,
 
 @dataclass(frozen=True)
 class _CoordFrames:
-    """Where a payload CoordSys name can be found.
+    """Where a payload CoordSys or reference axis name can be found.
 
     Attributes
     ----------
@@ -533,12 +533,53 @@ class _CoordFrames:
         up with :func:`find_subgraph`, in the instance's configuration.
     part_coordinate_systems : mapping or None
         Coordinate systems of each part document, by part path.
+    axis_by_name : dict
+        Top-level reference axes by name.
+    part_reference_axes : mapping or None
+        Reference axes of each part document, by part path.
     """
 
     coord_by_name: dict
     component_by_name: dict
     subassemblies: object = None
     part_coordinate_systems: object = None
+    axis_by_name: dict = field(default_factory=dict)
+    part_reference_axes: object = None
+
+
+def _scoped_features(frames, scoped_name, sub_field, by_part):
+    """The features a scoped ``"<name> <component path>"`` reference names.
+
+    Parameters
+    ----------
+    frames : _CoordFrames
+    scoped_name : str
+        The reference; the component may be at any depth
+        (``"<name> <module-1/rotor-1>"``).
+    sub_field : str
+        The :class:`SubGraph` field holding such features of a sub-assembly
+        document.
+    by_part : mapping or None
+        Such features of each part document, by part path.
+
+    Returns
+    -------
+    tuple
+        ``(world, found)``: the component's 4x4 world transform and the
+        features of that name in its document, in its own frame;
+        ``(None, [])`` when the name is not scoped or names no instance.
+    """
+    m = _SCOPED_COORDSYS_RE.match(scoped_name)
+    component = (frames.component_by_name.get(m.group(2).strip())
+                 if m else None)
+    if component is None:
+        return None, []
+    sub = find_subgraph(frames.subassemblies or {}, component)
+    local = (_field(sub, sub_field, None)
+             or (by_part or {}).get(_field(component, "part_path")))
+    world = np.asarray(_field(component, "world"), float).reshape(4, 4)
+    return world, [f for f in local or []
+                   if str(_field(f, "name")) == m.group(1)]
 
 
 def _resolve_coordsys_matrix(frames, coordsys_name):
@@ -558,24 +599,47 @@ def _resolve_coordsys_matrix(frames, coordsys_name):
     coord = frames.coord_by_name.get(coordsys_name)
     if coord is not None:
         return _coord_matrix(coord)
+    world, found = _scoped_features(frames, coordsys_name,
+                                    "coordinate_systems",
+                                    frames.part_coordinate_systems)
+    if found:
+        return world @ _coord_matrix(found[0])
     m = _SCOPED_COORDSYS_RE.match(coordsys_name)
-    if m:
-        base = m.group(1)
-        component = frames.component_by_name.get(m.group(2).strip())
-        if component is not None:
-            part_path = _field(component, "part_path")
-            sub = find_subgraph(frames.subassemblies or {}, component)
-            found = (_field(sub, "coordinate_systems", None)
-                     or (frames.part_coordinate_systems or {}).get(part_path))
-            for cs in found or []:
-                if str(_field(cs, "name")) == base:
-                    world = np.asarray(
-                        _field(component, "world"), float).reshape(4, 4)
-                    return world @ _coord_matrix(cs)
-        coord = frames.coord_by_name.get(base)
-        if coord is not None:
-            return _coord_matrix(coord)
-    return None
+    coord = frames.coord_by_name.get(m.group(1)) if m else None
+    return None if coord is None else _coord_matrix(coord)
+
+
+def _resolve_reference_axis(frames, axis_name):
+    """The reference axis a payload joint names, or None when not found.
+
+    Tries the exact top-level name, then a scoped ``"<name> <component
+    path>"`` reference through that component's sub-assembly or part
+    document.  Unlike a CoordSys, a scoped axis is never looked up by its
+    bare name at top level: that would be another axis, and a joint turning
+    about the wrong line is worse than the missing-axis warning.
+
+    Parameters
+    ----------
+    frames : _CoordFrames
+    axis_name : str
+
+    Returns
+    -------
+    tuple or None
+        ``(axis, world)``: the axis in its document's frame, and that
+        document's 4x4 pose; the pose is None for a top-level axis, already
+        in the document frame.
+    """
+    axis = frames.axis_by_name.get(axis_name)
+    if axis is not None:
+        return axis, None
+    world, found = _scoped_features(frames, axis_name, "reference_axes",
+                                    frames.part_reference_axes)
+    if any(axis != found[0] for axis in found[1:]):
+        _warn(f"payload step 3 warning: reference axis {axis_name!r} names "
+              f"{len(found)} different axes of that component; none is used")
+        return None
+    return (found[0], world) if found else None
 
 
 def _origin_from_coordsys(frames, component_name, coordsys_name,
@@ -867,7 +931,7 @@ def _unique_joint_name(used_names, name, link_name):
 
 
 
-def _joint_axis(joint, joint_name, joint_type, axis_by_name):
+def _joint_axis(joint, joint_name, joint_type, frames):
     """The joint's axis: the named RefAxis, else the payload's axis triple.
 
     Returns
@@ -883,8 +947,9 @@ def _joint_axis(joint, joint_name, joint_type, axis_by_name):
     axis_point = None
     axis_direction = None
     if axis_name:
-        axis_feature = axis_by_name.get(axis_name)
-        if axis_feature is not None:
+        resolved = _resolve_reference_axis(frames, axis_name)
+        if resolved is not None:
+            axis_feature, world = resolved
             problem = _direction_problem(
                 _field(axis_feature, "document_direction"))
             if problem is not None:
@@ -894,6 +959,9 @@ def _joint_axis(joint, joint_name, joint_type, axis_by_name):
             axis_point = np.asarray(
                 _field(axis_feature, "document_point"), float).copy()
             axis_direction = _unit(_field(axis_feature, "document_direction"))
+            if world is not None:
+                axis_point = world[:3, :3] @ axis_point + world[:3, 3]
+                axis_direction = _unit(world[:3, :3] @ axis_direction)
         else:
             _warn("payload step 3 warning: reference axis "
                   f"{axis_name!r} is missing; falling back to payload axis "
@@ -955,7 +1023,7 @@ def _joint_values(joint_rec, joint, joint_name):
         joint_rec["calibration"] = calibration
 
 
-def _payload_joint(rec, assigned, frames, axis_by_name, links, used_names,
+def _payload_joint(rec, assigned, frames, links, used_names,
                    compat=False, tolerance=1e-5):
     """The joint to one non-root link, and that link's entry.
 
@@ -999,7 +1067,7 @@ def _payload_joint(rec, assigned, frames, axis_by_name, links, used_names,
         joint_type = "fixed"
 
     coordsys_name = str(joint.get("coordsys_name") or "").strip() or None
-    axis = _joint_axis(joint, joint_name, joint_type, axis_by_name)
+    axis = _joint_axis(joint, joint_name, joint_type, frames)
     if axis is None:
         return None
     axis_point, axis_direction = axis
@@ -1186,7 +1254,8 @@ def reconstruct_sw2urdf_config_from_payload(payload, components,
                                             pid_names=None,
                                             part_coordinate_systems=None,
                                             tree=None,
-                                            keep_whole=()):
+                                            keep_whole=(),
+                                            part_reference_axes=None):
     """Reconstruct SW2URDF mapping from parsed SW2URDF payload data.
 
     Parameters
@@ -1230,6 +1299,10 @@ def reconstruct_sw2urdf_config_from_payload(payload, components,
         Instance paths a user joint config names as joint ends: a link
         naming a component inside one binds to the instance itself, which
         stays whole, with a warning.
+    part_reference_axes : mapping, optional
+        ``GraphState.part_reference_axes``: reference axes drawn in each part
+        document, by part path.  With each sub-assembly's ``reference_axes``
+        these resolve a joint axis scoped as ``"<axis> <component path>"``.
 
     A link naming a component inside a sub-assembly is keyed by its instance
     path (``"module-1/rotor-1"``); the caller expands the sub-assemblies on
@@ -1260,9 +1333,10 @@ def reconstruct_sw2urdf_config_from_payload(payload, components,
                        for coord in (coordinate_systems or [])},
         component_by_name=paths.component_by_name,
         subassemblies=subassemblies,
-        part_coordinate_systems=part_coordinate_systems)
-    axis_by_name = {str(_field(axis, "name")): axis
-                    for axis in (reference_axes or [])}
+        part_coordinate_systems=part_coordinate_systems,
+        axis_by_name={str(_field(axis, "name")): axis
+                      for axis in (reference_axes or [])},
+        part_reference_axes=part_reference_axes)
     # what each payload link names, resolved: a stale entry must not bind to
     # an ancestor that holds, or lies inside, another link's component
     named_by_link = _named_by_link([root_payload, *link_payloads], paths)
@@ -1299,7 +1373,7 @@ def reconstruct_sw2urdf_config_from_payload(payload, components,
     used_joint_names = set()
     joints = []
     for rec in assigned.ordered_links:
-        joint_rec = _payload_joint(rec, assigned, frames, axis_by_name, links,
+        joint_rec = _payload_joint(rec, assigned, frames, links,
                                    used_joint_names, compat, tolerance)
         if joint_rec is None:
             return None
