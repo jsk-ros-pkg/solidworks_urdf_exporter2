@@ -220,7 +220,7 @@ async def _drive(base, browser):
                     " const b = (sc || document.documentElement).getBoundingClientRect();"
                     " return { shown: true, inView: a.top >= b.top - 1"
                     " && a.bottom <= b.bottom + 1,"
-                    " selected: row.classList.contains('selrow') }; })()")
+                    " selected: row.classList.contains('selected') }; })()")
                 await cdp.eval("import('./link-info.js').then(m => m.selectLink(null))")
 
             # a group header click selects every link inside it

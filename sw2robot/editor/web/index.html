@@ -441,8 +441,23 @@
                 style="background:#15171a;color:#cfe3ff;border:1px solid #444;
                        border-radius:3px;padding:2px 4px;font-size: var(--text-compact)">
           <option value="expanded">expanded</option>
+          <option value="cad">CAD assembly</option>
           <option value="subassembly">subassembly</option>
         </select>
+      </div>
+      <div id="cadtools" style="display:none;gap:4px;align-items:center;
+           width:100%;flex-wrap:wrap">
+        <button id="treecollapseall" data-i18n="tree.collapseAll"
+                data-i18n-title="t.treeCollapseAll"
+                title="Fold every CAD sub-assembly group">⊟ collapse</button>
+        <button id="treeexpandall" data-i18n="tree.expandAll"
+                data-i18n-title="t.treeExpandAll"
+                title="Unfold every CAD sub-assembly group">⊞ expand</button>
+        <select id="treedepth" data-i18n-title="t.treeDepth"
+                title="Unfold the groups down to this many levels"></select>
+        <button id="treehideframes" data-i18n="tree.hideFrames"
+                data-i18n-title="t.treeHideFrames"
+                title="Hide links that export only a coordinate frame">◇ frames</button>
       </div>
       <input type="checkbox" id="selall" data-i18n-title="t.selall"
              title="select all">

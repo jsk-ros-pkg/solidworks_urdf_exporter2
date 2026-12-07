@@ -1,4 +1,5 @@
 import { axisGlyphs, axisMarkers, dirsOn } from './axis-markers.js';
+import { setTreeViewMode } from './cad-tree.js';
 import { viewer } from './dom.js';
 import { rows } from './joint-rows.js';
 import { applyTypeChanges } from './joint-type.js';
@@ -199,8 +200,8 @@ _jfilterEl.addEventListener('keydown', e => {
 });
 const _treeModeEl = document.getElementById('treemode');
 _treeModeEl?.addEventListener('change', () => {
-  treeState.treeViewMode = _treeModeEl.value === 'subassembly'
-    ? 'subassembly' : 'expanded';
+  const v = _treeModeEl.value;
+  setTreeViewMode(['subassembly', 'cad'].includes(v) ? v : 'expanded');
   document.getElementById('selall').checked = false;
   if (viewer.robot) { buildJointRows(viewer.robot); }
 });

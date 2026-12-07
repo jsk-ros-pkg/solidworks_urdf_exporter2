@@ -156,6 +156,21 @@
   .joint.selected .jname { color: #fff; font-weight: bold; }
   .joint.root { margin-top: 6px; border-top: 1px solid #333;
                 padding-top: 6px; }
+  /* CAD sub-assembly group headers in the tree (cad-tree.js) */
+  .cadgroup { margin-bottom: 3px; padding: 2px 4px; border-radius: 4px;
+              background: #1d232b; border-left: 2px solid #3d5a80; }
+  .cadgroup:hover { background: #26303b; }
+  .cadgroup .row1 { display: flex; align-items: center; gap: 6px; }
+  .cadgroup .caret { width: 13px; flex-shrink: 0; display: inline-block;
+                     color: #9ab0c4; user-select: none; text-align: center; }
+  .cadgroup .gname { flex: 1; color: #cfe3ff; font-weight: 600; cursor: pointer;
+                     overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .cadgroup .gcount { color: #8a93a3; font-size: var(--text-tiny); background: #2a3340;
+                      border-radius: 8px; padding: 0 6px; flex-shrink: 0; }
+  .cadgroup[data-group-key$="#frames"] { border-left-color: #3d5a50; }
+  .cadgroup[data-group-key$="#frames"] .gname { color: #7fb0a0; font-weight: normal; }
+  #cadtools button, #cadtools select { font-size: var(--text-tiny); padding: 1px 6px; }
+  #cadtools button.active { background: #26384f; color: #b9d6ff; }
   .mkroot { font-size: var(--text-tiny); padding: 0 5px; opacity: .35; flex-shrink: 0; }
   .joint:hover .mkroot { opacity: 1; }
   .eye { font-size: var(--text-tiny); padding: 0 3px; opacity: .35; flex-shrink: 0;
