@@ -148,6 +148,9 @@ def test_refresh_updates_frames_only(tmp_path, monkeypatch):
     assert [c.name for c in subs["sub.sldasm"].coordinate_systems] == ["fresh"]
     assert [c.name for c in subs["unloaded.sldasm"].coordinate_systems] == \
         ["keep_me"]
+    # a loaded sub-assembly's reference axes are re-read with its frames (#89)
+    assert [a.name for a in subs["sub.sldasm"].reference_axes] == \
+        ["fresh_axis"]
 
 
 def test_refresh_reads_only_the_configuration_a_document_shows(
