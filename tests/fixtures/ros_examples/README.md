@@ -11,3 +11,5 @@ Test data for `tests/test_ros_examples_repro.py`, from the example assemblies of
 
 Absolute paths in `graph.json` are replaced by `C:\examples\<name>\...`, and the `<Author>` of every
 `.3dxml` is empty.
+
+The examples are under the MIT licence of that repository; its notice is in [`LICENSE`](LICENSE).
