@@ -982,6 +982,48 @@ def _expanded_members(comps, ref):
             or c.name.startswith(path_prefix)]
 
 
+def _expanded_anchor(comps, ref):
+    """The part an expanded sub-assembly ``ref`` names is fixed by.
+
+    A build that keeps a sub-assembly whole gives its link the sub-assembly's
+    own frame, which is the frame of the child fixed to it (Fix, or mated to
+    its origin).  Once the sub-assembly is expanded, that child is the part
+    the same reference means.
+
+    Parameters
+    ----------
+    comps : list of Component
+        The model's components.
+    ref : str
+        A link reference, such as a joints.yaml ``base:``.
+
+    Returns
+    -------
+    Component or None
+        The member fixed to the sub-assembly's frame (standard hardware
+        last, then by name); None when ``ref`` names no expanded
+        sub-assembly or none of its members is fixed to its frame.
+    """
+    members = _expanded_members(comps, ref)
+    if not members:
+        return None
+    parts = members[0].split("/")
+    inst = None
+    for k in range(len(parts) - 1, 0, -1):
+        prefix = "/".join(parts[:k])
+        if all(m.startswith(prefix + "/") for m in members):
+            inst = prefix
+            break
+    if inst is None:
+        return None
+    member_set = set(members)
+    anchors = [c for c in comps
+               if c.name in member_set and inst in c.frame_anchor_of]
+    if not anchors:
+        return None
+    return min(anchors, key=lambda c: (bool(c.is_fastener), c.name))
+
+
 def _edge_has_axis(rec):
     """Whether a mate edge carries a motion axis a movable joint can use.
 
@@ -1958,6 +2000,12 @@ def choose_base(comps, ground, base_hint=None, adjacency=None):
         for c in comps:        # exact match wins (UI sends full link names)
             if h == c.name.lower() or h == c.link_name.lower():
                 return c
+        # a sub-assembly the normal build keeps whole, expanded here (a build
+        # variant's source model): root at the part it is fixed by, so the
+        # root frame is the normal build's -- not its first part by name
+        anchor = _expanded_anchor(comps, base_hint)
+        if anchor is not None:
+            return anchor
         for c in comps:
             if h in c.name.lower() or h in c.link_name.lower():
                 return c
