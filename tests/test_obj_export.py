@@ -1,8 +1,6 @@
 """OBJ + MTL mesh export: per-face colours as one MTL material each, an MTL
 named after its mesh, and byte-reproducible output.  No SolidWorks needed --
 the meshes are built in the test."""
-import io
-import os
 import re
 
 import numpy as np
