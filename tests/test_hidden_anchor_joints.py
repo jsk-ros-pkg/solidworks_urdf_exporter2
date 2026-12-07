@@ -8,6 +8,9 @@ hidden part is still dropped, so assemblies with many hidden parts do not gain
 empty links.
 """
 import numpy as np
+from test_classify_geo import O, Z, coinc_planes, conc, dup
+from test_expand import _comp as _xcomp
+from test_expand import _edge
 from test_limit_joints import _comp, _graph, _sub_slider_graph
 
 from sw2robot.exporter import urdf_writer
@@ -71,3 +74,50 @@ def test_hidden_part_without_a_moving_mate_stays_dropped():
     model = build_model(g)
     j = next(j for j in model.joints if j.child == "module_1__slider_1")
     assert j.jtype == "prismatic"
+
+
+def _bolted(a, b, x):
+    return _edge(a, b, dup(conc([x + 0.01, 0, 0], Z), conc([x - 0.01, 0, 0], Z),
+                           coinc_planes([x, 0, 0], Z)))
+
+
+def test_hidden_moving_part_without_visible_support_stays_dropped():
+    # a stowed arm hinged on the visible base, with a hidden gripper bolted to
+    # it: the arm is the moving side and holds nothing visible, so both stay
+    # dropped instead of becoming an empty revolute link
+    base = _xcomp("base", "base")
+    base.fixed = True
+    arm = _xcomp("arm", "arm", xyz=(0, 0, 0.02))
+    grip = _xcomp("grip", "grip", xyz=(0.1, 0, 0.02))
+    g = GraphState(robot_name="t", source_assembly="t.SLDASM",
+                   components=[base, arm, grip],
+                   edges=[_edge("base", "arm", dup(conc(O, Z),
+                                                   coinc_planes([0, 0, 0.02], Z))),
+                          _bolted("arm", "grip", 0.1)],
+                   ground=["base"], hidden=["arm", "grip"])
+    names = {c.name for c in from_graph(g)[0]}
+    assert "arm" not in names
+    assert "grip" not in names
+
+
+def test_hidden_support_through_a_dropped_hidden_part_does_not_count():
+    # the hidden slot holds the visible cart, but its only other mate is to a
+    # hidden bracket that anchors nothing; with the bracket dropped the slot
+    # would be a bare leaf, so it is dropped too
+    base = _comp("base")
+    base.fixed = True
+    cart = _comp("cart", (0.1, 0, 0))
+    slot = _comp("slot", (0.1, 0, 0))
+    bracket = _comp("bracket", (0.2, 0, 0))
+    lj = LimitJoint(a="cart", b="slot", type="prismatic",
+                    axis_point=[0, 0, 0], axis_dir=[0, 1, 0],
+                    lower=-0.05, upper=0.15)
+    g = GraphState(robot_name="t", source_assembly="t.SLDASM",
+                   components=[base, cart, slot, bracket],
+                   edges=[MateEdge(a="cart", b="slot", types=["DISTANCE"]),
+                          _bolted("slot", "bracket", 0.2)],
+                   ground=["base"], hidden=["slot", "bracket"],
+                   limit_joints=[lj])
+    names = {c.name for c in from_graph(g)[0]}
+    assert "slot" not in names
+    assert "bracket" not in names
