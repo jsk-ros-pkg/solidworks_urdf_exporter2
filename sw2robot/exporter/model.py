@@ -52,6 +52,7 @@ from .modelparts.com_parts import (
     _snap_limit_noise,
     _warn_unsolved_mates,
     build_mate_graph,
+    component_appearance_color,
     coordinate_system_ports,
     extract_components,
     extract_coordinate_systems,

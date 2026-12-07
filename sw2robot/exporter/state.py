@@ -152,8 +152,10 @@ class ComponentState(LaterKeysModel):
     # (e.g. "metal/aluminum/satin finish aluminum"); None on older extracts
     appearance: str | None = None
     # One RGBA colour (0..1) for the whole part, for sources whose meshes carry
-    # none (STL from code, an agent).  None keeps the mesh's own colours; a
-    # joint config `colors:` entry still wins over it.
+    # none (STL from code, an agent) or whose colour is set on the component
+    # in the CAD assembly rather than in the part (a SolidWorks component
+    # appearance).  None keeps the mesh's own colours; a joint config
+    # `colors:` entry still wins over it.
     color: Rgba | None = None
     # SolidWorks-native mass properties of the PART, in its own (part-local)
     # frame and SI units -- the same frame the mesh is exported in.  Preferred
