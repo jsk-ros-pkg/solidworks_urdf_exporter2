@@ -2,16 +2,16 @@
 <robot name="fingertip">
   <link name="tip">
     <!-- sw2robot inertia="hull" -->
-    <visual>
+    <visual name="source_mesh:fingertip_back_1.3dxml">
       <origin xyz="-0.02103948669 0.0155 0.031" rpy="3.141592654 0 3.141592654"/>
       <geometry>
-        <mesh filename="../meshes/fingertip_back_1.3dxml"/>
+        <mesh filename="../meshes/tip.3dxml"/>
       </geometry>
     </visual>
     <collision>
       <origin xyz="-0.02103948669 0.0155 0.031" rpy="3.141592654 0 3.141592654"/>
       <geometry>
-        <mesh filename="../meshes/fingertip_back_1.3dxml"/>
+        <mesh filename="../meshes/tip.3dxml"/>
       </geometry>
     </collision>
     <inertial/>
