@@ -389,7 +389,7 @@ def _material_values_set(vals):
 def extract_components(doc, exclude=None, progress=None,
                        part_coordinate_systems_out=None,
                        part_frames_scanned=None, known_props=None,
-                       owner_path=None):
+                       owner_path=None, part_reference_axes_out=None):
     """``progress(link_name)`` -- if given -- is called as each component is
     about to be read (its material/mass-property lookup is the per-part cost),
     so a UI can show WHICH part the (multi-minute) load is on, not just a stage.
@@ -409,6 +409,11 @@ def extract_components(doc, exclude=None, progress=None,
     parts that HAVE a coordinate system, so every part without one -- almost all
     of them -- is re-walked in each document and each referenced configuration
     it appears in.
+
+    ``part_reference_axes_out`` -- if given, alongside
+    ``part_coordinate_systems_out`` -- is filled with ``{part_path:
+    [ReferenceAxisState, ...]}`` for the parts that define a reference axis,
+    read in the same feature walk.
 
     ``known_props`` -- ``{_props_key(path, configuration): _props_of(...)}`` of
     documents read before: they are not shown in that configuration and read
@@ -468,12 +473,14 @@ def extract_components(doc, exclude=None, progress=None,
                 if part_frames_scanned is not None:
                     part_frames_scanned[scan_key] = path
                 try:
-                    frames = extract_coordinate_systems(md)
+                    frames, axes = extract_part_reference_geometry(md)
                 except Exception as e:
                     read_failures.record(read_failures.FRAMES, path, e)
-                    frames = []
+                    frames, axes = [], []
                 if frames:
                     part_coordinate_systems_out[path] = frames
+                if axes and part_reference_axes_out is not None:
+                    part_reference_axes_out[path] = axes
         matcache[key] = props
         return props
     for c in raw:
@@ -1654,20 +1661,21 @@ _AXIS_ENTITY_TYPES = (_ET_LINE, _ET_CIRCLE, _ET_CYL)
 def extract_graph(doc, robot_name, source_assembly, progress=None,
                   part_coordinate_systems_out=None,
                   part_frames_scanned=None, origin_out=None,
-                  unresolved_out=None):
+                  unresolved_out=None, part_reference_axes_out=None):
     """SolidWorks -> internal (comps, adjacency, ground).
 
     Extracts ALL (non-suppressed) components and their mate graph.  Exclusion
     of parts is a BUILD-time decision, so nothing is excluded here.  Mesh files
     are filled in later (by mesh.export_meshes) before serializing.
     ``progress(link_name)`` is forwarded per component (see
-    :func:`extract_components`), as are ``part_coordinate_systems_out`` and
-    ``part_frames_scanned``; ``origin_out`` and ``unresolved_out`` to
-    :func:`build_mate_graph`."""
+    :func:`extract_components`), as are ``part_coordinate_systems_out``,
+    ``part_frames_scanned`` and ``part_reference_axes_out``; ``origin_out``
+    and ``unresolved_out`` to :func:`build_mate_graph`."""
     comps = extract_components(
         doc, progress=progress, owner_path=source_assembly,
         part_coordinate_systems_out=part_coordinate_systems_out,
-        part_frames_scanned=part_frames_scanned)
+        part_frames_scanned=part_frames_scanned,
+        part_reference_axes_out=part_reference_axes_out)
     # DOF-folder mode: if the top assembly marks its real joints in a 'dof' mate
     # folder, switch on the whitelist for this whole extraction (top + subgraphs).
     global _DOF_ACTIVE
