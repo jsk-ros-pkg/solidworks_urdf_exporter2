@@ -339,7 +339,7 @@ def _declared_counts(path):
             return placements[ref]
         if ref in seen:                 # a malformed, cyclic tree
             return 0
-        n = sum((c in with_geometry) + leaves(c, seen + (ref,))
+        n = sum((c in with_geometry) + leaves(c, (*seen, ref))
                 for c in children.get(ref, ()))
         placements[ref] = n
         return n

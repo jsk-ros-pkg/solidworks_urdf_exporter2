@@ -178,7 +178,7 @@ def _make_nested(tmp_path, parts, sub_children, top_children):
         z.writestr("Manifest.xml", MANIFEST)
         z.writestr("NameSetTree.3dxml", tree)
         for ref in refs:
-            z.writestr("r%d.3DRep" % ref, TRIANGLE_REP)
+            z.writestr(f"r{ref}.3DRep", TRIANGLE_REP)
     return p
 
 
