@@ -231,6 +231,23 @@ def test_variant_export_gives_a_rotated_sensor_its_frame(tmp_path):
                                     shown.findall("link")}
 
 
+def test_variant_named_with_an_ampersand_previews(tmp_path):
+    """The sub-assemblies panel and the preview render the variant's URDF;
+    an ``&`` in its name is escaped there, not a failed request (#415)."""
+    cfg = yaml.safe_dump({"base": "plate-1",
+                          "variants": {"servo & limbs": VARIANTS["servo"]}})
+    query = urllib.parse.quote("servo & limbs")
+    with _server(tmp_path, make_coordinate_frame_graph(), cfg) as (base, _):
+        with urllib.request.urlopen(
+                f"{base}/api/subassemblies?variant={query}") as r:
+            assert json.loads(r.read())["variant"] == "servo & limbs"
+        with urllib.request.urlopen(
+                f"{base}/api/collapsed_preview_urdf?variant={query}") as r:
+            preview = json.loads(r.read())
+        with urllib.request.urlopen(base + preview["urdf"]) as r:
+            assert ET.fromstring(r.read()).get("name") == "t_servo & limbs"
+
+
 class _Started(Exception):
     """Stops ``serve`` once the package is resolved (nothing is bound)."""
 

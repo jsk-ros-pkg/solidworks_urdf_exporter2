@@ -106,6 +106,20 @@ def test_variant_named_without_ascii_keeps_off_the_normal_packages(
     assert not (pkg / "urdf" / "t_モジュール.urdf").exists()
 
 
+def test_variant_named_with_xml_special_characters_builds(pkg):
+    """A variant name is free text: its ``&``, ``<`` and quotes are escaped
+    in ``<robot name>``, and the packages take the sanitised name (#415)."""
+    name = "servo & <limbs> \"x\""
+    cfg = dict(CONFIG, variants={name: CONFIG["variants"]["servo"]})
+    (pkg / "t.joints.yaml").write_text(yaml.safe_dump(cfg))
+    build(str(pkg), config_path=str(pkg / "t.joints.yaml"), variant=name,
+          ros_pkg=True, ros_version=2)
+    assert _robot(pkg / "urdf" / f"t_{name}.urdf").get("name") == f"t_{name}"
+    desc = pkg.parent / "t_servo____limbs___x_description"
+    assert _robot(desc / "urdf" / f"{desc.name}.urdf").get("name") \
+        == desc.name
+
+
 @pytest.mark.parametrize("name, others, message", [
     ("_", [], "no ASCII letter or digit"),
     ("isaac", [], "which the normal robot 't' writes"),
