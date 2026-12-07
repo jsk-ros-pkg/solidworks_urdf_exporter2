@@ -1,25 +1,139 @@
-"""Reconstruction from the SW2URDF *naming convention*.
+"""Reconstruction from two built-in SW2URDF naming conventions.
 
-The add-in's dialog defaults name a link's coordinate system ``<link>_origin``
-and the root's ``base_origin``; assemblies authored that way can be rebuilt
-from the feature names alone.  Assemblies that used other names need
-:mod:`.geometric` or the authoritative :mod:`.bridge` payload route.
+The naming route recognizes the add-in's ``Origin_global`` root frame and
+``Origin_<joint>`` / ``Axis_<joint>`` pairs, plus the older
+``<link>_origin`` / ``base_origin`` convention. Other names require the
+add-in payload to recover the authored names.
 """
 
 from __future__ import annotations
 
+from collections import Counter, defaultdict, deque
+
 import numpy as np
 
 from ._common import (
+    _addin_joint_frames,
     _axis_line,
+    _component_stem,
     _coord_matrix,
+    _edge_line_candidates,
     _edge_supports_axis,
     _field,
+    _line_matches,
     _link_component_candidates,
     _normalize_axis_direction,
     _point_line_distance,
     _warn,
 )
+
+
+def _reconstruct_from_addin_names(components, coordinate_systems, reference_axes,
+                                  edges, ground, tolerance):
+    """Use Origin_global as authored for the fixed or grounded root.
+
+    Component transforms locate the part origins. Component records carry no
+    bounds for checking whether an offset Origin_global lies on the root.
+    """
+    root_frame, frames = _addin_joint_frames(coordinate_systems, reference_axes, warn=_warn)
+    if root_frame is None or not frames:
+        return None
+
+    components_by_name = {str(_field(comp, "name")): comp for comp in components or []}
+    lines_by_pair = defaultdict(list)
+    for edge in edges or []:
+        a, b = str(_field(edge, "a")), str(_field(edge, "b"))
+        if a != b and a in components_by_name and b in components_by_name:
+            pair = tuple(sorted((a, b)))
+            lines_by_pair[pair].extend(_edge_line_candidates(edge))
+
+    neighbors = defaultdict(list)
+    claimed_pairs = set()
+    joint_data = {}
+    for name, (frame, axis) in sorted(frames.items()):
+        origin = _coord_matrix(frame)
+        position = origin[:3, 3]
+        line = _axis_line(axis)
+        if line is None:
+            _warn(f"add-in frame 'Axis_{name}' has a degenerate direction")
+            return None
+        distance = _point_line_distance(position, *line)
+        if distance > tolerance:
+            _warn(f"add-in frame 'Origin_{name}' is off 'Axis_{name}'")
+            return None
+
+        ranked = []
+        for pair, candidates in lines_by_pair.items():
+            distances = [abs(float(np.dot(point - position, line[1])))
+                         for point, direction in candidates
+                         if _line_matches((point, direction), line, tolerance)]
+            if distances:
+                ranked.append((min(distances), pair))
+        ranked.sort()
+        if not ranked:
+            _warn(f"add-in frames 'Origin_{name}' and 'Axis_{name}' matched no mate pair")
+            return None
+        if len(ranked) > 1 and ranked[1][0] - ranked[0][0] <= tolerance:
+            _warn(f"add-in frames 'Origin_{name}' and 'Axis_{name}' matched ambiguous mate pairs")
+            return None
+        pair = ranked[0][1]
+        if pair in claimed_pairs:
+            _warn(f"add-in frames 'Origin_{name}' and 'Axis_{name}' matched an already claimed mate pair {pair!r}")
+            return None
+        claimed_pairs.add(pair)
+        a, b = pair
+        neighbors[a].append((b, name))
+        neighbors[b].append((a, name))
+        joint_data[name] = (origin, {
+            "name": name,
+            "axis_point": line[0].copy(),
+            "axis_direction": line[1],
+            "axis_origin_distance": distance,
+            "flipped": False,
+        })
+
+    roots = [name for name in neighbors if _field(components_by_name[name], "fixed")]
+    if len(roots) != 1:
+        roots = sorted(neighbors.keys() & set(ground or []))
+    if len(roots) != 1:
+        _warn("add-in frame 'Origin_global' requires a unique fixed or grounded linked component")
+        return None
+    root = roots[0]
+
+    stems = {name: _component_stem(name) for name in neighbors}
+    counts = Counter(stems.values())
+    link_names = {name: stem if counts[stem] == 1 else name
+                  for name, stem in stems.items()}
+    if len(set(link_names.values())) != len(link_names):
+        _warn("add-in frames produced duplicate link names")
+        return None
+    links = {root: {
+        "link_name": link_names[root],
+        "origin_name": "Origin_global",
+        "origin": _coord_matrix(root_frame),
+    }}
+    joints = []
+    queue = deque([(root, None)])
+    while queue:
+        parent, incoming = queue.popleft()
+        for child, name in neighbors[parent]:
+            if name == incoming:
+                continue
+            if child in links:
+                _warn("add-in joint mates form a cycle")
+                return None
+            origin, joint = joint_data[name]
+            links[child] = {
+                "link_name": link_names[child],
+                "origin_name": f"Origin_{name}",
+                "origin": origin,
+            }
+            joints.append({**joint, "parent": parent, "child": child})
+            queue.append((child, name))
+    if links.keys() != neighbors.keys():
+        _warn("add-in joint mates are disconnected")
+        return None
+    return {"links": links, "root_link": root, "joints": joints}
 
 
 def detect_sw2urdf_reference_geometry(components, coordinate_systems,
@@ -38,9 +152,12 @@ def detect_sw2urdf_reference_geometry(components, coordinate_systems,
     Returns
     -------
     bool
-        True when at least two link components (matched by ``*_origin``) and
-        at least one reference axis exist.
+        True when ``Origin_global`` and a paired joint origin and axis exist,
+        or when at least two components match ``*_origin`` and an axis exists.
     """
+    root_frame, frames = _addin_joint_frames(coordinate_systems, reference_axes)
+    if root_frame is not None and frames:
+        return True
     links = _link_component_candidates(components, coordinate_systems)
     return len(links) >= 2 and len(reference_axes or []) >= 1
 
@@ -72,13 +189,16 @@ def reconstruct_sw2urdf_config(components, coordinate_systems, reference_axes,
         Mapping with keys ``links``, ``root_link``, ``joints`` when
         reconstruction succeeds, else None.
     """
-    triggered = detect_sw2urdf_reference_geometry(
-        components, coordinate_systems, reference_axes)
-    if not triggered:
+    addin_config = _reconstruct_from_addin_names(
+        components, coordinate_systems, reference_axes, edges, ground, tolerance)
+    if addin_config is not None:
+        return addin_config
+
+    link_candidates = _link_component_candidates(components, coordinate_systems)
+    if len(link_candidates) < 2 or not reference_axes:
         return None
 
     coord_by_name = {str(_field(cs, "name")): cs for cs in coordinate_systems or []}
-    link_candidates = _link_component_candidates(components, coordinate_systems)
 
     links = {}
     stems = {}
