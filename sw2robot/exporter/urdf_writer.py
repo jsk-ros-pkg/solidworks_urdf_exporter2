@@ -452,6 +452,7 @@ def _renamed_meshes(model, mesh_dir, link_names, link_overrides, extracted_meshe
     overrides = canonical_link_overrides(model.components, link_overrides)
     if not overrides:
         return {}
+    mesh_dir = Path(mesh_dir).resolve()
     sources = {c.link_name: Path(package_path(mesh_dir, c.mesh_file)).resolve()
                for c in model.components if c.mesh_file}
     protected = {str(path).casefold() for path in sources.values()}
