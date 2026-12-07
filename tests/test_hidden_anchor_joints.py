@@ -121,3 +121,70 @@ def test_hidden_support_through_a_dropped_hidden_part_does_not_count():
     names = {c.name for c in from_graph(g)[0]}
     assert "slot" not in names
     assert "bracket" not in names
+
+
+def _joint_rows(model):
+    return sorted((j.parent, j.child, j.jtype) for j in model.joints)
+
+
+def test_hidden_pin_through_a_visible_hinge_stays_dropped():
+    # the arm already turns on the visible base; the hidden pin through both
+    # anchors nothing, and keeping it would weld the arm through the pin
+    base = _xcomp("base", "base")
+    base.fixed = True
+    arm = _xcomp("arm", "arm", xyz=(0, 0, 0.02))
+    pin = _xcomp("pin", "pin")
+    g = GraphState(robot_name="t", source_assembly="t.SLDASM",
+                   components=[base, arm, pin],
+                   edges=[_edge("base", "arm", dup(conc(O, Z),
+                                                   coinc_planes([0, 0, 0.02], Z))),
+                          _edge("pin", "base", dup(conc(O, Z),
+                                                   coinc_planes(O, Z))),
+                          _edge("pin", "arm", dup(conc(O, Z)))],
+                   ground=["base"], hidden=["pin"])
+    model = build_model(g)
+    assert {c.name for c in model.components} == {"base", "arm"}
+    assert _joint_rows(model) == [("base", "arm", "revolute")]
+
+
+def test_hidden_screw_through_bolted_plates_stays_dropped():
+    # a hidden screw is welded like any fastener, so it anchors no joint
+    base = _xcomp("base", "base")
+    base.fixed = True
+    plate = _xcomp("plate", "plate", xyz=(0, 0, 0.01))
+    screw = _xcomp("screw", "screw", xyz=(0.01, 0, 0))
+    g = GraphState(robot_name="t", source_assembly="t.SLDASM",
+                   components=[base, plate, screw],
+                   edges=[_bolted("base", "plate", 0.0),
+                          _edge("screw", "base", dup(conc([0.01, 0, 0], Z),
+                                                     coinc_planes([0.01, 0, 0], Z))),
+                          _edge("screw", "plate", dup(conc([0.01, 0, 0], Z)))],
+                   ground=["base"], hidden=["screw"])
+    model = build_model(g)
+    assert {c.name for c in model.components} == {"base", "plate"}
+    assert _joint_rows(model) == [("base", "plate", "fixed")]
+
+
+def test_hidden_slot_held_through_a_hidden_fixed_rail_keeps_the_slider():
+    # the slot is held only through the hidden rail it is bolted to; both stay
+    # as frame-only links so the cart keeps its limit-mate slide
+    base = _comp("base")
+    base.fixed = True
+    rail = _comp("rail", (0.1, 0, 0))
+    rail.fixed = True
+    slot = _comp("slot", (0.1, 0, 0))
+    cart = _comp("cart", (0.1, 0, 0))
+    lj = LimitJoint(a="cart", b="slot", type="prismatic",
+                    axis_point=[0, 0, 0], axis_dir=[0, 1, 0],
+                    lower=-0.05, upper=0.15)
+    g = GraphState(robot_name="t", source_assembly="t.SLDASM",
+                   components=[base, rail, slot, cart],
+                   edges=[MateEdge(a="cart", b="slot", types=["DISTANCE"]),
+                          _bolted("slot", "rail", 0.1)],
+                   ground=["base", "rail"], hidden=["slot", "rail"],
+                   limit_joints=[lj])
+    model = build_model(g)
+    j = next(j for j in model.joints if j.child == "cart")
+    assert j.jtype == "prismatic"
+    for name in ("slot", "rail"):
+        _assert_frame_only(next(c for c in model.components if c.name == name))
