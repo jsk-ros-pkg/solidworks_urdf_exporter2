@@ -25,6 +25,7 @@ import contextlib
 import copy
 import hashlib
 import http.server
+import importlib
 import json
 import math
 import os
@@ -72,6 +73,53 @@ _VARIANT_PREVIEW_CACHE_LOCK = threading.Lock()
 _VARIANT_PREVIEW_CACHE_MAX = 8
 # (pkg_dir, served path) -> a variant preview URDF rendered in memory
 _VARIANT_PREVIEW_URDF = {}
+
+# Modules the request handlers import lazily, imported once by serve()
+# before the socket is bound.  Each request runs on its own thread, and
+# the page's first calls arrive together: two threads that first import a
+# package through two different submodules (one handler's
+# ``skrobot.utils.convex_decomposition``, another's ``skrobot.utils.inertia``
+# by way of urdf_writer) each take their submodule's import lock and then
+# need the other's, because the package ``__init__`` imports both.  Python
+# breaks that with ``_DeadlockError`` and the request answers 500.  With
+# the packages imported up front, a handler's import is a dictionary
+# lookup.  skrobot.planner (about a second to import) is left out: only
+# the collision fit reaches it, through one submodule, so no second entry
+# point races it.
+_PRELOAD_MODULES = (
+    "skrobot.coordinates",
+    "skrobot.models",
+    "skrobot.urdf",
+    "skrobot.urdf.ros_config",     # a package skrobot.urdf does not import
+    "skrobot.utils",
+    "sw2robot.editor.autoinit",
+    "sw2robot.editor.package_uri",
+    "sw2robot.editor.update",
+    "sw2robot.exporter.collision",
+    "sw2robot.exporter.collision_fit",
+    "sw2robot.exporter.export",
+    "sw2robot.exporter.geometry",
+    "sw2robot.exporter.jointcfg",
+    "sw2robot.exporter.limb_mirror",
+    "sw2robot.exporter.mjcf_export",
+    "sw2robot.exporter.model",
+    "sw2robot.exporter.ros_export",
+    "sw2robot.exporter.state",
+    "sw2robot.exporter.swcom",
+    "sw2robot.exporter.urdf_writer",
+    "sw2robot.exporter.validate",
+    "sw2robot.exporter.variant",
+)
+
+
+def _preload_modules():
+    """Import :data:`_PRELOAD_MODULES` on the calling thread.
+
+    :func:`serve` calls this before it binds the socket, so no request
+    thread is the first to import one of them.
+    """
+    for name in _PRELOAD_MODULES:
+        importlib.import_module(name)
 
 
 def _default_root():
@@ -1323,6 +1371,9 @@ def _link_names_inverse(yml_txt, pkg_dir=None, *, joint_entries=False):
         return inv
     aliases = {old: comp.link_name
                for old, comp in legacy_link_aliases(graph.components).items()}
+    if not aliases:
+        # no non-ASCII part had an old key: nothing to translate
+        return inv
     current = {name: c.link_name for c in graph.components
                for name in (c.name, c.link_name)}
     current.update(aliases)
@@ -6677,10 +6728,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 cur = _urdf_names(cls.pkg_dir, cls.urdf_rel, tag)
                 if old not in cur:
                     return self._send_json({"error": f"no {kind} '{old}'"}, 400)
-                names = set(cur) - {old}
-                clashes = (new.casefold() in {name.casefold() for name in names}
-                           if kind == "link" else new in names)
-                if not reset and clashes:
+                if not reset and new in cur and new != old:
                     return self._send_json(
                         {"error": f"'{new}' already names another {kind}"}, 400)
                 if old == new:
@@ -6970,6 +7018,19 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         pass
 
 
+class _EditorServer(socketserver.ThreadingTCPServer):
+    """The editor's HTTP server, with a listen backlog the page can fill.
+
+    The editor page fetches about a hundred scripts at once.  socketserver's
+    default backlog is 5; when it is full, Windows refuses the connection
+    instead of leaving it to be retried, so on a busy machine (the accept
+    thread short of CPU) a script such as i18n.js fails to load and the page
+    comes up without it.
+    """
+
+    request_queue_size = 128
+
+
 def _bind_free_port(handler, port, tries=20, wait_first=0.0):
     """Bind a ThreadingTCPServer on the first free port >= ``port``.
 
@@ -6988,13 +7049,13 @@ def _bind_free_port(handler, port, tries=20, wait_first=0.0):
         deadline = time.time() + wait_first
         while time.time() < deadline:
             try:
-                return socketserver.ThreadingTCPServer(("", port), handler), port
+                return _EditorServer(("", port), handler), port
             except OSError as e:
                 last = e
                 time.sleep(0.3)
     for p in range(port, port + tries):
         try:
-            return socketserver.ThreadingTCPServer(("", p), handler), p
+            return _EditorServer(("", p), handler), p
         except OSError as e:
             last = e
     raise OSError(f"no free port in {port}..{port + tries - 1}: {last}")
@@ -7018,7 +7079,7 @@ def _bind(handler, port, explicit, reclaim_port, wait_first=None):
     drift -- the instance it replaces is mid-exit, hence the wait."""
     if explicit and not reclaim_port:
         try:
-            return socketserver.ThreadingTCPServer(("", port), handler), port
+            return _EditorServer(("", port), handler), port
         except OSError as e:
             raise PortInUse(
                 f"port {port} is already in use ({e}); nothing was served. "
@@ -7052,6 +7113,9 @@ def serve(package_dir=None, root_dir=None, port=None, open_browser=True,
         port = DEFAULT_PORT
     import atexit
     import signal
+    # before any other thread starts: a request thread that is the first to
+    # import a package can deadlock against another one (_PRELOAD_MODULES)
+    _preload_modules()
     # reap any private SolidWorks instance a PREVIOUS run spawned and leaked
     # (hard-killed before atexit could run) -- by recorded PID, never the user's,
     # and never one that another still-running editor owns

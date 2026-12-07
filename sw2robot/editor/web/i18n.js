@@ -1221,6 +1221,7 @@
   const LANGS = [
     { code: 'en', label: 'EN', match: /^en\b/i },
     { code: 'ja', label: '日本語', match: /^ja\b/i },
+    { code: 'zh-TW', label: '繁體中文', match: /^zh-(TW|HK|MO|Hant)\b/i },
     { code: 'zh-CN', label: '简体中文', match: /^zh\b/i },
   ];
   const EXTRA = window.SW2_I18N || {};

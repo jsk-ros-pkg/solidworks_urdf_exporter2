@@ -17,10 +17,6 @@ locally with no ROS environment.  ROS users can switch these to
 from __future__ import annotations
 
 import os
-import shutil
-from copy import copy
-from pathlib import Path
-from tempfile import NamedTemporaryFile
 from xml.sax.saxutils import quoteattr
 
 import numpy as np
@@ -35,10 +31,13 @@ from skrobot.utils.inertia import (
 from .collision import collision_xml_lines
 from .geometry import fmt_urdf_vec, matrix_to_xyz_rpy
 from .inertia import link_inertial
-from .model import canonical_link_overrides, safe_name, unique_name
+from .model import (
+    _up_axis_matrix,
+    canonical_link_overrides,
+    safe_name,
+    unique_name,
+)
 from .state import package_path
-
-SOURCE_MESH_VISUAL_PREFIX = "source_mesh:"
 
 # Fallback inertial when no mesh is available / its volume is unusable.
 _PLACEHOLDER_INERTIAL = {
@@ -204,8 +203,7 @@ def _report_inertia_problems(bad):
             print(f"        - {link}: {p}")
 
 
-def _link_xml(comp, ros_pkg=None, rn=lambda n: n, mesh_dir=None, density=None,
-              mesh_file=None):
+def _link_xml(comp, ros_pkg=None, rn=lambda n: n, mesh_dir=None, density=None):
     lines = [f'  <link name="{rn(comp.link_name)}">']
     # a frame-only link is a bare coordinate frame: a CAD-only part (dummy axis)
     # has no real shape AND no real weight, so emit neither
@@ -229,16 +227,10 @@ def _link_xml(comp, ros_pkg=None, rn=lambda n: n, mesh_dir=None, density=None,
                    f'rpy="{fmt_urdf_vec(comp.visual_rpy)}"/>')
         if comp.mesh_file:
             color = getattr(comp, "color", None)
-            mesh_file = mesh_file or comp.mesh_file
-            if mesh_file != comp.mesh_file:
-                original = os.path.basename(comp.mesh_file.replace("\\", "/"))
-                source_name = SOURCE_MESH_VISUAL_PREFIX + original
-                lines.append(f'    <visual name={quoteattr(source_name)}>')
-            else:
-                lines.append("    <visual>")
+            lines.append("    <visual>")
             lines.append(vorigin)
             lines.append("      <geometry>")
-            lines.append(f'        <mesh filename="{mesh_ref(mesh_file)}"/>')
+            lines.append(f'        <mesh filename="{mesh_ref(comp.mesh_file)}"/>')
             lines.append("      </geometry>")
             if color is not None:
                 # the part's colour from graph.json: the ROS/MuJoCo exports
@@ -249,11 +241,7 @@ def _link_xml(comp, ros_pkg=None, rn=lambda n: n, mesh_dir=None, density=None,
             lines.append("    </visual>")
         # the collision is independent of the visual: the CAD mesh by
         # default, else the joint config's `collision:` (see exporter.collision)
-        collision_comp = comp
-        if comp.mesh_file and mesh_file != comp.mesh_file:
-            collision_comp = copy(comp)
-            collision_comp.mesh_file = mesh_file
-        lines.extend(collision_xml_lines(collision_comp, mesh_ref, vorigin, mesh_dir))
+        lines.extend(collision_xml_lines(comp, mesh_ref, vorigin, mesh_dir))
     inertial_lines, method, problems = _inertial_xml(comp, mesh_dir, density)
     comment = _provenance_comment(comp, method)
     if comment is not None:
@@ -265,7 +253,7 @@ def _link_xml(comp, ros_pkg=None, rn=lambda n: n, mesh_dir=None, density=None,
 
 def _world_link_xml(model, rn, name="world", frame=None):
     """A massless root link ``name`` and the fixed joint placing the base link
-    at its assembly pose (metres).
+    at its assembly pose (metres), in a Z-up world when ``up_axis`` is z.
 
     The base LINK frame is not always the base part's own frame
     (``Component.world``): ``root_rpy`` / ``root_xyz`` / ``root_z_offset``,
@@ -288,6 +276,8 @@ def _world_link_xml(model, rn, name="world", frame=None):
     if frame is not None:
         frame = np.asarray(frame, dtype=float).reshape(4, 4)
         pose = np.linalg.inv(frame) @ pose
+    else:
+        pose = np.linalg.inv(_up_axis_matrix(getattr(model, "up_axis", "y"))) @ pose
     xyz, rpy = matrix_to_xyz_rpy(pose)
     root = rn(base.link_name)
     return [
@@ -409,10 +399,9 @@ def _name_maps(model, ports, link_overrides, joint_overrides):
     ``("joint", joint name)`` and ``("port", index)``."""
     root_name = getattr(model, "root_link_name", "") or model.base_link
 
-    def _unique_safe(items, *, case_sensitive=False):
+    def _unique_safe(items):
         used = set()
-        return {key: unique_name(safe_name(raw), used, case_sensitive=case_sensitive)
-                for key, raw in items}
+        return {key: unique_name(safe_name(raw), used) for key, raw in items}
 
     link_overrides = canonical_link_overrides(model.components, link_overrides)
 
@@ -430,7 +419,7 @@ def _name_maps(model, ports, link_overrides, joint_overrides):
          for j in model.joints]
         + [(("port", i), p.joint_name or ("dummy_joint" + (
             p.name[len("dummy_link"):] if p.name.startswith("dummy_link")
-            else "_" + p.name))) for i, p in enumerate(ports)], case_sensitive=True)
+            else "_" + p.name))) for i, p in enumerate(ports)])
     return link_names, joint_names
 
 
@@ -445,69 +434,11 @@ def emitted_link_names(model, link_overrides=None):
     return out
 
 
-def _renamed_meshes(model, mesh_dir, link_names, link_overrides, extracted_meshes):
-    """Copy renamed meshes beside their sources, leaving graph paths intact."""
-    from .mesh import _manifest_load
-
-    overrides = canonical_link_overrides(model.components, link_overrides)
-    if not overrides:
-        return {}
-    mesh_dir = Path(mesh_dir).resolve()
-    sources = {c.link_name: Path(package_path(mesh_dir, c.mesh_file)).resolve()
-               for c in model.components if c.mesh_file}
-    protected = {str(path).casefold() for path in sources.values()}
-    protected.update(str(Path(package_path(mesh_dir, mesh)).resolve()).casefold()
-                     for mesh in extracted_meshes)
-    extracted_dir = Path(mesh_dir, "meshes")
-    protected.update(str((extracted_dir / name).resolve()).casefold()
-                     for name in _manifest_load(extracted_dir))
-    renamed = {}
-    for comp in model.components:
-        link = comp.link_name
-        final = link_names[("comp", link)]
-        if (link == model.base_link or link not in sources
-                or (link not in overrides and final == link)
-                or comp.mass_only or comp.frame_only):
-            continue
-        src = sources[link]
-        dst = src.with_name(final + src.suffix)
-        if src == dst:
-            # Windows can resolve a case-only rename to the existing source.
-            renamed[link] = os.path.relpath(dst, mesh_dir).replace(os.sep, "/")
-            continue
-        # 3DXML and GLB embed textures. DAE and OBJ retain their relative
-        # texture/material references because the copies share a directory.
-        if src.suffix.lower() not in {".3dxml", ".glb", ".dae", ".obj", ".stl", ".ply"}:
-            continue
-        key = str(dst).casefold()
-        if key in protected:
-            print(f"      WARN: mesh '{dst.name}' already belongs to an extracted "
-                  f"mesh or another link; keeping '{src.name}'")
-            continue
-        tmp = None
-        try:
-            source_mtime = src.stat().st_mtime_ns
-            if not dst.exists() or source_mtime > dst.stat().st_mtime_ns:
-                with NamedTemporaryFile(dir=dst.parent, delete=False) as f:
-                    tmp = Path(f.name)
-                shutil.copy2(src, tmp)
-                tmp.replace(dst)
-        except OSError as exc:
-            print(f"      WARN: cannot copy '{src.name}' to '{dst.name}': {exc}")
-            continue
-        finally:
-            if tmp is not None:
-                tmp.unlink(missing_ok=True)
-        protected.add(key)
-        renamed[link] = os.path.relpath(dst, mesh_dir).replace(os.sep, "/")
-    return renamed
-
-
 def write_urdf(model, urdf_path, **kwargs):
     """Write :func:`render_urdf`'s URDF to ``urdf_path``; return the set of
     emitted mass-only link names (see :func:`render_urdf`)."""
     os.makedirs(os.path.dirname(urdf_path), exist_ok=True)
-    text, mass_only_links = render_urdf(model, urdf_path, copy_renamed_meshes=True, **kwargs)
+    text, mass_only_links = render_urdf(model, urdf_path, **kwargs)
     with open(urdf_path, "w", encoding="utf-8") as f:
         f.write(text)
     return mass_only_links
@@ -516,10 +447,10 @@ def write_urdf(model, urdf_path, **kwargs):
 def render_urdf(model, urdf_path, ros_pkg=None, density=None,
                 link_overrides=None, joint_overrides=None, world_link=False,
                 world_link_name="world", world_frame=None,
-                emitted_names=None, copy_renamed_meshes=False, extracted_meshes=()):
+                emitted_names=None):
     """The URDF text of ``model`` as it would be written to ``urdf_path``
-    (which locates the package's meshes for the inertials).
-    Returns ``(text, mass_only_links)``.
+    (which locates the package's meshes for the inertials; nothing is
+    written).  Returns ``(text, mass_only_links)``.
 
     ``link_overrides`` / ``joint_overrides`` map a COMPONENT
     link name / joint name to a user-chosen display name (from the editor's
@@ -589,8 +520,6 @@ def render_urdf(model, urdf_path, ros_pkg=None, density=None,
         raise ValueError(
             f"root link name {world_link_name!r} is already a link of the "
             f"model; pick another world_link name")
-    renamed = (_renamed_meshes(model, mesh_dir, link_names, link_overrides,
-                               extracted_meshes) if copy_renamed_meshes else {})
     if world_link:
         parts.extend(_world_link_xml(model, rn, name=world_link_name,
                                      frame=world_frame))
@@ -599,8 +528,7 @@ def render_urdf(model, urdf_path, ros_pkg=None, density=None,
     mass_only_links = set()
     for comp in model.components:
         xml, method, problems = _link_xml(comp, ros_pkg, rn, mesh_dir=mesh_dir,
-                                          density=density,
-                                          mesh_file=renamed.get(comp.link_name))
+                                          density=density)
         parts.append(xml)
         if method is not None:      # a frame-only link has no <inertial> to report
             methods[method] = methods.get(method, 0) + 1
