@@ -118,6 +118,103 @@ def test_verify_meshes_collects_every_complaint(tmp_path, monkeypatch):
     assert said and "1 PROBLEM" in said[0]
 
 
+NS = (b'xmlns="http://www.3ds.com/xsd/3DXML" '
+      b'xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"')
+
+TRIANGLE_REP = (
+    b'<XMLRepresentation ' + NS + b'><Root xsi:type="BagRepType">'
+    b'<Rep xsi:type="PolygonalRepType"><Faces><Face triangles="0 1 2"/>'
+    b'</Faces><VertexBuffer><Positions>0 0 0,1 0 0,0 1 0</Positions>'
+    b'<Normals>0 0 1,0 0 1,0 0 1</Normals></VertexBuffer></Rep>'
+    b'</Root></XMLRepresentation>')
+
+
+def _nested(parts, sub_children, top_children):
+    """A real, loadable 3DXML: root assembly ``top`` (id 1) holding a
+    sub-assembly ``sub`` (id 2) instanced TWICE, plus loose parts.
+
+    parts: [(ref_id, name)] -- each gets its own tessellation;
+    sub_children / top_children: [ref_id] placed under sub / top."""
+    out = [b'<Model_3dxml ' + NS + b'><ProductStructure root="1">',
+           b'<Reference3D xsi:type="Reference3DType" id="1" name="top"/>',
+           b'<Reference3D xsi:type="Reference3DType" id="2" name="sub"/>']
+    next_id = 100
+    for ref, name in parts:
+        rep = ref + 50
+        out.append(b'<Reference3D xsi:type="Reference3DType" id="%d" '
+                   b'name="%s"/>' % (ref, name))
+        out.append(b'<ReferenceRep xsi:type="ReferenceRepType" id="%d" '
+                   b'name="%s" format="TESSELLATED" version="1.2" '
+                   b'associatedFile="urn:3DXML:r%d.3DRep"/>' % (rep, name, ref))
+        out.append(b'<InstanceRep xsi:type="InstanceRepType" id="%d">'
+                   b'<IsAggregatedBy>%d</IsAggregatedBy>'
+                   b'<IsInstanceOf>%d</IsInstanceOf></InstanceRep>'
+                   % (next_id, ref, rep))
+        next_id += 1
+
+    def inst(parent, child, x):
+        nonlocal next_id
+        out.append(b'<Instance3D xsi:type="Instance3DType" id="%d" '
+                   b'name="i%d"><IsAggregatedBy>%d</IsAggregatedBy>'
+                   b'<IsInstanceOf>%d</IsInstanceOf>'
+                   b'<RelativeMatrix>1 0 0 0 1 0 0 0 1 %d 0 0</RelativeMatrix>'
+                   b'</Instance3D>' % (next_id, next_id, parent, child, x))
+        next_id += 1
+
+    inst(1, 2, 0)
+    inst(1, 2, 10)                      # the sub-assembly, placed twice
+    for i, ref in enumerate(sub_children):
+        inst(2, ref, i)
+    for i, ref in enumerate(top_children):
+        inst(1, ref, 20 + i)
+    out.append(b'</ProductStructure></Model_3dxml>')
+    return b"".join(out), [ref for ref, _ in parts]
+
+
+def _make_nested(tmp_path, parts, sub_children, top_children):
+    tree, refs = _nested(parts, sub_children, top_children)
+    p = tmp_path / "nested.3dxml"
+    with zipfile.ZipFile(p, "w") as z:
+        z.writestr("Manifest.xml", MANIFEST)
+        z.writestr("NameSetTree.3dxml", tree)
+        for ref in refs:
+            z.writestr(f"r{ref}.3DRep", TRIANGLE_REP)
+    return p
+
+
+def test_a_twice_instanced_subassembly_is_not_a_false_alarm(tmp_path):
+    # sub = 1 A + 2 B, placed twice, plus 1 loose A under top: 4 Instance3D
+    # elements point at geometry, but they expand to 2 * 3 + 1 = 7 placements.
+    # The loader reading 7 is correct; counting elements said "4" and
+    # reported placements as lost.
+    trimesh = pytest.importorskip("trimesh")
+    p = _make_nested(tmp_path, parts=[(3, b"A"), (4, b"B")],
+                     sub_children=[3, 4, 4], top_children=[3])
+    scene = trimesh.load(str(p))
+    assert len(scene.graph.nodes_geometry) == 7     # every placement read
+    assert _declared_counts(str(p)) == (2, 7)
+    assert verify_mesh(str(p)) is None
+
+
+def test_a_dropped_placement_under_a_repeated_subassembly_is_reported(
+        tmp_path, monkeypatch):
+    p = _make_nested(tmp_path, parts=[(3, b"A"), (4, b"B")],
+                     sub_children=[3, 4, 4], top_children=[3])
+    _fake_loader(monkeypatch, geometries=2, nodes=6)
+    assert "declares 7 instance(s) but reads back as 6" in verify_mesh(str(p))
+
+
+def test_collapsed_variants_inside_a_repeated_subassembly_are_reported(
+        tmp_path):
+    # two configurations of one part share the name "D": the real loader
+    # merges them into one shape -- the case this check exists for
+    pytest.importorskip("trimesh")
+    p = _make_nested(tmp_path, parts=[(3, b"D"), (4, b"D")],
+                     sub_children=[3, 4], top_children=[])
+    msg = verify_mesh(str(p))
+    assert msg and "declares 2 shape(s) but reads back as 1" in msg
+
+
 def _fake_loader(monkeypatch, geometries, nodes):
     """Stand in for trimesh so the check is tested, not the CAD reader."""
     class Graph:
