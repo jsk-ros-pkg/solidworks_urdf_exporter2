@@ -256,7 +256,12 @@ class LinkRoutes:
                 # how likely a motor turns its parent joint (motor /
                 # authored / shaft / hardware / free / unknown)
                 "joint_drive": (jdrives.get(dl) or {}).get("drive"),
-                "joint_drive_why": (jdrives.get(dl) or {}).get("why")}
+                "joint_drive_why": (jdrives.get(dl) or {}).get("why"),
+                # where the link's part sits in the CAD assembly: its
+                # instance path cut into Name2 segments, the top assembly's
+                # component first; None for a link with no part behind it.
+                # The tree groups its rows by it; the build does not read it
+                "cad_path": node.path.split("/") if c else None}
         excluded = _names("exclude")
         # raw colour overrides keyed by URDF/viewer link name (composed
         # sub-links like 'linkB_1__part_1' are NOT in `links`, which is
