@@ -37,7 +37,7 @@ const errs = [];
 page.on('pageerror', e => errs.push(e.message.split('\n')[0]));
 // Exercise the toolbar with the update banner visible, regardless of release state.
 await page.setRequestInterception(true);
-const versionURL = new URL('/api/version', BASE).href;
+const versionURL = new globalThis.URL('/api/version', BASE).href;
 page.on('request', request => {
   if (request.url() === versionURL) {
     return request.respond({ contentType: 'application/json', body: JSON.stringify({
