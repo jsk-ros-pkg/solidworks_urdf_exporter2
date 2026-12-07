@@ -17,7 +17,12 @@ from ..geometry import matrix_to_xyz_rpy, transform_to_matrix
 from ..instance_tree import InstanceTree
 from ..mate_relation import _ET_CIRCLE, _ET_CYL, _ET_LINE
 from ..name_index import ExcludeList, below
-from ..state import ORIGIN, CoordinateSystemState, edge_ends
+from ..state import (
+    ORIGIN,
+    CoordinateSystemState,
+    ReferenceAxisState,
+    edge_ends,
+)
 from ..swcom import (
     as_iface,
     component_identity,
@@ -1761,43 +1766,110 @@ def extract_coordinate_systems(doc, owners=False):
         safe_prop(doc, "Extension"), "IModelDocExtension")
     for fi in _document_features(doc):
         if safe_call(fi, "GetTypeName2") == "CoordSys":
-            name = safe_prop(fi, "Name") or ""
-            data = None
-            accessed = False
-            try:
-                transform = safe_call(
-                    extension, "GetCoordinateSystemTransformByName", name)
-                if transform is None or owners:
-                    data = as_iface(safe_call(fi, "GetDefinition"),
-                                    "ICoordinateSystemFeatureData")
-                    # SolidWorks' examples access the feature selections before
-                    # reading Transform (and OriginEntity needs them too).  Some
-                    # releases return the transform without this call, but use
-                    # the documented path here.
-                    accessed = bool(safe_call(
-                        data, "AccessSelections", doc, None))
-                if transform is None and data is not None:
-                    transform = safe_prop(data, "Transform")
-                if transform is None:
-                    raise ValueError("coordinate system has no Transform")
-                document_from_frame = transform_to_matrix(transform.ArrayData)
-                out.append(CoordinateSystemState(
-                    name=str(name),
-                    document_from_frame=[
-                        float(x) for x in document_from_frame.flatten()
-                    ],
-                    owner_component=(_coordsys_owner_component(data, doc)
-                                     if accessed else None)))
-            except Exception as e:
-                print(f"      WARN: coordinate system {name!r} could not be "
-                      f"read: {e!r}")
-            finally:
-                if accessed:
-                    safe_call(data, "ReleaseSelectionAccess")
+            frame = _coordinate_system_state(fi, doc, extension, owners)
+            if frame is not None:
+                out.append(frame)
     if out:
         print("      coordinate systems: " +
               ", ".join(repr(c.name) for c in out))
     return out
+
+
+def _coordinate_system_state(fi, doc, extension, owners=False):
+    """One ``CoordSys`` feature -> :class:`CoordinateSystemState`, or None
+    (with a warning) when it cannot be read.  See
+    :func:`extract_coordinate_systems`."""
+    name = safe_prop(fi, "Name") or ""
+    data = None
+    accessed = False
+    try:
+        transform = safe_call(
+            extension, "GetCoordinateSystemTransformByName", name)
+        if transform is None or owners:
+            data = as_iface(safe_call(fi, "GetDefinition"),
+                            "ICoordinateSystemFeatureData")
+            # SolidWorks' examples access the feature selections before
+            # reading Transform (and OriginEntity needs them too).  Some
+            # releases return the transform without this call, but use
+            # the documented path here.
+            accessed = bool(safe_call(
+                data, "AccessSelections", doc, None))
+        if transform is None and data is not None:
+            transform = safe_prop(data, "Transform")
+        if transform is None:
+            raise ValueError("coordinate system has no Transform")
+        document_from_frame = transform_to_matrix(transform.ArrayData)
+        return CoordinateSystemState(
+            name=str(name),
+            document_from_frame=[
+                float(x) for x in document_from_frame.flatten()
+            ],
+            owner_component=(_coordsys_owner_component(data, doc)
+                             if accessed else None))
+    except Exception as e:
+        print(f"      WARN: coordinate system {name!r} could not be "
+              f"read: {e!r}")
+        return None
+    finally:
+        if accessed:
+            safe_call(data, "ReleaseSelectionAccess")
+
+
+def _reference_axis_state(fi):
+    """One ``RefAxis`` feature -> :class:`ReferenceAxisState`, or None (with
+    a warning) when it cannot be read.  See :func:`extract_reference_axes`."""
+    name = str(safe_prop(fi, "Name") or "")
+    try:
+        axis = as_iface(safe_call(fi, "GetSpecificFeature2"), "IRefAxis")
+        params = np.asarray(
+            list(safe_call(axis, "GetRefAxisParams") or []), float)
+        if params.size < 6:
+            raise ValueError("reference axis has no start/end points")
+        start = params[:3]
+        end = params[3:6]
+        direction = start - end
+        norm = float(np.linalg.norm(direction))
+        if norm <= 1e-12:
+            raise ValueError("reference axis direction is degenerate")
+        return ReferenceAxisState(
+            name=name,
+            document_point=[float(x) for x in start],
+            document_direction=[float(x) for x in direction / norm],
+        )
+    except Exception as e:
+        print(f"      WARN: reference axis {name!r} could not be "
+              f"read: {e!r}")
+        return None
+
+
+def extract_part_reference_geometry(doc):
+    """``(coordinate_systems, reference_axes)`` of a PART document.
+
+    Both come from ONE feature walk: walking a part's feature tree is the
+    most expensive step of an extraction (see :func:`extract_components`),
+    so reading the axes must not add a second walk.  Same conventions as
+    :func:`extract_coordinate_systems` and :func:`extract_reference_axes`.
+    """
+    frames, axes = [], []
+    extension = as_iface(
+        safe_prop(doc, "Extension"), "IModelDocExtension")
+    for fi in _document_features(doc):
+        kind = safe_call(fi, "GetTypeName2")
+        if kind == "CoordSys":
+            frame = _coordinate_system_state(fi, doc, extension)
+            if frame is not None:
+                frames.append(frame)
+        elif kind == "RefAxis":
+            axis = _reference_axis_state(fi)
+            if axis is not None:
+                axes.append(axis)
+    if frames:
+        print("      coordinate systems: " +
+              ", ".join(repr(c.name) for c in frames))
+    if axes:
+        print("      reference axes: " +
+              ", ".join(repr(axis.name) for axis in axes))
+    return frames, axes
 
 
 def _axis_meets_own_part(comp, point, direction, radius, pkg_dir, cache):

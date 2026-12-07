@@ -39,6 +39,7 @@ from .com_parts import (
     _document_features,
     _props_key,
     _props_of,
+    _reference_axis_state,
     _warn_unsolved_mates,
     build_mate_graph,
     component_appearance_color,
@@ -320,27 +321,9 @@ def extract_reference_axes(doc):
     for fi in _document_features(doc):
         if safe_call(fi, "GetTypeName2") != "RefAxis":
             continue
-        name = str(safe_prop(fi, "Name") or "")
-        try:
-            axis = as_iface(safe_call(fi, "GetSpecificFeature2"), "IRefAxis")
-            params = np.asarray(
-                list(safe_call(axis, "GetRefAxisParams") or []), float)
-            if params.size < 6:
-                raise ValueError("reference axis has no start/end points")
-            start = params[:3]
-            end = params[3:6]
-            direction = start - end
-            norm = float(np.linalg.norm(direction))
-            if norm <= 1e-12:
-                raise ValueError("reference axis direction is degenerate")
-            out.append(ReferenceAxisState(
-                name=name,
-                document_point=[float(x) for x in start],
-                document_direction=[float(x) for x in direction / norm],
-            ))
-        except Exception as e:
-            print(f"      WARN: reference axis {name!r} could not be "
-                  f"read: {e!r}")
+        axis = _reference_axis_state(fi)
+        if axis is not None:
+            out.append(axis)
     if out:
         print("      reference axes: " +
               ", ".join(repr(axis.name) for axis in out))
