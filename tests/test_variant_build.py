@@ -204,6 +204,34 @@ def test_contact_sensor_collisions_must_be_on_the_link():
         "${prefix}a_fixed_joint_lump__x_collision"]
 
 
+@pytest.mark.parametrize("prefix, expected", [
+    ("", "a__b__x_collision_1"),
+    ("r_", "r_a_fixed_joint_lump__a__b__x_collision_1"),
+])
+def test_contact_sensor_on_a_folded_part_uses_gazebos_name(prefix, expected):
+    """SDFormat adds ``<link>_fixed_joint_lump__`` only to a collision name
+    that does not start with the link's name, which a folded part's does."""
+    from skrobot.urdf.ros_config import GzSensor
+
+    from sw2robot.exporter.ros_export import _gz_sensor_elements
+
+    urdf = ('<robot name="r"><link name="a"><collision name="y">'
+            '<geometry><box size="1 1 1"/></geometry></collision></link>'
+            '<link name="a__b"><collision name="a__b__x">'
+            '<geometry><box size="1 1 1"/></geometry></collision></link>'
+            '<joint name="j" type="fixed"><parent link="a"/>'
+            '<child link="a__b"/></joint></robot>')
+    sensor = GzSensor(name="touch", type="contact", link="a__b")
+    gazebo = _gz_sensor_elements(
+        urdf, [sensor], {"touch": {"pose": None,
+                                   "collisions": ["a__b__x"]}})[0]
+    (text,) = [c.text for c in gazebo.iter("collision")]
+    assert text.startswith("${") and text.endswith("}")
+    # what xacro does with the ${...} once the macro's prefix is known
+    assert eval(text[2:-1], {"__builtins__": {}}, {"prefix": prefix}) \
+        == expected
+
+
 # ------------------------------------------------------- sensor frame links
 def _with_sensors(tmp_path, sensors):
     path = tmp_path / "s.yaml"
