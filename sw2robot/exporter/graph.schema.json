@@ -1556,6 +1556,35 @@
       "title": "Coordinate Systems",
       "type": "array"
     },
+    "deep_colors": {
+      "anyOf": [
+        {
+          "additionalProperties": {
+            "anyOf": [
+              {
+                "items": {
+                  "maximum": 1.0,
+                  "minimum": 0.0,
+                  "type": "number"
+                },
+                "maxItems": 4,
+                "minItems": 4,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "type": "object"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Deep Colors"
+    },
     "deep_solving": {
       "additionalProperties": {
         "enum": [

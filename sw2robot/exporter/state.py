@@ -676,6 +676,12 @@ class GraphState(LaterKeysModel):
     # and that setting is the one SolidWorks solves with.  Empty on older
     # extracts.
     deep_solving: dict[str, SolvingMode] = {}
+    # full nested Name2 -> the RGBA appearance set on that component as the
+    # ROOT assembly shows it, None where there is none.  Two instances of one
+    # sub-assembly can show one child in different colours, which the child's
+    # own record under ``subassemblies`` cannot say.  None on older extracts:
+    # the record's ``color`` is used.
+    deep_colors: dict[str, Rgba | None] | None = None
     # full nested Name2 of components that are HIDDEN in the assembly --
     # SolidWorks renders (and exports) without them, so the build drops them
     hidden: list[str] = []
@@ -709,7 +715,7 @@ class GraphState(LaterKeysModel):
     unrecorded_features: dict[str, int] | None = None
 
     LATER_KEYS: ClassVar[tuple[str, ...]] = (
-        "mates", "component_patterns", "unrecorded_features")
+        "mates", "component_patterns", "unrecorded_features", "deep_colors")
 
     # the graph.json this graph was loaded from (None: built in memory), and
     # the part and instance names of the package's saved configurations

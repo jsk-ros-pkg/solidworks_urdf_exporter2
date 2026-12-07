@@ -493,6 +493,12 @@ def _capture_assembly(sw, assembly_path, pkg_dir, meshes_dir, robot_name,
     if limit_joints:
         _say(f"found {len(limit_joints)} limit-mate joint(s)")
 
+    # before the sub-assembly walk, which can switch a document the assembly
+    # shows to another configuration
+    deep_solving, deep_colors = {}, {}
+    deep_worlds, hidden = capture_deep_worlds(
+        doc, solving_out=deep_solving, colors_out=deep_colors)
+
     _say("reading sub-assembly internals ...")
     subassembly_coordinate_systems = {}
     subassembly_limit_joints = {}
@@ -524,9 +530,6 @@ def _capture_assembly(sw, assembly_path, pkg_dir, meshes_dir, robot_name,
     print_mirror_report(
         apply_mirror_mass_inheritance(sw.app, comps, subgraphs))
     ensure_alive(sw, "the mirror mass check")
-
-    deep_solving = {}
-    deep_worlds, hidden = capture_deep_worlds(doc, solving_out=deep_solving)
 
     by_path = {}
     mesh_prefixes = set()
@@ -583,6 +586,7 @@ def _capture_assembly(sw, assembly_path, pkg_dir, meshes_dir, robot_name,
                            assembly_path, assembly_mesh=whole_rel,
                            subassemblies=subgraphs, deep_worlds=deep_worlds,
                            deep_solving=deep_solving,
+                           deep_colors=deep_colors,
                            hidden=hidden, limit_joints=limit_joints,
                            coordinate_systems=coordinate_systems,
                            reference_axes=reference_axes,
