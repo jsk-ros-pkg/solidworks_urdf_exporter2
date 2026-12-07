@@ -930,3 +930,40 @@ def test_sw2urdf_geometric_tied_assignment_of_collinear_axes_is_ambiguous(capsys
     assert cfg is None
     assert "geometric step 1 failed" in out
     assert "ambiguous" in out
+
+
+def test_sw2urdf_geometric_more_axes_than_pairs_says_so(capsys):
+    # Two axes on one line but only one mate pair on it: the axes cannot each get their
+    # own pair, which is not a tie between two assignments.
+    from sw2robot.exporter.sw2urdf_import.geometric import (
+        reconstruct_sw2urdf_config_geometric,
+    )
+    comps = [_comp("body-1", [0.0, 0.0, 0.0]), _comp("left-1", [0.2, 0.0, 0.1])]
+    coords = [_coord("Origin_global", [0.0, 0.0, 0.0])]
+    axes = [
+        _axis("axis_a", [0.0, 0.0, 0.1], [1.0, 0.0, 0.0]),
+        _axis("axis_b", [0.1, 0.0, 0.1], [1.0, 0.0, 0.0]),
+    ]
+    edges = [_edge("body-1", "left-1", [0.2, 0.0, 0.1], [1.0, 0.0, 0.0])]
+    capsys.readouterr()
+    cfg = reconstruct_sw2urdf_config_geometric(comps, coords, axes, edges, ["body-1"])
+    out = capsys.readouterr().out
+    assert cfg is None
+    assert "cannot each get their own component pair (2 axes, 1 distinct pairs" in out
+    assert "ambiguous" not in out
+
+
+def test_sw2urdf_geometric_copy_outside_the_tree_keeps_bare_link_name():
+    # A second copy of the shin that no axis reaches is not a link of the tree, so the
+    # shin in the tree keeps its bare name.
+    from sw2robot.exporter.sw2urdf_import.geometric import (
+        reconstruct_sw2urdf_config_geometric,
+    )
+    graph = _graph_convention_free(marker="URDF Export Configuration (v1.4)")
+    graph.components.append(_comp("shin-2", [1.0, 1.0, 1.0]))
+    cfg = reconstruct_sw2urdf_config_geometric(
+        graph.components, graph.coordinate_systems, graph.reference_axes,
+        graph.edges, graph.ground)
+    assert cfg is not None
+    assert "shin-2" not in cfg["links"]
+    assert cfg["links"]["shin-1"]["link_name"] == "shin"

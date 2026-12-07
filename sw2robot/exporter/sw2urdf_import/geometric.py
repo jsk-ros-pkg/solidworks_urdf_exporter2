@@ -63,14 +63,6 @@ def reconstruct_sw2urdf_config_geometric(components, coordinate_systems,
         for component in (components or [])
     }
 
-    components_by_stem = {}
-    for name in component_by_name:
-        components_by_stem.setdefault(_component_stem(name), []).append(name)
-
-    def _link_name(name):
-        stem = _component_stem(name)
-        return stem if len(components_by_stem[stem]) == 1 else name
-
     axis_meta = {}
     candidates_by_axis = {}
     for axis in reference_axes or []:
@@ -135,8 +127,16 @@ def reconstruct_sw2urdf_config_geometric(components, coordinate_systems,
                 del assignment[pair]
 
     search(0, 0.0)
-    if best_assignment is None or second_distance - best_distance <= tolerance:
-        _warn("geometric step 1 failed: ambiguous axis/pair assignment")
+    if best_assignment is None:
+        pair_count = len({pair for candidates in candidates_by_axis.values()
+                          for pair, _distance in candidates})
+        _warn("geometric step 1 failed: the reference axes cannot each get their "
+              f"own component pair ({len(axis_order)} axes, {pair_count} distinct "
+              "pairs matched)")
+        return None
+    if second_distance - best_distance <= tolerance:
+        _warn("geometric step 1 failed: ambiguous axis/pair assignment "
+              f"(two assignments within {tolerance:g} in total distance)")
         return None
 
     pair_to_axis = best_assignment
@@ -238,6 +238,16 @@ def reconstruct_sw2urdf_config_geometric(components, coordinate_systems,
         _warn("geometric step 3 failed: expected a tree with "
               f"{len(link_set) - 1} edges, got {len(axis_for_child)}")
         return None
+
+    # A part keeps its instance number only when another copy is also a link of this
+    # tree; a copy that stays out of the tree does not make the names collide.
+    links_by_stem = {}
+    for name in link_set:
+        links_by_stem.setdefault(_component_stem(name), []).append(name)
+
+    def _link_name(name):
+        stem = _component_stem(name)
+        return stem if len(links_by_stem[stem]) == 1 else name
 
     coord_entries = []
     for coord in coordinate_systems or []:
