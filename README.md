@@ -394,8 +394,12 @@ custom-property values. Dates are reported, not changed. Run it as the last
 step: saving in SolidWorks again writes the current account and folder back.
 
 A folder run also picks up an extracted package's `graph.json` (absolute CAD
-paths) and its `meshes/*.3dxml`, whose `<Header><Author>` holds the Windows
-account of whoever exported them. In a `.3dxml` the author, absolute paths and
+paths), its `meshes/cache_manifest.json` (the part file and texture images
+each cached mesh came from) and its `meshes/*.3dxml`, whose `<Header><Author>`
+holds the Windows account of whoever exported them. A cleaned manifest keeps
+each mesh's configuration, so the mesh cache still reuses untextured meshes;
+a mesh whose texture image paths were masked is exported again on the next
+extract. In a `.3dxml` the author, absolute paths and
 `--term` strings are masked in the XML entries; entry names, order, timestamps
 and compression are kept, and the geometry entries are copied byte for byte.
 A `--term` is masked in file names too (`lid_krs_2.3dxml` with `--term krs`

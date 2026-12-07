@@ -215,6 +215,41 @@ def test_graph_clean_refuses_to_merge_two_parts(tmp_path):
         m.clean_graph(path.read_text(encoding="utf-8"))
 
 
+def test_mesh_cache_manifest_is_checked_and_cleaned_in_a_folder(tmp_path):
+    import json
+
+    from sw2robot.exporter import mesh
+
+    meshes = tmp_path / "pkg" / "meshes"
+    meshes.mkdir(parents=True)
+    plain, textured = meshes / "arm.3dxml", meshes / "lid.3dxml"
+    mesh._manifest_record(str(meshes), str(plain),
+                          "C:\\Users\\alice\\cad\\arm.SLDPRT", "Default",
+                          textures=[])
+    manifest = meshes / "cache_manifest.json"
+    doc = json.loads(manifest.read_text(encoding="utf-8"))
+    # a texture image is a key, recorded with its mtime as on Windows
+    doc["lid.3dxml"] = {"source": "C:\\Users\\alice\\cad\\lid.SLDPRT",
+                        "config": "Default",
+                        "textures": {"C:\\Users\\alice\\img\\wood.png": 1.0}}
+    manifest.write_text(json.dumps(doc, indent=1), encoding="utf-8")
+
+    report = m.check([str(tmp_path / "pkg")])
+    assert not report["ok"] and report["accounts"] == {"alice"}
+    assert m.main(["clean", str(tmp_path / "pkg"), "--in-place"]) == 0
+    assert m.main(["check", str(tmp_path / "pkg")]) == 0
+    text = manifest.read_text(encoding="utf-8")
+    assert "alice" not in text
+    cleaned = json.loads(text)
+    assert cleaned["arm.3dxml"]["source"].endswith("\\arm.SLDPRT")
+    # the cache still knows the untextured mesh's configuration; the mesh
+    # whose texture path was masked is refused and exported again
+    assert mesh._cache_holds_config(str(meshes), str(plain), "Default")
+    assert mesh._cache_holds_config(str(meshes), str(textured), "Default")
+    assert not mesh._cache_textures_unchanged(str(meshes), str(textured))
+    assert mesh._cache_textures_unchanged(str(meshes), str(plain))
+
+
 # ---------------------------------------------------------------- .3dxml
 
 MANIFEST = (b'<?xml version="1.0" encoding="UTF-8"?><Manifest><Root>NameSetTree.3dxml'
