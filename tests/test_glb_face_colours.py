@@ -7,6 +7,8 @@ paint the upper half of a sphere red and check that each GLB path gives back
 exactly the two colours, the same face count and the same bounds.  No
 SolidWorks needed."""
 import io
+import shutil
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -114,3 +116,57 @@ def test_cached_glb_round_trip_keeps_face_colours(tmp_path):
     data = _mesh_to_glb_bytes(str(b), mesh=_load_mesh_metres(str(b)),
                               pbr={"metallic": 0.0, "roughness": 0.5})
     _assert_exact(data, mirrored)
+
+
+def test_default_glb_helper_preserves_uncoloured_and_vertex_meshes():
+    from sw2robot.exporter.pbr import glb_pbr, mesh_to_glb
+
+    mesh = trimesh.creation.box()
+    for vertex_colors in (None, np.full((len(mesh.vertices), 4), 255)):
+        if vertex_colors is not None:
+            mesh.visual.vertex_colors = vertex_colors
+        data = mesh_to_glb(mesh)
+        assert glb_pbr(data) is None
+        scene = trimesh.load(io.BytesIO(data), file_type="glb")
+        visual = next(iter(scene.geometry.values())).visual
+        assert visual.kind == mesh.visual.kind
+        if vertex_colors is not None:
+            np.testing.assert_array_equal(visual.vertex_colors, vertex_colors)
+
+
+def test_glb_load_keeps_an_image_material(tmp_path):
+    from PIL import Image
+
+    from sw2robot.exporter.pbr import mesh_to_glb
+    from sw2robot.exporter.ros_export import _load_mesh_metres
+
+    mesh = trimesh.creation.box()
+    image = Image.new("RGB", (2, 2), (20, 40, 60))
+    uv = np.zeros((len(mesh.vertices), 2))
+    mesh.visual = trimesh.visual.TextureVisuals(image=image, uv=uv)
+    path = tmp_path / "textured.glb"
+    path.write_bytes(mesh_to_glb(mesh))
+    loaded = _load_mesh_metres(str(path))
+    assert loaded.visual.kind == "texture"
+    loaded_image = loaded.visual.material.baseColorTexture
+    np.testing.assert_array_equal(np.asarray(loaded_image.convert("RGB")),
+                                  np.asarray(image))
+
+
+def test_editor_3dxml_cache_keeps_face_colours(tmp_path):
+    from sw2robot.editor.webserver import _convert_3dxml_to_glb, _to_single_mesh
+
+    source = (Path(__file__).resolve().parents[1] / "examples" / "fingertip"
+              / "meshes" / "fingertip_back_1.3dxml")
+    path = tmp_path / source.name
+    shutil.copyfile(source, path)
+    original = _to_single_mesh(trimesh.load(path))
+    assert original.visual.kind == "face"
+    scene = trimesh.load(_convert_3dxml_to_glb(str(path)), file_type="glb")
+    actual = np.vstack([_geometry_colours(g) for g in scene.geometry.values()])
+    actual_colors, actual_counts = np.unique(actual, axis=0, return_counts=True)
+    expected_colors, expected_counts = np.unique(
+        original.visual.face_colors, axis=0, return_counts=True)
+    np.testing.assert_array_equal(actual_colors, expected_colors)
+    np.testing.assert_array_equal(actual_counts, expected_counts)
+    np.testing.assert_allclose(scene.bounds, original.bounds * 0.001, atol=1e-7)
