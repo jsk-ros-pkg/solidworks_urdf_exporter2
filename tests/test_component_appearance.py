@@ -263,3 +263,32 @@ def test_composed_sub_assembly_mesh_paints_overridden_children(
         visual = visual.to_color()
     colours = {tuple(int(v) for v in c[:3]) for c in visual.face_colors}
     assert colours == {PART_GREEN, OVERRIDE_BLUE}
+
+
+class _Recorded:
+    """An IComponent2 answering with values read from a live SolidWorks 2023
+    session: a part whose own appearance is green, inserted twice, with a blue
+    component override on one instance."""
+
+    def __init__(self, has, v2, prop):
+        self._has, self._v2, self.MaterialPropertyValues = has, v2, prop
+
+    def HasMaterialPropertyValues(self):
+        return self._has
+
+    def GetMaterialPropertyValues2(self, _config_opt, _config_names):
+        return self._v2
+
+
+def test_live_readings_of_an_instance_without_override():
+    # no override: Has is False, the array is all -1 and the property is
+    # None -- even though the part itself has a colour
+    ct = _Recorded(False, (-1.0,) * 9, None)
+    assert model.component_appearance_color(ct) is None
+
+
+def test_live_readings_of_an_overridden_instance():
+    values = (45 / 255, 98 / 255, 185 / 255, 1.0, 1.0, 0.5, 0.3, 0.0, 0.0)
+    ct = _Recorded(True, values, values)
+    np.testing.assert_allclose(model.component_appearance_color(ct),
+                               _rgba(OVERRIDE_BLUE), atol=1e-6)
