@@ -258,6 +258,7 @@ def main() -> int:
         # reads it via importlib.resources at .dae export time -- without the
         # DATA files the ROS-package (.dae) export dies with FileNotFoundError
         "--collect-all", "collada",
+        "--collect-data", "anyascii",
         # trimesh imports these LAZILY for mesh load / convert (3dxml parse,
         # dae/stl export); PyInstaller's static scan of trimesh misses them and
         # an exe without them dies with ModuleNotFoundError at export time --
