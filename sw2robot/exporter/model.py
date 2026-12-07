@@ -58,6 +58,9 @@ MATE_TYPES = {0: "COINCIDENT", 1: "CONCENTRIC", 2: "PERPENDICULAR",
               17: "SLOT", 18: "PATH", 19: "HINGE", 20: "LOCK"}
 CONCENTRIC = 1
 LOCK = 20
+# Two parts whose distances to 'Origin_global' differ by no more than this are a
+# tie, so neither is taken as the base from the SW2URDF marker.
+SW2URDF_BASE_TIE_TOLERANCE = 1e-5
 
 
 def safe_name(raw):
@@ -6499,7 +6502,7 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
         print("      SW2URDF config: using directed revolute tree "
               f"({len(directed)} joints)")
     base_hint = base_hint or getattr(graph, "base", None)
-    if not base_hint and sw2_marker and sw2cfg is None:
+    if not base_hint and sw2_mode != "off" and sw2_marker and sw2cfg is None:
         fixed_components = [c for c in comps if c.fixed]
         if len(fixed_components) == 1:
             base_hint = fixed_components[0].name
@@ -6511,7 +6514,8 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
                 distances = sorted((np.linalg.norm(c.world[:3, 3] - point), c.name)
                                    for c in comps)
                 if distances and (len(distances) == 1
-                                  or distances[1][0] - distances[0][0] > 1e-5):
+                                  or distances[1][0] - distances[0][0]
+                                      > SW2URDF_BASE_TIE_TOLERANCE):
                     base_hint = distances[0][1]
         if base_hint:
             print(f"      base from SW2URDF marker: {base_hint} (authored tree not used)")

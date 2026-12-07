@@ -239,6 +239,18 @@ def test_fallback_base_is_the_part_with_the_root_frame(tmp_path, capsys, name, b
     assert f"base link: {base}" in log
 
 
+def test_fallback_base_ignores_the_marker_when_sw2urdf_config_is_off(tmp_path, capsys):
+    # 'off' turns every SW2URDF route off, the base taken from the add-in's marker included
+    pkg = _package(tmp_path, "3_DOF_ARM")
+    config = pkg / "off.yaml"
+    config.write_text("sw2urdf_config: \"off\"\n", encoding="utf-8")
+    capsys.readouterr()
+    build(str(pkg), config_path=str(config))
+    log = capsys.readouterr().out
+    assert "base from SW2URDF marker" not in log
+    assert "base link: c_3_DOF_ARM_SEGMENT_2" in log
+
+
 @pytest.mark.xfail(strict=True, reason="#3: limit mates of expanded sub-assemblies are dropped, "
                    "so joint2 / joint3 become fixed")
 def test_expanded_sub_assemblies_keep_their_joints(tmp_path, capsys):
