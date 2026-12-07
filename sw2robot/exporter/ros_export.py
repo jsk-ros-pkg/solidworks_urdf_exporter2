@@ -787,13 +787,88 @@ def _mesh_to_glb_bytes(src, color=None, transform=None, mesh=None, pbr=None):
     return m.export(file_type="glb")
 
 
+def _obj_num(value, digits):
+    """``value`` in fixed point with at most ``digits`` decimals, trailing
+    zeros dropped and no ``-0`` (so equal geometry gives equal bytes)."""
+    text = f"{value:.{digits}f}".rstrip("0").rstrip(".")
+    return "0" if text in ("", "-0") else text
+
+
+def _obj_material_name(stem, rgba):
+    """``<stem>_<RRGGBB>`` plus ``_a<alpha percent>`` when not opaque."""
+    r, g, b, a = (int(c) for c in rgba)
+    name = f"{stem}_{r:02X}{g:02X}{b:02X}"
+    if a < 255:
+        name += f"_a{round(a * 100 / 255)}"
+    return name
+
+
+def _mesh_to_obj_files(src, color=None, transform=None, mesh=None, pbr=None,
+                       stem="mesh"):
+    """``(obj_bytes, mtl_bytes)`` in metres: one MTL material per face colour.
+
+    The OBJ starts with ``mtllib <stem>.mtl`` and lists its faces grouped by
+    colour, one ``usemtl`` each; the MTL names every material
+    ``<stem>_<RRGGBB>[_a<pct>]``, so two meshes never share a material name or
+    an MTL file.  Each material writes ``Ka`` = ``Kd`` (sRGB, 0-1), ``Ks 0 0 0``
+    / ``Ns 0`` (an appearance carries no usable specular term, see
+    :mod:`sw2robot.exporter.pbr`), ``d`` = alpha and ``illum 1``.  A mesh with no
+    colour gets the default visual grey.  Both files are UTF-8 with LF and the
+    same geometry always gives the same bytes.
+
+    trimesh's own OBJ export is not used: it writes vertex colours and no MTL,
+    which most simulators ignore.  ``color`` / ``transform`` / ``mesh`` / ``pbr``
+    are as in :func:`_mesh_to_dae_bytes` (``pbr`` is ignored)."""
+    m = mesh if mesh is not None else _load_mesh_metres(src)
+    m = _apply_uniform_color(_baked(m, transform), color)
+    rgba = _face_rgba(m)
+    if rgba is None or len(rgba) != len(m.faces):
+        rgba = np.tile(np.array(_DEFAULT_VISUAL_RGBA, np.uint8),
+                       (len(m.faces), 1))
+    colours, inverse = np.unique(rgba, axis=0, return_inverse=True)
+    inverse = np.asarray(inverse).reshape(-1)
+
+    obj = [f"mtllib {stem}.mtl"]
+    obj += ["v " + " ".join(_obj_num(float(x), 9) for x in v)
+            for v in m.vertices]
+    obj += ["vn " + " ".join(_obj_num(float(x), 6) for x in n)
+            for n in m.vertex_normals]
+    mtl = []
+    names = set()
+    for i, colour in enumerate(colours):
+        name, n = _obj_material_name(stem, colour), 1
+        while name in names:           # two alphas rounding to one percent
+            n += 1
+            name = f"{_obj_material_name(stem, colour)}_{n}"
+        names.add(name)
+        obj.append(f"usemtl {name}")
+        for face in m.faces[inverse == i]:
+            obj.append("f " + " ".join(f"{k + 1}//{k + 1}" for k in face))
+        kd = " ".join(_obj_num(c / 255.0, 6) for c in colour[:3])
+        mtl += [f"newmtl {name}", f"Ka {kd}", f"Kd {kd}", "Ks 0 0 0", "Ns 0",
+                f"d {_obj_num(colour[3] / 255.0, 6)}", "illum 1", ""]
+    return (("\n".join(obj) + "\n").encode("utf-8"),
+            "\n".join(mtl).encode("utf-8"))
+
+
 _CONVERT = {"dae": _mesh_to_dae_bytes, "stl": _mesh_to_stl_bytes,
-            "glb": _mesh_to_glb_bytes}
+            "glb": _mesh_to_glb_bytes, "obj": _mesh_to_obj_files}
+
+
+def _output_names(name, fmt):
+    """The file names one converted mesh ``name`` occupies: an obj also
+    takes ``<stem>.mtl`` beside it."""
+    if fmt == "obj":
+        return [name, name.rsplit(".", 1)[0] + ".mtl"]
+    return [name]
 
 # default: <visual> as colour COLLADA, <collision> as plain STL (the ROS split)
 _CTX_FMT = (("visual", "dae"), ("collision", "stl"))
 # a uniform GLB variant (both contexts) for native-mesh / three.js consumers
 GLB_CTX_FMT = (("visual", "glb"), ("collision", "glb"))
+# OBJ + MTL in both contexts: the coloured format MuJoCo, Drake, Isaac Sim's
+# URDF importer and assimp-based viewers all read
+OBJ_CTX_FMT = (("visual", "obj"), ("collision", "obj"))
 #: turns a link frame's Z-up vertices to glTF's Y up (-90 deg about X):
 #: (x, y, z) -> (x, z, -y), what a loader that turns glTF from Y up to Z up
 #: undoes (see ``glb_up`` in :func:`build_ros_description`)
@@ -878,7 +953,8 @@ def _atomic_write(path, data):
 # -- v3: faces textured in SolidWorks keep their image in the glb
 # -- v4: a part with textured faces keeps its other faces' colours
 # -- v5: a mesh with no colour gets the default grey in a dae, not black
-_MESH_CACHE_VERSION = 5
+# -- v6: obj entries are an .obj + .mtl pair keyed by the output stem
+_MESH_CACHE_VERSION = 6
 
 
 class _MeshCache:
@@ -942,26 +1018,37 @@ class _MeshCache:
             pass
         return size, centroid
 
-    def convert(self, src, fmt, color, transform, pbr=None):
+    def convert(self, src, fmt, color, transform, pbr=None, stem=None):
         """Converted mesh bytes (``_CONVERT[fmt]``), disk-cached by source content
-        + conversion params so a re-export skips the trimesh re-conversion."""
+        + conversion params so a re-export skips the trimesh re-conversion.
+
+        ``obj`` returns ``(obj_bytes, mtl_bytes)``; its files name the MTL and
+        the materials after ``stem`` (the output file stem), so ``stem`` is part
+        of the cache key and both files are cached."""
         tkey = None if transform is None else tuple(
             round(float(x), 7) for x in transform.flatten())
         pkey = None if not pbr else [pbr["metallic"], pbr["roughness"],
                                      pbr.get("preset")]
         h = hashlib.sha1(self.sha(src).encode())
-        h.update(json.dumps([fmt, color, tkey, pkey, _MESH_CACHE_VERSION],
+        h.update(json.dumps([fmt, color, tkey, pkey, _MESH_CACHE_VERSION]
+                            + ([stem] if fmt == "obj" else []),
                             sort_keys=True).encode())
-        path = os.path.join(self._cache_dir, f"{h.hexdigest()[:16]}.{fmt}")
+        base = os.path.join(self._cache_dir, h.hexdigest()[:16])
+        exts = (".obj", ".mtl") if fmt == "obj" else (f".{fmt}",)
         try:
-            with open(path, "rb") as f:
-                return f.read()
+            parts = []
+            for ext in exts:
+                with open(base + ext, "rb") as f:
+                    parts.append(f.read())
+            return tuple(parts) if fmt == "obj" else parts[0]
         except OSError:
             pass
+        kwargs = {"stem": stem} if fmt == "obj" else {}
         data = _CONVERT[fmt](src, color=color, transform=transform,
-                             mesh=self.copy(src), pbr=pbr)
+                             mesh=self.copy(src), pbr=pbr, **kwargs)
         try:
-            _atomic_write(path, data)
+            for ext, part in zip(exts, data if fmt == "obj" else (data,)):
+                _atomic_write(base + ext, part)
         except OSError:
             pass
         return data
@@ -1455,9 +1542,10 @@ def collision_preview_glbs(pkg_dir, robot_name, quality="balanced", progress=Non
     return out
 
 
-def _collada_meshes(mesh):
-    """Meshes to hand to trimesh's DAE writer, with texture colours baked into
-    material-coloured geometry because COLLADA texture export is not supported."""
+def _face_rgba(mesh):
+    """Per-face uint8 RGBA of ``mesh`` (a copy), or ``None`` when it carries no
+    colour.  A texture is baked to colours first and vertex colours are
+    averaged per face."""
     import numpy as np
     from trimesh.visual import color as vcolor
 
@@ -1470,6 +1558,17 @@ def _collada_meshes(mesh):
     elif kind == "face":
         face_colors = mesh.visual.face_colors
     else:
+        return None
+    return np.array(face_colors, dtype=np.uint8)
+
+
+def _collada_meshes(mesh):
+    """Meshes to hand to trimesh's DAE writer, with texture colours baked into
+    material-coloured geometry because COLLADA texture export is not supported."""
+    import numpy as np
+
+    face_colors = _face_rgba(mesh)                        # copy: clamped below
+    if face_colors is None:
         # no colour at all (a plain STL): trimesh would write a material with
         # no diffuse, which COLLADA readers take as black -- use the same
         # default grey an STL <visual> gets instead
@@ -1477,7 +1576,6 @@ def _collada_meshes(mesh):
                                           (len(mesh.faces), 1))
         return [mesh]
 
-    face_colors = np.array(face_colors, dtype=np.uint8)   # copy: clamped below
     if len(face_colors) != len(mesh.faces):
         return [mesh]
     # A pure-black COLLADA material (diffuse 0,0,0) renders as a RED fallback in
@@ -2142,8 +2240,10 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
 
     def _verbatim(job):
         # already the target format, no colour override, no bake: the source is
-        # shipped byte-for-byte (no trimesh round-trip), so it needs no load
-        return (job["src"].lower().endswith(f".{job['fmt']}")
+        # shipped byte-for-byte (no trimesh round-trip), so it needs no load.
+        # Never an obj: its MTL is always written, named after the output
+        return (job["fmt"] != "obj"
+                and job["src"].lower().endswith(f".{job['fmt']}")
                 and not job["color"] and job["transform"] is None
                 and not job.get("pbr"))
 
@@ -2213,10 +2313,12 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
                     job = jobs.get(key)
                     if job is None:
                         name, i = f"{base}.{fmt}", 1
-                        while name in used_names:   # distinct source, same basename
+                        # distinct source, same basename
+                        while any(n in used_names
+                                  for n in _output_names(name, fmt)):
                             i += 1
                             name = f"{base}_{i}.{fmt}"
-                        used_names.add(name)
+                        used_names.update(_output_names(name, fmt))
                         job = jobs[key] = {"base": base, "src": src, "fmt": fmt,
                                            "color": color, "transform": transform,
                                            "pbr": pbr, "name": name}
@@ -2279,10 +2381,16 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
                                 files.append((arc, fh.read()))
                             used_names.add(arc)
             else:
+                stem = job["name"].rsplit(".", 1)[0]
                 data = cache.convert(src, fmt, color, transform,
-                                     pbr=job.get("pbr"))
+                                     pbr=job.get("pbr"), stem=stem)
         except Exception as e:
             errors.append(f"{job['base']}: {fmt} convert failed ({e!r})")
+            continue
+        if fmt == "obj":
+            data, mtl = data
+            files.append((f"{pkg}/{mesh_rel}/{job['name']}", data))
+            files.append((f"{pkg}/{mesh_rel}/{stem}.mtl", mtl))
             continue
         files.append((f"{pkg}/{mesh_rel}/{job['name']}", data))
     _report("meshes", _n_jobs, _n_jobs)

@@ -26,6 +26,11 @@ Format::
         #                              # editor's `f`; lower/upper and mimic
         #                              # here are then in the flipped sense)
 
+The root pose composes the ``up_axis`` rotation first, then ``root_rpy``
+(radians), then ``root_xyz`` and ``root_z_offset`` (metres in the rotated
+frame). ``up_axis: z`` turns SolidWorks Y-up into URDF Z-up; the default
+``y`` keeps the CAD frame.
+
 Rename links / joints in the emitted URDF (the web editor writes these when you
 rename in the viewer).  Keyed by the COMPONENT link name / the ``parent__child``
 joint name. Non-ASCII names are transliterated (擋板模組 -> DangBanMoZu),
@@ -222,6 +227,8 @@ def write_template(model, path):
     # robot-compiler module interface (root is emitted as base_link by default)
     lines.append("")
     lines.append("# --- robot-compiler module interface (optional) ---")
+    lines.append("# up_axis: z   # z turns SolidWorks Y-up into URDF Z-up; "
+                 "y (default) keeps the CAD frame")
     lines.append("# root_link_name: base_link   # input port; '' keeps the part name")
     lines.append("# ports:                       # output connectors (-> dummy_link)")
     lines.append("#   - parent: <tip link>       # xyz/rpy in that link's frame,")

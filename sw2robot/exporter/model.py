@@ -934,6 +934,8 @@ class RobotModel:
     # (several loose components per link): the writer lumps them so the URDF
     # has the link granularity the config author intended.
     lumped_links: list = field(default_factory=list)
+    # the joint config's `up_axis:` ("y": the CAD frame, "z": turned Z-up)
+    up_axis: str = "y"
 
 
 def legacy_link_aliases(comps):
@@ -2014,15 +2016,115 @@ def _limit_distance_travel(lo, hi, cur):
     return d_lo - cur, hi - cur
 
 
+SW_MATE_WIDTH = 11            # swMateType_e.swMateWIDTH
+SW_MATE_WIDTH_FREE = 1        # swMateWidthOptions_e.swMateWidth_Free
+
+
+def _width_joint_from_feature(sfi, name_set):
+    """A free WIDTH mate FEATURE -> a prismatic joint spec, or None.
+
+    A free width mate keeps a tab (two parallel faces on one component)
+    between two parallel faces on another, and leaves it free to slide
+    between them: those faces are the joint's end stops.  Along the face
+    normal, with the outer faces at ``a0 < a1`` and the tab faces at
+    ``b0 < b1``, the tab can move ``[a0 - b0, a1 - b1]`` from the assembled
+    pose.  The outer pair is the one with the wider span, so the reading does
+    not depend on the order the API lists the width/tab selections in.
+    ``a`` is the tab's component (its +axis motion is the joint value), ``b``
+    the outer one.  Centred / dimensioned / percent width mates hold the tab
+    in place and give no joint."""
+    mate2 = as_iface(safe_call(sfi, "GetSpecificFeature2"), "IMate2")
+    if mate2 is None:
+        return None
+    if _com_int(safe_prop(mate2, "Type")) != SW_MATE_WIDTH:
+        return None
+    data = as_iface(safe_call(sfi, "GetDefinition"), "IWidthMateFeatureData")
+    if _com_int(safe_prop(data, "ConstraintType")) != SW_MATE_WIDTH_FREE:
+        return None
+    ne = safe_call(mate2, "GetMateEntityCount") or 0
+    if ne != 4:
+        return None
+    sides = {}                             # top component -> [(full name, geo)]
+    for i in range(ne):
+        me = as_iface(safe_call(mate2, "MateEntity", i), "IMateEntity2")
+        rc = as_iface(safe_prop(me, "ReferenceComponent"), "IComponent2")
+        rn = safe_prop(rc, "Name2") if rc else None
+        top = _top_level(rn) if rn else None
+        geo = _entity_geo(me)
+        if top not in name_set or geo is None:
+            return None
+        sides.setdefault(top, []).append((rn, geo))
+    if len(sides) != 2 or any(len(v) != 2 for v in sides.values()):
+        return None
+    axis = np.asarray(next(iter(sides.values()))[0][1][2], float)
+    n = float(np.linalg.norm(axis))
+    if n < 1e-9:
+        return None
+    axis = axis / n
+    for ents in sides.values():
+        for _rn, geo in ents:
+            if abs(float(np.asarray(geo[2], float) @ axis)) < 1.0 - 1e-6:
+                return None                # faces not parallel: not a slide
+
+    def span(top):
+        return sorted(float(np.asarray(g[1], float) @ axis)
+                      for _rn, g in sides[top])
+    outer, tab = sorted(sides, key=lambda t: span(t)[1] - span(t)[0],
+                        reverse=True)
+    (a0, a1), (b0, b1) = span(outer), span(tab)
+    lower, upper = a0 - b0, a1 - b1
+    if not (upper - lower) > 1e-9:
+        return None
+    return {"a": tab, "b": outer, "type": "prismatic",
+            "axis_point": [float(x) for x in sides[tab][0][1][1]],
+            "axis_dir": [float(x) for x in axis],
+            "lower": lower, "upper": upper,
+            "a_owner": sides[tab][0][0], "b_owner": sides[outer][0][0]}
+
+
+def _merge_width_travel(specs, widths):
+    """Fold free width mate joints into the limit joints on the same pair.
+
+    A limit DISTANCE mate on the same pair and axis bounds the same motion,
+    so the joint travel is the intersection of the two ranges (a 0..100 m
+    position helper then no longer hides the width mate's real end stops).
+    Each width joint replaces the prismatic specs it merged with."""
+    out = list(specs)
+    for w in widths:
+        wd = np.asarray(w["axis_dir"], float)
+        lo, hi = w["lower"], w["upper"]
+        keep = []
+        for s in out:
+            if s["type"] == "prismatic" and {s["a"], s["b"]} == {w["a"], w["b"]}:
+                c = float(np.asarray(s["axis_dir"], float) @ wd)
+                if abs(c) > 1.0 - 1e-6:
+                    sign = (1.0 if c > 0 else -1.0) * (1.0 if s["a"] == w["a"]
+                                                       else -1.0)
+                    s_lo, s_hi = sorted((sign * s["lower"], sign * s["upper"]))
+                    n_lo, n_hi = max(lo, s_lo), min(hi, s_hi)
+                    if n_hi - n_lo > 1e-9:
+                        lo, hi = n_lo, n_hi
+                    else:
+                        print(f"      WARN: limit mate {s['a']!r} <-> "
+                              f"{s['b']!r} [{s_lo:.3f}, {s_hi:.3f}] does not "
+                              f"overlap the width mate travel [{lo:.3f}, "
+                              f"{hi:.3f}]; using the width mate")
+                    continue
+            keep.append(s)
+        out = [*keep, dict(w, lower=lo, upper=hi)]
+    return out
+
+
 def extract_limit_joints(doc, comps):
     """Walk the assembly's mate features -> explicit limit-mate joints.
 
     These ARE the assembly's real DOFs (SolidWorks LimitDistance/LimitAngle
-    mates).  Returned as ``[{a,b,type,axis_point,axis_dir,lower,upper}]`` with
+    mates, and free width mates whose faces are a slide's end stops).
+    Returned as ``[{a,b,type,axis_point,axis_dir,lower,upper}]`` with
     ``a``/``b`` top-level component Name2; the build uses them to override the
     over-constrained geometric classification on those edges."""
     name_set = {c.name for c in comps}
-    out = []
+    out, widths = [], []
     feat = safe_call(doc, "FirstFeature")
     guard = 0
     while feat is not None and guard < 100000:
@@ -2034,16 +2136,22 @@ def extract_limit_joints(doc, comps):
                 sfi = as_iface(sub, "IFeature")
                 try:
                     spec = _limit_joint_from_feature(sfi, name_set)
+                    width = (None if spec else
+                             _width_joint_from_feature(sfi, name_set))
                 except Exception as e:
-                    spec = None
+                    spec = width = None
                     print(f"      WARN: limit-mate read failed: {e!r}")
                 if spec:
-                    print("      limit joint: {} {} <-> {} [{:.3f}, {:.3f}]"
-                          .format(spec["type"], ascii(spec["a"]),
-                                  ascii(spec["b"]), spec["lower"], spec["upper"]))
                     out.append(spec)
+                if width:
+                    widths.append(width)
                 sub = safe_call(sfi, "GetNextSubFeature")
         feat = safe_call(fi, "GetNextFeature")
+    out = _merge_width_travel(out, widths)
+    for spec in out:
+        print("      limit joint: {} {} <-> {} [{:.3f}, {:.3f}]"
+              .format(spec["type"], ascii(spec["a"]),
+                      ascii(spec["b"]), spec["lower"], spec["upper"]))
     return out
 
 
@@ -4244,9 +4352,19 @@ def _unlisted_riders(comps, adjacency, base, parent_of, edge_info):
     return found
 
 
+_VALID_UP_AXES = ("y", "z")
+
+
+def _up_axis_matrix(up_axis):
+    """The root re-orientation for ``up_axis``: ``z`` turns SolidWorks Y-up
+    into Z-up (RPY (-pi/2, 0, 0), as SW2URDF does for "Z is up"); ``y`` keeps
+    the CAD frame."""
+    return rpy2homogeneous(-np.pi / 2, 0, 0) if up_axis == "z" else np.eye(4)
+
+
 def _finalize_tree(comps, adjacency, base, parent_of, edge_info, root_rpy=None,
                    root_z_offset=0.0, root_xyz=None, anchor_frames=None,
-                   anchors_out=None):
+                   anchors_out=None, up_axis="y"):
     """Compute anchors, visual origins and Joint objects from a parent map.
 
     ``anchors_out`` -- if given -- is updated with the ``{component name: 4x4}``
@@ -4260,9 +4378,9 @@ def _finalize_tree(comps, adjacency, base, parent_of, edge_info, root_rpy=None,
     # URDF root coordinate system IS that part's coordinate system (e.g. the
     # screwlock connector = "from_coords" per the NejiNeji convention).  Its
     # mesh then sits at the root origin (visual origin = identity).
-    # An optional root_rpy re-orients the root frame (e.g. to put the connector
-    # axis on +Z per the convention).
-    base_anchor = base.world.copy()
+    # `up_axis: z` turns it Z-up first; an optional root_rpy then re-orients
+    # the root frame (e.g. to put the connector axis on +Z per the convention).
+    base_anchor = base.world @ _up_axis_matrix(up_axis)
     if root_rpy:
         base_anchor = base_anchor @ rpy2homogeneous(*root_rpy)
     if root_xyz:
@@ -4284,7 +4402,8 @@ def _finalize_tree(comps, adjacency, base, parent_of, edge_info, root_rpy=None,
     # them.  Links without one keep the world-aligned-on-axis convention.
     anchor_frames = anchor_frames or {}
     if base.name in anchor_frames:
-        base_anchor = np.asarray(anchor_frames[base.name], float).copy()
+        base_anchor = (np.asarray(anchor_frames[base.name], float)
+                       @ _up_axis_matrix(up_axis))
         if root_rpy:
             base_anchor = base_anchor @ rpy2homogeneous(*root_rpy)
         if root_xyz:
@@ -4401,7 +4520,7 @@ def _finalize_tree(comps, adjacency, base, parent_of, edge_info, root_rpy=None,
 
 def build_tree(comps, adjacency, base, directed=None, root_rpy=None,
                root_z_offset=0.0, root_xyz=None, closures_out=None,
-               anchor_frames=None, anchors_out=None):
+               anchor_frames=None, anchors_out=None, up_axis="y"):
     if directed:
         parent_of, edge_info = _config_parent_map(comps, adjacency, base,
                                                   directed)
@@ -4412,7 +4531,7 @@ def build_tree(comps, adjacency, base, directed=None, root_rpy=None,
     # closed-loop data for the runtime-IK relay (hinge in base_link frame, so use
     # the SAME base anchor the URDF root is built on, incl. any root re-orient)
     if closures_out is not None:
-        base_anchor = base.world.copy()
+        base_anchor = base.world @ _up_axis_matrix(up_axis)
         if root_rpy:
             base_anchor = base_anchor @ rpy2homogeneous(*root_rpy)
         saved = base.world
@@ -4427,7 +4546,7 @@ def build_tree(comps, adjacency, base, directed=None, root_rpy=None,
     return _finalize_tree(comps, adjacency, base, parent_of, edge_info,
                           root_rpy=root_rpy, root_z_offset=root_z_offset,
                           root_xyz=root_xyz, anchor_frames=anchor_frames,
-                          anchors_out=anchors_out)
+                          anchors_out=anchors_out, up_axis=up_axis)
 
 
 # ====================================================================
@@ -4494,11 +4613,9 @@ def _document_features(doc):
     return out
 
 
-def _sw2urdf_attribute_payload_xml(feature):
-    """Best-effort extraction of the SW2URDF attribute payload XML."""
-    specific = safe_call(feature, "GetSpecificFeature2")
-    attribute = as_iface(specific, "IAttribute")
-    parameter_obj = safe_call(attribute, "GetParameter", "data")
+def _sw2urdf_attribute_string(attribute, parameter_name):
+    """String value of one attribute parameter, or None."""
+    parameter_obj = safe_call(attribute, "GetParameter", parameter_name)
     parameter = as_iface(parameter_obj, "IParameter")
     value = safe_call(parameter, "GetStringValue")
     if isinstance(value, (tuple, list)):
@@ -4511,22 +4628,98 @@ def _sw2urdf_attribute_payload_xml(feature):
         return None
 
 
-def extract_sw2urdf_attribute(doc):
-    """Return ``(marker, payload_xml)`` for the SW2URDF attribute feature.
+def _sw2urdf_attribute_payload_xml(attribute):
+    """Best-effort extraction of the SW2URDF attribute payload XML."""
+    return _sw2urdf_attribute_string(attribute, "data")
 
-    ``(None, None)`` when the document carries no ``URDF Export
-    Configuration`` feature.  Kept separate from the frame readers so the
-    frame-refresh path can update the marker without going through them.
+
+def _version_key(text):
+    """Sort key for a dotted version string; unreadable versions sort first."""
+    try:
+        return tuple(int(part) for part in str(text).strip().split("."))
+    except ValueError:
+        return ()
+
+
+# The SW2URDF attribute names, in the order the add-in looks them up
+# (ConfigurationSerialization.cs).
+_SW2URDF_ATTRIBUTE_NAMES = (
+    "URDF Export Configuration (v1.4)",
+    "URDF Export Configuration (v1.3)",
+    "URDF Export Configuration",
+)
+
+
+def _find_sw2urdf_attribute(features):
+    """Return ``(marker, payload_xml)`` for the attribute the add-in reads.
+
+    Like the add-in, only ``Attribute`` features are looked at and they are
+    matched by the attribute's own name, not the feature's: the add-in's
+    feature-tree folder carries the attribute name, and the attribute feature
+    itself need not.  An assembly can keep several of these attributes (the
+    add-in leaves the old entry when it saves in a newer format); the first
+    name found in ``_SW2URDF_ATTRIBUTE_NAMES`` order wins.
     """
-    for fi in _document_features(doc):
-        name = str(safe_prop(fi, "Name") or "")
-        if name.startswith("URDF Export Configuration"):
-            payload = _sw2urdf_attribute_payload_xml(fi)
+    found = {}
+    unnamed = []
+    for fi in features:
+        if safe_call(fi, "GetTypeName2") != "Attribute":
+            continue
+        attribute = as_iface(
+            safe_call(fi, "GetSpecificFeature2"), "IAttribute")
+        name = str(safe_call(attribute, "GetName") or "")
+        if name in _SW2URDF_ATTRIBUTE_NAMES:
+            found.setdefault(name, attribute)
+        else:
+            unnamed.append(attribute)
+    for name in _SW2URDF_ATTRIBUTE_NAMES:
+        if name in found:
+            payload = _sw2urdf_attribute_payload_xml(found[name])
             if payload is None:
                 print("      WARN: SW2URDF marker found but attribute payload "
                       "could not be read")
             return name, payload
-    return None, None
+    return _find_sw2urdf_attribute_by_parameters(unnamed)
+
+
+def _find_sw2urdf_attribute_by_parameters(attributes):
+    """Fallback for an add-in attribute whose own name is generic.
+
+    An assembly saved by the add-in can keep the configuration in an
+    attribute named ``Default``; only its feature-tree folder carries the
+    configuration name.  Such an attribute is recognised by the parameters
+    the add-in writes: ``data`` and ``exporterVersion``.  The highest
+    ``exporterVersion`` wins, and the marker is the name the add-in would
+    have given that version.
+    """
+    best = None
+    for attribute in attributes:
+        version = _sw2urdf_attribute_string(attribute, "exporterVersion")
+        if version is None:
+            continue
+        payload = _sw2urdf_attribute_payload_xml(attribute)
+        if not payload:
+            continue
+        key = _version_key(version)
+        if best is None or key > best[0]:
+            best = (key, version.strip(), payload)
+    if best is None:
+        return None, None
+    _key, version, payload = best
+    marker = f"URDF Export Configuration (v{version})"
+    if marker not in _SW2URDF_ATTRIBUTE_NAMES:
+        marker = _SW2URDF_ATTRIBUTE_NAMES[-1]
+    return marker, payload
+
+
+def extract_sw2urdf_attribute(doc):
+    """Return ``(marker, payload_xml)`` for the SW2URDF attribute feature.
+
+    ``(None, None)`` when the document carries no ``URDF Export
+    Configuration`` attribute.  Kept separate from the frame readers so the
+    frame-refresh path can update the marker without going through them.
+    """
+    return _find_sw2urdf_attribute(_document_features(doc))
 
 
 def resolve_sw2urdf_pids(doc, payload_xml):
@@ -4600,21 +4793,13 @@ def extract_reference_geometry(doc):
     """
     coordinate_systems = []
     reference_axes = []
-    sw2urdf_marker = None
-    sw2urdf_config_xml = None
+    features = _document_features(doc)
+    sw2urdf_marker, sw2urdf_config_xml = _find_sw2urdf_attribute(features)
 
     extension = as_iface(
         safe_prop(doc, "Extension"), "IModelDocExtension")
-    for fi in _document_features(doc):
+    for fi in features:
         name = str(safe_prop(fi, "Name") or "")
-        if (sw2urdf_marker is None and
-                name.startswith("URDF Export Configuration")):
-            sw2urdf_marker = name
-            sw2urdf_config_xml = _sw2urdf_attribute_payload_xml(fi)
-            if sw2urdf_config_xml is None:
-                print("      WARN: SW2URDF marker found but attribute payload "
-                      "could not be read")
-
         kind = safe_call(fi, "GetTypeName2")
         if kind == "CoordSys":
             data = None
@@ -6485,11 +6670,17 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
         if anchor_frames:
             print(f"      SW2URDF config: {len(anchor_frames)} authored link "
                   "frame(s) used as anchors")
+    up_axis = str((config or {}).get("up_axis", "y")).lower()
+    if up_axis not in _VALID_UP_AXES:
+        raise ValueError(f"up_axis must be 'y' or 'z', got {up_axis!r}")
+    if up_axis == "z":
+        print("      up_axis: z (root frame turned from SolidWorks Y-up to Z-up)")
     anchors = {}
     joints = build_tree(comps, adjacency, base, directed=directed,
                         root_rpy=root_rpy, root_z_offset=root_z_offset,
                         root_xyz=root_xyz, closures_out=closures_out,
-                        anchor_frames=anchor_frames, anchors_out=anchors)
+                        anchor_frames=anchor_frames, anchors_out=anchors,
+                        up_axis=up_axis)
 
     # Named CAD coordinate systems -> frame-only links.  Done here, not with the
     # config ports above, because the pose is expressed in the owning link's
@@ -6574,7 +6765,7 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
                        ports=ports,
                        root_link_name=root_link_name or base.link_name,
                        loop_closures=closures_out[0] if closures_out else None,
-                       lumped_links=lumped)
+                       lumped_links=lumped, up_axis=up_axis)
     # `mirror_limbs:` builds the side that was never modelled.  It runs HERE --
     # after the tree exists, because reflecting a limb needs its link frames --
     # and its output then goes back through the per-link overrides, so a mass or
