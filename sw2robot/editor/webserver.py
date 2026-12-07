@@ -6932,6 +6932,19 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         pass
 
 
+class _EditorServer(socketserver.ThreadingTCPServer):
+    """The editor's HTTP server, with a listen backlog the page can fill.
+
+    The editor page fetches about a hundred scripts at once.  socketserver's
+    default backlog is 5; when it is full, Windows refuses the connection
+    instead of leaving it to be retried, so on a busy machine (the accept
+    thread short of CPU) a script such as i18n.js fails to load and the page
+    comes up without it.
+    """
+
+    request_queue_size = 128
+
+
 def _bind_free_port(handler, port, tries=20, wait_first=0.0):
     """Bind a ThreadingTCPServer on the first free port >= ``port``.
 
@@ -6950,13 +6963,13 @@ def _bind_free_port(handler, port, tries=20, wait_first=0.0):
         deadline = time.time() + wait_first
         while time.time() < deadline:
             try:
-                return socketserver.ThreadingTCPServer(("", port), handler), port
+                return _EditorServer(("", port), handler), port
             except OSError as e:
                 last = e
                 time.sleep(0.3)
     for p in range(port, port + tries):
         try:
-            return socketserver.ThreadingTCPServer(("", p), handler), p
+            return _EditorServer(("", p), handler), p
         except OSError as e:
             last = e
     raise OSError(f"no free port in {port}..{port + tries - 1}: {last}")
@@ -6980,7 +6993,7 @@ def _bind(handler, port, explicit, reclaim_port, wait_first=None):
     drift -- the instance it replaces is mid-exit, hence the wait."""
     if explicit and not reclaim_port:
         try:
-            return socketserver.ThreadingTCPServer(("", port), handler), port
+            return _EditorServer(("", port), handler), port
         except OSError as e:
             raise PortInUse(
                 f"port {port} is already in use ({e}); nothing was served. "
