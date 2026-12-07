@@ -44,6 +44,10 @@ VISIBLE_STEP = 40
 # base colours the selected link is painted in: light ones, on which the old
 # dark cyan glow was lost, and a saturated colour close to that glow's hue
 COLOURS = {"white": 0xFFFFFF, "light grey": 0xB0B0B0, "cyan": 0x00C8FF}
+# the same, baked into the mesh as vertex colours (a CAD GLB's colours), with
+# the material itself white
+VERTEX_COLOURS = {"cyan vertex colours": 0x00C8FF,
+                  "blue vertex colours": 0x0050FF}
 
 _ROWS_JS = r"""
 (() => [...document.querySelectorAll('.joint')]
@@ -71,8 +75,9 @@ _MARKED_JS = r"""
 # meshes get one plain colour; selectLink comes from the page's own module
 # instance (same URL, so the same module).
 _PAINT_JS = r"""
-(async (hex) => {
+(async (hex, vertex) => {
   const li = await import('/link-info.js');
+  const { THREE } = await import('/three-setup.js');
   const fr = await import('/frames.js');
   const { viewer } = await import('/dom.js');
   li.selectLink(null);
@@ -83,8 +88,17 @@ _PAINT_JS = r"""
       if (c.isURDFJoint) { continue; }
       if (c.isMesh && !c.userData.sw2robotMarker && c.material) {
         const m = c.material.clone();
-        m.map = null; m.vertexColors = false;
-        m.color.setHex(hex);
+        m.map = null; m.vertexColors = vertex;
+        m.color.setHex(vertex ? 0xffffff : hex);
+        if (vertex) {       // the colour baked per vertex, as a CAD GLB has it
+          const g = c.geometry.clone();
+          const col = new THREE.Color(hex);
+          const n = g.attributes.position.count;
+          const a = new Float32Array(n * 3);
+          for (let i = 0; i < n; i++) { a.set([col.r, col.g, col.b], i * 3); }
+          g.setAttribute('color', new THREE.BufferAttribute(a, 3));
+          c.geometry = g;
+        }
         if ('emissive' in m) { m.emissive.setHex(0); }
         m.needsUpdate = true;
         c.material = m;
@@ -95,7 +109,7 @@ _PAINT_JS = r"""
   fr.tintClones.clear();
   viewer.redraw();
   return name;
-})(%d)
+})(%d, %s)
 """
 
 _VISIBLE_JS = r"""
@@ -226,8 +240,12 @@ async def _session(base, browser, out_dir=None):
             await cdp.eval(f"window.__selTestLink = {json.dumps(names[0])}")
             rect = await cdp.eval(_CANVAS_RECT_JS)
             out["pixels"] = {}
-            for label, hexcol in COLOURS.items():
-                await cdp.eval(_PAINT_JS % hexcol)
+            paints = [(label, hexcol, "false")
+                      for label, hexcol in COLOURS.items()]
+            paints += [(label, hexcol, "true")
+                       for label, hexcol in VERTEX_COLOURS.items()]
+            for label, hexcol, vertex in paints:
+                await cdp.eval(_PAINT_JS % (hexcol, vertex))
                 plain = await _shot(cdp, rect)
                 await cdp.eval(_VISIBLE_JS % "false")
                 hidden = await _shot(cdp, rect)
@@ -307,7 +325,7 @@ def test_the_selected_row_is_marked(seen):
     assert seen["after_deselect"] == 0, seen
 
 
-@pytest.mark.parametrize("colour", list(COLOURS))
+@pytest.mark.parametrize("colour", [*COLOURS, *VERTEX_COLOURS])
 def test_the_selected_link_stands_out(seen, colour):
     own, share = seen["pixels"][colour]
     assert own > 200, f"the link covers only {own} pixels"
