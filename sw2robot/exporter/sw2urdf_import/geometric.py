@@ -63,6 +63,14 @@ def reconstruct_sw2urdf_config_geometric(components, coordinate_systems,
         for component in (components or [])
     }
 
+    components_by_stem = {}
+    for name in component_by_name:
+        components_by_stem.setdefault(_component_stem(name), []).append(name)
+
+    def _link_name(name):
+        stem = _component_stem(name)
+        return stem if len(components_by_stem[stem]) == 1 else name
+
     axis_meta = {}
     pair_to_axis = {}
     for axis in reference_axes or []:
@@ -261,7 +269,7 @@ def reconstruct_sw2urdf_config_geometric(components, coordinate_systems,
             origin[:3, 3] = axis_point
 
         links[child] = {
-            "link_name": _component_stem(child),
+            "link_name": _link_name(child),
             "origin_name": origin_name,
             "origin": origin,
         }
@@ -276,7 +284,7 @@ def reconstruct_sw2urdf_config_geometric(components, coordinate_systems,
         root_origin[:3, 3] = _component_translation(component_by_name[root])
 
     links[root] = {
-        "link_name": _component_stem(root),
+        "link_name": _link_name(root),
         "origin_name": root_origin_name,
         "origin": root_origin,
     }
