@@ -201,7 +201,7 @@ originBtn.addEventListener('click', () => {
 document.getElementById('axes').addEventListener('change',
   e => setAxesVisible(e.target.checked));
 
-// link tinting: hover = amber glow, selected = cyan glow.  The ORIGINAL
+// link tinting: hover = amber glow, selected = cyan.  The ORIGINAL
 // material is CLONED and given an emissive boost, so the part's own
 // colours and shading stay visible (a flat replacement read as black)
 export const tintClones = new Map();   // original material -> {hov, sel, col}
@@ -212,21 +212,69 @@ const TINT_GLOW = { sel: 0x0e5d80, hov: 0x7a5500, col: 0x8a0e0e,
 const TINT_FLAT = { sel: 0x55d6ff, hov: 0xffc94d, col: 0xff3030,
                     mim: 0xb38cff, mas: 0x66e08a };
 
-function _tintedClone(orig, kind) {
+// A glow ADDED to the part's colour is lost on a light part (white is already
+// at full brightness) and on one whose colour is close to the glow's hue: a
+// selected white or light grey part looked like its neighbours (#73).  So the
+// selection pulls the part's own colour most of the way to a highlight colour,
+// which changes how a light part is shaded too, and takes magenta instead of
+// cyan when the part is already cyan-ish.  The shading stays the part's own.
+// A CAD GLB bakes its colours per vertex under a white material; the shader
+// multiplies the two, so tinting the material barely moves a saturated vertex
+// colour.  There the selection takes the mesh's mean vertex colour as the
+// part's colour and draws it flat, pulled to the highlight like any other.
+const SEL_TINTS = [0x2fb8ff, 0xff3fd2];      // cyan, else magenta
+const SEL_PULL = 0.7;                        // share of the highlight colour
+const SEL_GLOW = 0.25;                       // emissive, as a share of it
+
+function _selectionTint(base) {
+  const own = base.clone().convertLinearToSRGB();
+  const far = SEL_TINTS.map(hex => {
+    const c = new THREE.Color(hex).convertLinearToSRGB();
+    return Math.max(Math.abs(c.r - own.r), Math.abs(c.g - own.g),
+                    Math.abs(c.b - own.b));
+  });
+  return new THREE.Color(SEL_TINTS[far[0] >= 0.45 || far[0] >= far[1] ? 0 : 1]);
+}
+
+// mean vertex colour of ``geometry`` (linear), or null without one
+function _meanVertexColor(geometry) {
+  const a = geometry?.attributes?.color;
+  if (!a || !a.count) { return null; }
+  const step = Math.max(1, Math.floor(a.count / 4000));
+  let r = 0, g = 0, b = 0, n = 0;
+  for (let i = 0; i < a.count; i += step) {
+    r += a.getX(i); g += a.getY(i); b += a.getZ(i); n += 1;
+  }
+  return new THREE.Color(r / n, g / n, b / n);
+}
+
+function _tintedClone(orig, kind, mesh) {
   let entry = tintClones.get(orig);
   if (!entry) { entry = {}; tintClones.set(orig, entry); }
-  if (!entry[kind]) {
+  const perVertex = kind === 'sel' && orig.vertexColors
+    ? _meanVertexColor(mesh?.geometry) : null;
+  const key = perVertex ? `${kind}:${mesh.geometry.uuid}` : kind;
+  if (!entry[key]) {
     const m = orig.clone();
-    if ('emissive' in m) {
+    if (kind === 'sel' && m.color) {
+      const own = perVertex ? perVertex.multiply(m.color) : m.color.clone();
+      if (perVertex) { m.vertexColors = false; m.needsUpdate = true; }
+      const tint = _selectionTint(own);
+      m.color = own.lerp(tint, SEL_PULL);
+      if ('emissive' in m) {
+        m.emissive = tint.clone().multiplyScalar(SEL_GLOW);
+        m.emissiveIntensity = 1.0;
+      }
+    } else if ('emissive' in m) {
       m.emissive = new THREE.Color(TINT_GLOW[kind]);
       m.emissiveIntensity = kind === 'col' ? 1.4 : 1.0;
     } else {                      // e.g. MeshBasicMaterial: blend the color
       m.color = m.color.clone().lerp(
         new THREE.Color(TINT_FLAT[kind]), kind === 'col' ? 0.65 : 0.5);
     }
-    entry[kind] = m;
+    entry[key] = m;
   }
-  return entry[kind];
+  return entry[key];
 }
 
 // One of TWO top-level 'joint-mouseover' listeners on the viewer; the other
@@ -277,10 +325,10 @@ export function _tintLink(linkName, kind) {   // kind: 'hov' | 'sel' | null
         if (kind) {
           if (hovering) {
             if (!savedMats.has(c)) { savedMats.set(c, c.__origMaterial); }
-            c.__origMaterial = _tintedClone(savedMats.get(c), kind);
+            c.__origMaterial = _tintedClone(savedMats.get(c), kind, c);
           } else if (c.material !== viewer.highlightMaterial) {
             if (!savedMats.has(c)) { savedMats.set(c, c.material); }
-            c.material = _tintedClone(savedMats.get(c), kind);
+            c.material = _tintedClone(savedMats.get(c), kind, c);
           }
         } else if (savedMats.has(c)) {
           const orig = savedMats.get(c);

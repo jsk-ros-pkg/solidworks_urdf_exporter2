@@ -5,7 +5,7 @@ import { reRoot } from './camera-reroot.js';
 import { refreshCompMeta } from './capture-progress.js';
 import { mountCollisionPanel, unmountCollisionPanel } from './collision-edit.js';
 import { viewer } from './dom.js';
-import { _tintLink } from './frames.js';
+import { _tintLink, savedMats } from './frames.js';
 import { playRows, rows } from './joint-rows.js';
 import {
   _colorTint, applyLinkColor, beginColorPreview, hiddenLinks, recentColors,
@@ -49,7 +49,8 @@ export function fillLinkInfo(name) {
       if (c.isMesh) {
         const idx = c.geometry.index;
         tris += (idx ? idx.count : c.geometry.attributes.position.count) / 3;
-        if (!mat) { mat = c.__origMaterial ?? c.material; }
+        // the untinted material: the selection tint changes the colour
+        if (!mat) { mat = savedMats.get(c) ?? c.__origMaterial ?? c.material; }
       }
       walk(c);
     }
@@ -465,6 +466,14 @@ export function fillLinkInfo(name) {
                                 // display:none and never show
 }
 
+// The side-list row of the selected link wears `selected` until the selection
+// changes (#73).  The rows are the tree's; only the class is ours.
+function markSelectedRow(linkName) {
+  for (const r of rows.values()) {
+    r.row.classList.toggle('selected', !!linkName && r.child === linkName);
+  }
+}
+
 export function selectLink(linkName) {
   op('select', { link: linkName });
   if (linkName && boxSelected.size) { clearBoxSelection(); }  // single replaces box
@@ -474,6 +483,7 @@ export function selectLink(linkName) {
   const prev = selectionState.selectedLink;
   selectionState.selectedLink = linkName;
   if (prev) { _tintLink(prev, _colorTint(prev)); }
+  markSelectedRow(linkName);
   const bar = document.getElementById('selbar');
   if (linkName) {
     _tintLink(linkName, _colorTint(linkName));   // red survives selection
