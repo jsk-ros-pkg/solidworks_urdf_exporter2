@@ -1945,15 +1945,115 @@ def _limit_distance_travel(lo, hi, cur):
     return d_lo - cur, hi - cur
 
 
+SW_MATE_WIDTH = 11            # swMateType_e.swMateWIDTH
+SW_MATE_WIDTH_FREE = 1        # swMateWidthOptions_e.swMateWidth_Free
+
+
+def _width_joint_from_feature(sfi, name_set):
+    """A free WIDTH mate FEATURE -> a prismatic joint spec, or None.
+
+    A free width mate keeps a tab (two parallel faces on one component)
+    between two parallel faces on another, and leaves it free to slide
+    between them: those faces are the joint's end stops.  Along the face
+    normal, with the outer faces at ``a0 < a1`` and the tab faces at
+    ``b0 < b1``, the tab can move ``[a0 - b0, a1 - b1]`` from the assembled
+    pose.  The outer pair is the one with the wider span, so the reading does
+    not depend on the order the API lists the width/tab selections in.
+    ``a`` is the tab's component (its +axis motion is the joint value), ``b``
+    the outer one.  Centred / dimensioned / percent width mates hold the tab
+    in place and give no joint."""
+    mate2 = as_iface(safe_call(sfi, "GetSpecificFeature2"), "IMate2")
+    if mate2 is None:
+        return None
+    if _com_int(safe_prop(mate2, "Type")) != SW_MATE_WIDTH:
+        return None
+    data = as_iface(safe_call(sfi, "GetDefinition"), "IWidthMateFeatureData")
+    if _com_int(safe_prop(data, "ConstraintType")) != SW_MATE_WIDTH_FREE:
+        return None
+    ne = safe_call(mate2, "GetMateEntityCount") or 0
+    if ne != 4:
+        return None
+    sides = {}                             # top component -> [(full name, geo)]
+    for i in range(ne):
+        me = as_iface(safe_call(mate2, "MateEntity", i), "IMateEntity2")
+        rc = as_iface(safe_prop(me, "ReferenceComponent"), "IComponent2")
+        rn = safe_prop(rc, "Name2") if rc else None
+        top = _top_level(rn) if rn else None
+        geo = _entity_geo(me)
+        if top not in name_set or geo is None:
+            return None
+        sides.setdefault(top, []).append((rn, geo))
+    if len(sides) != 2 or any(len(v) != 2 for v in sides.values()):
+        return None
+    axis = np.asarray(next(iter(sides.values()))[0][1][2], float)
+    n = float(np.linalg.norm(axis))
+    if n < 1e-9:
+        return None
+    axis = axis / n
+    for ents in sides.values():
+        for _rn, geo in ents:
+            if abs(float(np.asarray(geo[2], float) @ axis)) < 1.0 - 1e-6:
+                return None                # faces not parallel: not a slide
+
+    def span(top):
+        return sorted(float(np.asarray(g[1], float) @ axis)
+                      for _rn, g in sides[top])
+    outer, tab = sorted(sides, key=lambda t: span(t)[1] - span(t)[0],
+                        reverse=True)
+    (a0, a1), (b0, b1) = span(outer), span(tab)
+    lower, upper = a0 - b0, a1 - b1
+    if not (upper - lower) > 1e-9:
+        return None
+    return {"a": tab, "b": outer, "type": "prismatic",
+            "axis_point": [float(x) for x in sides[tab][0][1][1]],
+            "axis_dir": [float(x) for x in axis],
+            "lower": lower, "upper": upper,
+            "a_owner": sides[tab][0][0], "b_owner": sides[outer][0][0]}
+
+
+def _merge_width_travel(specs, widths):
+    """Fold free width mate joints into the limit joints on the same pair.
+
+    A limit DISTANCE mate on the same pair and axis bounds the same motion,
+    so the joint travel is the intersection of the two ranges (a 0..100 m
+    position helper then no longer hides the width mate's real end stops).
+    Each width joint replaces the prismatic specs it merged with."""
+    out = list(specs)
+    for w in widths:
+        wd = np.asarray(w["axis_dir"], float)
+        lo, hi = w["lower"], w["upper"]
+        keep = []
+        for s in out:
+            if s["type"] == "prismatic" and {s["a"], s["b"]} == {w["a"], w["b"]}:
+                c = float(np.asarray(s["axis_dir"], float) @ wd)
+                if abs(c) > 1.0 - 1e-6:
+                    sign = (1.0 if c > 0 else -1.0) * (1.0 if s["a"] == w["a"]
+                                                       else -1.0)
+                    s_lo, s_hi = sorted((sign * s["lower"], sign * s["upper"]))
+                    n_lo, n_hi = max(lo, s_lo), min(hi, s_hi)
+                    if n_hi - n_lo > 1e-9:
+                        lo, hi = n_lo, n_hi
+                    else:
+                        print(f"      WARN: limit mate {s['a']!r} <-> "
+                              f"{s['b']!r} [{s_lo:.3f}, {s_hi:.3f}] does not "
+                              f"overlap the width mate travel [{lo:.3f}, "
+                              f"{hi:.3f}]; using the width mate")
+                    continue
+            keep.append(s)
+        out = [*keep, dict(w, lower=lo, upper=hi)]
+    return out
+
+
 def extract_limit_joints(doc, comps):
     """Walk the assembly's mate features -> explicit limit-mate joints.
 
     These ARE the assembly's real DOFs (SolidWorks LimitDistance/LimitAngle
-    mates).  Returned as ``[{a,b,type,axis_point,axis_dir,lower,upper}]`` with
+    mates, and free width mates whose faces are a slide's end stops).
+    Returned as ``[{a,b,type,axis_point,axis_dir,lower,upper}]`` with
     ``a``/``b`` top-level component Name2; the build uses them to override the
     over-constrained geometric classification on those edges."""
     name_set = {c.name for c in comps}
-    out = []
+    out, widths = [], []
     feat = safe_call(doc, "FirstFeature")
     guard = 0
     while feat is not None and guard < 100000:
@@ -1965,16 +2065,22 @@ def extract_limit_joints(doc, comps):
                 sfi = as_iface(sub, "IFeature")
                 try:
                     spec = _limit_joint_from_feature(sfi, name_set)
+                    width = (None if spec else
+                             _width_joint_from_feature(sfi, name_set))
                 except Exception as e:
-                    spec = None
+                    spec = width = None
                     print(f"      WARN: limit-mate read failed: {e!r}")
                 if spec:
-                    print("      limit joint: {} {} <-> {} [{:.3f}, {:.3f}]"
-                          .format(spec["type"], ascii(spec["a"]),
-                                  ascii(spec["b"]), spec["lower"], spec["upper"]))
                     out.append(spec)
+                if width:
+                    widths.append(width)
                 sub = safe_call(sfi, "GetNextSubFeature")
         feat = safe_call(fi, "GetNextFeature")
+    out = _merge_width_travel(out, widths)
+    for spec in out:
+        print("      limit joint: {} {} <-> {} [{:.3f}, {:.3f}]"
+              .format(spec["type"], ascii(spec["a"]),
+                      ascii(spec["b"]), spec["lower"], spec["upper"]))
     return out
 
 
