@@ -276,7 +276,7 @@ async def _session(base, browser, out_dir=None):
 def serve_fingertip(tmp):
     """Build a copy of the fingertip example in ``tmp`` and serve it; returns
     ``(base url, stop)``."""
-    from sw2robot.editor import webserver
+    from sw2robot.editor import core, webserver
     from sw2robot.exporter.export import build
 
     pkg = Path(tmp) / "fingertip"
@@ -291,11 +291,17 @@ def serve_fingertip(tmp):
     webserver._Handler.pkg_dir, webserver._Handler.urdf_rel = p, rel
     webserver._Handler.robot_name = os.path.splitext(os.path.basename(rel))[0]
     webserver._Handler.default_variant = None
+    # the page asks which SolidWorks document is open; the example needs no
+    # SolidWorks, and a document open on the test machine is none of its
+    # business
+    status = core.sw_session_status
+    core.sw_session_status = lambda: {"running": False}
     httpd, port = webserver._bind_free_port(webserver._Handler, _free_port())
     httpd.daemon_threads = True
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
 
     def stop():
+        core.sw_session_status = status
         httpd.shutdown()
         httpd.server_close()
         for k, v in saved.items():
