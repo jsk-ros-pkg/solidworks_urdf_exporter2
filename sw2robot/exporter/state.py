@@ -589,6 +589,10 @@ class SubGraph(LaterKeysModel):
     # mates to this sub-assembly's own origin (None on older extracts)
     origin: OriginMates | None = None
     coordinate_systems: list[CoordinateSystemState] = []
+    # Named reference axes authored in this sub-assembly document, in its own
+    # frame (the add-in names one "<axis> <instance path>"; empty on older
+    # extracts)
+    reference_axes: list[ReferenceAxisState] = []
     # LimitDistance/LimitAngle mates authored INSIDE this sub-assembly, in its
     # own frame, ``a``/``b`` naming its children (empty on older extracts)
     limit_joints: list[LimitJoint] = []
@@ -646,6 +650,10 @@ class GraphState(LaterKeysModel):
     # correspond to the official SolidWorks URDF Exporter's Reference Joint
     # choices and are intentionally separate from mate-derived joint axes.
     reference_axes: list[ReferenceAxisState] = []
+    # Named reference axes authored inside PART documents, keyed by part path,
+    # in the part's own frame.  Read together with part_coordinate_systems.
+    # Empty on graphs from older extracts.
+    part_reference_axes: dict[str, list[ReferenceAxisState]] = {}
     # Definitive SW2URDF fingerprint: top-level feature name
     # "URDF Export Configuration (vX.Y)". None on older extracts / assemblies
     # not authored with the add-in.

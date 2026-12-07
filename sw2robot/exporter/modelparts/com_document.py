@@ -492,7 +492,8 @@ def to_graph_state(comps, adjacency, ground, robot_name, source_assembly,
                    part_coordinate_systems=None, configuration=None,
                    configurations=None, subassembly_limit_joints=None,
                    deep_solving=None, subassembly_configurations=None,
-                   origin=None, subassembly_origin=None, deep_colors=None):
+                   origin=None, subassembly_origin=None, deep_colors=None,
+                   subassembly_reference_axes=None, part_reference_axes=None):
     """The :class:`GraphState` of an extraction.  ``origin`` and
     ``subassembly_origin`` (keyed as ``subassemblies``) are the
     :class:`OriginMates` of each level; None where they were not read."""
@@ -506,6 +507,9 @@ def to_graph_state(comps, adjacency, ground, robot_name, source_assembly,
                               origin=(subassembly_origin or {}).get(path),
                               coordinate_systems=list(
                                   (subassembly_coordinate_systems or {})
+                                  .get(path, [])),
+                              reference_axes=list(
+                                  (subassembly_reference_axes or {})
                                   .get(path, [])),
                               limit_joints=[
                                   LimitJoint(**j) for j in
@@ -521,6 +525,9 @@ def to_graph_state(comps, adjacency, ground, robot_name, source_assembly,
                           k: list(v) for k, v in
                           (part_coordinate_systems or {}).items() if v},
                       reference_axes=list(reference_axes or []),
+                      part_reference_axes={
+                          k: list(v) for k, v in
+                          (part_reference_axes or {}).items() if v},
                       sw2urdf_marker=sw2urdf_marker,
                       sw2urdf_config_xml=sw2urdf_config_xml,
                       subassemblies=subs,
