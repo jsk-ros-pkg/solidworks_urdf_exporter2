@@ -8,6 +8,7 @@ WebGL).  The tests check what a user sees:
   ``selected``, moves the mark when another link is picked and clears it on
   deselect;
 * the selected link's pixels change clearly against its unselected render,
+  outside the panels the selection opens,
   on a white, a light grey and a saturated cyan part.  The old selection tint was a dark
   cyan emissive add, which barely moves a light or saturated colour.
 
@@ -120,6 +121,19 @@ _SELECT_JS = r"""
 })()
 """
 
+# the panels the selection opens over the 3D view, relative to the canvas:
+# what they cover is not the link's colour
+_OVERLAYS_JS = r"""
+(() => {
+  const c = document.querySelector('#viewer canvas').getBoundingClientRect();
+  return ['linkinfo', 'selbar'].map(id => document.getElementById(id))
+    .filter(e => e && getComputedStyle(e).display !== 'none')
+    .map(e => e.getBoundingClientRect())
+    .map(r => [r.left - c.left, r.top - c.top, r.right - c.left,
+               r.bottom - c.top]);
+})()
+"""
+
 _CANVAS_RECT_JS = r"""
 (() => {
   const c = document.querySelector('#viewer canvas');
@@ -141,10 +155,14 @@ async def _shot(cdp, rect):
     return np.asarray(img.convert("RGB"), dtype=np.int16)
 
 
-def _visible_change(plain, hidden, selected):
-    """Of the link's own pixels (where hiding it changes the image), the
-    share whose colour moves by more than VISIBLE_STEP when selected."""
+def _visible_change(plain, hidden, selected, overlays=()):
+    """Of the link's own pixels (where hiding it changes the image) that no
+    panel covers, the share whose colour moves by more than VISIBLE_STEP
+    when selected."""
     own = np.abs(plain - hidden).max(axis=2) > 30
+    for x0, y0, x1, y1 in overlays:
+        own[max(int(y0), 0):max(int(y1) + 1, 0),
+            max(int(x0), 0):max(int(x1) + 1, 0)] = False
     moved = np.abs(selected - plain).max(axis=2) > VISIBLE_STEP
     return int(own.sum()), float((moved & own).sum() / max(own.sum(), 1))
 
@@ -216,7 +234,11 @@ async def _session(base, browser, out_dir=None):
                 await cdp.eval(_VISIBLE_JS % "true")
                 await cdp.eval(_SELECT_JS)
                 selected = await _shot(cdp, rect)
-                out["pixels"][label] = _visible_change(plain, hidden, selected)
+                overlays = await cdp.eval(_OVERLAYS_JS)
+                out.setdefault("swatch", {})[label] = await cdp.eval(
+                    "document.getElementById('li_color')?.value ?? null")
+                out["pixels"][label] = _visible_change(plain, hidden, selected,
+                                                       overlays)
                 if out_dir:
                     from PIL import Image
                     stem = label.replace(" ", "-")
@@ -292,3 +314,9 @@ def test_the_selected_link_stands_out(seen, colour):
     assert share >= 0.5, (
         f"only {share:.0%} of the selected {colour} link's pixels changed "
         f"visibly")
+
+
+@pytest.mark.parametrize("colour", list(COLOURS))
+def test_the_panel_shows_the_links_own_colour(seen, colour):
+    """The highlight must not leak into the colour the panel reports."""
+    assert seen["swatch"][colour] == f"#{COLOURS[colour]:06x}"
