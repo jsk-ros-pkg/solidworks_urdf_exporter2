@@ -4524,9 +4524,9 @@ def _document_features(doc):
     return out
 
 
-def _sw2urdf_attribute_payload_xml(attribute):
-    """Best-effort extraction of the SW2URDF attribute payload XML."""
-    parameter_obj = safe_call(attribute, "GetParameter", "data")
+def _sw2urdf_attribute_string(attribute, parameter_name):
+    """String value of one attribute parameter, or None."""
+    parameter_obj = safe_call(attribute, "GetParameter", parameter_name)
     parameter = as_iface(parameter_obj, "IParameter")
     value = safe_call(parameter, "GetStringValue")
     if isinstance(value, (tuple, list)):
@@ -4537,6 +4537,19 @@ def _sw2urdf_attribute_payload_xml(attribute):
         return str(value)
     except Exception:
         return None
+
+
+def _sw2urdf_attribute_payload_xml(attribute):
+    """Best-effort extraction of the SW2URDF attribute payload XML."""
+    return _sw2urdf_attribute_string(attribute, "data")
+
+
+def _version_key(text):
+    """Sort key for a dotted version string; unreadable versions sort first."""
+    try:
+        return tuple(int(part) for part in str(text).strip().split("."))
+    except ValueError:
+        return ()
 
 
 # The SW2URDF attribute names, in the order the add-in looks them up
@@ -4559,6 +4572,7 @@ def _find_sw2urdf_attribute(features):
     name found in ``_SW2URDF_ATTRIBUTE_NAMES`` order wins.
     """
     found = {}
+    unnamed = []
     for fi in features:
         if safe_call(fi, "GetTypeName2") != "Attribute":
             continue
@@ -4567,6 +4581,8 @@ def _find_sw2urdf_attribute(features):
         name = str(safe_call(attribute, "GetName") or "")
         if name in _SW2URDF_ATTRIBUTE_NAMES:
             found.setdefault(name, attribute)
+        else:
+            unnamed.append(attribute)
     for name in _SW2URDF_ATTRIBUTE_NAMES:
         if name in found:
             payload = _sw2urdf_attribute_payload_xml(found[name])
@@ -4574,7 +4590,37 @@ def _find_sw2urdf_attribute(features):
                 print("      WARN: SW2URDF marker found but attribute payload "
                       "could not be read")
             return name, payload
-    return None, None
+    return _find_sw2urdf_attribute_by_parameters(unnamed)
+
+
+def _find_sw2urdf_attribute_by_parameters(attributes):
+    """Fallback for an add-in attribute whose own name is generic.
+
+    An assembly saved by the add-in can keep the configuration in an
+    attribute named ``Default``; only its feature-tree folder carries the
+    configuration name.  Such an attribute is recognised by the parameters
+    the add-in writes: ``data`` and ``exporterVersion``.  The highest
+    ``exporterVersion`` wins, and the marker is the name the add-in would
+    have given that version.
+    """
+    best = None
+    for attribute in attributes:
+        version = _sw2urdf_attribute_string(attribute, "exporterVersion")
+        if version is None:
+            continue
+        payload = _sw2urdf_attribute_payload_xml(attribute)
+        if not payload:
+            continue
+        key = _version_key(version)
+        if best is None or key > best[0]:
+            best = (key, version.strip(), payload)
+    if best is None:
+        return None, None
+    _key, version, payload = best
+    marker = f"URDF Export Configuration (v{version})"
+    if marker not in _SW2URDF_ATTRIBUTE_NAMES:
+        marker = _SW2URDF_ATTRIBUTE_NAMES[-1]
+    return marker, payload
 
 
 def extract_sw2urdf_attribute(doc):
