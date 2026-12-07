@@ -288,6 +288,11 @@ def tree(tmp_path_factory):
     try:
         with urllib.request.urlopen(f"{base}/api/open?path={pkg}") as r:
             assert json.load(r).get("name")
+        # warm up: the first requests import heavy modules; the page fires
+        # several at once and a cold import can race on the server
+        for api in ("/api/info", "/api/components"):
+            with urllib.request.urlopen(base + api) as r:
+                r.read()
         return asyncio.run(_drive(base, browser))
     finally:
         httpd.shutdown()
