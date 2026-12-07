@@ -111,3 +111,60 @@ def test_legacy_joints_yaml_key_applies_and_is_reported_once(
         root.find("./joint/child").attrib["link"],
         len(notes),
     ) == ([expected_edge], True, "distal", 1)
+
+
+@pytest.mark.parametrize("alias_kind", ["symlink", "windows_short_name"])
+def test_build_renamed_mesh_filename_with_package_alias(tmp_path, alias_kind):
+    import os
+
+    import trimesh
+
+    from sw2robot.exporter.export import build
+
+    real = tmp_path / "real robot package"
+    real.mkdir()
+    if alias_kind == "symlink":
+        package = tmp_path / "package-alias"
+        try:
+            os.symlink(real, package, target_is_directory=True)
+        except (OSError, NotImplementedError) as exc:
+            pytest.skip(f"Cannot create directory symlink: {exc}")
+    else:
+        if os.name != "nt":
+            pytest.skip("Windows short paths require Windows")
+
+        import ctypes
+
+        get_short_path = ctypes.windll.kernel32.GetShortPathNameW
+        long_path = str(real.resolve())
+        size = get_short_path(long_path, None, 0)
+        if not size:
+            pytest.skip("GetShortPathNameW could not query the package path")
+        short_path = ctypes.create_unicode_buffer(size)
+        if not get_short_path(long_path, short_path, size):
+            pytest.skip("GetShortPathNameW could not read the package path")
+        package = Path(short_path.value)
+        if package == Path(long_path):
+            pytest.skip("The package has no distinct Windows short path")
+
+    source_mesh = real / "meshes" / "arm_link.stl"
+    source_mesh.parent.mkdir()
+    trimesh.creation.box().export(str(source_mesh))
+    base = _component("Base-1", "base_link", fixed=True)
+    arm = _component("Arm-1", "arm_link", mesh_file="meshes/arm_link.stl")
+    graph = to_graph_state([base, arm], {}, [base.name], "demo", "demo.SLDASM")
+    graph.save(str(real / "graph.json"))
+    config = package / "joints.yaml"
+    config.write_text(
+        "base: base_link\n"
+        "joints: [{parent: base_link, child: arm_link, type: fixed}]\n"
+        "link_names: {arm_link: distal}\n",
+        encoding="utf-8",
+    )
+
+    urdf = Path(build(str(package), config_path=str(config), check_geometry=False))
+
+    mesh = ET.parse(urdf).find("./link[@name='distal']/visual/geometry/mesh")
+    assert mesh is not None
+    assert mesh.attrib["filename"] == "../meshes/distal.stl"
+    assert (urdf.parent / mesh.attrib["filename"]).is_file()
