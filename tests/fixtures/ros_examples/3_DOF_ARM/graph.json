@@ -1,0 +1,974 @@
+{
+ "schema_version": 2,
+ "source": {
+  "cad": "solidworks",
+  "cad_version": null,
+  "extractor": "sw2robot 0.5.8"
+ },
+ "robot_name": "c_3_DOF_ARM",
+ "source_assembly": "C:\\examples\\3_DOF_ARM\\3_DOF_ARM.SLDASM",
+ "components": [
+  {
+   "name": "3_DOF_ARM_BASE-1",
+   "link_name": "c_3_DOF_ARM_BASE_1",
+   "part_path": "C:\\examples\\3_DOF_ARM\\3_DOF_ARM_BASE.SLDPRT",
+   "is_subassembly": false,
+   "world": [
+    1.0,
+    0.0,
+    0.0,
+    0.0024911538461538374,
+    0.0,
+    1.0,
+    0.0,
+    -0.005790279720279722,
+    0.0,
+    0.0,
+    1.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    1.0
+   ],
+   "fixed": true,
+   "is_fastener": false,
+   "dof": 2,
+   "mesh_file": "meshes/c_3_DOF_ARM_BASE_1.3dxml",
+   "material": null,
+   "density": 1000.0,
+   "appearance": null,
+   "color": null,
+   "sw_mass": 0.05105088062083414,
+   "sw_com": [
+    -4.990970508206066e-34,
+    0.008846153846153844,
+    -2.1584679354658007e-18
+   ],
+   "sw_inertia": [
+    3.523404404978601e-05,
+    2.223397108048044e-37,
+    6.984667773972841e-37,
+    6.24882413753095e-05,
+    -1.7897858138729144e-21,
+    3.523404404978601e-05
+   ],
+   "sw_mass_overridden": false,
+   "mass_inherited_from": null,
+   "mass_target": null,
+   "mass_only": false,
+   "configuration": "Default"
+  },
+  {
+   "name": "3_DOF_ARM_END_EFFECTOR-1",
+   "link_name": "c_3_DOF_ARM_END_EFFECTOR_1",
+   "part_path": "C:\\examples\\3_DOF_ARM\\3_DOF_ARM_END_EFFECTOR.SLDPRT",
+   "is_subassembly": false,
+   "world": [
+    -2.220446049250313e-16,
+    1.799651537140699e-18,
+    -1.0,
+    0.20749115384615385,
+    1.3877787807814457e-16,
+    1.0,
+    1.799651537140674e-18,
+    0.18920972027972027,
+    1.0,
+    -1.3877787807814457e-16,
+    -2.220446049250313e-16,
+    3.469446951953614e-17,
+    0.0,
+    0.0,
+    0.0,
+    1.0
+   ],
+   "fixed": false,
+   "is_fastener": false,
+   "dof": 2,
+   "mesh_file": "meshes/c_3_DOF_ARM_END_EFFECTOR_1.3dxml",
+   "material": null,
+   "density": 1000.0,
+   "appearance": null,
+   "color": null,
+   "sw_mass": 0.029059732045704723,
+   "sw_com": [
+    4.476903722623084e-17,
+    2.0551436312116018e-16,
+    0.013108108108108352
+   ],
+   "sw_inertia": [
+    4.4247081581749965e-06,
+    1.7549735294560855e-21,
+    -1.0784434976564554e-20,
+    4.424708158174991e-06,
+    -4.8424346246366984e-20,
+    5.902758071783745e-06
+   ],
+   "sw_mass_overridden": false,
+   "mass_inherited_from": null,
+   "mass_target": null,
+   "mass_only": false,
+   "configuration": "Default"
+  },
+  {
+   "name": "3_DOF_ARM_SEGMENT-1",
+   "link_name": "c_3_DOF_ARM_SEGMENT_1",
+   "part_path": "C:\\examples\\3_DOF_ARM\\3_DOF_ARM_SEGMENT.SLDPRT",
+   "is_subassembly": false,
+   "world": [
+    0.0,
+    0.0,
+    -1.0,
+    0.0024911538461538374,
+    0.0,
+    1.0,
+    0.0,
+    -0.005790279720279722,
+    1.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    1.0
+   ],
+   "fixed": false,
+   "is_fastener": false,
+   "dof": 2,
+   "mesh_file": "meshes/c_3_DOF_ARM_SEGMENT_1.3dxml",
+   "material": null,
+   "density": 1000.0,
+   "appearance": null,
+   "color": null,
+   "sw_mass": 0.13257092115552768,
+   "sw_com": [
+    6.947716961078322e-10,
+    0.09393633844813826,
+    -2.5840334979571497e-10
+   ],
+   "sw_inertia": [
+    0.00042562221194653683,
+    7.661661169928511e-12,
+    1.1220765388355901e-10,
+    6.789139070465716e-05,
+    -2.1084724274415043e-12,
+    0.0004275544268749087
+   ],
+   "sw_mass_overridden": false,
+   "mass_inherited_from": null,
+   "mass_target": null,
+   "mass_only": false,
+   "configuration": "Default"
+  },
+  {
+   "name": "3_DOF_ARM_SEGMENT-2",
+   "link_name": "c_3_DOF_ARM_SEGMENT_2",
+   "part_path": "C:\\examples\\3_DOF_ARM\\3_DOF_ARM_SEGMENT.SLDPRT",
+   "is_subassembly": false,
+   "world": [
+    -2.220446049250313e-16,
+    -1.0,
+    -3.3465158316177095e-17,
+    0.19749115384615384,
+    3.3465158316177095e-17,
+    3.346515831617709e-17,
+    -1.0,
+    0.18920972027972024,
+    1.0,
+    -2.220446049250313e-16,
+    3.346515831617709e-17,
+    3.163159838226459e-17,
+    0.0,
+    0.0,
+    0.0,
+    1.0
+   ],
+   "fixed": false,
+   "is_fastener": false,
+   "dof": 2,
+   "mesh_file": "meshes/c_3_DOF_ARM_SEGMENT_1.3dxml",
+   "material": null,
+   "density": 1000.0,
+   "appearance": null,
+   "color": null,
+   "sw_mass": 0.13257092115552768,
+   "sw_com": [
+    6.947716961078322e-10,
+    0.09393633844813826,
+    -2.5840334979571497e-10
+   ],
+   "sw_inertia": [
+    0.00042562221194653683,
+    7.661661169928511e-12,
+    1.1220765388355901e-10,
+    6.789139070465716e-05,
+    -2.1084724274415043e-12,
+    0.0004275544268749087
+   ],
+   "sw_mass_overridden": false,
+   "mass_inherited_from": null,
+   "mass_target": null,
+   "mass_only": false,
+   "configuration": "Default"
+  }
+ ],
+ "edges": [
+  {
+   "a": "3_DOF_ARM_SEGMENT-2",
+   "b": "3_DOF_ARM_SEGMENT-1",
+   "types": [
+    "CONCENTRIC",
+    "COINCIDENT",
+    "CONCENTRIC",
+    "COINCIDENT"
+   ],
+   "axis_point": [
+    0.0024911538461538374,
+    0.18920972027972027,
+    0.20000000000000007
+   ],
+   "axis_dir": [
+    0.0,
+    0.0,
+    -1.0
+   ],
+   "mates": [
+    {
+     "type": "CONCENTRIC",
+     "etypes": [
+      4,
+      4
+     ],
+     "points": [
+      [
+       0.0024911538461538374,
+       0.18920972027972027,
+       0.20000000000000007
+      ],
+      [
+       0.0024911538461538096,
+       0.18920972027972024,
+       0.2
+      ]
+     ],
+     "dirs": [
+      [
+       0.0,
+       0.0,
+       -1.0
+      ],
+      [
+       1.2197578077562858e-16,
+       -3.3465158316177095e-17,
+       -1.0
+      ]
+     ],
+     "radii": [
+      0.002500000000000002,
+      0.002500000000000002
+     ],
+     "owners": [
+      "3_DOF_ARM_SEGMENT-1",
+      "3_DOF_ARM_SEGMENT-2"
+     ]
+    },
+    {
+     "type": "COINCIDENT",
+     "etypes": [
+      3,
+      3
+     ],
+     "points": [
+      [
+       0.0024911538461538374,
+       -0.005790279720279722,
+       0.0
+      ],
+      [
+       0.19749115384615384,
+       0.18920972027972024,
+       3.163159838226459e-17
+      ]
+     ],
+     "dirs": [
+      [
+       0.0,
+       0.0,
+       1.0
+      ],
+      [
+       -1.2197578077562858e-16,
+       3.3465158316177095e-17,
+       1.0
+      ]
+     ],
+     "radii": [
+      0.0,
+      0.0
+     ],
+     "owners": [
+      "3_DOF_ARM_SEGMENT-1",
+      "3_DOF_ARM_SEGMENT-2"
+     ]
+    },
+    {
+     "type": "CONCENTRIC",
+     "etypes": [
+      4,
+      4
+     ],
+     "points": [
+      [
+       0.0024911538461538374,
+       0.18920972027972027,
+       0.20000000000000007
+      ],
+      [
+       0.0024911538461538096,
+       0.18920972027972024,
+       0.2
+      ]
+     ],
+     "dirs": [
+      [
+       0.0,
+       0.0,
+       -1.0
+      ],
+      [
+       1.2197578077562858e-16,
+       -3.3465158316177095e-17,
+       -1.0
+      ]
+     ],
+     "radii": [
+      0.002500000000000002,
+      0.002500000000000002
+     ],
+     "owners": [
+      "3_DOF_ARM_SEGMENT-1",
+      "3_DOF_ARM_SEGMENT-2"
+     ]
+    },
+    {
+     "type": "COINCIDENT",
+     "etypes": [
+      3,
+      3
+     ],
+     "points": [
+      [
+       0.0024911538461538374,
+       -0.005790279720279722,
+       0.0
+      ],
+      [
+       0.19749115384615384,
+       0.18920972027972024,
+       3.163159838226459e-17
+      ]
+     ],
+     "dirs": [
+      [
+       0.0,
+       0.0,
+       1.0
+      ],
+      [
+       -1.2197578077562858e-16,
+       3.3465158316177095e-17,
+       1.0
+      ]
+     ],
+     "radii": [
+      0.0,
+      0.0
+     ],
+     "owners": [
+      "3_DOF_ARM_SEGMENT-1",
+      "3_DOF_ARM_SEGMENT-2"
+     ]
+    }
+   ],
+   "force_fixed": false
+  },
+  {
+   "a": "3_DOF_ARM_SEGMENT-2",
+   "b": "3_DOF_ARM_END_EFFECTOR-1",
+   "types": [
+    "CONCENTRIC",
+    "DISTANCE",
+    "CONCENTRIC",
+    "DISTANCE"
+   ],
+   "axis_point": [
+    0.19749115384615384,
+    0.18920972027972027,
+    3.3474711711779854e-17
+   ],
+   "axis_dir": [
+    1.0,
+    -1.387778780781445e-17,
+    1.219757807756286e-16
+   ],
+   "mates": [
+    {
+     "type": "CONCENTRIC",
+     "etypes": [
+      4,
+      4
+     ],
+     "points": [
+      [
+       0.19749115384615384,
+       0.18920972027972027,
+       3.3474711711779854e-17
+      ],
+      [
+       -0.002508846153846167,
+       0.18920972027972024,
+       7.236442227138869e-18
+      ]
+     ],
+     "dirs": [
+      [
+       1.0,
+       -1.387778780781445e-17,
+       1.219757807756286e-16
+      ],
+      [
+       1.0,
+       -1.3877787807814457e-17,
+       1.219757807756286e-16
+      ]
+     ],
+     "radii": [
+      0.02,
+      0.02
+     ],
+     "owners": [
+      "3_DOF_ARM_END_EFFECTOR-1",
+      "3_DOF_ARM_SEGMENT-2"
+     ]
+    },
+    {
+     "type": "DISTANCE",
+     "etypes": [
+      3,
+      3
+     ],
+     "points": [
+      [
+       0.20749115384615385,
+       0.18920972027972027,
+       3.469446951953614e-17
+      ],
+      [
+       0.19749115384615384,
+       0.18920972027972024,
+       3.163159838226459e-17
+      ]
+     ],
+     "dirs": [
+      [
+       1.0,
+       -1.387778780781445e-17,
+       1.219757807756286e-16
+      ],
+      [
+       1.0,
+       -1.3877787807814457e-17,
+       1.219757807756286e-16
+      ]
+     ],
+     "radii": [
+      0.0,
+      0.0
+     ],
+     "owners": [
+      "3_DOF_ARM_END_EFFECTOR-1",
+      "3_DOF_ARM_SEGMENT-2"
+     ]
+    },
+    {
+     "type": "CONCENTRIC",
+     "etypes": [
+      4,
+      4
+     ],
+     "points": [
+      [
+       0.19749115384615384,
+       0.18920972027972027,
+       3.3474711711779854e-17
+      ],
+      [
+       -0.002508846153846167,
+       0.18920972027972024,
+       7.236442227138869e-18
+      ]
+     ],
+     "dirs": [
+      [
+       1.0,
+       -1.387778780781445e-17,
+       1.219757807756286e-16
+      ],
+      [
+       1.0,
+       -1.3877787807814457e-17,
+       1.219757807756286e-16
+      ]
+     ],
+     "radii": [
+      0.02,
+      0.02
+     ],
+     "owners": [
+      "3_DOF_ARM_END_EFFECTOR-1",
+      "3_DOF_ARM_SEGMENT-2"
+     ]
+    },
+    {
+     "type": "DISTANCE",
+     "etypes": [
+      3,
+      3
+     ],
+     "points": [
+      [
+       0.20749115384615385,
+       0.18920972027972027,
+       3.469446951953614e-17
+      ],
+      [
+       0.19749115384615384,
+       0.18920972027972024,
+       3.163159838226459e-17
+      ]
+     ],
+     "dirs": [
+      [
+       1.0,
+       -1.387778780781445e-17,
+       1.219757807756286e-16
+      ],
+      [
+       1.0,
+       -1.3877787807814457e-17,
+       1.219757807756286e-16
+      ]
+     ],
+     "radii": [
+      0.0,
+      0.0
+     ],
+     "owners": [
+      "3_DOF_ARM_END_EFFECTOR-1",
+      "3_DOF_ARM_SEGMENT-2"
+     ]
+    }
+   ],
+   "force_fixed": false
+  },
+  {
+   "a": "3_DOF_ARM_BASE-1",
+   "b": "3_DOF_ARM_SEGMENT-1",
+   "types": [
+    "CONCENTRIC",
+    "COINCIDENT",
+    "CONCENTRIC",
+    "COINCIDENT"
+   ],
+   "axis_point": [
+    0.0024911538461538374,
+    -0.0007902797202797218,
+    0.0
+   ],
+   "axis_dir": [
+    -0.0,
+    -1.0,
+    -0.0
+   ],
+   "mates": [
+    {
+     "type": "CONCENTRIC",
+     "etypes": [
+      4,
+      4
+     ],
+     "points": [
+      [
+       0.0024911538461538374,
+       -0.0007902797202797218,
+       0.0
+      ],
+      [
+       0.0024911538461538374,
+       0.19420972027972028,
+       0.0
+      ]
+     ],
+     "dirs": [
+      [
+       -0.0,
+       -1.0,
+       -0.0
+      ],
+      [
+       0.0,
+       -1.0,
+       -0.0
+      ]
+     ],
+     "radii": [
+      0.025,
+      0.025
+     ],
+     "owners": [
+      "3_DOF_ARM_BASE-1",
+      "3_DOF_ARM_SEGMENT-1"
+     ]
+    },
+    {
+     "type": "COINCIDENT",
+     "etypes": [
+      3,
+      3
+     ],
+     "points": [
+      [
+       0.0024911538461538374,
+       -0.005790279720279722,
+       0.0
+      ],
+      [
+       0.0024911538461538374,
+       -0.005790279720279722,
+       0.0
+      ]
+     ],
+     "dirs": [
+      [
+       -0.0,
+       -1.0,
+       -0.0
+      ],
+      [
+       0.0,
+       -1.0,
+       -0.0
+      ]
+     ],
+     "radii": [
+      0.0,
+      0.0
+     ],
+     "owners": [
+      "3_DOF_ARM_BASE-1",
+      "3_DOF_ARM_SEGMENT-1"
+     ]
+    },
+    {
+     "type": "CONCENTRIC",
+     "etypes": [
+      4,
+      4
+     ],
+     "points": [
+      [
+       0.0024911538461538374,
+       -0.0007902797202797218,
+       0.0
+      ],
+      [
+       0.0024911538461538374,
+       0.19420972027972028,
+       0.0
+      ]
+     ],
+     "dirs": [
+      [
+       -0.0,
+       -1.0,
+       -0.0
+      ],
+      [
+       0.0,
+       -1.0,
+       -0.0
+      ]
+     ],
+     "radii": [
+      0.025,
+      0.025
+     ],
+     "owners": [
+      "3_DOF_ARM_BASE-1",
+      "3_DOF_ARM_SEGMENT-1"
+     ]
+    },
+    {
+     "type": "COINCIDENT",
+     "etypes": [
+      3,
+      3
+     ],
+     "points": [
+      [
+       0.0024911538461538374,
+       -0.005790279720279722,
+       0.0
+      ],
+      [
+       0.0024911538461538374,
+       -0.005790279720279722,
+       0.0
+      ]
+     ],
+     "dirs": [
+      [
+       -0.0,
+       -1.0,
+       -0.0
+      ],
+      [
+       0.0,
+       -1.0,
+       -0.0
+      ]
+     ],
+     "radii": [
+      0.0,
+      0.0
+     ],
+     "owners": [
+      "3_DOF_ARM_BASE-1",
+      "3_DOF_ARM_SEGMENT-1"
+     ]
+    }
+   ],
+   "force_fixed": false
+  }
+ ],
+ "ground": [],
+ "base": null,
+ "assembly_mesh": "c_3_DOF_ARM_assembly.3dxml",
+ "coordinate_systems": [
+  {
+   "name": "Origin_global",
+   "document_from_frame": [
+    1.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    1.0,
+    0.0,
+    0.0,
+    -1.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    1.0
+   ],
+   "owner_component": null
+  },
+  {
+   "name": "Origin_prox_joint",
+   "document_from_frame": [
+    0.0,
+    -1.3010426069826053e-16,
+    1.0,
+    0.0024911538461538374,
+    1.855930725163707e-33,
+    -1.0,
+    -1.3010426069826053e-16,
+    0.0,
+    1.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    1.0
+   ],
+   "owner_component": null
+  },
+  {
+   "name": "Origin_dist_joint",
+   "document_from_frame": [
+    0.0,
+    -1.0,
+    0.0,
+    0.002491153846153834,
+    0.0,
+    0.0,
+    -1.0,
+    0.18920972027972024,
+    1.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    1.0
+   ],
+   "owner_component": null
+  },
+  {
+   "name": "Origin_effector_joint",
+   "document_from_frame": [
+    0.0,
+    0.0,
+    1.0,
+    0.18249115384615383,
+    7.49830360911068e-33,
+    -1.0,
+    0.0,
+    0.18920972027972027,
+    1.0,
+    7.49830360911068e-33,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    1.0
+   ],
+   "owner_component": null
+  }
+ ],
+ "part_coordinate_systems": {},
+ "reference_axes": [
+  {
+   "name": "Axis_prox_joint",
+   "document_point": [
+    0.0024911538461538374,
+    -0.05,
+    0.0
+   ],
+   "document_direction": [
+    0.0,
+    -1.0,
+    0.0
+   ]
+  },
+  {
+   "name": "Axis_dist_joint",
+   "document_point": [
+    0.00249115384615384,
+    0.18920972027972024,
+    -0.05
+   ],
+   "document_direction": [
+    1.214306433183765e-16,
+    0.0,
+    -1.0
+   ]
+  },
+  {
+   "name": "Axis_effector_joint",
+   "document_point": [
+    0.13249115384615384,
+    0.18920972027972027,
+    0.0
+   ],
+   "document_direction": [
+    -1.0,
+    0.0,
+    0.0
+   ]
+  }
+ ],
+ "sw2urdf_marker": "URDF Export Configuration (v1.4)",
+ "sw2urdf_config_xml": "<Link z:Id=\"i1\" xmlns=\"http://schemas.datacontract.org/2004/07/SW2URDF\" xmlns:i=\"http://www.w3.org/2001/XMLSchema-instance\" xmlns:z=\"http://schemas.microsoft.com/2003/10/Serialization/\"><Attributes><Attribute z:Id=\"i2\"><AttributeType>name</AttributeType><IsRequired>true</IsRequired><Value i:type=\"a:string\" xmlns:a=\"http://www.w3.org/2001/XMLSchema\">base_link</Value></Attribute></Attributes><ChildElements><URDFElement z:Id=\"i3\" i:type=\"Inertial\"><Attributes/><ChildElements><URDFElement z:Id=\"i4\" i:type=\"Origin\"><Attributes><Attribute z:Id=\"i5\"><AttributeType>xyz</AttributeType><IsRequired>true</IsRequired><Value i:type=\"a:ArrayOfdouble\" xmlns:a=\"http://schemas.microsoft.com/2003/10/Serialization/Arrays\"><a:double>0.0024911538461538374</a:double><a:double>2.3455800790171437E-18</a:double><a:double>0.003055874125874125</a:double></Value></Attribute><Attribute z:Id=\"i6\"><AttributeType>rpy</AttributeType><IsRequired>true</IsRequired><Value i:type=\"a:ArrayOfdouble\" xmlns:a=\"http://schemas.microsoft.com/2003/10/Serialization/Arrays\"><a:double>0</a:double><a:double>0</a:double><a:double>0</a:double></Value></Attribute></Attributes><ChildElements/><ElementName>origin</ElementName><required>false</required><RPYAttribute z:Ref=\"i6\"/><XYZAttribute z:Ref=\"i5\"/><isCustomized>false</isCustomized></URDFElement><URDFElement z:Id=\"i7\" i:type=\"Mass\"><Attributes><Attribute z:Id=\"i8\"><AttributeType>value</AttributeType><IsRequired>true</IsRequired><Value i:type=\"a:double\" xmlns:a=\"http://www.w3.org/2001/XMLSchema\">0.051050880620834134</Value></Attribute></Attributes><ChildElements/><ElementName>mass</ElementName><required>false</required><ValueAttribute z:Ref=\"i8\"/></URDFElement><URDFElement z:Id=\"i9\" i:type=\"Inertia\"><Attributes><Attribute z:Id=\"i10\"><AttributeType>ixx</AttributeType><IsRequired>true</IsRequired><Value i:type=\"a:double\" xmlns:a=\"http://www.w3.org/2001/XMLSchema\">3.5234044049786017E-05</Value></Attribute><Attribute z:Id=\"i11\"><AttributeType>ixy</AttributeType><IsRequired>true</IsRequired><Value i:type=\"a:double\" xmlns:a=\"http://www.w3.org/2001/XMLSchema\">6.9846677739728418E-37</Value></Attribute><Attribute z:Id=\"i12\"><AttributeType>ixz</AttributeType><IsRequired>true</IsRequired><Value i:type=\"a:double\" xmlns:a=\"http://www.w3.org/2001/XMLSchema\">-2.2233971080480443E-37</Value></Attribute><Attribute z:Id=\"i13\"><AttributeType>iyy</AttributeType><IsRequired>true</IsRequired><Value i:type=\"a:double\" xmlns:a=\"http://www.w3.org/2001/XMLSchema\">3.5234044049786017E-05</Value></Attribute><Attribute z:Id=\"i14\"><AttributeType>iyz</AttributeType><IsRequired>true</IsRequired><Value i:type=\"a:double\" xmlns:a=\"http://www.w3.org/2001/XMLSchema\">-5.4451912684181941E-22</Value></Attribute><Attribute z:Id=\"i15\"><AttributeType>izz</AttributeType><IsRequired>true</IsRequired><Value i:type=\"a:double\" xmlns:a=\"http://www.w3.org/2001/XMLSchema\">6.24882413753095E-05</Value></Attribute></Attributes><ChildElements/><ElementName>inertia</ElementName><required>false</required><IxxAttribute z:Ref=\"i10\"/><IxyAttribute z:Ref=\"i11\"/><IxzAttribute z:Ref=\"i12\"/><IyyAttribute z:Ref=\"i13\"/><IyzAttribute z:Ref=\"i14\"/><IzzAttribute z:Ref=\"i15\"/></URDFElement></ChildElements><ElementName>inertial</ElementName><required>false</required><Inertia z:Ref=\"i9\"/><Mass z:Ref=\"i7\"/><Origin z:Ref=\"i4\"/></URDFElement><URDFElement z:Id=\"i16\" i:type=\"Visual\"><Attributes/><ChildElements><URDFElement z:Id=\"i17\" i:type=\"Origin\"><Attributes><Attribute z:Id=\"i18\"><AttributeType>xyz</AttributeType><IsRequired>true</IsRequired><Value i:type=\"a:ArrayOfdouble\" xmlns:a=\"http://schemas.microsoft.com/2003/10/Serialization/Arrays\"><a:double>0</a:double><a:double>0</a:double><a:double>0</a:double></Value></Attribute><Attribute z:Id=\"i19\"><AttributeType>rpy</AttributeType><IsRequired>true</IsRequired><Value i:type=\"a:ArrayOfdouble\" xmlns:a=\"http://schemas.microsoft.com/2003/10/Serialization/Arrays\"><a:double>0</a:double><a:double>0</a:double><a:double>0</a:double></Value></Attribute></Attributes><ChildElements/><ElementName>origin</ElementName><required>false</required><RPYAttribute z:Ref=\"i19\"/><XYZAttribute z:Ref=\"i18\"/><isCustomized>false</isCustomized></URDFElement><URDFElement z:Id=\"i20\" i:type=\"Geometry\"><Attributes/><ChildElements><URDFElement z:Id=\"i21\" i:type=\"Mesh\"><Attributes><Attribute z:Id=\"i22\"><AttributeType>filename</AttributeType><IsRequired>true</IsRequired><Value i:nil=\"true\"/></Attribute></Attributes><ChildElements/><ElementName>mesh</ElementName><required>false</required><FilenameAttribute z:Ref=\"i22\"/></URDFElement></ChildElements><ElementName>geometry</ElementName><required>true</required><Mesh z:Ref=\"i21\"/></URDFElement><URDFElement z:Id=\"i23\" i:type=\"Material\"><Attributes><Attribute z:Id=\"i24\"><AttributeType>name</AttributeType><IsRequired>true</IsRequired><Value i:type=\"a:string\" xmlns:a=\"http://www.w3.org/2001/XMLSchema\"/></Attribute></Attributes><ChildElements><URDFElement z:Id=\"i25\" i:type=\"Color\"><Attributes><Attribute z:Id=\"i26\"><AttributeType>rgba</AttributeType><IsRequired>true</IsRequired><Value i:type=\"a:ArrayOfdouble\" xmlns:a=\"http://schemas.microsoft.com/2003/10/Serialization/Arrays\"><a:double>0.792156862745098</a:double><a:double>0.81960784313725488</a:double><a:double>0.93333333333333335</a:double><a:double>1</a:double></Value></Attribute></Attributes><ChildElements/><ElementName>color</ElementName><required>false</required><RGBAAttribute z:Ref=\"i26\"/></URDFElement><URDFElement z:Id=\"i27\" i:type=\"Texture\"><Attributes><Attribute z:Id=\"i28\"><AttributeType>filename</AttributeType><IsRequired>true</IsRequired><Value i:nil=\"true\"/></Attribute></Attributes><ChildElements/><ElementName>texture</ElementName><required>false</required><FilenameAttribute z:Ref=\"i28\"/><wFilename/></URDFElement></ChildElements><ElementName>material</ElementName><required>false</required><Color z:Ref=\"i25\"/><NameAttribute z:Ref=\"i24\"/><Texture z:Ref=\"i27\"/></URDFElement></ChildElements><ElementName>visual</ElementName><required>false</required><Geometry z:Ref=\"i20\"/><Material z:Ref=\"i23\"/><Origin z:Ref=\"i17\"/></URDFElement><URDFElement z:Id=\"i29\" i:type=\"Collision\"><Attributes/><ChildElements><URDFElement z:Id=\"i30\" i:type=\"Origin\"><Attributes><Attribute z:Id=\"i31\"><AttributeType>xyz</AttributeType><IsRequired>true</IsRequired><Value i:type=\"a:ArrayOfdouble\" xmlns:a=\"http://schemas.microsoft.com/2003/10/Serialization/Arrays\"><a:double>0</a:double><a:double>0</a:double><a:double>0</a:double></Value></Attribute><Attribute z:Id=\"i32\"><AttributeType>rpy</AttributeType><IsRequired>true</IsRequired><Value i:type=\"a:ArrayOfdouble\" xmlns:a=\"http://schemas.microsoft.com/2003/10/Serialization/Arrays\"><a:double>0</a:double><a:double>0</a:double><a:double>0</a:double></Value></Attribute></Attributes><ChildElements/><ElementName>origin</ElementName><required>false</required><RPYAttribute z:Ref=\"i32\"/><XYZAttribute z:Ref=\"i31\"/><isCustomized>false</isCustomized></URDFElement><URDFElement z:Id=\"i33\" i:type=\"Geometry\"><Attributes/><ChildElements><URDFElement z:Id=\"i34\" i:type=\"Mesh\"><Attributes><Attribute z:Id=\"i35\"><AttributeType>filename</AttributeType><IsRequired>true</IsRequired><Value i:nil=\"true\"/></Attribute></Attributes><ChildElements/><ElementName>mesh</ElementName><required>false</required><FilenameAttribute z:Ref=\"i35\"/></URDFElement></ChildElements><ElementName>geometry</ElementName><required>true</required><Mesh z:Ref=\"i34\"/></URDFElement></ChildElements><ElementName>collision</ElementName><required>false</required><Geometry z:Ref=\"i33\"/><Origin z:Ref=\"i30\"/></URDFElement><URDFElement z:Id=\"i36\" i:type=\"Joint\"><Attributes><Attribute z:Id=\"i37\"><AttributeType>name</AttributeType><IsRequired>true</IsRequired><Value i:nil=\"true\"/></Attribute><Attribute z:Id=\"i38\"><AttributeType>type</AttributeType><IsRequired>true</IsRequired><Value i:nil=\"true\"/></Attribute></Attributes><ChildElements><URDFElement z:Id=\"i39\" i:type=\"Origin\"><Attributes><Attribute z:Id=\"i40\"><AttributeType>xyz</AttributeType><IsRequired>true</IsRequired><Value i:type=\"a:ArrayOfdouble\" xmlns:a=\"http://schemas.microsoft.com/2003/10/Serialization/Arrays\"><a:double>0</a:double><a:double>0</a:double><a:double>0</a:double></Value></Attribute><Attribute z:Id=\"i41\"><AttributeType>rpy</AttributeType><IsRequired>true</IsRequired><Value i:type=\"a:ArrayOfdouble\" xmlns:a=\"http://schemas.microsoft.com/2003/10/Serialization/Arrays\"><a:double>0</a:double><a:double>0</a:double><a:double>0</a:double></Value></Attribute></Attributes><ChildElements/><ElementName>origin</ElementName><required>false</required><RPYAttribute z:Ref=\"i41\"/><XYZAttribute z:Ref=\"i40\"/><isCustomized>false</isCustomized></URDFElement><URDFElement z:Id=\"i42\" i:type=\"ParentLink\"><Attributes><Attribute z:Id=\"i43\"><AttributeType>link</AttributeType><IsRequired>true</IsRequired><Value i:type=\"a:string\" xmlns:a=\"http://www.w3.org/2001/XMLSchema\"/></Attribute></Attributes><ChildElements/><ElementName>parent</ElementName><required>true</required><NameAttribute z:Ref=\"i43\"/></URDFElement><URDFElement z:Id=\"i44\" i:type=\"ChildLink\"><Attributes><Attribute z:Id=\"i45\"><AttributeType>link</AttributeType><IsRequired>true</IsRequired><Value i:type=\"a:string\" xmlns:a=\"http://www.w3.org/2001/XMLSchema\"/></Attribute></Attributes><ChildElements/><ElementName>child</ElementName><required>true</required><NameAttribute z:Ref=\"i45\"/></URDFElement><URDFElement z:Id=\"i46\" i:type=\"Axis\"><Attributes><Attribute z:Id=\"i47\"><AttributeType>xyz</AttributeType><IsRequired>true</IsRequired><Value i:type=\"a:ArrayOfdouble\" xmlns:a=\"http://schemas.microsoft.com/2003/10/Serialization/Arrays\"><a:double>0</a:double><a:double>0</a:double><a:double>0</a:double></Value></Attribute></Attributes><ChildElements/><ElementName>axis</ElementName><required>false</required><XYZAttribute z:Ref=\"i47\"/></URDFElement><URDFElement z:Id=\"i48\" i:type=\"Limit\"><Attributes><Attribute z:Id=\"i49\"><AttributeType>lower</AttributeType><IsRequired>false</IsRequired><Value i:nil=\"true\"/></Attribute><Attribute z:Id=\"i50\"><AttributeType>upper</AttributeType><IsRequired>false</IsRequired><Value i:nil=\"true\"/></Attribute><Attribute z:Id=\"i51\"><AttributeType>effort</AttributeType><IsRequired>true</IsRequired><Value i:nil=\"true\"/></Attribute><Attribute z:Id=\"i52\"><AttributeType>velocity</AttributeType><IsRequired>true</IsRequired><Value i:nil=\"true\"/></Attribute></Attributes><ChildElements/><ElementName>limit</ElementName><required>false</required><EffortAttribute z:Ref=\"i51\"/><LowerAttribute z:Ref=\"i49\"/><UpperAttribute z:Ref=\"i50\"/><VelocityAttribute z:Ref=\"i52\"/></URDFElement><URDFElement z:Id=\"i53\" i:type=\"Calibration\"><Attributes><Attribute z:Id=\"i54\"><AttributeType>rising</AttributeType><IsRequired>false</IsRequired><Value i:nil=\"true\"/></Attribute><Attribute z:Id=\"i55\"><AttributeType>falling</AttributeType><IsRequired>false</IsRequired><Value i:nil=\"true\"/></Attribute></Attributes><ChildElements/><ElementName>calibration</ElementName><required>false</required><FallingAttribute z:Ref=\"i55\"/><RisingAttribute z:Ref=\"i54\"/></URDFElement><URDFElement z:Id=\"i56\" i:type=\"Dynamics\"><Attributes><Attribute z:Id=\"i57\"><AttributeType>damping</AttributeType><IsRequired>false</IsRequired><Value i:nil=\"true\"/></Attribute><Attribute z:Id=\"i58\"><AttributeType>friction</AttributeType><IsRequired>false</IsRequired><Value i:nil=\"true\"/></Attribute></Attributes><ChildElements/><ElementName>dynamics</ElementName><required>false</required><DampingAttribute z:Ref=\"i57\"/><FrictionAttribute z:Ref=\"i58\"/></URDFElement><URDFElement z:Id=\"i59\" i:type=\"SafetyController\"><Attributes><Attribute z:Id=\"i60\"><AttributeType>soft_upper</AttributeType><IsRequired>false</IsRequired><Value i:nil=\"true\"/></Attribute><Attribute z:Id=\"i61\"><AttributeType>soft_lower</AttributeType><IsRequired>false</IsRequired><Value i:nil=\"true\"/></Attribute><Attribute z:Id=\"i62\"><AttributeType>k_position</AttributeType><IsRequired>false</IsRequired><Value i:nil=\"true\"/></Attribute><Attribute z:Id=\"i63\"><AttributeType>k_velocity</AttributeType><IsRequired>true</IsRequired><Value i:type=\"a:double\" xmlns:a=\"http://www.w3.org/2001/XMLSchema\">0</Value></Attribute></Attributes><ChildElements/><ElementName>safety_controller</ElementName><required>false</required><KPositionAttribute z:Ref=\"i62\"/><KVelocityAttribute z:Ref=\"i63\"/><SoftLowerAttribute z:Ref=\"i61\"/><SoftUpperAttribute z:Ref=\"i60\"/></URDFElement><URDFElement z:Id=\"i64\" i:type=\"Mimic\"><Attributes><Attribute z:Id=\"i65\"><AttributeType>joint</AttributeType><IsRequired>true</IsRequired><Value i:nil=\"true\"/></Attribute><Attribute z:Id=\"i66\"><AttributeType>multiplier</AttributeType><IsRequired>false</IsRequired><Value i:nil=\"true\"/></Attribute><Attribute z:Id=\"i67\"><AttributeType>offset</AttributeType><IsRequired>false</IsRequired><Value i:nil=\"true\"/></Attribute></Attributes><ChildElements/><ElementName>mimic</ElementName><required>false</required><JointNameAttribute z:Ref=\"i65\"/><MultiplierAttribute z:Ref=\"i66\"/><OffsetAttribute z:Ref=\"i67\"/></URDFElement></ChildElements><ElementName>joint</ElementName><required>false</required><Axis z:Ref=\"i46\"/><AxisName i:nil=\"true\"/><Calibration z:Ref=\"i53\"/><Child z:Ref=\"i44\"/><CoordinateSystemName>Origin_global</CoordinateSystemName><Dynamics z:Ref=\"i56\"/><Limit z:Ref=\"i48\"/><Mimic z:Ref=\"i64\"/><NameAttribute z:Ref=\"i37\"/><Origin z:Ref=\"i39\"/><Parent z:Ref=\"i42\"/><Safety z:Ref=\"i59\"/><TypeAttribute z:Ref=\"i38\"/></URDFElement></ChildElements><ElementName>link</ElementName><required>true</required><Children><Link z:Id=\"i68\"><Attributes><Attribute z:Id=\"i69\"><AttributeType>name</AttributeType><IsRequired>true</IsRequired><Value i:type=\"a:string\" xmlns:a=\"http://www.w3.org/2001/XMLSchema\">prox_link</Value></Attribute></Attributes><ChildElements><URDFElement z:Id=\"i70\" i:type=\"Inertial\"><Attributes/><ChildElements><URDFElement z:Id=\"i71\" i:type=\"Origin\"><Attributes><Attribute z:Id=\"i72\"><AttributeType>xyz</AttributeType><IsRequired>true</IsRequired><Value i:type=\"a:ArrayOfdouble\" xmlns:a=\"http://schemas.microsoft.com/2003/10/Serialization/Arrays\"><a:double>6.9477168401873728E-10</a:double><a:double>-0.088146058727858509</a:double><a:double>2.5840333388663095E-10</a:double></Value></Attribute><Attribute z:Id=\"i73\"><AttributeType>rpy</AttributeType><IsRequired>true</IsRequired><Value i:type=\"a:ArrayOfdouble\" xmlns:a=\"http://schemas.microsoft.com/2003/10/Serialization/Arrays\"><a:double>0</a:double><a:double>0</a:double><a:double>0</a:double></Value></Attribute></Attributes><ChildElements/><ElementName>origin</ElementName><required>false</required><RPYAttribute z:Ref=\"i73\"/><XYZAttribute z:Ref=\"i72\"/><isCustomized>false</isCustomized></URDFElement><URDFElement z:Id=\"i74\" i:type=\"Mass\"><Attributes><Attribute z:Id=\"i75\"><AttributeType>value</AttributeType><IsRequired>true</IsRequired><Value i:type=\"a:double\" xmlns:a=\"http://www.w3.org/2001/XMLSchema\">0.13257092115552765</Value></Attribute></Attributes><ChildElements/><ElementName>mass</ElementName><required>false</required><ValueAttribute z:Ref=\"i75\"/></URDFElement><URDFElement z:Id=\"i76\" i:type=\"Inertia\"><Attributes><Attribute z:Id=\"i77\"><AttributeType>ixx</AttributeType><IsRequired>true</IsRequired><Value i:type=\"a:double\" xmlns:a=\"http://www.w3.org/2001/XMLSchema\">0.00042562221194653688</Value></Attribute><Attribute z:Id=\"i78\"><AttributeType>ixy</AttributeType><IsRequired>true</IsRequired><Value i:type=\"a:double\" xmlns:a=\"http://www.w3.org/2001/XMLSchema\">7.6616610769754455E-12</Value></Attribute><Attribute z:Id=\"i79\"><AttributeType>ixz</AttributeType><IsRequired>true</IsRequired><Value i:type=\"a:double\" xmlns:a=\"http://www.w3.org/2001/XMLSchema\">1.1220765386998548E-10</Value></Attribute><Attribute z:Id=\"i80\"><AttributeType>iyy</AttributeType><IsRequired>true</IsRequired><Value i:type=\"a:double\" xmlns:a=\"http://www.w3.org/2001/XMLSchema\">6.7891390704657176E-05</Value></Attribute><Attribute z:Id=\"i81\"><AttributeType>iyz</AttributeType><IsRequired>true</IsRequired><Value i:type=\"a:double\" xmlns:a=\"http://www.w3.org/2001/XMLSchema\">2.1084723386686862E-12</Value></Attribute><Attribute z:Id=\"i82\"><AttributeType>izz</AttributeType><IsRequired>true</IsRequired><Value i:type=\"a:double\" xmlns:a=\"http://www.w3.org/2001/XMLSchema\">0.00042755442687490881</Value></Attribute></Attributes><ChildElements/><ElementName>inertia</ElementName><required>false</required><IxxAttribute z:Ref=\"i77\"/><IxyAttribute z:Ref=\"i78\"/><IxzAttribute z:Ref=\"i79\"/><IyyAttribute z:Ref=\"i80\"/><IyzAttribute z:Ref=\"i81\"/><IzzAttribute z:Ref=\"i82\"/></URDFElement></ChildElements><ElementName>inertial</ElementName><required>false</required><Inertia z:Ref=\"i76\"/><Mass z:Ref=\"i74\"/><Origin z:Ref=\"i71\"/></URDFElement><URDFElement z:Id=\"i83\" i:type=\"Visual\"><Attributes/><ChildElements><URDFElement z:Id=\"i84\" i:type=\"Origin\"><Attributes><Attribute z:Id=\"i85\"><AttributeType>xyz</AttributeType><IsRequired>true</IsRequired><Value i:type=\"a:ArrayOfdouble\" xmlns:a=\"http://schemas.microsoft.com/2003/10/Serialization/Arrays\"><a:double>0</a:double><a:double>0</a:double><a:double>0</a:double></Value></Attribute><Attribute z:Id=\"i86\"><AttributeType>rpy</AttributeType><IsRequired>true</IsRequired><Value i:type=\"a:ArrayOfdouble\" xmlns:a=\"http://schemas.microsoft.com/2003/10/Serialization/Arrays\"><a:double>0</a:double><a:double>0</a:double><a:double>0</a:double></Value></Attribute></Attributes><ChildElements/><ElementName>origin</ElementName><required>false</required><RPYAttribute z:Ref=\"i86\"/><XYZAttribute z:Ref=\"i85\"/><isCustomized>false</isCustomized></URDFElement><URDFElement z:Id=\"i87\" i:type=\"Geometry\"><Attributes/><ChildElements><URDFElement z:Id=\"i88\" i:type=\"Mesh\"><Attributes><Attribute z:Id=\"i89\"><AttributeType>filename</AttributeType><IsRequired>true</IsRequired><Value i:nil=\"true\"/></Attribute></Attributes><ChildElements/><ElementName>mesh</ElementName><required>false</required><FilenameAttribute z:Ref=\"i89\"/></URDFElement></ChildElements><ElementName>geometry</ElementName><required>true</required><Mesh z:Ref=\"i88\"/></URDFElement><URDFElement z:Id=\"i90\" i:type=\"Material\"><Attributes><Attribute z:Id=\"i91\"><AttributeType>name</AttributeType><IsRequired>true</IsRequired><Value i:type=\"a:string\" xmlns:a=\"http://www.w3.org/2001/XMLSchema\"/></Attribute></Attributes><ChildElements><URDFElement z:Id=\"i92\" i:type=\"Color\"><Attributes><Attribute z:Id=\"i93\"><AttributeType>rgba</AttributeType><IsRequired>true</IsRequired><Value i:type=\"a:ArrayOfdouble\" xmlns:a=\"http://schemas.microsoft.com/2003/10/Serialization/Arrays\"><a:double>0.792156862745098</a:double><a:double>0.81960784313725488</a:double><a:double>0.93333333333333335</a:double><a:double>1</a:double></Value></Attribute></Attributes><ChildElements/><ElementName>color</ElementName><required>false</required><RGBAAttribute z:Ref=\"i93\"/></URDFElement><URDFElement z:Id=\"i94\" i:type=\"Texture\"><Attributes><Attribute z:Id=\"i95\"><AttributeType>filename</AttributeType><IsRequired>true</IsRequired><Value i:nil=\"true\"/></Attribute></Attributes><ChildElements/><ElementName>texture</ElementName><required>false</required><FilenameAttribute z:Ref=\"i95\"/><wFilename/></URDFElement></ChildElements><ElementName>material</ElementName><required>false</required><Color z:Ref=\"i92\"/><NameAttribute z:Ref=\"i91\"/><Texture z:Ref=\"i94\"/></URDFElement></ChildElements><ElementName>visual</ElementName><required>false</required><Geometry z:Ref=\"i87\"/><Material z:Ref=\"i90\"/><Origin z:Ref=\"i84\"/></URDFElement><URDFElement z:Id=\"i96\" i:type=\"Collision\"><Attributes/><ChildElements><URDFElement z:Id=\"i97\" i:type=\"Origin\"><Attributes><Attribute z:Id=\"i98\"><AttributeType>xyz</AttributeType><IsRequired>true</IsRequired><Value i:type=\"a:ArrayOfdouble\" xmlns:a=\"http://schemas.microsoft.com/2003/10/Serialization/Arrays\"><a:double>0</a:double><a:double>0</a:double><a:double>0</a:double></Value></Attribute><Attribute z:Id=\"i99\"><AttributeType>rpy</AttributeType><IsRequired>true</IsRequired><Value i:type=\"a:ArrayOfdouble\" xmlns:a=\"http://schemas.microsoft.com/2003/10/Serialization/Arrays\"><a:double>0</a:double><a:double>0</a:double><a:double>0</a:double></Value></Attribute></Attributes><ChildElements/><ElementName>origin</ElementName><required>false</required><RPYAttribute z:Ref=\"i99\"/><XYZAttribute z:Ref=\"i98\"/><isCustomized>false</isCustomized></URDFElement><URDFElement z:Id=\"i100\" i:type=\"Geometry\"><Attributes/><ChildElements><URDFElement z:Id=\"i101\" i:type=\"Mesh\"><Attributes><Attribute z:Id=\"i102\"><AttributeType>filename</AttributeType><IsRequired>true</IsRequired><Value i:nil=\"true\"/></Attribute></Attributes><ChildElements/><ElementName>mesh</ElementName><required>false</required><FilenameAttribute z:Ref=\"i102\"/></URDFElement></ChildElements><ElementName>geometry</ElementName><required>true</required><Mesh z:Ref=\"i101\"/></URDFElement></ChildElements><ElementName>collision</ElementName><required>false</required><Geometry z:Ref=\"i100\"/><Origin z:Ref=\"i97\"/></URDFElement><URDFElement z:Id=\"i103\" i:type=\"Joint\"><Attributes><Attribute z:Id=\"i104\"><AttributeType>name</AttributeType><IsRequired>true</IsRequired><Value i:type=\"a:string\" xmlns:a=\"http://www.w3.org/2001/XMLSchema\">prox_joint</Value></Attribute><Attribute z:Id=\"i105\"><AttributeType>type</AttributeType><IsRequired>true</IsRequired><Value i:type=\"a:string\" xmlns:a=\"http://www.w3.org/2001/XMLSchema\">continuous</Value></Attribute></Attributes><ChildElements><URDFElement z:Id=\"i106\" i:type=\"Origin\"><Attributes><Attribute z:Id=\"i107\"><AttributeType>xyz</AttributeType><IsRequired>true</IsRequired><Value i:type=\"a:ArrayOfdouble\" xmlns:a=\"http://schemas.microsoft.com/2003/10/Serialization/Arrays\"><a:double>0.0024911538461538374</a:double><a:double>0</a:double><a:double>0</a:double></Value></Attribute><Attribute z:Id=\"i108\"><AttributeType>rpy</AttributeType><IsRequired>true</IsRequired><Value i:type=\"a:ArrayOfdouble\" xmlns:a=\"http://schemas.microsoft.com/2003/10/Serialization/Arrays\"><a:double>-1.5707963267948968</a:double><a:double>0</a:double><a:double>-1.5707963267948966</a:double></Value></Attribute></Attributes><ChildElements/><ElementName>origin</ElementName><required>false</required><RPYAttribute z:Ref=\"i108\"/><XYZAttribute z:Ref=\"i107\"/><isCustomized>false</isCustomized></URDFElement><URDFElement z:Id=\"i109\" i:type=\"ParentLink\"><Attributes><Attribute z:Id=\"i110\"><AttributeType>link</AttributeType><IsRequired>true</IsRequired><Value i:type=\"a:string\" xmlns:a=\"http://www.w3.org/2001/XMLSchema\">base_link</Value></Attribute></Attributes><ChildElements/><ElementName>parent</ElementName><required>true</required><NameAttribute z:Ref=\"i110\"/></URDFElement><URDFElement z:Id=\"i111\" i:type=\"ChildLink\"><Attributes><Attribute z:Id=\"i112\"><AttributeType>link</AttributeType><IsRequired>true</IsRequired><Value i:type=\"a:string\" xmlns:a=\"http://www.w3.org/2001/XMLSchema\">prox_link</Value></Attribute></Attributes><ChildElements/><ElementName>child</ElementName><required>true</required><NameAttribute z:Ref=\"i112\"/></URDFElement><URDFElement z:Id=\"i113\" i:type=\"Axis\"><Attributes><Attribute z:Id=\"i114\"><AttributeType>xyz</AttributeType><IsRequired>true</IsRequired><Value i:type=\"a:ArrayOfdouble\" xmlns:a=\"http://schemas.microsoft.com/2003/10/Serialization/Arrays\"><a:double>0</a:double><a:double>1</a:double><a:double>0</a:double></Value></Attribute></Attributes><ChildElements/><ElementName>axis</ElementName><required>false</required><XYZAttribute z:Ref=\"i114\"/></URDFElement><URDFElement z:Id=\"i115\" i:type=\"Limit\"><Attributes><Attribute z:Id=\"i116\"><AttributeType>lower</AttributeType><IsRequired>false</IsRequired><Value i:nil=\"true\"/></Attribute><Attribute z:Id=\"i117\"><AttributeType>upper</AttributeType><IsRequired>false</IsRequired><Value i:nil=\"true\"/></Attribute><Attribute z:Id=\"i118\"><AttributeType>effort</AttributeType><IsRequired>true</IsRequired><Value i:nil=\"true\"/></Attribute><Attribute z:Id=\"i119\"><AttributeType>velocity</AttributeType><IsRequired>true</IsRequired><Value i:nil=\"true\"/></Attribute></Attributes><ChildElements/><ElementName>limit</ElementName><required>false</required><EffortAttribute z:Ref=\"i118\"/><LowerAttribute z:Ref=\"i116\"/><UpperAttribute z:Ref=\"i117\"/><VelocityAttribute z:Ref=\"i119\"/></URDFElement><URDFElement z:Id=\"i120\" i:type=\"Calibration\"><Attributes><Attribute z:Id=\"i121\"><AttributeType>rising</AttributeType><IsRequired>false</IsRequired><Value i:nil=\"true\"/></Attribute><Attribute z:Id=\"i122\"><AttributeType>falling</AttributeType><IsRequired>false</IsRequired><Value i:nil=\"true\"/></Attribute></Attributes><ChildElements/><ElementName>calibration</ElementName><required>false</required><FallingAttribute z:Ref=\"i122\"/><RisingAttribute z:Ref=\"i121\"/></URDFElement><URDFElement z:Id=\"i123\" i:type=\"Dynamics\"><Attributes><Attribute z:Id=\"i124\"><AttributeType>damping</AttributeType><IsRequired>false</IsRequired><Value i:nil=\"true\"/></Attribute><Attribute z:Id=\"i125\"><AttributeType>friction</AttributeType><IsRequired>false</IsRequired><Value i:nil=\"true\"/></Attribute></Attributes><ChildElements/><ElementName>dynamics</ElementName><required>false</required><DampingAttribute z:Ref=\"i124\"/><FrictionAttribute z:Ref=\"i125\"/></URDFElement><URDFElement z:Id=\"i126\" i:type=\"SafetyController\"><Attributes><Attribute z:Id=\"i127\"><AttributeType>soft_upper</AttributeType><IsRequired>false</IsRequired><Value i:nil=\"true\"/></Attribute><Attribute z:Id=\"i128\"><AttributeType>soft_lower</AttributeType><IsRequired>false</IsRequired><Value i:nil=\"true\"/></Attribute><Attribute z:Id=\"i129\"><AttributeType>k_position</AttributeType><IsRequired>false</IsRequired><Value i:nil=\"true\"/></Attribute><Attribute z:Id=\"i130\"><AttributeType>k_velocity</AttributeType><IsRequired>true</IsRequired><Value i:type=\"a:double\" xmlns:a=\"http://www.w3.org/2001/XMLSchema\">0</Value></Attribute></Attributes><ChildElements/><ElementName>safety_controller</ElementName><required>false</required><KPositionAttribute z:Ref=\"i129\"/><KVelocityAttribute z:Ref=\"i130\"/><SoftLowerAttribute z:Ref=\"i128\"/><SoftUpperAttribute z:Ref=\"i127\"/></URDFElement><URDFElement z:Id=\"i131\" i:type=\"Mimic\"><Attributes><Attribute z:Id=\"i132\"><AttributeType>joint</AttributeType><IsRequired>true</IsRequired><Value i:nil=\"true\"/></Attribute><Attribute z:Id=\"i133\"><AttributeType>multiplier</AttributeType><IsRequired>false</IsRequired><Value i:nil=\"true\"/></Attribute><Attribute z:Id=\"i134\"><AttributeType>offset</AttributeType><IsRequired>false</IsRequired><Value i:nil=\"true\"/></Attribute></Attributes><ChildElements/><ElementName>mimic</ElementName><required>false</required><JointNameAttribute z:Ref=\"i132\"/><MultiplierAttribute z:Ref=\"i133\"/><OffsetAttribute z:Ref=\"i134\"/></URDFElement></ChildElements><ElementName>joint</ElementName><required>false</required><Axis z:Ref=\"i113\"/><AxisName>Axis_prox_joint</AxisName><Calibration z:Ref=\"i120\"/><Child z:Ref=\"i111\"/><CoordinateSystemName>Origin_prox_joint</CoordinateSystemName><Dynamics z:Ref=\"i123\"/><Limit z:Ref=\"i115\"/><Mimic z:Ref=\"i131\"/><NameAttribute z:Ref=\"i104\"/><Origin z:Ref=\"i106\"/><Parent z:Ref=\"i109\"/><Safety z:Ref=\"i126\"/><TypeAttribute z:Ref=\"i105\"/></URDFElement></ChildElements><ElementName>link</ElementName><required>true</required><Children><Link z:Id=\"i135\"><Attributes><Attribute z:Id=\"i136\"><AttributeType>name</AttributeType><IsRequired>true</IsRequired><Value i:type=\"a:string\" xmlns:a=\"http://www.w3.org/2001/XMLSchema\">dist_Link</Value></Attribute></Attributes><ChildElements><URDFElement z:Id=\"i137\" i:type=\"Inertial\"><Attributes/><ChildElements><URDFElement z:Id=\"i138\" i:type=\"Origin\"><Attributes><Attribute z:Id=\"i139\"><AttributeType>xyz</AttributeType><IsRequired>true</IsRequired><Value i:type=\"a:ArrayOfdouble\" xmlns:a=\"http://schemas.microsoft.com/2003/10/Serialization/Arrays\"><a:double>6.9477172477069654E-10</a:double><a:double>-0.10106366155186175</a:double><a:double>-2.5840335426963179E-10</a:double></Value></Attribute><Attribute z:Id=\"i140\"><AttributeType>rpy</AttributeType><IsRequired>true</IsRequired><Value i:type=\"a:ArrayOfdouble\" xmlns:a=\"http://schemas.microsoft.com/2003/10/Serialization/Arrays\"><a:double>0</a:double><a:double>0</a:double><a:double>0</a:double></Value></Attribute></Attributes><ChildElements/><ElementName>origin</ElementName><required>false</required><RPYAttribute z:Ref=\"i140\"/><XYZAttribute z:Ref=\"i139\"/><isCustomized>false</isCustomized></URDFElement><URDFElement z:Id=\"i141\" i:type=\"Mass\"><Attributes><Attribute z:Id=\"i142\"><AttributeType>value</AttributeType><IsRequired>true</IsRequired><Value i:type=\"a:double\" xmlns:a=\"http://www.w3.org/2001/XMLSchema\">0.13257092115552768</Value></Attribute></Attributes><ChildElements/><ElementName>mass</ElementName><required>false</required><ValueAttribute z:Ref=\"i142\"/></URDFElement><URDFElement z:Id=\"i143\" i:type=\"Inertia\"><Attributes><Attribute z:Id=\"i144\"><AttributeType>ixx</AttributeType><IsRequired>true</IsRequired><Value i:type=\"a:double\" xmlns:a=\"http://www.w3.org/2001/XMLSchema\">0.00042562221194653688</Value></Attribute><Attribute z:Id=\"i145\"><AttributeType>ixy</AttributeType><IsRequired>true</IsRequired><Value i:type=\"a:double\" xmlns:a=\"http://www.w3.org/2001/XMLSchema\">-7.66166112117889E-12</Value></Attribute><Attribute z:Id=\"i146\"><AttributeType>ixz</AttributeType><IsRequired>true</IsRequired><Value i:type=\"a:double\" xmlns:a=\"http://www.w3.org/2001/XMLSchema\">-1.122076538900809E-10</Value></Attribute><Attribute z:Id=\"i147\"><AttributeType>iyy</AttributeType><IsRequired>true</IsRequired><Value i:type=\"a:double\" xmlns:a=\"http://www.w3.org/2001/XMLSchema\">6.7891390704657108E-05</Value></Attribute><Attribute z:Id=\"i148\"><AttributeType>iyz</AttributeType><IsRequired>true</IsRequired><Value i:type=\"a:double\" xmlns:a=\"http://www.w3.org/2001/XMLSchema\">2.1084724038670903E-12</Value></Attribute><Attribute z:Id=\"i149\"><AttributeType>izz</AttributeType><IsRequired>true</IsRequired><Value i:type=\"a:double\" xmlns:a=\"http://www.w3.org/2001/XMLSchema\">0.0004275544268749087</Value></Attribute></Attributes><ChildElements/><ElementName>inertia</ElementName><required>false</required><IxxAttribute z:Ref=\"i144\"/><IxyAttribute z:Ref=\"i145\"/><IxzAttribute z:Ref=\"i146\"/><IyyAttribute z:Ref=\"i147\"/><IyzAttribute z:Ref=\"i148\"/><IzzAttribute z:Ref=\"i149\"/></URDFElement></ChildElements><ElementName>inertial</ElementName><required>false</required><Inertia z:Ref=\"i143\"/><Mass z:Ref=\"i141\"/><Origin z:Ref=\"i138\"/></URDFElement><URDFElement z:Id=\"i150\" i:type=\"Visual\"><Attributes/><ChildElements><URDFElement z:Id=\"i151\" i:type=\"Origin\"><Attributes><Attribute z:Id=\"i152\"><AttributeType>xyz</AttributeType><IsRequired>true</IsRequired><Value i:type=\"a:ArrayOfdouble\" xmlns:a=\"http://schemas.microsoft.com/2003/10/Serialization/Arrays\"><a:double>0</a:double><a:double>0</a:double><a:double>0</a:double></Value></Attribute><Attribute z:Id=\"i153\"><AttributeType>rpy</AttributeType><IsRequired>true</IsRequired><Value i:type=\"a:ArrayOfdouble\" xmlns:a=\"http://schemas.microsoft.com/2003/10/Serialization/Arrays\"><a:double>0</a:double><a:double>0</a:double><a:double>0</a:double></Value></Attribute></Attributes><ChildElements/><ElementName>origin</ElementName><required>false</required><RPYAttribute z:Ref=\"i153\"/><XYZAttribute z:Ref=\"i152\"/><isCustomized>false</isCustomized></URDFElement><URDFElement z:Id=\"i154\" i:type=\"Geometry\"><Attributes/><ChildElements><URDFElement z:Id=\"i155\" i:type=\"Mesh\"><Attributes><Attribute z:Id=\"i156\"><AttributeType>filename</AttributeType><IsRequired>true</IsRequired><Value i:nil=\"true\"/></Attribute></Attributes><ChildElements/><ElementName>mesh</ElementName><required>false</required><FilenameAttribute z:Ref=\"i156\"/></URDFElement></ChildElements><ElementName>geometry</ElementName><required>true</required><Mesh z:Ref=\"i155\"/></URDFElement><URDFElement z:Id=\"i157\" i:type=\"Material\"><Attributes><Attribute z:Id=\"i158\"><AttributeType>name</AttributeType><IsRequired>true</IsRequired><Value i:type=\"a:string\" xmlns:a=\"http://www.w3.org/2001/XMLSchema\"/></Attribute></Attributes><ChildElements><URDFElement z:Id=\"i159\" i:type=\"Color\"><Attributes><Attribute z:Id=\"i160\"><AttributeType>rgba</AttributeType><IsRequired>true</IsRequired><Value i:type=\"a:ArrayOfdouble\" xmlns:a=\"http://schemas.microsoft.com/2003/10/Serialization/Arrays\"><a:double>0.792156862745098</a:double><a:double>0.81960784313725488</a:double><a:double>0.93333333333333335</a:double><a:double>1</a:double></Value></Attribute></Attributes><ChildElements/><ElementName>color</ElementName><required>false</required><RGBAAttribute z:Ref=\"i160\"/></URDFElement><URDFElement z:Id=\"i161\" i:type=\"Texture\"><Attributes><Attribute z:Id=\"i162\"><AttributeType>filename</AttributeType><IsRequired>true</IsRequired><Value i:nil=\"true\"/></Attribute></Attributes><ChildElements/><ElementName>texture</ElementName><required>false</required><FilenameAttribute z:Ref=\"i162\"/><wFilename/></URDFElement></ChildElements><ElementName>material</ElementName><required>false</required><Color z:Ref=\"i159\"/><NameAttribute z:Ref=\"i158\"/><Texture z:Ref=\"i161\"/></URDFElement></ChildElements><ElementName>visual</ElementName><required>false</required><Geometry z:Ref=\"i154\"/><Material z:Ref=\"i157\"/><Origin z:Ref=\"i151\"/></URDFElement><URDFElement z:Id=\"i163\" i:type=\"Collision\"><Attributes/><ChildElements><URDFElement z:Id=\"i164\" i:type=\"Origin\"><Attributes><Attribute z:Id=\"i165\"><AttributeType>xyz</AttributeType><IsRequired>true</IsRequired><Value i:type=\"a:ArrayOfdouble\" xmlns:a=\"http://schemas.microsoft.com/2003/10/Serialization/Arrays\"><a:double>0</a:double><a:double>0</a:double><a:double>0</a:double></Value></Attribute><Attribute z:Id=\"i166\"><AttributeType>rpy</AttributeType><IsRequired>true</IsRequired><Value i:type=\"a:ArrayOfdouble\" xmlns:a=\"http://schemas.microsoft.com/2003/10/Serialization/Arrays\"><a:double>0</a:double><a:double>0</a:double><a:double>0</a:double></Value></Attribute></Attributes><ChildElements/><ElementName>origin</ElementName><required>false</required><RPYAttribute z:Ref=\"i166\"/><XYZAttribute z:Ref=\"i165\"/><isCustomized>false</isCustomized></URDFElement><URDFElement z:Id=\"i167\" i:type=\"Geometry\"><Attributes/><ChildElements><URDFElement z:Id=\"i168\" i:type=\"Mesh\"><Attributes><Attribute z:Id=\"i169\"><AttributeType>filename</AttributeType><IsRequired>true</IsRequired><Value i:nil=\"true\"/></Attribute></Attributes><ChildElements/><ElementName>mesh</ElementName><required>false</required><FilenameAttribute z:Ref=\"i169\"/></URDFElement></ChildElements><ElementName>geometry</ElementName><required>true</required><Mesh z:Ref=\"i168\"/></URDFElement></ChildElements><ElementName>collision</ElementName><required>false</required><Geometry z:Ref=\"i167\"/><Origin z:Ref=\"i164\"/></URDFElement><URDFElement z:Id=\"i170\" i:type=\"Joint\"><Attributes><Attribute z:Id=\"i171\"><AttributeType>name</AttributeType><IsRequired>true</IsRequired><Value i:type=\"a:string\" xmlns:a=\"http://www.w3.org/2001/XMLSchema\">dist_joint</Value></Attribute><Attribute z:Id=\"i172\"><AttributeType>type</AttributeType><IsRequired>true</IsRequired><Value i:type=\"a:string\" xmlns:a=\"http://www.w3.org/2001/XMLSchema\">continuous</Value></Attribute></Attributes><ChildElements><URDFElement z:Id=\"i173\" i:type=\"Origin\"><Attributes><Attribute z:Id=\"i174\"><AttributeType>xyz</AttributeType><IsRequired>true</IsRequired><Value i:type=\"a:ArrayOfdouble\" xmlns:a=\"http://schemas.microsoft.com/2003/10/Serialization/Arrays\"><a:double>0</a:double><a:double>-0.18920972027972024</a:double><a:double>0</a:double></Value></Attribute><Attribute z:Id=\"i175\"><AttributeType>rpy</AttributeType><IsRequired>true</IsRequired><Value i:type=\"a:ArrayOfdouble\" xmlns:a=\"http://schemas.microsoft.com/2003/10/Serialization/Arrays\"><a:double>-1.5707963267948966</a:double><a:double>0</a:double><a:double>0</a:double></Value></Attribute></Attributes><ChildElements/><ElementName>origin</ElementName><required>false</required><RPYAttribute z:Ref=\"i175\"/><XYZAttribute z:Ref=\"i174\"/><isCustomized>false</isCustomized></URDFElement><URDFElement z:Id=\"i176\" i:type=\"ParentLink\"><Attributes><Attribute z:Id=\"i177\"><AttributeType>link</AttributeType><IsRequired>true</IsRequired><Value i:type=\"a:string\" xmlns:a=\"http://www.w3.org/2001/XMLSchema\">prox_link</Value></Attribute></Attributes><ChildElements/><ElementName>parent</ElementName><required>true</required><NameAttribute z:Ref=\"i177\"/></URDFElement><URDFElement z:Id=\"i178\" i:type=\"ChildLink\"><Attributes><Attribute z:Id=\"i179\"><AttributeType>link</AttributeType><IsRequired>true</IsRequired><Value i:type=\"a:string\" xmlns:a=\"http://www.w3.org/2001/XMLSchema\">dist_Link</Value></Attribute></Attributes><ChildElements/><ElementName>child</ElementName><required>true</required><NameAttribute z:Ref=\"i179\"/></URDFElement><URDFElement z:Id=\"i180\" i:type=\"Axis\"><Attributes><Attribute z:Id=\"i181\"><AttributeType>xyz</AttributeType><IsRequired>true</IsRequired><Value i:type=\"a:ArrayOfdouble\" xmlns:a=\"http://schemas.microsoft.com/2003/10/Serialization/Arrays\"><a:double>-1</a:double><a:double>0</a:double><a:double>0</a:double></Value></Attribute></Attributes><ChildElements/><ElementName>axis</ElementName><required>false</required><XYZAttribute z:Ref=\"i181\"/></URDFElement><URDFElement z:Id=\"i182\" i:type=\"Limit\"><Attributes><Attribute z:Id=\"i183\"><AttributeType>lower</AttributeType><IsRequired>false</IsRequired><Value i:nil=\"true\"/></Attribute><Attribute z:Id=\"i184\"><AttributeType>upper</AttributeType><IsRequired>false</IsRequired><Value i:nil=\"true\"/></Attribute><Attribute z:Id=\"i185\"><AttributeType>effort</AttributeType><IsRequired>true</IsRequired><Value i:nil=\"true\"/></Attribute><Attribute z:Id=\"i186\"><AttributeType>velocity</AttributeType><IsRequired>true</IsRequired><Value i:nil=\"true\"/></Attribute></Attributes><ChildElements/><ElementName>limit</ElementName><required>false</required><EffortAttribute z:Ref=\"i185\"/><LowerAttribute z:Ref=\"i183\"/><UpperAttribute z:Ref=\"i184\"/><VelocityAttribute z:Ref=\"i186\"/></URDFElement><URDFElement z:Id=\"i187\" i:type=\"Calibration\"><Attributes><Attribute z:Id=\"i188\"><AttributeType>rising</AttributeType><IsRequired>false</IsRequired><Value i:nil=\"true\"/></Attribute><Attribute z:Id=\"i189\"><AttributeType>falling</AttributeType><IsRequired>false</IsRequired><Value i:nil=\"true\"/></Attribute></Attributes><ChildElements/><ElementName>calibration</ElementName><required>false</required><FallingAttribute z:Ref=\"i189\"/><RisingAttribute z:Ref=\"i188\"/></URDFElement><URDFElement z:Id=\"i190\" i:type=\"Dynamics\"><Attributes><Attribute z:Id=\"i191\"><AttributeType>damping</AttributeType><IsRequired>false</IsRequired><Value i:nil=\"true\"/></Attribute><Attribute z:Id=\"i192\"><AttributeType>friction</AttributeType><IsRequired>false</IsRequired><Value i:nil=\"true\"/></Attribute></Attributes><ChildElements/><ElementName>dynamics</ElementName><required>false</required><DampingAttribute z:Ref=\"i191\"/><FrictionAttribute z:Ref=\"i192\"/></URDFElement><URDFElement z:Id=\"i193\" i:type=\"SafetyController\"><Attributes><Attribute z:Id=\"i194\"><AttributeType>soft_upper</AttributeType><IsRequired>false</IsRequired><Value i:nil=\"true\"/></Attribute><Attribute z:Id=\"i195\"><AttributeType>soft_lower</AttributeType><IsRequired>false</IsRequired><Value i:nil=\"true\"/></Attribute><Attribute z:Id=\"i196\"><AttributeType>k_position</AttributeType><IsRequired>false</IsRequired><Value i:nil=\"true\"/></Attribute><Attribute z:Id=\"i197\"><AttributeType>k_velocity</AttributeType><IsRequired>true</IsRequired><Value i:type=\"a:double\" xmlns:a=\"http://www.w3.org/2001/XMLSchema\">0</Value></Attribute></Attributes><ChildElements/><ElementName>safety_controller</ElementName><required>false</required><KPositionAttribute z:Ref=\"i196\"/><KVelocityAttribute z:Ref=\"i197\"/><SoftLowerAttribute z:Ref=\"i195\"/><SoftUpperAttribute z:Ref=\"i194\"/></URDFElement><URDFElement z:Id=\"i198\" i:type=\"Mimic\"><Attributes><Attribute z:Id=\"i199\"><AttributeType>joint</AttributeType><IsRequired>true</IsRequired><Value i:nil=\"true\"/></Attribute><Attribute z:Id=\"i200\"><AttributeType>multiplier</AttributeType><IsRequired>false</IsRequired><Value i:nil=\"true\"/></Attribute><Attribute z:Id=\"i201\"><AttributeType>offset</AttributeType><IsRequired>false</IsRequired><Value i:nil=\"true\"/></Attribute></Attributes><ChildElements/><ElementName>mimic</ElementName><required>false</required><JointNameAttribute z:Ref=\"i199\"/><MultiplierAttribute z:Ref=\"i200\"/><OffsetAttribute z:Ref=\"i201\"/></URDFElement></ChildElements><ElementName>joint</ElementName><required>false</required><Axis z:Ref=\"i180\"/><AxisName>Axis_dist_joint</AxisName><Calibration z:Ref=\"i187\"/><Child z:Ref=\"i178\"/><CoordinateSystemName>Origin_dist_joint</CoordinateSystemName><Dynamics z:Ref=\"i190\"/><Limit z:Ref=\"i182\"/><Mimic z:Ref=\"i198\"/><NameAttribute z:Ref=\"i171\"/><Origin z:Ref=\"i173\"/><Parent z:Ref=\"i176\"/><Safety z:Ref=\"i193\"/><TypeAttribute z:Ref=\"i172\"/></URDFElement></ChildElements><ElementName>link</ElementName><required>true</required><Children><Link z:Id=\"i202\"><Attributes><Attribute z:Id=\"i203\"><AttributeType>name</AttributeType><IsRequired>true</IsRequired><Value i:type=\"a:string\" xmlns:a=\"http://www.w3.org/2001/XMLSchema\">effector_link</Value></Attribute></Attributes><ChildElements><URDFElement z:Id=\"i204\" i:type=\"Inertial\"><Attributes/><ChildElements><URDFElement z:Id=\"i205\" i:type=\"Origin\"><Attributes><Attribute z:Id=\"i206\"><AttributeType>xyz</AttributeType><IsRequired>true</IsRequired><Value i:type=\"a:ArrayOfdouble\" xmlns:a=\"http://schemas.microsoft.com/2003/10/Serialization/Arrays\"><a:double>7.8990949840310447E-17</a:double><a:double>-1.9428902930940239E-16</a:double><a:double>0.011891891891891632</a:double></Value></Attribute><Attribute z:Id=\"i207\"><AttributeType>rpy</AttributeType><IsRequired>true</IsRequired><Value i:type=\"a:ArrayOfdouble\" xmlns:a=\"http://schemas.microsoft.com/2003/10/Serialization/Arrays\"><a:double>0</a:double><a:double>0</a:double><a:double>0</a:double></Value></Attribute></Attributes><ChildElements/><ElementName>origin</ElementName><required>false</required><RPYAttribute z:Ref=\"i207\"/><XYZAttribute z:Ref=\"i206\"/><isCustomized>false</isCustomized></URDFElement><URDFElement z:Id=\"i208\" i:type=\"Mass\"><Attributes><Attribute z:Id=\"i209\"><AttributeType>value</AttributeType><IsRequired>true</IsRequired><Value i:type=\"a:double\" xmlns:a=\"http://www.w3.org/2001/XMLSchema\">0.02905973204570475</Value></Attribute></Attributes><ChildElements/><ElementName>mass</ElementName><required>false</required><ValueAttribute z:Ref=\"i209\"/></URDFElement><URDFElement z:Id=\"i210\" i:type=\"Inertia\"><Attributes><Attribute z:Id=\"i211\"><AttributeType>ixx</AttributeType><IsRequired>true</IsRequired><Value i:type=\"a:double\" xmlns:a=\"http://www.w3.org/2001/XMLSchema\">4.4247081581750067E-06</Value></Attribute><Attribute z:Id=\"i212\"><AttributeType>ixy</AttributeType><IsRequired>true</IsRequired><Value i:type=\"a:double\" xmlns:a=\"http://www.w3.org/2001/XMLSchema\">1.748065278871553E-21</Value></Attribute><Attribute z:Id=\"i213\"><AttributeType>ixz</AttributeType><IsRequired>true</IsRequired><Value i:type=\"a:double\" xmlns:a=\"http://www.w3.org/2001/XMLSchema\">-1.0567052427554673E-20</Value></Attribute><Attribute z:Id=\"i214\"><AttributeType>iyy</AttributeType><IsRequired>true</IsRequired><Value i:type=\"a:double\" xmlns:a=\"http://www.w3.org/2001/XMLSchema\">4.4247081581750007E-06</Value></Attribute><Attribute z:Id=\"i215\"><AttributeType>iyz</AttributeType><IsRequired>true</IsRequired><Value i:type=\"a:double\" xmlns:a=\"http://www.w3.org/2001/XMLSchema\">4.8459466217883565E-20</Value></Attribute><Attribute z:Id=\"i216\"><AttributeType>izz</AttributeType><IsRequired>true</IsRequired><Value i:type=\"a:double\" xmlns:a=\"http://www.w3.org/2001/XMLSchema\">5.9027580717837533E-06</Value></Attribute></Attributes><ChildElements/><ElementName>inertia</ElementName><required>false</required><IxxAttribute z:Ref=\"i211\"/><IxyAttribute z:Ref=\"i212\"/><IxzAttribute z:Ref=\"i213\"/><IyyAttribute z:Ref=\"i214\"/><IyzAttribute z:Ref=\"i215\"/><IzzAttribute z:Ref=\"i216\"/></URDFElement></ChildElements><ElementName>inertial</ElementName><required>false</required><Inertia z:Ref=\"i210\"/><Mass z:Ref=\"i208\"/><Origin z:Ref=\"i205\"/></URDFElement><URDFElement z:Id=\"i217\" i:type=\"Visual\"><Attributes/><ChildElements><URDFElement z:Id=\"i218\" i:type=\"Origin\"><Attributes><Attribute z:Id=\"i219\"><AttributeType>xyz</AttributeType><IsRequired>true</IsRequired><Value i:type=\"a:ArrayOfdouble\" xmlns:a=\"http://schemas.microsoft.com/2003/10/Serialization/Arrays\"><a:double>0</a:double><a:double>0</a:double><a:double>0</a:double></Value></Attribute><Attribute z:Id=\"i220\"><AttributeType>rpy</AttributeType><IsRequired>true</IsRequired><Value i:type=\"a:ArrayOfdouble\" xmlns:a=\"http://schemas.microsoft.com/2003/10/Serialization/Arrays\"><a:double>0</a:double><a:double>0</a:double><a:double>0</a:double></Value></Attribute></Attributes><ChildElements/><ElementName>origin</ElementName><required>false</required><RPYAttribute z:Ref=\"i220\"/><XYZAttribute z:Ref=\"i219\"/><isCustomized>false</isCustomized></URDFElement><URDFElement z:Id=\"i221\" i:type=\"Geometry\"><Attributes/><ChildElements><URDFElement z:Id=\"i222\" i:type=\"Mesh\"><Attributes><Attribute z:Id=\"i223\"><AttributeType>filename</AttributeType><IsRequired>true</IsRequired><Value i:nil=\"true\"/></Attribute></Attributes><ChildElements/><ElementName>mesh</ElementName><required>false</required><FilenameAttribute z:Ref=\"i223\"/></URDFElement></ChildElements><ElementName>geometry</ElementName><required>true</required><Mesh z:Ref=\"i222\"/></URDFElement><URDFElement z:Id=\"i224\" i:type=\"Material\"><Attributes><Attribute z:Id=\"i225\"><AttributeType>name</AttributeType><IsRequired>true</IsRequired><Value i:type=\"a:string\" xmlns:a=\"http://www.w3.org/2001/XMLSchema\"/></Attribute></Attributes><ChildElements><URDFElement z:Id=\"i226\" i:type=\"Color\"><Attributes><Attribute z:Id=\"i227\"><AttributeType>rgba</AttributeType><IsRequired>true</IsRequired><Value i:type=\"a:ArrayOfdouble\" xmlns:a=\"http://schemas.microsoft.com/2003/10/Serialization/Arrays\"><a:double>0.792156862745098</a:double><a:double>0.81960784313725488</a:double><a:double>0.93333333333333335</a:double><a:double>1</a:double></Value></Attribute></Attributes><ChildElements/><ElementName>color</ElementName><required>false</required><RGBAAttribute z:Ref=\"i227\"/></URDFElement><URDFElement z:Id=\"i228\" i:type=\"Texture\"><Attributes><Attribute z:Id=\"i229\"><AttributeType>filename</AttributeType><IsRequired>true</IsRequired><Value i:nil=\"true\"/></Attribute></Attributes><ChildElements/><ElementName>texture</ElementName><required>false</required><FilenameAttribute z:Ref=\"i229\"/><wFilename/></URDFElement></ChildElements><ElementName>material</ElementName><required>false</required><Color z:Ref=\"i226\"/><NameAttribute z:Ref=\"i225\"/><Texture z:Ref=\"i228\"/></URDFElement></ChildElements><ElementName>visual</ElementName><required>false</required><Geometry z:Ref=\"i221\"/><Material z:Ref=\"i224\"/><Origin z:Ref=\"i218\"/></URDFElement><URDFElement z:Id=\"i230\" i:type=\"Collision\"><Attributes/><ChildElements><URDFElement z:Id=\"i231\" i:type=\"Origin\"><Attributes><Attribute z:Id=\"i232\"><AttributeType>xyz</AttributeType><IsRequired>true</IsRequired><Value i:type=\"a:ArrayOfdouble\" xmlns:a=\"http://schemas.microsoft.com/2003/10/Serialization/Arrays\"><a:double>0</a:double><a:double>0</a:double><a:double>0</a:double></Value></Attribute><Attribute z:Id=\"i233\"><AttributeType>rpy</AttributeType><IsRequired>true</IsRequired><Value i:type=\"a:ArrayOfdouble\" xmlns:a=\"http://schemas.microsoft.com/2003/10/Serialization/Arrays\"><a:double>0</a:double><a:double>0</a:double><a:double>0</a:double></Value></Attribute></Attributes><ChildElements/><ElementName>origin</ElementName><required>false</required><RPYAttribute z:Ref=\"i233\"/><XYZAttribute z:Ref=\"i232\"/><isCustomized>false</isCustomized></URDFElement><URDFElement z:Id=\"i234\" i:type=\"Geometry\"><Attributes/><ChildElements><URDFElement z:Id=\"i235\" i:type=\"Mesh\"><Attributes><Attribute z:Id=\"i236\"><AttributeType>filename</AttributeType><IsRequired>true</IsRequired><Value i:nil=\"true\"/></Attribute></Attributes><ChildElements/><ElementName>mesh</ElementName><required>false</required><FilenameAttribute z:Ref=\"i236\"/></URDFElement></ChildElements><ElementName>geometry</ElementName><required>true</required><Mesh z:Ref=\"i235\"/></URDFElement></ChildElements><ElementName>collision</ElementName><required>false</required><Geometry z:Ref=\"i234\"/><Origin z:Ref=\"i231\"/></URDFElement><URDFElement z:Id=\"i237\" i:type=\"Joint\"><Attributes><Attribute z:Id=\"i238\"><AttributeType>name</AttributeType><IsRequired>true</IsRequired><Value i:type=\"a:string\" xmlns:a=\"http://www.w3.org/2001/XMLSchema\">effector_joint</Value></Attribute><Attribute z:Id=\"i239\"><AttributeType>type</AttributeType><IsRequired>true</IsRequired><Value i:type=\"a:string\" xmlns:a=\"http://www.w3.org/2001/XMLSchema\">continuous</Value></Attribute></Attributes><ChildElements><URDFElement z:Id=\"i240\" i:type=\"Origin\"><Attributes><Attribute z:Id=\"i241\"><AttributeType>xyz</AttributeType><IsRequired>true</IsRequired><Value i:type=\"a:ArrayOfdouble\" xmlns:a=\"http://schemas.microsoft.com/2003/10/Serialization/Arrays\"><a:double>0</a:double><a:double>-0.18</a:double><a:double>0</a:double></Value></Attribute><Attribute z:Id=\"i242\"><AttributeType>rpy</AttributeType><IsRequired>true</IsRequired><Value i:type=\"a:ArrayOfdouble\" xmlns:a=\"http://schemas.microsoft.com/2003/10/Serialization/Arrays\"><a:double>1.5707963267948966</a:double><a:double>0</a:double><a:double>0</a:double></Value></Attribute></Attributes><ChildElements/><ElementName>origin</ElementName><required>false</required><RPYAttribute z:Ref=\"i242\"/><XYZAttribute z:Ref=\"i241\"/><isCustomized>false</isCustomized></URDFElement><URDFElement z:Id=\"i243\" i:type=\"ParentLink\"><Attributes><Attribute z:Id=\"i244\"><AttributeType>link</AttributeType><IsRequired>true</IsRequired><Value i:type=\"a:string\" xmlns:a=\"http://www.w3.org/2001/XMLSchema\">dist_Link</Value></Attribute></Attributes><ChildElements/><ElementName>parent</ElementName><required>true</required><NameAttribute z:Ref=\"i244\"/></URDFElement><URDFElement z:Id=\"i245\" i:type=\"ChildLink\"><Attributes><Attribute z:Id=\"i246\"><AttributeType>link</AttributeType><IsRequired>true</IsRequired><Value i:type=\"a:string\" xmlns:a=\"http://www.w3.org/2001/XMLSchema\">effector_link</Value></Attribute></Attributes><ChildElements/><ElementName>child</ElementName><required>true</required><NameAttribute z:Ref=\"i246\"/></URDFElement><URDFElement z:Id=\"i247\" i:type=\"Axis\"><Attributes><Attribute z:Id=\"i248\"><AttributeType>xyz</AttributeType><IsRequired>true</IsRequired><Value i:type=\"a:ArrayOfdouble\" xmlns:a=\"http://schemas.microsoft.com/2003/10/Serialization/Arrays\"><a:double>0</a:double><a:double>0</a:double><a:double>-1</a:double></Value></Attribute></Attributes><ChildElements/><ElementName>axis</ElementName><required>false</required><XYZAttribute z:Ref=\"i248\"/></URDFElement><URDFElement z:Id=\"i249\" i:type=\"Limit\"><Attributes><Attribute z:Id=\"i250\"><AttributeType>lower</AttributeType><IsRequired>false</IsRequired><Value i:nil=\"true\"/></Attribute><Attribute z:Id=\"i251\"><AttributeType>upper</AttributeType><IsRequired>false</IsRequired><Value i:nil=\"true\"/></Attribute><Attribute z:Id=\"i252\"><AttributeType>effort</AttributeType><IsRequired>true</IsRequired><Value i:nil=\"true\"/></Attribute><Attribute z:Id=\"i253\"><AttributeType>velocity</AttributeType><IsRequired>true</IsRequired><Value i:nil=\"true\"/></Attribute></Attributes><ChildElements/><ElementName>limit</ElementName><required>false</required><EffortAttribute z:Ref=\"i252\"/><LowerAttribute z:Ref=\"i250\"/><UpperAttribute z:Ref=\"i251\"/><VelocityAttribute z:Ref=\"i253\"/></URDFElement><URDFElement z:Id=\"i254\" i:type=\"Calibration\"><Attributes><Attribute z:Id=\"i255\"><AttributeType>rising</AttributeType><IsRequired>false</IsRequired><Value i:nil=\"true\"/></Attribute><Attribute z:Id=\"i256\"><AttributeType>falling</AttributeType><IsRequired>false</IsRequired><Value i:nil=\"true\"/></Attribute></Attributes><ChildElements/><ElementName>calibration</ElementName><required>false</required><FallingAttribute z:Ref=\"i256\"/><RisingAttribute z:Ref=\"i255\"/></URDFElement><URDFElement z:Id=\"i257\" i:type=\"Dynamics\"><Attributes><Attribute z:Id=\"i258\"><AttributeType>damping</AttributeType><IsRequired>false</IsRequired><Value i:nil=\"true\"/></Attribute><Attribute z:Id=\"i259\"><AttributeType>friction</AttributeType><IsRequired>false</IsRequired><Value i:nil=\"true\"/></Attribute></Attributes><ChildElements/><ElementName>dynamics</ElementName><required>false</required><DampingAttribute z:Ref=\"i258\"/><FrictionAttribute z:Ref=\"i259\"/></URDFElement><URDFElement z:Id=\"i260\" i:type=\"SafetyController\"><Attributes><Attribute z:Id=\"i261\"><AttributeType>soft_upper</AttributeType><IsRequired>false</IsRequired><Value i:nil=\"true\"/></Attribute><Attribute z:Id=\"i262\"><AttributeType>soft_lower</AttributeType><IsRequired>false</IsRequired><Value i:nil=\"true\"/></Attribute><Attribute z:Id=\"i263\"><AttributeType>k_position</AttributeType><IsRequired>false</IsRequired><Value i:nil=\"true\"/></Attribute><Attribute z:Id=\"i264\"><AttributeType>k_velocity</AttributeType><IsRequired>true</IsRequired><Value i:type=\"a:double\" xmlns:a=\"http://www.w3.org/2001/XMLSchema\">0</Value></Attribute></Attributes><ChildElements/><ElementName>safety_controller</ElementName><required>false</required><KPositionAttribute z:Ref=\"i263\"/><KVelocityAttribute z:Ref=\"i264\"/><SoftLowerAttribute z:Ref=\"i262\"/><SoftUpperAttribute z:Ref=\"i261\"/></URDFElement><URDFElement z:Id=\"i265\" i:type=\"Mimic\"><Attributes><Attribute z:Id=\"i266\"><AttributeType>joint</AttributeType><IsRequired>true</IsRequired><Value i:nil=\"true\"/></Attribute><Attribute z:Id=\"i267\"><AttributeType>multiplier</AttributeType><IsRequired>false</IsRequired><Value i:nil=\"true\"/></Attribute><Attribute z:Id=\"i268\"><AttributeType>offset</AttributeType><IsRequired>false</IsRequired><Value i:nil=\"true\"/></Attribute></Attributes><ChildElements/><ElementName>mimic</ElementName><required>false</required><JointNameAttribute z:Ref=\"i266\"/><MultiplierAttribute z:Ref=\"i267\"/><OffsetAttribute z:Ref=\"i268\"/></URDFElement></ChildElements><ElementName>joint</ElementName><required>false</required><Axis z:Ref=\"i247\"/><AxisName>Axis_effector_joint</AxisName><Calibration z:Ref=\"i254\"/><Child z:Ref=\"i245\"/><CoordinateSystemName>Origin_effector_joint</CoordinateSystemName><Dynamics z:Ref=\"i257\"/><Limit z:Ref=\"i249\"/><Mimic z:Ref=\"i265\"/><NameAttribute z:Ref=\"i238\"/><Origin z:Ref=\"i240\"/><Parent z:Ref=\"i243\"/><Safety z:Ref=\"i260\"/><TypeAttribute z:Ref=\"i239\"/></URDFElement></ChildElements><ElementName>link</ElementName><required>true</required><Children/><Collision z:Ref=\"i230\"/><Inertial z:Ref=\"i204\"/><Joint z:Ref=\"i237\"/><NameAttribute z:Ref=\"i203\"/><Parent z:Ref=\"i135\"/><STLQualityFine>false</STLQualityFine><SWComponentPIDs xmlns:a=\"http://schemas.microsoft.com/2003/10/Serialization/Arrays\"><a:base64Binary>+CoAAAUAAAD//v8iMwBfAEQATwBGAF8AQQBSAE0AXwBFAE4ARABfAEUARgBGAEUAQwBUAE8AUgAtADEAQAAzAF8ARABPAEYAXwBBAFIATQAEAAAAEAAAAAEAAAABAAAAEgAAAA==</a:base64Binary></SWComponentPIDs><SWMainComponentPID i:nil=\"true\"/><Visual z:Ref=\"i217\"/><isFixedFrame>false</isFixedFrame><isIncomplete>false</isIncomplete></Link></Children><Collision z:Ref=\"i163\"/><Inertial z:Ref=\"i137\"/><Joint z:Ref=\"i170\"/><NameAttribute z:Ref=\"i136\"/><Parent z:Ref=\"i68\"/><STLQualityFine>false</STLQualityFine><SWComponentPIDs xmlns:a=\"http://schemas.microsoft.com/2003/10/Serialization/Arrays\"><a:base64Binary>+CoAAAUAAAD//v8dMwBfAEQATwBGAF8AQQBSAE0AXwBTAEUARwBNAEUATgBUAC0AMgBAADMAXwBEAE8ARgBfAEEAUgBNAAQAAAAQAAAAAQAAAAEAAAAVAAAA</a:base64Binary></SWComponentPIDs><SWMainComponentPID i:nil=\"true\"/><Visual z:Ref=\"i150\"/><isFixedFrame>false</isFixedFrame><isIncomplete>false</isIncomplete></Link></Children><Collision z:Ref=\"i96\"/><Inertial z:Ref=\"i70\"/><Joint z:Ref=\"i103\"/><NameAttribute z:Ref=\"i69\"/><Parent z:Ref=\"i1\"/><STLQualityFine>false</STLQualityFine><SWComponentPIDs xmlns:a=\"http://schemas.microsoft.com/2003/10/Serialization/Arrays\"><a:base64Binary>+CoAAAUAAAD//v8dMwBfAEQATwBGAF8AQQBSAE0AXwBTAEUARwBNAEUATgBUAC0AMQBAADMAXwBEAE8ARgBfAEEAUgBNAAQAAAAQAAAAAQAAAAEAAAAUAAAA</a:base64Binary></SWComponentPIDs><SWMainComponentPID i:nil=\"true\"/><Visual z:Ref=\"i83\"/><isFixedFrame>false</isFixedFrame><isIncomplete>false</isIncomplete></Link></Children><Collision z:Ref=\"i29\"/><Inertial z:Ref=\"i3\"/><Joint z:Ref=\"i36\"/><NameAttribute z:Ref=\"i2\"/><Parent i:nil=\"true\"/><STLQualityFine>false</STLQualityFine><SWComponentPIDs xmlns:a=\"http://schemas.microsoft.com/2003/10/Serialization/Arrays\"><a:base64Binary>+CoAAAUAAAD//v8aMwBfAEQATwBGAF8AQQBSAE0AXwBCAEEAUwBFAC0AMQBAADMAXwBEAE8ARgBfAEEAUgBNAAQAAAAQAAAAAQAAAAEAAAARAAAA</a:base64Binary></SWComponentPIDs><SWMainComponentPID i:nil=\"true\"/><Visual z:Ref=\"i16\"/><isFixedFrame>false</isFixedFrame><isIncomplete>false</isIncomplete></Link>",
+ "subassemblies": {},
+ "deep_worlds": {
+  "3_DOF_ARM_SEGMENT-2": [
+   -2.220446049250313e-16,
+   -1.0,
+   -3.3465158316177095e-17,
+   0.19749115384615384,
+   3.3465158316177095e-17,
+   3.346515831617709e-17,
+   -1.0,
+   0.18920972027972024,
+   1.0,
+   -2.220446049250313e-16,
+   3.346515831617709e-17,
+   3.163159838226459e-17,
+   0.0,
+   0.0,
+   0.0,
+   1.0
+  ],
+  "3_DOF_ARM_BASE-1": [
+   1.0,
+   0.0,
+   0.0,
+   0.0024911538461538374,
+   0.0,
+   1.0,
+   0.0,
+   -0.005790279720279722,
+   0.0,
+   0.0,
+   1.0,
+   0.0,
+   0.0,
+   0.0,
+   0.0,
+   1.0
+  ],
+  "3_DOF_ARM_SEGMENT-1": [
+   0.0,
+   0.0,
+   -1.0,
+   0.0024911538461538374,
+   0.0,
+   1.0,
+   0.0,
+   -0.005790279720279722,
+   1.0,
+   0.0,
+   0.0,
+   0.0,
+   0.0,
+   0.0,
+   0.0,
+   1.0
+  ],
+  "3_DOF_ARM_END_EFFECTOR-1": [
+   -2.220446049250313e-16,
+   1.799651537140699e-18,
+   -1.0,
+   0.20749115384615385,
+   1.3877787807814457e-16,
+   1.0,
+   1.799651537140674e-18,
+   0.18920972027972027,
+   1.0,
+   -1.3877787807814457e-16,
+   -2.220446049250313e-16,
+   3.469446951953614e-17,
+   0.0,
+   0.0,
+   0.0,
+   1.0
+  ]
+ },
+ "hidden": [],
+ "limit_joints": [],
+ "joints": [],
+ "configuration": "Default",
+ "configurations": [
+  "Default"
+ ]
+}

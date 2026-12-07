@@ -24,8 +24,14 @@ streams carry:
 ``sw2robot-scrub check`` reports them; ``sw2robot-scrub clean`` writes
 copies with them masked, without SolidWorks.  The same goes for an
 extracted ``graph.json``, which records the absolute path of the assembly
-and of every part file it read, and for the ``.3dxml`` meshes an extract
-writes to ``meshes/``.
+and of every part file it read, for ``meshes/cache_manifest.json``, which
+records the part file (and texture images) each cached mesh came from, and
+for the ``.3dxml`` meshes an extract writes to ``meshes/``.
+
+The mesh cache reads only a manifest record's configuration and its texture
+images' mtimes, so a cleaned manifest still lets an untextured mesh be
+reused; a mesh whose texture image paths were masked no longer matches its
+record and is exported again on the next extract (slower, never stale).
 
 A ``.3dxml`` is a plain ZIP of XML files.  SolidWorks writes the Windows
 account of whoever exported it into the ``<Header><Author>`` of the root
@@ -100,7 +106,7 @@ MARKER = b"\x14\x00\x06\x00\x08\x00"
 LOCAL = struct.Struct("<HHIIIHH")  # time, date, crc, csize, usize, nlen, xlen
 SUFFIXES = (".sldprt", ".sldasm", ".slddrw")
 #: Extracted files that record CAD paths, picked up when a folder is given.
-GRAPH_FILES = ("graph.json",)
+GRAPH_FILES = ("graph.json", "cache_manifest.json")
 #: Mesh archives an extract writes to ``meshes/``: plain ZIPs of XML files.
 ARCHIVE_SUFFIXES = (".3dxml",)
 NOTHING_FOUND = "no SOLIDWORKS, .3dxml or graph.json files found"
@@ -558,11 +564,13 @@ def scan_file(path: str, terms=()) -> list[Finding]:
 
 
 def _strings(node):
-    """Every string value in a parsed JSON document."""
+    """Every string in a parsed JSON document, object keys included (the
+    mesh cache manifest keys texture images by their absolute path)."""
     if isinstance(node, str):
         yield node
     elif isinstance(node, dict):
-        for value in node.values():
+        for key, value in node.items():
+            yield key
             yield from _strings(value)
     elif isinstance(node, list):
         for value in node:
@@ -628,7 +636,8 @@ def scan_graph(path: str, terms=()) -> list[Finding]:
     def add(kind, name, value):
         if (kind, value) not in seen:
             seen.add((kind, value))
-            findings.append(Finding(kind, True, "graph.json", name, value))
+            findings.append(Finding(kind, True, os.path.basename(path),
+                                    name, value))
 
     for text in _strings(document):
         for _start, _end, found in _string_paths(text):
@@ -1112,8 +1121,9 @@ def _is_archive(path: str) -> bool:
 # ---------------------------------------------------------------- CLI
 
 def collect(paths) -> list[str]:
-    """The SOLIDWORKS files, ``.3dxml`` meshes and ``graph.json`` files
-    among ``paths``, walking folders."""
+    """The SOLIDWORKS files, ``.3dxml`` meshes and ``GRAPH_FILES``
+    (``graph.json``, ``cache_manifest.json``) among ``paths``, walking
+    folders."""
     files = []
     for path in paths:
         if os.path.isdir(path):

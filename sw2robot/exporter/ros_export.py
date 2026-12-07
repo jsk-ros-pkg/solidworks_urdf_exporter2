@@ -352,11 +352,57 @@ def _gz_sensor_elements(urdf_text, sensors, placements=None):
     return elements
 
 
+_GZ_LUMP = "_fixed_joint_lump__"
+_XACRO_PREFIX = "${prefix}"
+
+
+def _gz_collision_name(target, name):
+    """The name Gazebo gives a collision of the ``${prefix}``-ed link
+    ``target``, from skrobot's ``gz_collision_names`` ``name`` for it.
+
+    SDFormat's URDF parser (``CreateCollisions`` / ``CreateCollision`` in
+    ``parser_urdf.cc``) names the n-th collision of a merged link
+    ``<base>_collision`` (``_<n>`` added for n above 0), ``<base>`` being the
+    URDF collision's name or the link it came from, and puts
+    ``<link>_fixed_joint_lump__`` in front only when that name does not
+    already start with the link's name.  ``gz_collision_names`` always puts
+    it there, so a folded part whose name starts with the link's (what a
+    build variant gives) is reported under a name Gazebo never creates.
+
+    The link's name is only known once the macro's ``prefix`` is, so a name
+    that starts with the unprefixed link name becomes a xacro expression
+    making the same test.
+
+    Parameters
+    ----------
+    target : str
+        The merged link, ``${prefix}<link>``.
+    name : str
+        ``gz_collision_names``' name of one of its collisions.
+
+    Returns
+    -------
+    str
+        The collision's Gazebo name, possibly a ``${...}`` xacro expression.
+    """
+    lump = target + _GZ_LUMP
+    if not name.startswith(lump):
+        return name
+    base = name[len(lump):]
+    bare = target[len(_XACRO_PREFIX):] if target.startswith(_XACRO_PREFIX) \
+        else target
+    if not base.startswith(bare):
+        return name
+    lumped = bare + _GZ_LUMP + base
+    return (f"${{{base!r} if {base!r}.startswith(prefix + {bare!r}) "
+            f"else prefix + {lumped!r}}}")
+
+
 def _place_gz_sensor(element, sensor, robot, link, placement):
     """Add ``placement``'s pose to the ``<sensor>`` element and narrow its
     contact collisions to the listed ones; ValueError naming the sensor when
     none of them is on ``link``."""
-    from skrobot.urdf.ros_config import gz_collision_names
+    from skrobot.urdf.ros_config import gz_collision_names, gz_lumped_link
 
     if not placement:
         return
@@ -369,7 +415,9 @@ def _place_gz_sensor(element, sensor, robot, link, placement):
         return
     link_el = next(el for el in robot.findall("link") if el.get("name") == link)
     named = [c.get("name") for c in link_el.findall("collision")]
-    gz_names = gz_collision_names(robot, link)
+    target = gz_lumped_link(robot, link)
+    gz_names = [_gz_collision_name(target, name)
+                for name in gz_collision_names(robot, link)]
     chosen = [gz for gz, given in zip(gz_names, named) if given in wanted]
     if not chosen:
         raise ValueError(

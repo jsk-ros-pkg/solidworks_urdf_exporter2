@@ -1,5 +1,6 @@
 """``build(..., variant=NAME)`` and ``--variant``: the variant's own URDF and
 packages, written beside the normal build without touching it."""
+import re
 import sys
 import xml.etree.ElementTree as ET
 
@@ -106,12 +107,43 @@ def test_variant_named_without_ascii_keeps_off_the_normal_packages(
     assert not (pkg / "urdf" / "t_モジュール.urdf").exists()
 
 
+def test_variant_named_with_an_ampersand_builds(pkg):
+    """A variant name is free text: its ``&`` and ``'`` are escaped in
+    ``<robot name>``, and the packages take the sanitised name (#415)."""
+    name = "servo & limb's"
+    cfg = dict(CONFIG, variants={name: CONFIG["variants"]["servo"]})
+    (pkg / "t.joints.yaml").write_text(yaml.safe_dump(cfg))
+    build(str(pkg), config_path=str(pkg / "t.joints.yaml"), variant=name,
+          ros_pkg=True, ros_version=2)
+    assert _robot(pkg / "urdf" / f"t_{name}.urdf").get("name") == f"t_{name}"
+    desc = pkg.parent / "t_servo___limb_s_description"
+    assert _robot(desc / "urdf" / f"{desc.name}.urdf").get("name") \
+        == desc.name
+
+
+@pytest.mark.parametrize("name, shown", [
+    ("servo <limbs>", "'<', '>'"),
+    ('servo "x"', "'\"'"),
+    ("servo: a|b?", "':', '?', '|'"),
+])
+def test_variant_name_a_file_name_cannot_hold_is_refused(pkg, name, shown):
+    """Its URDF is ``urdf/t_<name>.urdf``: a name Windows cannot give a file
+    is refused before anything is written, on every platform (#415)."""
+    cfg = dict(CONFIG, variants={name: CONFIG["variants"]["servo"]})
+    (pkg / "t.joints.yaml").write_text(yaml.safe_dump(cfg))
+    with pytest.raises(VariantError, match=f"cannot hold {re.escape(shown)}, "
+                       "since it names the file"):
+        build(str(pkg), config_path=str(pkg / "t.joints.yaml"), variant=name)
+    assert not (pkg / "urdf").exists()
+
+
 @pytest.mark.parametrize("name, others, message", [
     ("_", [], "no ASCII letter or digit"),
     ("isaac", [], "which the normal robot 't' writes"),
     ("Servo", ["servo"], "like variant 'servo'"),
     ("a-b", ["a_b"], "like variant 'a_b'"),
     ("a/b", [], "cannot hold"),
+    ("ab.", [], "cannot end with"),
 ])
 def test_variant_package_names_must_stay_apart(name, others, message):
     from sw2robot.exporter.variant import variant_robot_name
@@ -202,6 +234,34 @@ def test_contact_sensor_collisions_must_be_on_the_link():
     assert gazebo.find("sensor/pose").text == "1 2 3 0 0 0"
     assert [c.text for c in gazebo.iter("collision")] == [
         "${prefix}a_fixed_joint_lump__x_collision"]
+
+
+@pytest.mark.parametrize("prefix, expected", [
+    ("", "a__b__x_collision_1"),
+    ("r_", "r_a_fixed_joint_lump__a__b__x_collision_1"),
+])
+def test_contact_sensor_on_a_folded_part_uses_gazebos_name(prefix, expected):
+    """SDFormat adds ``<link>_fixed_joint_lump__`` only to a collision name
+    that does not start with the link's name, which a folded part's does."""
+    from skrobot.urdf.ros_config import GzSensor
+
+    from sw2robot.exporter.ros_export import _gz_sensor_elements
+
+    urdf = ('<robot name="r"><link name="a"><collision name="y">'
+            '<geometry><box size="1 1 1"/></geometry></collision></link>'
+            '<link name="a__b"><collision name="a__b__x">'
+            '<geometry><box size="1 1 1"/></geometry></collision></link>'
+            '<joint name="j" type="fixed"><parent link="a"/>'
+            '<child link="a__b"/></joint></robot>')
+    sensor = GzSensor(name="touch", type="contact", link="a__b")
+    gazebo = _gz_sensor_elements(
+        urdf, [sensor], {"touch": {"pose": None,
+                                   "collisions": ["a__b__x"]}})[0]
+    (text,) = [c.text for c in gazebo.iter("collision")]
+    assert text.startswith("${") and text.endswith("}")
+    # what xacro does with the ${...} once the macro's prefix is known
+    assert eval(text[2:-1], {"__builtins__": {}}, {"prefix": prefix}) \
+        == expected
 
 
 # ------------------------------------------------------- sensor frame links

@@ -25,6 +25,7 @@ import contextlib
 import copy
 import hashlib
 import http.server
+import importlib
 import json
 import math
 import os
@@ -72,6 +73,53 @@ _VARIANT_PREVIEW_CACHE_LOCK = threading.Lock()
 _VARIANT_PREVIEW_CACHE_MAX = 8
 # (pkg_dir, served path) -> a variant preview URDF rendered in memory
 _VARIANT_PREVIEW_URDF = {}
+
+# Modules the request handlers import lazily, imported once by serve()
+# before the socket is bound.  Each request runs on its own thread, and
+# the page's first calls arrive together: two threads that first import a
+# package through two different submodules (one handler's
+# ``skrobot.utils.convex_decomposition``, another's ``skrobot.utils.inertia``
+# by way of urdf_writer) each take their submodule's import lock and then
+# need the other's, because the package ``__init__`` imports both.  Python
+# breaks that with ``_DeadlockError`` and the request answers 500.  With
+# the packages imported up front, a handler's import is a dictionary
+# lookup.  skrobot.planner (about a second to import) is left out: only
+# the collision fit reaches it, through one submodule, so no second entry
+# point races it.
+_PRELOAD_MODULES = (
+    "skrobot.coordinates",
+    "skrobot.models",
+    "skrobot.urdf",
+    "skrobot.urdf.ros_config",     # a package skrobot.urdf does not import
+    "skrobot.utils",
+    "sw2robot.editor.autoinit",
+    "sw2robot.editor.package_uri",
+    "sw2robot.editor.update",
+    "sw2robot.exporter.collision",
+    "sw2robot.exporter.collision_fit",
+    "sw2robot.exporter.export",
+    "sw2robot.exporter.geometry",
+    "sw2robot.exporter.jointcfg",
+    "sw2robot.exporter.limb_mirror",
+    "sw2robot.exporter.mjcf_export",
+    "sw2robot.exporter.model",
+    "sw2robot.exporter.ros_export",
+    "sw2robot.exporter.state",
+    "sw2robot.exporter.swcom",
+    "sw2robot.exporter.urdf_writer",
+    "sw2robot.exporter.validate",
+    "sw2robot.exporter.variant",
+)
+
+
+def _preload_modules():
+    """Import :data:`_PRELOAD_MODULES` on the calling thread.
+
+    :func:`serve` calls this before it binds the socket, so no request
+    thread is the first to import one of them.
+    """
+    for name in _PRELOAD_MODULES:
+        importlib.import_module(name)
 
 
 def _default_root():
@@ -7014,6 +7062,9 @@ def serve(package_dir=None, root_dir=None, port=None, open_browser=True,
         port = DEFAULT_PORT
     import atexit
     import signal
+    # before any other thread starts: a request thread that is the first to
+    # import a package can deadlock against another one (_PRELOAD_MODULES)
+    _preload_modules()
     # reap any private SolidWorks instance a PREVIOUS run spawned and leaked
     # (hard-killed before atexit could run) -- by recorded PID, never the user's,
     # and never one that another still-running editor owns
