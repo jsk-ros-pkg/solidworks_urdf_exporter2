@@ -185,7 +185,10 @@ than like a robot:
     Open the package (`sw2robot-web examples/quadruped`). Every joint gets a
     slider in the tree on the right; drag one to see it move.
 
-    - **= rename**: give links and joints readable names.
+    - **= rename** gives links and joints readable names. Non-ASCII names
+      are transliterated (`擋板模組` → `DangBanMoZu`) and clashes get
+      `_2`, `_3`, etc. Mesh filenames follow the final link name on rebuild.
+      Old `c_...` keys still work and print a note.
     - Select a right knee and press **`f`** to flip its axis.
     - Set each joint's limits in its row. On a robot whose links can hit
       each other, **auto joint limits** finds them from a self-collision sweep.
