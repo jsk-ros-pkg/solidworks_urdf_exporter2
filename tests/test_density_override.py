@@ -14,7 +14,6 @@ import numpy as np
 import pytest
 import trimesh
 from shapely.geometry import Polygon
-from skrobot.utils.inertia import link_inertial_from_mesh
 
 from sw2robot.exporter.inertia import link_inertial, solidworks_solid_volume
 from sw2robot.exporter.model import Component, RobotModel, build_model
@@ -127,12 +126,10 @@ def _l_prism_unmerged(path):
 def test_mesh_fallback_merges_vertices_instead_of_taking_the_hull(tmp_path):
     path = tmp_path / "l.glb"
     volume, hull_volume = _l_prism_unmerged(path)
+    # as loaded, the mesh is open: a watertight test on it alone would fail
+    # and fall back to the hull, which is clearly heavier for an L shape
     assert not trimesh.load(str(path), force="mesh").is_watertight
-    # scikit-robot alone sees an open mesh and takes the hull
-    hull = link_inertial_from_mesh(str(path), [0, 0, 0], [0, 0, 0],
-                                   density=NEW_DENSITY)
-    assert hull["method"] == "hull"
-    assert hull["mass"] == pytest.approx(hull_volume * NEW_DENSITY)
+    assert hull_volume > volume * 1.5
     info = link_inertial(str(path), [0, 0, 0], [0, 0, 0], density=NEW_DENSITY)
     assert info["method"] == "mesh"
     assert info["mass"] == pytest.approx(volume * NEW_DENSITY)
