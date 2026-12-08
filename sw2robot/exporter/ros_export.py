@@ -2393,6 +2393,7 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
             _expand_collision_primitive(link)
         for ctx, fmt in ctx_fmt:
             for block in link.findall(ctx):
+                material_color = _material_hex(block) if ctx == "visual" else None
                 if (ctx == "collision" and collision != "copy"
                         and not is_configured_collision(block)):
                     continue               # handled by the collision expanders
@@ -2408,8 +2409,7 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
                     override = _first_entry(colors, keys)
                     # without an override, a <visual> takes the colour the
                     # build wrote from graph.json (a part whose mesh has none)
-                    color = override or (_material_hex(block)
-                                         if ctx == "visual" else None)
+                    color = override or material_color
                     transform = bake.get(id(mesh))
                     if fmt == "glb" and glb_up == "y":
                         transform = GLB_Z_TO_Y_UP if transform is None                             else GLB_Z_TO_Y_UP @ transform
@@ -2445,6 +2445,10 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
                     # in RViz.  Emit a URDF <material> instead: the per-link colour
                     # override if set, else a default colour.  dae/glb keep their
                     # colour in the mesh and get no <material>.
+                    if ctx == "visual" and fmt == "obj":
+                        material = block.find("material")
+                        if material is not None:
+                            block.remove(material)
                     existing = block.find("material/color")
                     override_rgba = _hex_to_rgba(override)
                     if ctx == "visual" and existing is not None \

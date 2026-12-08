@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import argparse
 
-from .export import build
+from .export import _add_ros_mesh_format_args, build
 
 
 def main():
@@ -30,6 +30,7 @@ def main():
     ap.add_argument("--ros-mesh-dir", default=None,
                     help="package-relative mesh directory for --ros-pkg "
                          "(default: 'meshes'); e.g. 'urdf/mesh'")
+    _add_ros_mesh_format_args(ap)
     ap.add_argument("--collision",
                     choices=("copy", "hull", "coacd",
                              "primitive", "box", "cylinder", "sphere"),
@@ -78,6 +79,7 @@ def main():
           ros_version=2 if args.ros2 else 1, ros_pkg_name=args.ros_pkg_name,
           ros_urdf_name=args.ros_urdf_name, ros_robot_name=args.ros_robot_name,
           ros_mesh_dir=args.ros_mesh_dir,
+          visual_format=args.visual_format, collision_format=args.collision_format,
           collision=args.collision, coacd_quality=args.coacd_quality,
           mujoco=args.mujoco, mujoco_pkg_name=args.mujoco_pkg_name,
           mujoco_name=args.mujoco_name,

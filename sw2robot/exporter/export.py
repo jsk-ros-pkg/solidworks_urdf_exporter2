@@ -747,7 +747,8 @@ def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
           mujoco_name=None, mujoco_fixed_base=False, mujoco_actuator="position",
           mujoco_kp=50.0, mujoco_armature=0.0, mujoco_self_collision=False,
           mujoco_backemf_damping=True, visual_format="dae", isaac=False,
-          isaac_pkg_name=None, world_link=None, glb_up="z", variant=None):
+          isaac_pkg_name=None, world_link=None, glb_up="z", variant=None,
+           collision_format="stl"):
     """Build the URDF (and the requested packages) from ``pkg_dir``.
 
     With ``variant`` (a name under the joint config's ``variants:``), the
@@ -793,6 +794,7 @@ def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
         "mujoco_self_collision": mujoco_self_collision,
         "mujoco_backemf_damping": mujoco_backemf_damping,
         "visual_format": visual_format,
+        "collision_format": collision_format,
         "isaac": isaac,
         "isaac_pkg_name": isaac_pkg_name,
         "glb_up": glb_up,
@@ -931,7 +933,7 @@ def _write_packages(pkg_dir, stem, config, closures, *, ros_pkg, ros_version,
                     mujoco_actuator, mujoco_kp, mujoco_armature,
                     mujoco_self_collision, mujoco_backemf_damping,
                     visual_format, isaac, isaac_pkg_name, glb_up,
-                    mass_only=None, gazebo_sensors=None):
+                    mass_only=None, gazebo_sensors=None, collision_format="stl"):
     """Write the requested ROS / Isaac Sim / MuJoCo packages for the URDF
     ``urdf/<stem>.urdf`` of ``pkg_dir``; return their directories (None for
     the ones not asked for).  ``mass_only`` / ``gazebo_sensors`` of None read
@@ -954,7 +956,7 @@ def _write_packages(pkg_dir, stem, config, closures, *, ros_pkg, ros_version,
             collision=collision, coacd_quality=coacd_quality,
             merge_fixed=merge_fixed, mesh_dir=ros_mesh_dir,
             loop_closures=closures,
-            ctx_fmt=(("visual", visual_format), ("collision", "stl")),
+            ctx_fmt=(("visual", visual_format), ("collision", collision_format)),
             materials=materials, glb_up=glb_up, gazebo_sensors=gazebo_sensors,
             mass_only=mass_only)
 
@@ -1089,7 +1091,8 @@ def export(assembly_path, out_dir=None, robot_name=None, visible=False,
            mujoco_actuator="position", mujoco_kp=50.0, mujoco_armature=0.0,
            mujoco_self_collision=False, mujoco_backemf_damping=True,
            visual_format="dae", isaac=False, isaac_pkg_name=None,
-           world_link=None, glb_up="z", variant=None):
+           world_link=None, glb_up="z", variant=None,
+           collision_format="stl"):
     pkg_dir = extract(assembly_path, out_dir, robot_name, visible,
                       configuration=configuration, attach=attach,
                       scan_part_frames=scan_part_frames)
@@ -1106,13 +1109,23 @@ def export(assembly_path, out_dir=None, robot_name=None, visible=False,
                  mujoco_armature=mujoco_armature,
                  mujoco_self_collision=mujoco_self_collision,
                  mujoco_backemf_damping=mujoco_backemf_damping,
-                 visual_format=visual_format, isaac=isaac,
+                 visual_format=visual_format, collision_format=collision_format,
+                 isaac=isaac,
                  isaac_pkg_name=isaac_pkg_name, world_link=world_link,
                  glb_up=glb_up, variant=variant)
 
 
 def _exclude_list(s):
     return [x.strip() for x in s.split(",")] if s else None
+
+
+def _add_ros_mesh_format_args(parser):
+    parser.add_argument("--visual-format", choices=("dae", "stl", "glb", "obj"),
+                        default="dae", help="ROS visual mesh format (default: dae); "
+                        "obj includes a companion MTL with mesh colours")
+    parser.add_argument("--collision-format", choices=("stl", "glb", "obj"),
+                        default="stl", help="ROS collision mesh format (default: stl); "
+                        "generated convex hull and CoACD pieces use STL")
 
 
 def main():
@@ -1172,15 +1185,7 @@ def main():
                     help="package-relative directory the --ros-pkg meshes go in "
                          "and that the URDF's package:// refs point at (default: "
                          "'meshes'); e.g. 'urdf/mesh' for a different layout")
-    ap.add_argument("--visual-format", choices=("dae", "stl", "glb"),
-                    default="dae",
-                    help="<visual> mesh format of the --ros-pkg package: "
-                         "'dae' (default, RViz-loadable, colours) / 'stl' "
-                         "(colourless; a <material> is emitted instead) / "
-                         "'glb' (glTF with a PBR material per link -- "
-                         "metallic/roughness from the part's SolidWorks "
-                         "appearance or material, or a joints.yaml "
-                         "'materials:' override; for Isaac Sim, three.js)")
+    _add_ros_mesh_format_args(ap)
     ap.add_argument("--glb-up", choices=("z", "y"), default="z",
                     help="up axis of the --ros-pkg package's .glb meshes: 'z' "
                          "(default, the link frame as it is, for trimesh-based "
@@ -1296,7 +1301,8 @@ def main():
            mujoco_armature=args.mujoco_armature,
            mujoco_self_collision=args.mujoco_self_collision,
            mujoco_backemf_damping=not args.mujoco_no_backemf_damping,
-           visual_format=args.visual_format, isaac=args.isaac,
+           visual_format=args.visual_format, collision_format=args.collision_format,
+           isaac=args.isaac,
            isaac_pkg_name=args.isaac_pkg_name, world_link=args.world_link,
            glb_up=args.glb_up, variant=args.variant)
 
