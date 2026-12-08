@@ -569,21 +569,23 @@ colour-coded) on top of the visual meshes.">
         <select id="expvisfmt" data-i18n-title="t.expvisfmt"
                 title="visual mesh format. dae = colour COLLADA (RViz/Gazebo).
 stl = plain STL; colour is emitted as a URDF <material> (override, else the mesh's
-own colour). glb = colour kept in the mesh (three.js / native-mesh; not RViz-loadable)."
+own colour). glb = colour kept in the mesh. obj = Wavefront OBJ with MTL colours."
                 style="background:#15171a;color:#cfe3ff;border:1px solid #2d4a35;
                        border-radius:3px;padding:2px 4px;font-size:11px">
           <option value="dae">dae</option>
           <option value="stl">stl</option>
           <option value="glb">glb</option>
+          <option value="obj">obj</option>
         </select>
         <span style="color:#8a93a3" data-i18n="ui.expcolfmt">collision</span>
         <select id="expcolfmt" data-i18n-title="t.expcolfmt"
                 title="collision mesh format (independent of visual). stl is the ROS
-convention; glb for native-mesh consumers. (CoACD always emits stl parts.)"
+convention; glb for native meshes; obj includes an MTL. (CoACD always emits STL parts.)"
                 style="background:#15171a;color:#cfe3ff;border:1px solid #2d4a35;
                        border-radius:3px;padding:2px 4px;font-size:11px">
           <option value="stl">stl</option>
           <option value="glb">glb</option>
+          <option value="obj">obj</option>
         </select>
       </div>
       <div style="display:flex;gap:4px;flex-wrap:wrap;align-items:center">
