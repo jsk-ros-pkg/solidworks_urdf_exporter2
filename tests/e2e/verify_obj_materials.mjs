@@ -1,8 +1,15 @@
+// Usage: node verify_obj_materials.mjs <editor-url> [screenshot-label]
+// The label defaults to 'after'; SHOT_DIR overrides the system temp directory.
 import assert from 'node:assert/strict';
+import { mkdir } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import puppeteer from 'puppeteer-core';
 
 const base = process.argv[2];
 const phase = process.argv[3] ?? 'after';
+const shotDir = process.env.SHOT_DIR || tmpdir();
+await mkdir(shotDir, { recursive: true });
 const browser = await puppeteer.launch({
   executablePath: process.env.CHROME_PATH,
   headless: true,
@@ -70,7 +77,7 @@ try {
   });
   await page.evaluate(() => new Promise(resolve =>
     requestAnimationFrame(() => requestAnimationFrame(resolve))));
-  await page.screenshot({ path: `/slot/artifacts/obj-materials-${phase}.png` });
+  await page.screenshot({ path: join(shotDir, `obj-materials-${phase}.png`) });
   assert.deepEqual(colours.override, ['00ff00']);
   assert.equal(colours.missing.length, 1);
   assert.deepEqual(colours.palette, ['0000ff', 'ff0000']);
