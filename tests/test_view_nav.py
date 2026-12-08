@@ -207,15 +207,18 @@ def test_heat_legend_has_its_own_corner():
     assert "pointer-events: auto;" in _block(css, "#heatlegend {")
 
 
-def test_space_is_ignored_while_an_overlay_is_visible():
+def test_view_menu_is_ignored_while_an_overlay_is_visible():
     nav = _read("view-nav.js")
     elems = _html()
     keydown = _block(nav, "window.addEventListener('keydown', ev => {")
+    pointerup = _block(nav, "viewer.addEventListener('pointerup', ev => {")
+    guard = _block(nav, "function hasVisibleOverlay() {")
     for overlay in ("fsmodal", "cfgmodal", "exclpop", "loadbackdrop"):
         _by_id(elems, overlay)
-        assert f"#{overlay}" in nav
-    assert keydown.index("Array.from(overlays).some(") < keydown.index("openMenu(pointer)")
-    assert "el.getClientRects().length" in keydown
+        assert f"#{overlay}" in guard
+    assert keydown.index("hasVisibleOverlay()") < keydown.index("openMenu(pointer)")
+    assert pointerup.index("hasVisibleOverlay()") < pointerup.index("openMenu(")
+    assert "el.getClientRects().length" in guard
 
 
 def _extra_langs():

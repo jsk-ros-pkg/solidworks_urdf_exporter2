@@ -58,7 +58,7 @@
      release page.  boot.js keeps --update-bar-h at the banner's height. */
   #app { display: flex; height: 100%; box-sizing: border-box;
          padding-top: var(--update-bar-h, 0px); }
-  #viewwrap { flex: 1; position: relative; min-width: 0; }
+  #viewwrap { flex: 1; position: relative; min-width: 0; --navgizmo-size: 104px; }
   #viewmenu { position: absolute; z-index: 20; padding: 6px; min-width: 9em;
     max-width: 100%; max-height: 100%; overflow: auto; box-sizing: border-box;
     background: #242830; border: 1px solid #545d6a; border-radius: 6px;
@@ -67,10 +67,11 @@
   #viewmenu button:not([hidden]) { display: block; width: 100%; text-align: left; }
   #navcorner { position: absolute; right: 8px; bottom: 10px; z-index: 5;
     display: flex; flex-direction: column; align-items: flex-end; gap: 8px;
-    max-height: calc(100% - 48px); pointer-events: none; }
+    max-height: calc(100% - var(--navgizmo-size) - 26px); pointer-events: none; }
   #navgizmo { position: absolute; top: 8px; right: 8px; z-index: 5;
     pointer-events: auto;
-    width: 104px; height: 104px; border-radius: 50%; background: #242830b3;
+    width: var(--navgizmo-size); height: var(--navgizmo-size);
+    border-radius: 50%; background: #242830b3;
     cursor: grab; touch-action: none; user-select: none; }
   #navgizmo:active { cursor: grabbing; }
   #navgizmo line { stroke-width: 2; }
@@ -87,7 +88,8 @@
      until its label breaks one character per line.  Whatever hangs below the
      row is placed from --views-bottom, which boot.js keeps at the row's
      bottom edge (36px = one row). */
-  #views { position: absolute; top: 8px; left: 8px; right: 120px; z-index: 5;
+  #views { position: absolute; top: 8px; left: 8px;
+           right: calc(var(--navgizmo-size) + 16px); z-index: 5;
            display: flex; flex-wrap: wrap; gap: 4px; pointer-events: none; }
   #views > * { pointer-events: auto; }
   #views button { font-size: var(--text-compact); padding: 3px 8px; opacity: .85;

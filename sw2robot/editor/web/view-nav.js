@@ -36,6 +36,13 @@ function setupMenu() {
     if (restoreFocus) { previousFocus?.focus({ preventScroll: true }); }
   }
 
+  function hasVisibleOverlay() {
+    const overlays = document.querySelectorAll(
+      '#fsmodal, #cfgmodal, #exclpop, #loadbackdrop, dialog, [role="dialog"]');
+    return Array.from(overlays).some(el => el.getClientRects().length &&
+      getComputedStyle(el).visibility === 'visible');
+  }
+
   function openMenu({ x, y }) {
     previousFocus = document.activeElement;
     normalButton.hidden = !hasSelectedFace();
@@ -63,7 +70,7 @@ function setupMenu() {
   viewer.addEventListener('pointerup', ev => {
     if (ev.button !== 2 || rightClick?.id !== ev.pointerId) { return; }
     rightClick = null;
-    openMenu({ x: ev.clientX, y: ev.clientY });
+    if (!hasVisibleOverlay()) { openMenu({ x: ev.clientX, y: ev.clientY }); }
   });
 
   window.addEventListener('keydown', ev => {
@@ -82,12 +89,7 @@ function setupMenu() {
     if (/INPUT|SELECT|TEXTAREA/.test(focused?.tagName) || focused?.isContentEditable) {
       return;
     }
-    const overlays = document.querySelectorAll(
-      '#fsmodal, #cfgmodal, #exclpop, #loadbackdrop, dialog, [role="dialog"]');
-    if (Array.from(overlays).some(el => el.getClientRects().length &&
-        getComputedStyle(el).visibility === 'visible')) {
-      return;
-    }
+    if (hasVisibleOverlay()) { return; }
     // Leave Space available to activate the focused menu button.
     if (!menu.hidden && !ev.repeat) { return; }
     ev.preventDefault();
