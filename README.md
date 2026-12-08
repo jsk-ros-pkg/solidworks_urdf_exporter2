@@ -877,7 +877,11 @@ name `~sw2robot` in `<Title>` is replaced by the file's own name either way.
 ## Mass of parts modelled solid
 
 A `densities:` override in the joints config multiplies the density by the
-volume of the part as modelled. An object modelled as a solid block but hollow
+volume of the part as modelled: the SolidWorks solid's volume (its mass over
+its material density), keeping that solid's centre of mass and scaling its
+inertia, so the URDF says `inertia="solidworks_volume"`. Only a part with no
+SolidWorks mass properties, or one whose mass was typed into Override Mass
+Properties, is measured from its mesh instead. An object modelled as a solid block but hollow
 in reality (an appliance, a cabinet, a housing whose walls were not modelled)
 then gets the mass of a solid block of that material, easily ten or twenty
 times too heavy. Give such a part its real weight with `masses:` instead:
