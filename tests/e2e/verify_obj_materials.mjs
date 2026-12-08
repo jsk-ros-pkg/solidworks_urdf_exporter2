@@ -74,7 +74,35 @@ try {
   assert.deepEqual(colours.override, ['00ff00']);
   assert.equal(colours.missing.length, 1);
   assert.deepEqual(colours.palette, ['0000ff', 'ff0000']);
-  console.log('Verified two MTL colours, named URDF override, and missing-MTL fallback.');
+  const edited = await page.evaluate(async () => {
+    const viewer = document.querySelector('urdf-manipulator');
+    const { _tintLink } = await import('/frames.js');
+    const palette = () => {
+      const values = [];
+      viewer.robot.links.body.traverse(node => {
+        if (node.isMesh && node.parent?.isURDFVisual && node.parent.name === 'palette') {
+          values.push(...[node.material].flat().map(material => material.color.getHexString()));
+        } else if (node.isMesh && node.parent?.parent?.name === 'palette') {
+          values.push(...[node.material].flat().map(material => material.color.getHexString()));
+        }
+      });
+      return values.sort();
+    };
+    _tintLink('body', 'sel');
+    const selected = palette();
+    _tintLink('body', null);
+    const restored = palette();
+    await new Promise(resolve => {
+      viewer.addEventListener('geometry-loaded', resolve, { once: true });
+      viewer.urdf = '/obj-test/robot.urdf?reload=1';
+    });
+    return { selected, restored, reloaded: palette() };
+  });
+  assert.equal(edited.selected.length, 2);
+  assert.notDeepEqual(edited.selected, colours.palette);
+  assert.deepEqual(edited.restored, colours.palette);
+  assert.deepEqual(edited.reloaded, colours.palette);
+  console.log('Verified MTL colours, URDF override, fallback, selection and cache reload.');
 } finally {
   await browser.close();
 }
