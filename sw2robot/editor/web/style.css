@@ -65,11 +65,11 @@
     box-shadow: 0 4px 14px #0006; }
   #viewmenu strong { display: block; padding: 3px 8px; }
   #viewmenu button:not([hidden]) { display: block; width: 100%; text-align: left; }
-  #navcorner { position: absolute; right: 8px; bottom: 32px; z-index: 5;
+  #navcorner { position: absolute; right: 8px; bottom: 10px; z-index: 5;
     display: flex; flex-direction: column; align-items: flex-end; gap: 8px;
     max-height: calc(100% - 48px); pointer-events: none; }
-  #navcorner:has(> #heatlegend) { bottom: 10px; }
-  #navgizmo { flex: none; pointer-events: auto;
+  #navgizmo { position: absolute; top: 8px; right: 8px; z-index: 5;
+    pointer-events: auto;
     width: 104px; height: 104px; border-radius: 50%; background: #242830b3;
     cursor: grab; touch-action: none; user-select: none; }
   #navgizmo:active { cursor: grabbing; }
@@ -82,12 +82,12 @@
   urdf-manipulator { position: absolute; inset: 0; display: block;
     /* renderer is alpha:0, so this IS the 3D background (SolidWorks-ish) */
     background: linear-gradient(#f2f4f7 0%, #d6dade 70%, #b9bec6 100%); }
-  /* the view-button row WRAPS onto more rows when the viewer is narrow or the
+  /* the view toolbar WRAPS onto more rows when the viewer is narrow or the
      labels are long (Japanese/Chinese), instead of squeezing every button
      until its label breaks one character per line.  Whatever hangs below the
      row is placed from --views-bottom, which boot.js keeps at the row's
      bottom edge (36px = one row). */
-  #views { position: absolute; top: 8px; left: 8px; right: 8px; z-index: 5;
+  #views { position: absolute; top: 8px; left: 8px; right: 120px; z-index: 5;
            display: flex; flex-wrap: wrap; gap: 4px; pointer-events: none; }
   #views > * { pointer-events: auto; }
   #views button { font-size: var(--text-compact); padding: 3px 8px; opacity: .85;

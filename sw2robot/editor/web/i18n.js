@@ -909,7 +909,6 @@
                      ja: 'まだパッケージが開かれていません — ビューアか 🗄 をクリックして開く（最近のファイル / フルパス貼り付け）' },
     // ---- static HTML (data-i18n / data-i18n-title) ----
     'ui.title': { en: 'sw2robot viewer', ja: 'sw2robot ビューア' },
-    't.iso': { en: 'isometric', ja: '等角投影' },
     'vm.title': { en: 'View orientation', ja: '表示方向' },
     'vm.iso': { en: 'Isometric', ja: '等角投影' },
     'vm.front': { en: 'Front', ja: '正面' },

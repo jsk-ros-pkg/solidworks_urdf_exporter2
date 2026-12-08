@@ -94,8 +94,6 @@ export function setViewDir(dirThree, upThree) {
   viewer.controls.update();
   viewer.redraw();
 }
-document.querySelectorAll('#views button[data-v]').forEach(b =>
-  b.addEventListener('click', () => setView(b.dataset.v)));
 // ---- re-root: shared by the tree's ⌂ buttons and the 3D hover R key -----
 export async function reRoot(link) {
   op('reRoot', { link });

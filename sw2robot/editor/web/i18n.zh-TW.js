@@ -604,7 +604,6 @@
   'start.pick': '選擇套件',
   'start.noPkg': '尚未開啟套件 — 按一下檢視器或 🗄 開啟（最近的檔案 / 貼上完整路徑）',
   'ui.title': 'sw2robot 檢視器',
-  't.iso': '等角視',
   'vm.title': '視圖方向',
   'vm.iso': '等角視',
   'vm.front': '前視',

@@ -2,9 +2,7 @@
 
 Space over the viewer opens a menu of the standard views, and a small axis
 widget in a viewer corner snaps the camera to an axis when clicked.  Both must
-give the same camera pose as the existing view buttons, so they have to share
-the one view-direction table in ``camera-reroot.js`` instead of keeping their
-own copy.
+share the view-direction table in ``camera-reroot.js``.
 
 These checks read the web files as text, so they run without node or a
 browser; ``tests/e2e/verify_shortcuts.mjs`` drives the real page.
@@ -131,7 +129,8 @@ def test_menu_lists_every_view():
     assert items.count("normal") == 1, f"menu items: {items}"
     buttons = {a["data-v"] for t, a, p in elems
                if t == "button" and "views" in p and "data-v" in a}
-    assert set(items) - {"normal"} == buttons == set(_views())
+    assert set(items) - {"normal"} == set(_views())
+    assert not buttons
 
 
 def test_gizmo_element_present():
@@ -139,11 +138,11 @@ def test_gizmo_element_present():
     _tag, _a, parents = _by_id(elems, "navgizmo")
     assert "viewwrap" in parents, "#navgizmo is not inside #viewwrap"
     css = _read("style.css")
-    rule = re.search(r"#navcorner\s*\{([^}]*)\}", css)
-    assert rule, "style.css has no #navcorner rule"
+    rule = re.search(r"#navgizmo\s*\{([^}]*)\}", css)
+    assert rule, "style.css has no #navgizmo rule"
     assert "position" in rule.group(1) and re.search(
-        r"\b(top|bottom)\s*:", rule.group(1)) and re.search(
-        r"\b(left|right)\s*:", rule.group(1)), "#navgizmo is not corner-placed"
+        r"\btop\s*:", rule.group(1)) and re.search(
+        r"\bright\s*:", rule.group(1)), "#navgizmo is not corner-placed"
     assert re.search(r"#viewmenu\s*\{", css), "style.css has no #viewmenu rule"
     assert "import './view-nav.js';" in _read("main.js")
 
@@ -196,9 +195,10 @@ def test_face_normal_keeps_camera_side():
     assert "if (dir.dot(cameraSide) < 0) { dir.negate(); }" in nav
 
 
-def test_heat_legend_stacks_below_gizmo():
+def test_heat_legend_has_its_own_corner():
     elems = _html()
-    assert "navcorner" in _by_id(elems, "navgizmo")[2]
+    assert "viewwrap" in _by_id(elems, "navcorner")[2]
+    assert "navcorner" not in _by_id(elems, "navgizmo")[2]
     assert "getElementById('navcorner').appendChild(el)" in _read("mass-heatmap.js")
     css = _read("style.css")
     corner = _block(css, "#navcorner {")
@@ -214,7 +214,7 @@ def test_space_is_ignored_while_an_overlay_is_visible():
     for overlay in ("fsmodal", "cfgmodal", "exclpop", "loadbackdrop"):
         _by_id(elems, overlay)
         assert f"#{overlay}" in nav
-    assert keydown.index("Array.from(overlays).some(") < keydown.index("menu.hidden = false")
+    assert keydown.index("Array.from(overlays).some(") < keydown.index("openMenu(pointer)")
     assert "el.getClientRects().length" in keydown
 
 

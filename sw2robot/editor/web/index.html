@@ -62,19 +62,11 @@
       <button type="button" data-v="bottom" data-i18n="vm.bottom">Bottom</button>
       <button type="button" data-v="normal" data-i18n="vm.normal" hidden>Normal to selected face</button>
     </div>
-    <div id="navcorner">
-      <svg id="navgizmo" viewBox="0 0 104 104" role="group" aria-labelledby="navgizmo-title">
-        <title id="navgizmo-title" data-i18n="t.gizmo">Click an axis to set the view or drag to orbit</title>
-      </svg>
-    </div>
+    <svg id="navgizmo" viewBox="0 0 104 104" role="group" aria-labelledby="navgizmo-title">
+      <title id="navgizmo-title" data-i18n="t.gizmo">Click an axis to set the view or drag to orbit</title>
+    </svg>
+    <div id="navcorner"></div>
     <div id="views">
-      <button data-v="iso"   data-i18n-title="t.iso" title="isometric">◇ Iso</button>
-      <button data-v="front" title="+X">Front</button>
-      <button data-v="back"  title="−X">Back</button>
-      <button data-v="left"  title="−Y">Left</button>
-      <button data-v="right" title="+Y">Right</button>
-      <button data-v="top"   title="+Z">Top</button>
-      <button data-v="bottom" title="−Z">Btm</button>
       <button id="axes" class="toggle active" data-i18n-title="t.axes"
               title="joint axes">axes
       </button>

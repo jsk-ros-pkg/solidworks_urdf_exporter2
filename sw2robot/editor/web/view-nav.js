@@ -36,6 +36,36 @@ function setupMenu() {
     if (restoreFocus) { previousFocus?.focus({ preventScroll: true }); }
   }
 
+  function openMenu({ x, y }) {
+    previousFocus = document.activeElement;
+    normalButton.hidden = !hasSelectedFace();
+    const rect = wrap.getBoundingClientRect();
+    menu.hidden = false;
+    menu.style.left = Math.max(0, Math.min(x - rect.left,
+      wrap.clientWidth - menu.offsetWidth)) + 'px';
+    menu.style.top = Math.max(0, Math.min(y - rect.top,
+      wrap.clientHeight - menu.offsetHeight)) + 'px';
+    menu.querySelector('button').focus({ preventScroll: true });
+  }
+
+  // The secondary button also pans the camera. Open the menu on a click only.
+  let rightClick = null;
+  viewer.addEventListener('pointerdown', ev => {
+    if (ev.button === 2) { rightClick = { id: ev.pointerId, x: ev.clientX, y: ev.clientY }; }
+  });
+  viewer.addEventListener('pointermove', ev => {
+    if (rightClick?.id === ev.pointerId &&
+        Math.hypot(ev.clientX - rightClick.x, ev.clientY - rightClick.y) >= 4) {
+      rightClick = null;
+    }
+  });
+  viewer.addEventListener('pointercancel', () => { rightClick = null; });
+  viewer.addEventListener('pointerup', ev => {
+    if (ev.button !== 2 || rightClick?.id !== ev.pointerId) { return; }
+    rightClick = null;
+    openMenu({ x: ev.clientX, y: ev.clientY });
+  });
+
   window.addEventListener('keydown', ev => {
     if (ev.key === 'Escape' && !menu.hidden) {
       ev.preventDefault();
@@ -62,15 +92,7 @@ function setupMenu() {
     if (!menu.hidden && !ev.repeat) { return; }
     ev.preventDefault();
     if (ev.repeat) { return; }
-    previousFocus = focused;
-    normalButton.hidden = !hasSelectedFace();
-    const rect = wrap.getBoundingClientRect();
-    menu.hidden = false;
-    menu.style.left = Math.max(0, Math.min(pointer.x - rect.left,
-      wrap.clientWidth - menu.offsetWidth)) + 'px';
-    menu.style.top = Math.max(0, Math.min(pointer.y - rect.top,
-      wrap.clientHeight - menu.offsetHeight)) + 'px';
-    menu.querySelector('button').focus({ preventScroll: true });
+    openMenu(pointer);
   }, true);
 
   document.addEventListener('pointerdown', ev => {
