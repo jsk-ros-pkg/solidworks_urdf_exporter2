@@ -1,12 +1,15 @@
 name: CI
 
-# Runs on every PR (and on demand), so problems are caught BEFORE a release
-# tag is cut (the release workflow only runs on a vX.Y.Z tag, so without
-# this the PyInstaller freeze would fail at release time with no warning).
+# Runs on every PR, on every merge-queue entry (merge_group) and on demand,
+# so problems are caught BEFORE a release tag is cut (the release workflow
+# only runs on a vX.Y.Z tag, so without this the PyInstaller freeze would
+# fail at release time with no warning).
 #
-# PR-only on purpose: everything lands via the bump-version PR flow, so a
-# push to main is always a just-tested merge -- re-running CI on that push
-# is pure duplication.  workflow_dispatch is kept for manual main runs.
+# Pushes to main are not built on purpose: everything lands through the PR
+# flow (or the merge queue), so a push to main is always a just-tested merge
+# -- re-running CI on that push is pure duplication.  workflow_dispatch is
+# kept for manual main runs.  A merge-queue ruleset needs one stable check
+# name, "ci-summary" (last job below).
 #
 #   lint        -- ruff (bug-focused rule set; config in pyproject.toml)
 #   test        -- the pytest suite (Linux, no SolidWorks needed)
@@ -19,6 +22,7 @@ name: CI
 
 on:
   pull_request:
+  merge_group:
   workflow_dispatch:
 
 permissions:
@@ -26,7 +30,7 @@ permissions:
 
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   lint:
@@ -636,3 +640,21 @@ jobs:
           # the IMU reads gravity through the bridge, and the contact sensor
           # names a collision Gazebo really has
           .github/scripts/gz-sensor-check.sh "$share" fingertip_description
+
+  # ci-summary is the single check a merge-queue ruleset can require.
+  # Add every new job to `needs` below; tests/test_ci_workflow.py enforces it.
+  ci-summary:
+    name: ci-summary
+    if: always()
+    needs: [lint, test, test-macos, test-windows, build-check, e2e, e2e-focused, e2e-urdf, ros-pkg-generate, ros1-build, ros2-build, ros2-gz-sim]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Fail if any needed job failed or was cancelled
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          echo "$NEEDS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
+          if echo "$NEEDS" | jq -e '[.[] | .result] | any(. == "failure" or . == "cancelled")' >/dev/null; then
+            echo "::error::a required CI job failed or was cancelled"
+            exit 1
+          fi
