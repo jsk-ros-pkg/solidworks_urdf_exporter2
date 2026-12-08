@@ -123,3 +123,25 @@ def test_obj_source_is_rewritten_with_its_own_mtl(tmp_path):
     obj = files["r_description/meshes/part.obj"].decode()
     assert obj.splitlines()[0] == "mtllib part.mtl"
     assert "r_description/meshes/part.mtl" in files
+
+
+def test_obj_visual_bakes_urdf_colour_into_mtl(tmp_path):
+    from xml.etree import ElementTree as ET
+
+    from sw2robot.exporter.ros_export import OBJ_CTX_FMT, build_ros_description
+
+    pkg_dir = _write_stl_pkg(tmp_path, "r", {"a": "meshes/part.stl"})
+    urdf_path = tmp_path / "urdf" / "r.urdf"
+    tree = ET.parse(urdf_path)
+    visual = tree.find("link/visual")
+    material = ET.SubElement(visual, "material", name="green")
+    ET.SubElement(material, "color", rgba="0 1 0 1")
+    tree.write(urdf_path)
+
+    files = dict(build_ros_description(pkg_dir, "r", ctx_fmt=OBJ_CTX_FMT))
+
+    assert "Kd 0.000000 1.000000 0.000000" in files[
+        "r_description/meshes/part.mtl"
+    ].decode()
+    exported = ET.fromstring(files["r_description/urdf/r_description.urdf"])
+    assert exported.find("link/visual/material") is None
