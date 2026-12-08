@@ -1,20 +1,30 @@
 name: Auto-merge & tag
 
 # Closes the loop after "Bump Version and Create PR": when CI passes on the
-# bump PR, auto-merge it and push the matching vX.Y.Z tag, which triggers
-# release.yml (build the .exe + create the GitHub Release).
+# bump PR, put it in the merge queue; once the queue has merged it, push the
+# matching vX.Y.Z tag, which triggers release.yml (build the .exe + create
+# the GitHub Release).
 #
 #   bump (manual) -> PR (labels: auto-merge-ok, release) -> CI green
-#     -> auto-merge -> tag vX.Y.Z (pushed with AUTO_MERGE_PAT so it cascades)
+#     -> enqueue -> merge queue CI green -> merged
+#     -> tag vX.Y.Z (pushed with AUTO_MERGE_PAT so it cascades)
 #     -> release.yml builds & publishes the Release
 #
-# The tag MUST be pushed with a PAT, not GITHUB_TOKEN: a tag pushed by
-# GITHUB_TOKEN does not trigger other workflows, so release.yml wouldn't run.
+# main requires the merge queue, so a PR cannot be merged directly: the
+# enqueue job adds it to the queue, and the tag job runs on the PR's
+# `closed` event once the queue has merged it.
+#
+# Both use AUTO_MERGE_PAT, not GITHUB_TOKEN: events caused by GITHUB_TOKEN do
+# not trigger other workflows, so a queue entry it created would get no
+# merge_group CI run, and a tag it pushed would not start release.yml.
 
 on:
   workflow_run:
     workflows: ["CI"]
     types: [completed]
+  pull_request:
+    types: [closed]
+    branches: [main]
 
 permissions:
   contents: write
@@ -22,25 +32,22 @@ permissions:
   actions: read
 
 jobs:
-  auto-merge:
+  enqueue:
     # only PR-triggered CI runs that went green
     if: >-
+      github.event_name == 'workflow_run' &&
       github.event.workflow_run.conclusion == 'success' &&
       github.event.workflow_run.event == 'pull_request'
     runs-on: ubuntu-latest
-    outputs:
-      merged: ${{ steps.merge.outputs.mergeResult }}
-      labels: ${{ steps.labels.outputs.labels }}
     steps:
-      - name: Get the PR's labels
-        id: labels
+      - name: Add the PR to the merge queue when labelled auto-merge-ok
         uses: actions/github-script@v7
         with:
+          github-token: ${{ secrets.AUTO_MERGE_PAT }}
           script: |
             const prs = context.payload.workflow_run.pull_requests;
             if (!prs || prs.length === 0) {
               core.info("no pull_requests on this workflow_run");
-              core.setOutput("labels", "[]");
               return;
             }
             const { data: pr } = await github.rest.pulls.get({
@@ -48,29 +55,41 @@ jobs:
               repo: context.repo.repo,
               pull_number: prs[0].number,
             });
-            core.setOutput("labels", JSON.stringify(pr.labels.map(l => l.name)));
-
-      - name: Auto-merge when labelled auto-merge-ok
-        id: merge
-        if: contains(fromJson(steps.labels.outputs.labels || '[]'), 'auto-merge-ok')
-        uses: pascalgn/automerge-action@v0.16.4
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          MERGE_LABELS: "auto-merge-ok"
-          MERGE_METHOD: squash
-          MERGE_DELETE_BRANCH: "true"
+            const labels = pr.labels.map(l => l.name);
+            if (!labels.includes("auto-merge-ok")) {
+              core.info(`#${pr.number} is not labelled auto-merge-ok`);
+              return;
+            }
+            if (pr.state !== "open") {
+              core.info(`#${pr.number} is ${pr.state}`);
+              return;
+            }
+            if (pr.head.sha !== context.payload.workflow_run.head_sha) {
+              core.info(`#${pr.number} moved on since this CI run`);
+              return;
+            }
+            const res = await github.graphql(
+              `mutation($id: ID!, $sha: GitObjectID!) {
+                 enqueuePullRequest(input: {pullRequestId: $id,
+                                            expectedHeadOid: $sha}) {
+                   mergeQueueEntry { state position }
+                 }
+               }`,
+              { id: pr.node_id, sha: pr.head.sha });
+            const entry = res.enqueuePullRequest.mergeQueueEntry;
+            core.info(`#${pr.number} queued: ${entry.state} at ${entry.position}`);
 
   tag:
-    needs: auto-merge
-    # only after a real merge of a `release`-labelled PR
+    # only after the merge of a `release`-labelled PR
     if: >-
-      needs.auto-merge.outputs.merged == 'merged' &&
-      contains(fromJson(needs.auto-merge.outputs.labels || '[]'), 'release')
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.merged == true &&
+      contains(github.event.pull_request.labels.*.name, 'release')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: main
+          ref: ${{ github.event.pull_request.merge_commit_sha }}
           fetch-depth: 0
           # PAT so the pushed tag triggers release.yml
           token: ${{ secrets.AUTO_MERGE_PAT }}
@@ -90,3 +109,14 @@ jobs:
           fi
           git tag "$TAG"
           git push origin "$TAG"
+
+      - name: Delete the merged branch
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BRANCH: ${{ github.event.pull_request.head.ref }}
+        run: |
+          if ! gh api "repos/${{ github.repository }}/git/ref/heads/$BRANCH" >/dev/null 2>&1; then
+            echo "branch $BRANCH is already gone"
+            exit 0
+          fi
+          gh api -X DELETE "repos/${{ github.repository }}/git/refs/heads/$BRANCH"
