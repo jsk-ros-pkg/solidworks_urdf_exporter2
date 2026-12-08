@@ -764,7 +764,13 @@ ROS2_CONTROL_XACRO = """<?xml version="1.0"?>
 </robot>
 """
 
-# {name} = package name, {robot} = urdf file stem, {macro} = xacro macro name.
+# The link the top-level control xacro declares and hangs the robot from.  A
+# URDF built with `world_link` already has a root of this name, which the ROS
+# export takes out of the robot macro so the expanded model has only one.
+ROS2_CONTROL_WORLD_LINK = "world"
+
+# {name} = package name, {robot} = urdf file stem, {macro} = xacro macro name,
+# {world} = ROS2_CONTROL_WORLD_LINK.
 # This is the one robot that control.launch.py runs, so it takes no prefix: the
 # controllers config names the joints unprefixed.  Composing several robots
 # goes through the two macros above, each with its own prefix and controllers.
@@ -773,8 +779,8 @@ ROS2_CONTROL_URDF_XACRO = """<?xml version="1.0"?>
   <xacro:arg name="plugin" default="mock_components/GenericSystem"/>
   <xacro:include filename="$(find {name})/urdf/{robot}.urdf.xacro"/>
   <xacro:include filename="$(find {name})/urdf/{robot}.ros2_control.xacro"/>
-  <link name="world"/>
-  <xacro:{macro} parent_link="world"/>
+  <link name="{world}"/>
+  <xacro:{macro} parent_link="{world}"/>
   <xacro:{macro}_ros2_control plugin="$(arg plugin)"/>
 </robot>
 """

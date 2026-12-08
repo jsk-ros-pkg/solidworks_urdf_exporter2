@@ -469,6 +469,81 @@ def test_control_xacro_runs_the_robot_unprefixed(tmp_path):
     compile(launch, "control.launch.py", "exec")
 
 
+def _hang_from_world(pkg_dir, robot, world_extra=""):
+    """Root the package's URDF at a ``world`` link, as ``world_link`` does,
+    fixed to base_link at an offset and a turn."""
+    path = os.path.join(pkg_dir, "urdf", f"{robot}.urdf")
+    with open(path, encoding="utf-8") as f:
+        text = f.read()
+    text = text.replace(
+        '<link name="base_link">',
+        f'<link name="world">{world_extra}</link>\n'
+        '  <joint name="world_to_base_link" type="fixed">\n'
+        '    <origin xyz="0.1 0.2 0.3" rpy="0 0 1.5"/>\n'
+        '    <parent link="world"/><child link="base_link"/>\n  </joint>\n'
+        '  <link name="base_link">', 1)
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(text)
+
+
+def test_world_link_root_is_not_declared_twice_in_the_control_xacro(tmp_path):
+    """A URDF rooted at ``world`` (``world_link``) must not put a second
+    ``world`` under the control xacro's own: the robot macro starts at the
+    base, and its default xyz/rpy are the world-to-base origin, so the
+    expanded model has one ``world`` and the robot at its assembly pose."""
+    import xml.etree.ElementTree as ET
+
+    from sw2robot.exporter.ros_export import build_ros_description
+
+    pkg_dir = _make_joint_kinds_pkg(tmp_path)
+    _hang_from_world(pkg_dir, "jk")
+    files = dict(build_ros_description(pkg_dir, "jk", ros_version=2))
+    urdf_dir = "jk_description/urdf/"
+    # the export may move base_link's frame, so the pose to keep is the one
+    # in the package's own URDF
+    plain = ET.fromstring(files[urdf_dir + "jk_description.urdf"].decode())
+    origin = next(j for j in plain.findall("joint")
+                  if j.find("parent").get("link") == "world").find("origin")
+    xyz, rpy = origin.get("xyz"), origin.get("rpy")
+
+    xacro_ns = "{http://ros.org/wiki/xacro}"
+    robot = ET.fromstring(files[urdf_dir + "jk_description.urdf.xacro"].decode())
+    macro = robot.find(xacro_ns + "macro")
+    assert f"xyz:='{xyz}'" in macro.get("params")
+    assert f"rpy:='{rpy}'" in macro.get("params")
+
+    # what xacro makes of the control xacro: its world, then the macro with
+    # the wrapper's parent_link and the macro's own xyz/rpy defaults
+    top = ET.fromstring(files[urdf_dir + "jk_description_control.urdf.xacro"].decode())
+    call = top.find(xacro_ns + "jk_description")
+    assert call.get("xyz") is None and call.get("rpy") is None
+    text = "".join(ET.tostring(el, encoding="unicode") for el in macro)
+    text = (text.replace("${parent_link}", call.get("parent_link"))
+            .replace("${prefix}", "").replace("${xyz}", xyz)
+            .replace("${rpy}", rpy))
+    expanded = list(top.findall("link")) + list(ET.fromstring(f"<r>{text}</r>"))
+    links = [el.get("name") for el in expanded if el.tag == "link"]
+    assert links.count("world") == 1
+    hangs = [el for el in expanded if el.tag == "joint"
+             and el.find("parent").get("link") == "world"]
+    assert [j.find("child").get("link") for j in hangs] == ["base_link"]
+    assert hangs[0].find("origin").get("xyz") == xyz
+    assert hangs[0].find("origin").get("rpy") == rpy
+
+
+def test_world_root_with_more_than_a_hang_is_refused(tmp_path):
+    """A root named ``world`` that is not a bare link would lose its
+    contents if the ROS 2 export took it out of the macro, so it raises."""
+    from sw2robot.exporter.ros_export import build_ros_description
+
+    pkg_dir = _make_joint_kinds_pkg(tmp_path)
+    _hang_from_world(pkg_dir, "jk", world_extra=(
+        '<inertial><mass value="1"/>'
+        '<inertia ixx="1" ixy="0" ixz="0" iyy="1" iyz="0" izz="1"/></inertial>'))
+    with pytest.raises(ValueError, match="bare link"):
+        build_ros_description(pkg_dir, "jk", ros_version=2)
+
+
 def test_ros2_package_runs_in_gz_sim(tmp_path):
     """The ROS 2 package also runs in Gazebo: gz_sim.launch.py feeds the
     control xacro gz_ros2_control hardware, the ros2_control xacro then keeps

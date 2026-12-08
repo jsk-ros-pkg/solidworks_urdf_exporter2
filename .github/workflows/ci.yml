@@ -456,6 +456,14 @@ jobs:
             mkdir -p artifacts/ros$ver
             mv fingertip_description artifacts/ros$ver/fingertip_description
           done
+          # world_link roots the URDF at `world`, which the control xacro
+          # also declares; ros2-build checks the two make one
+          rm -rf work && cp -r examples/fingertip work
+          echo 'world_link: true' >> work/fingertip.joints.yaml
+          python -m sw2robot.exporter.build work \
+            --config work/fingertip.joints.yaml --ros2 \
+            --ros-pkg-name fingertip_world_description
+          mv fingertip_world_description artifacts/ros2/fingertip_world_description
 
       - uses: actions/upload-artifact@v4
         with:
@@ -526,6 +534,7 @@ jobs:
           source /opt/ros/humble/setup.bash
           mkdir -p ws/src
           cp -r artifacts/ros2/fingertip_description ws/src/
+          cp -r artifacts/ros2/fingertip_world_description ws/src/
           cd ws
           colcon build
           source install/setup.bash
@@ -546,6 +555,10 @@ jobs:
           share=ws/install/fingertip_description/share/fingertip_description
           xacro "$share/urdf/fingertip_description_control.urdf.xacro" > /tmp/control.urdf
           check_urdf /tmp/control.urdf
+          # a world_link robot: one `world` (check_urdf rejects a second)
+          world=ws/install/fingertip_world_description/share/fingertip_world_description
+          xacro "$world/urdf/fingertip_world_description_control.urdf.xacro" > /tmp/world.urdf
+          check_urdf /tmp/world.urdf
           ros2 launch fingertip_description control.launch.py rviz:=false > /tmp/control.log 2>&1 &
           for i in $(seq 1 60); do
             ros2 control list_controllers 2>/dev/null \
