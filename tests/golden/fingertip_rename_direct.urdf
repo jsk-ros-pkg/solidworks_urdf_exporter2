@@ -1,7 +1,7 @@
 <?xml version="1.0"?>
 <robot name="fingertip">
   <link name="tip">
-    <!-- sw2robot inertia="hull" -->
+    <!-- sw2robot inertia="mesh" -->
     <visual>
       <origin xyz="-0.02103948669 0.0155 0.031" rpy="3.141592654 0 3.141592654"/>
       <geometry>
@@ -17,7 +17,7 @@
     <inertial/>
   </link>
   <link name="base_link">
-    <!-- sw2robot inertia="hull" -->
+    <!-- sw2robot inertia="mesh" -->
     <visual>
       <origin xyz="0 0 0" rpy="0 0 0"/>
       <geometry>
