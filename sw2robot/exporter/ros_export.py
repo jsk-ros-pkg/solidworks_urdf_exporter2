@@ -61,6 +61,7 @@ from .urdf_writer import (
     PACKAGE_XML_ROS2,
     PACKAGE_XML_ROS2_COUPLED,
     ROS2_CONTROL_URDF_XACRO,
+    ROS2_CONTROL_WORLD_LINK,
     ROS2_CONTROL_XACRO,
     RVIZ_CONFIG_ROS2,
 )
@@ -446,6 +447,94 @@ def _place_gz_sensor(element, sensor, robot, link, placement):
         contact.append(topic)
 
 
+def _detach_world_root(urdf_text):
+    """``urdf_text`` without a ``world_link`` root, and that root's pose.
+
+    The control xacro declares its own :data:`ROS2_CONTROL_WORLD_LINK` and
+    hangs the robot macro from it, so a URDF whose root already has that name
+    (built with ``world_link``) would expand to two of them joined to each
+    other.  Such a root is a bare link with one fixed joint to the base,
+    whose origin is the base's assembly pose.
+
+    Parameters
+    ----------
+    urdf_text : str
+        The package's URDF.
+
+    Returns
+    -------
+    text : str
+        ``urdf_text`` itself when its root is not the world link, else the
+        URDF without that link and its joint, rooted at the base.
+    origin : tuple of str or None
+        ``(xyz, rpy)`` of the removed joint's ``<origin>`` as URDF writes
+        them, or ``None`` when nothing was removed.
+
+    Raises
+    ------
+    ValueError
+        If the root has the world link's name but is not a bare link with a
+        single fixed joint, so it cannot be dropped without losing part of
+        the model.
+    """
+    # keep the comments (sw2robot's per-link material notes) in the macro
+    robot = ET.fromstring(urdf_text, parser=ET.XMLParser(
+        target=ET.TreeBuilder(insert_comments=True)))
+    joints = robot.findall("joint")
+    children = {j.find("child").get("link") for j in joints}
+    roots = [el for el in robot.findall("link")
+             if el.get("name") not in children]
+    if len(roots) != 1 or roots[0].get("name") != ROS2_CONTROL_WORLD_LINK:
+        return urdf_text, None
+    world = roots[0]
+    hangs = [j for j in joints
+             if j.find("parent").get("link") == ROS2_CONTROL_WORLD_LINK]
+    if len(world) or len(hangs) != 1 or hangs[0].get("type") != "fixed":
+        raise ValueError(
+            f"the URDF root {ROS2_CONTROL_WORLD_LINK!r} is not a bare link "
+            f"with one fixed joint, so the ROS 2 control xacro, which "
+            f"declares its own {ROS2_CONTROL_WORLD_LINK!r}, cannot take it "
+            f"out of the robot macro")
+    hang = hangs[0]
+    origin = hang.find("origin")
+    xyz = "0 0 0" if origin is None else origin.get("xyz", "0 0 0")
+    rpy = "0 0 0" if origin is None else origin.get("rpy", "0 0 0")
+    robot.remove(world)
+    robot.remove(hang)
+    return ET.tostring(robot, encoding="unicode"), (xyz, rpy)
+
+
+def _set_macro_origin_defaults(xacro_root, xyz, rpy):
+    """Make the robot macro's ``xyz`` / ``rpy`` default to ``xyz`` / ``rpy``.
+
+    Those parameters are the origin of the joint from ``parent_link`` to the
+    macro's root link, so with these defaults an instance that does not
+    place the robot puts it where the URDF's world link did, and one that
+    passes its own places the base in ``parent_link`` directly.
+
+    Parameters
+    ----------
+    xacro_root : lxml.etree._Element
+        The ``<robot>`` that skrobot's ``transform_urdf_to_macro`` returns.
+    xyz, rpy : str
+        The origin, as URDF writes it.
+
+    Raises
+    ------
+    ValueError
+        If the macro has no ``xyz`` or ``rpy`` parameter to set.
+    """
+    macro = xacro_root.find("{http://ros.org/wiki/xacro}macro")
+    params = macro.get("params")
+    for name, value in (("xyz", xyz), ("rpy", rpy)):
+        params, count = re.subn(rf"(?<!\S){name}:='[^']*'",
+                                f"{name}:='{value}'", params)
+        if count != 1:
+            raise ValueError(
+                f"robot macro has no {name}:='...' parameter: {params!r}")
+    macro.set("params", params)
+
+
 def _ros2_control_files(urdf_text, root, pkg, urdf_stem, spawn_z=0.0,
                         gz_sensors=(), gz_placements=None):
     """``[(arc, bytes)]``: the xacro and ros2_control half of a ROS 2 package.
@@ -483,6 +572,10 @@ def _ros2_control_files(urdf_text, root, pkg, urdf_stem, spawn_z=0.0,
     macro = re.sub(r"\W", "_", urdf_stem)
     if not re.match(r"[A-Za-z_]", macro):
         macro = "_" + macro
+    # a `world_link` root would become a second ${prefix}world under the
+    # wrapper's world: the macro starts at the base instead, and its xyz/rpy
+    # default to the world-to-base origin so the robot keeps its pose
+    urdf_text, root_origin = _detach_world_root(urdf_text)
     fd, tmp = tempfile.mkstemp(suffix=".urdf")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
@@ -491,6 +584,8 @@ def _ros2_control_files(urdf_text, root, pkg, urdf_stem, spawn_z=0.0,
             tmp, find_root_link(tmp), no_prefix=False, macro_name=macro)
     finally:
         os.remove(tmp)
+    if root_origin is not None:
+        _set_macro_origin_defaults(xacro_root, *root_origin)
     robot_xacro = etree.tostring(xacro_root, pretty_print=True,
                                  xml_declaration=True, encoding="utf-8")
 
@@ -536,7 +631,8 @@ def _ros2_control_files(urdf_text, root, pkg, urdf_stem, spawn_z=0.0,
              gazebo=ET.tostring(gazebo, encoding="unicode"))
          .encode("utf-8")),
         (f"{pkg}/urdf/{urdf_stem}_control.urdf.xacro",
-         ROS2_CONTROL_URDF_XACRO.format(name=pkg, robot=urdf_stem, macro=macro)
+         ROS2_CONTROL_URDF_XACRO.format(name=pkg, robot=urdf_stem, macro=macro,
+                                        world=ROS2_CONTROL_WORLD_LINK)
          .encode("utf-8")),
         (f"{pkg}/{_CONTROLLERS_YAML}", controllers.encode("utf-8")),
         (f"{pkg}/launch/control.launch.py",
