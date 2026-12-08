@@ -140,7 +140,7 @@ def test_obj_visual_bakes_urdf_colour_into_mtl(tmp_path):
 
     files = dict(build_ros_description(pkg_dir, "r", ctx_fmt=OBJ_CTX_FMT))
 
-    assert "Kd 0.000000 1.000000 0.000000" in files[
+    assert "Kd 0 1 0" in files[
         "r_description/meshes/part.mtl"
     ].decode()
     exported = ET.fromstring(files["r_description/urdf/r_description.urdf"])
