@@ -1039,8 +1039,9 @@ def _export_zip(pkg_dir, robot_name, visual_fmt="dae", collision_fmt="stl",
     given, else the package name, and its ``<robot name>`` is ``robot_tag`` if
     given, else the URDF stem.
 
-    ``visual_fmt`` (``dae`` default / ``stl`` / ``glb`` / ``obj``) and ``collision_fmt``
-    (``stl`` default / ``glb`` / ``obj``) pick the mesh format per context, independently.
+    ``visual_fmt`` (``dae`` default / ``stl`` / ``glb`` / ``obj``) and
+    ``collision_fmt`` (``stl`` default / ``glb`` / ``obj``) pick the mesh format
+    per context, independently.
     ``dae`` visual keeps colour as COLLADA; ``stl`` visual is colourless, so the
     per-link colour is emitted as a URDF ``<material>`` instead (RViz-friendly);
     ``glb`` keeps colour in the mesh (three.js / native-mesh consumers; not

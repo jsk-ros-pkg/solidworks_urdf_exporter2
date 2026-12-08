@@ -697,7 +697,7 @@
   't.expvariant': '匯出一般機器人，或匯出關節設定中的其中一個建置變體（將 CAD 次組合件各自合併為單一連桿）',
   'ui.expnormal': '一般機器人',
   'ui.expvisfmt': '外觀模型',
-  't.expvisfmt': '外觀模型網格格式。dae = 帶顏色的 COLLADA（RViz/Gazebo）。stl = 一般 STL；顏色以 URDF <material> 輸出（優先使用覆寫顏色，否則使用網格本身的顏色）。glb = 顏色保留在網格中（three.js / 原生網格；RViz 無法載入）。 obj = 帶有 MTL 顏色的 Wavefront OBJ。',
+  't.expvisfmt': '外觀模型網格格式。dae = 帶顏色的 COLLADA（RViz/Gazebo）。stl = 一般 STL；顏色以 URDF <material> 輸出（優先使用覆寫顏色，否則使用網格本身的顏色）。glb = 顏色保留在網格中（three.js / 原生網格；RViz 無法載入）。obj = 帶有 MTL 顏色的 Wavefront OBJ。',
   'ui.expcolfmt': '碰撞體',
   't.expcolfmt': '碰撞體網格格式（獨立於外觀模型）。stl 是 ROS 慣例；glb 供原生網格使用端使用。（CoACD 一律輸出 stl 部件。） obj 包含配套的 MTL 檔案。',
   't.expdae': '可攜式 ROS 1 (catkin) 套件（<name>_description）：package:// URL，網格採用所選格式（可在 RViz/Gazebo 中載入）',
