@@ -1212,3 +1212,30 @@ def test_export_start_rejects_second_job(server):
         assert b"already running" in body
     finally:
         webserver._prog_finish()                          # release the guard
+
+
+@pytest.mark.parametrize("visual, collision", [
+    ("obj", "stl"),
+    ("dae", "obj"),
+    ("obj", "obj"),
+])
+def test_export_zip_obj_formats(server, visual, collision):
+    import io
+    import zipfile
+    from pathlib import PurePosixPath
+
+    code, data = _get_status(server, f"/api/export/zip?ros=1&meshes={visual}&colfmt={collision}")
+    assert code == 200, data[:200]
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        names = archive.namelist()
+        root = ET.fromstring(archive.read(next(n for n in names if n.endswith(".urdf"))))
+        for context, mesh_format in (("visual", visual), ("collision", collision)):
+            meshes = root.findall(f"link/{context}/geometry/mesh")
+            assert meshes
+            for mesh in meshes:
+                filename = PurePosixPath(mesh.attrib["filename"].removeprefix("package://"))
+                assert filename.suffix == f".{mesh_format}"
+                if mesh_format == "obj":
+                    mtl = filename.with_suffix(".mtl")
+                    assert archive.read(str(filename)).splitlines()[0] == f"mtllib {mtl.name}".encode()
+                    assert archive.read(str(mtl)).startswith(b"newmtl ")
