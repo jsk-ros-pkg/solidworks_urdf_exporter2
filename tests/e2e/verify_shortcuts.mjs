@@ -200,6 +200,21 @@ const compareView = (label, button, before, actual) => {
 };
 
 await page.waitForSelector('#updateBar', { visible: true });
+const layout = await page.evaluate(() => {
+  const rect = id => document.getElementById(id).getBoundingClientRect();
+  const view = rect('viewwrap');
+  const gizmo = rect('navgizmo');
+  return {
+    top: gizmo.top - view.top,
+    right: view.right - gizmo.right,
+    toolbarGap: gizmo.left - rect('views').right,
+    viewButtons: document.querySelectorAll('#views button[data-v]').length,
+  };
+});
+check('gizmo sits at the top right of the viewer clear of the toolbar',
+      layout.top >= 0 && layout.top <= 16 && layout.right >= 0 && layout.right <= 16
+      && layout.toolbarGap >= 0, JSON.stringify(layout));
+check('toolbar has no orientation buttons', layout.viewButtons === 0);
 await page.evaluate(() => document.activeElement?.blur?.());
 await openViewMenu();
 check('Space over the viewer opens the view menu', await menuVisible());
