@@ -3179,11 +3179,86 @@ def _flip_in_package_yaml(yml_txt, urdf_txt, joint_name, pkg_dir=None):
     return new_txt
 
 
+def _mimic_master_keys(yml_txt):
+    """``{display name -> joint key}`` for the renamed joints a mimic may name.
+
+    A display name that is also a key of ``joint_names:`` is left out: the
+    build reads such a value as that key, so it is no stale display name.
+
+    Parameters
+    ----------
+    yml_txt : str
+        The joints.yaml text.
+
+    Returns
+    -------
+    dict
+        Display name -> ``parent__child`` joint key.
+    """
+    inv = _names_inverse(yml_txt, "joint_names")
+    return {disp: key for disp, key in inv.items()
+            if disp not in inv.values() or disp == key}
+
+
+def _repoint_mimic_masters(txt, names):
+    """Rewrite each ``mimic:`` master of joints.yaml found in ``names``.
+
+    The editor stores a mimic's master by joint key, which a rename does not
+    change.  An older config may still hold the master's URDF (display) name;
+    this turns such a value into the key before a rename or a reset moves the
+    display name away from it.  Line-based, like :func:`_set_mimic_yaml`, so
+    the file's comments survive; both the block (``mimic:`` + ``joint: x``)
+    and the flow (``mimic: {joint: x, ...}``) styles are handled.
+
+    Parameters
+    ----------
+    txt : str
+        The joints.yaml text.
+    names : dict
+        Old master name -> new master name.
+
+    Returns
+    -------
+    tuple of (str, int)
+        The new text and how many masters were rewritten.
+    """
+    if not names:
+        return txt, 0
+    lines = txt.split("\n")
+    block_ind = None
+    count = 0
+
+    def swap(m):
+        nonlocal count
+        old = m.group(3)
+        if old not in names:
+            return m.group(0)
+        count += 1
+        return m.group(1) + _yaml_scalar(names[old]) + m.group(4)
+
+    value = r"""(['"]?)([^'"\s,{}#]+)\2"""
+    for i, x in enumerate(lines):
+        ind = len(x) - len(x.lstrip())
+        if block_ind is not None and x.strip() and ind <= block_ind:
+            block_ind = None
+        bm = re.match(r"^(\s*(?:-\s+)?)mimic:\s*(#.*)?$", x)
+        if bm:
+            block_ind = len(bm.group(1))
+            continue
+        if block_ind is not None:
+            lines[i] = re.sub(r"^(\s*joint:\s*)" + value + r"(\s*(?:#.*)?)$",
+                              swap, x)
+        elif re.match(r"^\s*(?:-\s+)?mimic:\s*\{", x):
+            lines[i] = re.sub(r"(\bjoint:\s*)" + value + r"(\s*[,}])", swap, x)
+    return "\n".join(lines), count
+
+
 def _set_mimic_yaml(txt, child, master, multiplier, offset, clear, poly=None):
     """Add / replace / remove the ``mimic:`` block of the joints.yaml entry whose
-    ``child:`` is the component ``child``.  ``master`` is the driver joint's URDF
-    name (stored verbatim -- urdf_writer's name remap is the identity on an
-    already-emitted name).  Returns ``(new_txt, applied)``.
+    ``child:`` is the component ``child``.  ``master`` is stored verbatim: give
+    the driver's joint key (``parent__child``, the key ``joint_names:`` uses),
+    which the build maps to the emitted name, so the reference follows the
+    driver through a rename.  Returns ``(new_txt, applied)``.
 
     Line-based on purpose: it tolerates a mimic block placed anywhere inside the
     entry and any sibling keys (lower/upper/axis...), and preserves the file's
@@ -5813,8 +5888,13 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 with open(yml, encoding="utf-8") as f:
                     txt = f.read()
                 linv = _link_names_inverse(txt, cls.pkg_dir, joint_entries=True)
+                # store each master by its joint key, which a later rename of
+                # the master leaves alone (the build maps it to the URDF name);
+                # masters an older editor stored by URDF name move over too
+                jkeys = _mimic_master_keys(txt)
+                txt, n_old = _repoint_mimic_masters(txt, jkeys)
                 applied, missed = [], []
-                changed_yaml = False
+                changed_yaml = bool(n_old)
                 for ch in changes:
                     child = ch.get("child")
                     master = ch.get("master")
@@ -5826,7 +5906,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                     off = float(ch.get("offset", 0.0))
                     # persist to joints.yaml ...
                     txt, ky = _set_mimic_yaml(txt, linv.get(child, child),
-                                              master, mult, off, clear)
+                                              jkeys.get(master, master), mult,
+                                              off, clear)
                     changed_yaml = changed_yaml or bool(ky)
                     # ... and apply instantly in the served URDF (no rebuild)
                     ok = _set_mimic_in_urdf(cls.pkg_dir, cls.urdf_rel, child,
@@ -6736,6 +6817,11 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                         {"ok": True, "kind": kind, "old": old, "new": new})
                 with open(yml, encoding="utf-8") as f:
                     txt = f.read()
+                if kind == "joint":
+                    # a mimic an older editor stored by the master's URDF name
+                    # would keep that name through the rename / reset; give it
+                    # the joint key, which neither changes
+                    txt, _ = _repoint_mimic_masters(txt, _mimic_master_keys(txt))
                 is_root = (kind == "link"
                            and old == _urdf_root_link(cls.pkg_dir, cls.urdf_rel))
                 if reset:
@@ -6945,6 +7031,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 if not re.search(r"(?m)^(link_names|joint_names):", txt):
                     return self._send_json({"ok": True, "reset": 0})
                 _snapshot(cls.pkg_dir, yml, "reset all names")
+                txt, _ = _repoint_mimic_masters(txt, _mimic_master_keys(txt))
                 txt = _remove_yaml_block(txt, "link_names")
                 txt = _remove_yaml_block(txt, "joint_names")
                 with open(yml, "w", encoding="utf-8") as f:

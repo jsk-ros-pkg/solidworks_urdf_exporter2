@@ -395,7 +395,9 @@ def test_variant_keeps_a_mimic_of_a_renamed_master(master, capsys):
 
     follower = _hip_mimic_variant(master)
     assert follower.mimic is not None
-    assert follower.mimic["joint"] == master
+    # a master named by its display name is mapped back to its joint key,
+    # which the URDF writer maps to the emitted name
+    assert follower.mimic["joint"] == HIP_1
     assert "no longer mimics" not in capsys.readouterr().out
 
 
@@ -404,7 +406,7 @@ def test_variant_drops_a_mimic_of_a_master_it_freezes(capsys):
 
     follower = _hip_mimic_variant("hip_master", freeze_master=True)
     assert follower.mimic is None
-    assert (f"{HIP_2} no longer mimics 'hip_master', which this variant "
+    assert (f"{HIP_2} no longer mimics '{HIP_1}', which this variant "
             "freezes") in capsys.readouterr().out
 
 
