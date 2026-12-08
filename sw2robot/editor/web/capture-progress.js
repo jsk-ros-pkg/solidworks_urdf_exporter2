@@ -368,6 +368,31 @@ function flatObjMesh(group) {
     new THREE.MeshPhongMaterial({ color: 0x999999 }));
 }
 
+function splitObjMaterialGroups(loaded) {
+  // OBJLoader supplies unindexed geometry. Give each material its own mesh
+  // so the editor can tint, restore and inspect it like the other meshes.
+  const grouped = [];
+  loaded.traverse(node => {
+    if (node.isMesh && Array.isArray(node.material)) grouped.push(node);
+  });
+  for (const node of grouped) {
+    for (const { start, count, materialIndex } of node.geometry.groups) {
+      const geometry = new THREE.BufferGeometry();
+      for (const [key, attribute] of Object.entries(node.geometry.attributes)) {
+        const { array, itemSize, normalized } = attribute;
+        geometry.setAttribute(key, new THREE.BufferAttribute(
+          array.slice(start * itemSize, (start + count) * itemSize), itemSize, normalized));
+      }
+      const mesh = node.clone(false);
+      mesh.geometry = geometry;
+      mesh.material = node.material[materialIndex];
+      node.parent.add(mesh);
+    }
+    node.removeFromParent();
+  }
+  return loaded;
+}
+
 function useObjSidecar(flat, sidecar, manager) {
   // urdf-loader synchronously attaches the flat mesh inside its callback.
   // Its parent carries the source XML for this particular mesh placement,
@@ -381,18 +406,28 @@ function useObjSidecar(flat, sidecar, manager) {
   };
   if (sidecar.shaded) {
     apply(sidecar.shaded);
-  } else {
-    new MTLLoader(manager).load(sidecar.url, materials => {
-      try {
-        const shaded = sidecar.shaded ?? new OBJLoader().setMaterials(materials).parse(sidecar.text);
-        sidecar.shaded = shaded;
-        sidecar.text = null;
-        apply(shaded);
-      } catch {
-        // Keep the flat mesh if the optional MTL cannot be used.
-      }
-    }, undefined, () => {});
+    return;
   }
+  // FileLoader coalesces matching URLs, possibly across loading managers.
+  // This placement must count its MTL even when another request owns the fetch.
+  const finish = () => manager.itemEnd(sidecar.url);
+  manager.itemStart(sidecar.url);
+  new THREE.FileLoader(manager).load(sidecar.url, text => {
+    try {
+      if (!sidecar.shaded) {
+        const base = THREE.LoaderUtils.extractUrlBase(sidecar.url);
+        const materials = new MTLLoader(manager).parse(text, base);
+        const shaded = new OBJLoader().setMaterials(materials).parse(sidecar.text);
+        sidecar.shaded = splitObjMaterialGroups(shaded);
+        sidecar.text = null;
+      }
+      apply(sidecar.shaded);
+    } catch {
+      // Keep the flat mesh if the optional MTL cannot be used.
+    } finally {
+      finish();
+    }
+  }, undefined, finish);
 }
 
 viewer.loadMeshFunc = (path, manager, done) => {
