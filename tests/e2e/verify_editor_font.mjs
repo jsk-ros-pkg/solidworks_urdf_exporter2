@@ -5,14 +5,18 @@ const browser = await puppeteer.launch({
   executablePath: process.env.CHROME_PATH,
   args: (process.env.CHROME_ARGS ?? '').split(',').filter(Boolean),
 });
-const url = process.argv[2] ?? 'http://localhost:8090';
+const url = new URL(process.argv[2] ?? 'http://localhost:8090');
+url.searchParams.set('lang', 'en');
 const failures = [];
 
 try {
   const page = await browser.newPage();
   await page.setViewport({ width: 1366, height: 768 });
-  await page.goto(url, { waitUntil: 'domcontentloaded' });
-  await page.waitForSelector('#langbar option[value="ja"]', { visible: false });
+  await page.goto(url.href, { waitUntil: 'domcontentloaded' });
+  await page.waitForFunction(
+    () => document.querySelector('#log')?.textContent.includes('camera fitted'),
+    { timeout: 60000 },
+  );
 
   for (const [lang, family] of [
     ['en', 'Segoe UI'],
