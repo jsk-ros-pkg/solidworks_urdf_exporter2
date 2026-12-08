@@ -1,0 +1,80 @@
+import assert from 'node:assert/strict';
+import puppeteer from 'puppeteer-core';
+
+const base = process.argv[2];
+const phase = process.argv[3] ?? 'after';
+const browser = await puppeteer.launch({
+  executablePath: process.env.CHROME_PATH,
+  headless: true,
+  args: ['--no-sandbox', ...(process.env.CHROME_ARGS ?? '').split(',').filter(Boolean)],
+});
+
+const obj = [
+  'mtllib palette.mtl',
+  'v 0 0 0', 'v 0.1 0 0', 'v 0 0.1 0', 'v 0.1 0.1 0',
+  'usemtl red', 'f 1 2 3', 'usemtl blue', 'f 2 4 3',
+].join('\n');
+const mtl = 'newmtl red\nKd 1 0 0\nnewmtl blue\nKd 0 0 1\n';
+const urdf = `<robot name="obj_palette">
+  <material name="green"><color rgba="0 1 0 1"/></material>
+  <link name="body">
+    <visual name="palette"><geometry><mesh filename="palette.obj"/></geometry></visual>
+    <visual name="override"><origin xyz="0.15 0 0"/>
+      <geometry><mesh filename="palette.obj"/></geometry><material name="green"/>
+    </visual>
+    <visual name="missing"><origin xyz="0.30 0 0"/>
+      <geometry><mesh filename="missing.obj"/></geometry>
+    </visual>
+  </link>
+</robot>`;
+const files = new Map([
+  ['/obj-test/robot.urdf', urdf],
+  ['/obj-test/palette.obj', obj],
+  ['/obj-test/palette.mtl', mtl],
+  ['/obj-test/missing.obj', obj.replace('palette.mtl', 'missing.mtl')],
+]);
+
+try {
+  const page = await browser.newPage();
+  await page.setViewport({ width: 1500, height: 950 });
+  await page.setRequestInterception(true);
+  page.on('request', request => {
+    const path = new URL(request.url()).pathname;
+    if (!path.startsWith('/obj-test/')) return request.continue();
+    return files.has(path)
+      ? request.respond({ status: 200, contentType: 'text/plain', body: files.get(path) })
+      : request.respond({ status: 404, body: 'Missing sidecar' });
+  });
+  await page.goto(base + '?lang=en', { waitUntil: 'domcontentloaded' });
+  await page.waitForFunction(() => document.querySelector('urdf-manipulator')?.robot,
+    { timeout: 60000 });
+  const colours = await page.evaluate(async () => {
+    const viewer = document.querySelector('urdf-manipulator');
+    await new Promise(resolve => {
+      viewer.addEventListener('geometry-loaded', resolve, { once: true });
+      viewer.urdf = '/obj-test/robot.urdf';
+    });
+    const result = {};
+    viewer.robot.traverse(node => {
+      if (!node.isURDFVisual) return;
+      const values = [];
+      node.traverse(child => {
+        if (!child.isMesh) return;
+        for (const material of [child.material].flat()) {
+          values.push(material.color.getHexString());
+        }
+      });
+      result[node.name] = values.sort();
+    });
+    return result;
+  });
+  await page.evaluate(() => new Promise(resolve =>
+    requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  await page.screenshot({ path: `/slot/artifacts/obj-materials-${phase}.png` });
+  assert.deepEqual(colours.override, ['00ff00']);
+  assert.equal(colours.missing.length, 1);
+  assert.deepEqual(colours.palette, ['0000ff', 'ff0000']);
+  console.log('Verified two MTL colours, named URDF override, and missing-MTL fallback.');
+} finally {
+  await browser.close();
+}
