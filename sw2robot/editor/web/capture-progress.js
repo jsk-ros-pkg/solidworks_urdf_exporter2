@@ -5,7 +5,7 @@ import { refreshMassHeat } from './mass-heatmap.js';
 import { packageState } from './state.js';
 import { buildJointRows } from './tree.js';
 import {
-  ColladaLoader, GLTFLoader, OBJLoader, STLLoader, THREE, mergeGeometries,
+  ColladaLoader, GLTFLoader, MTLLoader, OBJLoader, STLLoader, THREE, mergeGeometries,
 } from './three-setup.js';
 // ---- screen recording: capture the whole tab (all UI + the keycast overlay)
 // to a .webm via getDisplayMedia + MediaRecorder.  The browser asks "share
@@ -346,6 +346,55 @@ function _unmetal(gltf) {
 // meshCache: a rebuild after a joint edit only changes the URDF, never the
 // meshes -- serve repeat loads from memory (clone) so the reload is instant
 const meshCache = new Map();
+const objSidecars = new Map();
+
+function flatObjMesh(group) {
+  // A single Mesh lets urdf-loader apply inline and named URDF materials.
+  group.updateMatrixWorld(true);
+  const geometries = [];
+  group.traverse(node => {
+    if (!node.isMesh || !node.geometry) return;
+    const geometry = node.geometry.clone();
+    geometry.applyMatrix4(node.matrixWorld);
+    for (const key of Object.keys(geometry.attributes)) {
+      if (key !== 'position' && key !== 'normal') geometry.deleteAttribute(key);
+    }
+    if (!geometry.attributes.normal) geometry.computeVertexNormals();
+    geometries.push(geometry);
+  });
+  const merged = geometries.length === 1 ? geometries[0]
+    : geometries.length > 1 ? mergeGeometries(geometries, false) : null;
+  return merged && new THREE.Mesh(merged,
+    new THREE.MeshPhongMaterial({ color: 0x999999 }));
+}
+
+function useObjSidecar(flat, sidecar, manager) {
+  // urdf-loader synchronously attaches the flat mesh inside its callback.
+  // Its parent carries the source XML for this particular mesh placement,
+  // which can differ even when another visual shares the same OBJ path.
+  const visual = flat.parent;
+  if (visual?.urdfNode?.localName !== 'visual'
+      || [...visual.urdfNode.children].some(child => child.localName === 'material')) return;
+  const apply = shaded => {
+    flat.removeFromParent();
+    visual.add(shaded.clone(true));
+  };
+  if (sidecar.shaded) {
+    apply(sidecar.shaded);
+  } else {
+    new MTLLoader(manager).load(sidecar.url, materials => {
+      try {
+        const shaded = sidecar.shaded ?? new OBJLoader().setMaterials(materials).parse(sidecar.text);
+        sidecar.shaded = shaded;
+        sidecar.text = null;
+        apply(shaded);
+      } catch {
+        // Keep the flat mesh if the optional MTL cannot be used.
+      }
+    }, undefined, () => {});
+  }
+}
+
 viewer.loadMeshFunc = (path, manager, done) => {
   const clean = path.split('?')[0];
   const name = clean.split('/').pop();
@@ -355,16 +404,22 @@ viewer.loadMeshFunc = (path, manager, done) => {
   // becomes an empty Group so the rest of the robot keeps loading.  Wrap done()
   // too, so a throw deeper in the loader can't take the whole load down either.
   const safeDone = obj => { try { done(obj); } catch (e) { /* keep loading */ } };
+  const show = cached => {
+    const instance = cached.clone(true);
+    safeDone(instance);
+    const sidecar = objSidecars.get(path);
+    if (sidecar) useObjSidecar(instance, sidecar, manager);
+  };
   if (meshCache.has(path)) {
     meshStats.want += 1; meshStats.done += 1;
-    safeDone(meshCache.get(path).clone(true));
+    show(meshCache.get(path));
     return;
   }
   meshStats.want += 1;
   const ok = obj => {
     meshCache.set(path, obj);
     meshTick(name, true);
-    safeDone(obj.clone(true));
+    show(obj);
   };
   const fail = err => {
     meshTick(name, false, err?.message ?? String(err));
@@ -381,34 +436,23 @@ viewer.loadMeshFunc = (path, manager, done) => {
   } else if (lower.endsWith('.dae')) {
     new ColladaLoader(manager).load(path, dae => ok(dae.scene), null, fail);
   } else if (lower.endsWith('.obj')) {
-    // urdf-loader applies the URDF <material> colour only when the loaded mesh
-    // is a THREE.Mesh (URDFLoader: `obj instanceof THREE.Mesh`).  OBJLoader
-    // returns a Group, so its sub-meshes would never receive the <material>
-    // colour (e.g. PR2 <material name="White"/>, Fetch name="Grey") and the
-    // robot renders flat gray.  Merge the OBJ into ONE THREE.Mesh -- now it is
-    // coloured exactly like .stl / primitive visuals.  We don't read the .mtl;
-    // the URDF material is the authoritative colour here (matches RViz).
-    new OBJLoader(manager).load(path, grp => {
-      grp.updateMatrixWorld(true);
-      const geoms = [];
-      grp.traverse(o => {
-        if (!o.isMesh || !o.geometry) return;
-        const g = o.geometry.clone();
-        g.applyMatrix4(o.matrixWorld);          // bake any sub-mesh transform
-        // mergeGeometries needs a uniform attribute set; we colour flat, so
-        // keep position(+normal) only and drop uv/colour/etc.
-        for (const k of Object.keys(g.attributes)) {
-          if (k !== 'position' && k !== 'normal') g.deleteAttribute(k);
+    new THREE.FileLoader(manager).load(path, text => {
+      try {
+        const parsed = new OBJLoader().parse(text);
+        const flat = flatObjMesh(parsed);
+        if (!flat) { fail(new Error(t('mesh.unsupported'))); return; }
+        // The writer emits one sibling mtllib. Resolve its name relative to
+        // the mesh while keeping unrelated paths out of the fallback lookup.
+        const library = parsed.materialLibraries[0]?.trim();
+        if (library && !/[/\\:]/.test(library) && /\.mtl$/i.test(library)) {
+          const url = clean.slice(0, clean.lastIndexOf('/') + 1)
+            + encodeURIComponent(library);
+          objSidecars.set(path, { text, url, shaded: null });
         }
-        if (!g.attributes.normal) g.computeVertexNormals();
-        geoms.push(g);
-      });
-      if (!geoms.length) { fail(new Error(t('mesh.unsupported'))); return; }
-      const merged = geoms.length === 1 ? geoms[0]
-                                        : mergeGeometries(geoms, false);
-      if (!merged) { fail(new Error('OBJ merge failed')); return; }
-      ok(new THREE.Mesh(merged,
-        new THREE.MeshPhongMaterial({ color: 0x999999 })));
+        ok(flat);
+      } catch (error) {
+        fail(error);
+      }
     }, null, fail);
   } else {
     fail(new Error(t('mesh.unsupported')));
