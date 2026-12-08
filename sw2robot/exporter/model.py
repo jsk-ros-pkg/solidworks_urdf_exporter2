@@ -30,6 +30,7 @@ from skrobot.coordinates.math import (
 )
 
 from .geometry import matrix_to_xyz_rpy, transform_to_matrix
+from .inertia import solidworks_solid_volume
 from .state import (
     ComponentState,
     CoordinateSystemState,
@@ -835,8 +836,12 @@ class Component:
     # behind them, so nothing downstream should treat them as extracted parts.
     mirrored_from: str | None = None
     # set when a per-link density override (config / web editor) should drive
-    # the inertial from the mesh, overriding the SolidWorks-native values
+    # the inertial, overriding the SolidWorks-native values
     density_override: bool = False
+    # volume (m^3) of the solid behind sw_mass, taken from the SolidWorks
+    # mass and material density before a density override replaces the latter
+    # (see inertia.solidworks_solid_volume); None when it cannot be derived
+    sw_volume: float | None = None
     # per-link target mass (kg): the inertial is rescaled to this exact weight
     # (config `masses:` / the web editor), mutually exclusive with a density
     # override -- see skrobot.utils.inertia.rescale_inertial_to_mass
@@ -6533,9 +6538,15 @@ def apply_link_overrides(comps, config, warn=True):
         for k, v in config["densities"].items():
             c = component(k)
             if c is not None:
+                # the solid's volume is SolidWorks mass / SolidWorks density,
+                # so take it while ``density`` is still the CAD material's
+                # (once: a second pass sees the overridden density)
+                if not c.density_override and c.sw_volume is None:
+                    c.sw_volume = solidworks_solid_volume(c)
                 c.density = float(v)
-                # explicit density => drive mass from the mesh, not the
-                # SolidWorks-native value computed with the CAD material
+                # explicit density => mass is this density x the solid's
+                # volume, not the SolidWorks value computed with the CAD
+                # material (see urdf_writer._inertial_xml)
                 c.density_override = True
             else:
                 warn_(f"      WARN: densities: '{k}' matched no link")

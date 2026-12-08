@@ -75,7 +75,8 @@ def test_3dxml_declaring_millimetres_is_scaled_once():
     """trimesh tags a .3dxml as mm and scikit-robot converts that itself, so
     sw2robot must not add its own 1e-3 on top (mass would be 1e9 too small).
 
-    The expected mass is the hull of the part, scaled to metres by hand."""
+    The expected mass is the part's solid (its vertices merged, as SolidWorks
+    writes each face with its own), scaled to metres by hand."""
     trimesh = pytest.importorskip("trimesh")
     from pathlib import Path
     path = str(Path(__file__).resolve().parents[1] / "examples" / "fingertip"
@@ -84,7 +85,9 @@ def test_3dxml_declaring_millimetres_is_scaled_once():
     assert mesh.units == "mm"
     mesh.units = None
     mesh.apply_scale(MM_TO_M)
-    expected = mesh.convex_hull.volume * DENSITY      # not watertight -> hull
+    mesh.merge_vertices(merge_tex=True, merge_norm=True)
+    assert mesh.is_watertight
+    expected = mesh.volume * DENSITY
     info = link_inertial(path, *ORIGIN, density=DENSITY)
-    assert info["method"] == "hull"
+    assert info["method"] == "mesh"
     assert info["mass"] == pytest.approx(expected, rel=1e-6)

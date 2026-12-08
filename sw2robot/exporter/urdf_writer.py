@@ -30,7 +30,7 @@ from skrobot.utils.inertia import (
 
 from .collision import collision_xml_lines
 from .geometry import fmt_urdf_vec, matrix_to_xyz_rpy
-from .inertia import link_inertial
+from .inertia import link_inertial, scale_to_density, solidworks_solid_volume
 from .model import (
     _up_axis_matrix,
     canonical_link_overrides,
@@ -61,8 +61,8 @@ def _provenance_comment(comp, method):
 
     Records the SolidWorks material, its appearance (the ``.p2m`` the PBR
     export keys on), its density (kg/m^3) and how the inertial
-    was obtained (``solidworks`` / ``mesh`` / ``hull`` / ``bbox`` /
-    ``placeholder``), so the exported URDF is self-documenting. Returns ``None``
+    was obtained (``solidworks`` / ``solidworks_volume`` / ``mesh`` /
+    ``hull`` / ``bbox`` / ``placeholder``), so the exported URDF is self-documenting. Returns ``None``
     when there is nothing worth recording.
 
     ``mirrored_from`` is recorded too, and it is the one field the EDITOR needs
@@ -104,9 +104,14 @@ def _inertial_xml(comp, mesh_dir, density):
        manual override), unless the caller passed an explicit global
        ``density`` or the link carries a per-link density override -- both of
        which mean "drive the mass from this density instead".
-    2. The mesh estimate (volume x density via trimesh), with the part's
-       SolidWorks material density winning over the global default.
-    3. A small placeholder if neither is usable.
+    2. With such a density: the density times the volume of the SolidWorks
+       solid (its mass over its material density), with that solid's com and
+       its inertia scaled to the new mass (``solidworks_volume``).  Exact, and
+       no mesh is involved.
+    3. Only when SolidWorks gave no usable volume: the mesh estimate (volume x
+       density via trimesh), with the part's SolidWorks material density
+       winning over the global default.
+    4. A small placeholder if none of these is usable.
 
     Finally, if the link carries a per-link target mass (``comp.mass_target``,
     the ``masses:`` override), whatever inertial the above produced is rescaled
@@ -134,19 +139,30 @@ def _inertial_xml(comp, mesh_dir, density):
             getattr(comp, "sw_mass", None), getattr(comp, "sw_com", None),
             getattr(comp, "sw_inertia", None),
             comp.visual_xyz, comp.visual_rpy, method="solidworks")
-    # 2. Mesh estimate
+    # per-link density: the part's SolidWorks material (or its `densities:`
+    # override) wins over the global default
+    d = (getattr(comp, "density", None)
+         or (density if density is not None else DEFAULT_DENSITY))
+    # 2. density x the SolidWorks solid's volume, with that solid's com and
+    # inertia.  The volume was taken before an override replaced the density.
+    if info is None:
+        volume = getattr(comp, "sw_volume", None)
+        if volume is None and not getattr(comp, "density_override", False):
+            volume = solidworks_solid_volume(comp)
+        solid = transform_inertial(
+            getattr(comp, "sw_mass", None), getattr(comp, "sw_com", None),
+            getattr(comp, "sw_inertia", None),
+            comp.visual_xyz, comp.visual_rpy, method="solidworks")
+        if volume is not None and solid is not None:
+            info = scale_to_density(solid, volume, d, "solidworks_volume")
+    # 3. Mesh estimate
     if info is None and comp.mesh_file and mesh_dir:
-        # per-link density: the part's SolidWorks material wins over the
-        # global default (config `density:` still overrides everything via
-        # the caller)
-        d = (getattr(comp, "density", None)
-             or (density if density is not None else DEFAULT_DENSITY))
         info = link_inertial(
             package_path(mesh_dir, comp.mesh_file),
             comp.visual_xyz, comp.visual_rpy, density=d)
     if info is None:
         info = _PLACEHOLDER_INERTIAL
-    # 4. per-link target mass: rescale whatever inertial we derived (SW-native,
+    # 5. per-link target mass: rescale whatever inertial we derived (SW-native,
     # mesh, or placeholder) to the exact requested weight -- see the `masses:`
     # override applied in model.build.  Mass and the full tensor scale together;
     # the com is unchanged (skrobot.utils.inertia.rescale_inertial_to_mass).
@@ -172,12 +188,13 @@ def _inertial_xml(comp, mesh_dir, density):
 def _report_inertia(methods):
     """Print a one-line summary of how each link's inertia was obtained, so any
     approximation (non-watertight mesh / placeholder) is visible rather than
-    silent.  ``solidworks`` (exact CAD value), ``sw2urdf`` (the add-in's own
-    payload value) and ``mesh`` (watertight volume integral) are exact;
+    silent.  ``solidworks`` (exact CAD value), ``solidworks_volume`` (a
+    density override times the CAD solid's volume), ``sw2urdf`` (the add-in's
+    own payload value) and ``mesh`` (watertight volume integral) are exact;
     ``hull``/``bbox``/``placeholder`` are approximations."""
     if not methods:
         return
-    _EXACT = ("solidworks", "sw2urdf", "mesh")
+    _EXACT = ("solidworks", "solidworks_volume", "sw2urdf", "mesh")
     exact = {k: v for k, v in methods.items() if k in _EXACT}
     approx = {k: v for k, v in methods.items() if k not in _EXACT}
     msg = "      inertia: " + (", ".join(f"{v} from {k}"
