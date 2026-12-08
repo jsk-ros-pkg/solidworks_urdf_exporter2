@@ -79,12 +79,10 @@ try {
     const { _tintLink } = await import('/frames.js');
     const palette = () => {
       const values = [];
-      viewer.robot.links.body.traverse(node => {
-        if (node.isMesh && node.parent?.isURDFVisual && node.parent.name === 'palette') {
-          values.push(...[node.material].flat().map(material => material.color.getHexString()));
-        } else if (node.isMesh && node.parent?.parent?.name === 'palette') {
-          values.push(...[node.material].flat().map(material => material.color.getHexString()));
-        }
+      const visual = viewer.robot.links.body.children.find(node => node.name === 'palette');
+      visual.traverse(node => {
+        if (!node.isMesh) return;
+        values.push(...[node.material].flat().map(material => material.color.getHexString()));
       });
       return values.sort();
     };
