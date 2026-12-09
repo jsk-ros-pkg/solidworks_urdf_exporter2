@@ -3302,6 +3302,12 @@ def _set_mimic_yaml(txt, child, master, multiplier, offset, clear, poly=None):
                 block.append(f"{key_ind}  poly: [{pj}]")
             ti = next((i for i, x in enumerate(cleaned)
                        if re.match(r"^\s*type:", x)), len(cleaned) - 1)
+            # keep the row's lower/upper pair right under type:, with the
+            # mimic block after it
+            lim_re = re.compile(r"^" + re.escape(key_ind)
+                                + r"(?:lower|upper)\s*:")
+            while ti + 1 < len(cleaned) and lim_re.match(cleaned[ti + 1]):
+                ti += 1
             cleaned = cleaned[:ti + 1] + block + cleaned[ti + 1:]
         lines[s:end] = cleaned
         return "\n".join(lines), True
@@ -4640,23 +4646,41 @@ def _run_auto_limits(pkg_dir, urdf_rel, step_deg, max_deg,
 def _set_joint_limit(txt, child, lower, upper, continuous):
     """Edit one joint block in joints.yaml (matched by CHILD), preserving the
     inline ``# mates: ...`` comment.  continuous → set type + drop limits;
-    else keep the type and write/replace lower/upper.  Returns (text, n)."""
-    import re
-    pat = re.compile(
-        r"(- parent:\s*\S+\n)(\s*)child:(\s*)" + re.escape(child) +
-        r"\s*\n(\s*)type:(\s*)(\S+)([^\n]*)\n"
-        r"((?:[ \t]*(?:lower|upper):[^\n]*\n)*)")
+    else keep the type and write/replace lower/upper.  Returns (text, n).
 
-    def repl(m):
-        parent_l, ci, cs, ti, ts, typ, comment, _existing = m.groups()
-        if continuous:
-            return (f"{parent_l}{ci}child:{cs}{child}\n"
-                    f"{ti}type:{ts}continuous{comment}\n")
-        return (f"{parent_l}{ci}child:{cs}{child}\n"
-                f"{ti}type:{ts}{typ}{comment}\n"
-                f"{ti}lower: {lower:.5f}\n{ti}upper: {upper:.5f}\n")
-
-    return pat.subn(repl, txt)
+    Every ``lower:`` / ``upper:`` key of the entry is removed wherever it sits
+    in the row (e.g. below a ``mimic:`` block), not only the lines directly
+    under ``type:``: YAML keeps the last of a repeated key, so a stale pair
+    left further down would win on the next build.  The new pair goes
+    directly under ``type:``."""
+    lines = txt.split("\n")
+    span = _yaml_entry_span(lines, child)
+    if span is None:
+        return txt, 0
+    s, end = span
+    entry = lines[s:end]
+    type_re = re.compile(r"^(\s*)type:(\s*)(\S+)(.*)$")
+    type_i = next((i for i, x in enumerate(entry) if type_re.match(x)), None)
+    if type_i is None:
+        return txt, 0
+    ti, ts, typ, comment = type_re.match(entry[type_i]).groups()
+    # only the row's own keys (same indent as type:), never nested ones
+    limit_re = re.compile(r"^" + re.escape(ti) + r"(?:lower|upper)\s*:")
+    new_entry = []
+    for i, x in enumerate(entry):
+        if i == type_i:
+            if continuous:
+                new_entry.append(f"{ti}type:{ts}continuous{comment}")
+            else:
+                new_entry.append(x)
+                new_entry.append(f"{ti}lower: {lower:.5f}")
+                new_entry.append(f"{ti}upper: {upper:.5f}")
+            continue
+        if limit_re.match(x):
+            continue
+        new_entry.append(x)
+    lines[s:end] = new_entry
+    return "\n".join(lines), 1
 
 
 class _Handler(http.server.BaseHTTPRequestHandler):
