@@ -197,36 +197,76 @@ def _servo_chain_graph():
                       subassemblies={servo_path: servo, module_path: module})
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    "#413 closed unfixed: a variant keeping horn-first servo modules whole "
-    "freezes the last module's servo (2 revolute joints instead of 3) "
-    "without an error"))
-def test_issue_413_horn_first_modules_keep_every_servo_joint(tmp_path):
-    from sw2robot.exporter.variant import VariantError
+def _masses(path):
+    """Return ``{link: mass}`` of a URDF.
 
+    Parameters
+    ----------
+    path : pathlib.Path
+        URDF file.
+
+    Returns
+    -------
+    dict
+        Link name to its ``<inertial>`` mass (kg).
+    """
+    root = ET.parse(path).getroot()
+    return {x.get("name"): float(x.find("inertial/mass").get("value"))
+            for x in root.findall("link")
+            if x.find("inertial/mass") is not None}
+
+
+SERVO_JOINTS = [f"mod_{k}__servo_1__horn_1__mod_{k}__servo_1__case_1"
+                for k in (1, 2, 3)]
+
+
+@pytest.mark.parametrize("pin", [False, True], ids=["detected", "pinned"])
+def test_issue_413_horn_first_modules_keep_every_servo_joint(tmp_path, pin):
+    """Each module turns on its own servo, holding its own case and
+    bracket; its horn stays with the part it is bolted to.  Pinning the last
+    module's own servo as its joint (step 4) gives the same robot."""
     pkg = tmp_path / "servo_chain"
     pkg.mkdir()
     _servo_chain_graph().save(str(pkg / "graph.json"))
+    variant = {"default": "no_expand"}
+    if pin:
+        variant["links"] = {"mod_3": {"joint": {"source": SERVO_JOINTS[2]}}}
     config = pkg / "arm.joints.yaml"
-    config.write_text(yaml.safe_dump({
-        "base": "base-1",
-        "variants": {"modules": {"default": "no_expand"}}}))
+    config.write_text(yaml.safe_dump({"base": "base-1",
+                                      "variants": {"modules": variant}}))
 
     build(str(pkg), config_path=str(config), check_geometry=False)
     normal = _revolute(pkg / "urdf" / "arm.urdf")
-    assert sorted(normal) == [
-        f"mod_{k}__servo_1__horn_1__mod_{k}__servo_1__case_1"
-        for k in (1, 2, 3)]
-    try:
-        build(str(pkg), config_path=str(config), check_geometry=False,
-              variant="modules")
-    except VariantError:
-        return              # an explicit refusal is an accepted outcome
+    assert sorted(normal) == SERVO_JOINTS
+    build(str(pkg), config_path=str(config), check_geometry=False,
+          variant="modules")
     modules = _revolute(pkg / "urdf" / "arm_modules.urdf")
-    # the same servo joints, each one into its own module's link
-    assert sorted(modules) == sorted(normal)
-    assert {child for _parent, child in modules.values()} == {
-        "mod_1", "mod_2", "mod_3"}
+    assert modules == {
+        SERVO_JOINTS[0]: ("base_link", "mod_1"),
+        SERVO_JOINTS[1]: ("mod_1", "mod_2"),
+        SERVO_JOINTS[2]: ("mod_2", "mod_3")}
+    # every part weighs 0.05 kg: a module link is its own case and bracket,
+    # plus the next module's horn bolted to that bracket; the base holds
+    # the first horn
+    assert _masses(pkg / "urdf" / "arm_modules.urdf") == pytest.approx({
+        "base_link": 0.10, "mod_1": 0.15, "mod_2": 0.15, "mod_3": 0.10})
+    # and each module link moves as its servo case does in the normal robot
+    from skrobot.assembly.module_assembly import RobotAssembly
+
+    n_root = ET.parse(pkg / "urdf" / "arm.urdf").getroot()
+    v_root = ET.parse(pkg / "urdf" / "arm_modules.urdf").getroot()
+    q = dict(zip(SERVO_JOINTS, (0.4, -0.7, 1.1)))
+    tn0 = RobotAssembly._link_transforms(n_root, {})
+    tv0 = RobotAssembly._link_transforms(v_root, {})
+    tn = RobotAssembly._link_transforms(n_root, q)
+    tv = RobotAssembly._link_transforms(v_root, q)
+    for k in (1, 2, 3):
+        case = f"mod_{k}__servo_1__case_1"
+        np.testing.assert_allclose(
+            tv[f"mod_{k}"] @ np.linalg.inv(tv0[f"mod_{k}"]),
+            tn[case] @ np.linalg.inv(tn0[case]), atol=1e-9)
+
+
 
 
 # ---------------------------------------------------------------------- #400
