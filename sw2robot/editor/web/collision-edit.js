@@ -408,20 +408,20 @@ function primEditorHtml(p) {
     `<div class="cl-row cl-array">${t('coll.array')} ` +
       sel('cl-akind', [['line', t('coll.arrayLine')], ['arc', t('coll.arrayArc')]],
           a.kind) +
-      ` ×<input type="number" min="2" step="1" class="cl-in cl-acount" ` +
+      ` ×<input type="number" min="2" step="1" class="cl-in cl-aval cl-acount" ` +
       `value="${a.count}"></div>` +
     (a.kind === 'line'
       ? `<div class="cl-row">${t('coll.arrayEnd')} ` +
         a.offsetMm.map((v, i) => `<input type="number" step="any" ` +
-          `class="cl-in cl-aoff${i}" value="${v}">`).join('') + ' mm</div>'
+          `class="cl-in cl-aval cl-aoff${i}" value="${v}">`).join('') + ' mm</div>'
       : `<div class="cl-row">${t('coll.arcPoint')} ` +
         a.pointMm.map((v, i) => `<input type="number" step="any" ` +
-          `class="cl-in cl-apt${i}" value="${v}">`).join('') + ' mm</div>' +
+          `class="cl-in cl-aval cl-apt${i}" value="${v}">`).join('') + ' mm</div>' +
         `<div class="cl-row">${t('coll.arcAxis')} ` +
         a.axis.map((v, i) => `<input type="number" step="any" ` +
-          `class="cl-in cl-aax${i}" value="${v}">`).join('') +
+          `class="cl-in cl-aval cl-aax${i}" value="${v}">`).join('') +
         ` ${t('coll.arcAngle')} <input type="number" step="any" ` +
-          `class="cl-in cl-aang" value="${a.angleDeg}">°</div>`) +
+          `class="cl-in cl-aval cl-aang" value="${a.angleDeg}">°</div>`) +
     `<div class="cl-row">${btn('cl-amake', t('coll.arrayMake'))}</div>` +
     `</div>`;
 }
@@ -681,6 +681,10 @@ function wirePanel(el) {
       a.angleDeg = v('cl-aang') || 0;
     }
   };
+  // keep each typed value in collState.array at once: the panel is rebuilt
+  // from it whenever a save or rebuild lands, which would otherwise put the
+  // fields back to their last stored values before "make" is pressed
+  on('cl-aval', 'change', arrayRead);
   on('cl-akind', 'change', e => { arrayRead(); a.kind = e.target.value; renderPanel(); });
   on('cl-amake', 'click', () => {
     arrayRead();

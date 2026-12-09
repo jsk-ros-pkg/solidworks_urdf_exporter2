@@ -146,6 +146,14 @@ try {
   // --- copy it along a line -------------------------------------------------
   await setValue('#li_coll .cl-acount', 3);
   await setValue('#li_coll .cl-aoff1', 10);
+  // a save or rebuild landing now rebuilds the panel; deselecting and
+  // reselecting does the same on demand: the typed values must survive it
+  await click('#li_coll .cl-pick');
+  await click('#li_coll .cl-pick');
+  await page.waitForSelector('#li_coll .cl-acount', { timeout: 10000 });
+  const kept = await page.evaluate(() => ['.cl-acount', '.cl-aoff1']
+    .map(c => document.querySelector('#li_coll ' + c).value));
+  check('array fields survive a panel rebuild', kept.join() === '3,10', kept.join());
   await click('#li_coll .cl-amake');
   check('line array adds two copies', await waitFor(async () =>
     (await entry())?.primitives?.length === 3));

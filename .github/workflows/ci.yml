@@ -225,6 +225,8 @@ jobs:
           # headless WebGL needs SwiftShader (three.js); the minimal bundled
           # fixture has no movable joints, so run the smoke subset.
           CHROME_ARGS: '--no-sandbox,--disable-setuid-sandbox,--enable-unsafe-swiftshader,--use-gl=angle,--use-angle=swiftshader'
+          E2E_DIAG_DIR: ${{ runner.temp }}/e2e-diag
+          NODE_OPTIONS: --import ./diag.mjs
           E2E_SMOKE: '1'
         run: node run.mjs http://localhost:8090
 
@@ -254,6 +256,8 @@ jobs:
         env:
           CHROME_PATH: ${{ steps.chrome.outputs.chrome-path }}
           CHROME_ARGS: '--no-sandbox,--disable-setuid-sandbox,--enable-unsafe-swiftshader,--use-gl=angle,--use-angle=swiftshader'
+          E2E_DIAG_DIR: ${{ runner.temp }}/e2e-diag
+          NODE_OPTIONS: --import ./diag.mjs
         run: node verify_subassembly_ui.mjs http://localhost:8093
 
       - name: Server log (on failure)
@@ -261,6 +265,14 @@ jobs:
         run: |
           cat server.log
           cat server-jefy.log 2>/dev/null || true
+
+      - name: Upload e2e screenshots and console logs (on failure)
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-diag
+          path: ${{ runner.temp }}/e2e-diag/
+          if-no-files-found: ignore
 
   # Split out of the e2e job so the two run side by side (~1 min each instead
   # of ~2 min in a row).  Same fixture, server, Chrome and flags as e2e.
@@ -330,6 +342,8 @@ jobs:
         env:
           CHROME_PATH: ${{ steps.chrome.outputs.chrome-path }}
           CHROME_ARGS: '--no-sandbox,--disable-setuid-sandbox,--enable-unsafe-swiftshader,--use-gl=angle,--use-angle=swiftshader'
+          E2E_DIAG_DIR: ${{ runner.temp }}/e2e-diag
+          NODE_OPTIONS: --import ./diag.mjs
         run: |
           node verify_frameonly.mjs http://localhost:8090
           node verify_logexport.mjs http://localhost:8090
@@ -348,6 +362,14 @@ jobs:
       - name: Server log (on failure)
         if: failure()
         run: cat server.log
+
+      - name: Upload e2e screenshots and console logs (on failure)
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-focused-diag
+          path: ${{ runner.temp }}/e2e-diag/
+          if-no-files-found: ignore
 
   e2e-urdf:
     name: web e2e -- URDF-input mode (puppeteer)
@@ -403,11 +425,21 @@ jobs:
         env:
           CHROME_PATH: ${{ steps.chrome.outputs.chrome-path }}
           CHROME_ARGS: '--no-sandbox,--disable-setuid-sandbox,--enable-unsafe-swiftshader,--use-gl=angle,--use-angle=swiftshader'
+          E2E_DIAG_DIR: ${{ runner.temp }}/e2e-diag
+          NODE_OPTIONS: --import ./diag.mjs
         run: node verify_inertial.mjs http://localhost:8099
 
       - name: Server log (on failure)
         if: failure()
         run: cat server.log
+
+      - name: Upload e2e screenshots and console logs (on failure)
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-urdf-diag
+          path: ${{ runner.temp }}/e2e-diag/
+          if-no-files-found: ignore
 
   # ----- the exported ROS packages must BUILD as real catkin / colcon packages,
   # not just have the right files.  sw2robot needs Python >=3.12 but the ROS
