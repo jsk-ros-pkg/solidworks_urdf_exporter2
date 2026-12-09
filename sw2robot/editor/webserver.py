@@ -3063,14 +3063,57 @@ def _negate_scalar(text):
 def _flip_joint_in_yaml(txt, child, joint_names):
     """Toggle ``flip_axis`` on the joints.yaml entry whose child is ``child``
     and convert what that file stores in the joint's + sense, so the next
-    build reproduces what :func:`_flip_axis_in_urdf` does to the served URDF:
-    ``lower``/``upper`` swapped and negated, the joint's own ``mimic``
-    multiplier / offset / poly negated, and the ``mimic`` of every joint that
-    follows it re-signed (multiplier negated; ``poly`` coefficient of x^k
-    times (-1)^k).  ``joint_names`` are the names a follower may use for this
-    joint.  Self-inverse.  Returns ``(new_txt, applied)``; raises ValueError
-    on a ``mimic`` written in flow style, which this line-based edit cannot
-    convert."""
+    build reproduces what :func:`_flip_axis_in_urdf` does to the served URDF
+    (see :func:`_reverse_joint_sense_in_yaml`).  Self-inverse.  Returns
+    ``(new_txt, applied)``; raises ValueError on a ``mimic`` written in flow
+    style, which this line-based edit cannot convert."""
+    txt, applied = _reverse_joint_sense_in_yaml(txt, child, joint_names)
+    if not applied:
+        return txt, False
+    lines = txt.split("\n")
+    s, end = _yaml_entry_span(lines, child)
+    # flip_axis: drop it when present, else add it as the entry's last key
+    fi = next((i for i in range(s, end)
+               if re.match(r"^\s*flip_axis:", lines[i])), None)
+    if fi is not None:
+        del lines[fi]
+    else:
+        ci = next(i for i in range(s, end)
+                  if re.match(r"^\s*child:", lines[i]))
+        ind = lines[ci][:len(lines[ci]) - len(lines[ci].lstrip())]
+        last = max(i for i in range(s, end) if lines[i].strip())
+        lines.insert(last + 1, f"{ind}flip_axis: true")
+    return "\n".join(lines), True
+
+
+def _reverse_joint_sense_in_yaml(txt, child, joint_names):
+    """Rewrite what joints.yaml stores in a joint's + sense for ``-q``.
+
+    For the entry whose child is ``child``: ``lower``/``upper`` swapped and
+    negated, the joint's own ``mimic`` multiplier / offset / poly negated,
+    and the ``mimic`` of every joint that follows it re-signed (multiplier
+    negated; ``poly`` coefficient of x^k times (-1)^k).  Self-inverse.
+
+    Parameters
+    ----------
+    txt : str
+        The joints.yaml text.
+    child : str
+        The ``child:`` of the entry to convert.
+    joint_names : set of str
+        The names a follower's ``mimic: joint:`` may use for this joint.
+
+    Returns
+    -------
+    tuple of (str, bool)
+        The new text and whether the entry was found.
+
+    Raises
+    ------
+    ValueError
+        On a ``mimic`` written in flow style, which this line-based edit
+        cannot convert.
+    """
     import yaml as _yaml
     lines = txt.split("\n")
     span = _yaml_entry_span(lines, child)
@@ -3132,17 +3175,6 @@ def _flip_joint_in_yaml(txt, child, joint_names):
             lines[i] = (f"{m.group(1)}{other}:{m.group(3)}"
                         f"{_negate_scalar(m.group(4))}{m.group(5)}")
     edit_mimic(s, end, follower_of_flipped=False)
-    # flip_axis: drop it when present, else add it as the entry's last key
-    fi = next((i for i in range(s, end)
-               if re.match(r"^\s*flip_axis:", lines[i])), None)
-    if fi is not None:
-        del lines[fi]
-    else:
-        ci = next(i for i in range(s, end)
-                  if re.match(r"^\s*child:", lines[i]))
-        ind = lines[ci][:len(lines[ci]) - len(lines[ci].lstrip())]
-        last = max(i for i in range(s, end) if lines[i].strip())
-        lines.insert(last + 1, f"{ind}flip_axis: true")
     # followers of this joint
     names = {n for n in joint_names if n}
     for entry in cfg.get("joints") or []:
@@ -3179,6 +3211,86 @@ def _flip_in_package_yaml(yml_txt, urdf_txt, joint_name, pkg_dir=None):
         raise ValueError(f"'{joint_name}' has no joints.yaml entry (child "
                          f"'{child}'), so its flip could not be saved")
     return new_txt
+
+
+def _keep_rerooted_joint_motion(graph_path, before_txt, after_txt, path):
+    """Keep the motion of each joint a re-root turned around.
+
+    Swapping a row's ``parent:`` and ``child:`` makes its value move the old
+    parent relative to the old child.  When the build keeps the joint's axis
+    direction for the reversed pair (a mate axis, an ``axis_dir``), the same
+    value then turns the other way, so the row's range and mimic are
+    converted to ``-q`` (see :func:`_reverse_joint_sense_in_yaml`).  When
+    the build negates the axis itself (a limit mate's axis is oriented for
+    the child), the motion is already the same and the row is left alone.
+    Which one applies is read from the models built from both texts: the
+    joints' axis directions in the assembly frame.  A follower's ``mimic:``
+    master, a joint key (``parent__child``), is pointed at the reversed
+    joint's new key.
+
+    Parameters
+    ----------
+    graph_path : str
+        The package's graph.json.
+    before_txt, after_txt : str
+        The joints.yaml text before and after the re-root.
+    path : list of tuple of str
+        The re-rooted rows, as their original ``(parent, child)``.
+
+    Returns
+    -------
+    tuple of (str, list of str)
+        ``after_txt`` with the converted rows, and the URDF names of the
+        joints whose range and mimic were converted.
+
+    Raises
+    ------
+    ValueError
+        On a ``mimic`` the conversion cannot edit (flow style).
+    """
+    import contextlib
+    import io as _sio
+
+    import numpy as np
+    import yaml as _yaml
+
+    from sw2robot.exporter.model import build_model
+    from sw2robot.exporter.state import GraphState
+
+    movable = ("revolute", "continuous", "prismatic")
+    models = []
+    for txt in (before_txt, after_txt):
+        cfg = _yaml.safe_load(txt) or {}
+        with contextlib.redirect_stdout(_sio.StringIO()):  # model log
+            models.append(build_model(GraphState.load(graph_path), config=cfg))
+    before, after = models
+    link_of = {}
+    for c in before.components:
+        link_of[c.name] = c.link_name
+        link_of[c.link_name] = c.link_name
+    joints_before = {(j.parent, j.child): j for j in before.joints}
+    joints_after = {(j.parent, j.child): j for j in after.joints}
+    display = (_yaml.safe_load(before_txt) or {}).get("joint_names") or {}
+    reversed_names = []
+    for parent, child in path:
+        lp, lc = link_of.get(parent), link_of.get(child)
+        jb = joints_before.get((lp, lc))
+        ja = joints_after.get((lc, lp))
+        if (jb is None or ja is None or jb.jtype not in movable
+                or ja.jtype not in movable or jb.sw_axis_dir is None
+                or ja.sw_axis_dir is None):
+            continue                  # no motion to keep, or none left
+        names = {n for n in (jb.name, display.get(jb.name)) if n}
+        if float(np.dot(jb.sw_axis_dir, ja.sw_axis_dir)) > 0.0:
+            # same axis for the reversed pair: q now runs the other way
+            after_txt, applied = _reverse_joint_sense_in_yaml(
+                after_txt, parent, names)
+            if applied:
+                reversed_names.append(display.get(jb.name) or jb.name)
+        # the joint key is parent__child, so a follower's master moves too
+        after_txt, _n = _repoint_mimic_masters(
+            after_txt, {n: ja.name for n in names if n != ja.name})
+    return after_txt, reversed_names
 
 
 def _mimic_master_keys(yml_txt):
@@ -6024,6 +6136,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                         {"error": "joints.yaml not found"}, 400)
                 with open(yml, encoding="utf-8") as f:
                     txt = f.read()
+                before_txt = txt
                 # a renamed link comes back as its display name -> component
                 inv = _link_names_inverse(txt, cls.pkg_dir, joint_entries=True)
                 new_root = inv.get(new_root, new_root)
@@ -6069,12 +6182,19 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 # component's own frame (undo restores the whole yaml)
                 txt = re.sub(r"(?m)^root_(rpy|xyz|z_offset):.*$\n?", "", txt)
                 dropped = []
+                ranges_reversed = []
                 if _cad_mode(cls.pkg_dir):
                     from sw2robot.exporter.state import GraphState
 
+                    graph_path = os.path.join(cls.pkg_dir, "graph.json")
                     txt, dropped = _drop_root_variant_settings(
-                        txt, GraphState.load(
-                            os.path.join(cls.pkg_dir, "graph.json")))
+                        txt, GraphState.load(graph_path))
+                    # a reversed row must allow the same relative motion
+                    try:
+                        txt, ranges_reversed = _keep_rerooted_joint_motion(
+                            graph_path, before_txt, txt, path)
+                    except ValueError as e:
+                        return self._send_json({"error": str(e)}, 400)
                 _snapshot(cls.pkg_dir, yml, f"re-root to {new_root}")
                 with open(yml, "w", encoding="utf-8") as f:
                     f.write(txt)
@@ -6086,11 +6206,16 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                         {"error": f"rebuild failed: {e}"}, 500)
                 print(f"[sw2robot.web] set_base: {new_root} "
                       f"({flips} edges re-rooted)")
+                if ranges_reversed:
+                    print("[sw2robot.web] set_base: range and mimic turned "
+                          "around to keep the motion of: "
+                          + ", ".join(ranges_reversed))
                 if dropped:
                     print("[sw2robot.web] set_base: dropped the parent/joint "
                           "settings of variant root links: "
                           + ", ".join(dropped))
                 return self._send_json({"base": new_root, "flipped": flips,
+                                        "ranges_reversed": ranges_reversed,
                                         "variant_root_settings_dropped":
                                         dropped})
             if parsed.path == "/api/set_root_pose":
