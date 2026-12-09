@@ -87,8 +87,8 @@ _COAXIAL_PARALLEL = 0.999
 _ROTARY = ("revolute", "continuous")
 _LIMITED = ("revolute", "prismatic")
 
-# the joint config's per-link settings, keyed by a link's name or its
-# SolidWorks name (model.apply_link_overrides, collision, ros_export)
+# the joint config's per-link settings, each key resolved to one link by
+# linkref.LinkIndex (model.apply_link_overrides, collision, ros_export)
 LINK_SETTING_KEYS = ("densities", "masses", "mass_only", "frame_only",
                      "collision", "colors", "materials")
 # those a variant link's own name answers to as well (pbr.part_keys)
@@ -879,32 +879,32 @@ def _check_link_settings(plan, model, graph, config, normal_model=None):
         matches no link of the expanded model.  Default: the normal build of
         ``graph`` with ``config``.
     """
-    names = {c.link_name for c in model.components} \
-        | {c.name for c in model.components}
+    from .linkref import model_index
+
+    link_names = config.get("link_names") if isinstance(config, dict) else None
+    index = model_index(model, link_names)
     pending = []
     for key in LINK_SETTING_KEYS:
         entries = _setting_names(config, key)
-        own = names | set(plan.groups) if key in VARIANT_LINK_SETTING_KEYS \
-            else names
-        pending.extend((key, k, set(entries)) for k in entries
-                       if k not in own)
+        own = set(plan.groups) if key in VARIANT_LINK_SETTING_KEYS else set()
+        found = {k: index.match(k).key for k in entries}
+        keys = {v for v in found.values() if v is not None}
+        pending.extend((key, k, keys) for k in entries
+                       if found[k] is None and k not in own)
     if not pending:
         return
     normal = (normal_model() if normal_model is not None
               else quiet_normal_model(graph, config))
-    by_name = {}
-    for c in normal.components:
-        by_name.setdefault(c.link_name, c)
-        by_name.setdefault(c.name, c)
+    normal_index = model_index(normal, link_names)
+    by_key = {c.link_name: c for c in normal.components}
     for key, k, entries in pending:
-        comp = by_name.get(k)
+        comp = by_key.get(normal_index.match(k).key)
         if comp is None:
             continue                    # no link of the normal build either
         prefix = comp.name + "/"
         parts = [c for c in model.components if c.name.startswith(prefix)
                  and getattr(c, "mirrored_from", None) is None]
-        if parts and all(c.link_name in entries or c.name in entries
-                         for c in parts):
+        if parts and all(c.link_name in entries for c in parts):
             continue                    # the variant's parts are set one by one
         if parts:
             shown = ", ".join(c.link_name for c in parts[:_PARTS_SHOWN])
@@ -912,7 +912,7 @@ def _check_link_settings(plan, model, graph, config, normal_model=None):
             if more > 0:
                 shown += f", ... ({more} more)"
             missing = [c.link_name for c in parts
-                       if c.link_name not in entries and c.name not in entries]
+                       if c.link_name not in entries]
             message = (
                 f"{key}: {k!r} names a link the normal build folds (CAD "
                 f"sub-assembly {comp.name!r} kept whole as one link); this "
@@ -1714,7 +1714,8 @@ def variant_gz_sensors(entries, normal, expanded, plan, model,
     ----------
     entries : list of dict
         The ``gazebo_sensors:`` entries; their ``link`` is a URDF link name
-        of the normal build.
+        of the normal build, or another name of the link
+        (:class:`~.linkref.LinkIndex`).
     normal : RobotModel
         The normal build's model (where the sensor links are).
     expanded : RobotModel
@@ -1736,24 +1737,27 @@ def variant_gz_sensors(entries, normal, expanded, plan, model,
         For a sensor whose link the variant splits over several links, or a
         contact sensor whose link has no collision left to report.
     """
-    from .model import canonical_link_key, legacy_link_aliases
+    from .linkref import model_index
     from .urdf_writer import emitted_link_names
 
     if not entries:
         return []
-    source = {v: k for k, v in
-              emitted_link_names(normal, link_overrides).items()}
+    normal_index = model_index(normal, link_overrides)
+    source = {v: k for k, v in normal_index.outputs().items()}
     variant_names = emitted_link_names(model, link_overrides)
     normal_comps = {c.link_name: c for c in normal.components}
-    aliases = legacy_link_aliases(normal.components)
     normal_frames = link_frames(normal)
     out = []
     for entry in entries:
         entry = dict(entry)
         ref = str(entry.get("link"))
         link = source.get(ref)
-        if link is None and ref in aliases:
-            link = canonical_link_key(ref, aliases)
+        if link is None:
+            # a link's key or another name of it; place_sensor_frames
+            # reports one that names no single link
+            link = normal_index.match(ref).key
+            if link in normal_comps:
+                entry["link"] = normal_index.entries[link].output
         if link not in normal_comps:
             out.append(entry)           # a frame link, or not the model's
             continue
@@ -1829,15 +1833,21 @@ def variant_ports(expanded, plan, config, normal_model):
     VariantError
         For a port whose link the variant splits over several links.
     """
+    from .linkref import model_index
     from .model import Port
 
-    entries = config.get("ports") if isinstance(config, dict) else None
-    names = {c.link_name for c in expanded.components} \
-        | {c.name for c in expanded.components}
+    cfg = config if isinstance(config, dict) else {}
+    entries = cfg.get("ports")
+    if not entries:
+        return list(expanded.ports)
+    # a parent the expanded model resolves to one of its links (as
+    # resolve_ports does) is that link's; anything else, a substring
+    # included, is resolved in the normal build
+    index = model_index(expanded, cfg.get("link_names"))
     folded = []
-    for i, p in enumerate(entries or []):
+    for i, p in enumerate(entries):
         ref = p.get("parent") or p.get("link")
-        if ref and ref not in names:
+        if ref and index.match(ref).key is None:
             # the port's name as resolve_ports gives it
             folded.append(p.get("name") or ("dummy_link" if i == 0
                                             else f"dummy_link{i + 1}"))

@@ -533,12 +533,32 @@ convert the package with scikit-robot's `urdf_to_usd` instead (it binds a
 as expected); add a dome light with an HDRI before judging the metals.
 three.js and trimesh read the glb materials directly.
 
-A `colors:` / `materials:` entry is keyed by the link's component name (the
-`key=` on its `<!-- sw2robot ... -->` comment, unchanged by `link_names:`),
-which is what the editor writes. Its SolidWorks name works too; its URDF name
-(a rename, `base_link`) or the name of a mesh only that link uses works with a
-note naming the key to use. A mesh several links share (instances of one part)
-names none of them: the build warns and applies the entry nowhere.
+**Naming a link in the joint config.** Every per-link entry names its link
+the same way: `colors:`, `materials:`, `densities:`, `masses:`, `mass_only:`,
+`frame_only:`, `mass_reviewed:`, `collision:`, a port's `parent:`, a
+`mirror_limbs:` entry's `root:` / `attach_to:` and a `gazebo_sensors:`
+entry's `link:`. The canonical name is the link's component key (the `key=`
+on its `<!-- sw2robot ... -->` comment, unchanged by `link_names:`), which is
+what the editor writes. A name resolves in this order:
+
+1. the key;
+2. the part's SolidWorks name (`arm-2`);
+3. an old ASCII-only key of a non-ASCII part, with a note;
+4. the link's URDF name, as the writer emits it (`base_link` for the root, a
+   `link_names:` rename after sanitising, a `_2` suffix after a clash), with
+   a note naming the key to use;
+5. the name of a mesh only that link uses, with a note.
+
+A key wins over another link's URDF name. A mesh several links share
+(instances of one part) and a part inside a sub-assembly the build keeps
+whole name no single link: the build warns and applies the entry nowhere.
+There is no partial-name matching, with two exceptions. The selectors
+`base:`, `exclude:`, `expand:` and `no_expand:` keep matching part of a name.
+A port `parent:` that names no link but is part of a link's name still lands
+on the first such link for now, with a warning naming the key to write; this
+will stop working in a later release. A `gazebo_sensors:` `link:` is the URDF
+link name, so a URDF name wins there; any other name of the link is replaced
+by its URDF name.
 
 **Build variants: sub-assemblies as single links.** A robot assembled from
 CAD modules (a servo with its bracket, a leg) is often wanted twice: once with
@@ -643,8 +663,9 @@ too; list its parts under `actuators:` to keep it.
 CAD mesh as its `<visual>`, and simulators reduce that mesh to its convex
 hull — so the concave features a robot relies on (the inner arc of a hook it
 hangs from, a slot, a cradle) are filled in. The joint config's `collision:`
-mapping sets each link's collision apart from its visual. Keys are component
-link names (or SolidWorks names, as for `densities:`); the entry is validated
+mapping sets each link's collision apart from its visual. Keys name a link
+as every per-link entry does (see *Naming a link in the joint config*); the
+entry is validated
 when the config is read and unknown keys are an error:
 
 ```yaml
