@@ -102,6 +102,7 @@ _PRELOAD_MODULES = (
     "sw2robot.exporter.export",
     "sw2robot.exporter.geometry",
     "sw2robot.exporter.jointcfg",
+    "sw2robot.exporter.jointsdoc",
     "sw2robot.exporter.limb_mirror",
     "sw2robot.exporter.mjcf_export",
     "sw2robot.exporter.model",
@@ -3429,12 +3430,12 @@ def _set_mimic_yaml(txt, child, master, multiplier, offset, clear, poly=None):
 
 
 def _yaml_scalar(s):
-    """Render ``s`` as a yaml plain scalar, single-quoting it when it carries
-    characters (spaces, ``:`` ...) that would otherwise break a plain scalar."""
-    s = str(s)
-    if s and re.match(r"^[A-Za-z0-9_./-]+$", s):
-        return s
-    return "'" + s.replace("'", "''") + "'"
+    """Render ``s`` as a yaml string scalar, single-quoting it when a plain
+    scalar would break or read back as something else (see
+    :func:`sw2robot.exporter.jointsdoc.yaml_scalar`)."""
+    from sw2robot.exporter.jointsdoc import yaml_scalar
+
+    return yaml_scalar(s)
 
 
 def _append_yaml_list_item(txt, listkey, item_lines):
