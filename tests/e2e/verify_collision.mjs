@@ -131,12 +131,21 @@ try {
     return p && Math.abs(p.xyz[2] - 0.003) < 1e-9 && Math.abs(field - 3) < 1e-6;
   }), JSON.stringify((await entry())?.primitives?.[0]?.xyz));
   await setValue('#li_coll .cl-xyz2', 0);
-  await waitFor(async () => (await entry())?.primitives?.[0]?.xyz?.[2] === 0);
+  check('the field puts it back', await waitFor(async () =>
+    (await entry())?.primitives?.[0]?.xyz?.[2] === 0));
   await shot('01_primitive_selected');
 
   // --- the rebuilt URDF carries it -----------------------------------------
-  const xml = await linkXml();
-  const col = xml.match(/<collision name="cylinder_0">[\s\S]*?<\/collision>/)?.[0] ?? '';
+  // joints.yaml is saved first and the URDF is rebuilt after it, so the URDF
+  // read right after the save can still be the drag's; wait for the rebuild
+  // to land, and judge the URDF it leaves
+  const cylinder = s => s.match(/<collision name="cylinder_0">[\s\S]*?<\/collision>/)?.[0] ?? '';
+  let xml = '';
+  await waitFor(async () => {
+    xml = await linkXml();
+    return /<origin xyz="0.012 0 0" /.test(cylinder(xml));
+  });
+  const col = cylinder(xml);
   check('URDF: collision is the cylinder, not the CAD mesh',
         /<cylinder radius="0.004" length="0.02"/.test(col)
         && !/<collision>[\s\S]*?<mesh/.test(xml), col.replace(/\s+/g, ' '));
