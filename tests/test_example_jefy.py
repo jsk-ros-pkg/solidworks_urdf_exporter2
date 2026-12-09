@@ -176,17 +176,82 @@ def test_sensor_frame_links_hang_from_the_right_link(sensor_packages):
         assert list(frame) == []
 
 
-def test_contact_sensor_keeps_only_the_foot_collisions(sensor_packages):
+def _sdformat_collision_names(link):
+    """The ``<collision>`` names SDFormat's URDF parser gives ``link``.
+
+    ``CreateCollisions`` names the n-th collision ``<name or link>_collision``
+    with ``_<n>`` added for n above 0, and ``CreateCollision`` puts
+    ``<link>_fixed_joint_lump__`` in front only when that name does not
+    already start with the link's name.  See
+    https://github.com/gazebosim/sdformat/blob/0af4bdba653dd90eb6c050216ef7707cb0cb6a8b/src/parser_urdf.cc#L2880-L2921
+    and
+    https://github.com/gazebosim/sdformat/blob/0af4bdba653dd90eb6c050216ef7707cb0cb6a8b/src/parser_urdf.cc#L3190-L3215
+
+    Parameters
+    ----------
+    link : xml.etree.ElementTree.Element
+        A URDF ``<link>``; only its own collisions are named.
+
+    Returns
+    -------
+    list of str
+        Its collisions' SDFormat names, in URDF order.
+    """
+    lname = link.get("name")
+    names = []
+    for n, col in enumerate(link.findall("collision")):
+        name = (col.get("name") or lname) + "_collision"
+        if n > 0:
+            name += f"_{n}"
+        if not name.startswith(lname):
+            name = lname + "_fixed_joint_lump__" + name
+        names.append(name)
+    return names
+
+
+def _xacro_text(text, prefix):
+    """``text`` as xacro writes it for the macro argument ``prefix``.
+
+    Parameters
+    ----------
+    text : str
+        ``${prefix}...`` or one ``${<python expression>}``.
+    prefix : str
+        The macro's ``prefix``.
+
+    Returns
+    -------
+    str
+        The expanded text.
+    """
+    if text.startswith("${prefix}"):
+        return prefix + text[len("${prefix}"):]
+    assert text.startswith("${") and text.endswith("}"), text
+    return eval(text[2:-1], {"__builtins__": {}}, {"prefix": prefix})
+
+
+# Regression: #414
+def test_issue_414_contact_sensor_lists_the_collisions_gazebo_creates(
+        sensor_packages):
+    """The modules variant folds the foot into its leg link; the contact
+    sensor must list exactly the foot's collisions under the names SDFormat
+    gives them, not ``<leg>_fixed_joint_lump__<leg>__...`` ones Gazebo never
+    creates."""
     modules, module_sensors = _package(sensor_packages, "jefy_modules")
-    folded = [c.text for c in
+    listed = [_xacro_text(c.text, "") for c in
               module_sensors["foot_contact"][1].iter("collision")]
-    # the foot's own parts (it is a sub-assembly of the leg), nothing else
-    # of the leg the variant folded it into
-    assert folded
-    assert all(f"lump__{FOOT}__" in name for name in folded)
     leg = next(el for el in modules.findall("link")
                if el.get("name") == "leg_left_krs_1")
-    assert len(leg.findall("collision")) > len(folded)
+    # SDFormat appends a fixed child's collisions after the link's own
+    # (``ReduceCollisionToParent``'s ``collision_array.push_back``, same
+    # file, L349-L370), so the own collisions keep the numbers counted here.
+    # The foot's own parts (it is a sub-assembly of the leg), nothing else
+    # of the leg the variant folded it into, named as SDFormat names them
+    expected = [name for name in _sdformat_collision_names(leg)
+                if name.startswith(f"{FOOT}__")]
+    assert expected
+    assert listed == expected
+    assert len(leg.findall("collision")) > len(listed)
 
 
 def test_contact_sensor_on_the_root_keeps_only_the_body_collision(
