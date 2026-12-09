@@ -44,6 +44,10 @@ from sw2robot.exporter.jointcfg import ConfigError, loads
 #: The key of the row list in a joint config.
 JOINTS_KEY = "joints"
 
+#: The comment on a ``name:`` line :meth:`JointsDoc.reverse_row` wrote to
+#: pin a joint's id; the next reversal recognises the pin by it.
+PIN_NOTE = "# id kept when the row was reversed"
+
 #: Row keys :meth:`JointsDoc.set_physics` accepts.
 PHYSICS_KEYS = ("effort", "velocity", "dynamics", "safety_controller",
                 "calibration")
@@ -1532,7 +1536,10 @@ class JointsDoc:
           ``mimic: joint:`` and the editor's per-joint entries keep their
           joint and the URDF name does not change.  When the swap brings
           the row back to the ends its id spells, the pin is removed
-          again, so reversing twice gives back the original bytes;
+          again, so reversing twice gives back the original bytes.  The
+          pin's line ends with :data:`PIN_NOTE`, so it is recognised by
+          what was written rather than by an id worked out again (which
+          can differ when an end names a sub-assembly the build expands);
         - unless ``axis_follows_child``, the values stored in the joint's +
           sense are converted for ``-q`` (:meth:`reverse_sense`; the
           followers found by :meth:`followers` are re-signed).  With the
@@ -1574,12 +1581,23 @@ class JointsDoc:
         if r.parent is None or r.child is None:
             raise JointsDocError(f"joint row {i} has no parent/child")
         old_id = str(r.name) if r.name else key_of(r.parent, r.child)
+        pinned = bool(r.name) and self._is_pin(i)
         converted = not axis_follows_child
         if converted:
             self.reverse_sense(i, self.followers(i))
         self.swap_parent_child(i)
-        if old_id == key_of(r.child, r.parent):
+        if pinned or old_id == key_of(r.child, r.parent):
+            # turned back: the pin goes, its line with it
             self.clear_name(i)
         elif str(r.name or "") != old_id:
-            self.set_name(i, old_id)
+            self.set_value((JOINTS_KEY, i, "name"),
+                           Raw(f"{yaml_scalar(old_id)}  {PIN_NOTE}"),
+                           after=("child", "between", "parent"))
         return converted
+
+    def _is_pin(self, i):
+        """Whether row ``i``'s ``name:`` is a pin :meth:`reverse_row`
+        wrote (its line carries :data:`PIN_NOTE`)."""
+        first, last = self.line_span((JOINTS_KEY, i, "name"))
+        lines = self._text.splitlines()[first:last + 1]
+        return any(line.rstrip().endswith(PIN_NOTE) for line in lines)

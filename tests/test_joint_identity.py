@@ -260,7 +260,9 @@ def test_make_root_keeps_every_joint(editor):
             for e in (r["parent"], r["child"])}
     for name in set(jb) ^ set(ja):
         j = jb.get(name) or ja.get(name)
-        assert j.jtype == "fixed" and j.child not in ends, name
+        # no row made it (a row end naming an expanded sub-assembly keeps
+        # its joint too)
+        assert j.jtype == "fixed" and j.row is None, name
     assert after.joint_names == before.joint_names
     names_after = _urdf_joints(pkg)
     for name in set(jb) & set(ja):
@@ -561,3 +563,25 @@ def test_reverse_row_touches_only_its_row():
     assert doc.text.startswith("# head\njoints:\n")
     assert doc.text.endswith("  - parent: x\n    child: y\n")
     assert doc.data["joints"][1] == data["joints"][1]
+
+
+def test_pin_is_recognised_by_what_was_written():
+    """A row end naming a sub-assembly the build expands binds to one of
+    its parts, so the id worked out on the way back need not be the one
+    pinned on the way there.  The pin carries a note and is removed by
+    it, so the round trip still gives back the bytes."""
+    from sw2robot.exporter.jointsdoc import PIN_NOTE, JointsDoc
+
+    text = ("joints:\n  - parent: a\n    child: sub\n    type: fixed\n"
+            "  - parent: b\n    child: c\n    name: c__b\n")
+    doc = JointsDoc.parse(text)
+    doc.reverse_row(0, key_of=lambda p, c: f"{p}__{c}__part_1"
+                    if p == "a" else f"{p}__part_2__{c}")
+    assert f"name: a__sub__part_1  {PIN_NOTE}\n" in doc.text
+    assert doc.data["joints"][0]["name"] == "a__sub__part_1"
+    doc.reverse_row(0, key_of=lambda p, c: f"{p}__{c}__part_2")
+    assert doc.text == text
+    # a name the user wrote is no pin: it stays
+    doc.reverse_row(1)
+    doc.reverse_row(1)
+    assert doc.data["joints"][1]["name"] == "c__b"

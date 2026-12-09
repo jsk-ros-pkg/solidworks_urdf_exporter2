@@ -928,6 +928,9 @@ class Joint:
     # so the joint value keeps its motion without converting the row; see
     # JointsDoc.reverse_row
     axis_follows_child: bool = False
+    # the position in the config's joints: list of the row this joint was
+    # built from; None for a joint no row made
+    row: int | None = None
 
 
 @dataclass
@@ -1294,7 +1297,7 @@ def physics_from_cfg(j):
     }
 
 
-def resolve_directed(comps, joints_cfg, adjacency=None):
+def resolve_directed(comps, joints_cfg, adjacency=None, row_index=None):
     """Config 'joints' -> ordered list of directed edges.
 
     Each entry uses ``parent``/``child`` (preferred, defines the kinematic
@@ -1304,7 +1307,11 @@ def resolve_directed(comps, joints_cfg, adjacency=None):
     An end naming a sub-assembly this build expanded (a row written by a build
     that kept it whole) binds to the part whose mate carries the joint to the
     row's other end -- see ``_bind_expanded``.  ``adjacency`` supplies those
-    mates; without it such an end resolves by substring, as any other name."""
+    mates; without it such an end resolves by substring, as any other name.
+
+    ``row_index`` (``{id(row): position in the config's joints: list}``)
+    tags each edge with the row it came from (``"row"``), so a built joint
+    can be traced back to the row that made it."""
     out = []
     aliases = legacy_link_aliases(comps) if joints_cfg else {}
     for j in joints_cfg or []:
@@ -1336,6 +1343,7 @@ def resolve_directed(comps, joints_cfg, adjacency=None):
             print(f"      WARN: joint config '{pa}->{ca}' did not match links")
             continue
         out.append({"name": j.get("name"),
+                    "row": (row_index or {}).get(id(j)),
                     "parent": np_, "child": nc,
                     "type": j.get("type", "fixed"),
                     "lower": j.get("lower"), "upper": j.get("upper"),
@@ -4227,6 +4235,7 @@ def _config_parent_map(comps, adjacency, base, directed):
             "name": d.get("name"),
             "type": jtype, "axis": ax, "note": note,
             "axis_follows_child": follows_child,
+            "row": d.get("row"),
             # a point the user wrote is where the frame goes, verbatim
             "axis_point_given": bool(d.get("axis_dir") and d.get("axis_point")),
             "flip_axis": bool(d.get("flip_axis")),
@@ -4647,6 +4656,7 @@ def _finalize_tree(comps, adjacency, base, parent_of, edge_info, root_rpy=None,
             mate_types=rec.get("types", []), mimic=info.get("mimic"),
             sw_axis_point=sw_pt, sw_axis_dir=sw_dir,
             axis_follows_child=bool(info.get("axis_follows_child")),
+            row=info.get("row"),
             axis_for_config=axis_for_config,
             config_axis_point=([round(float(x), 9)
                                 for x in anchor[child][:3, 3]]
@@ -7007,10 +7017,12 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
     ports = []
     root_link_name = "base_link"
     user_rows = list((config or {}).get("joints") or [])
+    row_index = {id(r): i for i, r in enumerate(user_rows)}
     if config:
         base_hint = base_hint or config.get("base")
         if sw2cfg is None:
-            directed = resolve_directed(comps, user_rows, adjacency)
+            directed = resolve_directed(comps, user_rows, adjacency,
+                                        row_index=row_index)
         root_rpy = config.get("root_rpy")
         if "root_link_name" in config:
             # falsy -> keep the component's own link name (no rename)
@@ -7031,7 +7043,9 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
         sw2_directed = sw2_directed + _sw2urdf_rigid_members(
             comps, sw2cfg, sw2_directed, sw2_bound)
         if config:
-            directed = claimed + resolve_directed(comps, user_rows, adjacency)
+            directed = claimed + resolve_directed(comps, user_rows,
+                                                  adjacency,
+                                                  row_index=row_index)
         # component-less config links become ports (empty dummy links); their
         # pose is the authored frame expressed in the parent link's anchor
         for fl in sw2cfg.get("frame_links") or []:

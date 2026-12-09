@@ -24,9 +24,6 @@ joints.yaml and served by the editor.  The checks:
   for byte; making a link root and back gives back joints.yaml byte for
   byte.
 
-Where an edit sequence meets a known editor bug, the edit avoids that case
-and a test of its own, marked ``xfail(strict=True)``, covers it.
-
 That every checked-in joints.yaml loads strictly and validates clean is
 ``tests/test_jointcfg_strict.py::test_checked_in_files_load_strictly_and_
 validate_clean``.
@@ -1392,15 +1389,7 @@ def test_flip_twice_restores_the_file(pkg):
     assert _urdf_path(pkg).read_bytes() == urdf
 
 
-def _pinned_rows(yml):
-    """The joints.yaml rows that carry a ``name:``."""
-    from sw2robot.exporter.jointsdoc import JointsDoc
-
-    doc = JointsDoc.parse(yml.read_text(encoding="utf-8"))
-    return [r for r in doc.rows() if "name" in r.data]
-
-
-def test_make_root_and_back_restores_the_file(pkg, request):
+def test_make_root_and_back_restores_the_file(pkg):
     model = _served(pkg)
     leaf = _new_root(model)
     yml = pkg / f"{pkg.name}.joints.yaml"
@@ -1408,13 +1397,6 @@ def test_make_root_and_back_restores_the_file(pkg, request):
     with _serve(pkg) as base:
         _ok(base, "/api/set_base", {"link": model.names[leaf]})
         mid = _served(pkg)
-        if any(not {str(r.parent), str(r.child)} <= set(model.names)
-               for r in _pinned_rows(yml)):
-            request.applymarker(pytest.mark.xfail(strict=True, reason=(
-                "a reversed row that names a sub-assembly the build expands "
-                "is pinned with the model's joint name, which is not the "
-                "row's parent__child; reversing it back does not recognise "
-                "that pin and leaves a name: line behind")))
         _ok(base, "/api/set_base", {"link": mid.names[model.root]})
     # byte for byte
     assert yml.read_bytes() == text
