@@ -149,6 +149,22 @@ check('eye: restores meshes', shown.hid === 0);
 await page.keyboard.press('Escape');
 
 // ---- 4. make-root: no blank frames, undo/redo round trip -------------------
+// the deselect above may still be tearing down its highlight meshes; take
+// the baseline only once the visible mesh count has stopped changing, or a
+// slow runner samples the highlight as part of the "normal" scene
+const visibleMeshes = () => page.evaluate(() => {
+  let m = 0;
+  document.getElementById('viewer').world.traverse(c => {
+    if (c.isMesh && c.visible && !c.userData?.sw2robotMarker) { m++; }
+  });
+  return m;
+});
+for (let i = 0, prev = -1; i < 40; i++) {
+  const now = await visibleMeshes();
+  if (now === prev) { break; }
+  prev = now;
+  await sleep(250);
+}
 await page.evaluate(() => {
   const v = document.getElementById('viewer');
   window.__samples = [];
