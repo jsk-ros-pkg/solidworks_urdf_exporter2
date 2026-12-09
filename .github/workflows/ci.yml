@@ -36,6 +36,7 @@ jobs:
   lint:
     name: ruff
     runs-on: ubuntu-latest
+    timeout-minutes: 3
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/ruff-action@v3
@@ -49,6 +50,7 @@ jobs:
   test:
     name: pytest
     runs-on: ubuntu-latest
+    timeout-minutes: 4
     steps:
       - uses: actions/checkout@v4
 
@@ -88,6 +90,7 @@ jobs:
   test-macos:
     name: pytest (macOS)
     runs-on: macos-latest
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
 
@@ -115,6 +118,7 @@ jobs:
   test-windows:
     name: pytest (Windows)
     runs-on: windows-latest
+    timeout-minutes: 7
     steps:
       - uses: actions/checkout@v4
 
@@ -138,6 +142,7 @@ jobs:
   build-check:
     name: PyInstaller freeze (x64)
     runs-on: windows-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
 
@@ -234,6 +239,7 @@ jobs:
   e2e:
     name: web e2e (puppeteer)
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
 
@@ -348,6 +354,7 @@ jobs:
   e2e-focused:
     name: web e2e -- focused scripts (puppeteer)
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
 
@@ -443,6 +450,7 @@ jobs:
   e2e-urdf:
     name: web e2e -- URDF-input mode (puppeteer)
     runs-on: ubuntu-latest
+    timeout-minutes: 3
     steps:
       - uses: actions/checkout@v4
 
@@ -517,6 +525,7 @@ jobs:
   ros-pkg-generate:
     name: generate ROS description packages
     runs-on: ubuntu-latest
+    timeout-minutes: 3
     steps:
       - uses: actions/checkout@v4
 
@@ -575,6 +584,7 @@ jobs:
     name: catkin build (ROS 1 Noetic)
     needs: ros-pkg-generate
     runs-on: ubuntu-latest
+    timeout-minutes: 3
     container: ros:noetic-ros-base
     steps:
       # checkout first: it cleans the workspace, which would delete the artifacts
@@ -612,6 +622,7 @@ jobs:
     name: colcon build (ROS 2 Humble)
     needs: ros-pkg-generate
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     container: ros:humble-ros-base
     steps:
       # checkout first: it cleans the workspace, which would delete the artifacts
@@ -687,6 +698,7 @@ jobs:
     name: gz sim (ROS 2 Jazzy + Gazebo Harmonic)
     needs: ros-pkg-generate
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     container: ros:jazzy-ros-base
     steps:
       # checkout first: it cleans the workspace, which would delete the artifacts
@@ -762,6 +774,7 @@ jobs:
     if: always()
     needs: [lint, test, test-macos, test-windows, build-check, e2e, e2e-focused, e2e-urdf, ros-pkg-generate, ros1-build, ros2-build, ros2-gz-sim]
     runs-on: ubuntu-latest
+    timeout-minutes: 3
     steps:
       - name: Fail if any needed job failed or was cancelled
         env:
