@@ -698,7 +698,9 @@ jobs:
     name: gz sim (ROS 2 Jazzy + Gazebo Harmonic)
     needs: ros-pkg-generate
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    # most of the time is the apt install of Gazebo from archive.ubuntu.com,
+    # which has stalled long enough to pass 10 minutes on an otherwise green run
+    timeout-minutes: 15
     container: ros:jazzy-ros-base
     steps:
       # checkout first: it cleans the workspace, which would delete the artifacts
