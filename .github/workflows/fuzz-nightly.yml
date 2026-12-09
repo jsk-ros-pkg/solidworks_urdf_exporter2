@@ -1,0 +1,95 @@
+name: Nightly editor UI fuzz
+
+# Runs the web editor's stateful UI fuzzer (tests/e2e/fuzz.mjs) over every
+# example with many more seeds and steps than the PR smoke set.  It is not a
+# gate: a red run means the fuzzer found a sequence of UI actions that breaks
+# one of its oracles.  The artifact holds, per failing seed, the action log,
+# screenshot, console log, joints.yaml before/after and the server log, plus
+# the shrunk replay (tests/e2e/repros/*.json + .mjs) to reproduce it with
+#   node tests/e2e/repros/<file>.mjs
+
+on:
+  schedule:
+    - cron: '17 18 * * *'      # 03:17 JST
+  workflow_dispatch:
+    inputs:
+      seeds:
+        description: seeds per example
+        default: '8'
+      steps:
+        description: actions per seed
+        default: '40'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fuzz-nightly
+  cancel-in-progress: false
+
+jobs:
+  fuzz:
+    name: editor UI fuzz
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v10.4.2
+        with:
+          cache-suffix: ${{ github.job }}
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install Chrome
+        id: chrome
+        uses: browser-actions/setup-chrome@v1
+        with:
+          chrome-version: stable
+
+      - name: Install Python dependencies
+        run: |
+          uv pip install --system ".[ui]"
+
+      - name: Install e2e dependencies
+        working-directory: tests/e2e
+        run: npm install
+
+      # a new seed range every night (day of the year), so the nights add up
+      # instead of re-running the same sequences
+      - name: Fuzz
+        working-directory: tests/e2e
+        env:
+          CHROME_PATH: ${{ steps.chrome.outputs.chrome-path }}
+          CHROME_ARGS: '--no-sandbox,--disable-setuid-sandbox,--enable-unsafe-swiftshader,--use-gl=angle,--use-angle=swiftshader,--host-resolver-rules=MAP unpkg.com ~NOTFOUND,--proxy-server=127.0.0.1:9'
+          FUZZ_PYTHON: python
+          SEEDS: ${{ github.event.inputs.seeds || '8' }}
+          STEPS: ${{ github.event.inputs.steps || '40' }}
+        run: |
+          start=$(( $(date +%j) * 100 ))
+          node fuzz.mjs --seeds "$SEEDS" --seed "$start" --steps "$STEPS" \
+            --time-budget 5400 --out "$RUNNER_TEMP/fuzz"
+
+      - name: Collect the shrunk replays
+        if: always()
+        run: |
+          mkdir -p "$RUNNER_TEMP/fuzz"
+          cp -r tests/e2e/repros "$RUNNER_TEMP/fuzz/repros" 2>/dev/null || true
+          rm -rf "$RUNNER_TEMP/fuzz/work"
+
+      - name: Upload the fuzz results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: editor-ui-fuzz
+          path: ${{ runner.temp }}/fuzz/
+          if-no-files-found: ignore

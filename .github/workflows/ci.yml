@@ -19,6 +19,7 @@ name: CI
 #   e2e         -- builds the bundled fingertip example into a URDF package,
 #                  serves it, and drives the web editor with puppeteer +
 #                  headless Chrome (guards the browser UI, incl. the i18n).
+#   e2e-fuzz    -- the UI fuzzer's fixed smoke set (tests/e2e/fuzz.mjs).
 
 on:
   pull_request:
@@ -521,6 +522,62 @@ jobs:
           path: ${{ runner.temp }}/e2e-diag/
           if-no-files-found: ignore
 
+  # The stateful UI fuzzer's fixed smoke set (tests/e2e/fuzz.mjs, SMOKE):
+  # a few seeded action sequences over the examples, every one checked by the
+  # fuzzer's oracles after each step.  Only seeds that pass today are in the
+  # set; the nightly workflow (fuzz-nightly.yml) runs many more.
+  e2e-fuzz:
+    name: web e2e -- UI fuzzer smoke set (puppeteer)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v10.4.2
+        with:
+          cache-suffix: ${{ github.job }}
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install Chrome
+        id: chrome
+        uses: browser-actions/setup-chrome@v1
+        with:
+          chrome-version: stable
+
+      - name: Install Python dependencies
+        run: |
+          uv pip install --system ".[ui]"
+
+      - name: Install e2e dependencies
+        working-directory: tests/e2e
+        run: npm install
+
+      - name: Run the fuzzer's smoke set
+        working-directory: tests/e2e
+        env:
+          CHROME_PATH: ${{ steps.chrome.outputs.chrome-path }}
+          CHROME_ARGS: '--no-sandbox,--disable-setuid-sandbox,--enable-unsafe-swiftshader,--use-gl=angle,--use-angle=swiftshader,--host-resolver-rules=MAP unpkg.com ~NOTFOUND,--proxy-server=127.0.0.1:9'
+          FUZZ_PYTHON: python
+        run: node fuzz.mjs --smoke --out "$RUNNER_TEMP/fuzz"
+
+      - name: Upload the fuzzer's failure artifacts (on failure)
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-fuzz
+          path: ${{ runner.temp }}/fuzz/
+          if-no-files-found: ignore
+
   # ----- the exported ROS packages must BUILD as real catkin / colcon packages,
   # not just have the right files.  sw2robot needs Python >=3.12 but the ROS
   # images ship 3.8 (Noetic) / 3.10 (Humble), so we split: generate the
@@ -777,7 +834,7 @@ jobs:
   ci-summary:
     name: ci-summary
     if: always()
-    needs: [lint, test, test-macos, test-windows, build-check, e2e, e2e-focused, e2e-urdf, ros-pkg-generate, ros1-build, ros2-build, ros2-gz-sim]
+    needs: [lint, test, test-macos, test-windows, build-check, e2e, e2e-focused, e2e-urdf, e2e-fuzz, ros-pkg-generate, ros1-build, ros2-build, ros2-gz-sim]
     runs-on: ubuntu-latest
     timeout-minutes: 3
     steps:
