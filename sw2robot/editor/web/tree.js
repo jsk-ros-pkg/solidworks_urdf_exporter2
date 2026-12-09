@@ -408,8 +408,7 @@ export function buildJointRows(robot) {
         await fetch('/api/set_joint_reviewed', {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ link: child, reviewed: on }) });
-        await refreshCompMeta();
-        if (viewer.robot) { buildJointRows(viewer.robot); }
+        await refreshCompMeta();          // redraws the rows itself
       });
     }
     const geo = row.querySelector('.geo');

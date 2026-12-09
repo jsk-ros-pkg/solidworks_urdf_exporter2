@@ -5,21 +5,5 @@
   "the sequence goes on, so one open bug does not stop every later seed.",
   "Remove an entry once its bug is fixed; FUZZ_NO_KNOWN=1 ignores the list."
  ],
- "known": [
-  {
-   "oracle": "persist",
-   "key": "stale-after-",
-   "why": "the tree rows are drawn when the meshes finish loading; /api/components (frame-only, mass-only, review flags) is not waited for and redraws nothing when it answers later, so a reload or an edit rebuild can show the previous state"
-  },
-  {
-   "oracle": "page",
-   "key": "pageerror:bulk-edit.js:t is not a function",
-   "why": "the bulk 'Set' click handler names the chosen type `t`, hiding the i18n t(); with no picked row whose type differs it throws instead of logging its message"
-  },
-  {
-   "oracle": "kinematics",
-   "key": "moved-after-root-pose",
-   "why": "a root-frame rotate / numeric set is shown in place without a reload; the next rebuild (any edit, undo or a reload) draws the links somewhere else"
-  }
- ]
+ "known": []
 }

@@ -403,6 +403,7 @@
   'li.matCustom': '自定义…',
   'sel.status': a => `已选中：${a.name}`,
   'bulk.noneSelected': '未选择任何关节（请使用复选框 / 全选）',
+  'bulk.alreadyType': a => `所选关节都已是 ${a.type}`,
   'bulk.count': a => `已选中 ${a.n} 个连杆`,
   'bulk.boxSelected': a => `框选：${a.n} 个连杆 — 可批量设置类型`,
   'bulk.boxNone': '框选：范围内没有连杆',

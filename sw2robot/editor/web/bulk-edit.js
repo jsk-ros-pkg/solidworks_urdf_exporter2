@@ -211,16 +211,17 @@ document.getElementById('selall').addEventListener('change', e => {
   rows.forEach(r => { r.pick.checked = e.target.checked; });
 });
 document.getElementById('bulkset').addEventListener('click', () => {
-  const t = document.getElementById('bulktype').value;
-  const changes = [];
-  rows.forEach(r => {
-    if (r.pick.checked && r.typeSel.value !== t) {
-      changes.push({ name: r.joint.name, parent: r.parent,
-                     child: r.child, type: t });
-    }
-  });
-  if (!changes.length) {
+  // not `t`: that is the i18n lookup used for the messages below
+  const type = document.getElementById('bulktype').value;
+  const picked = [...rows.values()].filter(r => r.pick.checked);
+  if (!picked.length) {
     log(t('bulk.noneSelected'), 'wrn');
+    return;
+  }
+  const changes = picked.filter(r => r.typeSel.value !== type)
+    .map(r => ({ name: r.joint.name, parent: r.parent, child: r.child, type }));
+  if (!changes.length) {
+    log(t('bulk.alreadyType', { type }), 'wrn');
     return;
   }
   applyTypeChanges(changes);             // the whole batch in ONE rebuild

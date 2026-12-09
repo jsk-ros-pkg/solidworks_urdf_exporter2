@@ -2,7 +2,7 @@ import { axisMarkers } from './axis-markers.js';
 import { viewer } from './dom.js';
 import { rows } from './joint-rows.js';
 import { loadRobot } from './load.js';
-import { refreshHistory, rootDelta } from './root-frame.js';
+import { refreshHistory, seatRobot } from './root-frame.js';
 import { op } from './session-log.js';
 import { packageState } from './state.js';
 import { THREE } from './three-setup.js';
@@ -42,11 +42,7 @@ const VIEWS = {
 // whole CAD so the current base_link frame coincides with it
 function seatModel() {
   if (!viewer.robot) { return; }
-  const pose = rootDelta.clone().invert();
-  pose.decompose(viewer.robot.position, viewer.robot.quaternion,
-                 viewer.robot.scale);
-  viewer.robot.scale.set(1, 1, 1);
-  viewer.robot.updateMatrixWorld(true);
+  seatRobot();
   viewer.controls.target.set(0, 0, 0);   // look at the (fixed) origin
   viewer.controls.update();
   viewer.redraw();

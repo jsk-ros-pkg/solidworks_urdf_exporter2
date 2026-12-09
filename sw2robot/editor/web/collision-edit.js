@@ -242,6 +242,9 @@ export function renderCollisionOverlay() {
   viewer.redraw?.();
 }
 export async function refreshCollisionConfig() {
+  // `collision:` lives in a CAD package's joints.yaml; a URDF opened directly
+  // has none, and the server refuses the request there (400)
+  if (packageState.currentInfo?.mode !== 'cad') { collState.data = null; return; }
   try {
     const r = await fetch('/api/collision_config');
     const data = await r.json();

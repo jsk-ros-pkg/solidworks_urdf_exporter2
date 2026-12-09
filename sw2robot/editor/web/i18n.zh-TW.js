@@ -403,6 +403,7 @@
   'li.matCustom': '自訂…',
   'sel.status': a => `已選取：${a.name}`,
   'bulk.noneSelected': '未選取任何關節（請使用核取方塊 / 全選）',
+  'bulk.alreadyType': a => `所選關節都已是 ${a.type}`,
   'bulk.count': a => `已選取 ${a.n} 個連桿`,
   'bulk.boxSelected': a => `框選：${a.n} 個連桿 — 可批次設定類型`,
   'bulk.boxNone': '框選：範圍內沒有連桿',

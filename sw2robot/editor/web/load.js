@@ -58,6 +58,18 @@ function captureJointAngles(robot) {
   return angles;
 }
 
+// the same angles keyed by each joint's CHILD link: a joint rename keeps the
+// child's name, so the restore can still find the joint by it
+function childLinkOf(j) { return j.children.find(c => c.isURDFLink)?.name ?? null; }
+function captureAnglesByChild(robot) {
+  const byChild = {};
+  for (const j of Object.values(robot?.joints ?? {})) {
+    const c = childLinkOf(j);
+    if (c && j.jointType !== 'fixed' && !j.mimicJoint) { byChild[c] = Number(j.angle); }
+  }
+  return byChild;
+}
+
 function removeLoadCover() {
   if (loadState.loadCover) {
     loadState.loadCover.removeFromParent();
@@ -131,6 +143,15 @@ function setUpLoadedRobot(restore) {
       for (const [name, v] of Object.entries(restore.angles)) {
         const j = viewer.robot.joints[name];
         if (j && j.jointType !== 'fixed' && !j.mimicJoint) {
+          viewer.setJointValue(name, v);
+          n += 1;
+        }
+      }
+      // joints the names above missed (renamed): find them by child link
+      for (const [name, j] of Object.entries(viewer.robot.joints)) {
+        const v = restore.byChild?.[childLinkOf(j)];
+        if (!(name in restore.angles) && v !== undefined
+            && j.jointType !== 'fixed' && !j.mimicJoint) {
           viewer.setJointValue(name, v);
           n += 1;
         }
@@ -261,7 +282,7 @@ document.getElementById('clearview').addEventListener('click', clearViewer);
 // ---- loading entry points -----------------------------------------------
 export function loadRobot(info, { drop = false, keepPose = false,
                            followCamera = false, previewOnly = false,
-                           restoreAngles = null } = {}) {
+                           restoreAngles = null, renamed = false } = {}) {
   // a keepPose reload is the SAME session (edit rebuild); anything else is a
   // fresh package -> drop the old actions/camera so they can't replay onto it
   if (!keepPose) { _resetSessionLogs(); }
@@ -279,7 +300,10 @@ export function loadRobot(info, { drop = false, keepPose = false,
         linkWorlds.set(n, l.matrixWorld.clone());
       }
     }
-    loadState.pendingRestore = { angles, linkWorlds };
+    // only a rename keeps every joint's child link: after a re-root a link
+    // may hang from a different joint
+    const byChild = renamed && viewer.robot ? captureAnglesByChild(viewer.robot) : null;
+    loadState.pendingRestore = { angles, byChild, linkWorlds };
   }
   packageState.dropMode = drop;
   if (drop) {

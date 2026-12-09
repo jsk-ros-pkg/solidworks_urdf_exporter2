@@ -7,10 +7,10 @@ import { packageState, treeState } from './state.js';
 import { THREE } from './three-setup.js';
 // ---- root frame box: +-90 deg buttons + numeric rpy(deg)/xyz(mm) --------
 // Root-frame edits NEVER reload the robot: the model's internal geometry is
-// unchanged, so we re-pose the robot object so its local frame IS the new
-// root frame, and move the camera by the same delta -- on screen the model
-// stays pixel-fixed and only the origin triad / frame lines move.  The
-// server rebuild (persisting the URDF) happens in the background.
+// unchanged, so we re-pose the robot object so the new root frame sits on
+// the world origin (seatRobot) -- the same picture a rebuild or a reload
+// of the new URDF gives.  The camera stays put.  The server rebuild
+// (persisting the URDF) happens in the background.
 const D2R = Math.PI / 180;
 let rootAtLoad = new THREE.Matrix4();   // yaml root offset when URDF loaded
 export let rootDelta = new THREE.Matrix4();    // load frame -> CURRENT root frame
@@ -51,16 +51,29 @@ export async function refreshRootBox({ resetBaseline = false } = {}) {
   } catch { /* no package yet */ }
 }
 
+// Pose the loaded robot so its CURRENT root frame sits on the world origin --
+// exactly where a rebuild or a reload of the new URDF draws it.  The robot's
+// local frame stays the LOAD-time root frame (rootDelta maps between them).
+export function seatRobot() {
+  if (!viewer.robot) { return; }
+  rootDelta.clone().invert().decompose(viewer.robot.position,
+                                       viewer.robot.quaternion, viewer.robot.scale);
+  viewer.robot.scale.set(1, 1, 1);
+  viewer.robot.updateMatrixWorld(true);
+}
+
 export function applyRootPose(rpy, xyz) {
-  // model and camera stay EXACTLY where they are; only the origin triad
-  // jumps to where the new root frame sits relative to the geometry
+  // no reload: re-pose the drawn model so the new root frame is the world
+  // origin, which is what the next rebuild / reload shows too (keeping the
+  // model still here made it jump at the next, unrelated, rebuild)
   rootDelta = rootAtLoad.clone().invert().multiply(rootMat(rpy, xyz));
   if (originTriad) {
     rootDelta.decompose(originTriad.position, originTriad.quaternion,
                         originTriad.scale);
     originTriad.scale.set(1, 1, 1);
-    viewer.redraw();
   }
+  seatRobot();
+  viewer.redraw();
   setRootFields(rpy, xyz);
 }
 

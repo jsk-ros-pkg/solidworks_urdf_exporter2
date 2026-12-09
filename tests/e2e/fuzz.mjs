@@ -476,9 +476,13 @@ function pageInstrument(DENY_SEL) {
     const v = document.getElementById('viewer');
     if (!v?.robot) { return null; }
     v.robot.updateMatrixWorld(true);
+    // each link's frame (f) and where its shape is drawn (v: its first
+    // <visual>, if any) -- see poseDiff for which one is compared
     const out = {};
     for (const [n, l] of Object.entries(v.robot.links)) {
-      out[n] = l.matrixWorld.elements.slice();
+      const vis = l.children.find(c => c.isURDFVisual);
+      out[n] = { f: l.matrixWorld.elements.slice(),
+                 v: vis ? vis.matrixWorld.elements.slice() : null };
     }
     return out;
   };
@@ -932,13 +936,21 @@ function poseDiff(before, after) {
   const a = Object.entries(before), b = Object.entries(after);
   if (a.length !== b.length) { return `link count ${a.length} -> ${b.length}`; }
   const used = new Set();
-  const same = (m, n) => m.every((v, i) => Math.abs(v - n[i]) <= POSE_TOL);
+  // compare where the shape is drawn when the link has one on both sides
+  // (a root-frame change moves the root link's frame, not its shape), else
+  // the link frame (frame-only drops the shape)
+  const pick = (p, q) => (p.v && q.v ? [p.v, q.v] : [p.f, q.f]);
+  const same = (p, q) => {
+    const [m, n] = pick(p, q);
+    return m.every((v, i) => Math.abs(v - n[i]) <= POSE_TOL);
+  };
   for (const [name, m] of a) {
     const direct = after[name];
     if (direct && same(m, direct) && !used.has(name)) { used.add(name); continue; }
     const hit = b.find(([n2, m2]) => !used.has(n2) && same(m, m2));
     if (!hit) {
-      const moved = direct ? Math.max(...m.map((v, i) => Math.abs(v - direct[i])))
+      const [p, q] = direct ? pick(m, direct) : [null, null];
+      const moved = direct ? Math.max(...p.map((v, i) => Math.abs(v - q[i])))
         .toExponential(2) : 'gone';
       return `link ${name} moved (max element diff ${moved})`;
     }
@@ -1001,7 +1013,6 @@ export async function runSequence({ browser, example, workRoot, oracle, outDir, 
     if (k) { note(oracle, key, detail, k.why); return; }
     throw new Finding(oracle, key, detail);
   };
-  let rootPoseInPlace = false;
   // filter the tree and clear the filter: a UI-only redraw of the rows
   const redrawTree = async () => {
     await S.eval(() => {
@@ -1107,11 +1118,6 @@ export async function runSequence({ browser, example, workRoot, oracle, outDir, 
       const after = snapshotConfig(editor.dir);
       const changed = !sameSnap(before, after);
       const loaded = (await S.eval(() => window.__fz.loads)) > loadsBefore;
-      // the root frame is applied in place, without a reload: the next
-      // rebuild is the first to show it
-      const rootPoseShown = rootPoseInPlace && loaded;
-      if (loaded) { rootPoseInPlace = false; }
-      if (writes.includes('/api/set_root_pose') && !loaded) { rootPoseInPlace = true; }
       const mode = await S.eval(() => window.__fz.viewerMode());
       if (changed) { stats.edits += 1; }
       if (changed) { logLines.push(`      wrote ${writes.join(' ') || '(no POST seen)'}`); }
@@ -1139,11 +1145,7 @@ export async function runSequence({ browser, example, workRoot, oracle, outDir, 
         const posesAfter = await S.eval(() => window.__fz.poses());
         stats.kinematics += 1;
         const d = posesAfter ? poseDiff(posesBefore, posesAfter) : 'robot gone';
-        if (d && rootPoseShown) {
-          fail('kinematics', 'moved-after-root-pose',
-            `${writes.join(',')} must not move links, but ${d} -- the first rebuild`
-            + ' after a root-frame change (shown in place, without a reload)');
-        } else if (d) {
+        if (d) {
           fail('kinematics', `moved:${writes.join(',')}`,
             `${writes.join(',')} must not move links, but ${d}`);
         }

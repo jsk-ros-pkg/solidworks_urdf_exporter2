@@ -41,17 +41,18 @@ try {
   }, link);
   // reload with /api/components answering after the meshes are in
   await page.setRequestInterception(true);
-  let answered = false;
   page.on('request', r => {
     if (r.url().includes('/api/components')) {
-      setTimeout(() => { r.continue(); answered = true; }, DELAY_MS);
+      setTimeout(() => r.continue(), DELAY_MS);
     } else { r.continue(); }
   });
+  const componentsAnswered = page.waitForResponse(r => r.url().includes('/api/components'),
+                                                  { timeout: 60000 });
   await page.reload({ waitUntil: 'domcontentloaded' });
   await page.waitForFunction(() => document.querySelectorAll('#joints .joint').length);
-  const until = Date.now() + 20000;
-  while (!answered && Date.now() < until) { await new Promise(r => setTimeout(r, 100)); }
-  await new Promise(r => setTimeout(r, 1000));
+  await componentsAnswered;
+  // the page has the answer now; give it until the next idle network to draw
+  await page.waitForNetworkIdle({ idleTime: 500 });
   const shown = await geo();
   console.log(`frame-only link ${link}: "export shape" checkbox is ${shown ? 'CHECKED (stale)' : 'unchecked'}`);
   code = shown === false ? 0 : 1;
