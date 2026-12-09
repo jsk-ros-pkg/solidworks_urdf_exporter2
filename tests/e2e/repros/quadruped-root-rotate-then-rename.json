@@ -1,0 +1,47 @@
+{
+ "example": "quadruped",
+ "oracle": "kinematics",
+ "key": "moved-after-root-pose",
+ "detail": "after a root-frame X-90, resetting a link name (an edit that must not move anything) moves every child link by 90 degrees",
+ "reproducible": true,
+ "steps": [
+  "click button.rot[ax=0][s=-1]#0 (X-90)",
+  "rename link:front_left_thigh (panel) = \"\" +Enter"
+ ],
+ "actions": [
+  {
+   "kind": "click",
+   "loc": {
+    "ctx": {
+     "type": "doc",
+     "name": null
+    },
+    "sig": "button.rot[ax=0][s=-1]",
+    "nth": 0
+   },
+   "container": "doc",
+   "verify": {
+    "undoRedo": false,
+    "persist": false
+   }
+  },
+  {
+   "kind": "rename",
+   "loc": {
+    "ctx": {
+     "type": "link",
+     "name": "front_left_thigh"
+    },
+    "sig": "span.jp-name.jp-rename[kind=link][old=front_left_thigh]",
+    "nth": 0
+   },
+   "container": "jpanel",
+   "value": "",
+   "commit": "Enter",
+   "verify": {
+    "undoRedo": false,
+    "persist": false
+   }
+  }
+ ]
+}

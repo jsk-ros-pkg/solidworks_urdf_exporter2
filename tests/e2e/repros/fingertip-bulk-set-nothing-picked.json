@@ -1,0 +1,28 @@
+{
+ "example": "fingertip",
+ "oracle": "page",
+ "key": "pageerror:bulk-edit.js:t is not a function",
+ "detail": "clicking the bulk Set button with no row picked throws TypeError: t is not a function",
+ "reproducible": true,
+ "steps": [
+  "click button#bulkset#0"
+ ],
+ "actions": [
+  {
+   "kind": "click",
+   "loc": {
+    "ctx": {
+     "type": "doc",
+     "name": null
+    },
+    "sig": "button#bulkset",
+    "nth": 0
+   },
+   "container": "doc",
+   "verify": {
+    "undoRedo": false,
+    "persist": false
+   }
+  }
+ ]
+}
