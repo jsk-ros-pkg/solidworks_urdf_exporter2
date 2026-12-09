@@ -560,6 +560,24 @@ will stop working in a later release. A `gazebo_sensors:` `link:` is the URDF
 link name, so a URDF name wins there; any other name of the link is replaced
 by its URDF name.
 
+**Naming a joint in the joint config.** A joint's id is its row's `name:`,
+else `parent__child` (the two links the row joins). `joint_names:`, a
+`mimic:` `joint:`, `joint_reviewed:` and a variant's joint `source:` /
+`drop_joints:` name a joint by its id, and the URDF joint name is the id
+unless `joint_names:` renames it. When the editor swaps a row's `parent:` and
+`child:` (Make root), it pins the id: a row without `name:` gets
+`name: <old parent__child>`, so every reference keeps its joint and the URDF
+name does not change; turning the row back removes the pin. It also converts
+the row's range and mimic (and its followers' mimic) so the joint value
+reaches the same relative motion, unless the build orients the joint's axis
+for its child (a limit mate), where the motion is already the same. A row
+reversed without a pin (by hand, or by an older editor) is still found by its
+old `parent__child`, with a note naming the id to use; a pair that fits
+several rows names none and warns. A `joint_names:` display name still works
+as a `mimic:` `joint:`, and an old `joint_reviewed:` entry naming the child
+part still marks that joint. Two entries of one section that name the same
+joint are reported by the config check.
+
 **Build variants: sub-assemblies as single links.** A robot assembled from
 CAD modules (a servo with its bracket, a leg) is often wanted twice: once with
 every part, and once with each module as one rigid link. A *variant* is that

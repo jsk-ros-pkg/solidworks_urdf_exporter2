@@ -1485,3 +1485,101 @@ class JointsDoc:
                     and str(mm.get("joint")) in names:
                 resign_mimic((JOINTS_KEY, r.index), follower=True)
         self._splice(edits)
+
+    def followers(self, row):
+        """The ``mimic: joint:`` values of other rows that name ``row``.
+
+        Each reference is resolved like the build resolves it
+        (:class:`~sw2robot.exporter.jointref.JointIndex`: the id, the pair
+        written the other way round, a ``joint_names:`` display name).
+
+        Parameters
+        ----------
+        row : Row or int
+            The row.
+
+        Returns
+        -------
+        set of str
+        """
+        from sw2robot.exporter.jointref import JointIndex, row_id
+
+        i = self._ri(row)[1]
+        data = self.data or {}
+        rows = data.get(JOINTS_KEY) or []
+        names = data.get("joint_names")
+        index = JointIndex.from_rows(
+            rows, names if isinstance(names, dict) else None)
+        me = row_id(rows[i])
+        out = set()
+        for r in self.rows():
+            mm = r.data.get("mimic") if r.data else None
+            if r.index == i or not isinstance(mm, dict) \
+                    or not mm.get("joint"):
+                continue
+            if index.resolve(mm["joint"])[0] == me:
+                out.add(str(mm["joint"]))
+        return out
+
+    def reverse_row(self, row, axis_follows_child=False, key_of=None):
+        """Swap a row's parent and child, keeping its joint and its motion.
+
+        Three things change together, so the joint stays the same joint:
+
+        - ``parent:`` and ``child:`` swap (:meth:`swap_parent_child`);
+        - the joint id is pinned: a row without ``name:`` gets
+          ``name: <old parent__child>``, so ``joint_names:``, a follower's
+          ``mimic: joint:`` and the editor's per-joint entries keep their
+          joint and the URDF name does not change.  When the swap brings
+          the row back to the ends its id spells, the pin is removed
+          again, so reversing twice gives back the original bytes;
+        - unless ``axis_follows_child``, the values stored in the joint's +
+          sense are converted for ``-q`` (:meth:`reverse_sense`; the
+          followers found by :meth:`followers` are re-signed).  With the
+          axis kept in the assembly frame, the joint value of the swapped
+          row moves the old parent relative to the old child, so the same
+          relative motion is reached at ``-q``.  When the build turns the
+          axis around itself (a limit mate's axis is oriented for the
+          child; :attr:`sw2robot.exporter.model.Joint.axis_follows_child`)
+          the motion is already the same at ``q`` and nothing is converted.
+
+        Parameters
+        ----------
+        row : Row or int
+            The row.
+        axis_follows_child : bool
+            Whether the build orients this joint's axis for its child.
+        key_of : callable, optional
+            ``key_of(parent, child) -> str``: the id the build gives a row
+            without ``name:`` (default ``parent__child`` as written).  The
+            editor passes one that maps the ends to link names, since the
+            model names a joint by its links.
+
+        Returns
+        -------
+        bool
+            Whether the + sense was converted.
+
+        Raises
+        ------
+        JointsDocError
+            For a row without both ends, or a value to convert that is not
+            a plain number.
+        """
+        from sw2robot.exporter.jointref import pair_key
+
+        key_of = key_of or pair_key
+        i = self._ri(row)[1]
+        r = self.rows()[i]
+        if r.parent is None or r.child is None:
+            raise JointsDocError(f"joint row {i} has no parent/child")
+        old_id = str(r.name) if r.name else key_of(r.parent, r.child)
+        converted = not axis_follows_child
+        if converted:
+            self.reverse_sense(i, self.followers(i))
+        self.swap_parent_child(i)
+        if old_id == key_of(r.child, r.parent):
+            self.clear_name(i)
+        elif str(r.name or "") != old_id:
+            self.set_name(i, old_id)
+        return converted

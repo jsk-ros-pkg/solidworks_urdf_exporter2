@@ -1,0 +1,342 @@
+"""Resolve a joint config's per-joint reference to the joint it means.
+
+A joint's id is the key ``joint_names:``, a ``mimic: joint:``, the editor's
+``joint_reviewed:`` and every other per-joint entry use for it: its row's
+``name:`` when the row has one, else ``parent__child`` as the row names its
+ends.  The id is also the joint's name in the model, so the URDF name is
+the id unless ``joint_names:`` renames it.
+
+Reversing a row (Make root, or a hand edit that swaps ``parent:`` and
+``child:``) would change a ``parent__child`` id.  The editor therefore pins
+the id when it reverses a row: a row without ``name:`` gets
+``name: <old id>``, and the pin is dropped again when the row is turned
+back (see :meth:`sw2robot.exporter.jointsdoc.JointsDoc.reverse_row`).  A
+config reversed some other way -- by hand, or by an editor before the pin
+existed -- still has references under the old ``parent__child``.
+:class:`JointIndex` resolves those, in this order:
+
+1. the id itself;
+2. ``parent__child`` of a row that has a ``name:``, or ``child__parent`` of
+   any row (the same pair written the other way round), with a note naming
+   the id to use instead;
+3. a ``joint_names:`` display name that exactly one id has (the form an older
+   editor wrote a ``mimic: joint:`` in);
+4. only where the caller asks for it (``joint_reviewed:``, which an older
+   editor keyed by the child component): the child of exactly one row,
+   with a note.
+
+A pair or child that fits several joints resolves to nothing, with a
+warning listing them.  There is no substring matching.
+
+Built from the ``joints:`` rows of a config (:meth:`JointIndex.from_rows`),
+for the editor and :func:`sw2robot.exporter.jointcfg.validate`, or from a
+built model's joints (:meth:`JointIndex.from_joints`) for the build.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+MATCH_KINDS = ("key", "pair", "display", "child", "ambiguous", "none")
+
+
+def pair_key(parent, child):
+    """The ``parent__child`` id of a row without ``name:``.
+
+    Parameters
+    ----------
+    parent, child : str
+
+    Returns
+    -------
+    str
+    """
+    return f"{parent}__{child}"
+
+
+def row_ends(row):
+    """``(parent, child)`` of a ``joints:`` row, or None for a malformed one.
+
+    Accepts the shapes the build reads: ``parent`` + ``child``, or the
+    legacy ``between: [parent, child]``.
+
+    Parameters
+    ----------
+    row : dict
+
+    Returns
+    -------
+    tuple of str or None
+    """
+    if not isinstance(row, dict):
+        return None
+    if "parent" in row and "child" in row:
+        return str(row["parent"]), str(row["child"])
+    between = row.get("between")
+    if isinstance(between, (list, tuple)) and len(between) == 2:
+        return str(between[0]), str(between[1])
+    return None
+
+
+def row_id(row):
+    """A row's joint id: its ``name:``, else ``parent__child``.
+
+    Parameters
+    ----------
+    row : dict
+
+    Returns
+    -------
+    str or None
+        None for a row without both ends and without a name.
+    """
+    if isinstance(row, dict) and row.get("name"):
+        return str(row["name"])
+    ends = row_ends(row)
+    return pair_key(*ends) if ends else None
+
+
+@dataclass(frozen=True)
+class JointMatch:
+    """What :meth:`JointIndex.match` found for a reference.
+
+    Attributes
+    ----------
+    key : str or None
+        The joint id, None when the reference names no single joint.
+    note : str or None
+        How it was found (a note), or why nothing was (a warning).
+    how : str
+        One of :data:`MATCH_KINDS`.
+    """
+
+    key: str | None
+    note: str | None
+    how: str
+
+
+@dataclass
+class JointIndex:
+    """The joints of a config or model, and the names that may refer to them.
+
+    Attributes
+    ----------
+    ends : dict
+        ``{id: (parent, child)}``, in row / joint order.
+    display : dict
+        ``{display name: [ids]}`` from ``joint_names:``.
+    """
+
+    ends: dict = field(default_factory=dict)
+    display: dict = field(default_factory=dict)
+
+    @classmethod
+    def _with_names(cls, ends, joint_names):
+        index = cls(ends=ends)
+        for key, disp in (joint_names or {}).items():
+            if disp:
+                index.display.setdefault(str(disp), []).append(str(key))
+        return index
+
+    @classmethod
+    def from_rows(cls, rows, joint_names=None):
+        """The index of a config's ``joints:`` rows.
+
+        Parameters
+        ----------
+        rows : list
+            The rows as loaded (dicts); malformed ones are skipped.  When
+            two rows have one id, the last one (the one the build reads
+            last) is indexed.
+        joint_names : dict, optional
+            The config's ``joint_names:``.
+
+        Returns
+        -------
+        JointIndex
+        """
+        ends = {}
+        for row in rows or []:
+            e = row_ends(row)
+            key = row_id(row)
+            if e is not None and key is not None:
+                ends.pop(key, None)
+                ends[key] = e
+        return cls._with_names(ends, joint_names)
+
+    @classmethod
+    def from_joints(cls, joints, joint_names=None):
+        """The index of a built model's joints.
+
+        Parameters
+        ----------
+        joints : list of sw2robot.exporter.model.Joint
+        joint_names : dict, optional
+            The config's ``joint_names:``.
+
+        Returns
+        -------
+        JointIndex
+        """
+        return cls._with_names({str(j.name): (str(j.parent), str(j.child))
+                                for j in joints}, joint_names)
+
+    def resolve(self, ref, by_child=False):
+        """The id ``ref`` names, and a note on how it was found.
+
+        Parameters
+        ----------
+        ref : str
+            A per-joint reference of the joint config.
+        by_child : bool
+            Also accept the child of exactly one joint (the old
+            ``joint_reviewed:`` form).
+
+        Returns
+        -------
+        tuple
+            ``(id, note)``.  ``id`` is None when ``ref`` names no single
+            joint; ``note`` then says why.  For an id found by something
+            other than itself, ``note`` says which id to use; otherwise it
+            is None.
+        """
+        match = self.match(ref, by_child=by_child)
+        return match.key, match.note
+
+    def _pairs(self, ref):
+        """Ids whose ends, either way round, spell ``ref``."""
+        out = []
+        for key, (parent, child) in self.ends.items():
+            if ref == pair_key(child, parent) or (
+                    ref == pair_key(parent, child) and ref != key):
+                out.append(key)
+        return out
+
+    def match(self, ref, by_child=False):
+        """:meth:`resolve`, saying also which rule found the joint.
+
+        Parameters
+        ----------
+        ref : str
+            A per-joint reference of the joint config.
+        by_child : bool
+            See :meth:`resolve`.
+
+        Returns
+        -------
+        JointMatch
+            ``how`` is one of :data:`MATCH_KINDS`.
+        """
+        ref = str(ref)
+        if ref in self.ends:
+            return JointMatch(ref, None, "key")
+        pairs = self._pairs(ref)
+        if len(pairs) == 1:
+            key = pairs[0]
+            return JointMatch(key, f"'{ref}' names the pair of joint '{key}' "
+                                   f"(its id since the row was written); use "
+                                   f"'{key}'", "pair")
+        if pairs:
+            return JointMatch(None, f"'{ref}' names the pair of "
+                                    f"{len(pairs)} joints "
+                                    f"({', '.join(sorted(pairs))}) -- "
+                                    "applied to none", "ambiguous")
+        owners = [k for k in self.display.get(ref, []) if k in self.ends]
+        if len(owners) == 1:
+            return JointMatch(owners[0], None, "display")
+        if by_child:
+            kids = [k for k, (_p, c) in self.ends.items() if c == ref]
+            if len(kids) == 1:
+                return JointMatch(kids[0], f"'{ref}' is the child of joint "
+                                           f"'{kids[0]}'; use "
+                                           f"'{kids[0]}'", "child")
+            if kids:
+                return JointMatch(None, f"'{ref}' is the child of "
+                                        f"{len(kids)} joints -- applied "
+                                        "to none", "ambiguous")
+        return JointMatch(None, f"'{ref}' matched no joint", "none")
+
+    def resolve_map(self, mapping, section, report=print, keep_unknown=False):
+        """A per-joint mapping section, keyed by joint id.
+
+        An entry under the id itself wins over one that reaches the same
+        joint another way.
+
+        Parameters
+        ----------
+        mapping : dict or None
+            ``{ref: value}`` as the joint config holds it.
+        section : str
+            The section's name, for the messages (``joint_names``).
+        report : callable or None
+            Called with each note / warning line; None keeps quiet.
+        keep_unknown : bool
+            Keep an entry that names no joint under its own key, quietly
+            (``joint_names:`` may name a joint only another build has).
+            An ambiguous entry is always dropped with a warning.
+
+        Returns
+        -------
+        dict
+            ``{id: value}``.
+        """
+        out, exact = {}, set()
+        for ref, value in (mapping or {}).items():
+            m = self.match(ref)
+            if m.key is None:
+                if m.how == "none" and keep_unknown:
+                    out.setdefault(str(ref), value)
+                elif report is not None:
+                    report(f"      WARN: {section}: {m.note}")
+                continue
+            if m.how == "display":
+                # a display name is not a key of a renaming section
+                if keep_unknown:
+                    out.setdefault(str(ref), value)
+                continue
+            if str(ref) == m.key:
+                out[m.key] = value
+                exact.add(m.key)
+            elif m.key in exact or m.key in (mapping or {}):
+                if report is not None:
+                    report(f"note: {section}: '{ref}' is ignored, joint "
+                           f"'{m.key}' has its own entry")
+            else:
+                if m.note and report is not None:
+                    report(f"note: {section}: {m.note}")
+                out.setdefault(m.key, value)
+        return out
+
+    def section_problems(self, refs, section, by_child=False):
+        """Entries of one per-joint section that do not name one joint each.
+
+        An entry that names no joint is not a problem (a fixed joint the
+        build adds for an unlisted part has no row); one that names several,
+        and two entries that name the same joint, are.
+
+        Parameters
+        ----------
+        refs : iterable of str
+            The section's keys (a mapping) or items (a list).
+        section : str
+            The section's name, for the messages.
+        by_child : bool
+            See :meth:`resolve`.
+
+        Returns
+        -------
+        list of str
+            One message per problem.
+        """
+        problems, seen = [], {}
+        for ref in refs or []:
+            m = self.match(ref, by_child=by_child)
+            if m.how == "ambiguous":
+                problems.append(f"{section}: {m.note}")
+            elif m.key is not None and m.how != "display":
+                seen.setdefault(m.key, []).append(str(ref))
+        for key, names in seen.items():
+            if len(names) > 1:
+                problems.append(f"{section}: {', '.join(map(repr, names))} "
+                                f"all name joint {key!r}; keep one")
+        return problems

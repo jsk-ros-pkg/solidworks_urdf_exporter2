@@ -994,8 +994,17 @@ def plan_variant(model, graph, spec, config=None, normal_model=None):
         children.setdefault(j.parent, []).append(j)
         parent_joint[j.child] = j
     order = _tree_order(model, children)
+    # a joint reference may name a row's pair written the other way round
+    # (the row was reversed after the reference was written)
+    from .jointref import JointIndex
+    jindex = JointIndex.from_joints(model.joints)
+
+    def joint_ref(ref):
+        key, _note = jindex.resolve(ref)
+        return key if key is not None else ref
 
     for name in spec.drop_joints:
+        name = joint_ref(name)
         if name in joints:
             plan.dropped.append(name)
         else:
@@ -1144,7 +1153,7 @@ def plan_variant(model, graph, spec, config=None, normal_model=None):
         js = spec.links[g].joint
         if g not in groups or js is None or not js.source:
             continue
-        s = joints.get(js.source)
+        s = joints.get(joint_ref(js.source))
         if s is None:
             _issue(plan, "error", "unknown_boundary_joint",
                    f"{g}: boundary joint {js.source!r} is no joint of the "
@@ -1210,7 +1219,7 @@ def plan_variant(model, graph, spec, config=None, normal_model=None):
         chosen = None
         if ls.joint is not None and ls.joint.source:
             chosen = next((k for k in incoming
-                           if k.name == ls.joint.source), None)
+                           if k.name == joint_ref(ls.joint.source)), None)
             if chosen is None:
                 chosen = next((k for k in incoming
                                if k.name == plan.promoted.get(g)), None)
@@ -1634,7 +1643,8 @@ def variant_model(model, plan, name=None, joint_names=None):
         name=name or model.name, components=comps, joints=joints,
         base_link=plan.base_link, detected_edges=[], ports=ports,
         root_link_name=root_link_name, loop_closures=closures,
-        lumped_links=lumped, up_axis=model.up_axis)
+        lumped_links=lumped, up_axis=model.up_axis,
+        joint_names=dict(joint_names or {}))
 
 
 def _variant_loop_closures(model, plan, movable):
@@ -1937,5 +1947,6 @@ def build_variant(graph, config, name, meshes_dir=None, model=None,
                                           meshes_dir=meshes_dir)
         model = replace(model, ports=variant_ports(model, plan, config,
                                                    normal_model))
+    # `joint_names:` as the expanded build resolved it (keyed by joint id)
     return variant_model(model, plan, name=f"{model.name}_{name}",
-                         joint_names=config.get("joint_names")), plan
+                         joint_names=model.joint_names), plan

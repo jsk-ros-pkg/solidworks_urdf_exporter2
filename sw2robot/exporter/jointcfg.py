@@ -90,6 +90,8 @@ from __future__ import annotations
 
 import yaml
 
+from .jointref import JointIndex
+
 
 def _inline_map(d, keys):
     """A YAML flow-mapping ``{k: v, ...}`` for present float keys, or ''."""
@@ -371,7 +373,12 @@ def validate(cfg, known_joints=None):
     - every ``mimic: {joint: ...}`` names a joint: a joint key of a row, a key
       of ``joint_names:``, a ``joint_names:`` display name owned by exactly one
       key (as :func:`sw2robot.exporter.model.resolve_mimic_masters` maps it),
-      or one of ``known_joints``.
+      a row's pair written the other way round (see
+      :class:`sw2robot.exporter.jointref.JointIndex`), or one of
+      ``known_joints``;
+    - each key of ``joint_names:`` and each item of ``joint_reviewed:``
+      names at most one joint, and no two of them in one section name the
+      same joint (``a__b`` and ``b__a`` for one row, say).
 
     A ``joint_names:`` key that matches no row is not a problem: fixed joints
     the build adds for unlisted parts, and keys an older editor wrote, have
@@ -432,6 +439,7 @@ def validate(cfg, known_joints=None):
     masters = set(keys) | {str(k) for k in joint_names}
     masters |= {d for d, ks in owners.items() if len(ks) == 1}
     masters |= {str(j) for j in (known_joints or ())}
+    index = JointIndex.from_rows(rows, joint_names)
     for row in rows:
         if not isinstance(row, dict):
             continue
@@ -439,11 +447,16 @@ def validate(cfg, known_joints=None):
         if not isinstance(mimic, dict) or not mimic.get("joint"):
             continue
         master = str(mimic["joint"])
-        if master not in masters:
+        if master not in masters and index.match(master).how != "pair":
             ends = _row_ends(row)
             follower = (f"{ends[0]}__{ends[1]}" if ends else repr(row))
             problems.append(f"joint {follower!r} mimics {master!r}, which "
                             f"names no joint")
+    problems += index.section_problems(joint_names, "joint_names")
+    reviewed = cfg.get("joint_reviewed")
+    if isinstance(reviewed, list):
+        problems += index.section_problems(reviewed, "joint_reviewed",
+                                           by_child=True)
     return problems
 
 

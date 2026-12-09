@@ -147,15 +147,20 @@ def test_make_root_keeps_the_knee_motion_and_its_follower(editor):
     row = _row(cfg, "thigh_1")
     assert row["parent"] == "shin_1"
     assert (row["lower"], row["upper"]) == (-UPPER, -LOWER)
+    # the joint keeps its id (pinned with `name:`), so the follower's master
+    # still names it and only the sign of the coupling changes
+    assert row["name"] == "thigh_1__shin_1"
     mimic = _row(cfg, "shin_3")["mimic"]
     assert (mimic["joint"], mimic["multiplier"], mimic["offset"]) == (
-        "shin_1__thigh_1", -0.5, 0.1)
+        "thigh_1__shin_1", -0.5, 0.1)
 
     # the URDF: the knee's range reaches the same shin poses relative to the
     # thigh as before -- the joint value now runs the other way, so the old
     # lower is the new upper (the root link is named base_link)
     after, rel_after = _knee(pkg, thigh, "base_link")
     assert after.find("child").get("link") == thigh
+    # and keeps its `joint_names:` name
+    assert after.get("name") == before.get("name") == "front_left_knee"
     lim_b, lim_a = before.find("limit"), after.find("limit")
     for key_b, key_a in (("lower", "upper"), ("upper", "lower")):
         np.testing.assert_allclose(rel_after(float(lim_a.get(key_a))),
@@ -171,3 +176,5 @@ def test_make_root_keeps_the_knee_motion_and_its_follower(editor):
     want = yaml.safe_load(original)
     assert _row(back, "shin_1") == _row(want, "shin_1")
     assert _row(back, "shin_3") == _row(want, "shin_3")
+    # the pins are gone again: every row is back as written
+    assert back["joints"] == want["joints"]
