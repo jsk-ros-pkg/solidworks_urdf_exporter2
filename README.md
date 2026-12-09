@@ -587,7 +587,11 @@ links of each collapsed sub-assembly are folded into one link named after it
 so the total mass is unchanged), and the joints between them are the expanded
 model's own joints. When a module is only screwed onto a servo horn, the servo
 joint that turns the horn becomes the module's joint and the horn moves with
-the module, as it does in the CAD. Variants live in `joints.yaml` and never
+the module, as it does in the CAD. The other way round, when a module (a servo
+with its bracket) is mounted by its own servo's horn, that servo joint becomes
+the module's joint and the horn stays with the part it is screwed to; this
+needs the module's sub-assembly to have a fixed part on the bracket side, as
+an extract records it. Variants live in `joints.yaml` and never
 change the normal build:
 
 ```yaml
