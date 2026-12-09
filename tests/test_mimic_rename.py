@@ -144,14 +144,16 @@ def test_dangling_master_is_reported(capsys):
 
 
 def test_repoint_handles_block_and_flow_style():
-    from sw2robot.editor.webserver import _repoint_mimic_masters
+    from sw2robot.editor.webserver import _parse_doc, _repoint_mimic_masters
 
     txt = ("joints:\n  - parent: a\n    child: b\n    mimic:\n"
            "      joint: old  # note\n      multiplier: 1\n"
            "  - parent: a\n    child: c\n"
            "    mimic: {joint: 'old', multiplier: 2}\n"
            "  - parent: a\n    child: d\n    joint: old\n")
-    out, n = _repoint_mimic_masters(txt, {"old": "a__x"})
+    doc = _parse_doc(txt)
+    n = _repoint_mimic_masters(doc, {"old": "a__x"})
+    out = doc.text
     assert n == 2
     assert "      joint: a__x  # note\n" in out
     assert "mimic: {joint: a__x, multiplier: 2}" in out

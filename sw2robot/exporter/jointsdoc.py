@@ -978,7 +978,7 @@ class JointsDoc:
         self.delete((*tuple(path), index))
 
     # -- top-level sections ----------------------------------------------------
-    def set_section(self, section, value, at="end"):
+    def set_section(self, section, value, at="end", uncomment=False):
         """Set the top-level ``section:`` to ``value`` (None removes it).
 
         Only what differs is rewritten (see :meth:`set_value`).  A new
@@ -993,11 +993,43 @@ class JointsDoc:
             Its value, or None to remove it.
         at : {"end", "start"}
             Where a new section goes.
+        uncomment : bool
+            For a new section: when the file has a commented-out entry for
+            it (a column-0 ``# section: ...`` line outside every top-level
+            entry, as the template writes ``# root_link_name: base_link``),
+            that line becomes the entry instead.  The first such line is
+            used; ``at`` applies when there is none.
         """
         if value is None:
             self.remove_section(section)
             return
+        if uncomment and not self.has((section,)):
+            span = self._commented_entry(section)
+            if span is not None:
+                lines = _render_entry(section, value, 0, self._seq_off)
+                self._splice([(span[0], span[1], self._join(lines))])
+                return
         self.set_value((section,), value, at=at)
+
+    def _commented_entry(self, section):
+        """``(start, end)`` of the first column-0 ``# section: ...`` line
+        that lies outside every top-level entry (its line break excluded),
+        or None."""
+        taken = []
+        if self._root is not None:
+            for k, v in self._root.value:
+                taken.append((self._bol(k.start_mark.index),
+                              max(self._content_end(k), self._content_end(v))))
+        pat = re.compile(r"#[ \t]*" + re.escape(str(section)) + r"[ \t]*:")
+        text = self._text
+        pos = 0
+        while pos < len(text):
+            nxt = self._eol(pos)
+            if pat.match(text, pos) \
+                    and not any(s <= pos < e for s, e in taken):
+                return pos, self._eol_bare(pos)
+            pos = nxt
+        return None
 
     def remove_section(self, section):
         """Remove the top-level ``section:`` and its block, if present."""

@@ -288,14 +288,20 @@ variants:
 
 
 def test_saving_a_variant_keeps_the_rest_of_the_file():
-    from sw2robot.editor.webserver import _save_variant_yaml, _yaml_config
+    from sw2robot.editor.webserver import (
+        _parse_doc,
+        _save_variant_yaml,
+        _yaml_config,
+    )
     from sw2robot.exporter.variant import parse_variant
 
     txt = ("# robot\nbase: plate-1\nvariants:\n  old:\n    default: auto\n"
            "no_expand:\n- servo\n# tail\n")
     spec = parse_variant("modules", {"subassemblies": {"Assembly #2-1":
                                                        "expand"}})
-    out = _save_variant_yaml(txt, "modules", spec, make_graph())
+    doc = _parse_doc(txt)
+    _save_variant_yaml(doc, "modules", spec, make_graph())
+    out = doc.text
     assert out.startswith("# robot\nbase: plate-1\nvariants:\n")
     assert out.endswith("no_expand:\n- servo\n# tail\n")
     cfg = _yaml_config(out)
@@ -309,14 +315,20 @@ def test_saving_a_variant_replaces_a_block_with_a_column0_comment():
     """A commented-out entry at column 0 inside ``variants:`` does not end
     the block: the whole block is replaced, so the edit is not lost under a
     duplicate key, and a comment above the next key stays with it."""
-    from sw2robot.editor.webserver import _save_variant_yaml, _yaml_config
+    from sw2robot.editor.webserver import (
+        _parse_doc,
+        _save_variant_yaml,
+        _yaml_config,
+    )
     from sw2robot.exporter.variant import parse_variant
 
     txt = ("base: plate-1\nvariants:\n  modules:\n    subassemblies:\n"
            "#      servo-1: auto\n      servo-1: no_expand\n"
            "# next key\nno_expand: []\n")
     spec = parse_variant("modules", {"subassemblies": {"servo-1": "expand"}})
-    out = _save_variant_yaml(txt, "modules", spec, make_graph())
+    doc = _parse_doc(txt)
+    _save_variant_yaml(doc, "modules", spec, make_graph())
+    out = doc.text
     assert out.count("modules:") == 1
     assert out.endswith("# next key\nno_expand: []\n")
     assert _yaml_config(out)["variants"] == {
@@ -324,12 +336,18 @@ def test_saving_a_variant_replaces_a_block_with_a_column0_comment():
 
 
 def test_saving_converts_the_deprecated_keys():
-    from sw2robot.editor.webserver import _save_variant_yaml, _yaml_config
+    from sw2robot.editor.webserver import (
+        _parse_doc,
+        _save_variant_yaml,
+        _yaml_config,
+    )
     from sw2robot.exporter.variant import LEGACY_KEYS, VariantSpec
 
     txt = ("base: plate-1\nsubassembly_modes:\n  servo-1: expand\n"
            "subassembly_cycle_break_joints:\n- a_joint\nno_expand: []\n")
-    out = _save_variant_yaml(txt, "other", VariantSpec("other"), make_graph())
+    doc = _parse_doc(txt)
+    _save_variant_yaml(doc, "other", VariantSpec("other"), make_graph())
+    out = doc.text
     cfg = _yaml_config(out)
     assert not any(k in cfg for k in LEGACY_KEYS)
     assert cfg["variants"] == {

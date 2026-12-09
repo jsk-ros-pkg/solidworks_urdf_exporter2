@@ -52,10 +52,13 @@ def test_webserver_yaml_helpers():
     from sw2robot.editor import webserver as w
     txt = ("base: foo\njoints:\n  - parent: a\n    child:  b\n"
            "    type:   fixed\n")
-    t2 = w._upsert_yaml_map(txt, "link_names", "b", "distal")
+    doc = w._parse_doc(txt)
+    doc.set_map_entry("link_names", "b", "distal", at="start")
+    t2 = doc.text
     assert w._names_inverse(t2, "link_names") == {"distal": "b"}
     # updating the same key replaces, does not duplicate
-    t3 = w._upsert_yaml_map(t2, "link_names", "b", "distal2")
+    doc.set_map_entry("link_names", "b", "distal2", at="start")
+    t3 = doc.text
     assert w._names_inverse(t3, "link_names") == {"distal2": "b"}
     # the root's display name (root_link_name) reverse-maps to the base component
     root_yaml = ("base: rootcomp\nroot_link_name: root_disp\n"
@@ -64,10 +67,16 @@ def test_webserver_yaml_helpers():
     inv = w._link_names_inverse(root_yaml)
     assert inv["root_disp"] == "rootcomp"
     assert inv["distal2"] == "b"
-    assert t3.count("b:") == 1 + txt.count("b:")  # one map entry (+ child: b line)
-    # joints list survives the prepended map
-    assert "child:  b" in t3 and "base: foo" in t3
-    assert "root_link_name: r" in w._set_root_link_name(txt, "r")
+    # the new map went on top, the rest of the file is as it was
+    assert t3 == "link_names:\n  b: distal2\n" + txt
+    doc = w._parse_doc(txt)
+    doc.set_section("root_link_name", "r", at="start", uncomment=True)
+    assert doc.text == "root_link_name: r\n" + txt
+    # the template's commented-out line becomes the entry
+    tmpl = txt + "\n# root_link_name: base_link   # input port\n# ports:\n"
+    doc = w._parse_doc(tmpl)
+    doc.set_section("root_link_name", "r", at="start", uncomment=True)
+    assert doc.text == txt + "\nroot_link_name: r\n# ports:\n"
 
 
 def test_webserver_reset_helpers():
@@ -75,14 +84,17 @@ def test_webserver_reset_helpers():
     t = ("link_names:\n  a: foo\n  b: bar\njoint_names:\n  x__y: jj\n"
          "base: z\njoints:\n  - parent: a\n    child: b\n")
     # remove one entry -> the other survives, the joints list is intact
-    t1 = w._remove_yaml_map_entry(t, "link_names", "a")
-    assert w._names_inverse(t1, "link_names") == {"bar": "b"}
-    assert "child: b" in t1
+    doc = w._parse_doc(t)
+    assert doc.remove_map_entry("link_names", "a")
+    assert doc.text == t.replace("  a: foo\n", "")
     # removing the last entry drops the whole block
-    t2 = w._remove_yaml_map_entry("link_names:\n  a: foo\nbase: z\n",
-                                  "link_names", "a")
-    assert "link_names" not in t2 and "base: z" in t2
+    doc = w._parse_doc("link_names:\n  a: foo\nbase: z\n")
+    doc.remove_map_entry("link_names", "a")
+    assert doc.text == "base: z\n"
     # remove a whole block / clear the root override
-    assert "joint_names" not in w._remove_yaml_block(t, "joint_names")
-    assert "link_names" in w._remove_yaml_block(t, "joint_names")
-    assert w._clear_root_link_name("root_link_name: rr\nbase: z\n") == "base: z\n"
+    doc = w._parse_doc(t)
+    doc.remove_section("joint_names")
+    assert doc.text == t.replace("joint_names:\n  x__y: jj\n", "")
+    doc = w._parse_doc("root_link_name: rr\nbase: z\n")
+    doc.remove_section("root_link_name")
+    assert doc.text == "base: z\n"

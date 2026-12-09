@@ -186,7 +186,9 @@ def test_yaml_patch_insert_idempotent_clear():
     from sw2robot.editor import webserver as ws
     from sw2robot.exporter.model import physics_from_cfg
 
-    out, n = ws._set_joint_physics_yaml(_YAML, "arm", _FULL)
+    doc = ws._parse_doc(_YAML)
+    n = ws._set_joint_physics_yaml(doc, "arm", _FULL)
+    out = doc.text
     assert n == 1
     entry = next(j for j in yaml.safe_load(out)["joints"]
                  if j["child"] == "arm")
@@ -198,10 +200,12 @@ def test_yaml_patch_insert_idempotent_clear():
     # the reference comment block is preserved untouched
     assert "# --- reference (do not touch) ---" in out
     # replay is stable (idempotent)
-    out2, _ = ws._set_joint_physics_yaml(out, "arm", _FULL)
-    assert out2 == out
+    ws._set_joint_physics_yaml(doc, "arm", _FULL)
+    assert doc.text == out
     # clearing drops every physics line again
-    cleared, _ = ws._set_joint_physics_yaml(out, "arm", {"child": "arm"})
+    ws._set_joint_physics_yaml(doc, "arm", {"child": "arm"})
+    cleared = doc.text
+    assert cleared == _YAML
     assert "dynamics:" not in cleared and "effort:" not in cleared
     assert "calibration:" not in cleared
 
