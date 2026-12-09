@@ -1,0 +1,123 @@
+{
+ "example": "boxbot",
+ "seed": 308,
+ "oracle": "kinematics",
+ "key": "moved:/api/rename",
+ "detail": "/api/rename must not move links, but link tip moved (max element diff 7.07e-1)",
+ "original_length": 31,
+ "reproducible": true,
+ "steps": [
+  "click 3D base_link",
+  "click row:base_link button.eye#0  \"show/hide this link\"",
+  "range row:tip input[type=range]#0 = \"0.66207270976156\"",
+  "type link:tip input.jp-num.jp-phys[key=damping][type=number]#0 = \"-0.18\" +Enter",
+  "rename link:tip span.jp-name.jp-rename[kind=joint][old=j]#0 = \"fz_606\" +Enter  \"double-click to rename (empty + Enter = \""
+ ],
+ "actions": [
+  {
+   "kind": "viewerClick",
+   "link": "base_link",
+   "verify": {
+    "undoRedo": false,
+    "persist": true
+   }
+  },
+  {
+   "kind": "click",
+   "loc": {
+    "ctx": {
+     "type": "row",
+     "name": "base_link"
+    },
+    "sig": "button.eye",
+    "nth": 0
+   },
+   "label": "show/hide this link",
+   "container": "tree",
+   "group": null,
+   "overlay": null,
+   "verify": {
+    "undoRedo": true,
+    "persist": true
+   },
+   "dialog": {
+    "prompt": null,
+    "confirm": true
+   }
+  },
+  {
+   "kind": "range",
+   "loc": {
+    "ctx": {
+     "type": "row",
+     "name": "tip"
+    },
+    "sig": "input[type=range]",
+    "nth": 0
+   },
+   "label": "",
+   "container": "tree",
+   "group": null,
+   "overlay": null,
+   "verify": {
+    "undoRedo": true,
+    "persist": false
+   },
+   "value": "0.66207270976156",
+   "dialog": {
+    "prompt": "fzv_25",
+    "confirm": true
+   }
+  },
+  {
+   "kind": "type",
+   "loc": {
+    "ctx": {
+     "type": "link",
+     "name": "tip"
+    },
+    "sig": "input.jp-num.jp-phys[key=damping][type=number]",
+    "nth": 0
+   },
+   "label": "",
+   "container": "jpanel",
+   "group": "details.jp-physics#0",
+   "overlay": null,
+   "verify": {
+    "undoRedo": false,
+    "persist": true
+   },
+   "value": "-0.18",
+   "commit": "Enter",
+   "dialog": {
+    "prompt": "fzv_18",
+    "confirm": true
+   }
+  },
+  {
+   "kind": "rename",
+   "loc": {
+    "ctx": {
+     "type": "link",
+     "name": "tip"
+    },
+    "sig": "span.jp-name.jp-rename[kind=joint][old=j]",
+    "nth": 0
+   },
+   "label": "double-click to rename (empty + Enter = ",
+   "container": "jpanel",
+   "group": "div.jpanel#0",
+   "overlay": null,
+   "verify": {
+    "undoRedo": true,
+    "persist": true
+   },
+   "value": "fz_606",
+   "commit": "Enter",
+   "dialog": {
+    "prompt": "fzv_86",
+    "confirm": true
+   }
+  }
+ ]
+}

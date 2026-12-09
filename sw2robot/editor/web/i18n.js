@@ -612,6 +612,8 @@
     // bulk type change
     'bulk.noneSelected': { en: 'no joints selected (use the checkboxes / select-all)',
                            ja: '関節が選択されていません（チェックボックス / 全選択を使ってください）' },
+    'bulk.alreadyType': { en: a => `every selected joint is already ${a.type}`,
+                          ja: a => `選択した関節はすべて既に ${a.type} です` },
     'bulk.count': { en: a => `${a.n} links selected`, ja: a => `${a.n} 個のリンクを選択` },
     'bulk.boxSelected': { en: a => `box-select: ${a.n} links — set a type in bulk`,
                           ja: a => `box-select: ${a.n} links — 一括で type を設定できます` },

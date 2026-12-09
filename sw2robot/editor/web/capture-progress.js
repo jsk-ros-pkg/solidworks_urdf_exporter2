@@ -3,6 +3,7 @@ import { applyPersistedColors } from './link-look.js';
 import { openMassList, updateMassChip } from './mass-editor.js';
 import { refreshMassHeat } from './mass-heatmap.js';
 import { packageState } from './state.js';
+import { buildJointRows } from './tree.js';
 import {
   ColladaLoader, GLTFLoader, OBJLoader, STLLoader, THREE, mergeGeometries,
 } from './three-setup.js';
@@ -55,9 +56,13 @@ export function stopScreenRecording() {
   if (r.recorder.state !== 'inactive') { r.recorder.stop(); }  // onstop downloads
 }
 
+let compMetaGen = 0;     // only the newest /api/components answer is applied
+
 export async function refreshCompMeta() {
+  const gen = ++compMetaGen;
   try {
     const r = await (await fetch('/api/components')).json();
+    if (gen !== compMetaGen) { return; }   // a later call superseded this one
     if (!r.error) {
       packageState.compMeta = r.links ?? {};
       packageState.linkColors = r.colors ?? {};   // keyed by viewer link name (composed too)
@@ -83,6 +88,10 @@ export async function refreshCompMeta() {
       // keep an open mass-editor popup in sync with mass-only / material edits
       // made from the main panel (both read the same /api/components data)
       if (document.getElementById('masslist')) { openMassList(); }
+      // the tree rows show frame-only / mass-only / review state from this
+      // data; a load draws them when the meshes arrive, which may be BEFORE
+      // this answer, so redraw them now or they keep the previous state
+      if (viewer.robot) { buildJointRows(viewer.robot); }
     }
   } catch { /* no package yet */ }
 }

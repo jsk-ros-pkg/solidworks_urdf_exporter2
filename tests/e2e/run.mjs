@@ -235,8 +235,20 @@ check('root X+90: rpy changed',
       || Math.abs(rpyAfter[1] - rpyBefore[1]) > 1.0
       || Math.abs(rpyAfter[2] - rpyBefore[2]) > 1.0,
       JSON.stringify(rpyAfter));
-await page.evaluate(() => fetch('/api/undo', { method: 'POST' }));
-await sleep(5000);
+// drawn the way the rebuilt URDF draws it: the model turns 90 deg right away
+const turned = await page.evaluate(() => {
+  const q = document.getElementById('viewer').robot.quaternion;
+  return 2 * Math.acos(Math.min(1, Math.abs(q.w)));
+});
+check('root X+90: the model is drawn in the new root frame at once',
+      Math.abs(turned - Math.PI / 2) < 1e-3, `turned ${(turned * 180 / Math.PI).toFixed(1)} deg`);
+// the toolbar's undo (it reloads the robot), not a bare POST the page never sees
+await page.click('#undo');
+const unturned = await page.waitForFunction(() => {
+  const q = document.getElementById('viewer').robot?.quaternion;
+  return q && Math.abs(Math.abs(q.w) - 1) < 1e-9;
+}, { timeout: 30000 }).then(() => true, () => false);
+check('root X+90 undo: the reloaded model is drawn unturned', unturned);
 const rpyRestored = (await rootPose()).rpy;
 check('root X+90 undo: rpy restored',
       rpyRestored.every((v, i) => Math.abs(v - rpyBefore[i]) < 1e-6),

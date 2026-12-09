@@ -529,7 +529,7 @@ jobs:
   e2e-fuzz:
     name: web e2e -- UI fuzzer smoke set (puppeteer)
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 8
     steps:
       - uses: actions/checkout@v4
 
@@ -569,6 +569,22 @@ jobs:
           CHROME_ARGS: '--no-sandbox,--disable-setuid-sandbox,--enable-unsafe-swiftshader,--use-gl=angle,--use-angle=swiftshader,--host-resolver-rules=MAP unpkg.com ~NOTFOUND,--proxy-server=127.0.0.1:9'
           FUZZ_PYTHON: python
         run: node fuzz.mjs --smoke --out "$RUNNER_TEMP/fuzz"
+
+      # each script replays an editor bug the fuzzer found; they pass once the
+      # bug is fixed, so they guard against it coming back
+      - name: Replay the fuzzer's fixed findings
+        if: success() || failure()
+        working-directory: tests/e2e
+        env:
+          CHROME_PATH: ${{ steps.chrome.outputs.chrome-path }}
+          CHROME_ARGS: '--no-sandbox,--disable-setuid-sandbox,--enable-unsafe-swiftshader,--use-gl=angle,--use-angle=swiftshader,--host-resolver-rules=MAP unpkg.com ~NOTFOUND,--proxy-server=127.0.0.1:9'
+          FUZZ_PYTHON: python
+        run: |
+          node repros/fingertip-bulk-set-nothing-picked.mjs
+          node repros/stale-tree-rows-after-reload.mjs
+          node repros/urdf-input-no-hidden-4xx.mjs
+          node repros/quadruped-root-rotate-then-rename.mjs
+          node repros/boxbot-joint-rename-keeps-angle.mjs
 
       - name: Upload the fuzzer's failure artifacts (on failure)
         if: failure()
