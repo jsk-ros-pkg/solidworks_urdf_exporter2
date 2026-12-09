@@ -49,6 +49,7 @@ from .geometry import (
     urdf_origin_matrix,
 )
 from .inertia import mesh_scale_to_metres
+from .linkref import LinkIndex, graph_components, link_key
 from .urdf_writer import (
     CMAKELISTS,
     CMAKELISTS_ROS2,
@@ -1956,10 +1957,13 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
     ``<visual>`` as colour ``.dae`` and ``<collision>`` as plain ``.stl`` (the
     usual ROS split).  Pass :data:`GLB_CTX_FMT` for a uniform ``.glb`` package.
 
-    ``colors`` is an optional ``{component link name -> '#RRGGBB'}`` map (the
-    mesh basename equals the component link name) that repaints that link's
-    ``<visual>`` mesh a solid colour, overriding its CAD colours; collision STL
-    is colourless and unaffected.
+    ``colors`` is an optional ``{link key -> '#RRGGBB'}`` map that repaints
+    that link's ``<visual>`` mesh a solid colour, overriding its CAD colours;
+    collision STL is colourless and unaffected.  A key is resolved to one link
+    by :class:`~sw2robot.exporter.linkref.LinkIndex`: the canonical key (the
+    component's link name, the URDF's ``key=`` stamp), or its SolidWorks
+    name, URDF name or a mesh only it uses (with a note).  A mesh several
+    links share names none of them, with a warning.
 
     ``materials`` is an optional ``{link name -> preset | {metallic, roughness}}``
     map of PBR overrides for ``glb`` visuals (see :mod:`pbr`); a link without
@@ -2042,7 +2046,6 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
     if glb_up not in GLB_UP_AXES:
         raise ValueError(f"unsupported glb_up: {glb_up!r} "
                          f"(use one of {GLB_UP_AXES})")
-    materials = materials or {}
     if gazebo_sensors is None:
         gazebo_sensors = _read_gz_sensors(pkg_dir)
     # malformed entries fail here, before any mesh work
@@ -2114,6 +2117,13 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
     if mass_only is None:
         mass_only = _read_mass_only(pkg_dir)
     mass_only = set(mass_only)
+    # `colors:` / `materials:` name a link by its canonical key, or by
+    # another name of it (see exporter.linkref); resolve them once, against
+    # the links as built, before any fold moves blocks between them
+    index = LinkIndex.from_urdf(
+        root, graph_components(os.path.join(pkg_dir, "graph.json")))
+    colors = index.resolve_map(colors, "colors")
+    materials = index.resolve_map(materials, "materials")
     from skrobot.urdf import merge_fixed_links
     if merge_fixed:
         # lump ALL fixed-joint children with geometry into their parents (and the
@@ -2123,7 +2133,6 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
     elif mass_only:
         # fold ONLY the mass-only links, leaving the rest of the fixed tree intact
         merge_fixed_links(root, only=mass_only)
-    colors = colors or {}
     # load each source mesh ONCE and reuse it (size measurement + visual .dae +
     # collision .stl all share one load); disk-cache converted bytes + the size
     # measurement so a re-export of an unchanged model touches no trimesh at all
@@ -2353,11 +2362,12 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
     _ckcancel()                        # cancel requested during collision warm?
     for link in root.findall("link"):
         _ckcancel()
-        # colour / finish overrides are keyed by LINK name in URDF-input mode
-        # and by the component/mesh basename in the CAD path -- accept either.
+        # colour / finish overrides are keyed (resolved above) by the link's
+        # canonical key: its key= stamp, else its name in URDF-input mode.
         # A folded link's blocks answer to the part they came from, and take
         # that part's appearance / material (see pbr.stamp_parts)
         link_prov = _pbr.provenance(link)
+        own_key = link_key(link)
         folded = {_pbr.part_identity(b).get("part") for b in link} - {None}
         if collision in ("coacd", "hull"):
             _expand_collision(link)
@@ -2376,8 +2386,8 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
                     if src is None:
                         errors.append(f"no source mesh for '{base}'")
                         continue
-                    keys = _pbr.part_keys(block, link.get("name"), folded)
-                    override = _first_entry(colors, [*keys, base])
+                    keys = _pbr.part_keys(block, own_key, folded)
+                    override = _first_entry(colors, keys)
                     # without an override, a <visual> takes the colour the
                     # build wrote from graph.json (a part whose mesh has none)
                     color = override or (_material_hex(block)
@@ -2395,7 +2405,7 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
                         pbr = _pbr.resolve(
                             appearance=prov.get("appearance"),
                             material=prov.get("material"),
-                            override=_first_entry(materials, [*keys, base]))
+                            override=_first_entry(materials, keys))
                     pkey = None if pbr is None else (
                         pbr["metallic"], pbr["roughness"], pbr["preset"])
                     key = (os.path.abspath(src), fmt, color, tkey, pkey)

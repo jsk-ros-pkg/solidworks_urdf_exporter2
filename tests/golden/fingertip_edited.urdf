@@ -1,7 +1,7 @@
 <?xml version="1.0"?>
 <robot name="fingertip">
   <link name="tip">
-    <!-- sw2robot inertia="mesh" -->
+    <!-- sw2robot key="fingertip_back_1" inertia="mesh" -->
     <visual>
       <origin xyz="-0.02103948669 0.0155 0.031" rpy="3.141592654 0 3.141592654"/>
       <geometry>
@@ -17,7 +17,7 @@
     <inertial/>
   </link>
   <link name="base_link">
-    <!-- sw2robot inertia="mesh" -->
+    <!-- sw2robot key="fingertip_front_2" inertia="mesh" -->
     <visual>
       <origin xyz="0 0 0" rpy="0 0 0"/>
       <geometry>
@@ -33,7 +33,7 @@
     <inertial/>
   </link>
   <link name="screwlock_male_hard_jointbase_v4_1">
-    <!-- sw2robot material="ABS" density="1020" inertia="hull" -->
+    <!-- sw2robot key="screwlock_male_hard_jointbase_v4_1" material="ABS" density="1020" inertia="hull" -->
     <visual>
       <origin xyz="0 0.0135 -0.003" rpy="-1.570796327 0 -3.141592654"/>
       <geometry>

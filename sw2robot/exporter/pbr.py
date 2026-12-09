@@ -192,8 +192,8 @@ def provenance(link):
 
 # ----------------------------------------------------------- folded parts
 #: The provenance fields a folded part carries into its link's blocks: its
-#: name (what ``colors:`` / ``materials:`` key on) and what :func:`resolve`
-#: reads.
+#: canonical key (what ``colors:`` / ``materials:`` key on) and what
+#: :func:`resolve` reads.
 PART_FIELDS = ("part", "material", "appearance")
 _GEOMETRY_BLOCKS = ("visual", "collision")
 
@@ -222,17 +222,18 @@ def stamp_parts(root, part_names=None):
     blocks, so it survives the link being folded into another one.
 
     A link's PBR finish comes from its ``<!-- sw2robot ... -->`` line and its
-    ``colors:`` / ``materials:`` entries are keyed by its name; folding moves
-    only the blocks, so each block carries a copy of both.  A block stamped by
-    an earlier fold keeps its stamp.
+    ``colors:`` / ``materials:`` entries are keyed by its canonical key (the
+    line's ``key=``, else its name); folding moves only the blocks, so each
+    block carries a copy of both.  A block stamped by an earlier fold keeps
+    its stamp.
 
     Parameters
     ----------
     root : xml.etree.ElementTree.Element
         The ``<robot>`` element, modified in place.
     part_names : dict or None
-        ``{link name: part name}`` for a link whose own part goes by another
-        name (a build variant's link, named after its sub-assembly, built on
+        ``{link name: part key}`` for a link whose own part goes by another
+        key (a build variant's link, named after its sub-assembly, built on
         one of its parts).  Other links are their own part.
     """
     import xml.etree.ElementTree as ET
@@ -240,7 +241,8 @@ def stamp_parts(root, part_names=None):
     for link in root.findall("link"):
         name = link.get("name")
         fields = provenance(link)
-        fields["part"] = part_names.get(name, name)
+        fields["part"] = (part_names.get(name) or fields.get("key")
+                          or name)
         text = " ".join(f'{key}="{fields[key]}"' for key in PART_FIELDS
                         if fields.get(key))
         for block in link:
@@ -261,7 +263,8 @@ def unstamp_unfolded(root):
     for link in root.findall("link"):
         blocks = [b for b in link if b.tag in _GEOMETRY_BLOCKS]
         parts = {part_identity(b).get("part") for b in blocks}
-        if parts - {link.get("name"), None}:
+        own = provenance(link).get("key") or link.get("name")
+        if parts - {own, None}:
             continue
         for block in blocks:
             for child in list(block):
@@ -313,12 +316,12 @@ def fold_keeping_parts(root, part_names=None, **merge_kwargs):
     return merged
 
 
-def part_keys(block, link_name, folded):
-    """The names a block's ``colors:`` / ``materials:`` entries are looked up
-    by, most specific first.
+def part_keys(block, link_key, folded):
+    """The canonical keys a block's ``colors:`` / ``materials:`` entries are
+    looked up by, most specific first.
 
-    A block of a folded part answers to that part's name.  The link's own
-    name also applies when the link is not itself one of its folded parts
+    A block of a folded part answers to that part's key.  The link's own
+    key also applies when the link is not itself one of its folded parts
     (a build variant's link, named after its sub-assembly): its entry then
     covers every part without an entry of its own.
 
@@ -326,8 +329,9 @@ def part_keys(block, link_name, folded):
     ----------
     block : xml.etree.ElementTree.Element
         A ``<visual>`` or ``<collision>`` element.
-    link_name : str
-        The name of the link that holds it.
+    link_key : str
+        The canonical key of the link that holds it (its ``key=`` stamp,
+        else its name: see :func:`sw2robot.exporter.linkref.link_key`).
     folded : set of str
         The parts stamped on that link's blocks.
 
@@ -335,10 +339,10 @@ def part_keys(block, link_name, folded):
     -------
     list of str
     """
-    part = part_identity(block).get("part", link_name)
+    part = part_identity(block).get("part", link_key)
     keys = [part]
-    if part != link_name and link_name not in folded:
-        keys.append(link_name)
+    if part != link_key and link_key not in folded:
+        keys.append(link_key)
     return keys
 
 

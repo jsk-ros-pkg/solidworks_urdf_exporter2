@@ -106,11 +106,13 @@ def test_urdf_writer_records_the_appearance():
     from sw2robot.exporter.urdf_writer import _provenance_comment
 
     class C:
+        link_name = "plate_1"
         material = "6061 Alloy"
         density = 2700.0
         appearance = "metal/aluminum/satin finish aluminum"
 
     line = _provenance_comment(C(), "hull")
+    assert 'key="plate_1"' in line
     assert 'appearance="metal/aluminum/satin finish aluminum"' in line
     assert 'material="6061 Alloy"' in line
 
