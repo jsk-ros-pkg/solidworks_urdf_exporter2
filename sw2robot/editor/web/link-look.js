@@ -223,7 +223,11 @@ export function applyLinkVisibility(name) {
   (function walk(n) {                     // own visuals only, not subtree
     for (const c of n.children) {
       if (c.isURDFJoint || c.userData.sw2robotMarker) { continue; }
-      c.visible = vis;
+      // a collider keeps the visibility urdf-viewer gave it (the editor never
+      // shows collision geometry): un-hiding the link used to switch it on,
+      // drawing the collision mesh over the visual.  Its picking below still
+      // follows the eye.
+      if (!c.isURDFCollider) { c.visible = vis; }
       // three.js raycasts HIT invisible meshes: a hidden cover would still
       // grab drags (the element disables orbit while "hovering" its joint)
       // and steal clicks -- so hidden meshes go raycast-invisible too
