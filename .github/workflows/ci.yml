@@ -166,6 +166,68 @@ jobs:
             exit 1
           }
 
+      # The frozen .exe must run the editor with no internet: three.js and
+      # urdf-loader come from its own bundle.  The checkout's web/vendor/ is
+      # removed first so only the bundle can serve them, the exe's own HTTP
+      # goes to a dead proxy, and the browser reaches no non-loopback host.
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install Chrome
+        id: chrome
+        uses: browser-actions/setup-chrome@v1
+        with:
+          chrome-version: stable
+
+      - name: Start the frozen .exe offline on the example package
+        run: |
+          python -m sw2robot.exporter.build examples/fingertip `
+            --config examples/fingertip/fingertip.joints.yaml
+          Remove-Item -Recurse -Force sw2robot\editor\web\vendor
+          $env:HTTP_PROXY = 'http://127.0.0.1:9'
+          $env:HTTPS_PROXY = 'http://127.0.0.1:9'
+          $env:NO_PROXY = 'localhost,127.0.0.1'
+          Start-Process -FilePath dist\sw2robot-web-ci.exe `
+            -ArgumentList 'examples\fingertip', '--port', '8090', '--no-browser', '--no-relocate' `
+            -RedirectStandardOutput exe.log -RedirectStandardError exe.err.log
+          for ($i = 0; $i -lt 90; $i++) {
+            try { Invoke-WebRequest -UseBasicParsing http://localhost:8090/api/info | Out-Null; "server up"; exit 0 } catch { Start-Sleep 1 }
+          }
+          Get-Content exe.log, exe.err.log
+          Write-Error "the frozen .exe did not come up"
+          exit 1
+
+      - name: The .exe serves every vendored file
+        shell: python
+        run: |
+          import json, urllib.request
+          m = json.load(open("sw2robot/editor/web/vendor.json"))
+          paths = [f"{p['name']}/{r}" for p in m["packages"]
+                   for r in p["files"] + [e["path"] for e in p.get("extra_files", [])]]
+          opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+          for rel in paths:
+              with opener.open(f"http://localhost:8090/vendor/{rel}") as r:
+                  assert r.status == 200 and r.read(), rel
+          print(f"{len(paths)} vendored files served")
+
+      - name: Install e2e dependencies
+        working-directory: tests/e2e
+        run: npm install
+
+      - name: Run the e2e smoke suite against the .exe
+        working-directory: tests/e2e
+        env:
+          CHROME_PATH: ${{ steps.chrome.outputs.chrome-path }}
+          CHROME_ARGS: '--no-sandbox,--enable-unsafe-swiftshader,--use-gl=angle,--use-angle=swiftshader,--host-resolver-rules=MAP unpkg.com ~NOTFOUND,--proxy-server=127.0.0.1:9'
+          E2E_SMOKE: '1'
+        run: node run.mjs http://localhost:8090
+
+      - name: .exe log (on failure)
+        if: failure()
+        run: Get-Content exe.log, exe.err.log -ErrorAction SilentlyContinue
+
   e2e:
     name: web e2e (puppeteer)
     runs-on: ubuntu-latest
