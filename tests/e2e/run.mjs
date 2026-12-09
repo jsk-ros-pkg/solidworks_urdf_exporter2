@@ -220,7 +220,7 @@ await sleep(1200);
 const fs1 = await page.evaluate(() => ({
   modal: document.getElementById('fsmodal').style.display,
   rows: document.querySelectorAll('#fslist div').length,
-  path: document.getElementById('fspath').textContent,
+  path: document.getElementById('fspath').value,
 }));
 check('fs: modal opens with entries', fs1.modal === 'flex' && fs1.rows > 0,
       `rows=${fs1.rows} at "${fs1.path}"`);
@@ -230,7 +230,7 @@ const descended = await page.evaluate(async () => {
   if (!dir) { return null; }
   dir.click();
   await new Promise(r => setTimeout(r, 1000));
-  return document.getElementById('fspath').textContent;
+  return document.getElementById('fspath').value;
 });
 if (descended === null) {
   console.log('SKIP  fs: descend into a folder (no sub-folder under the browse root)');
