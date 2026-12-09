@@ -452,9 +452,9 @@ def _sw2urdf_status(pkg_dir, urdf_rel):
     name = os.path.splitext(os.path.basename(urdf_rel))[0]
     yml = os.path.join(pkg_dir, name + ".joints.yaml")
     if os.path.exists(yml):
-        import yaml as _yaml
+        from sw2robot.exporter import jointcfg as _jointcfg
         try:
-            cfg = _yaml.safe_load(open(yml, encoding="utf-8").read()) or {}
+            cfg = _jointcfg.loads(open(yml, encoding="utf-8").read()) or {}
         except Exception:
             cfg = {}
         raw = cfg.get("sw2urdf_config") if isinstance(cfg, dict) else None
@@ -1341,9 +1341,9 @@ def _names_inverse(yml_txt, mapkey):
     (``link_names`` / ``joint_names``); empty when the map is absent.  Used to
     reverse-map an edit request's display name back to the component key the
     rest of joints.yaml is keyed by."""
-    import yaml as _yaml
+    from sw2robot.exporter import jointcfg as _jointcfg
     try:
-        cfg = _yaml.safe_load(yml_txt) or {}
+        cfg = _jointcfg.loads(yml_txt) or {}
     except Exception:
         return {}
     m = cfg.get(mapkey) or {}
@@ -1352,9 +1352,9 @@ def _names_inverse(yml_txt, mapkey):
 
 def _link_names_inverse(yml_txt, pkg_dir=None, *, joint_entries=False):
     inv = _names_inverse(yml_txt, "link_names")
-    import yaml as _yaml
+    from sw2robot.exporter import jointcfg as _jointcfg
     try:
-        cfg = _yaml.safe_load(yml_txt) or {}
+        cfg = _jointcfg.loads(yml_txt) or {}
     except Exception:
         return inv
     base = cfg.get("base")
@@ -1486,9 +1486,9 @@ def _read_frame_only(pkg_dir, urdf_rel):
     if not os.path.exists(yml):
         return set()
     try:
-        import yaml as _yaml
+        from sw2robot.exporter import jointcfg as _jointcfg
         with open(yml, encoding="utf-8") as f:
-            cfg = _yaml.safe_load(f) or {}
+            cfg = _jointcfg.loads(f.read()) or {}
     except Exception:
         return set()
     return {str(x) for x in (cfg.get("frame_only") or [])}
@@ -1503,9 +1503,9 @@ def _read_colors(pkg_dir, urdf_rel):
     yml = os.path.join(pkg_dir, name + ".joints.yaml")
     if not os.path.exists(yml):
         return {}
-    import yaml as _yaml
+    from sw2robot.exporter import jointcfg as _jointcfg
     try:
-        cfg = _yaml.safe_load(open(yml, encoding="utf-8").read()) or {}
+        cfg = _jointcfg.loads(open(yml, encoding="utf-8").read()) or {}
     except Exception:
         return {}
     colors = cfg.get("colors")
@@ -1547,9 +1547,9 @@ def _default_mass_links(pkg_dir, urdf_rel):
     yml = os.path.join(pkg_dir, name + ".joints.yaml")
     cfg = {}
     if os.path.exists(yml):
-        import yaml as _yaml
+        from sw2robot.exporter import jointcfg as _jointcfg
         try:
-            cfg = _yaml.safe_load(open(yml, encoding="utf-8").read()) or {}
+            cfg = _jointcfg.loads(open(yml, encoding="utf-8").read()) or {}
         except Exception:
             cfg = {}
     densities = cfg.get("densities") if isinstance(cfg.get("densities"), dict) else {}
@@ -1814,9 +1814,9 @@ def _read_mirror_limbs(pkg_dir, urdf_rel):
     yml = os.path.join(pkg_dir, name + ".joints.yaml")
     if not os.path.exists(yml):
         return []
-    import yaml as _yaml
+    from sw2robot.exporter import jointcfg as _jointcfg
     try:
-        specs = (_yaml.safe_load(open(yml, encoding="utf-8").read())
+        specs = (_jointcfg.loads(open(yml, encoding="utf-8").read())
                  or {}).get("mirror_limbs") or []
     except Exception:
         return []
@@ -1907,9 +1907,11 @@ def _yaml_config(txt):
     """The joint config mapping of ``txt``; ValueError when it is not one."""
     import yaml as _yaml
 
+    from sw2robot.exporter import jointcfg as _jointcfg
+
     try:
-        cfg = _yaml.safe_load(txt or "") or {}
-    except _yaml.YAMLError as e:
+        cfg = _jointcfg.loads(txt or "") or {}
+    except (_yaml.YAMLError, _jointcfg.ConfigError) as e:
         raise ValueError(f"invalid joints.yaml: {e}") from e
     if not isinstance(cfg, dict):
         raise ValueError("invalid joints.yaml: document root must be a mapping")
@@ -3114,12 +3116,12 @@ def _reverse_joint_sense_in_yaml(txt, child, joint_names):
         On a ``mimic`` written in flow style, which this line-based edit
         cannot convert.
     """
-    import yaml as _yaml
+    from sw2robot.exporter import jointcfg as _jointcfg
     lines = txt.split("\n")
     span = _yaml_entry_span(lines, child)
     if span is None:
         return txt, False
-    cfg = _yaml.safe_load(txt) or {}
+    cfg = _jointcfg.loads(txt) or {}
     num = r"([-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?)"
 
     def edit_mimic(s, end, follower_of_flipped):
@@ -3252,15 +3254,15 @@ def _keep_rerooted_joint_motion(graph_path, before_txt, after_txt, path):
     import io as _sio
 
     import numpy as np
-    import yaml as _yaml
 
+    from sw2robot.exporter import jointcfg as _jointcfg
     from sw2robot.exporter.model import build_model
     from sw2robot.exporter.state import GraphState
 
     movable = ("revolute", "continuous", "prismatic")
     models = []
     for txt in (before_txt, after_txt):
-        cfg = _yaml.safe_load(txt) or {}
+        cfg = _jointcfg.loads(txt) or {}
         with contextlib.redirect_stdout(_sio.StringIO()):  # model log
             models.append(build_model(GraphState.load(graph_path), config=cfg))
     before, after = models
@@ -3270,7 +3272,7 @@ def _keep_rerooted_joint_motion(graph_path, before_txt, after_txt, path):
         link_of[c.link_name] = c.link_name
     joints_before = {(j.parent, j.child): j for j in before.joints}
     joints_after = {(j.parent, j.child): j for j in after.joints}
-    display = (_yaml.safe_load(before_txt) or {}).get("joint_names") or {}
+    display = (_jointcfg.loads(before_txt) or {}).get("joint_names") or {}
     reversed_names = []
     for parent, child in path:
         lp, lc = link_of.get(parent), link_of.get(child)
@@ -3899,6 +3901,115 @@ def _snapshot(pkg_dir, yml, label):
     h["undo"].append((label, txt))
     del h["undo"][:-50]
     h["redo"].clear()
+
+
+class JointsYamlRefused(Exception):
+    """An editor write that would have left joints.yaml broken.
+
+    ``do_POST`` answers it with HTTP 409 and the problems; the file is left
+    as it was.
+
+    Parameters
+    ----------
+    problems : list of str
+        The problems the write would have introduced.
+    """
+
+    def __init__(self, problems):
+        super().__init__("; ".join(problems))
+        self.problems = list(problems)
+
+
+def _urdf_joint_names(path):
+    """Joint names of the URDF at ``path``; empty when it cannot be read."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            txt = f.read()
+    except OSError:
+        return set()
+    return set(re.findall(r'<joint\b[^>]*?\bname="([^"]*)"', txt))
+
+
+def _commit_yaml(pkg_dir, yml, new_text, label, urdf_rel=None):
+    """Write ``new_text`` to joints.yaml unless it adds a problem.
+
+    The text must load without a duplicate key and pass
+    :func:`sw2robot.exporter.jointcfg.validate`.  Only problems the current
+    file does not already have count, so a legacy file with one stays
+    editable; an edit that introduces one is refused before anything is
+    written.  Otherwise the current text goes onto the undo stack
+    (:func:`_snapshot`) and ``new_text`` is written.
+
+    Parameters
+    ----------
+    pkg_dir : str
+        The package directory (keys the undo history).
+    yml : str
+        Path of the joints.yaml.
+    new_text : str
+        The edited joints.yaml text.
+    label : str
+        Undo-history label of the edit.
+    urdf_rel : str, optional
+        The served URDF, relative to ``pkg_dir``.  Its joint names count as
+        valid ``mimic`` masters (joints a mirrored limb or an expanded
+        sub-assembly adds have no row of their own).
+
+    Raises
+    ------
+    JointsYamlRefused
+        ``new_text`` has a problem the current file does not.
+    """
+    _check_yaml(pkg_dir, yml, new_text, urdf_rel)
+    _snapshot(pkg_dir, yml, label)
+    with open(yml, "w", encoding="utf-8") as f:
+        f.write(new_text)
+
+
+def _check_yaml(pkg_dir, yml, new_text, urdf_rel=None):
+    """Refuse ``new_text`` if it adds a problem to joints.yaml; write nothing.
+
+    The check :func:`_commit_yaml` makes, for a handler that must know the
+    edit will be kept before it patches the served URDF in place.
+
+    Parameters
+    ----------
+    pkg_dir : str
+        The package directory.
+    yml : str
+        Path of the joints.yaml.
+    new_text : str
+        The edited joints.yaml text.
+    urdf_rel : str, optional
+        The served URDF, relative to ``pkg_dir`` (see :func:`_commit_yaml`).
+
+    Raises
+    ------
+    JointsYamlRefused
+        ``new_text`` has a problem the current file does not.
+    """
+    from collections import Counter
+
+    from sw2robot.exporter import jointcfg as _jointcfg
+
+    known = (_urdf_joint_names(os.path.join(pkg_dir, urdf_rel))
+             if urdf_rel else set())
+    try:
+        with open(yml, encoding="utf-8") as f:
+            old_text = f.read()
+    except OSError:
+        old_text = None
+    old = Counter(ident for ident, _ in (
+        _jointcfg.text_problems(old_text, known)
+        if old_text is not None else ()))
+    added = []
+    for ident, message in _jointcfg.text_problems(new_text, known):
+        if old[ident] > 0:
+            old[ident] -= 1
+        else:
+            added.append(message)
+    if added:
+        raise JointsYamlRefused(added)
 
 
 # one extraction job at a time (SolidWorks is a singleton resource anyway)
@@ -4927,10 +5038,9 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                              preview["known_links"])
                 variant_robot_name(graph.robot_name, preview["name"],
                                    _yaml_config(new_txt))
-                _snapshot(cls.pkg_dir, yml, f"variant {preview['name']}: "
-                          f"{path.rsplit('/', 1)[-1]}")
-                with open(yml, "w", encoding="utf-8") as f:
-                    f.write(new_txt)
+                _commit_yaml(cls.pkg_dir, yml, new_txt,
+                             f"variant {preview['name']}: "
+                             f"{path.rsplit('/', 1)[-1]}", cls.urdf_rel)
             fresh = _variant_preview_cached(cls.pkg_dir, graph, yml, new_txt,
                                             preview["name"], cls.urdf_rel)
         except (ValueError, VariantError) as e:
@@ -5832,24 +5942,27 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 linv = _link_names_inverse(txt, cls.pkg_dir, joint_entries=True)
                 applied, missed = [], []
                 changed_yaml = False
-                for lm in limits:
-                    child = lm.get("child")
-                    lo = float(lm.get("lower", 0.0))
-                    hi = float(lm.get("upper", 0.0))
-                    cont = bool(lm.get("continuous"))
+                parsed_limits = [(lm.get("child"),
+                                  float(lm.get("lower", 0.0)),
+                                  float(lm.get("upper", 0.0)),
+                                  bool(lm.get("continuous")))
+                                 for lm in limits]
+                for child, lo, hi, cont in parsed_limits:
                     # persist to joints.yaml (survives re-extract / undo) ...
                     txt, ky = _set_joint_limit(txt, linv.get(child, child),
                                                lo, hi, cont)
                     changed_yaml = changed_yaml or bool(ky)
+                if changed_yaml:     # refused before the URDF is touched
+                    _check_yaml(cls.pkg_dir, yml, txt, cls.urdf_rel)
+                for child, lo, hi, cont in parsed_limits:
                     # ... but apply it INSTANTLY by editing the served URDF in
                     # place, skipping the inertia-recomputing full build()
                     ok = _set_limit_in_urdf(cls.pkg_dir, cls.urdf_rel,
                                             child, lo, hi, cont)
                     (applied if ok else missed).append(child)
                 if changed_yaml:
-                    _snapshot(cls.pkg_dir, yml, f"limits x{len(applied)}")
-                    with open(yml, "w", encoding="utf-8") as f:
-                        f.write(txt)
+                    _commit_yaml(cls.pkg_dir, yml, txt,
+                                 f"limits x{len(applied)}", cls.urdf_rel)
                 print(f"[sw2robot.web] set_limits: {len(applied)} applied, "
                       f"{len(missed)} not matched")
                 return self._send_json({"applied": applied, "missed": missed})
@@ -5882,13 +5995,16 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                     txt, ky = _set_joint_physics_yaml(
                         txt, linv.get(child, child), it)
                     changed_yaml = changed_yaml or bool(ky)
+                if changed_yaml:     # refused before the URDF is touched
+                    _check_yaml(cls.pkg_dir, yml, txt, cls.urdf_rel)
+                for it in items:
+                    child = it.get("child")
                     ok = _set_physics_in_urdf(cls.pkg_dir, cls.urdf_rel,
                                               child, it)
                     (applied if ok else missed).append(child)
                 if changed_yaml:
-                    _snapshot(cls.pkg_dir, yml, f"physics x{len(applied)}")
-                    with open(yml, "w", encoding="utf-8") as f:
-                        f.write(txt)
+                    _commit_yaml(cls.pkg_dir, yml, txt,
+                                 f"physics x{len(applied)}", cls.urdf_rel)
                 print(f"[sw2robot.web] set_physics: {len(applied)} applied, "
                       f"{len(missed)} not matched")
                 return self._send_json({"applied": applied, "missed": missed})
@@ -5927,6 +6043,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                     except Exception as e:
                         return self._send_json(
                             {"error": f"flip failed: {e}"}, 500)
+                if new_ytxt is not None and new_ytxt != ytxt:
+                    _check_yaml(cls.pkg_dir, yml, new_ytxt, cls.urdf_rel)
                 applied, missed = [], []
                 urdf_path = os.path.join(cls.pkg_dir, cls.urdf_rel)
                 for jn in names:
@@ -5940,9 +6058,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                             {"error": f"flip failed: {e}"}, 500)
                     (applied if k else missed).append(jn)
                 if new_ytxt is not None and new_ytxt != ytxt:
-                    _snapshot(cls.pkg_dir, yml, f"flip axis x{len(applied)}")
-                    with open(yml, "w", encoding="utf-8") as f:
-                        f.write(new_ytxt)
+                    _commit_yaml(cls.pkg_dir, yml, new_ytxt,
+                                 f"flip axis x{len(applied)}", cls.urdf_rel)
                 # a package without joints.yaml cannot keep a flip: say so
                 not_saved = applied if ytxt is None else []
                 if not_saved:
@@ -5999,10 +6116,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                     (applied if k else missed).append(ch)
                 txt = _set_mass_only_members(txt, mass_add, mass_remove)
                 if applied:
-                    _snapshot(cls.pkg_dir, yml,
-                              f"joint type x{len(applied)}")
-                    with open(yml, "w", encoding="utf-8") as f:
-                        f.write(txt)
+                    _commit_yaml(cls.pkg_dir, yml, txt,
+                                 f"joint type x{len(applied)}", cls.urdf_rel)
                     from sw2robot.exporter.export import build
                     try:
                         build(cls.pkg_dir, config_path=yml, check_geometry=False)
@@ -6041,12 +6156,13 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 txt, n_old = _repoint_mimic_masters(txt, jkeys)
                 applied, missed = [], []
                 changed_yaml = bool(n_old)
+                urdf_ops = []          # (change, URDF edit args or None)
                 for ch in changes:
                     child = ch.get("child")
                     master = ch.get("master")
                     clear = bool(ch.get("clear"))
                     if not child or (not clear and not master):
-                        missed.append(ch)
+                        urdf_ops.append((ch, None))
                         continue
                     mult = float(ch.get("multiplier", 1.0))
                     off = float(ch.get("offset", 0.0))
@@ -6055,14 +6171,19 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                                               jkeys.get(master, master), mult,
                                               off, clear)
                     changed_yaml = changed_yaml or bool(ky)
+                    urdf_ops.append((ch, (child, master, mult, off, clear)))
+                if changed_yaml:     # refused before the URDF is touched
+                    _check_yaml(cls.pkg_dir, yml, txt, cls.urdf_rel)
+                for ch, args in urdf_ops:
+                    if args is None:
+                        missed.append(ch)
+                        continue
                     # ... and apply instantly in the served URDF (no rebuild)
-                    ok = _set_mimic_in_urdf(cls.pkg_dir, cls.urdf_rel, child,
-                                            master, mult, off, clear)
+                    ok = _set_mimic_in_urdf(cls.pkg_dir, cls.urdf_rel, *args)
                     (applied if ok else missed).append(ch)
                 if changed_yaml:
-                    _snapshot(cls.pkg_dir, yml, f"mimic x{len(applied)}")
-                    with open(yml, "w", encoding="utf-8") as f:
-                        f.write(txt)
+                    _commit_yaml(cls.pkg_dir, yml, txt,
+                                 f"mimic x{len(applied)}", cls.urdf_rel)
                 print(f"[sw2robot.web] set_mimic: {len(applied)} applied, "
                       f"{len(missed)} not matched")
                 return self._send_json(
@@ -6089,13 +6210,13 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                     return self._send_json(
                         {"error": "joints.yaml / graph.json missing -- "
                                   "re-extract this package once"}, 400)
-                import yaml as _yaml
 
+                from sw2robot.exporter import jointcfg as _jointcfg
                 from sw2robot.exporter import model as _M
                 from sw2robot.exporter.state import GraphState
                 with open(yml, encoding="utf-8") as f:
                     txt = f.read()
-                cfg = _yaml.safe_load(txt) or {}
+                cfg = _jointcfg.loads(txt) or {}
                 # detect on the AUTO tree, but rooted at the user's chosen base
                 # so the joint names line up with their config
                 graph = GraphState.load(gj)
@@ -6130,9 +6251,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 if not applied:
                     return self._send_json({"detected": 0, "applied": [],
                                             "missed": missed})
-                _snapshot(cls.pkg_dir, yml, f"re-detect mimic x{len(applied)}")
-                with open(yml, "w", encoding="utf-8") as f:
-                    f.write(txt)
+                _commit_yaml(cls.pkg_dir, yml, txt,
+                             f"re-detect mimic x{len(applied)}", cls.urdf_rel)
                 from sw2robot.exporter.export import build
                 try:
                     build(cls.pkg_dir, config_path=yml, check_geometry=False)
@@ -6219,9 +6339,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                             graph_path, before_txt, txt, path)
                     except ValueError as e:
                         return self._send_json({"error": str(e)}, 400)
-                _snapshot(cls.pkg_dir, yml, f"re-root to {new_root}")
-                with open(yml, "w", encoding="utf-8") as f:
-                    f.write(txt)
+                _commit_yaml(cls.pkg_dir, yml, txt,
+                             f"re-root to {new_root}", cls.urdf_rel)
                 from sw2robot.exporter.export import build
                 try:
                     build(cls.pkg_dir, config_path=yml, check_geometry=False)
@@ -6304,9 +6423,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                     else:
                         txt = f"{key}: {val}\n" + txt
                 txt = re.sub(r"(?m)^root_z_offset:.*$\n?", "", txt)
-                _snapshot(cls.pkg_dir, yml, "root frame change")
-                with open(yml, "w", encoding="utf-8") as f:
-                    f.write(txt)
+                _commit_yaml(cls.pkg_dir, yml, txt,
+                             "root frame change", cls.urdf_rel)
                 from sw2robot.exporter.export import build
                 try:
                     build(cls.pkg_dir, config_path=yml, check_geometry=False)
@@ -6352,18 +6470,17 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                     txt = f.read()
                 linv = _link_names_inverse(txt, cls.pkg_dir)    # renamed link -> component
                 names = [linv.get(x, x) for x in names]
-                _snapshot(cls.pkg_dir, yml,
-                          "restore excluded" if body.get("clear")
-                          else (f"exclude {names[0][:30]}"
-                                + (f" +{len(names) - 1}" if len(names) > 1
-                                   else "")))
+                commit_label = (
+                    "restore excluded" if body.get("clear")
+                    else (f"exclude {names[0][:30]}"
+                          + (f" +{len(names) - 1}" if len(names) > 1
+                             else "")))
                 # a freshly created exclude: block goes at the top of the file
                 txt, excluded = _set_yaml_list_block(
                     txt, "exclude", clear=body.get("clear", False),
                     add=names if body.get("on", True) else (),
                     remove=names, append_if_absent=False)
-                with open(yml, "w", encoding="utf-8") as f:
-                    f.write(txt)
+                _commit_yaml(cls.pkg_dir, yml, txt, commit_label, cls.urdf_rel)
                 from sw2robot.exporter.export import build
                 try:
                     build(cls.pkg_dir, config_path=yml, check_geometry=False)
@@ -6412,9 +6529,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                                  txt, count=1)
                 else:
                     txt = f"{key}: {mode}\n" + txt
-                _snapshot(cls.pkg_dir, yml, f"sw2urdf_config: {mode}")
-                with open(yml, "w", encoding="utf-8") as f:
-                    f.write(txt)
+                _commit_yaml(cls.pkg_dir, yml, txt,
+                             f"sw2urdf_config: {mode}", cls.urdf_rel)
                 from sw2robot.exporter.export import build
                 try:
                     build(cls.pkg_dir, config_path=yml, check_geometry=False)
@@ -6440,14 +6556,13 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 with open(yml, encoding="utf-8") as f:
                     txt = f.read()
                 link = _link_names_inverse(txt, cls.pkg_dir).get(link, link)
-                _snapshot(cls.pkg_dir, yml, f"material of {link[:30]}")
                 txt = _set_number_override(txt, "densities", link, density)
                 if density:
                     # a density and a target mass are two ways to define the
                     # same weight -- keep them mutually exclusive per link
                     txt = _set_number_override(txt, "masses", link, None)
-                with open(yml, "w", encoding="utf-8") as f:
-                    f.write(txt)
+                _commit_yaml(cls.pkg_dir, yml, txt,
+                             f"material of {link[:30]}", cls.urdf_rel)
                 from sw2robot.exporter.export import build
                 try:
                     build(cls.pkg_dir, config_path=yml, check_geometry=False)
@@ -6490,12 +6605,11 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 with open(yml, encoding="utf-8") as f:
                     txt = f.read()
                 link = _link_names_inverse(txt, cls.pkg_dir).get(link, link)
-                _snapshot(cls.pkg_dir, yml, f"mass of {link[:30]}")
                 txt = _set_number_override(txt, "masses", link, mass)
                 if mass is not None:
                     txt = _set_number_override(txt, "densities", link, None)
-                with open(yml, "w", encoding="utf-8") as f:
-                    f.write(txt)
+                _commit_yaml(cls.pkg_dir, yml, txt,
+                             f"mass of {link[:30]}", cls.urdf_rel)
                 from sw2robot.exporter.export import build
                 try:
                     build(cls.pkg_dir, config_path=yml, check_geometry=False)
@@ -6527,12 +6641,11 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 with open(yml, encoding="utf-8") as f:
                     txt = f.read()
                 link = _link_names_inverse(txt, cls.pkg_dir).get(link, link)
-                _snapshot(cls.pkg_dir, yml, f"review mass of {link[:30]}")
                 txt, reviewed = _set_yaml_list_block(
                     txt, "mass_reviewed",
                     add=[link] if on else (), remove=[link])
-                with open(yml, "w", encoding="utf-8") as f:
-                    f.write(txt)
+                _commit_yaml(cls.pkg_dir, yml, txt,
+                             f"review mass of {link[:30]}", cls.urdf_rel)
                 print(f"[sw2robot.web] set_mass_reviewed: {link} on={on}")
                 return self._send_json({"link": link, "reviewed": on,
                                         "mass_reviewed": reviewed})
@@ -6561,12 +6674,11 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 # joints.yaml keys off the COMPONENT name; the browser sends
                 # the display name, which differs after a rename
                 link = _link_names_inverse(txt, cls.pkg_dir).get(link, link)
-                _snapshot(cls.pkg_dir, yml, f"review joint of {link[:30]}")
                 txt, jrev = _set_yaml_list_block(
                     txt, "joint_reviewed",
                     add=[link] if on else (), remove=[link])
-                with open(yml, "w", encoding="utf-8") as f:
-                    f.write(txt)
+                _commit_yaml(cls.pkg_dir, yml, txt,
+                             f"review joint of {link[:30]}", cls.urdf_rel)
                 print(f"[sw2robot.web] set_joint_reviewed: {link} on={on}")
                 return self._send_json({"link": link, "reviewed": on,
                                         "joint_reviewed": jrev})
@@ -6593,11 +6705,10 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 with open(yml, encoding="utf-8") as f:
                     txt = f.read()
                 link = _link_names_inverse(txt, cls.pkg_dir).get(link, link)
-                _snapshot(cls.pkg_dir, yml, f"mass-only {link[:30]}")
                 txt = _set_mass_only_members(
                     txt, {link} if on else set(), set() if on else {link})
-                with open(yml, "w", encoding="utf-8") as f:
-                    f.write(txt)
+                _commit_yaml(cls.pkg_dir, yml, txt,
+                             f"mass-only {link[:30]}", cls.urdf_rel)
                 from sw2robot.exporter.export import build
                 try:
                     build(cls.pkg_dir, config_path=yml, check_geometry=False)
@@ -6640,10 +6751,9 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 if txt == before:
                     return self._send_json({"link": link, "key": key,
                                             "entry": entry, "changed": False})
-                _snapshot(cls.pkg_dir, yml, body.get("label")
-                          or f"collision of {link[:30]}")
-                with open(yml, "w", encoding="utf-8") as f:
-                    f.write(txt)
+                _commit_yaml(cls.pkg_dir, yml, txt,
+                             body.get("label") or f"collision of {link[:30]}",
+                             cls.urdf_rel)
                 from sw2robot.exporter.export import build
                 try:
                     build(cls.pkg_dir, config_path=yml, check_geometry=False)
@@ -6730,11 +6840,10 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 with open(yml, encoding="utf-8") as f:
                     txt = f.read()
                 link = _link_names_inverse(txt, cls.pkg_dir).get(link, link)
-                _snapshot(cls.pkg_dir, yml, f"frame-only {link[:30]}")
                 txt = _set_frame_only_members(
                     txt, {link} if on else set(), set() if on else {link})
-                with open(yml, "w", encoding="utf-8") as f:
-                    f.write(txt)
+                _commit_yaml(cls.pkg_dir, yml, txt,
+                             f"frame-only {link[:30]}", cls.urdf_rel)
                 from sw2robot.exporter.export import build
                 try:
                     build(cls.pkg_dir, config_path=yml, check_geometry=False)
@@ -6805,7 +6914,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                                 {"error": f"'{src}' does not appear in "
                                           f"'{comp}', so the rename would leave "
                                           f"the generated links unnamed"}, 400)
-                    _snapshot(cls.pkg_dir, yml, f"mirror limb {comp[:30]}")
+                    commit_label = f"mirror limb {comp[:30]}"
                     item = [f"root: {_yaml_scalar(comp)}",
                             f"plane: {_yaml_scalar(plane)}"]
                     item.append(f"prefix: {_yaml_scalar(prefix)}" if prefix
@@ -6818,11 +6927,9 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                     if idx is None:
                         return self._send_json(
                             {"error": f"'{link}' does not mirror a limb"}, 400)
-                    _snapshot(cls.pkg_dir, yml,
-                              f"un-mirror limb {comp[:30]}")
+                    commit_label = f"un-mirror limb {comp[:30]}"
                     txt = _remove_yaml_list_item(txt, "mirror_limbs", idx)
-                with open(yml, "w", encoding="utf-8") as f:
-                    f.write(txt)
+                _commit_yaml(cls.pkg_dir, yml, txt, commit_label, cls.urdf_rel)
                 import contextlib
                 import io as _io
 
@@ -6903,7 +7010,6 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 with open(yml, encoding="utf-8") as f:
                     txt = f.read()
                 comp = _link_names_inverse(txt, cls.pkg_dir).get(link, link)
-                _snapshot(cls.pkg_dir, yml, f"color of {comp[:30]}")
                 m = re.search(r"(?m)^colors:\n((?:[ \t]+\S+:.*\n)*)", txt)
                 block = m.group(1) if m else ""
                 pat = re.compile(r"(?m)^[ \t]+" + re.escape(comp) + r":.*\n?")
@@ -6917,8 +7023,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                         + txt[m.end():]
                 elif block:
                     txt = f"colors:\n{block}" + txt
-                with open(yml, "w", encoding="utf-8") as f:
-                    f.write(txt)
+                _commit_yaml(cls.pkg_dir, yml, txt,
+                             f"color of {comp[:30]}", cls.urdf_rel)
                 print(f"[sw2robot.web] set_color: {comp} -> {norm}")
                 return self._send_json({"link": comp, "color": norm})
             if parsed.path == "/api/set_inertial":
@@ -6984,7 +7090,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 is_root = (kind == "link"
                            and old == _urdf_root_link(cls.pkg_dir, cls.urdf_rel))
                 if reset:
-                    _snapshot(cls.pkg_dir, yml, f"reset {kind} name {old}")
+                    commit_label = f"reset {kind} name {old}"
                     if is_root:
                         txt = _clear_root_link_name(txt)
                     else:
@@ -6992,15 +7098,14 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                         key = _names_inverse(txt, mapkey).get(old, old)
                         txt = _remove_yaml_map_entry(txt, mapkey, key)
                 else:
-                    _snapshot(cls.pkg_dir, yml, f"rename {kind} {old}->{new}")
+                    commit_label = f"rename {kind} {old}->{new}"
                     if is_root:
                         txt = _set_root_link_name(txt, new)   # root display name
                     else:
                         mapkey = "link_names" if kind == "link" else "joint_names"
                         key = _names_inverse(txt, mapkey).get(old, old)
                         txt = _upsert_yaml_map(txt, mapkey, key, new)
-                with open(yml, "w", encoding="utf-8") as f:
-                    f.write(txt)
+                _commit_yaml(cls.pkg_dir, yml, txt, commit_label, cls.urdf_rel)
                 try:
                     if reset:
                         # reset needs the DEFAULT name back, which only the full
@@ -7087,7 +7192,6 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                                       f"digits / underscore, not starting with a "
                                       f"digit"}, 400)
                 fmt = lambda v: "[" + ", ".join(f"{x:.6g}" for x in v) + "]"
-                _snapshot(cls.pkg_dir, yml, f"add port on {comp[:30]}")
                 item = [f"parent: {_yaml_scalar(comp)}",
                         f"xyz: {fmt(xyz)}", f"rpy: {fmt(rpy)}"]
                 if pname:
@@ -7095,8 +7199,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 if jname:
                     item.append(f"joint_name: {_yaml_scalar(jname)}")
                 txt = _append_yaml_list_item(txt, "ports", item)
-                with open(yml, "w", encoding="utf-8") as f:
-                    f.write(txt)
+                _commit_yaml(cls.pkg_dir, yml, txt,
+                             f"add port on {comp[:30]}", cls.urdf_rel)
                 from sw2robot.exporter.export import build
                 try:
                     build(cls.pkg_dir, config_path=yml, check_geometry=False)
@@ -7123,9 +7227,9 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                         {"error": "joints.yaml not found"}, 400)
                 with open(yml, encoding="utf-8") as f:
                     txt = f.read()
-                import yaml as _yaml
+                from sw2robot.exporter import jointcfg as _jointcfg
                 try:
-                    ports = (_yaml.safe_load(txt) or {}).get("ports") or []
+                    ports = (_jointcfg.loads(txt) or {}).get("ports") or []
                 except Exception:
                     ports = []
                 idx = None
@@ -7137,10 +7241,9 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                         break
                 if idx is None:
                     return self._send_json({"error": f"no port '{pname}'"}, 400)
-                _snapshot(cls.pkg_dir, yml, f"remove port {pname}")
                 txt = _remove_yaml_list_item(txt, "ports", idx)
-                with open(yml, "w", encoding="utf-8") as f:
-                    f.write(txt)
+                _commit_yaml(cls.pkg_dir, yml, txt,
+                             f"remove port {pname}", cls.urdf_rel)
                 from sw2robot.exporter.export import build
                 try:
                     build(cls.pkg_dir, config_path=yml, check_geometry=False)
@@ -7189,12 +7292,11 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 # individually, not wiped here
                 if not re.search(r"(?m)^(link_names|joint_names):", txt):
                     return self._send_json({"ok": True, "reset": 0})
-                _snapshot(cls.pkg_dir, yml, "reset all names")
                 txt, _ = _repoint_mimic_masters(txt, _mimic_master_keys(txt))
                 txt = _remove_yaml_block(txt, "link_names")
                 txt = _remove_yaml_block(txt, "joint_names")
-                with open(yml, "w", encoding="utf-8") as f:
-                    f.write(txt)
+                _commit_yaml(cls.pkg_dir, yml, txt,
+                             "reset all names", cls.urdf_rel)
                 from sw2robot.exporter.export import build
                 try:
                     build(cls.pkg_dir, config_path=yml, check_geometry=False)
@@ -7253,6 +7355,13 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             return self.send_error(404)
         except BrokenPipeError:
             pass
+        except JointsYamlRefused as e:
+            print(f"[sw2robot.web] {self.path}: joints.yaml left unchanged, "
+                  f"the edit would add: {e}")
+            return self._send_json(
+                {"error": "the edit would leave joints.yaml broken, so it "
+                          f"was not saved: {e}",
+                 "problems": e.problems}, 409)
         except Exception as e:
             print(f"[sw2robot.web] {self.path}: {e!r}")
             try:

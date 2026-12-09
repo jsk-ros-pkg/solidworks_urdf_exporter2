@@ -245,6 +245,234 @@ def write_template(model, path):
     return path
 
 
+class ConfigError(ValueError):
+    """A joints.yaml that cannot be read as written (e.g. a duplicate key)."""
+
+
+# YAML's merge key: its value is folded into the mapping, so it may repeat a
+# key on purpose (the mapping's own entry overrides the merged one)
+_MERGE_TAG = "tag:yaml.org,2002:merge"
+
+
+class StrictLoader(yaml.SafeLoader):
+    """``yaml.SafeLoader`` that refuses a mapping repeating a key.
+
+    PyYAML keeps the last of two equal keys without a word, so a row holding
+    ``lower:`` twice loads as if the first were never there.  This loader
+    raises :class:`ConfigError` naming the key and both lines instead.
+    """
+
+    def _duplicate_key(self, key, first_line, second_line):
+        raise ConfigError(f"duplicate key {key!r} at lines {first_line} "
+                          f"and {second_line}")
+
+    def construct_mapping(self, node, deep=False):
+        if isinstance(node, yaml.MappingNode):
+            seen = {}
+            for key_node, _ in node.value:
+                if key_node.tag == _MERGE_TAG:
+                    continue
+                key = self.construct_object(key_node, deep=True)
+                try:
+                    hash(key)
+                except TypeError:
+                    continue        # the base class reports unhashable keys
+                line = key_node.start_mark.line + 1
+                if key in seen:
+                    self._duplicate_key(key, seen[key], line)
+                else:
+                    seen[key] = line
+        return super().construct_mapping(node, deep=deep)
+
+
+class _CollectingLoader(StrictLoader):
+    """:class:`StrictLoader` that records every duplicate key, raising none."""
+
+    def __init__(self, stream):
+        super().__init__(stream)
+        self.duplicates = []
+
+    def _duplicate_key(self, key, first_line, second_line):
+        self.duplicates.append((key, first_line, second_line))
+
+
+def loads(text):
+    """Parse joints.yaml text, refusing a duplicate key.
+
+    Parameters
+    ----------
+    text : str
+        The joints.yaml text.
+
+    Returns
+    -------
+    dict
+        The config; ``{}`` for an empty document.
+
+    Raises
+    ------
+    ConfigError
+        A mapping repeats a key.
+    yaml.YAMLError
+        The text is not valid YAML.
+    """
+    return yaml.load(text, Loader=StrictLoader) or {}
+
+
 def load(path):
+    """Read a joints.yaml file, refusing a duplicate key.
+
+    Parameters
+    ----------
+    path : str
+        Path of the joints.yaml.
+
+    Returns
+    -------
+    dict
+        The config; ``{}`` for an empty file.
+
+    Raises
+    ------
+    ConfigError
+        A mapping repeats a key.
+    """
     with open(path, encoding="utf-8") as f:
-        return yaml.safe_load(f) or {}
+        return loads(f.read())
+
+
+def _row_ends(row):
+    """``(parent, child)`` of a ``joints:`` row, or None for a malformed one.
+
+    Accepts exactly the shapes :func:`sw2robot.exporter.model.resolve_directed`
+    reads: ``parent`` + ``child``, or the legacy ``between: [parent, child]``.
+    """
+    if not isinstance(row, dict):
+        return None
+    if "parent" in row and "child" in row:
+        return row["parent"], row["child"]
+    between = row.get("between")
+    if isinstance(between, (list, tuple)) and len(between) == 2:
+        return between[0], between[1]
+    return None
+
+
+def validate(cfg, known_joints=None):
+    """Structural problems of a joints.yaml config; empty when there are none.
+
+    Checks only what makes the joint tree or a mimic reference ill-defined:
+
+    - every ``joints:`` row names a parent and a child (``parent``/``child``,
+      or the legacy ``between: [parent, child]``);
+    - a child appears in at most one row;
+    - ``base`` is never a child;
+    - the joint keys are unique (a row's ``name:`` if it has one, else
+      ``parent__child``);
+    - every ``mimic: {joint: ...}`` names a joint: a joint key of a row, a key
+      of ``joint_names:``, a ``joint_names:`` display name owned by exactly one
+      key (as :func:`sw2robot.exporter.model.resolve_mimic_masters` maps it),
+      or one of ``known_joints``.
+
+    A ``joint_names:`` key that matches no row is not a problem: fixed joints
+    the build adds for unlisted parts, and keys an older editor wrote, have
+    one legitimately.
+
+    Parameters
+    ----------
+    cfg : dict
+        The loaded config (see :func:`loads`).
+    known_joints : iterable of str, optional
+        Joint names of the built model (e.g. those of the URDF the config
+        produced).  A mimic may name a joint that no row lists -- one that
+        ``mirror_limbs:`` generated, or a row end bound inside an expanded
+        sub-assembly -- and only the build knows those; without this, such a
+        master is reported.
+
+    Returns
+    -------
+    list of str
+        One message per problem.
+    """
+    if not isinstance(cfg, dict):
+        return [f"the top level must be a mapping, got {type(cfg).__name__}"]
+    rows = cfg.get("joints") or []
+    if not isinstance(rows, list):
+        return [f"'joints' must be a list, got {type(rows).__name__}"]
+    problems = []
+    children = {}
+    keys = {}
+    for row in rows:
+        ends = _row_ends(row)
+        if ends is None:
+            problems.append(f"joints row {row!r} names no parent and child "
+                            f"(needs parent: + child:, or between: [a, b])")
+            continue
+        parent, child = (str(e) for e in ends)
+        children[child] = children.get(child, 0) + 1
+        name = row.get("name")
+        key = str(name) if name else f"{parent}__{child}"
+        keys[key] = keys.get(key, 0) + 1
+    for child, n in children.items():
+        if n > 1:
+            problems.append(f"child {child!r} appears in {n} joints rows "
+                            f"(a link has one parent joint)")
+    base = cfg.get("base")
+    if base is not None and str(base) in children:
+        problems.append(f"base {str(base)!r} is the child of a joints row")
+    for key, n in keys.items():
+        if n > 1:
+            problems.append(f"joint key {key!r} is used by {n} joints rows")
+    joint_names = cfg.get("joint_names")
+    if not isinstance(joint_names, dict):
+        joint_names = {}
+    owners = {}
+    for key, display in joint_names.items():
+        if display:
+            owners.setdefault(str(display), []).append(str(key))
+    masters = set(keys) | {str(k) for k in joint_names}
+    masters |= {d for d, ks in owners.items() if len(ks) == 1}
+    masters |= {str(j) for j in (known_joints or ())}
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        mimic = row.get("mimic")
+        if not isinstance(mimic, dict) or not mimic.get("joint"):
+            continue
+        master = str(mimic["joint"])
+        if master not in masters:
+            ends = _row_ends(row)
+            follower = (f"{ends[0]}__{ends[1]}" if ends else repr(row))
+            problems.append(f"joint {follower!r} mimics {master!r}, which "
+                            f"names no joint")
+    return problems
+
+
+def text_problems(text, known_joints=None):
+    """Every problem of joints.yaml text: duplicate keys, syntax, structure.
+
+    Parameters
+    ----------
+    text : str
+        The joints.yaml text.
+    known_joints : iterable of str, optional
+        Passed to :func:`validate`.
+
+    Returns
+    -------
+    list of tuple of str
+        ``(ident, message)`` per problem.  ``ident`` leaves out line numbers,
+        so the same problem compares equal in two versions of a file whose
+        lines moved; ``message`` is what to show.
+    """
+    loader = _CollectingLoader(text)
+    try:
+        cfg = loader.get_single_data() or {}
+    except yaml.YAMLError as e:
+        return [("yaml syntax error", f"not valid YAML: {e}")]
+    finally:
+        loader.dispose()
+    out = [(f"duplicate key {key!r}",
+            f"duplicate key {key!r} at lines {first} and {second}")
+           for key, first, second in loader.duplicates]
+    out += [(m, m) for m in validate(cfg, known_joints)]
+    return out
