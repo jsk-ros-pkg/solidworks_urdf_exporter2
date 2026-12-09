@@ -44,9 +44,26 @@ page.on('pageerror', e => {
 await page.goto(URL, { waitUntil: 'networkidle2', timeout: 60000 });
 const links = () => page.evaluate(
   () => Object.keys(window.viewer?.robot?.links ?? {}));
+// the first load has finished: geometry-loaded has fitted the camera
 await page.waitForFunction(
-  () => Object.keys(window.viewer?.robot?.links ?? {}).length > 0,
+  () => [...document.querySelectorAll('#log div')]
+    .some(d => d.textContent.includes('カメラを調整しました')),
   { timeout: 60000, polling: 500 });
+// Generate / undo reload the robot.  Its links are there as soon as the URDF
+// is parsed, but the load is only over once geometry-loaded has run its
+// frame: that drops the load cover and re-selects the link the panel was for,
+// which redraws THAT link's plane.  Opening another panel before then has it
+// overdrawn, so every reload is waited out to here.
+await page.evaluate(async () => { window.__st = await import('/state.js'); });
+const reloadDone = (hasPrefix, prefix) => page.waitForFunction(
+  (want, p) => {
+    const ls = Object.keys(window.viewer?.robot?.links ?? {});
+    return ls.some(l => l.startsWith(p)) === want
+      && window.__st.loadState.loadCover === null
+      && window.__st.selectionState.reselectAfterLoad === null;
+  },
+  { timeout: 120000, polling: 200 }, hasPrefix, prefix)
+  .then(() => true, () => false);
 
 // any link hanging off a joint is a limb root: it plus everything below it is
 // what gets reflected.  The root link itself has no attachment joint to mirror,
@@ -104,12 +121,12 @@ const planes = () => page.evaluate(() => {
 });
 check('the mirror plane is drawn for a mirrorable link', await planes() === 1,
       String(await planes()));
+// page.select fires the change event in the page and returns after it: the
+// handler redraws the plane synchronously, so the count is final right away
 await page.select('#li_mirp', 'yz');
-await new Promise(r => setTimeout(r, 400));
 check('switching the plane replaces it rather than stacking',
       await planes() === 1, String(await planes()));
 await page.select('#li_mirp', 'xz');
-await new Promise(r => setTimeout(r, 400));
 // reopening must not leak a quad per open
 await panel(); await panel();
 check('reopening the panel does not stack planes', await planes() === 1,
@@ -126,14 +143,7 @@ await page.evaluate((name, prefix) => {
   }
   el.querySelector('#li_mirgo').click();
 }, target, PREFIX);
-let generated = false;
-try {
-  await page.waitForFunction(
-    (p) => Object.keys(window.viewer?.robot?.links ?? {})
-      .some(l => l.startsWith(p)),
-    { timeout: 120000, polling: 500 }, PREFIX);
-  generated = true;
-} catch { /* reported below */ }
+const generated = await reloadDone(true, PREFIX);
 const after = await links();
 check('clicking generate adds the mirrored links', generated,
       `${before.length} -> ${after.length}`);
@@ -157,7 +167,6 @@ check('the generated link reports its origin', meta === target, String(meta));
 // a generated link says which plane it came from; a link the feature does not
 // apply to shows none
 await panel(PREFIX + target);
-await new Promise(r => setTimeout(r, 400));
 check('a generated link still shows its plane', await planes() === 1,
       String(await planes()));
 const root = await page.evaluate(() => {
@@ -166,7 +175,6 @@ const root = await page.evaluate(() => {
 });
 if (root) {
   await panel(root);
-  await new Promise(r => setTimeout(r, 400));
   check('the root link shows no plane', await planes() === 0,
         `${root}: ${await planes()}`);
 }
@@ -174,14 +182,7 @@ await panel();
 
 // restore: drop it again
 await page.evaluate(() => document.getElementById('li_unmirror')?.click());
-let removed = false;
-try {
-  await page.waitForFunction(
-    (p) => !Object.keys(window.viewer?.robot?.links ?? {})
-      .some(l => l.startsWith(p)),
-    { timeout: 120000, polling: 500 }, PREFIX);
-  removed = true;
-} catch { /* reported below */ }
+const removed = await reloadDone(false, PREFIX);
 check('undo takes the generated links back out', removed);
 
 await browser.close();

@@ -10,7 +10,6 @@ const URL = BASE + (BASE.includes('?') ? '&' : '?') + 'lang=ja';
 const CHROME = process.env.CHROME_PATH
   ?? 'C:/Program Files/Google/Chrome/Application/chrome.exe';
 const EXTRA = (process.env.CHROME_ARGS ?? '').split(',').map(s => s.trim()).filter(Boolean);
-const sleep = ms => new Promise(r => setTimeout(r, ms));
 let failures = 0;
 const check = (n, ok, d = '') => {
   console.log(`${ok ? 'PASS' : 'FAIL'}  ${n}${d ? '  -- ' + d : ''}`);
@@ -24,8 +23,12 @@ const errs = [];
 page.on('pageerror', e => errs.push(e.message.split('\n')[0]));
 
 await page.goto(URL, { waitUntil: 'domcontentloaded', timeout: 60000 });
-await page.waitForFunction(() => window.sw2robot, { timeout: 60000 });
-await sleep(1500);
+// wait for the first load to FINISH (geometry-loaded has fitted the camera):
+// its handler cancels every running ease, so a replay started before it would
+// see its setJoint stopped halfway
+await page.waitForFunction(
+  () => [...document.querySelectorAll('#log div')]
+    .some(d => d.textContent.includes('カメラを調整しました')), { timeout: 60000 });
 
 // pick a link (not the current selection) and a movable joint + target angle
 const plan = await page.evaluate(() => {
@@ -38,29 +41,45 @@ check('setup: have a link and a movable joint', !!plan.link && !!plan.joint,
       JSON.stringify(plan));
 
 // craft a recorded stream with realistic timestamps + one unknown op.
-// setJoint now EASES to its value over ~500ms, so leave a wide gap before
-// resetPose and sample on the plateau after the ease completes.
+// setJoint EASES to its value over ~500ms.  The stream is replayed in two runs
+// so nothing is sampled against the clock: the first ends on the setJoint
+// plateau (no resetPose is queued behind it to cut the plateau short), the
+// second is the resetPose.
 const entries = [
   { t: 0,    op: 'select',    link: plan.link },
   { t: 60,   op: 'camera',    pos: [1.25, 2.5, 3.75], tgt: [0, 0, 0] },
   { t: 120,  op: 'setJoint',  joint: plan.joint, value: 0.3 },
   { t: 300,  op: 'rename',    kind: 'link', old: 'x', new: 'y' },  // destructive -> skip
-  { t: 1400, op: 'resetPose', n: 1 },
 ];
+const tail = [{ t: 0, op: 'resetPose', n: 1 }];
 
 // snapshot the log length; replay must not grow it
 const before = await page.evaluate(() => window.sw2robot.oplog().length);
 
-// replay at real speed; sample on the setJoint plateau (~800ms: after the
-// 120ms start + 500ms ease, before resetPose at 1400ms)
+// the synthetic cursor is shown for the length of the run only: record every
+// display it takes instead of hoping a sample lands inside the run
+await page.evaluate(() => {
+  const c = document.getElementById('replaycursor');
+  window.__cursorShown = false;
+  new MutationObserver(recs => {
+    if (c.style.display === 'block'
+        || recs.some(r => /display:\s*block/.test(r.oldValue ?? ''))) {
+      window.__cursorShown = true;
+    }
+  }).observe(c, { attributes: true, attributeFilter: ['style'], attributeOldValue: true });
+});
+
 // NB: block body so evaluate does not auto-await the replay promise
 await page.evaluate(e => { window.__rp = window.sw2robot.replay(e, { speed: 1 }); }, entries);
-await sleep(820);
+await page.waitForFunction(
+  j => Math.abs(Number(window.viewer.robot.joints[j].angle) - 0.3) < 1e-3,
+  { timeout: 15000 }, plan.joint).catch(() => {});
+await page.evaluate(() => window.__rp);   // wait for the first run to finish
 const mid = await page.evaluate(j => ({
   selected: window.sw2robot.dump().selected,
   angle: Number(window.viewer.robot.joints[j].angle),
   cam: window.viewer.camera.position.toArray(),
-  cursor: getComputedStyle(document.getElementById('replaycursor')).display,
+  cursor: window.__cursorShown,
 }), plan.joint);
 check('replay: select was dispatched', mid.selected === plan.link,
       `selected=${mid.selected}`);
@@ -69,11 +88,10 @@ check('replay: setJoint eased the joint to 0.3', Math.abs(mid.angle - 0.3) < 1e-
 check('replay: camera moved to the keyframe',
       Math.hypot(mid.cam[0] - 1.25, mid.cam[1] - 2.5, mid.cam[2] - 3.75) < 1e-3,
       `cam=${mid.cam.map(n => n.toFixed(2))}`);
-check('replay: synthetic cursor is visible while replaying', mid.cursor === 'block',
-      `display=${mid.cursor}`);
+check('replay: synthetic cursor is visible while replaying', mid.cursor === true,
+      `shown=${mid.cursor}`);
 
-await page.evaluate(() => window.__rp);   // wait for the run to finish
-await sleep(200);
+await page.evaluate(e => window.sw2robot.replay(e, { speed: 1 }), tail);
 const after = await page.evaluate(() => ({
   len: window.sw2robot.oplog().length,
   angle: Number(window.viewer.robot.joints[
@@ -128,35 +146,28 @@ const box = await page.evaluate(() => {
   return { total: links.length, subset };
 });
 await page.evaluate(() => window.sw2robot.replay([window.__boxentry], { speed: 1 }));
-await sleep(200);
 const boxSel = await page.evaluate(() => window.sw2robot.boxSelected());
 check('fix#2: boxSelect replays the recorded subset, not select-all',
       boxSel.length === box.subset.length && boxSel[0] === box.subset[0],
       `selected=${JSON.stringify(boxSel)} (of ${box.total})`);
 
 // ---- fix #4: a skipped (non-replayable) op must NOT fire a cursor click-pulse
+// (a pulse adds the 'click' class and nothing takes it off again, so checking
+// once the run has finished sees any pulse the run made)
 const phantom = await page.evaluate(async () => {
-  const sleep = ms => new Promise(r => setTimeout(r, ms));
   const link = Object.keys(window.viewer.robot.links)[0];
-  let pulsed = false;
   document.getElementById('replaycursor').classList.remove('click');  // clear stale pulse
   // reRoot is in CLICK_OPS but NOT in REPLAY -> should be skipped with no pulse
-  window.sw2robot.replay([{ t: 0, op: 'reRoot', link }], { speed: 1 });
-  for (let i = 0; i < 8; i++) {
-    if (document.getElementById('replaycursor').classList.contains('click')) { pulsed = true; }
-    await sleep(40);
-  }
-  return pulsed;
+  await window.sw2robot.replay([{ t: 0, op: 'reRoot', link }], { speed: 1 });
+  return document.getElementById('replaycursor').classList.contains('click');
 });
 check('fix#4: skipped op does not show a phantom cursor click', phantom === false);
 
 // ---- fix #8: a non-replayable op makes replay report a PARTIAL run by name
 const partialLog = await page.evaluate(async () => {
-  const sleep = ms => new Promise(r => setTimeout(r, ms));
   const link = Object.keys(window.viewer.robot.links)[0];
-  window.sw2robot.replay([{ t: 0, op: 'select', link },
-                          { t: 50, op: 'exclude', body: 'x' }], { speed: 1 });   // exclude not replayable
-  await sleep(300);
+  await window.sw2robot.replay([{ t: 0, op: 'select', link },
+                                { t: 50, op: 'exclude', body: 'x' }], { speed: 1 });   // exclude not replayable
   return [...document.querySelectorAll('#log div')].map(d => d.textContent).join('\n');
 });
 check('fix#8: partial replay is reported with the skipped op name',
