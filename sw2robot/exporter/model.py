@@ -923,6 +923,11 @@ class Joint:
     # motor / authored / shaft / hardware / free / unknown, and why
     drive: str | None = None
     drive_note: str | None = None
+    # the build turns the axis around when the row's parent and child are
+    # swapped (a limit mate's axis, oriented for the child: _oriented_limit),
+    # so the joint value keeps its motion without converting the row; see
+    # JointsDoc.reverse_row
+    axis_follows_child: bool = False
 
 
 @dataclass
@@ -963,6 +968,9 @@ class RobotModel:
     lumped_links: list = field(default_factory=list)
     # the joint config's `up_axis:` ("y": the CAD frame, "z": turned Z-up)
     up_axis: str = "y"
+    # the config's `joint_names:` keyed by joint id (jointref.JointIndex):
+    # a key naming a reversed row's pair is moved to the row's id
+    joint_names: dict = field(default_factory=dict)
 
 
 _NOTED_SHADOWED_LEGACY_KEYS = set()
@@ -3534,7 +3542,10 @@ def _auto_parent_map(comps, adjacency, base):
             lo = lo if llo is None else llo
             hi = hi if lhi is None else lhi
         edge_info[(child, parent)] = {"type": jt, "axis": ax, "note": note,
-                                      "lower": lo, "upper": hi}
+                                      "lower": lo, "upper": hi,
+                                      "axis_follows_child": bool(
+                                          lj and jt == lj["type"]
+                                          and lj.get("ref"))}
         if declared and lj.get("name"):
             edge_info[(child, parent)]["name"] = safe_name(lj["name"])
         # a declared joint (movable, or welded by declaration) is the source's
@@ -4189,6 +4200,8 @@ def _config_parent_map(comps, adjacency, base, directed):
             ax = (pt, np.asarray(d["axis_dir"], float))
         else:
             ax = _row_axis(rec, jtype, by_name[child], by_name[parent])
+        follows_child = bool(not d.get("axis_dir") and lj
+                             and jtype == lj["type"] and lj.get("ref"))
         parent_of[child] = parent
         lo = d.get("lower"); up = d.get("upper")
         if lj and jtype == lj["type"]:        # oriented limit-mate travel
@@ -4213,6 +4226,7 @@ def _config_parent_map(comps, adjacency, base, directed):
         edge_info[(child, parent)] = {
             "name": d.get("name"),
             "type": jtype, "axis": ax, "note": note,
+            "axis_follows_child": follows_child,
             # a point the user wrote is where the frame goes, verbatim
             "axis_point_given": bool(d.get("axis_dir") and d.get("axis_point")),
             "flip_axis": bool(d.get("flip_axis")),
@@ -4632,6 +4646,7 @@ def _finalize_tree(comps, adjacency, base, parent_of, edge_info, root_rpy=None,
             calibration=info.get("calibration") if movable else None,
             mate_types=rec.get("types", []), mimic=info.get("mimic"),
             sw_axis_point=sw_pt, sw_axis_dir=sw_dir,
+            axis_follows_child=bool(info.get("axis_follows_child")),
             axis_for_config=axis_for_config,
             config_axis_point=([round(float(x), 9)
                                 for x in anchor[child][:3, 3]]
@@ -6685,16 +6700,18 @@ def apply_link_overrides(comps, config, warn=True, index=None):
     apply_collision_config(comps, config, warn=warn, index=index)
 
 
-def resolve_mimic_masters(joints, joint_names=None):
-    """Point every ``mimic`` at its master's joint key.
+def resolve_mimic_masters(joints, joint_names=None, index=None):
+    """Point every ``mimic`` at its master's joint id.
 
-    A joint config names a mimic's master by joint key (``parent__child``, the
-    key ``joint_names:`` uses), and the URDF writer maps that key to the
-    emitted name, so the reference follows the master through a rename.  A
-    config written by an older editor holds the master's URDF name instead;
-    when that is a ``joint_names:`` display name of exactly one joint, it is
-    mapped back to that joint's key here.  A master that is neither a joint
-    of the model nor such a display name is reported, not dropped.
+    A joint config names a mimic's master by joint id (the row's ``name:``,
+    else ``parent__child``: the key ``joint_names:`` uses), and the URDF
+    writer maps that id to the emitted name, so the reference follows the
+    master through a rename.  Other references resolve through
+    :class:`~.jointref.JointIndex`: the row's pair written the other way
+    round (a row reversed after the mimic was written; with a note), and a
+    ``joint_names:`` display name of exactly one joint (the form an older
+    editor wrote).  A master that names no joint of the model is reported,
+    not dropped.
 
     Parameters
     ----------
@@ -6702,36 +6719,39 @@ def resolve_mimic_masters(joints, joint_names=None):
         The model's joints; a resolved ``mimic`` dict is replaced, not
         mutated in place.
     joint_names : dict, optional
-        The config's ``joint_names:`` renames (joint key -> display name).
+        The config's ``joint_names:`` renames (joint id -> display name).
+    index : JointIndex, optional
+        The index of ``joints`` with ``joint_names``; built when omitted.
 
     Returns
     -------
     list of tuple of str
         ``(follower, master)`` for each mimic whose master names no joint.
     """
-    keys = {j.name for j in joints}
-    owners = {}
-    for key, display in (joint_names or {}).items():
-        if display:
-            owners.setdefault(str(display), []).append(str(key))
+    if index is None:
+        from .jointref import JointIndex
+        index = JointIndex.from_joints(joints, joint_names)
     dangling = []
     for j in joints:
         mimic = getattr(j, "mimic", None)
         if not mimic or not mimic.get("joint"):
             continue
         master = str(mimic["joint"])
-        if master in keys:
+        m = index.match(master)
+        if m.how == "key":
             continue
-        found = [k for k in owners.get(master, []) if k in keys]
-        if len(found) == 1:
-            j.mimic = dict(mimic, joint=found[0])
+        if m.key is not None:
+            if m.note:
+                print(f"      note: joint '{j.name}' mimic: {m.note}")
+            j.mimic = dict(mimic, joint=m.key)
             continue
         dangling.append((j.name, master))
+        why = (m.note if m.how == "ambiguous" else
+               "neither a joint id nor a joint_names: display name")
         print(f"      !!! WARN: joint '{j.name}' mimics '{master}', which "
-              f"names no joint of this model (neither a joint key nor a "
-              f"joint_names: display name); its <mimic> points at a missing "
-              f"joint and simulators will refuse the model -- fix the "
-              f"mimic's `joint:` in the joint config")
+              f"names no joint of this model ({why}); its <mimic> points at "
+              f"a missing joint and simulators will refuse the model -- fix "
+              f"the mimic's `joint:` in the joint config")
     return dangling
 
 
@@ -7197,5 +7217,11 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
             apply_link_overrides(
                 generated, config, warn=False,
                 index=model_index(model, config.get("link_names")))
-    resolve_mimic_masters(model.joints, (config or {}).get("joint_names"))
+    joint_names = (config or {}).get("joint_names")
+    joint_names = joint_names if isinstance(joint_names, dict) else {}
+    from .jointref import JointIndex
+    jindex = JointIndex.from_joints(model.joints, joint_names)
+    model.joint_names = jindex.resolve_map(joint_names, "joint_names",
+                                           keep_unknown=True)
+    resolve_mimic_masters(model.joints, joint_names, index=jindex)
     return model

@@ -1882,6 +1882,95 @@ def _joint_drives_from_urdf(pkg_dir, urdf_rel):
     return out
 
 
+def _joint_index(yml_txt):
+    """The :class:`~sw2robot.exporter.jointref.JointIndex` of a joints.yaml's
+    rows, with its ``joint_names:``; empty for text that does not load."""
+    from sw2robot.exporter import jointcfg as _jointcfg
+    from sw2robot.exporter.jointref import JointIndex
+
+    try:
+        cfg = _jointcfg.loads(yml_txt) or {}
+    except Exception:
+        cfg = {}
+    rows = cfg.get("joints") if isinstance(cfg.get("joints"), list) else []
+    names = cfg.get("joint_names")
+    return JointIndex.from_rows(rows,
+                                names if isinstance(names, dict) else None)
+
+
+def _joint_ids_by_child(pkg_dir, urdf_rel, yml_txt):
+    """``{URDF child link -> joint id}`` for each joint of the built URDF.
+
+    The id is the key the joint config's per-joint sections use (the row's
+    ``name:``, else ``parent__child``): the URDF name mapped back through
+    ``joint_names:``, then through the rows' index, so a key written for
+    the row's pair the other way round lands on the row's id.
+
+    Parameters
+    ----------
+    pkg_dir, urdf_rel : str
+        The package and its URDF.
+    yml_txt : str
+        The joints.yaml text.
+
+    Returns
+    -------
+    dict
+    """
+    if not pkg_dir or not urdf_rel:
+        return {}
+    path = os.path.join(pkg_dir, urdf_rel)
+    if not os.path.exists(path):
+        return {}
+    import xml.etree.ElementTree as ET
+    try:
+        root = ET.parse(path).getroot()
+    except Exception:
+        return {}
+    inv = _names_inverse(yml_txt, "joint_names")
+    index = _joint_index(yml_txt)
+    out = {}
+    for j in root.findall("joint"):
+        child = j.find("child")
+        if child is None or not child.get("link") or not j.get("name"):
+            continue
+        key = inv.get(j.get("name"), j.get("name"))
+        out[child.get("link")] = index.resolve(key)[0] or key
+    return out
+
+
+def _joint_reviewed_ids(yml_txt):
+    """The joint ids ``joint_reviewed:`` lists.
+
+    An entry is a joint id; an older editor wrote the child component,
+    which still resolves to the one row with that child.
+
+    Parameters
+    ----------
+    yml_txt : str
+
+    Returns
+    -------
+    dict
+        ``{joint id: [entries naming it]}``.
+    """
+    from sw2robot.exporter import jointcfg as _jointcfg
+
+    try:
+        cfg = _jointcfg.loads(yml_txt) or {}
+    except Exception:
+        return {}
+    entries = cfg.get("joint_reviewed")
+    if not isinstance(entries, list):
+        return {}
+    index = _joint_index(yml_txt)
+    out = {}
+    for e in entries:
+        key = index.resolve(str(e), by_child=True)[0] or str(e)
+        out.setdefault(key, []).append(e)
+    return out
+
+
 def _joint_notes(yml_txt):
     """The joints.yaml copy -- the fallback for packages built before the
     note was written into the URDF."""
@@ -3047,7 +3136,9 @@ def _flip_joint_in_yaml(doc, child, joint_names):
     row = _row_by_child(doc, child)
     if row is None:
         return False
-    doc.reverse_sense(row, joint_names)
+    # and every follower whose master resolves to this row (its id, the
+    # pair written the other way round, a display name)
+    doc.reverse_sense(row, set(joint_names) | doc.followers(row))
     doc.toggle_flip_axis(row)
     return True
 
@@ -3076,85 +3167,103 @@ def _flip_in_package_yaml(doc, urdf_txt, joint_name, pkg_dir=None):
                          f"'{child}'), so its flip could not be saved")
 
 
-def _keep_rerooted_joint_motion(graph_path, before_txt, doc, path):
-    """Keep the motion of each joint a re-root turned around.
+def _reroot_rows(graph_path, doc, path):
+    """Reverse the rows a re-root turns around, keeping each joint.
 
-    Swapping a row's ``parent:`` and ``child:`` makes its value move the old
-    parent relative to the old child.  When the build keeps the joint's axis
-    direction for the reversed pair (a mate axis, an ``axis_dir``), the same
-    value then turns the other way, so the row's range and mimic are
-    converted to ``-q`` (see
-    :meth:`~sw2robot.exporter.jointsdoc.JointsDoc.reverse_sense`).  When
-    the build negates the axis itself (a limit mate's axis is oriented for
-    the child), the motion is already the same and the row is left alone.
-    Which one applies is read from the models built from both texts: the
-    joints' axis directions in the assembly frame.  A follower's ``mimic:``
-    master, a joint key (``parent__child``), is pointed at the reversed
-    joint's new key.
+    Each row on ``path`` goes through
+    :meth:`~sw2robot.exporter.jointsdoc.JointsDoc.reverse_row`: its ends
+    swap, its joint id is pinned with ``name:`` (so ``joint_names:``, a
+    follower's ``mimic: joint:`` and ``joint_reviewed:`` keep their joint,
+    and the URDF name stays), and its range and mimic are converted for
+    ``-q`` unless the build orients the joint's axis for its child.  Which
+    one applies is read from the model built from the text before the
+    re-root (``Joint.axis_follows_child``).
 
     Parameters
     ----------
-    graph_path : str
-        The package's graph.json.
-    before_txt : str
-        The joints.yaml text before the re-root.
+    graph_path : str or None
+        The package's graph.json; None outside CAD mode, where no axis is
+        known to follow its child.
     doc : sw2robot.exporter.jointsdoc.JointsDoc
-        The joints.yaml after the re-root; the conversions are made in it.
+        The joints.yaml before the re-root; edited in place.
     path : list of tuple of str
-        The re-rooted rows, as their original ``(parent, child)``.
+        The rows to reverse, as their ``(parent, child)``.
 
     Returns
     -------
-    list of str
-        The URDF names of the joints whose range and mimic were converted.
+    tuple
+        ``(reversed, converted)``: how many rows were reversed, and the
+        URDF names of the joints whose stored range or mimic was turned
+        around.
 
     Raises
     ------
-    ValueError
-        On a value the conversion cannot edit (not a plain number).
+    sw2robot.exporter.jointsdoc.JointsDocError
+        On a value the conversion cannot edit (not a plain number), or a
+        row without both ends.
     """
     import contextlib
     import io as _sio
 
-    import numpy as np
+    from sw2robot.exporter.jointref import JointIndex, pair_key
 
-    from sw2robot.exporter import jointcfg as _jointcfg
-    from sw2robot.exporter.model import build_model
-    from sw2robot.exporter.state import GraphState
+    link_of, joints = {}, []
+    names = (doc.data or {}).get("joint_names")
+    names = names if isinstance(names, dict) else {}
+    display = JointIndex.from_rows((doc.data or {}).get("joints") or [],
+                                   names).resolve_map(names, "joint_names",
+                                                      report=None)
+    if graph_path:
+        from sw2robot.exporter.model import build_model
+        from sw2robot.exporter.state import GraphState
 
-    movable = ("revolute", "continuous", "prismatic")
-    models = []
-    for cfg in (_jointcfg.loads(before_txt) or {}, doc.data or {}):
+        gs = GraphState.load(graph_path)
+        for c in gs.components:
+            link_of[c.name] = c.link_name
+            link_of[c.link_name] = c.link_name
         with contextlib.redirect_stdout(_sio.StringIO()):  # model log
-            models.append(build_model(GraphState.load(graph_path), config=cfg))
-    before, after = models
-    link_of = {}
-    for c in before.components:
-        link_of[c.name] = c.link_name
-        link_of[c.link_name] = c.link_name
-    joints_before = {(j.parent, j.child): j for j in before.joints}
-    joints_after = {(j.parent, j.child): j for j in after.joints}
-    display = (_jointcfg.loads(before_txt) or {}).get("joint_names") or {}
-    reversed_names = []
+            model = build_model(gs, config=doc.data or {})
+        joints = model.joints
+        display = model.joint_names
+
+    def model_joint(row):
+        """The model's joint for ``row``: by id, else by its child's or
+        its parent's link (a row end naming a sub-assembly the build
+        expanded binds to one of its parts)."""
+        rid = str(row.name) if row.name else pair_key(
+            link_of.get(str(row.parent), str(row.parent)),
+            link_of.get(str(row.child), str(row.child)))
+        for want in (lambda j: j.name == rid,
+                     lambda j: j.child == link_of.get(str(row.child)),
+                     lambda j: j.parent == link_of.get(str(row.parent))):
+            hits = [j for j in joints if want(j)]
+            if len(hits) == 1:
+                return hits[0]
+        return None
+
+    count, converted = 0, []
     for parent, child in path:
-        lp, lc = link_of.get(parent), link_of.get(child)
-        jb = joints_before.get((lp, lc))
-        ja = joints_after.get((lc, lp))
-        if (jb is None or ja is None or jb.jtype not in movable
-                or ja.jtype not in movable or jb.sw_axis_dir is None
-                or ja.sw_axis_dir is None):
-            continue                  # no motion to keep, or none left
-        names = {n for n in (jb.name, display.get(jb.name)) if n}
-        if float(np.dot(jb.sw_axis_dir, ja.sw_axis_dir)) > 0.0:
-            # same axis for the reversed pair: q now runs the other way
-            row = _row_by_child(doc, parent)
-            if row is not None:
-                doc.reverse_sense(row, names)
-                reversed_names.append(display.get(jb.name) or jb.name)
-        # the joint key is parent__child, so a follower's master moves too
-        _repoint_mimic_masters(doc, {n: ja.name for n in names
-                                     if n != ja.name})
-    return reversed_names
+        row = next((r for r in doc.rows() if str(r.parent) == parent
+                    and str(r.child) == child), None)
+        if row is None:
+            continue
+        jm = model_joint(row)
+        # each end as the model names it: the id of a row without `name:`
+        ends = {parent: jm.parent, child: jm.child} if jm else {}
+
+        def key_of(a, b, ends=ends):
+            return pair_key(ends.get(str(a), link_of.get(str(a), str(a))),
+                            ends.get(str(b), link_of.get(str(b), str(b))))
+
+        jid = str(row.name) if row.name else key_of(parent, child)
+        stored = (("lower" in row.data or "upper" in row.data
+                   or isinstance(row.data.get("mimic"), dict))
+                  or bool(doc.followers(row)))
+        if doc.reverse_row(row, axis_follows_child=bool(
+                jm and jm.axis_follows_child), key_of=key_of) and stored:
+            converted.append(display.get(jid) or jid)
+        count += 1
+    return count, converted
 
 
 def _mimic_master_keys(yml_txt):
@@ -4993,13 +5102,26 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                     link_index, ycfg, ("mass_reviewed",))
                 frame_only = _config_link_keys(
                     link_index, ycfg, ("frame_only",))
-                jreviewed = set(_names("joint_reviewed"))
+                # the per-joint entries are keyed by joint id (the row's
+                # `name:`, else parent__child), which a rename or a re-root
+                # does not change; each link shows its parent joint's
+                jid_of = _joint_ids_by_child(cls.pkg_dir, cls.urdf_rel,
+                                             yml_txt)
+                jreviewed = set(_joint_reviewed_ids(yml_txt))
                 # why each joint came out as it did + whether it is one of the
                 # guesses the user should check (see _JOINT_ATTENTION).  Prefer
                 # the URDF copy: the yaml one freezes once a package has a
                 # config, and the editor always rebuilds with one.
-                jnotes = dict(_joint_notes(yml_txt))
-                jnotes.update(_joint_notes_from_urdf(cls.pkg_dir, cls.urdf_rel))
+                jindex = _joint_index(yml_txt)
+                jnotes = {}
+                for child, rec in _joint_notes(yml_txt).items():
+                    jid = jindex.resolve(child, by_child=True)[0]
+                    if jid:
+                        jnotes[jid] = rec
+                for child, rec in _joint_notes_from_urdf(
+                        cls.pkg_dir, cls.urdf_rel).items():
+                    if child in jid_of:
+                        jnotes[jid_of[child]] = rec
                 jdrives = _joint_drives_from_urdf(cls.pkg_dir, cls.urdf_rel)
                 # `colors:` is keyed by component key (or another name of
                 # the link); the viewer applies it by URDF link name
@@ -5032,6 +5154,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                     cur = urdf_masses.get(dl)
                     if cur is None and c is not None:
                         cur = c.sw_mass
+                    jid = jid_of.get(dl)
                     links[dl] = {
                         "material": c.material if c else None,
                         "density": c.density if c else None,
@@ -5059,13 +5182,15 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                         "frame_only": bool(
                             key in frame_only
                             or (c and c.link_name in frame_only)),
-                        # keyed by the COMPONENT name joints.yaml uses, so a
-                        # renamed link keeps its note and its acknowledgement
-                        "joint_note": (jnotes.get(key) or {}).get("note"),
+                        # keyed by the parent joint's id, so a renamed link
+                        # or a re-rooted joint keeps its note and its
+                        # acknowledgement
+                        "joint_note": (jnotes.get(jid) or {}).get("note"),
                         "joint_attention": (
-                            None if key in jreviewed
-                            else (jnotes.get(key) or {}).get("attention")),
-                        "joint_reviewed": key in jreviewed,
+                            None if jid in jreviewed
+                            else (jnotes.get(jid) or {}).get("attention")),
+                        "joint_reviewed": jid is not None
+                        and jid in jreviewed,
                         # how likely a motor turns its parent joint (motor /
                         # authored / shaft / hardware / free / unknown)
                         "joint_drive": (jdrives.get(dl) or {}).get("drive"),
@@ -6036,7 +6161,6 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                         {"error": "joints.yaml not found"}, 400)
                 with open(yml, encoding="utf-8") as f:
                     txt = f.read()
-                before_txt = txt
                 # a renamed link comes back as its display name -> component
                 inv = _link_names_inverse(txt, cls.pkg_dir, joint_entries=True)
                 new_root = inv.get(new_root, new_root)
@@ -6053,14 +6177,15 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                     seen.add(cur)
                     path.append((up[cur], cur))      # original (parent,child)
                     cur = up[cur]
-                flips = 0
-                for parent, child in path:
-                    row = next((r for r in doc.rows()
-                                if str(r.parent) == parent
-                                and str(r.child) == child), None)
-                    if row is not None:
-                        doc.swap_parent_child(row)
-                        flips += 1
+                # each row keeps its joint id (pinned with `name:`) and
+                # the relative motion its range allows
+                graph_path = (os.path.join(cls.pkg_dir, "graph.json")
+                              if _cad_mode(cls.pkg_dir) else None)
+                try:
+                    flips, ranges_reversed = _reroot_rows(graph_path, doc,
+                                                          path)
+                except ValueError as e:
+                    return self._send_json({"error": str(e)}, 400)
                 if flips != len(path):
                     return self._send_json(
                         {"error": f"re-root inconsistent: {flips}/"
@@ -6074,19 +6199,11 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 for key in ("root_rpy", "root_xyz", "root_z_offset"):
                     doc.remove_section(key)
                 dropped = []
-                ranges_reversed = []
-                if _cad_mode(cls.pkg_dir):
+                if graph_path:
                     from sw2robot.exporter.state import GraphState
 
-                    graph_path = os.path.join(cls.pkg_dir, "graph.json")
                     dropped = _drop_root_variant_settings(
                         doc, GraphState.load(graph_path))
-                    # a reversed row must allow the same relative motion
-                    try:
-                        ranges_reversed = _keep_rerooted_joint_motion(
-                            graph_path, before_txt, doc, path)
-                    except ValueError as e:
-                        return self._send_json({"error": str(e)}, 400)
                 txt = doc.text
                 _commit_yaml(cls.pkg_dir, yml, txt,
                              f"re-root to {new_root}", cls.urdf_rel)
@@ -6424,18 +6541,31 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                         {"error": "joints.yaml not found"}, 400)
                 with open(yml, encoding="utf-8") as f:
                     txt = f.read()
-                # joints.yaml keys off the COMPONENT name; the browser sends
-                # the display name, which differs after a rename
-                link = _link_names_inverse(txt, cls.pkg_dir).get(link, link)
+                # stored by the id of the link's parent joint (the browser
+                # sends the link's display name), which neither a rename
+                # nor a re-root changes; an entry an older editor wrote for
+                # the same joint (its child component) is replaced
+                jid_of = _joint_ids_by_child(cls.pkg_dir, cls.urdf_rel, txt)
+                jid = jid_of.get(link)
+                if jid is None:
+                    # the component name instead of the display name
+                    inv = _link_names_inverse(txt, cls.pkg_dir)
+                    jid = next((v for d, v in jid_of.items()
+                                if inv.get(d, d) == link), None)
+                if jid is None:
+                    return self._send_json(
+                        {"error": f"'{link}' has no parent joint"}, 400)
+                old = _joint_reviewed_ids(txt).get(jid, [])
                 doc = _parse_doc(txt)
                 jrev = doc.update_list("joint_reviewed",
-                                       add=[link] if on else (),
-                                       remove=[link])
+                                       add=[jid] if on else (),
+                                       remove=[*old, jid])
                 txt = doc.text
                 _commit_yaml(cls.pkg_dir, yml, txt,
-                             f"review joint of {link[:30]}", cls.urdf_rel)
-                print(f"[sw2robot.web] set_joint_reviewed: {link} on={on}")
-                return self._send_json({"link": link, "reviewed": on,
+                             f"review joint {jid[:30]}", cls.urdf_rel)
+                print(f"[sw2robot.web] set_joint_reviewed: {jid} on={on}")
+                return self._send_json({"link": link, "joint": jid,
+                                        "reviewed": on,
                                         "joint_reviewed": jrev})
             if parsed.path == "/api/set_mass_only":
                 # toggle a link's mass-only flag (keep the weight, drop the

@@ -337,6 +337,8 @@ def test_set_base(editor):
         cfg["base"] = row.child
         cfg["joints"][i]["parent"], cfg["joints"][i]["child"] = \
             row.child, row.parent
+        # the joint keeps its id: pinned with `name:`
+        cfg["joints"][i].setdefault("name", row.key)
         for k in ("root_rpy", "root_xyz", "root_z_offset"):
             cfg.pop(k, None)
         if resp["ranges_reversed"]:
@@ -389,7 +391,14 @@ def test_list_toggles(editor, path, body, key):
     _need(ctx.leaf)
     comp = ctx.leaf.child
     body = {k: (comp if v is None else v) for k, v in body.items()}
-    _run(ctx, path, body, lambda cfg, _r: _add_to(cfg, key, comp), [(key,)])
+    # joint_reviewed is keyed by the joint id (the URDF joint name before a
+    # `joint_names:` rename), the others by the link
+    entry = comp
+    if key == "joint_reviewed":
+        jname = ctx.urdf_joints[ctx.urdf_link(comp)]
+        renamed = {v: k for k, v in (ctx.cfg.get("joint_names") or {}).items()}
+        entry = renamed.get(jname, jname)
+    _run(ctx, path, body, lambda cfg, _r: _add_to(cfg, key, entry), [(key,)])
 
 
 def test_set_material_and_mass(editor):
