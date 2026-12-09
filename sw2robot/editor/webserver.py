@@ -1363,7 +1363,68 @@ def _names_inverse(yml_txt, mapkey):
     return {disp: key for key, disp in m.items() if disp}
 
 
+def _built_urdf_path(pkg_dir):
+    """The CAD package's own built URDF (``urdf/<robot_name>.urdf``), or
+    None for a package with no graph.json or no such file yet."""
+    if not pkg_dir or not _cad_mode(pkg_dir):
+        return None
+    try:
+        name = _cad_robot_name(pkg_dir)
+    except ValueError:
+        return None
+    path = os.path.join(pkg_dir, "urdf", name + ".urdf")
+    return path if os.path.isfile(path) else None
+
+
+def _link_index(pkg_dir, urdf_rel=None):
+    """The :class:`~sw2robot.exporter.linkref.LinkIndex` of the package's
+    built URDF (``urdf_rel``, else the CAD robot's), with its graph's
+    components; None when there is no URDF to read."""
+    from sw2robot.exporter.linkref import LinkIndex
+
+    path = (os.path.join(pkg_dir, *urdf_rel.split("/"))
+            if pkg_dir and urdf_rel else _built_urdf_path(pkg_dir))
+    if not path or not os.path.isfile(path):
+        return None
+    try:
+        return LinkIndex.from_urdf_file(
+            path, os.path.join(pkg_dir, "graph.json"))
+    except (OSError, ValueError, SyntaxError):
+        return None
+
+
+def _urdf_link_keys(pkg_dir):
+    """``{URDF link name -> canonical key}`` from the ``key=`` stamps of the
+    package's built URDF (see urdf_writer._provenance_comment).  Empty when
+    there is no URDF or none of its links is stamped (an older build)."""
+    import xml.etree.ElementTree as ET
+
+    from sw2robot.exporter.pbr import provenance
+
+    path = _built_urdf_path(pkg_dir)
+    if path is None:
+        return {}
+    try:
+        parser = ET.XMLParser(target=ET.TreeBuilder(insert_comments=True))
+        root = ET.parse(path, parser=parser).getroot()
+    except (OSError, ET.ParseError):
+        return {}
+    out = {}
+    for link in root.findall("link"):
+        key = provenance(link).get("key")
+        if key and link.get("name"):
+            out[link.get("name")] = key
+    return out
+
+
 def _link_names_inverse(yml_txt, pkg_dir=None, *, joint_entries=False):
+    """``{URDF (display) link name -> component key}`` for an edit request.
+
+    The built URDF's ``key=`` stamps say exactly which link each emitted name
+    is -- after the writer's sanitising, de-duplication and the root's
+    ``base_link`` -- so with ``pkg_dir`` they are the map.  Without them (no
+    package, an unbuilt or older URDF) it is the inverse of ``link_names:``
+    plus ``base_link -> base:``."""
     inv = _names_inverse(yml_txt, "link_names")
     from sw2robot.exporter import jointcfg as _jointcfg
     try:
@@ -1376,6 +1437,9 @@ def _link_names_inverse(yml_txt, pkg_dir=None, *, joint_entries=False):
         inv[root_name] = base
     if not pkg_dir:
         return inv
+    stamped = _urdf_link_keys(pkg_dir)
+    if stamped:
+        inv = stamped
 
     from sw2robot.exporter.model import legacy_link_aliases
     from sw2robot.exporter.state import GraphState
@@ -1386,7 +1450,7 @@ def _link_names_inverse(yml_txt, pkg_dir=None, *, joint_entries=False):
         return inv
     aliases = {old: comp.link_name
                for old, comp in legacy_link_aliases(graph.components).items()}
-    if not aliases:
+    if not aliases and not stamped:
         # no non-ASCII part had an old key: nothing to translate
         return inv
     current = {name: c.link_name for c in graph.components
@@ -1482,6 +1546,21 @@ def _read_colors(pkg_dir, urdf_rel):
         return {}
     colors = cfg.get("colors")
     return colors if isinstance(colors, dict) else {}
+
+
+def _viewer_colors(pkg_dir, urdf_rel):
+    """``{URDF link name -> '#RRGGBB'}``: the ``colors:`` block resolved to
+    the links it means (see :class:`~sw2robot.exporter.linkref.LinkIndex`)
+    and keyed by the name the viewer shows them under.  An entry naming no
+    single link is left out, as the export leaves it out; the build reports
+    it.  Without a built URDF, the block as stored."""
+    raw = _read_colors(pkg_dir, urdf_rel)
+    index = _link_index(pkg_dir, urdf_rel) if raw else None
+    if index is None:
+        return raw
+    by_key = index.resolve_map(raw, "colors", report=None)
+    return {name: by_key[key] for name, key in index.outputs().items()
+            if key in by_key}
 
 
 # SolidWorks uses this density (kg/m^3) when a part has no material assigned, so
@@ -4869,7 +4948,9 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 jnotes = dict(_joint_notes(yml_txt))
                 jnotes.update(_joint_notes_from_urdf(cls.pkg_dir, cls.urdf_rel))
                 jdrives = _joint_drives_from_urdf(cls.pkg_dir, cls.urdf_rel)
-                colors = _read_colors(cls.pkg_dir, cls.urdf_rel)
+                # `colors:` is keyed by component key (or another name of
+                # the link); the viewer applies it by URDF link name
+                colors = _viewer_colors(cls.pkg_dir, cls.urdf_rel)
                 # the actual per-link mass in the built URDF (after density /
                 # target-mass resolution) + which links still need review
                 urdf_masses = _urdf_link_masses(cls.pkg_dir, cls.urdf_rel)
@@ -4905,7 +4986,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                         "density": c.density if c else None,
                         "name": c.name if c else None,
                         "override": overrides.get(c.link_name) if c else None,
-                        "color": colors.get(c.link_name) if c else colors.get(dl),
+                        "color": colors.get(dl),
                         "sw_mass": c.sw_mass if c else None,
                         "current_mass": cur,
                         "mass": mass_overrides.get(c.link_name) if c else None,

@@ -533,6 +533,13 @@ convert the package with scikit-robot's `urdf_to_usd` instead (it binds a
 as expected); add a dome light with an HDRI before judging the metals.
 three.js and trimesh read the glb materials directly.
 
+A `colors:` / `materials:` entry is keyed by the link's component name (the
+`key=` on its `<!-- sw2robot ... -->` comment, unchanged by `link_names:`),
+which is what the editor writes. Its SolidWorks name works too; its URDF name
+(a rename, `base_link`) or the name of a mesh only that link uses works with a
+note naming the key to use. A mesh several links share (instances of one part)
+names none of them: the build warns and applies the entry nowhere.
+
 **Build variants: sub-assemblies as single links.** A robot assembled from
 CAD modules (a servo with its bracket, a leg) is often wanted twice: once with
 every part, and once with each module as one rigid link. A *variant* is that
