@@ -3293,13 +3293,15 @@ def _reroot_rows(graph_path, doc, path):
         display = model.joint_names
 
     def model_joint(row):
-        """The model's joint for ``row``: by id, else by its child's or
-        its parent's link (a row end naming a sub-assembly the build
-        expanded binds to one of its parts)."""
+        """The model's joint built from ``row`` (``Joint.row``), else the
+        one with its id, else the one at its child's or its parent's link
+        (a row end naming a sub-assembly the build expanded binds to one
+        of its parts)."""
         rid = str(row.name) if row.name else pair_key(
             link_of.get(str(row.parent), str(row.parent)),
             link_of.get(str(row.child), str(row.child)))
-        for want in (lambda j: j.name == rid,
+        for want in (lambda j: j.row == row.index,
+                     lambda j: j.name == rid,
                      lambda j: j.child == link_of.get(str(row.child)),
                      lambda j: j.parent == link_of.get(str(row.parent))):
             hits = [j for j in joints if want(j)]
