@@ -166,6 +166,71 @@ jobs:
             exit 1
           }
 
+      # The frozen .exe must run the editor with no internet: three.js and
+      # urdf-loader come from its own bundle.  The checkout's web/vendor/ is
+      # removed first so only the bundle can serve them, the exe's own HTTP
+      # goes to a dead proxy, and the browser reaches no non-loopback host.
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install Chrome
+        id: chrome
+        uses: browser-actions/setup-chrome@v1
+        with:
+          chrome-version: stable
+
+      - name: Prepare the example package and the e2e dependencies
+        run: |
+          python -m sw2robot.exporter.build examples/fingertip `
+            --config examples/fingertip/fingertip.joints.yaml
+          Remove-Item -Recurse -Force sw2robot\editor\web\vendor
+          Push-Location tests\e2e; npm install; Pop-Location
+
+      # One step: Windows ends the processes a step started when that step
+      # ends, so the .exe has to be started and driven in the same step.
+      - name: Run the frozen .exe offline, check its files, drive its editor
+        env:
+          CHROME_PATH: ${{ steps.chrome.outputs.chrome-path }}
+          CHROME_ARGS: '--no-sandbox,--enable-unsafe-swiftshader,--use-gl=angle,--use-angle=swiftshader,--host-resolver-rules=MAP unpkg.com ~NOTFOUND,--proxy-server=127.0.0.1:9'
+          E2E_SMOKE: '1'
+          E2E_DIAG_DIR: ${{ runner.temp }}/e2e-diag
+        run: |
+          # the .exe's own HTTP goes to a dead proxy
+          $env:HTTP_PROXY = 'http://127.0.0.1:9'
+          $env:HTTPS_PROXY = 'http://127.0.0.1:9'
+          $env:NO_PROXY = 'localhost,127.0.0.1'
+          Start-Process -FilePath dist\sw2robot-web-ci.exe `
+            -ArgumentList 'examples\fingertip', '--port', '8090', '--no-browser', '--no-relocate' `
+            -RedirectStandardOutput exe.log -RedirectStandardError exe.err.log
+          Remove-Item Env:HTTP_PROXY, Env:HTTPS_PROXY, Env:NO_PROXY
+          $up = $false
+          for ($i = 0; $i -lt 90 -and -not $up; $i++) {
+            try { Invoke-WebRequest -UseBasicParsing http://localhost:8090/api/info | Out-Null; $up = $true } catch { Start-Sleep 1 }
+          }
+          if (-not $up) { Write-Error "the frozen .exe did not come up"; exit 1 }
+          python .github/scripts/check_vendor_served.py http://localhost:8090
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          Push-Location tests\e2e
+          $env:NODE_OPTIONS = '--import ./diag.mjs'
+          node run.mjs http://localhost:8090
+          $code = $LASTEXITCODE
+          Pop-Location
+          exit $code
+
+      - name: .exe log (on failure)
+        if: failure()
+        run: Get-Content exe.log, exe.err.log -ErrorAction SilentlyContinue
+
+      - name: Upload e2e screenshots and console logs (on failure)
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: exe-e2e-diag
+          path: ${{ runner.temp }}/e2e-diag/
+          if-no-files-found: ignore
+
   e2e:
     name: web e2e (puppeteer)
     runs-on: ubuntu-latest
@@ -224,7 +289,11 @@ jobs:
           CHROME_PATH: ${{ steps.chrome.outputs.chrome-path }}
           # headless WebGL needs SwiftShader (three.js); the minimal bundled
           # fixture has no movable joints, so run the smoke subset.
-          CHROME_ARGS: '--no-sandbox,--disable-setuid-sandbox,--enable-unsafe-swiftshader,--use-gl=angle,--use-angle=swiftshader'
+          # The last two flags cut the browser off from every non-loopback
+          # host (unpkg.com explicitly, everything else through a dead proxy;
+          # Chrome never proxies localhost), so every e2e job proves the page
+          # loads three.js / urdf-loader from the vendored web/vendor/ files.
+          CHROME_ARGS: '--no-sandbox,--disable-setuid-sandbox,--enable-unsafe-swiftshader,--use-gl=angle,--use-angle=swiftshader,--host-resolver-rules=MAP unpkg.com ~NOTFOUND,--proxy-server=127.0.0.1:9'
           E2E_DIAG_DIR: ${{ runner.temp }}/e2e-diag
           NODE_OPTIONS: --import ./diag.mjs
           E2E_SMOKE: '1'
@@ -255,7 +324,7 @@ jobs:
         working-directory: tests/e2e
         env:
           CHROME_PATH: ${{ steps.chrome.outputs.chrome-path }}
-          CHROME_ARGS: '--no-sandbox,--disable-setuid-sandbox,--enable-unsafe-swiftshader,--use-gl=angle,--use-angle=swiftshader'
+          CHROME_ARGS: '--no-sandbox,--disable-setuid-sandbox,--enable-unsafe-swiftshader,--use-gl=angle,--use-angle=swiftshader,--host-resolver-rules=MAP unpkg.com ~NOTFOUND,--proxy-server=127.0.0.1:9'
           E2E_DIAG_DIR: ${{ runner.temp }}/e2e-diag
           NODE_OPTIONS: --import ./diag.mjs
         run: node verify_subassembly_ui.mjs http://localhost:8093
@@ -341,7 +410,7 @@ jobs:
         working-directory: tests/e2e
         env:
           CHROME_PATH: ${{ steps.chrome.outputs.chrome-path }}
-          CHROME_ARGS: '--no-sandbox,--disable-setuid-sandbox,--enable-unsafe-swiftshader,--use-gl=angle,--use-angle=swiftshader'
+          CHROME_ARGS: '--no-sandbox,--disable-setuid-sandbox,--enable-unsafe-swiftshader,--use-gl=angle,--use-angle=swiftshader,--host-resolver-rules=MAP unpkg.com ~NOTFOUND,--proxy-server=127.0.0.1:9'
           E2E_DIAG_DIR: ${{ runner.temp }}/e2e-diag
           NODE_OPTIONS: --import ./diag.mjs
         run: |
@@ -424,7 +493,7 @@ jobs:
         working-directory: tests/e2e
         env:
           CHROME_PATH: ${{ steps.chrome.outputs.chrome-path }}
-          CHROME_ARGS: '--no-sandbox,--disable-setuid-sandbox,--enable-unsafe-swiftshader,--use-gl=angle,--use-angle=swiftshader'
+          CHROME_ARGS: '--no-sandbox,--disable-setuid-sandbox,--enable-unsafe-swiftshader,--use-gl=angle,--use-angle=swiftshader,--host-resolver-rules=MAP unpkg.com ~NOTFOUND,--proxy-server=127.0.0.1:9'
           E2E_DIAG_DIR: ${{ runner.temp }}/e2e-diag
           NODE_OPTIONS: --import ./diag.mjs
         run: node verify_inertial.mjs http://localhost:8099

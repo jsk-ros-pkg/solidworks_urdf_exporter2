@@ -1,0 +1,55 @@
+{
+  "_comment": [
+    "Third-party browser libraries the web editor loads, pinned by npm tarball",
+    "and its registry sha512 integrity.  `python -m sw2robot.editor.vendor_fetch`",
+    "(run by the hatchling build hook on every wheel / sdist / editable build)",
+    "downloads each tarball, checks the integrity and extracts only `files`",
+    "(paths inside the tarball's package/ dir) into web/vendor/<name>/.",
+    "`extra_files` are fetched from a pinned URL and checked against sha256 --",
+    "for a LICENSE the npm tarball does not ship.  web/vendor/ is gitignored.",
+    "When bumping a version, take `integrity` from",
+    "https://registry.npmjs.org/<name>/<version> (dist.integrity)."
+  ],
+  "packages": [
+    {
+      "name": "three",
+      "version": "0.160.0",
+      "license": "MIT",
+      "tarball": "https://registry.npmjs.org/three/-/three-0.160.0.tgz",
+      "integrity": "sha512-DLU8lc0zNIPkM7rH5/e1Ks1Z8tWCGRq6g8mPowdDJpw1CFBJMU7UoJjC6PefXW7z//SSl0b2+GCw14LB+uDhng==",
+      "files": [
+        "LICENSE",
+        "build/three.module.js",
+        "examples/jsm/controls/OrbitControls.js",
+        "examples/jsm/controls/TransformControls.js",
+        "examples/jsm/loaders/ColladaLoader.js",
+        "examples/jsm/loaders/GLTFLoader.js",
+        "examples/jsm/loaders/OBJLoader.js",
+        "examples/jsm/loaders/STLLoader.js",
+        "examples/jsm/loaders/TGALoader.js",
+        "examples/jsm/utils/BufferGeometryUtils.js"
+      ]
+    },
+    {
+      "name": "urdf-loader",
+      "version": "0.12.7",
+      "license": "Apache-2.0",
+      "tarball": "https://registry.npmjs.org/urdf-loader/-/urdf-loader-0.12.7.tgz",
+      "integrity": "sha512-9RQDhWt4x9K6R3uHjv68NLwX+JDm3A2XjhksrMgq6xl9NJcwqV21+htHU0cbG619hnqH1d4mUMFuqHo22R8DMA==",
+      "files": [
+        "src/URDFClasses.js",
+        "src/URDFDragControls.js",
+        "src/URDFLoader.js",
+        "src/urdf-manipulator-element.js",
+        "src/urdf-viewer-element.js"
+      ],
+      "extra_files": [
+        {
+          "path": "LICENSE",
+          "url": "https://raw.githubusercontent.com/gkjohnson/urdf-loaders/cf9d607c6511a5301585878c526a76271d7e53d6/LICENSE",
+          "sha256": "12ab00e5637ce70e16be1f6693dfa5f9b7a4fe0f5f976a0329477d0c32d53e86"
+        }
+      ]
+    }
+  ]
+}

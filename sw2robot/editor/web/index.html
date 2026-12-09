@@ -9,11 +9,15 @@
 <meta charset="utf-8">
 <title>sw2robot module viewer</title>
 <link rel="stylesheet" href="style.css">
+<!-- three.js + urdf-loader are served from vendor/, which the package build
+     fills from the npm tarballs pinned in vendor.json (see
+     sw2robot/editor/vendor_fetch.py).  Nothing is loaded from a CDN. -->
 <script type="importmap">
 {
   "imports": {
-    "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
-    "three/examples/jsm/": "https://unpkg.com/three@0.160.0/examples/jsm/"
+    "three": "./vendor/three/build/three.module.js",
+    "three/examples/jsm/": "./vendor/three/examples/jsm/",
+    "urdf-loader/": "./vendor/urdf-loader/src/"
   }
 }
 </script>

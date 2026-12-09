@@ -149,6 +149,22 @@ check('eye: restores meshes', shown.hid === 0);
 await page.keyboard.press('Escape');
 
 // ---- 4. make-root: no blank frames, undo/redo round trip -------------------
+// the deselect above may still be tearing down its highlight meshes; take
+// the baseline only once the visible mesh count has stopped changing, or a
+// slow runner samples the highlight as part of the "normal" scene
+const visibleMeshes = () => page.evaluate(() => {
+  let m = 0;
+  document.getElementById('viewer').world.traverse(c => {
+    if (c.isMesh && c.visible && !c.userData?.sw2robotMarker) { m++; }
+  });
+  return m;
+});
+for (let i = 0, prev = -1; i < 40; i++) {
+  const now = await visibleMeshes();
+  if (now === prev) { break; }
+  prev = now;
+  await sleep(250);
+}
 await page.evaluate(() => {
   const v = document.getElementById('viewer');
   window.__samples = [];
@@ -220,7 +236,7 @@ await sleep(1200);
 const fs1 = await page.evaluate(() => ({
   modal: document.getElementById('fsmodal').style.display,
   rows: document.querySelectorAll('#fslist div').length,
-  path: document.getElementById('fspath').textContent,
+  path: document.getElementById('fspath').value,
 }));
 check('fs: modal opens with entries', fs1.modal === 'flex' && fs1.rows > 0,
       `rows=${fs1.rows} at "${fs1.path}"`);
@@ -230,7 +246,7 @@ const descended = await page.evaluate(async () => {
   if (!dir) { return null; }
   dir.click();
   await new Promise(r => setTimeout(r, 1000));
-  return document.getElementById('fspath').textContent;
+  return document.getElementById('fspath').value;
 });
 if (descended === null) {
   console.log('SKIP  fs: descend into a folder (no sub-folder under the browse root)');
