@@ -113,117 +113,107 @@ def test_read_mass_only_sidecar_roundtrip(tmp_path):
 
 # --------------------------------------------------------------- editor wiring
 
-def test_set_mass_only_members_adds_and_removes():
-    """The CAD set_types helper toggles names in the joints.yaml mass_only list."""
-    from sw2robot.editor.webserver import _set_mass_only_members
+def _update_list(txt, key, **kw):
+    """``(text, members)`` after the editor's list edit (``mass_only:`` /
+    ``exclude:`` / ``frame_only:`` ...) of joints.yaml text."""
+    from sw2robot.editor.webserver import _parse_doc
+    doc = _parse_doc(txt)
+    members = doc.update_list(key, **kw)
+    return doc.text, members
+
+
+def test_mass_only_list_adds_and_removes():
+    """The CAD set_types / set_mass_only edit toggles names in the joints.yaml
+    mass_only list."""
     txt = "base: x\njoints:\n  - parent: a\n    child: pcb\n    type: fixed\n"
-    added = _set_mass_only_members(txt, {"pcb"}, set())
-    assert "mass_only:\n- pcb\n" in added
-    # selecting a real type later removes it again (empty list -> block dropped)
-    cleared = _set_mass_only_members(added, set(), {"pcb"})
-    assert "- pcb" not in cleared and "mass_only:" not in cleared
-    # a remove that matches nothing is a no-op (no spurious trailing newline)
-    assert _set_mass_only_members(txt, set(), {"absent"}) == txt
+    added, members = _update_list(txt, "mass_only", add=["pcb"])
+    assert added == txt + "mass_only: [pcb]\n" and members == ["pcb"]
+    # selecting a real type later removes it again (empty list -> key dropped)
+    cleared, members = _update_list(added, "mass_only", remove=["pcb"])
+    assert cleared == txt and members == []
+    # a remove that matches nothing is a no-op
+    assert _update_list(txt, "mass_only", remove=["absent"]) == (txt, [])
 
 
-def test_set_yaml_list_block_append_vs_prepend_and_clear():
-    """The shared list-block editor backs both mass_only: (append a fresh block)
-    and exclude: (prepend it), plus clear + members readback."""
-    from sw2robot.editor.webserver import _set_yaml_list_block
+def test_list_append_vs_prepend_and_clear():
+    """mass_only: is created at the end of the file, exclude: at the top; a
+    clear removes the list and reports no members."""
     txt = "base: x\njoints:\n  - parent: a\n    child: pcb\n    type: fixed\n"
-    # mass_only-style: a freshly created block is appended at the end
-    out, members = _set_yaml_list_block(txt, "mass_only", add=["pcb"])
-    assert out.endswith("mass_only:\n- pcb\n") and members == ["pcb"]
-    # exclude-style: a freshly created block is prepended at the top
-    out, members = _set_yaml_list_block(txt, "exclude", add=["bolt"],
-                                        remove=["bolt"], append_if_absent=False)
-    assert out.startswith("exclude:\n- bolt\n") and members == ["bolt"]
-    # clear empties the block entirely (and reports no members)
-    out2, members2 = _set_yaml_list_block(out, "exclude", clear=True,
-                                          append_if_absent=False)
-    assert "exclude:" not in out2 and members2 == []
+    out, members = _update_list(txt, "mass_only", add=["pcb"])
+    assert out.endswith("mass_only: [pcb]\n") and members == ["pcb"]
+    out, members = _update_list(txt, "exclude", add=["bolt"],
+                                remove=["bolt"], at="start")
+    assert out == "exclude: [bolt]\n" + txt and members == ["bolt"]
+    out2, members2 = _update_list(out, "exclude", clear=True)
+    assert out2 == txt and members2 == []
 
 
-def test_set_yaml_list_block_indented_items():
+def test_list_indented_items():
     """A hand-written ``key:\\n  - x`` list is edited as a list: removing its
-    last item drops the whole block instead of leaving ``  - x`` to fold into
+    last item drops the whole key instead of leaving ``  - x`` to fold into
     the previous key, and an added item copies the indentation."""
-    from sw2robot.editor.webserver import _set_yaml_list_block
     txt = "base: plate-1\nno_expand:\n  - servo-1\n"
-    out, members = _set_yaml_list_block(txt, "no_expand", remove=["servo-1"])
+    out, members = _update_list(txt, "no_expand", remove=["servo-1"])
     assert out == "base: plate-1\n" and members == []
-    assert yaml.safe_load(out) == {"base": "plate-1"}
 
     joints = "joints:\n  - parent: a\n    child: b\n    type: fixed\n"
-    out, _ = _set_yaml_list_block(joints + "frame_only:\n  - cam\n",
-                                  "frame_only", remove=["cam"])
-    assert yaml.safe_load(out) == yaml.safe_load(joints)
+    out, _ = _update_list(joints + "frame_only:\n  - cam\n", "frame_only",
+                          remove=["cam"])
+    assert out == joints
 
     txt = "base: x\nframe_only:\n  - dummy_axis\n" + joints
-    out, members = _set_yaml_list_block(txt, "frame_only", add=["cam"])
+    out, members = _update_list(txt, "frame_only", add=["cam"])
     assert out == ("base: x\nframe_only:\n  - dummy_axis\n  - cam\n" + joints)
     assert members == ["dummy_axis", "cam"]
-    assert yaml.safe_load(out)["frame_only"] == ["dummy_axis", "cam"]
-    out, members = _set_yaml_list_block(out, "frame_only",
-                                        remove=["dummy_axis"])
-    assert yaml.safe_load(out) == {"base": "x", "frame_only": ["cam"],
-                                   **yaml.safe_load(joints)}
-    # read-only use (mass_reviewed / joint_reviewed) sees the items too
-    assert _set_yaml_list_block(txt, "frame_only")[1] == ["dummy_axis"]
+    out, members = _update_list(out, "frame_only", remove=["dummy_axis"])
+    assert out == "base: x\nframe_only:\n  - cam\n" + joints
+    assert members == ["cam"]
 
 
-def test_set_yaml_list_block_flow_list():
+def test_list_flow_style():
     """``key: [a]`` (the style the joints.yaml template comment shows) is
     edited in place: no second ``key:`` (which YAML would read instead,
     dropping ``a``), and a remove really removes."""
-    from sw2robot.editor.webserver import _set_yaml_list_block
     tail = "joints:\n  - parent: a\n    child: b\n    type: fixed\n"
     txt = "base: x\nframe_only: [dummy_axis]\n" + tail
-    out, members = _set_yaml_list_block(txt, "frame_only", add=["cam"])
+    out, members = _update_list(txt, "frame_only", add=["cam"])
     assert out == "base: x\nframe_only: [dummy_axis, cam]\n" + tail
     assert members == ["dummy_axis", "cam"]
-    assert yaml.safe_load(out)["frame_only"] == ["dummy_axis", "cam"]
-    out, members = _set_yaml_list_block(out, "frame_only",
-                                        remove=["dummy_axis"])
+    out, members = _update_list(out, "frame_only", remove=["dummy_axis"])
     assert out == "base: x\nframe_only: [cam]\n" + tail and members == ["cam"]
-    out, members = _set_yaml_list_block(out, "frame_only", remove=["cam"])
+    out, members = _update_list(out, "frame_only", remove=["cam"])
     assert out == "base: x\n" + tail and members == []
-    assert yaml.safe_load(out) == {"base": "x", **yaml.safe_load(tail)}
     # nothing to change -> text untouched; an empty flow list takes an add
-    assert _set_yaml_list_block(txt, "frame_only", remove=["zz"]) == (
+    assert _update_list(txt, "frame_only", remove=["zz"]) == (
         txt, ["dummy_axis"])
-    out, members = _set_yaml_list_block("exclude: []\nbase: x\n", "exclude",
-                                        add=["bolt"], append_if_absent=False)
+    out, members = _update_list("exclude: []\nbase: x\n", "exclude",
+                                add=["bolt"], at="start")
     assert out == "exclude: [bolt]\nbase: x\n" and members == ["bolt"]
-    out, members = _set_yaml_list_block(out, "exclude", clear=True)
+    out, members = _update_list(out, "exclude", clear=True)
     assert out == "base: x\n" and members == []
 
 
-
-def test_set_yaml_list_block_keeps_quoted_strings_in_a_flow_list():
+def test_list_keeps_quoted_strings_in_a_flow_list():
     """Rewriting a flow list must not turn quoted names into booleans or
     numbers (``'on'`` -> True, ``'01'`` -> 1) on the next load."""
-    from sw2robot.editor.webserver import _set_yaml_list_block
-    out, members = _set_yaml_list_block("frame_only: ['on', '01']\n",
-                                        "frame_only", add=["cam"])
+    out, members = _update_list("frame_only: ['on', '01']\n", "frame_only",
+                                add=["cam"])
     assert yaml.safe_load(out)["frame_only"] == ["on", "01", "cam"]
     assert members == ["on", "01", "cam"]
-    out, _ = _set_yaml_list_block("frame_only: [a, b]\n", "frame_only",
-                                  add=["cam"])
+    out, _ = _update_list("frame_only: [a, b]\n", "frame_only", add=["cam"])
     assert out == "frame_only: [a, b, cam]\n"     # plain names stay plain
 
 
-def test_set_yaml_list_block_last_item_without_newline():
+def test_list_last_item_without_newline():
     """A file that ends on a list item with no trailing newline: the item is
-    still part of the block, so an add or remove does not corrupt it."""
-    from sw2robot.editor.webserver import _set_yaml_list_block
+    still part of the list, so an add or remove does not corrupt it."""
     for txt in ("frame_only:\n  - shin_1", "frame_only:\n- shin_1"):
-        out, members = _set_yaml_list_block(txt, "frame_only", add=["shin_2"])
+        out, members = _update_list(txt, "frame_only", add=["shin_2"])
         assert yaml.safe_load(out)["frame_only"] == ["shin_1", "shin_2"]
         assert members == ["shin_1", "shin_2"]
-        out, members = _set_yaml_list_block(txt, "frame_only",
-                                            remove=["shin_1"])
+        out, members = _update_list(txt, "frame_only", remove=["shin_1"])
         assert yaml.safe_load(out) is None and members == []
+
 
 def test_um_set_types_maps_mass_only_to_fixed_plus_flag(tmp_path):
     """URDF-mode: a 'mass_only' type change sets the joint fixed AND flags the

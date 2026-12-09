@@ -158,7 +158,7 @@ def test_flip_records_converted_limits_and_mimic(server):
 
 def test_two_flips_restore_unusual_number_text_exactly():
     """-0, extra spaces and a poly list's own spacing come back as written."""
-    from sw2robot.editor.webserver import _flip_joint_in_yaml
+    from sw2robot.editor.webserver import _flip_joint_in_yaml, _parse_doc
 
     txt = ("joints:\n"
            "  - parent: a_1\n"
@@ -171,20 +171,21 @@ def test_two_flips_restore_unusual_number_text_exactly():
            "      multiplier:   2\n"
            "      offset: 0.0\n"
            "      poly: [1.0,-2.0 ,  0.5, 0]\n")
-    once, applied = _flip_joint_in_yaml(txt, "b_1", {"a_1__b_1"})
-    assert applied and once != txt
-    twice, _ = _flip_joint_in_yaml(once, "b_1", {"a_1__b_1"})
-    assert twice == txt
+    doc = _parse_doc(txt)
+    assert _flip_joint_in_yaml(doc, "b_1", {"a_1__b_1"})
+    assert doc.text != txt
+    _flip_joint_in_yaml(doc, "b_1", {"a_1__b_1"})
+    assert doc.text == txt
 
 
 def test_a_movable_joint_without_a_yaml_entry_is_an_error():
-    from sw2robot.editor.webserver import _flip_in_package_yaml
+    from sw2robot.editor.webserver import _flip_in_package_yaml, _parse_doc
 
     urdf = ('<robot name="r"><joint name="j" type="revolute">'
             '<parent link="a"/><child link="b"/><axis xyz="0 0 1"/>'
             '</joint></robot>')
     with pytest.raises(ValueError, match=r"no joints\.yaml entry"):
-        _flip_in_package_yaml("joints: []\n", urdf, "j")
+        _flip_in_package_yaml(_parse_doc("joints: []\n"), urdf, "j")
 
 
 def test_a_failed_batch_leaves_urdf_and_yaml_untouched(server, monkeypatch):

@@ -419,6 +419,29 @@ def test_set_section_new_goes_before_trailing_comments():
     assert "base: c   # base comment\n" in doc.text
 
 
+def test_set_section_uncomments_a_template_line():
+    """The template's ``# root_link_name: ...`` line becomes the entry; a
+    commented key inside another entry's block is left alone."""
+    tmpl = ("base: a\njoints:\n  - parent: a\n    child: b\n"
+            "# base: inside\n  - parent: b\n    child: c\n\n"
+            "# root_link_name: base_link   # input port\n# ports:\n")
+    doc = JointsDoc.parse(tmpl)
+    doc.set_section("root_link_name", "r", uncomment=True)
+    assert doc.text == tmpl.replace(
+        "# root_link_name: base_link   # input port", "root_link_name: r")
+    # present: set in place; without a commented line: `at` decides
+    doc.set_section("root_link_name", "s", uncomment=True)
+    assert "root_link_name: s\n# ports:\n" in doc.text
+    doc = JointsDoc.parse(tmpl)
+    doc.set_section("ports", [], uncomment=True)
+    assert doc.text.endswith("\nports: []\n")
+    doc = JointsDoc.parse(tmpl.replace("base: a\n", ""))
+    doc.set_section("base", "x", at="start", uncomment=True)
+    assert doc.text.startswith("base: x\njoints:\n")
+    assert "# base: inside\n" in doc.text
+    assert yaml.safe_load(doc.text)["base"] == "x"
+
+
 def test_nested_value_replace_block_and_flow():
     doc = JointsDoc.parse(ALIGNED)
     doc.replace_value(("joints", 1, "mimic"), Flow({"joint": "z", "offset": 1}))

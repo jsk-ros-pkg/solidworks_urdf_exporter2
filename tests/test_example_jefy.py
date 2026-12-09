@@ -286,8 +286,9 @@ def test_an_edit_drops_the_settings_it_strands(setting):
                           {"name": "body_servo_krs-1", "mode": "expand"})
     w._tidy_spec(spec)
     assert "leg_left_krs_1" not in spec.links
-    txt = w._save_variant_yaml(yaml.safe_dump(cfg), "modules", spec, graph,
-                               preview["known_links"])
+    doc = w._parse_doc(yaml.safe_dump(cfg))
+    w._save_variant_yaml(doc, "modules", spec, graph, preview["known_links"])
+    txt = doc.text
     assert w._variant_preview(graph, txt, "modules")["plan"].ok
 
 

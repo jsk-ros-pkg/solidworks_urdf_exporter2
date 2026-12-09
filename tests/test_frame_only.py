@@ -189,15 +189,17 @@ def test_dropped_geometry_check_skips_geometry_free_links(tmp_path,
 # ------------------------------------------------------------ editor wiring
 
 def test_set_frame_only_members_adds_and_removes():
-    from sw2robot.editor.webserver import _set_frame_only_members
+    from sw2robot.editor.webserver import _parse_doc
     txt = ("base: x\njoints:\n  - parent: a\n    child: dummy_axis\n"
            "    type: revolute\n")
-    added = _set_frame_only_members(txt, {"dummy_axis"}, set())
-    assert "frame_only:\n- dummy_axis\n" in added
-    cleared = _set_frame_only_members(added, set(), {"dummy_axis"})
-    assert "frame_only:" not in cleared and "joints:" in cleared
-    # a no-op edit returns the text unchanged
-    assert _set_frame_only_members(txt, set(), set()) == txt
+    doc = _parse_doc(txt)
+    doc.update_list("frame_only", add=["dummy_axis"])
+    assert doc.text == txt + "frame_only: [dummy_axis]\n"
+    doc.update_list("frame_only", remove=["dummy_axis"])
+    assert doc.text == txt
+    # a no-op edit leaves the text unchanged
+    doc.update_list("frame_only")
+    assert doc.text == txt
 
 
 def test_read_frame_only_reads_the_config_block(tmp_path):
