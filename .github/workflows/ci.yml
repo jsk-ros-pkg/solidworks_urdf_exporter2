@@ -222,11 +222,21 @@ jobs:
           CHROME_PATH: ${{ steps.chrome.outputs.chrome-path }}
           CHROME_ARGS: '--no-sandbox,--enable-unsafe-swiftshader,--use-gl=angle,--use-angle=swiftshader,--host-resolver-rules=MAP unpkg.com ~NOTFOUND,--proxy-server=127.0.0.1:9'
           E2E_SMOKE: '1'
+          E2E_DIAG_DIR: ${{ runner.temp }}/e2e-diag
+          NODE_OPTIONS: --import ./diag.mjs
         run: node run.mjs http://localhost:8090
 
       - name: .exe log (on failure)
         if: failure()
         run: Get-Content exe.log, exe.err.log -ErrorAction SilentlyContinue
+
+      - name: Upload e2e screenshots and console logs (on failure)
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: exe-e2e-diag
+          path: ${{ runner.temp }}/e2e-diag/
+          if-no-files-found: ignore
 
   e2e:
     name: web e2e (puppeteer)
