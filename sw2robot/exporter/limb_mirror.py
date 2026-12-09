@@ -417,7 +417,7 @@ def _sharing_to_report(joints, anchors, limb_root, plane, attach_to):
     return {"joint": sh["joint"], "attach_to": mount}
 
 
-def mirror_limbs(model, specs, meshes_dir=None):
+def mirror_limbs(model, specs, meshes_dir=None, link_overrides=None):
     """Add a mirrored copy of each limb named in ``specs`` to ``model``.
 
     ``specs`` is the ``mirror_limbs:`` block of joints.yaml::
@@ -441,11 +441,18 @@ def mirror_limbs(model, specs, meshes_dir=None):
     servo that already exists or leaves both legs on one horn.  Naming the far
     side's horn puts the copy where the CAD has it, with no duplicate.
 
+    ``root`` and ``attach_to`` resolve through
+    :class:`~.linkref.LinkIndex`, as the per-link keys do: the link's key,
+    its SolidWorks name, an old key, its URDF name (``link_overrides`` are
+    the config's ``link_names:``) or the mesh only it uses.
+
     ``model`` is mutated; the return value is a list of report records for
     :func:`print_limb_report`.
     """
     if not specs:
         return []
+    from .linkref import model_index
+
     by_link = {c.link_name: c for c in model.components}
     parent_of = {j.child: j for j in model.joints}
     root = next((c.link_name for c in model.components
@@ -466,20 +473,33 @@ def mirror_limbs(model, specs, meshes_dir=None):
                             "skip": f"unknown plane {plane!r}; expected one of "
                                     + ", ".join(sorted(PLANES))})
             continue
-        if limb_root not in by_link:
-            reports.append({"root": limb_root,
-                            "skip": "no such link in the model"})
+        # root / attach_to name a link as the other per-link keys do
+        index = model_index(model, link_overrides)
+        found = index.match(limb_root) if limb_root is not None else None
+        if found is None or found.key not in by_link:
+            why = ("no such link in the model"
+                   if found is None or found.how == "none" else found.note)
+            reports.append({"root": limb_root, "skip": why})
             continue
+        if found.note:
+            print(f"note: mirror_limbs root: {found.note}")
+        limb_root = found.key
         if limb_root not in parent_of:
             reports.append({"root": limb_root,
                             "skip": "it is the robot's root, so there is no "
                                     "attachment joint to mirror"})
             continue
-        if attach_to is not None and attach_to not in by_link:
-            reports.append({"root": limb_root,
-                            "skip": f"attach_to: {attach_to!r} is not a link "
-                                    f"in the model"})
-            continue
+        if attach_to is not None:
+            found = index.match(attach_to)
+            if found.key not in by_link:
+                why = (f"attach_to: {attach_to!r} is not a link in the model"
+                       if found.how == "none"
+                       else f"attach_to: {found.note}")
+                reports.append({"root": limb_root, "skip": why})
+                continue
+            if found.note:
+                print(f"note: mirror_limbs attach_to: {found.note}")
+            attach_to = found.key
         signs = PLANES[plane]
         S = _reflection(signs)
         M = _reflection(signs)

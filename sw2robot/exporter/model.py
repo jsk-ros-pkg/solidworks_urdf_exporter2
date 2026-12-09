@@ -1339,19 +1339,78 @@ def resolve_directed(comps, joints_cfg, adjacency=None):
     return out
 
 
-def resolve_ports(comps, ports_cfg):
+def _substring_links(comps, ref):
+    """The link names of ``comps`` whose link name or SolidWorks name
+    contains ``ref`` (the old port-parent rule).
+
+    Parameters
+    ----------
+    comps : list of Component
+    ref : str
+
+    Returns
+    -------
+    list of str
+    """
+    return [c.link_name for c in comps
+            if ref in c.link_name or ref in str(c.name)]
+
+
+def resolve_ports(comps, ports_cfg, index=None):
     """Config ``ports`` -> ``list[Port]`` (robot-compiler output connectors).
 
-    Each entry: ``parent`` (link/component, substring) = the tip link the port
-    hangs off; ``xyz``/``rpy`` = the dummy_link origin in that link's frame
-    (+Z = outgoing connector axis); ``name`` (optional, defaults to
-    ``dummy_link``, ``dummy_link2`` ...)."""
+    Each entry: ``parent`` = the tip link the port hangs off, resolved
+    through :class:`~.linkref.LinkIndex` like a per-link key (the link's
+    key, SolidWorks name, old key, URDF name or the mesh only it uses);
+    ``xyz``/``rpy`` = the dummy_link origin in that link's frame (+Z =
+    outgoing connector axis); ``name`` (optional, defaults to
+    ``dummy_link``, ``dummy_link2`` ...).
+
+    A ``parent`` naming no link at all, but contained in a link's name, is
+    still accepted for now -- the old rule -- with a warning naming the link
+    to write instead.  One naming several links is skipped.
+
+    Parameters
+    ----------
+    comps : list of Component
+    ports_cfg : list of dict or None
+    index : LinkIndex, optional
+        Default: an index of ``comps`` (no URDF names).
+
+    Returns
+    -------
+    list of Port
+    """
+    from .linkref import component_index
+
+    if not ports_cfg:
+        return []
+    if index is None:
+        index = component_index(comps)
+    keys = {c.link_name for c in comps}
     out = []
-    aliases = legacy_link_aliases(comps) if ports_cfg else {}
-    for i, p in enumerate(ports_cfg or []):
+    for i, p in enumerate(ports_cfg):
         ref = p.get("parent") or p.get("link")
-        nm = _match_component(comps, ref, aliases) if ref else None
-        parent_link = next((c.link_name for c in comps if c.name == nm), None)
+        parent_link = None
+        if ref:
+            match = index.match(ref)
+            if match.key in keys:
+                parent_link = match.key
+                if match.note:
+                    print(f"note: ports: {match.note}")
+            elif match.how == "none":
+                hits = _substring_links(comps, str(ref))
+                if hits:
+                    parent_link = hits[0]
+                    others = (f" (also in {', '.join(hits[1:])})"
+                              if len(hits) > 1 else "")
+                    print(f"      WARN: port parent '{ref}' names no link; "
+                          f"it is part of the name of link '{parent_link}'"
+                          f"{others}, used for now -- write "
+                          f"'{parent_link}' (a partial name will stop "
+                          "matching in a later release)")
+            else:
+                print(f"      WARN: ports: {match.note}")
         if parent_link is None:
             print(f"      WARN: port parent '{ref}' did not match a link; "
                   f"skipping port")
@@ -6507,102 +6566,123 @@ def _expand_subassemblies(graph, comps, adjacency, ground,
 # Build (no SolidWorks): GraphState + config -> RobotModel
 # ====================================================================
 
-def apply_link_overrides(comps, config, warn=True):
-    """Apply the per-link config overrides -- ``densities:``, ``masses:``,
-    ``mass_only:``, ``frame_only:``, ``collision:`` -- to ``comps``.
+def apply_link_overrides(comps, config, warn=True, index=None):
+    """Apply the per-link config overrides to ``comps``.
+
+    The sections are ``densities:``, ``masses:``, ``mass_only:``,
+    ``frame_only:`` and ``collision:``.  Each key resolves to one link
+    through :class:`~.linkref.LinkIndex`, as ``colors:`` does: the link's
+    key, its SolidWorks name, an old key, its URDF name or the mesh only it
+    uses.  A key naming several links (a shared mesh) or a part inside a
+    link applies to none, with a warning.
 
     Factored out because it runs TWICE: once over the extracted components,
     and again over the links ``mirror_limbs`` generates, which do not exist
-    yet on the first pass.  Without the second pass a mass or a frame-only tick
-    the web editor writes for a generated link is accepted and silently does
-    nothing -- the editor cannot tell a generated link from a real one.
+    yet on the first pass.  Without the second pass a mass or a frame-only
+    tick the web editor writes for a generated link is accepted and silently
+    does nothing -- the editor cannot tell a generated link from a real one.
 
-    ``warn=False`` silences the "matched no link" notes, which are meaningless
-    on the second pass: most keys legitimately match nothing there.
+    Parameters
+    ----------
+    comps : list of Component
+        The components to set.
+    config : dict or None
+        The joint config.
+    warn : bool
+        Print the notes and warnings; False on the second pass, where most
+        keys name a link set on the first.
+    index : LinkIndex, optional
+        The index the keys resolve in; a key resolving to a link not in
+        ``comps`` is skipped.  Default: an index of ``comps`` alone, which
+        knows no URDF names.
     """
+    from .linkref import component_index
+
+    report = print if warn else None
+
     def warn_(msg):
         if warn:
             print(msg)
 
-    aliases = legacy_link_aliases(comps) if config else {}
+    if index is None:
+        index = component_index(comps)
     by_ln = {c.link_name: c for c in comps}
-    by_nm = {c.name: c for c in comps}
 
-    def component(key):
-        current = canonical_link_key(str(key), aliases)
-        return by_ln.get(current) or by_nm.get(current)
+    def section_map(name):
+        raw = config.get(name) if config else None
+        if not raw:
+            return {}
+        if not isinstance(raw, dict):
+            warn_(f"      WARN: {name}: expected a mapping of link to value")
+            return {}
+        return {key: value for key, value
+                in index.resolve_map(raw, name, report=report).items()
+                if key in by_ln}
 
-    if config and config.get("densities"):
-        # per-link density overrides (kg/m^3) -- the web editor's material
-        # setting; wins over the part's SolidWorks material
-        for k, v in config["densities"].items():
-            c = component(k)
-            if c is not None:
-                # the solid's volume is SolidWorks mass / SolidWorks density,
-                # so take it while ``density`` is still the CAD material's
-                # (once: a second pass sees the overridden density)
-                if not c.density_override and c.sw_volume is None:
-                    c.sw_volume = solidworks_solid_volume(c)
-                c.density = float(v)
-                # explicit density => mass is this density x the solid's
-                # volume, not the SolidWorks value computed with the CAD
-                # material (see urdf_writer._inertial_xml)
-                c.density_override = True
-            else:
-                warn_(f"      WARN: densities: '{k}' matched no link")
+    def section_list(name):
+        raw = config.get(name) if config else None
+        if not raw:
+            return []
+        if not isinstance(raw, (list, tuple)):
+            warn_(f"      WARN: {name}: expected a list of links")
+            return []
+        return [key for key in index.resolve_keys(raw, name, report=report)
+                if key in by_ln]
 
-    if config and config.get("masses"):
-        # per-link target mass (kg) -- the web editor's direct-weight setting.
-        # Same name matching as densities.  Mutually exclusive with a density
-        # override: a target mass rescales the inertial to an exact weight, so
-        # clear any density override on the same link (mass wins).  Consumed in
-        # urdf_writer._inertial_xml via skrobot.utils.inertia.rescale_inertial_to_mass.
-        for k, v in config["masses"].items():
-            c = component(k)
-            if c is not None:
-                try:
-                    m = float(v)
-                except (TypeError, ValueError):
-                    warn_(f"      WARN: masses: '{k}' -> {v!r} is not a number")
-                    continue
-                if not (m > 0):
-                    warn_(f"      WARN: masses: '{k}' -> {m} is not positive")
-                    continue
-                c.mass_target = m
-                c.density_override = False   # mass wins over any density override
-            else:
-                warn_(f"      WARN: masses: '{k}' matched no link")
+    # per-link density overrides (kg/m^3) -- the web editor's material
+    # setting; wins over the part's SolidWorks material
+    for key, v in section_map("densities").items():
+        c = by_ln[key]
+        # the solid's volume is SolidWorks mass / SolidWorks density,
+        # so take it while ``density`` is still the CAD material's
+        # (once: a second pass sees the overridden density)
+        if not c.density_override and c.sw_volume is None:
+            c.sw_volume = solidworks_solid_volume(c)
+        c.density = float(v)
+        # explicit density => mass is this density x the solid's
+        # volume, not the SolidWorks value computed with the CAD
+        # material (see urdf_writer._inertial_xml)
+        c.density_override = True
 
-    if config and config.get("mass_only"):
-        # mass-only links: keep the weight, drop the geometry.  Same name
-        # matching as densities (link name or SolidWorks name).  The only-fixed
-        # check happens below, once the tree (and so each part's joint) is known.
-        for k in config["mass_only"]:
-            c = component(k)
-            if c is not None:
-                c.mass_only = True
-            else:
-                warn_(f"      WARN: mass_only: '{k}' matched no link")
+    # per-link target mass (kg) -- the web editor's direct-weight setting.
+    # Mutually exclusive with a density override: a target mass rescales the
+    # inertial to an exact weight, so clear any density override on the same
+    # link (mass wins).  Consumed in urdf_writer._inertial_xml via
+    # skrobot.utils.inertia.rescale_inertial_to_mass.
+    for key, v in section_map("masses").items():
+        c = by_ln[key]
+        try:
+            m = float(v)
+        except (TypeError, ValueError):
+            warn_(f"      WARN: masses: '{key}' -> {v!r} is not a number")
+            continue
+        if not (m > 0):
+            warn_(f"      WARN: masses: '{key}' -> {m} is not positive")
+            continue
+        c.mass_target = m
+        c.density_override = False   # mass wins over any density override
 
-    if config and config.get("frame_only"):
-        # frame-only links: a CAD-only part (dummy axis / locator) whose shape
-        # and weight are both fictional -- keep the frame, drop everything else.
-        # Same name matching as mass_only; no only-fixed check, a dummy part is
-        # just as fictional when it sits on a revolute joint.
-        for k in config["frame_only"]:
-            c = component(k)
-            if c is not None:
-                c.frame_only = True
-                # a frame carries no weight: drop any mass/density override that
-                # would otherwise fight the empty <inertial>
-                c.mass_target = None
-                c.mass_only = False
-            else:
-                warn_(f"      WARN: frame_only: '{k}' matched no link")
+    # mass-only links: keep the weight, drop the geometry.  The only-fixed
+    # check happens in build_model, once the tree (and so each part's joint)
+    # is known.
+    for key in section_list("mass_only"):
+        by_ln[key].mass_only = True
+
+    # frame-only links: a CAD-only part (dummy axis / locator) whose shape
+    # and weight are both fictional -- keep the frame, drop everything else.
+    # No only-fixed check, a dummy part is just as fictional when it sits on
+    # a revolute joint.
+    for key in section_list("frame_only"):
+        c = by_ln[key]
+        c.frame_only = True
+        # a frame carries no weight: drop any mass/density override that
+        # would otherwise fight the empty <inertial>
+        c.mass_target = None
+        c.mass_only = False
 
     # per-link collision geometry (`collision:`); a malformed entry raises
     from .collision import apply_collision_config
-    apply_collision_config(comps, config, warn=warn)
+    apply_collision_config(comps, config, warn=warn, index=index)
 
 
 def resolve_mimic_masters(joints, joint_names=None):
@@ -6653,6 +6733,32 @@ def resolve_mimic_masters(joints, joint_names=None):
               f"joint and simulators will refuse the model -- fix the "
               f"mimic's `joint:` in the joint config")
     return dangling
+
+
+def _config_link_index(comps, config, base_link, root_link_name):
+    """The :class:`~.linkref.LinkIndex` of ``comps`` with their URDF names.
+
+    Parameters
+    ----------
+    comps : list of Component
+    config : dict or None
+        The joint config (its ``link_names:``).
+    base_link : str
+        The root component's link name.
+    root_link_name : str
+        The root link's emitted name; empty keeps ``base_link``.
+
+    Returns
+    -------
+    LinkIndex
+    """
+    from .linkref import component_index
+    from .urdf_writer import component_output_names
+
+    outputs = component_output_names(
+        comps, base_link, root_link_name or base_link,
+        (config or {}).get("link_names") or {})
+    return component_index(comps, outputs)
 
 
 def build_model(graph, robot_name=None, base_hint=None, config=None,
@@ -6876,8 +6982,6 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
             else:
                 print(f"      WARN: force_fixed edge not found: {pair}")
 
-    apply_link_overrides(comps, config)
-
     directed = None
     root_rpy = None
     ports = []
@@ -6888,7 +6992,6 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
         if sw2cfg is None:
             directed = resolve_directed(comps, user_rows, adjacency)
         root_rpy = config.get("root_rpy")
-        ports = resolve_ports(comps, config.get("ports"))
         if "root_link_name" in config:
             # falsy -> keep the component's own link name (no rename)
             root_link_name = config.get("root_link_name") or ""
@@ -6958,6 +7061,16 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
 
     base = choose_base(comps, ground, base_hint, adjacency)
     print(f"      base link: {base.link_name}")
+    # the per-link sections and the ports name links as the URDF will (the
+    # root's `base_link`, a `link_names:` rename), so they are resolved once
+    # the root is known
+    link_index = _config_link_index(comps, config, base.link_name,
+                                    root_link_name)
+    apply_link_overrides(comps, config, index=link_index)
+    if config:
+        # the config's ports come before the SW2URDF frame links
+        ports = resolve_ports(comps, config.get("ports"),
+                              index=link_index) + ports
     closures_out = []
     # authored link frames (CoordSys) -> anchors, so the URDF comes out in
     # the frames the SW2URDF config declares
@@ -7075,10 +7188,14 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
         from .limb_mirror import mirror_limbs, print_limb_report
 
         before = len(model.components)
-        print_limb_report(mirror_limbs(model, config["mirror_limbs"],
-                                       meshes_dir=meshes_dir))
+        print_limb_report(mirror_limbs(
+            model, config["mirror_limbs"], meshes_dir=meshes_dir,
+            link_overrides=config.get("link_names")))
         generated = model.components[before:]
         if generated:
-            apply_link_overrides(generated, config, warn=False)
+            from .linkref import model_index
+            apply_link_overrides(
+                generated, config, warn=False,
+                index=model_index(model, config.get("link_names")))
     resolve_mimic_masters(model.joints, (config or {}).get("joint_names"))
     return model

@@ -566,18 +566,23 @@ def unparse_collision_config(specs):
 
 
 # ------------------------------------------------- applying to the model
-def apply_collision_config(comps, config, warn=True):
+def apply_collision_config(comps, config, warn=True, index=None):
     """Set ``comp.collision`` from the joint config's ``collision:``.
 
-    Keys match a component's link name or its SolidWorks name, like the
-    other per-link settings.
+    Keys resolve to one link through :class:`~.linkref.LinkIndex`, like the
+    other per-link settings: the link's key, its SolidWorks name, an old key,
+    its URDF name or the mesh only it uses.  A key naming several links, or
+    a part inside a link, applies to none.
 
     Parameters
     ----------
     comps : list of Component
     config : dict or None
     warn : bool
-        Print a note for a key that matches no component.
+        Print the notes, and a warning for a key that names no single link.
+    index : LinkIndex, optional
+        The index the keys resolve in; a key resolving to a link not in
+        ``comps`` is skipped.  Default: an index of ``comps``.
 
     Raises
     ------
@@ -586,16 +591,17 @@ def apply_collision_config(comps, config, warn=True):
     """
     if not config or not config.get(COLLISION_KEY):
         return
+    from .linkref import component_index
+
     specs = parse_collision_config(config[COLLISION_KEY])
+    if index is None:
+        index = component_index(comps)
     by_ln = {c.link_name: c for c in comps}
-    by_nm = {c.name: c for c in comps}
-    for key, spec in specs.items():
-        comp = by_ln.get(key) or by_nm.get(key)
-        if comp is None:
-            if warn:
-                print(f"      WARN: {COLLISION_KEY}: '{key}' matched no link")
-            continue
-        comp.collision = spec
+    resolved = index.resolve_map(specs, COLLISION_KEY,
+                                 report=print if warn else None)
+    for key, spec in resolved.items():
+        if key in by_ln:
+            by_ln[key].collision = spec
 
 
 # ------------------------------------------------- generated mesh parts

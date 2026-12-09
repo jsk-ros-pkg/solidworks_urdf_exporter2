@@ -1393,6 +1393,46 @@ def _link_index(pkg_dir, urdf_rel=None):
         return None
 
 
+def _config_link_index(pkg_dir, urdf_rel, components):
+    """The index the joint config's per-link keys resolve in: the built
+    URDF's (:func:`_link_index`), else one of the graph's ``components``,
+    which knows every key and SolidWorks name but no URDF name."""
+    index = _link_index(pkg_dir, urdf_rel)
+    if index is not None:
+        return index
+    from sw2robot.exporter.linkref import component_index
+    return component_index(components)
+
+
+def _config_link_keys(index, cfg, sections):
+    """The keys of the links the per-link ``sections`` of ``cfg`` name,
+    resolved as the build resolves them (quietly: the build reports)."""
+    keys = set()
+    for section in sections:
+        raw = cfg.get(section)
+        if isinstance(raw, dict):
+            keys.update(index.resolve_map(raw, section, report=None))
+        elif isinstance(raw, (list, tuple)):
+            keys.update(index.resolve_keys(raw, section, report=None))
+    return keys
+
+
+def _config_link_numbers(index, cfg, section):
+    """``{key: float}`` of the per-link mapping ``section`` of ``cfg``,
+    resolved as the build resolves it; a value that is not a number is
+    left out."""
+    raw = cfg.get(section)
+    if not isinstance(raw, dict):
+        return {}
+    out = {}
+    for key, value in index.resolve_map(raw, section, report=None).items():
+        try:
+            out[key] = float(value)
+        except (TypeError, ValueError):
+            continue
+    return out
+
+
 def _urdf_link_keys(pkg_dir):
     """``{URDF link name -> canonical key}`` from the ``key=`` stamps of the
     package's built URDF (see urdf_writer._provenance_comment).  Empty when
@@ -1603,15 +1643,16 @@ def _default_mass_links(pkg_dir, urdf_rel):
             cfg = _jointcfg.loads(open(yml, encoding="utf-8").read()) or {}
         except Exception:
             cfg = {}
-    densities = cfg.get("densities") if isinstance(cfg.get("densities"), dict) else {}
-    masses = cfg.get("masses") if isinstance(cfg.get("masses"), dict) else {}
-    reviewed = set(cfg.get("mass_reviewed") or [])
+    if not isinstance(cfg, dict):
+        cfg = {}
+    # override / acknowledgement keys name a link as any per-link key does
+    settled = _config_link_keys(
+        _config_link_index(pkg_dir, urdf_rel, gs.components), cfg,
+        ("densities", "masses", "mass_reviewed"))
 
     def _resolved(c):
-        # override / acknowledgement keys may be the link name OR the SW name
-        for k in (c.link_name, c.name):
-            if k in densities or k in masses or k in reviewed:
-                return True
+        if c.link_name in settled:
+            return True
         if getattr(c, "mass_inherited_from", None):
             return True
         return bool(getattr(c, "sw_mass_overridden", False))
@@ -2002,18 +2043,30 @@ def _editor_variant_spec(cfg, graph, name, known_links=()):
 
 
 # ---- per-link collision geometry (`collision:`, see exporter.collision) ----
-def _collision_display_names(txt):
-    """``{config key -> URDF link name}`` for the joint config ``txt``: the
-    inverse of the editor's display -> component map, else the key's safe
-    name (what the URDF writer emits for an un-renamed link)."""
+def _collision_display_names(txt, pkg_dir=None, urdf_rel=None):
+    """``config key -> URDF link name`` for the joint config ``txt``.
+
+    With a built URDF in ``pkg_dir`` a key resolves as the build resolves
+    it (:class:`~sw2robot.exporter.linkref.LinkIndex`), to the URDF name of
+    the link it means; a key naming no single link stays as written, so
+    the panel still shows it.  Without one, the inverse of ``link_names:``,
+    else the key's safe name (what the URDF writer emits for an un-renamed
+    link)."""
     from sw2robot.exporter.model import safe_name
 
+    index = _link_index(pkg_dir, urdf_rel) if pkg_dir else None
+    if index is not None:
+        def display(key):
+            found = index.match(key).key
+            entry = index.entries.get(found) if found else None
+            return entry.output if entry and entry.output else str(key)
+        return display
     inverse = _link_names_inverse(txt)
     forward = {key: disp for disp, key in inverse.items()}
     return lambda key: forward.get(key) or safe_name(key)
 
 
-def _collision_payload(txt):
+def _collision_payload(txt, pkg_dir=None, urdf_rel=None):
     """What the editor's collision panel reads: every configured link's
     entry keyed by its URDF link name, plus the choices the panel offers."""
     from skrobot.utils.convex_decomposition import COACD_PRESETS
@@ -2023,7 +2076,7 @@ def _collision_payload(txt):
     cfg = _yaml_config(txt)
     raw = cfg.get(C.COLLISION_KEY) or {}
     specs = C.parse_collision_config(raw)
-    display = _collision_display_names(txt)
+    display = _collision_display_names(txt, pkg_dir, urdf_rel)
     links = {display(key): {"key": key, "entry": spec.to_config()}
              for key, spec in specs.items()}
     return {"links": links, "modes": list(C.MODES),
@@ -2033,21 +2086,22 @@ def _collision_payload(txt):
             "coacd_qualities": sorted(COACD_PRESETS)}
 
 
-def _set_link_collision_yaml(doc, link, entry, key=None):
+def _set_link_collision_yaml(doc, link, entry, key=None, pkg_dir=None):
     """Set link ``link``'s ``collision:`` entry to ``entry`` (None or
     all-defaults removes it).
 
     ``link`` is the URDF link name; ``key`` the config key the entry already
-    has, if any (it may be a SolidWorks name).  ``doc`` (a JointsDoc) is
-    edited in place; only the entries of ``collision:`` that change are
-    rewritten.  Returns ``(key, normalised entry)``; CollisionConfigError
-    for a malformed entry."""
+    has, if any (it may be a SolidWorks name).  ``pkg_dir``'s built URDF
+    maps ``link`` to its key (:func:`_link_names_inverse`).  ``doc`` (a
+    JointsDoc) is edited in place; only the entries of ``collision:`` that
+    change are rewritten.  Returns ``(key, normalised entry)``;
+    CollisionConfigError for a malformed entry."""
     from sw2robot.exporter import collision as C
 
     cfg = doc.data or {}
     raw = dict(cfg.get(C.COLLISION_KEY) or {})
     if not key or key not in raw:
-        key = _link_names_inverse(doc.text).get(link, link)
+        key = _link_names_inverse(doc.text, pkg_dir).get(link, link)
     normal = {}
     if entry is not None:
         normal = C.parse_link_collision(
@@ -4861,7 +4915,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 txt = open(yml, encoding="utf-8").read() \
                     if os.path.exists(yml) else ""
                 try:
-                    return self._send_json(_collision_payload(txt))
+                    return self._send_json(_collision_payload(
+                        txt, cls.pkg_dir, cls.urdf_rel))
                 except ValueError as e:
                     return self._send_json({"error": str(e)}, 400)
             if path == "/api/root_pose":
@@ -4923,23 +4978,21 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                            if os.path.exists(yml) else "")
                 ycfg = _read_cfg(yml_txt)
 
-                def _numbers(key):
-                    m = ycfg.get(key)
-                    out = {}
-                    for k, v in (m.items() if isinstance(m, dict) else ()):
-                        try:
-                            out[str(k)] = float(v)
-                        except (TypeError, ValueError):
-                            pass
-                    return out
-
                 def _names(key):
                     v = ycfg.get(key)
                     return [str(x) for x in v] if isinstance(v, list) else []
 
-                overrides = _numbers("densities")
-                mass_overrides = _numbers("masses")
-                reviewed = set(_names("mass_reviewed"))
+                # each per-link key resolved to the link the build applies
+                # it to
+                link_index = _config_link_index(
+                    cls.pkg_dir, cls.urdf_rel, gs.components)
+                overrides = _config_link_numbers(link_index, ycfg, "densities")
+                mass_overrides = _config_link_numbers(
+                    link_index, ycfg, "masses")
+                reviewed = _config_link_keys(
+                    link_index, ycfg, ("mass_reviewed",))
+                frame_only = _config_link_keys(
+                    link_index, ycfg, ("frame_only",))
                 jreviewed = set(_names("joint_reviewed"))
                 # why each joint came out as it did + whether it is one of the
                 # guesses the user should check (see _JOINT_ATTENTION).  Prefer
@@ -4964,8 +5017,6 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 # just top-level graph components.  Resolve each display name back
                 # through the rename map to its graph component for material etc.
                 inv = _link_names_inverse(yml_txt, cls.pkg_dir)
-                # links exported as a bare frame (no shape, no weight)
-                frame_only = _read_frame_only(cls.pkg_dir, cls.urdf_rel)
                 mirror_sources = _link_mirror_sources(cls.pkg_dir, cls.urdf_rel)
                 by_ln = {c.link_name: c for c in gs.components}
                 by_nm = {c.name: c for c in gs.components}
@@ -5001,15 +5052,13 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                         # the material/name columns are empty by nature
                         "mirrored_from": mirror_sources.get(dl),
                         "default_mass": (c.link_name in default_links) if c else False,
-                        "reviewed": bool(c and (c.link_name in reviewed
-                                                or c.name in reviewed)),
+                        "reviewed": bool(c and c.link_name in reviewed),
                         "parent_joint": joint_types.get(dl),
                         # the per-link "export this part's shape/weight" switch
                         # (off = a bare coordinate frame in the URDF)
                         "frame_only": bool(
                             key in frame_only
-                            or (c and (c.link_name in frame_only
-                                       or c.name in frame_only))),
+                            or (c and c.link_name in frame_only)),
                         # keyed by the COMPONENT name joints.yaml uses, so a
                         # renamed link keeps its note and its acknowledgement
                         "joint_note": (jnotes.get(key) or {}).get("note"),
@@ -6454,7 +6503,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 try:
                     doc = _parse_doc(before)
                     key, entry = _set_link_collision_yaml(
-                        doc, link, body.get("entry"), key=body.get("key"))
+                        doc, link, body.get("entry"), key=body.get("key"),
+                        pkg_dir=cls.pkg_dir)
                 except ValueError as e:
                     return self._send_json({"error": str(e)}, 400)
                 txt = doc.text

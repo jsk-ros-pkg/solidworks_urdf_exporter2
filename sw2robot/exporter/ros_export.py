@@ -176,7 +176,10 @@ def place_sensor_frames(model, entries, link_overrides=None,
         The model the URDF is written from; the frame links are appended to
         its ``ports``.
     entries : list of dict
-        ``gazebo_sensors:`` entries (``link`` is a URDF link name).
+        ``gazebo_sensors:`` entries.  ``link`` is a URDF link name, else
+        resolved through :class:`~.linkref.LinkIndex` (a link's key,
+        SolidWorks name, old key or the mesh only it uses) and replaced by
+        that link's URDF name.
     link_overrides, joint_overrides : dict, optional
         The config's ``link_names`` / ``joint_names`` renames.
 
@@ -193,25 +196,31 @@ def place_sensor_frames(model, entries, link_overrides=None,
     import numpy as np
 
     from .geometry import matrix_to_xyz_rpy
-    from .model import Port, canonical_link_key, legacy_link_aliases
+    from .linkref import component_index
+    from .model import Port
     from .urdf_writer import _name_maps
 
-    aliases = legacy_link_aliases(model.components) if entries else {}
     out = []
     for entry in entries or []:
         pose = entry.get("pose")
         needs_frame = (entry.get("type") in _FRAMED_SENSOR_TYPES and pose
                        and _rotation_angle(pose[3:]) > SENSOR_FRAME_ROTATION_TOLERANCE)
         ref = entry.get("link")
-        if not needs_frame and ref not in aliases:
-            out.append(entry)
-            continue
         ports = list(model.ports)
         links, joints = _name_maps(model, ports, link_overrides or {},
                                    joint_overrides or {})
-        if ref in aliases and ref not in links.values():
-            current = canonical_link_key(ref, aliases)
-            entry = dict(entry, link=links[("comp", current)])
+        if ref is not None and str(ref) not in links.values():
+            # not a URDF link name: a link's key (or another name of it)
+            outputs = {key[1]: name for key, name in links.items()
+                       if key[0] == "comp"}
+            found = component_index(model.components, outputs).match(ref)
+            if found.key in outputs:
+                if found.note:
+                    print(f"note: gazebo_sensors: {found.note}")
+                entry = dict(entry, link=outputs[found.key])
+            elif found.how != "none":
+                print(f"      WARN: gazebo_sensors: {entry.get('name')!r}: "
+                      f"{found.note}")
         if not needs_frame:
             out.append(entry)
             continue

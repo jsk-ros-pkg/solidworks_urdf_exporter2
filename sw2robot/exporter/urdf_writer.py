@@ -414,24 +414,73 @@ def _port_xml(port, rn=lambda n: n, link_name=None, joint_name=None):
     ])
 
 
+def _unique_safe(items):
+    """``{key: safe, de-duplicated name}`` of ``(key, raw name)`` items."""
+    used = set()
+    return {key: unique_name(safe_name(raw), used) for key, raw in items}
+
+
+def _component_name_items(components, base_link, root_name, link_overrides):
+    """``[(("comp", link name), raw URDF name)]``, the root link first.
+
+    Parameters
+    ----------
+    components : list of Component
+    base_link : str
+        The root component's link name.
+    root_name : str
+        The name the root link is emitted under.
+    link_overrides : dict
+        The joint config's ``link_names:``.
+
+    Returns
+    -------
+    list of tuple
+    """
+    link_overrides = canonical_link_overrides(components, link_overrides)
+    items = [
+        (("comp", c.link_name),
+         root_name if c.link_name == base_link
+         else link_overrides.get(c.link_name) or c.link_name)
+        for c in components]
+    items.sort(key=lambda item: item[0][1] != base_link)
+    return items
+
+
+def component_output_names(components, base_link, root_name,
+                           link_overrides=None):
+    """``{component link name: URDF link name}`` as :func:`render_urdf`
+    names the components (sanitised, de-duplicated, the root renamed).
+
+    The ports, named after the components, take no name from them, so
+    the components' names do not depend on the ports.
+
+    Parameters
+    ----------
+    components : list of Component
+    base_link : str
+        The root component's link name.
+    root_name : str
+        The name the root link is emitted under.
+    link_overrides : dict, optional
+        The joint config's ``link_names:``.
+
+    Returns
+    -------
+    dict
+    """
+    names = _unique_safe(_component_name_items(
+        components, base_link, root_name, link_overrides or {}))
+    return {key[1]: name for key, name in names.items()}
+
+
 def _name_maps(model, ports, link_overrides, joint_overrides):
     """The emitted (sanitised, de-duplicated) names of ``model``'s links,
     joints and ``ports``: ``(links, joints)``, keyed ``("comp", link name)``,
     ``("joint", joint name)`` and ``("port", index)``."""
     root_name = getattr(model, "root_link_name", "") or model.base_link
-
-    def _unique_safe(items):
-        used = set()
-        return {key: unique_name(safe_name(raw), used) for key, raw in items}
-
-    link_overrides = canonical_link_overrides(model.components, link_overrides)
-
-    comp_name_items = [
-        (("comp", c.link_name),
-         root_name if c.link_name == model.base_link
-         else link_overrides.get(c.link_name) or c.link_name)
-        for c in model.components]
-    comp_name_items.sort(key=lambda item: item[0][1] != model.base_link)
+    comp_name_items = _component_name_items(
+        model.components, model.base_link, root_name, link_overrides)
     link_names = _unique_safe(
         comp_name_items
         + [(("port", i), p.name) for i, p in enumerate(ports)])
