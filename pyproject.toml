@@ -156,6 +156,7 @@ include = [
     "/README.md",
     "/CONTRIBUTING.md",
     "/LICENSE",
+    "/hatch_build.py",
 ]
 
 [tool.hatch.build.targets.wheel]
@@ -163,6 +164,25 @@ packages = ["sw2robot"]
 
 [tool.hatch.build.targets.wheel.force-include]
 "sw2robot/editor/web/index.html" = "sw2robot/editor/web/index.html"
+
+# The web editor's three.js / urdf-loader files are not in git (web/vendor/ is
+# gitignored).  hatch_build.py fetches them from the npm registry -- pinned and
+# sha512-checked against sw2robot/editor/web/vendor.json -- before every wheel,
+# sdist and editable build, and `artifacts` ships them despite the gitignore.
+[tool.hatch.build]
+artifacts = ["/sw2robot/editor/web/vendor/**"]
+
+[tool.hatch.build.hooks.custom]
+path = "hatch_build.py"
+
+# `uv sync` reuses a cached editable build; rebuild it (re-running the vendor
+# hook) when the pinned web libraries or the hook change.
+[tool.uv]
+cache-keys = [
+    { file = "pyproject.toml" },
+    { file = "hatch_build.py" },
+    { file = "sw2robot/editor/web/vendor.json" },
+]
 
 [tool.pytest.ini_options]
 # put the repo root on sys.path so `sw2robot` imports without an install

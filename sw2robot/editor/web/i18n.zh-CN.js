@@ -6,7 +6,7 @@
 // 装配体 assembly, 零部件 component) and ROS usage otherwise (连杆 link,
 // 关节 joint, 功能包 package).
 (window.SW2_I18N = window.SW2_I18N || {})['zh-CN'] = {
-  'boot.pageLoaded': '页面已加载；正在从 unpkg.com 导入 three.js + urdf-loader …',
+  'boot.pageLoaded': '页面已加载；正在导入随附的 three.js + urdf-loader …',
   'boot.jsError': a => `JS 错误：${a.msg} (${a.file}:${a.line})`,
   'boot.promiseRejected': a => `Promise 被拒绝：${a.reason}`,
   'backend.down': '⚠ 与 sw2robot 服务器的连接已断开——服务器可能已停止。请在终端中重新启动，然后重新加载。',
@@ -25,8 +25,8 @@
   'ver.latest': '已是最新版本——点击重新检查',
   'ver.update': a => `有可用更新：${a.v}`,
   'load.ok': 'three.js + urdf-loader 已加载 ✓',
-  'load.fail': a => `CDN 导入失败：${a.e}`,
-  'load.failHint': '→ 请检查到 unpkg.com 的网络连接 / 代理，然后重新加载',
+  'load.fail': a => `three.js / urdf-loader 导入失败：${a.e}`,
+  'load.failHint': '→ 随附文件 sw2robot/editor/web/vendor/ 缺失：请重新安装 sw2robot（源码检出时运行 `python -m sw2robot.editor.vendor_fetch`），然后重新加载',
   'common.close': '关闭',
   'common.cancel': '取消',
   'common.na': '（不适用）',

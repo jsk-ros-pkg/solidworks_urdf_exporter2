@@ -122,6 +122,28 @@ if getattr(sys, "frozen", False):
 '''
 
 
+def _ensure_vendored_web_libs() -> bool:
+    """Fetch web/vendor/ (sha512-checked) if missing or stale; False on failure."""
+    path = os.path.join(ROOT, "sw2robot", "editor", "vendor_fetch.py")
+    spec = importlib.util.spec_from_file_location("_sw2robot_vendor_fetch", path)
+    if spec is None or spec.loader is None:
+        print(f"ERROR: cannot load {path}", file=sys.stderr)
+        return False
+    fetcher = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(fetcher)
+    try:
+        fetcher.fetch()
+    except fetcher.VendorError as e:
+        print(f"ERROR: could not vendor the web editor libraries: {e}",
+              file=sys.stderr)
+        return False
+    missing = fetcher.missing_files()
+    if missing:
+        print(f"ERROR: vendored web files missing: {missing}", file=sys.stderr)
+        return False
+    return True
+
+
 def _write(path: str, text: str) -> str:
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "w", encoding="utf-8", newline="\n") as f:
@@ -223,6 +245,11 @@ def main() -> int:
                   "    main()\n")
 
     web = os.path.join(ROOT, "sw2robot", "editor", "web")
+    # the page's three.js / urdf-loader live in web/vendor/ (gitignored, filled
+    # from pinned npm tarballs); make sure they are there before --add-data
+    # copies the directory, or the frozen editor would open a blank page
+    if not _ensure_vendored_web_libs():
+        return 1
 
     # On macOS an embedded app icon only attaches to a windowed .app bundle, not
     # to a bare console executable (PyInstaller emits the .app only with

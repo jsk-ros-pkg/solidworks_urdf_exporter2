@@ -39,6 +39,8 @@ import threading
 import time
 import urllib.parse
 
+from . import vendor_fetch
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 PACKAGE_ROOT = os.path.dirname(HERE)
 PROJECT_ROOT = os.path.dirname(PACKAGE_ROOT)
@@ -5630,6 +5632,14 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             full = self._resolve(WEB_DIR, path)
             if full and os.path.isfile(full):
                 return self._send_file(full)
+            if path.startswith("/vendor/"):
+                # three.js / urdf-loader are not in this install: say why
+                print(f"[sw2robot.web] ERROR: {path} not found -- the "
+                      f"vendored web libraries are missing; "
+                      f"{vendor_fetch.FETCH_HINT}", file=sys.stderr)
+                return self.send_error(
+                    404, "vendored web library missing; "
+                         + vendor_fetch.FETCH_HINT)
             return self.send_error(404)
         except BrokenPipeError:
             pass
@@ -7178,6 +7188,27 @@ def _bind(handler, port, explicit, reclaim_port, wait_first=None):
     return _bind_free_port(handler, port, wait_first=wait_first)
 
 
+def _report_missing_vendor():
+    """Print a loud error when the page's three.js / urdf-loader are absent.
+
+    The API keeps working without them, so the server still starts; the page
+    shows the same hint when its import fails.  There is no CDN fallback.
+
+    Returns
+    -------
+    list of str
+        The missing files, relative to ``web/vendor/`` (empty when complete).
+    """
+    missing = vendor_fetch.missing_files(
+        os.path.join(WEB_DIR, "vendor.json"), os.path.join(WEB_DIR, "vendor"))
+    if missing:
+        print(f"[sw2robot.web] ERROR: {len(missing)} vendored web library "
+              f"file(s) missing under {os.path.join(WEB_DIR, 'vendor')} "
+              f"(first: {missing[0]}); the editor page cannot load three.js / "
+              f"urdf-loader.  Fix: {vendor_fetch.FETCH_HINT}", file=sys.stderr)
+    return missing
+
+
 def serve(package_dir=None, root_dir=None, port=None, open_browser=True,
           reclaim_port=False, variant=None):
     """Serve the editor.  ``port=None`` means "pick one": DEFAULT_PORT, walking
@@ -7187,6 +7218,7 @@ def serve(package_dir=None, root_dir=None, port=None, open_browser=True,
     name the package's joint config does not define raises ValueError
     before anything is served."""
     global BOUND_PORT
+    _report_missing_vendor()
     if variant:
         if not package_dir:
             raise ValueError("--variant needs a package_dir to open")

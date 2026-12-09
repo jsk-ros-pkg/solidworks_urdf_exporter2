@@ -4,8 +4,8 @@
   // paths) and are resolved server-side; we only translate UI chrome. --------
   const I18N = {
     // boot / module load
-    'boot.pageLoaded': { en: 'page loaded; importing three.js + urdf-loader from unpkg.com …',
-                         ja: 'ページを読み込みました。three.js + urdf-loader を unpkg.com から取得中 …' },
+    'boot.pageLoaded': { en: 'page loaded; importing the bundled three.js + urdf-loader …',
+                         ja: 'ページを読み込みました。同梱の three.js + urdf-loader を読み込み中 …' },
     'boot.jsError': { en: a => `JS error: ${a.msg} (${a.file}:${a.line})`,
                       ja: a => `JSエラー: ${a.msg} (${a.file}:${a.line})` },
     'boot.promiseRejected': { en: a => `promise rejected: ${a.reason}`,
@@ -31,9 +31,10 @@
     'ver.latest': { en: 'up to date — click to re-check', ja: '最新です — クリックで再確認' },
     'ver.update': { en: a => `update available: ${a.v}`, ja: a => `更新あり: ${a.v}` },
     'load.ok': { en: 'three.js + urdf-loader loaded ✓', ja: 'three.js + urdf-loader を読み込みました ✓' },
-    'load.fail': { en: a => `CDN import failed: ${a.e}`, ja: a => `CDN の読み込みに失敗: ${a.e}` },
-    'load.failHint': { en: '→ check internet access / proxy for unpkg.com, then reload',
-                       ja: '→ unpkg.com へのインターネット接続/プロキシを確認してリロードしてください' },
+    'load.fail': { en: a => `three.js / urdf-loader import failed: ${a.e}`,
+                   ja: a => `three.js / urdf-loader の読み込みに失敗: ${a.e}` },
+    'load.failHint': { en: '→ the bundled files in sw2robot/editor/web/vendor/ are missing: reinstall sw2robot (or, in a source checkout, run `python -m sw2robot.editor.vendor_fetch`), then reload',
+                       ja: '→ 同梱ファイル sw2robot/editor/web/vendor/ がありません。sw2robot を再インストールする（ソースチェックアウトなら `python -m sw2robot.editor.vendor_fetch` を実行する）とリロードしてください' },
     // common
     'common.close': { en: 'close', ja: '閉じる' },
     'common.cancel': { en: 'cancel', ja: 'キャンセル' },

@@ -6,7 +6,7 @@
 // package, visual, collision, mimic). Examples: 組合件 (assembly),
 // 次組合件 (sub-assembly), 連桿 (link), 關節 (joint), and 檔案 (file).
 (window.SW2_I18N = window.SW2_I18N || {})['zh-TW'] = {
-  'boot.pageLoaded': '頁面已載入；正在從 unpkg.com 匯入 three.js + urdf-loader …',
+  'boot.pageLoaded': '頁面已載入；正在匯入隨附的 three.js + urdf-loader …',
   'boot.jsError': a => `JS 錯誤：${a.msg} (${a.file}:${a.line})`,
   'boot.promiseRejected': a => `Promise 遭拒絕：${a.reason}`,
   'backend.down': '⚠ 與 sw2robot 伺服器的連線已中斷——伺服器可能已停止。請在終端機中重新啟動，然後重新載入。',
@@ -25,8 +25,8 @@
   'ver.latest': '已是最新版本——按一下重新檢查',
   'ver.update': a => `有可用的更新：${a.v}`,
   'load.ok': 'three.js + urdf-loader 已載入 ✓',
-  'load.fail': a => `CDN 匯入失敗：${a.e}`,
-  'load.failHint': '→ 請檢查到 unpkg.com 的網路連線 / 代理伺服器，然後重新載入',
+  'load.fail': a => `three.js / urdf-loader 匯入失敗：${a.e}`,
+  'load.failHint': '→ 隨附檔案 sw2robot/editor/web/vendor/ 遺失：請重新安裝 sw2robot（原始碼檢出時執行 `python -m sw2robot.editor.vendor_fetch`），然後重新載入',
   'common.close': '關閉',
   'common.cancel': '取消',
   'common.na': '（不適用）',

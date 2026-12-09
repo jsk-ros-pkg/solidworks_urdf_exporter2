@@ -1,8 +1,11 @@
 // ---- three.js + the loaders + the urdf-manipulator element --------------
-// A LEAF module: it imports nothing (only the CDN packages), so every module
-// that reads THREE at evaluation time is guaranteed to see it filled in.
+// A LEAF module: it imports nothing (only the vendored packages), so every
+// module that reads THREE at evaluation time is guaranteed to see it filled in.
 // The top-level await makes every importer async -- which the whole block
 // already was.
+// The packages resolve through index.html's importmap to ./vendor/, which the
+// package build fills from the npm tarballs pinned in vendor.json.  There is
+// deliberately no CDN fallback: missing files are an install error to report.
 export let THREE, GLTFLoader, STLLoader, ColladaLoader, OBJLoader, mergeGeometries,
     TransformControls;
 try {
@@ -16,8 +19,8 @@ try {
       await import('three/examples/jsm/utils/BufferGeometryUtils.js'));
   ({ TransformControls } =
       await import('three/examples/jsm/controls/TransformControls.js'));
-  const { default: URDFManipulator } = await import(
-    'https://unpkg.com/urdf-loader@0.12.7/src/urdf-manipulator-element.js');
+  const { default: URDFManipulator } =
+      await import('urdf-loader/urdf-manipulator-element.js');
   log(t('load.ok'), 'ok');
   customElements.define('urdf-manipulator', URDFManipulator);
 } catch (e) {

@@ -45,3 +45,8 @@ _sw_spawned_pids*.txt
 # A global core.excludesFile ignores dotpaths via ".*"; keep repo meta tracked.
 !.github/
 !.github/**
+
+# web editor browser libraries, fetched + sha512-checked from the npm registry
+# by sw2robot/editor/vendor_fetch.py (the hatch build hook runs it)
+sw2robot/editor/web/vendor/
+sw2robot/editor/web/vendor.partial/
