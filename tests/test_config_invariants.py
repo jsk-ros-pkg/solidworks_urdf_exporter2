@@ -849,9 +849,7 @@ def _edit_limits(seq, model):
 
 
 def _edit_physics(seq, model):
-    # a joint without <limit> is test_physics_reaches_a_joint_without_limit
-    j = seq.pick([r for r in _movable_rows(seq, model)
-                  if r.type != "continuous"])
+    j = seq.pick(_movable_rows(seq, model))
     if j is None:
         return None
     effort = round(float(seq.rng.uniform(1, 9)), 3)
@@ -978,14 +976,11 @@ def _edit_mass(seq, model):
     _ok(seq.base, "/api/set_masses", {"link": model.names[key],
                                       "mass": mass})
 
-    def check(seq, served, rebuilt, comps):
+    def check(_seq, served, rebuilt, comps):
         for m in (served, rebuilt):
             assert m.inertials[key][0] == pytest.approx(mass, rel=1e-6)
-        # a part of an expanded sub-assembly is
-        # test_expanded_part_settings_read_back
-        if key in _graph_links(seq.pkg):
-            assert comps["links"][served.names[key]]["mass"] == \
-                pytest.approx(mass)
+        assert comps["links"][served.names[key]]["mass"] == \
+            pytest.approx(mass)
     return Edit(f"mass {key}", {}, check)
 
 
@@ -1002,7 +997,7 @@ def _collision_keys(pkg):
 
 def _edit_frame_only(seq, model):
     # a link with a collision: entry is
-    # test_refused_frame_only_leaves_a_buildable_file
+    # test_shapeless_link_with_a_collision_is_refused_unsaved
     busy = _collision_keys(seq.pkg)
     key = seq.pick(sorted(k for k in model.names
                           if k != model.root and k not in busy))
@@ -1029,9 +1024,7 @@ def _edit_reviewed(seq, model):
     _ok(seq.base, f"/api/set_{kind}", {"link": model.names[key],
                                        "reviewed": True})
 
-    def check(seq, served, _rebuilt, comps):
-        if kind == "mass_reviewed" and key not in _graph_links(seq.pkg):
-            return              # test_expanded_part_settings_read_back
+    def check(_seq, served, _rebuilt, comps):
         assert comps["links"][served.names[key]][field_name] is True
     return Edit(f"{kind} {key}", {}, check)
 
@@ -1112,11 +1105,16 @@ def test_edit_sequence(pkg, tmp_path, seed):
             before = rebuilt
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    "/api/set_physics patches effort/velocity into the served URDF only "
-    "where the joint already has a <limit> element; a continuous joint has "
-    "none, so the editor shows no effort/velocity until a rebuild, though "
-    "joints.yaml holds them"))
+def _rebuilt(pkg):
+    """The URDF a fresh build of ``pkg``'s joints.yaml gives."""
+    shadow = pkg.parent / "shadow" / pkg.name
+    if shadow.exists():
+        shutil.rmtree(shadow)
+    shutil.copytree(pkg, shadow)
+    _build(shadow)
+    return _served(shadow)
+
+
 def test_physics_reaches_a_joint_without_limit(pkg):
     model = _served(pkg)
     j = next((j for j in model.movable() if j.type == "revolute"
@@ -1130,26 +1128,23 @@ def test_physics_reaches_a_joint_without_limit(pkg):
         assert _served(pkg).joints[j.ident].effort is None
         _ok(base, "/api/set_physics", {"physics": [
             {"child": child, "effort": 4.5, "velocity": 2.5}]})
-    shadow = pkg.parent / "shadow" / pkg.name
-    shutil.copytree(pkg, shadow)
-    _build(shadow)
-    got = _served(shadow).joints[j.ident]
-    assert (got.effort, got.velocity) == (4.5, 2.5)        # the build
-    got = _served(pkg).joints[j.ident]
-    assert (got.effort, got.velocity) == (4.5, 2.5)        # the editor
+        got = _rebuilt(pkg).joints[j.ident]
+        assert (got.effort, got.velocity) == (4.5, 2.5)        # the build
+        _assert_served_is_rebuilt(_served(pkg), _rebuilt(pkg))  # the editor
+        # cleared again: the continuous joint's <limit> goes, as it does in
+        # a build
+        _ok(base, "/api/set_physics", {"physics": [{"child": child}]})
+        assert _served(pkg).joints[j.ident].effort is None
+        _assert_served_is_rebuilt(_served(pkg), _rebuilt(pkg))
 
 
-def test_expanded_part_settings_read_back(pkg, request):
+def test_expanded_part_settings_read_back(pkg):
     model = _served(pkg)
     top = _graph_links(pkg)
     key = next((k for k in sorted(model.names)
                 if k not in top and model.inertials[k] is not None), None)
     if key is None:
         pytest.skip("the example expands no sub-assembly")
-    request.applymarker(pytest.mark.xfail(strict=True, reason=(
-        "/api/components looks each link up among the graph's top-level "
-        "components only, so a link built from a part of an expanded "
-        "sub-assembly reads back no target mass and no mass review")))
     name = model.names[key]
     with _serve(pkg) as base:
         _ok(base, "/api/set_masses", {"link": name, "mass": 0.375})
@@ -1158,26 +1153,111 @@ def test_expanded_part_settings_read_back(pkg, request):
         link = _get(base, "/api/components")["links"][name]
     assert _served(pkg).inertials[key][0] == pytest.approx(0.375)
     assert (link["mass"], link["reviewed"]) == (0.375, True)
+    assert link["name"] is not None          # its own component
 
 
-def test_refused_frame_only_leaves_a_buildable_file(pkg, request):
+@pytest.mark.parametrize("path,which", [
+    ("/api/set_frame_only", "frame_only"), ("/api/set_mass_only", "mass_only")])
+def test_shapeless_link_with_a_collision_is_refused_unsaved(pkg, path, which):
     busy = sorted(_collision_keys(pkg) - {None})
     if not busy:
         pytest.skip("the example has no collision: entry")
-    request.applymarker(pytest.mark.xfail(strict=True, reason=(
-        "/api/set_frame_only saves joints.yaml before it rebuilds; the "
-        "build refuses a frame_only link that has a collision: entry, and "
-        "the handler answers 500 without restoring the file, so joints.yaml "
-        "is left in a state that no longer builds")))
     yml = pkg / f"{pkg.name}.joints.yaml"
     text = yml.read_bytes()
     name = _served(pkg).names[busy[0]]
     with _serve(pkg) as base:
-        code, reply = _post(base, "/api/set_frame_only",
-                            {"link": name, "on": True})
-    if code != 200:
-        # refused: the file must be as it was
-        assert yml.read_bytes() == text, reply
+        code, reply = _post(base, path, {"link": name, "on": True})
+    # refused before anything is written, with the reason
+    assert code == 409, reply
+    assert which in reply["error"] and "collision" in reply["error"]
+    assert yml.read_bytes() == text
+    _build(pkg)
+
+
+# every handler that saves joints.yaml and then rebuilds: (path, body)
+SAVE_AND_REBUILD = [
+    ("/api/set_masses", lambda m, leaf: {"link": m.names[leaf],
+                                         "mass": 0.5}),
+    ("/api/set_material", lambda m, leaf: {"link": m.names[leaf],
+                                           "density": 1500}),
+    ("/api/set_frame_only", lambda m, leaf: {"link": m.names[leaf],
+                                             "on": True}),
+    ("/api/set_types", lambda m, leaf: {"changes": [
+        {"child": m.names[leaf], "type": "fixed",
+         "name": m.by_child(leaf).name}]}),
+    ("/api/set_base", lambda m, leaf: {"link": m.names[leaf]}),
+    ("/api/set_exclude", lambda m, leaf: {"name": m.names[leaf]}),
+    ("/api/set_sw2urdf_mode", lambda m, leaf: {"mode": "off"}),
+    ("/api/add_port", lambda m, leaf: {"link": m.names[leaf],
+                                       "xyz": [0, 0, 0.01],
+                                       "zdir": [0, 0, 1]}),
+    ("/api/set_mass_only", lambda m, leaf: {"link": m.names[leaf],
+                                            "on": True}),
+    ("/api/set_root_pose", lambda m, leaf: {"absolute": {
+        "rpy": [0, 0, 0.5], "xyz": [0.1, 0, 0]}}),
+    ("/api/set_collision", lambda m, leaf: {"link": m.names[leaf],
+                                            "entry": {"mode": "hull"}}),
+    ("/api/set_mirror_limb", lambda m, leaf: {"link": m.names[leaf],
+                                              "on": True, "plane": "xz",
+                                              "prefix": "mirrored_"}),
+    ("/api/rename", lambda m, leaf: {"kind": "link", "old": m.names[leaf],
+                                     "new": ""}),
+    ("/api/remove_port", None),
+    ("/api/reset_names", lambda m, leaf: {}),
+    ("/api/undo", lambda m, leaf: {}),
+]
+
+
+@pytest.fixture(scope="module")
+def small_built(tmp_path_factory):
+    """The smallest example (by its graph), built once: the handlers' save
+    and restore do not depend on the robot."""
+    ex = min(EXAMPLES, key=lambda p: (p / "graph.json").stat().st_size)
+    pkg = tmp_path_factory.mktemp(ex.name) / ex.name
+    _copy_example(ex, pkg)
+    _build(pkg)
+    return pkg
+
+
+@pytest.mark.parametrize("path,body", SAVE_AND_REBUILD,
+                         ids=[p for p, _b in SAVE_AND_REBUILD])
+def test_failed_rebuild_keeps_the_file_and_history(small_built, tmp_path,
+                                                   path, body):
+    from unittest import mock
+
+    from sw2robot.editor import webserver
+    from sw2robot.exporter import export
+
+    pkg = tmp_path / small_built.name
+    shutil.copytree(small_built, pkg)
+    model = _served(pkg)
+    leaf = _new_root(model)
+    yml = pkg / f"{pkg.name}.joints.yaml"
+    text = yml.read_bytes()
+
+    def refuse(*_args, **_kwargs):
+        raise ValueError("refused for the test")
+
+    with _serve(pkg) as base:
+        # kept edits first, so there is history to keep: a rename (for the
+        # reset) and a port (for its removal)
+        _ok(base, "/api/rename", {"kind": "link", "old": model.names[leaf],
+                                  "new": "renamed_leaf"})
+        _ok(base, "/api/add_port", {"link": "renamed_leaf",
+                                    "xyz": [0, 0, 0.01], "zdir": [0, 0, 1]})
+        model = _served(pkg)
+        if body is None:
+            body = lambda m, _leaf: {"name": next(
+                n for n in m.names.values() if n.startswith("dummy_link"))}
+        text = yml.read_bytes()
+        hist = webserver._hist(webserver._Handler.pkg_dir)
+        history = (list(hist["undo"]), list(hist["redo"]))
+        assert history[0]
+        with mock.patch.object(export, "build", refuse):
+            code, reply = _post(base, path, body(model, leaf))
+    assert code in (400, 409, 500), reply
+    assert yml.read_bytes() == text
+    assert (hist["undo"], hist["redo"]) == history
     _build(pkg)
 
 
