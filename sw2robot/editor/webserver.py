@@ -1404,6 +1404,72 @@ def _config_link_index(pkg_dir, urdf_rel, components):
     return component_index(components)
 
 
+def _link_components(graph, cfg):
+    """The components the build makes links of: the graph's top-level ones
+    plus the parts of every sub-assembly it expands, each keyed by its
+    ``link_name`` (the key a URDF link is stamped with).
+
+    Parameters
+    ----------
+    graph : GraphState
+    cfg : dict
+        The joint config (its ``exclude:`` / ``expand:`` / ``no_expand:``).
+
+    Returns
+    -------
+    list of Component
+        Top-level components first; an expanded part follows them.
+    """
+    import contextlib
+    import io
+
+    from sw2robot.exporter import model as _M
+
+    with contextlib.redirect_stdout(io.StringIO()):
+        built, _adjacency, _ground = _M.from_graph(
+            graph, exclude=list(cfg.get("exclude") or []),
+            expand=cfg.get("expand"), no_expand=cfg.get("no_expand"))
+    seen = {c.link_name for c in graph.components}
+    return list(graph.components) + [c for c in built
+                                      if c.link_name not in seen]
+
+
+def _refuse_shapeless_with_collision(pkg_dir, urdf_rel, txt, keys, which):
+    """Refuse to make the links ``keys`` ``which`` (``frame_only`` or
+    ``mass_only``) when a ``collision:`` entry names one: such a link has
+    no geometry, and the build refuses a collision for it.
+
+    Parameters
+    ----------
+    pkg_dir, urdf_rel : str
+        The package and its served URDF.
+    txt : str
+        joints.yaml as it is now.
+    keys : iterable of str
+        The links' keys.
+    which : str
+        The setting, for the message.
+
+    Raises
+    ------
+    JointsYamlRefused
+        A ``collision:`` entry names one of ``keys``; nothing is written.
+    """
+    from sw2robot.exporter.state import GraphState
+
+    cfg = _read_cfg(txt)
+    if not cfg.get("collision"):
+        return
+    graph = GraphState.load(os.path.join(pkg_dir, "graph.json"))
+    index = _config_link_index(pkg_dir, urdf_rel, graph.components)
+    busy = sorted(set(keys) & _config_link_keys(index, cfg, ("collision",)))
+    if busy:
+        raise JointsYamlRefused([
+            f"collision: link {k!r} has a collision: entry, and {which} "
+            f"drops its geometry; remove the collision: entry first"
+            for k in busy])
+
+
 def _config_link_keys(index, cfg, sections):
     """The keys of the links the per-link ``sections`` of ``cfg`` name,
     resolved as the build resolves them (quietly: the build reports)."""
@@ -3617,9 +3683,14 @@ def _set_limit_in_urdf(pkg_dir, urdf_rel, child, lower, upper, continuous):
             body = body[:lm.start()] + seg + body[lm.end():]
         else:
             pad = _body_indent(body)
+            from sw2robot.exporter.urdf_writer import (
+                DEFAULT_EFFORT,
+                DEFAULT_VELOCITY,
+            )
             body = _append_into_body(
                 body, f'{pad}<limit lower="{lo}" upper="{hi}" '
-                      f'effort="10" velocity="3.14"/>\n')
+                      f'effort="{_fmt_num(DEFAULT_EFFORT)}" '
+                      f'velocity="{_fmt_num(DEFAULT_VELOCITY)}"/>\n')
         return head, body
 
     return _edit_joint_block(pkg_dir, urdf_rel, child, edit)
@@ -3646,19 +3717,37 @@ def _set_physics_in_urdf(pkg_dir, urdf_rel, child, phys):
     """Bake effort/velocity + ``<dynamics>``/``<safety_controller>``/
     ``<calibration>`` into the served URDF joint (matched by child), rebuilding
     each element from ``phys`` so a cleared field drops it.  Build-skipping;
-    joints.yaml still persists the values.  Returns True if the joint was found."""
+    joints.yaml still persists the values.  Returns True if the joint was found.
+
+    effort/velocity follow the URDF writer, so the patched joint is the one a
+    rebuild gives: a cleared value is the writer's default, a revolute or
+    prismatic joint always has a ``<limit>``, and a continuous joint has one
+    exactly when effort or velocity is set (it is created or dropped here)."""
     import re
+
+    from sw2robot.exporter.urdf_writer import DEFAULT_EFFORT, DEFAULT_VELOCITY
 
     def edit(head, body):
         eff, vel = phys.get("effort"), phys.get("velocity")
-        lm = re.search(r'<limit\b[^>]*?>', body)
-        if lm is not None and (eff is not None or vel is not None):
-            seg = lm.group(0)
-            if eff is not None:
-                seg = _set_attr_in_tag(seg, "effort", _fmt_num(float(eff)))
-            if vel is not None:
-                seg = _set_attr_in_tag(seg, "velocity", _fmt_num(float(vel)))
-            body = body[:lm.start()] + seg + body[lm.end():]
+        tm = re.search(r'\btype="([^"]*)"', head)
+        jtype = tm.group(1) if tm else None
+        lm = re.search(r'[ \t]*<limit\b[^>]*?>[ \t]*\n?', body)
+        if jtype == "continuous" and eff is None and vel is None:
+            if lm is not None:
+                body = body[:lm.start()] + body[lm.end():]
+        elif jtype in ("revolute", "prismatic", "continuous"):
+            e = _fmt_num(float(DEFAULT_EFFORT if eff is None else eff))
+            v = _fmt_num(float(DEFAULT_VELOCITY if vel is None else vel))
+            if lm is not None:
+                tag = re.search(r'<limit\b[^>]*?>', lm.group(0))
+                seg = _set_attr_in_tag(tag.group(0), "effort", e)
+                seg = _set_attr_in_tag(seg, "velocity", v)
+                start = lm.start() + tag.start()
+                body = body[:start] + seg + body[start + len(tag.group(0)):]
+            else:
+                body = _append_into_body(
+                    body, f'{_body_indent(body)}<limit effort="{e}" '
+                          f'velocity="{v}"/>\n')
         for tag, pairs in _PHYS_ELEMS:
             body = re.sub(rf'[ \t]*<{tag}\b[^>]*?>[ \t]*\n?', '', body)  # drop old
             attrs = [(a, _fmt_num(float(phys[k]))) for a, k in pairs
@@ -3834,6 +3923,79 @@ def _commit_yaml(pkg_dir, yml, new_text, label, urdf_rel=None):
     _snapshot(pkg_dir, yml, label)
     with open(yml, "w", encoding="utf-8") as f:
         f.write(new_text)
+
+
+def _rebuild(pkg_dir, yml):
+    """Build the package with its joints.yaml (the editor's rebuild)."""
+    from sw2robot.exporter.export import build
+    build(pkg_dir, config_path=yml, check_geometry=False)
+
+
+def _restore_yaml(pkg_dir, yml, text, history):
+    """Put back joints.yaml ``text`` and the undo/redo ``history`` an edit
+    found, then rebuild so the served URDF is that file's again.
+
+    Parameters
+    ----------
+    pkg_dir : str
+    yml : str
+    text : str
+        The joints.yaml text before the edit.
+    history : dict
+        ``{"undo": [...], "redo": [...]}`` copied before the edit.
+    """
+    with open(yml, "w", encoding="utf-8") as f:
+        f.write(text)
+    h = _hist(pkg_dir)
+    h["undo"][:] = history["undo"]
+    h["redo"][:] = history["redo"]
+    try:
+        _rebuild(pkg_dir, yml)
+    except Exception as e:
+        print(f"[sw2robot.web] the restored joints.yaml did not build "
+              f"either: {e!r}")
+
+
+def _commit_and_build(pkg_dir, yml, new_text, label, urdf_rel=None,
+                      build=None):
+    """:func:`_commit_yaml` ``new_text``, then rebuild; when the rebuild
+    fails, restore the previous joints.yaml and undo/redo history.
+
+    joints.yaml therefore always holds a config that builds (or the one it
+    held before the edit): an edit the build refuses is not kept.
+
+    Parameters
+    ----------
+    pkg_dir, yml, new_text, label, urdf_rel
+        As for :func:`_commit_yaml`.
+    build : callable, optional
+        The rebuild, called with no argument; the package's plain rebuild
+        by default.
+
+    Returns
+    -------
+    Exception or None
+        The rebuild's error, None when it built.
+
+    Raises
+    ------
+    JointsYamlRefused
+        As :func:`_commit_yaml`; nothing is written.
+    """
+    with open(yml, encoding="utf-8") as f:
+        old_text = f.read()
+    h = _hist(pkg_dir)
+    history = {"undo": list(h["undo"]), "redo": list(h["redo"])}
+    _commit_yaml(pkg_dir, yml, new_text, label, urdf_rel)
+    try:
+        if build is None:
+            _rebuild(pkg_dir, yml)
+        else:
+            build()
+    except Exception as e:
+        _restore_yaml(pkg_dir, yml, old_text, history)
+        return e
+    return None
 
 
 def _check_yaml(pkg_dir, yml, new_text, urdf_rel=None):
@@ -5140,8 +5302,14 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 # through the rename map to its graph component for material etc.
                 inv = _link_names_inverse(yml_txt, cls.pkg_dir)
                 mirror_sources = _link_mirror_sources(cls.pkg_dir, cls.urdf_rel)
-                by_ln = {c.link_name: c for c in gs.components}
-                by_nm = {c.name: c for c in gs.components}
+                # a link built from a part of an expanded sub-assembly has
+                # its own component, which the graph keeps inside the
+                # sub-assembly
+                comps = _link_components(gs, ycfg)
+                by_ln = {c.link_name: c for c in comps}
+                by_nm = {}
+                for c in comps:
+                    by_nm.setdefault(c.name, c)
                 # every built link, not just the ones carrying an <inertial>:
                 # a frame-only link has none and would otherwise drop out of the
                 # metadata that drives its own checkbox
@@ -5988,19 +6156,21 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                         doc.set_type(row, eff)
                         (mass_add if t == "mass_only" else mass_remove).add(c)
                     (applied if row is not None else missed).append(ch)
+                if mass_add:
+                    _refuse_shapeless_with_collision(
+                        cls.pkg_dir, cls.urdf_rel, txt, mass_add, "mass_only")
                 if mass_add or mass_remove:
                     doc.update_list("mass_only", add=sorted(mass_add),
                                     remove=sorted(mass_remove))
                 txt = doc.text
                 if applied:
-                    _commit_yaml(cls.pkg_dir, yml, txt,
-                                 f"joint type x{len(applied)}", cls.urdf_rel)
-                    from sw2robot.exporter.export import build
-                    try:
-                        build(cls.pkg_dir, config_path=yml, check_geometry=False)
-                    except Exception as e:
+                    err = _commit_and_build(
+                        cls.pkg_dir, yml, txt, f"joint type x{len(applied)}",
+                        cls.urdf_rel)
+                    if err is not None:
                         return self._send_json(
-                            {"error": f"rebuild failed: {e}"}, 500)
+                            {"error": f"rebuild failed, joints.yaml not "
+                                      f"changed: {err}"}, 500)
                 print(f"[sw2robot.web] set_types: {len(applied)} applied, "
                       f"{len(missed)} not matched")
                 return self._send_json(
@@ -6132,14 +6302,13 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 if not applied:
                     return self._send_json({"detected": 0, "applied": [],
                                             "missed": missed})
-                _commit_yaml(cls.pkg_dir, yml, txt,
-                             f"re-detect mimic x{len(applied)}", cls.urdf_rel)
-                from sw2robot.exporter.export import build
-                try:
-                    build(cls.pkg_dir, config_path=yml, check_geometry=False)
-                except Exception as e:
+                err = _commit_and_build(
+                    cls.pkg_dir, yml, txt, f"re-detect mimic x{len(applied)}",
+                    cls.urdf_rel)
+                if err is not None:
                     return self._send_json(
-                        {"error": f"rebuild failed: {e}"}, 500)
+                        {"error": f"rebuild failed, joints.yaml not "
+                                  f"changed: {err}"}, 500)
                 print(f"[sw2robot.web] redetect_couplings: {len(applied)} "
                       f"applied, {len(missed)} not matched")
                 return self._send_json(
@@ -6205,14 +6374,13 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                     dropped = _drop_root_variant_settings(
                         doc, GraphState.load(graph_path))
                 txt = doc.text
-                _commit_yaml(cls.pkg_dir, yml, txt,
-                             f"re-root to {new_root}", cls.urdf_rel)
-                from sw2robot.exporter.export import build
-                try:
-                    build(cls.pkg_dir, config_path=yml, check_geometry=False)
-                except Exception as e:
+                err = _commit_and_build(
+                    cls.pkg_dir, yml, txt, f"re-root to {new_root}",
+                    cls.urdf_rel)
+                if err is not None:
                     return self._send_json(
-                        {"error": f"rebuild failed: {e}"}, 500)
+                        {"error": f"rebuild failed, joints.yaml not "
+                                  f"changed: {err}"}, 500)
                 print(f"[sw2robot.web] set_base: {new_root} "
                       f"({flips} edges re-rooted)")
                 if ranges_reversed:
@@ -6288,14 +6456,13 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                         at="start")
                 doc.remove_section("root_z_offset")
                 txt = doc.text
-                _commit_yaml(cls.pkg_dir, yml, txt,
-                             "root frame change", cls.urdf_rel)
-                from sw2robot.exporter.export import build
-                try:
-                    build(cls.pkg_dir, config_path=yml, check_geometry=False)
-                except Exception as e:
+                err = _commit_and_build(
+                    cls.pkg_dir, yml, txt, "root frame change",
+                    cls.urdf_rel)
+                if err is not None:
                     return self._send_json(
-                        {"error": f"rebuild failed: {e}"}, 500)
+                        {"error": f"rebuild failed, joints.yaml not "
+                                  f"changed: {err}"}, 500)
                 print(f"[sw2robot.web] set_root_pose: xyz={p.tolist()} "
                       f"zdir={zdir}")
                 return self._send_json({"rpy": list(rpy_new),
@@ -6347,13 +6514,13 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                     add=names if body.get("on", True) else (),
                     remove=names, at="start")
                 txt = doc.text
-                _commit_yaml(cls.pkg_dir, yml, txt, commit_label, cls.urdf_rel)
-                from sw2robot.exporter.export import build
-                try:
-                    build(cls.pkg_dir, config_path=yml, check_geometry=False)
-                except Exception as e:
+                err = _commit_and_build(
+                    cls.pkg_dir, yml, txt, commit_label,
+                    cls.urdf_rel)
+                if err is not None:
                     return self._send_json(
-                        {"error": f"rebuild failed: {e}"}, 500)
+                        {"error": f"rebuild failed, joints.yaml not "
+                                  f"changed: {err}"}, 500)
                 print(f"[sw2robot.web] set_exclude: {names} "
                       f"on={body.get('on', True)} clear={body.get('clear')}")
                 return self._send_json({"excluded": excluded})
@@ -6393,14 +6560,13 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 doc = _parse_doc(txt)
                 doc.set_section("sw2urdf_config", mode, at="start")
                 txt = doc.text
-                _commit_yaml(cls.pkg_dir, yml, txt,
-                             f"sw2urdf_config: {mode}", cls.urdf_rel)
-                from sw2robot.exporter.export import build
-                try:
-                    build(cls.pkg_dir, config_path=yml, check_geometry=False)
-                except Exception as e:
+                err = _commit_and_build(
+                    cls.pkg_dir, yml, txt, f"sw2urdf_config: {mode}",
+                    cls.urdf_rel)
+                if err is not None:
                     return self._send_json(
-                        {"error": f"rebuild failed: {e}"}, 500)
+                        {"error": f"rebuild failed, joints.yaml not "
+                                  f"changed: {err}"}, 500)
                 print(f"[sw2robot.web] set_sw2urdf_mode: {mode}")
                 return self._send_json(
                     {"sw2urdf": _sw2urdf_status(cls.pkg_dir, cls.urdf_rel)})
@@ -6427,14 +6593,13 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                     # same weight -- keep them mutually exclusive per link
                     _set_number_override(doc, "masses", link, None)
                 txt = doc.text
-                _commit_yaml(cls.pkg_dir, yml, txt,
-                             f"material of {link[:30]}", cls.urdf_rel)
-                from sw2robot.exporter.export import build
-                try:
-                    build(cls.pkg_dir, config_path=yml, check_geometry=False)
-                except Exception as e:
+                err = _commit_and_build(
+                    cls.pkg_dir, yml, txt, f"material of {link[:30]}",
+                    cls.urdf_rel)
+                if err is not None:
                     return self._send_json(
-                        {"error": f"rebuild failed: {e}"}, 500)
+                        {"error": f"rebuild failed, joints.yaml not "
+                                  f"changed: {err}"}, 500)
                 print(f"[sw2robot.web] set_material: {link} -> {density}")
                 return self._send_json({"link": link, "density": density})
             if parsed.path == "/api/set_masses":
@@ -6476,14 +6641,13 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 if mass is not None:
                     _set_number_override(doc, "densities", link, None)
                 txt = doc.text
-                _commit_yaml(cls.pkg_dir, yml, txt,
-                             f"mass of {link[:30]}", cls.urdf_rel)
-                from sw2robot.exporter.export import build
-                try:
-                    build(cls.pkg_dir, config_path=yml, check_geometry=False)
-                except Exception as e:
+                err = _commit_and_build(
+                    cls.pkg_dir, yml, txt, f"mass of {link[:30]}",
+                    cls.urdf_rel)
+                if err is not None:
                     return self._send_json(
-                        {"error": f"rebuild failed: {e}"}, 500)
+                        {"error": f"rebuild failed, joints.yaml not "
+                                  f"changed: {err}"}, 500)
                 print(f"[sw2robot.web] set_masses: {link} -> {mass}")
                 return self._send_json({"link": link, "mass": mass})
             if parsed.path == "/api/set_mass_reviewed":
@@ -6590,18 +6754,20 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 with open(yml, encoding="utf-8") as f:
                     txt = f.read()
                 link = _link_names_inverse(txt, cls.pkg_dir).get(link, link)
+                if on:
+                    _refuse_shapeless_with_collision(
+                        cls.pkg_dir, cls.urdf_rel, txt, [link], "mass_only")
                 doc = _parse_doc(txt)
                 doc.update_list("mass_only", add=[link] if on else (),
                                 remove=() if on else [link])
                 txt = doc.text
-                _commit_yaml(cls.pkg_dir, yml, txt,
-                             f"mass-only {link[:30]}", cls.urdf_rel)
-                from sw2robot.exporter.export import build
-                try:
-                    build(cls.pkg_dir, config_path=yml, check_geometry=False)
-                except Exception as e:
+                err = _commit_and_build(
+                    cls.pkg_dir, yml, txt, f"mass-only {link[:30]}",
+                    cls.urdf_rel)
+                if err is not None:
                     return self._send_json(
-                        {"error": f"rebuild failed: {e}"}, 500)
+                        {"error": f"rebuild failed, joints.yaml not "
+                                  f"changed: {err}"}, 500)
                 from sw2robot.exporter.ros_export import _read_mass_only
                 applied = link in _read_mass_only(cls.pkg_dir)
                 print(f"[sw2robot.web] set_mass_only: {link} on={on} "
@@ -6641,25 +6807,14 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 if txt == before:
                     return self._send_json({"link": link, "key": key,
                                             "entry": entry, "changed": False})
-                _commit_yaml(cls.pkg_dir, yml, txt,
-                             body.get("label") or f"collision of {link[:30]}",
-                             cls.urdf_rel)
-                from sw2robot.exporter.export import build
-                try:
-                    build(cls.pkg_dir, config_path=yml, check_geometry=False)
-                except Exception as e:
-                    with open(yml, "w", encoding="utf-8") as f:
-                        f.write(before)
-                    _hist(cls.pkg_dir)["undo"].pop()
-                    try:
-                        build(cls.pkg_dir, config_path=yml,
-                              check_geometry=False)
-                    except Exception as e2:
-                        print(f"[sw2robot.web] set_collision: restoring the "
-                              f"previous build failed too: {e2!r}")
+                err = _commit_and_build(
+                    cls.pkg_dir, yml, txt,
+                    body.get("label") or f"collision of {link[:30]}",
+                    cls.urdf_rel)
+                if err is not None:
                     return self._send_json(
                         {"error": f"rebuild failed, collision of {link} not "
-                                  f"changed: {e}"}, 400)
+                                  f"changed: {err}"}, 400)
                 print(f"[sw2robot.web] set_collision: {link} ({key}) -> {entry}")
                 return self._send_json({"link": link, "key": key,
                                         "entry": entry, "changed": True})
@@ -6730,18 +6885,20 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 with open(yml, encoding="utf-8") as f:
                     txt = f.read()
                 link = _link_names_inverse(txt, cls.pkg_dir).get(link, link)
+                if on:
+                    _refuse_shapeless_with_collision(
+                        cls.pkg_dir, cls.urdf_rel, txt, [link], "frame_only")
                 doc = _parse_doc(txt)
                 doc.update_list("frame_only", add=[link] if on else (),
                                 remove=() if on else [link])
                 txt = doc.text
-                _commit_yaml(cls.pkg_dir, yml, txt,
-                             f"frame-only {link[:30]}", cls.urdf_rel)
-                from sw2robot.exporter.export import build
-                try:
-                    build(cls.pkg_dir, config_path=yml, check_geometry=False)
-                except Exception as e:
+                err = _commit_and_build(
+                    cls.pkg_dir, yml, txt, f"frame-only {link[:30]}",
+                    cls.urdf_rel)
+                if err is not None:
                     return self._send_json(
-                        {"error": f"rebuild failed: {e}"}, 500)
+                        {"error": f"rebuild failed, joints.yaml not "
+                                  f"changed: {err}"}, 500)
                 print(f"[sw2robot.web] set_frame_only: {link} on={on}")
                 return self._send_json({"link": link, "on": on})
             if parsed.path == "/api/set_mirror_limb":
@@ -6784,7 +6941,6 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 specs = _read_mirror_limbs(cls.pkg_dir, cls.urdf_rel)
                 idx = next((i for i, sp in enumerate(specs)
                             if sp.get("root") in (link, comp)), None)
-                before = txt
                 if on:
                     if idx is not None:
                         return self._send_json(
@@ -6826,32 +6982,34 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                                and sp.get("root") in (link, comp))
                     doc.remove_list_item("mirror_limbs", pos)
                 txt = doc.text
-                _commit_yaml(cls.pkg_dir, yml, txt, commit_label, cls.urdf_rel)
                 import contextlib
                 import io as _io
 
-                from sw2robot.exporter.export import build
                 buf = _io.StringIO()
-                try:
+                refused = []
+
+                def _build_checked():
+                    # a build that refuses the limb still succeeds: treat
+                    # its refusal as a failed rebuild, so the file goes back
                     with contextlib.redirect_stdout(buf):
-                        build(cls.pkg_dir, config_path=yml, check_geometry=False)
-                except Exception as e:
-                    with open(yml, "w", encoding="utf-8") as f:
-                        f.write(before)
-                    print(buf.getvalue(), end="")
-                    return self._send_json(
-                        {"error": f"rebuild failed: {e}"}, 500)
+                        _rebuild(cls.pkg_dir, yml)
+                    hit = re.search(
+                        r"mirror_limbs '[^']*': NOT generated -- (.*)",
+                        buf.getvalue())
+                    if on and hit:
+                        refused.append(hit.group(1).strip())
+                        raise ValueError(refused[-1])
+
+                err = _commit_and_build(cls.pkg_dir, yml, txt, commit_label,
+                                        cls.urdf_rel, build=_build_checked)
                 out = buf.getvalue()
                 print(out, end="")
-                refusal = re.search(
-                    r"mirror_limbs '[^']*': NOT generated -- (.*)", out)
-                if on and refusal:
-                    with open(yml, "w", encoding="utf-8") as f:
-                        f.write(before)
-                    with contextlib.redirect_stdout(_io.StringIO()):
-                        build(cls.pkg_dir, config_path=yml, check_geometry=False)
+                if refused:
+                    return self._send_json({"error": refused[-1]}, 400)
+                if err is not None:
                     return self._send_json(
-                        {"error": refusal.group(1).strip()}, 400)
+                        {"error": f"rebuild failed, joints.yaml not "
+                                  f"changed: {err}"}, 500)
                 print(f"[sw2robot.web] set_mirror_limb: {comp} on={on} "
                       f"plane={plane} "
                       + (f"prefix={prefix}" if prefix else f"{src}->{dst}"))
@@ -7000,20 +7158,23 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                     else:
                         doc.set_map_entry(mapkey, key, new, at="start")
                 txt = doc.text
-                _commit_yaml(cls.pkg_dir, yml, txt, commit_label, cls.urdf_rel)
-                try:
+
+                def _apply():
                     if reset:
                         # reset needs the DEFAULT name back, which only the full
                         # build knows -- rare, so a rebuild is fine here
-                        from sw2robot.exporter.export import build
-                        build(cls.pkg_dir, config_path=yml, check_geometry=False)
+                        _rebuild(cls.pkg_dir, yml)
                     else:
                         # the common path: rewrite the name in the URDF in place
                         # (instant) instead of a full inertia-recomputing rebuild
                         _rename_in_urdf(cls.pkg_dir, cls.urdf_rel, kind, old, new)
-                except Exception as e:
+
+                err = _commit_and_build(cls.pkg_dir, yml, txt, commit_label,
+                                        cls.urdf_rel, build=_apply)
+                if err is not None:
                     return self._send_json(
-                        {"error": f"rebuild failed: {e}"}, 500)
+                        {"error": f"rebuild failed, joints.yaml not "
+                                  f"changed: {err}"}, 500)
                 print(f"[sw2robot.web] "
                       f"{'reset' if reset else 'rename'} {kind}: {old}"
                       f"{'' if reset else ' -> ' + new}")
@@ -7092,14 +7253,13 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                     item["joint_name"] = jname
                 doc.append_list_item("ports", item)
                 txt = doc.text
-                _commit_yaml(cls.pkg_dir, yml, txt,
-                             f"add port on {comp[:30]}", cls.urdf_rel)
-                from sw2robot.exporter.export import build
-                try:
-                    build(cls.pkg_dir, config_path=yml, check_geometry=False)
-                except Exception as e:
+                err = _commit_and_build(
+                    cls.pkg_dir, yml, txt, f"add port on {comp[:30]}",
+                    cls.urdf_rel)
+                if err is not None:
                     return self._send_json(
-                        {"error": f"rebuild failed: {e}"}, 500)
+                        {"error": f"rebuild failed, joints.yaml not "
+                                  f"changed: {err}"}, 500)
                 print(f"[sw2robot.web] add_port: parent={comp} "
                       f"name={pname or '(auto)'} xyz={xyz} rpy={rpy}")
                 return self._send_json(
@@ -7133,14 +7293,13 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                     return self._send_json({"error": f"no port '{pname}'"}, 400)
                 doc.remove_list_item("ports", idx)
                 txt = doc.text
-                _commit_yaml(cls.pkg_dir, yml, txt,
-                             f"remove port {pname}", cls.urdf_rel)
-                from sw2robot.exporter.export import build
-                try:
-                    build(cls.pkg_dir, config_path=yml, check_geometry=False)
-                except Exception as e:
+                err = _commit_and_build(
+                    cls.pkg_dir, yml, txt, f"remove port {pname}",
+                    cls.urdf_rel)
+                if err is not None:
                     return self._send_json(
-                        {"error": f"rebuild failed: {e}"}, 500)
+                        {"error": f"rebuild failed, joints.yaml not "
+                                  f"changed: {err}"}, 500)
                 print(f"[sw2robot.web] remove_port: {pname}")
                 return self._send_json({"ok": True, "name": pname})
             if parsed.path == "/api/clear_mesh_cache":
@@ -7188,14 +7347,13 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 doc.remove_section("link_names")
                 doc.remove_section("joint_names")
                 txt = doc.text
-                _commit_yaml(cls.pkg_dir, yml, txt,
-                             "reset all names", cls.urdf_rel)
-                from sw2robot.exporter.export import build
-                try:
-                    build(cls.pkg_dir, config_path=yml, check_geometry=False)
-                except Exception as e:
+                err = _commit_and_build(
+                    cls.pkg_dir, yml, txt, "reset all names",
+                    cls.urdf_rel)
+                if err is not None:
                     return self._send_json(
-                        {"error": f"rebuild failed: {e}"}, 500)
+                        {"error": f"rebuild failed, joints.yaml not "
+                                  f"changed: {err}"}, 500)
                 print("[sw2robot.web] reset all names to default")
                 return self._send_json({"ok": True})
             if parsed.path in ("/api/undo", "/api/redo"):
@@ -7218,20 +7376,21 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 if not h[src]:
                     return self._send_json({"error": f"nothing to {src}"},
                                            400)
+                history = {"undo": list(h["undo"]), "redo": list(h["redo"])}
                 label, snap = h[src].pop()
-                try:
-                    with open(yml, encoding="utf-8") as f:
-                        h[dst].append((label, f.read()))
-                except OSError:
-                    pass
+                with open(yml, encoding="utf-8") as f:
+                    current = f.read()
+                h[dst].append((label, current))
                 with open(yml, "w", encoding="utf-8") as f:
                     f.write(snap)
-                from sw2robot.exporter.export import build
                 try:
-                    build(cls.pkg_dir, config_path=yml, check_geometry=False)
+                    _rebuild(cls.pkg_dir, yml)
                 except Exception as e:
+                    # the step did not take: file and history as they were
+                    _restore_yaml(cls.pkg_dir, yml, current, history)
                     return self._send_json(
-                        {"error": f"rebuild failed: {e}"}, 500)
+                        {"error": f"rebuild failed, {src} not done: {e}"},
+                        500)
                 print(f"[sw2robot.web] {src}: {label}")
                 return self._send_json(
                     {"done": src, "label": label,

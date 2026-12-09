@@ -39,6 +39,10 @@ from .model import (
 )
 from .state import package_path
 
+# A movable joint's <limit effort/velocity> when the joint config sets none.
+DEFAULT_EFFORT = 10
+DEFAULT_VELOCITY = 3.14
+
 # Fallback inertial when no mesh is available / its volume is unusable.
 _PLACEHOLDER_INERTIAL = {
     "mass": 0.1, "com": [0.0, 0.0, 0.0],
@@ -351,8 +355,8 @@ def _joint_xml(joint, rn=lambda n: n, jn=lambda n: n):
         lines.append(f'    <axis xyz="{fmt_urdf_vec(joint.axis)}"/>')
     eff = getattr(joint, "effort", None)
     vel = getattr(joint, "velocity", None)
-    eff = 10 if eff is None else eff
-    vel = 3.14 if vel is None else vel
+    eff = DEFAULT_EFFORT if eff is None else eff
+    vel = DEFAULT_VELOCITY if vel is None else vel
     if joint.jtype in ("revolute", "prismatic"):
         lo = joint.lower if joint.lower is not None else -3.14159
         up = joint.upper if joint.upper is not None else 3.14159
