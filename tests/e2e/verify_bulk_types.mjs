@@ -1,76 +1,87 @@
-// Verify MULTI-SELECT joint-type changes after the optimistic-update rework.
-//  A) sidebar checkboxes + #bulkset  -> goes through applyTypeChanges (instant)
-//  B) 3D box-select + bulkType()     -> bulkSetType (reload path, persist-guarded)
+// Verify MULTI-SELECT joint-type changes take the optimistic path: every
+// picked joint flips in the live model at once, with no robot reload, and the
+// whole batch is persisted in the background.
+//  A) sidebar checkboxes + #bulkset  -> applyTypeChanges
+//  B) 3D box-select + bulkType()     -> bulkSetType -> applyTypeChanges
+//
+// Works on any model with two or more joints, whatever their types: A first
+// sets the picked joints to fixed and then all of them to revolute, so the
+// second step flips every picked joint.  The original types are put back at
+// the end, so the served package is left as it was found.
 import puppeteer from 'puppeteer-core';
-const URL = (process.argv[2] ?? 'http://localhost:8090') + '?lang=ja';
-const YAML = process.argv[3];
+
+const BASE = process.argv[2] ?? 'http://localhost:8090';
+const URL = BASE + (BASE.includes('?') ? '&' : '?') + 'lang=ja';
 const CHROME = process.env.CHROME_PATH
   ?? 'C:/Program Files/Google/Chrome/Application/chrome.exe';
-const sleep = ms => new Promise(r => setTimeout(r, ms));
+const EXTRA = (process.env.CHROME_ARGS ?? '').split(',').map(s => s.trim()).filter(Boolean);
+const MAX_PICKED = 3;
 let fail = 0;
 const check = (n, ok, d = '') => {
   console.log(`${ok ? 'PASS' : 'FAIL'}  ${n}${d ? '  -- ' + d : ''}`); if (!ok) fail++; };
 
 const browser = await puppeteer.launch({
-  executablePath: CHROME, headless: 'new', args: ['--disable-gpu'] });
+  executablePath: CHROME, headless: 'new', args: ['--disable-gpu', ...EXTRA] });
 const page = await browser.newPage();
 const errs = []; page.on('pageerror', e => errs.push(e.message.split('\n')[0]));
 await page.goto(URL, { waitUntil: 'domcontentloaded', timeout: 60000 });
 await page.waitForFunction(
   () => [...document.querySelectorAll('#log div')]
-    .some(d => d.textContent.includes('カメラを調整しました')), { timeout: 60000 }).catch(() => {});
-await sleep(1500);
+    .some(d => d.textContent.includes('カメラを調整しました')), { timeout: 60000 });
 
-const movct = () => page.evaluate(() => Object.values(
-  document.getElementById('viewer').robot.joints)
-  .filter(j => j.jointType !== 'fixed' && !j.mimicJoint).length);
+// joint name -> type, as the live model has it
+const liveTypes = () => page.evaluate(() => Object.fromEntries(
+  Object.values(document.getElementById('viewer').robot.joints)
+    .map(j => [j.name, j.jointType])));
 
-// ---- A) checkbox multi-select -> bulkset 'fixed' (optimistic path) ----------
-const a = await page.evaluate(() => {
+// wait for every queued background persist, then read the URDF the server
+// now serves: joint name -> type
+const persistedTypes = () => page.evaluate(async () => {
+  const jt = await import('/joint-type.js');
+  const { packageState } = await import('/state.js');
+  // a persist queued while we waited extends the chain: settle until it stops
+  let chain;
+  do { chain = jt.typePersistChain; await chain; } while (chain !== jt.typePersistChain);
+  const urdf = await fetch(packageState.currentInfo.urdf + '?v=' + Date.now())
+    .then(r => r.text());
+  const doc = new DOMParser().parseFromString(urdf, 'application/xml');
+  return Object.fromEntries([...doc.querySelectorAll('robot > joint')]
+    .map(j => [j.getAttribute('name'), j.getAttribute('type')]));
+});
+
+// tick the sidebar checkbox of each joint in `names`, set them all to `type`
+// through #bulkset, and report the live model right after the (synchronous)
+// click handler returns
+const checkboxBulk = (names, type) => page.evaluate(async (names, type) => {
+  const { rows } = await import('/joint-rows.js');
   const v = document.getElementById('viewer');
   const robotBefore = v.robot;
-  const movBefore = Object.values(v.robot.joints)
-    .filter(j => j.jointType !== 'fixed' && !j.mimicJoint).length;
-  let picked = 0; const targets = [];
-  for (const row of document.querySelectorAll('.joint')) {
-    const sel = row.querySelector('.jtypesel');
-    if (sel && sel.value !== 'fixed') {
-      const pick = row.querySelector('.pick');
-      if (pick) {
-        pick.checked = true;
-        targets.push(row.querySelector('.jname').textContent.trim());
-        picked++;
-      }
-    }
-    if (picked >= 3) break;
-  }
-  document.getElementById('bulktype').value = 'fixed';
-  document.getElementById('bulkset').click();           // synchronous handler
-  const movAfter = Object.values(v.robot.joints)
-    .filter(j => j.jointType !== 'fixed' && !j.mimicJoint).length;
-  return { picked, movBefore, movAfter, same: v.robot === robotBefore, targets };
-});
-check('checkbox bulk->fixed: all picked joints flip synchronously',
-  a.picked === 3 && a.movAfter === a.movBefore - a.picked, JSON.stringify(a));
-check('checkbox bulk->fixed: NO full robot reload (same object)',
-  a.same === true, `same=${a.same}`);
+  rows.forEach(r => { r.pick.checked = names.includes(r.joint.name); });
+  document.getElementById('bulktype').value = type;
+  document.getElementById('bulkset').click();
+  return { types: names.map(n => v.robot.joints[n]?.jointType),
+           same: v.robot === robotBefore };
+}, names, type);
 
-// persisted to yaml?
-if (YAML) {
-  const fs = await import('node:fs');
-  let ok = false;
-  for (let i = 0; i < 40; i++) {
-    await sleep(1000);
-    const txt = fs.readFileSync(YAML, 'utf-8');
-    ok = a.targets.every(c => new RegExp('child:\\s*' + c +
-      '\\s*\\n\\s*type:\\s*fixed').test(txt));
-    if (ok) break;
-  }
-  check('checkbox bulk->fixed: all 3 persisted to joints.yaml', ok,
-    a.targets.join(', '));
-}
+const original = await liveTypes();
+const picked = Object.keys(original).slice(0, MAX_PICKED);
+check('the model has at least 2 joints to multi-select', picked.length >= 2,
+  JSON.stringify(original));
 
-// ---- B) 3D box-select everything -> bulkType('fixed') (now optimistic too) --
+// ---- A) checkbox multi-select (optimistic path) -----------------------------
+const a1 = await checkboxBulk(picked, 'fixed');
+check('checkbox bulk->fixed: every picked joint is fixed at once',
+  a1.types.every(t => t === 'fixed'), JSON.stringify(a1));
+const a2 = await checkboxBulk(picked, 'revolute');
+check('checkbox bulk->revolute: every picked joint flips at once',
+  a2.types.every(t => t === 'revolute'), JSON.stringify(a2));
+check('checkbox bulk: NO full robot reload (same object)',
+  a1.same && a2.same, `same=${a1.same},${a2.same}`);
+const savedA = await persistedTypes();
+check('checkbox bulk: the server saved every picked joint as revolute',
+  picked.every(n => savedA[n] === 'revolute'), JSON.stringify(savedA));
+
+// ---- B) 3D box-select everything -> bulkType('fixed') -----------------------
 const bsel = await page.evaluate(() => {
   const v = document.getElementById('viewer');
   const robotBefore = v.robot;
@@ -82,10 +93,22 @@ const bsel = await page.evaluate(() => {
   return { movBefore, movAfter: mv(), same: v.robot === robotBefore };
 });
 check('box-select bulk->fixed: flips synchronously to 0 movable',
-  bsel.movAfter === 0, JSON.stringify(bsel));
+  bsel.movBefore >= picked.length && bsel.movAfter === 0, JSON.stringify(bsel));
 check('box-select bulk->fixed: NO full robot reload (same object)',
   bsel.same === true, `same=${bsel.same}`);
-await sleep(8000);   // let the box-select background persist + rebuild settle
+const savedB = await persistedTypes();
+check('box-select bulk: the server saved every joint as fixed',
+  Object.values(savedB).every(t => t === 'fixed'), JSON.stringify(savedB));
+
+// ---- restore the types the package was served with ------------------------
+for (const type of new Set(Object.values(original))) {
+  if (type === 'fixed') { continue; }            // B left every joint fixed
+  await checkboxBulk(Object.keys(original).filter(n => original[n] === type), type);
+}
+const restored = await persistedTypes();
+check('the original joint types are restored',
+  Object.keys(original).every(n => restored[n] === original[n]),
+  `${JSON.stringify(original)} -> ${JSON.stringify(restored)}`);
 
 check('no page errors during bulk type changes', errs.length === 0, errs.join(' | '));
 await browser.close();
