@@ -46,13 +46,43 @@ import pytest
 import yaml
 
 EXAMPLES_DIR = os.path.join(os.path.dirname(__file__), "..", "examples")
-EXAMPLES = sorted(
-    d for d in os.listdir(EXAMPLES_DIR)
-    if os.path.exists(os.path.join(EXAMPLES_DIR, d, "graph.json")))
+# extracts of the classic ROS URDF-exporter sample assemblies: graph.json +
+# meshes and no joint config, so every limit and gain takes its default
+ROS_EXAMPLES_DIR = os.path.join(os.path.dirname(__file__), "fixtures",
+                                "ros_examples")
+# the SolidWorks add-in's own URDF, kept beside each fixture for comparison;
+# an input, not an output, so it is left out of the copied package
+FIXTURE_INPUTS = ("addin.urdf",)
+
+
+def _graph_dirs(root):
+    return sorted(d for d in os.listdir(root)
+                  if os.path.exists(os.path.join(root, d, "graph.json")))
+
+
+# target name -> source package directory
+SOURCES = {ex: os.path.join(EXAMPLES_DIR, ex) for ex in _graph_dirs(
+    EXAMPLES_DIR)}
+SOURCES.update({ex: os.path.join(ROS_EXAMPLES_DIR, ex)
+                for ex in _graph_dirs(ROS_EXAMPLES_DIR)})
+EXAMPLES = sorted(SOURCES)
+
+
+def _config_path(src, example):
+    """The example's joint config, or None when it has none."""
+    path = os.path.join(src, f"{example}.joints.yaml")
+    return path if os.path.exists(path) else None
+
+
+def _robot_name(src):
+    with open(os.path.join(src, "graph.json"), encoding="utf-8") as f:
+        return json.load(f)["robot_name"]
 
 
 def _variants(example):
-    path = os.path.join(EXAMPLES_DIR, example, f"{example}.joints.yaml")
+    path = _config_path(SOURCES[example], example)
+    if path is None:
+        return []
     with open(path, encoding="utf-8") as f:
         cfg = yaml.safe_load(f) or {}
     return sorted((cfg.get("variants") or {}).keys())
@@ -231,7 +261,7 @@ def _package_dirs(root):
     """``{ros package name: dir}`` for every package under ``root`` (by
     package.xml name, else by directory name for package-less outputs)."""
     out = {}
-    for dirpath, dirnames, filenames in os.walk(root):
+    for dirpath, _dirnames, filenames in os.walk(root):
         if "package.xml" in filenames:
             tree = ET.parse(os.path.join(dirpath, "package.xml"))
             out[tree.findtext("name")] = dirpath
@@ -510,9 +540,10 @@ def _copy_example(example, tmp):
     out_root = os.path.join(tmp, "out")
     os.makedirs(out_root)
     pkg = os.path.join(out_root, example)
-    shutil.copytree(os.path.join(EXAMPLES_DIR, example), pkg,
+    shutil.copytree(SOURCES[example], pkg,
                     ignore=shutil.ignore_patterns("cad", "rl", "*.md",
-                                                  "build_cad.py"))
+                                                  "build_cad.py",
+                                                  *FIXTURE_INPUTS))
     return out_root, pkg
 
 
@@ -522,8 +553,7 @@ def build_target(target, row, tmp):
     from sw2robot.exporter.export import build
     example, variant = target
     out_root, pkg = _copy_example(example, tmp)
-    build(pkg, config_path=os.path.join(pkg, f"{example}.joints.yaml"),
-          variant=variant, **row)
+    build(pkg, config_path=_config_path(pkg, example), variant=variant, **row)
     return out_root
 
 
@@ -534,11 +564,12 @@ def editor_export(target, params, tmp):
     from sw2robot.exporter.export import build
     example, variant = target
     out_root, pkg = _copy_example(example, tmp)
-    build(pkg, config_path=os.path.join(pkg, f"{example}.joints.yaml"))
-    urdf_rel = os.path.join("urdf", f"{example}.urdf")
+    build(pkg, config_path=_config_path(pkg, example))
+    robot_name = _robot_name(pkg)
+    urdf_rel = os.path.join("urdf", f"{robot_name}.urdf")
     params = dict(params, variant=variant or "")
-    robot, params = webserver._variant_export_params(pkg, urdf_rel, example,
-                                                     params)
+    robot, params = webserver._variant_export_params(pkg, urdf_rel,
+                                                     robot_name, params)
     colors = webserver._read_colors(pkg, urdf_rel)
     _, data = webserver._export_target(pkg, robot, colors, params)
     zip_root = os.path.join(tmp, "zip")
@@ -556,8 +587,10 @@ def headless_export(target, tmp):
     _, pkg = _copy_example(example, tmp)
     dest = os.path.join(tmp, "headless")
     zip_path = os.path.join(tmp, "config.zip")
-    argv = [pkg, "--config", os.path.join(pkg, f"{example}.joints.yaml"),
-            "--export", zip_path, "--export-mujoco", dest]
+    argv = [pkg, "--export", zip_path, "--export-mujoco", dest]
+    config = _config_path(pkg, example)
+    if config:
+        argv += ["--config", config]
     if variant:
         argv += ["--variant", variant]
     cli.main(argv)
