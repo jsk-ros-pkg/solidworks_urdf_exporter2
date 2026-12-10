@@ -3645,6 +3645,39 @@ def _edit_joint_block(pkg_dir, urdf_rel, child, edit):
     return True
 
 
+def _unsaved_joint_edits(pkg_dir, urdf_rel, children, what):
+    """The joint edits joints.yaml has no row to keep, and why.
+
+    The limit, physics and mimic edits patch the served URDF in place and
+    keep the value in the joint's joints.yaml row.  A joint without a row
+    (one ``mirror_limbs:`` generates) would show the value until the next
+    rebuild puts the old one back, so such an edit is not applied, as a
+    flip is not (:func:`_flip_in_package_yaml`).
+
+    Parameters
+    ----------
+    pkg_dir, urdf_rel : str
+        The package and its served URDF.
+    children : list of str
+        The URDF child links of the edits whose joints.yaml part found no
+        row.
+    what : str
+        What the edit sets ("limits", "physics", "mimic").
+
+    Returns
+    -------
+    dict
+        ``{child: message}`` for each of ``children`` that is a joint of the
+        served URDF; the others are simply not matched.
+    """
+    parsed = _parse_urdf(pkg_dir, urdf_rel)
+    by_child = {j["child_link"]: j["name"]
+                for j in (parsed or {}).get("joints", [])}
+    return {c: f"'{by_child[c]}' has no joints.yaml entry (child '{c}'), "
+               f"so its {what} could not be saved"
+            for c in children if c in by_child}
+
+
 def _append_into_body(body, line):
     """Insert ``line`` (an indented element + newline) just before the body's
     trailing indentation (the run before ``</joint>``)."""
@@ -5987,26 +6020,35 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                                   float(lm.get("upper", 0.0)),
                                   bool(lm.get("continuous")))
                                  for lm in limits]
+                no_row = []
                 for child, lo, hi, cont in parsed_limits:
                     # persist to joints.yaml (survives re-extract / undo) ...
                     ky = _set_joint_limit(doc, linv.get(child, child),
                                           lo, hi, cont)
                     changed_yaml = changed_yaml or bool(ky)
+                    if not ky:
+                        no_row.append(child)
+                unsaved = _unsaved_joint_edits(cls.pkg_dir, cls.urdf_rel,
+                                               no_row, "limits")
+                if unsaved and not changed_yaml:
+                    return self._send_json(
+                        {"error": "; ".join(unsaved.values())}, 409)
                 txt = doc.text
                 if changed_yaml:     # refused before the URDF is touched
                     _check_yaml(cls.pkg_dir, yml, txt, cls.urdf_rel)
                 for child, lo, hi, cont in parsed_limits:
                     # ... but apply it INSTANTLY by editing the served URDF in
                     # place, skipping the inertia-recomputing full build()
-                    ok = _set_limit_in_urdf(cls.pkg_dir, cls.urdf_rel,
-                                            child, lo, hi, cont)
+                    ok = child not in unsaved and _set_limit_in_urdf(
+                        cls.pkg_dir, cls.urdf_rel, child, lo, hi, cont)
                     (applied if ok else missed).append(child)
                 if changed_yaml:
                     _commit_yaml(cls.pkg_dir, yml, txt,
                                  f"limits x{len(applied)}", cls.urdf_rel)
                 print(f"[sw2robot.web] set_limits: {len(applied)} applied, "
                       f"{len(missed)} not matched")
-                return self._send_json({"applied": applied, "missed": missed})
+                return self._send_json({"applied": applied, "missed": missed,
+                                        "not_saved": list(unsaved.values())})
             if parsed.path == "/api/set_physics":
                 # effort/velocity + <dynamics>/<safety_controller>/<calibration>
                 # per joint (matched by child).  Payload carries the COMPLETE
@@ -6032,25 +6074,34 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 doc = _parse_doc(txt)
                 applied, missed = [], []
                 changed_yaml = False
+                no_row = []
                 for it in items:
                     child = it.get("child")
                     ky = _set_joint_physics_yaml(
                         doc, linv.get(child, child), it)
                     changed_yaml = changed_yaml or bool(ky)
+                    if not ky:
+                        no_row.append(child)
+                unsaved = _unsaved_joint_edits(cls.pkg_dir, cls.urdf_rel,
+                                               no_row, "physics")
+                if unsaved and not changed_yaml:
+                    return self._send_json(
+                        {"error": "; ".join(unsaved.values())}, 409)
                 txt = doc.text
                 if changed_yaml:     # refused before the URDF is touched
                     _check_yaml(cls.pkg_dir, yml, txt, cls.urdf_rel)
                 for it in items:
                     child = it.get("child")
-                    ok = _set_physics_in_urdf(cls.pkg_dir, cls.urdf_rel,
-                                              child, it)
+                    ok = child not in unsaved and _set_physics_in_urdf(
+                        cls.pkg_dir, cls.urdf_rel, child, it)
                     (applied if ok else missed).append(child)
                 if changed_yaml:
                     _commit_yaml(cls.pkg_dir, yml, txt,
                                  f"physics x{len(applied)}", cls.urdf_rel)
                 print(f"[sw2robot.web] set_physics: {len(applied)} applied, "
                       f"{len(missed)} not matched")
-                return self._send_json({"applied": applied, "missed": missed})
+                return self._send_json({"applied": applied, "missed": missed,
+                                        "not_saved": list(unsaved.values())})
             if parsed.path == "/api/set_axis":
                 # reverse one or more joints' + direction directly in the served
                 # URDF (axis negated, limits swapped, mimic negated; frame kept).
@@ -6207,6 +6258,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 applied, missed = [], []
                 changed_yaml = bool(n_old)
                 urdf_ops = []          # (change, URDF edit args or None)
+                no_row, saved_any = [], False
                 for ch in changes:
                     child = ch.get("child")
                     master = ch.get("master")
@@ -6221,12 +6273,21 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                                          jkeys.get(master, master), mult,
                                          off, clear)
                     changed_yaml = changed_yaml or bool(ky)
+                    if ky:
+                        saved_any = True
+                    else:
+                        no_row.append(child)
                     urdf_ops.append((ch, (child, master, mult, off, clear)))
+                unsaved = _unsaved_joint_edits(cls.pkg_dir, cls.urdf_rel,
+                                               no_row, "mimic")
+                if unsaved and not saved_any:
+                    return self._send_json(
+                        {"error": "; ".join(unsaved.values())}, 409)
                 txt = doc.text
                 if changed_yaml:     # refused before the URDF is touched
                     _check_yaml(cls.pkg_dir, yml, txt, cls.urdf_rel)
                 for ch, args in urdf_ops:
-                    if args is None:
+                    if args is None or args[0] in unsaved:
                         missed.append(ch)
                         continue
                     # ... and apply instantly in the served URDF (no rebuild)
@@ -6239,7 +6300,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                       f"{len(missed)} not matched")
                 return self._send_json(
                     {"applied": [c.get("child") for c in applied],
-                     "missed": [c.get("child") for c in missed]})
+                     "missed": [c.get("child") for c in missed],
+                     "not_saved": list(unsaved.values())})
             if parsed.path == "/api/redetect_couplings":
                 # Re-run the AUTO closed-loop (four-bar) detection on the cached
                 # CAD graph and MERGE the resulting <mimic> couplings into the

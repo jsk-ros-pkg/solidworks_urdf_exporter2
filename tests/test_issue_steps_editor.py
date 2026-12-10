@@ -100,6 +100,71 @@ def test_issue_459_limits_after_mimic_keep_one_pair(quadruped):
         pytest.approx((-0.81049, 5.02655))
 
 
+# Regression: #483
+MIRRORED = """
+exclude: [thigh_1, shin_1, thigh_3, shin_3]
+mirror_limbs:
+  - {root: thigh_2, plane: xz, prefix: left_}
+  - {root: thigh_4, plane: xz, prefix: left_}
+"""
+
+
+@pytest.mark.parametrize("path, body", [
+    ("/api/set_limits", {"limits": [{"child": "left_shin_2",
+                                     "lower": -0.1745329252,
+                                     "upper": 2.094395102}]}),
+    ("/api/set_physics", {"physics": [{"child": "left_shin_2",
+                                       "effort": 3, "velocity": 5}]}),
+    ("/api/set_mimic", {"changes": [{"child": "left_shin_2",
+                                     "master": "front_right_knee",
+                                     "multiplier": 1, "offset": 0}]}),
+], ids=["limits", "physics", "mimic"])
+def test_issue_483_generated_joint_edit_is_refused_unsaved(quadruped, path,
+                                                           body):
+    """A range, physics or mimic edit on a joint ``mirror_limbs:``
+    generates has no joints.yaml row to keep it: it is refused with the
+    reason, as a flip is, and neither joints.yaml nor the URDF changes."""
+    from sw2robot.exporter.export import build
+
+    base, pkg = quadruped
+    yml = pkg / QYAML
+    yml.write_text(yml.read_text(encoding="utf-8") + MIRRORED,
+                   encoding="utf-8")
+    build(str(pkg), config_path=str(yml), check_geometry=False)
+    query = urllib.parse.quote(str(pkg))
+    with urllib.request.urlopen(f"{base}/api/open?path={query}") as r:
+        assert json.loads(r.read())["mode"] == "cad"
+    urdf = pkg / "urdf" / "quadruped.urdf"
+    text, served = yml.read_bytes(), urdf.read_bytes()
+    assert b'name="left_thigh_2__shin_2"' in served
+
+    code, resp = _post_json(base, path, body)
+    assert code == 409, resp
+    assert "'left_thigh_2__shin_2' has no joints.yaml entry" in resp["error"]
+    assert yml.read_bytes() == text
+    assert urdf.read_bytes() == served
+
+    # in a batch, the joints with a row are still applied
+    batch = json.loads(json.dumps(body))
+    items = next(iter(batch.values()))
+    items.append({**items[0], "child": "front_right_shin"})
+    if path == "/api/set_mimic":
+        items[-1]["master"] = "front_right_hip"
+    code, resp = _post_json(base, path, batch)
+    assert code == 200, resp
+    assert resp["applied"] == ["front_right_shin"]
+    assert resp["missed"] == ["left_shin_2"]
+    assert "left_thigh_2__shin_2" in resp["not_saved"][0]
+
+    def generated(root):
+        return ET.tostring(next(j for j in root.findall("joint")
+                                if j.get("name") == "left_thigh_2__shin_2"))
+
+    # the generated joint is as it was
+    assert generated(ET.parse(urdf).getroot()) == \
+        generated(ET.fromstring(served))
+
+
 # Regression: #284
 @pytest.mark.parametrize("before, kept", [
     ("exclude: [rear_left_shin, rear_right_shin]\n",
