@@ -6130,6 +6130,20 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 # a renamed link comes back as its display name -> component
                 inv = package_names(txt, cls.pkg_dir).link_row_refs
                 new_root = inv.get(new_root, new_root)
+                if _cad_mode(cls.pkg_dir):
+                    try:
+                        parts = _model_parts(cls.pkg_dir, txt)
+                    except ValueError as e:
+                        return self._send_json({"error": str(e)}, 400)
+                    if new_root not in parts:
+                        # a link the build makes without a part of its own
+                        # (a mirrored copy, a port, a frame): `base:` names a
+                        # part, and the build would keep the old root
+                        return self._send_json(
+                            {"error": f"'{body.get('link')}' is not a part "
+                                      f"of the assembly (a generated link, "
+                                      f"a port or a frame), so it cannot be "
+                                      f"the root"}, 400)
                 # a directed joints list must stay a tree rooted at `base:`
                 # or _config_parent_map drops edges.  FIRST compute the
                 # path new_root -> old_root from the original text, THEN
