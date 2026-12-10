@@ -3,6 +3,7 @@ import { viewer } from './dom.js';
 import { _tintLink, baseTint, savedMats, tintClones } from './frames.js';
 import { selectLink } from './link-info.js';
 import { op } from './session-log.js';
+import { isMultiDof } from './joint-rows.js';
 import { collisionState, packageState, selectionState } from './state.js';
 import { THREE } from './three-setup.js';
 // ---- per-link visual colour override -----------------------------------
@@ -168,23 +169,45 @@ function applyCollision(links, pairs) {
   }
 }
 
+function showCollisionUnavailable() {
+  collisionState.colReady = false;
+  applyCollision(new Set(), []);
+  colstatEl.textContent = t('col.multiDof');
+  colstatEl.style.display = 'block';
+}
+
 async function collisionCheck() {
-  if (!collisionState.colReady || !viewer.robot) { return; }
+  const robot = viewer.robot;
+  if (!collisionState.colReady || !robot) { return; }
   if (collisionState.colBusy) { collisionState.colQueued = true; return; }
   collisionState.colBusy = true;
   try {
     const angles = {};
-    for (const [n, j] of Object.entries(viewer.robot.joints)) {
+    for (const [n, j] of Object.entries(robot.joints)) {
       if (j.jointType !== 'fixed') { angles[n] = Number(j.angle); }
     }
     const r = await (await fetch('/api/collision', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ angles }) })).json();
-    if (r.ready) { applyCollision(new Set(r.links), r.pairs); }
+    if (viewer.robot !== robot || !collisionState.colReady) { return; }
+    if (r.unsupported_joints?.length) {
+      showCollisionUnavailable();
+    } else if (r.ready) {
+      applyCollision(new Set(r.links), r.pairs);
+    } else {
+      initCollision();
+    }
   } catch { /* transient; next angle change retries */ }
-  collisionState.colBusy = false;
-  if (collisionState.colQueued) { collisionState.colQueued = false; collisionCheck(); }
+  finally {
+    if (viewer.robot === robot) {
+      collisionState.colBusy = false;
+      if (collisionState.colQueued) {
+        collisionState.colQueued = false;
+        collisionCheck();
+      }
+    }
+  }
 }
 
 // NOT debounced: a smooth drag fires angle-change ~60x/s, and a trailing
@@ -202,9 +225,16 @@ export async function initCollision() {
   collisionState.colReady = false;
   clearTimeout(collisionState.colPoll);
   applyCollision(new Set(), []);
+  const robot = viewer.robot;
+  if (Object.values(robot?.joints ?? {}).some(j => isMultiDof(j.jointType))) {
+    showCollisionUnavailable();
+    return;
+  }
   if (packageState.dropMode) { return; }       // server has no matching model to query
   try {
     const r = await (await fetch('/api/collision/init')).json();
+    if (viewer.robot !== robot) { return; }
+    if (r.unsupported_joints?.length) { showCollisionUnavailable(); return; }
     if (r.error) { log(t('col.modelErr', { e: r.error }), 'wrn'); return; }
     if (!r.ready) { collisionState.colPoll = setTimeout(initCollision, 2000); return; }
     collisionState.colReady = true;

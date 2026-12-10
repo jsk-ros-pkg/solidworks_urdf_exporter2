@@ -4699,7 +4699,32 @@ def _run_extract(sldasm, configuration=None):
 # Contacts present at the REST pose and parent/child adjacency are the
 # allowed baseline -- only NEW colliding pairs are reported.
 _coll_lock = threading.Lock()
-_coll = {"key": None, "ctx": None, "building": False, "error": None}
+_coll = {"key": None, "ctx": None, "building": False, "error": None,
+         "unsupported_joints": []}
+
+
+def _collision_key(pkg_dir, urdf_rel):
+    # Both editor modes must use the current geometry and joint overrides.
+    urdf_path, _ = _um_live_urdf(pkg_dir, urdf_rel)
+    return urdf_path, os.stat(urdf_path).st_mtime_ns
+
+
+def _select_collision_model(key):
+    """Refresh capability and invalidate any previous pose context under _coll_lock."""
+    import xml.etree.ElementTree as ET
+
+    from sw2robot.exporter.state import MULTI_DOF_URDF_JOINT_TYPES
+
+    if _coll["key"] == key:
+        return
+    _coll.update(key=key, ctx=None, building=False, error=None, unsupported_joints=[])
+    try:
+        joints = ET.parse(key[0]).getroot().findall("joint")
+        _coll["unsupported_joints"] = sorted(
+            j.get("name", "") for j in joints
+            if j.get("type") in MULTI_DOF_URDF_JOINT_TYPES)
+    except (OSError, ET.ParseError) as e:
+        _coll["error"] = str(e)
 
 
 def _build_collision(urdf_path, key, pkg_dir=None):
@@ -5556,23 +5581,20 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             if path == "/api/collision/init":
                 if not cls.pkg_dir:
                     return self._send_json({"error": "no package open"}, 400)
-                # URDF-input mode: collide against the live overlay (type/axis
-                # edits included), not the pristine on-disk base
-                urdf_path, _ = _um_live_urdf(cls.pkg_dir, cls.urdf_rel)
-                key = (urdf_path, os.path.getmtime(urdf_path))
+                key = _collision_key(cls.pkg_dir, cls.urdf_rel)
                 with _coll_lock:
-                    if _coll["key"] != key or (
-                            _coll["ctx"] is None and not _coll["building"]
-                            and not _coll["error"]):
-                        _coll.update(key=key, ctx=None, building=True,
-                                     error=None)
+                    _select_collision_model(key)
+                    if (_coll["ctx"] is None and not _coll["building"]
+                            and not _coll["error"] and not _coll["unsupported_joints"]):
+                        _coll["building"] = True
                         threading.Thread(target=_build_collision,
-                                         args=(urdf_path, key, cls.pkg_dir),
+                                         args=(key[0], key, cls.pkg_dir),
                                          daemon=True).start()
                     ready = _coll["ctx"] is not None
                     return self._send_json({
                         "ready": ready, "building": _coll["building"],
                         "error": _coll["error"],
+                        "unsupported_joints": _coll["unsupported_joints"],
                         "baseline": (len(_coll["ctx"]["sc"].baseline)
                                      if ready else None)})
             if path == "/api/auto_limits":
@@ -6030,8 +6052,17 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 n = int(self.headers.get("Content-Length", 0))
                 body = json.loads(self.rfile.read(n) or b"{}")
                 angles = body.get("angles") or {}
+                cls = type(self)
+                if not cls.pkg_dir:
+                    return self._send_json({"error": "no package open"}, 400)
+                key = _collision_key(cls.pkg_dir, cls.urdf_rel)
                 _t1 = time.time()
                 with _coll_lock:
+                    _select_collision_model(key)
+                    if _coll["unsupported_joints"]:
+                        return self._send_json({
+                            "ready": False, "unsupported_joints": _coll["unsupported_joints"],
+                        })
                     ctx = _coll["ctx"]
                     if ctx is None:
                         return self._send_json({"ready": False})
