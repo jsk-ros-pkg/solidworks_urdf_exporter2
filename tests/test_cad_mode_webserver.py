@@ -455,3 +455,34 @@ def test_planar_mate_normal_and_flip_survive_rebuild(server):
     })
     assert code == 200 and result["missed"] == [TIP_LINK, SCREW_LINK], result
     assert _joint(_served_urdf(base), REV_JOINT).find("mimic") is None
+
+
+@pytest.mark.parametrize("kind", ["planar", "floating"])
+def test_live_collision_rejects_multi_dof_after_type_edit(server, kind):
+    import time
+
+    base, _ = server
+    deadline = time.monotonic() + 15
+    while True:
+        ready = _get_json(base, "/api/collision/init")
+        if ready["ready"]:
+            break
+        assert not ready["error"] and time.monotonic() < deadline, ready
+        time.sleep(0.05)
+
+    code, result = _post(
+        base, "/api/set_types",
+        {"changes": [{"name": REV_JOINT, "child": TIP_LINK, "type": kind}]},
+    )
+    assert code == 200 and result["applied"] == [REV_JOINT], result
+
+    # A caller can query immediately after the edit, while a previous scalar
+    # collision context is still cached. The same limit applies after init.
+    for initialize in (False, True):
+        if initialize:
+            init = _get_json(base, "/api/collision/init")
+            assert init["ready"] is False and init["building"] is False
+            assert init["unsupported_joints"] == [REV_JOINT]
+        code, result = _post(base, "/api/collision", {"angles": {REV_JOINT: 0.05}})
+        assert code == 200
+        assert result == {"ready": False, "unsupported_joints": [REV_JOINT]}
