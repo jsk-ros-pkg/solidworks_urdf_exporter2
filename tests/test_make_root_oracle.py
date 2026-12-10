@@ -15,8 +15,9 @@ must stay the same robot:
 with no port or collision shape on the way.  Here each example is first
 given a mirrored limb through the editor, a port and a rotated box on every
 link (written into joints.yaml and built once), and then many links are made
-root, each on a fresh copy: every leaf and a seeded sample of the other
-links in CI, every link with ``-m slow``.
+root, each on a fresh copy: in CI the child of every movable joint, one
+generated link and a seeded sample of the others; every link with
+``-m slow``.
 """
 
 import shutil
@@ -41,7 +42,7 @@ from test_editor_oracle import MIRROR_PREFIX, _mirror_one_limb, _yml
 
 PORT_PREFIX = "oracle_port_"
 BOX_NAME = "oracle_box"
-# in CI: the leaves, plus this many other links per example
+# in CI: this many links per example besides the movable joints' children
 SAMPLE = 3
 SEED = 0
 N_Q = 4
@@ -115,7 +116,8 @@ def decorated(request, tmp_path_factory):
 
 def _candidates(pkg, every):
     """The links to make root: every link but the root (``every``), else
-    the leaves and a seeded sample of the others.
+    the child of each movable joint (the rows Make root turns around, the
+    mirrored limb), one generated link and a seeded sample of the others.
 
     Returns
     -------
@@ -127,13 +129,18 @@ def _candidates(pkg, every):
     links = sorted(set(model.names) - ports - {model.root})
     if every:
         return links
-    parents = {j.parent for j in model.joints.values()
-               if j.child not in ports}
-    leaves = [k for k in links if k not in parents]
-    rest = [k for k in links if k in parents]
     rng = np.random.default_rng(SEED)
-    picked = rng.choice(len(rest), min(SAMPLE, len(rest)), replace=False)
-    return leaves + [rest[i] for i in sorted(picked)]
+
+    def sample(keys, n):
+        keys = sorted(keys)
+        picked = rng.choice(len(keys), min(n, len(keys)), replace=False)
+        return [keys[i] for i in sorted(picked)]
+
+    movable = {j.child for j in model.movable()}
+    generated = {k for k in links if model.names[k].startswith(MIRROR_PREFIX)}
+    rest = set(links) - movable - generated
+    return (sorted(movable - generated) + sample(generated, 1)
+            + sample(rest, SAMPLE))
 
 
 # ------------------------------------------------------------------ the URDF
