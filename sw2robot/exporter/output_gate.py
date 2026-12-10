@@ -15,6 +15,8 @@ resolves them:
 
 A ``package://`` reference to another package is an external dependency and is
 not checked, nor is a ``http://`` / ``file://`` / absolute one.
+
+A MuJoCo package's MJCF must load in MuJoCo (:func:`require_loadable_mjcf`).
 """
 from __future__ import annotations
 
@@ -25,7 +27,7 @@ from collections.abc import Callable, Iterable
 
 
 class OutputInvalid(ValueError):
-    """A URDF about to be written breaks a rule its consumers hold it to.
+    """An output about to be written breaks a rule its consumers hold it to.
 
     A ``ValueError``, like the other errors that stop a build over what the
     package or its joint config asks for (``ConfigError``, ``VariantError``).
@@ -36,13 +38,15 @@ class OutputInvalid(ValueError):
         Which output (a path or a package member).
     problems : list of str
         One line per problem.
+    kind : str
+        The format, for the message.
     """
 
-    def __init__(self, what: str, problems: list[str]):
+    def __init__(self, what: str, problems: list[str], kind: str = "URDF"):
         self.what = what
         self.problems = list(problems)
         super().__init__(
-            f"{what} is not a valid URDF ({len(self.problems)} problem"
+            f"{what} is not a valid {kind} ({len(self.problems)} problem"
             f"{'' if len(self.problems) == 1 else 's'}):\n  - "
             + "\n  - ".join(self.problems))
 
@@ -224,3 +228,55 @@ def require_valid_files(files: list[tuple[str, bytes]]) -> None:
         if len(parts) == 3 and parts[1] == "urdf" and arc.endswith(".urdf"):
             require_valid(arc, data.decode("utf-8"),
                           archive_resolver(arc, members))
+
+
+def mjcf_problems(mjcf_path: str) -> list[str] | None:
+    """Why MuJoCo refuses to load the MJCF at ``mjcf_path``.
+
+    Parameters
+    ----------
+    mjcf_path : str
+        The model file; its assets are resolved as MuJoCo resolves them.
+
+    Returns
+    -------
+    list of str or None
+        MuJoCo's error, or empty when the model loads; None when MuJoCo is
+        not installed (nothing was checked).
+    """
+    try:
+        import mujoco
+    except ImportError:
+        return None
+    try:
+        mujoco.MjModel.from_xml_path(mjcf_path)
+    except ValueError as e:
+        return [str(e).strip()]
+    return []
+
+
+def require_loadable_mjcf(mjcf_path: str, what: str | None = None) -> bool:
+    """Raise :class:`OutputInvalid` unless MuJoCo loads ``mjcf_path``.
+
+    Parameters
+    ----------
+    mjcf_path : str
+    what : str, optional
+        Names the output in the error and the console line (a package
+        member staged in a temporary folder); ``mjcf_path`` by default.
+
+    Returns
+    -------
+    bool
+        False when MuJoCo is not installed: the model was not checked, and
+        a line on the console says so.
+    """
+    what = what or mjcf_path
+    problems = mjcf_problems(mjcf_path)
+    if problems is None:
+        print(f"      WARN: {what} was not checked: MuJoCo is not "
+              "installed (the `sim` extra)")
+        return False
+    if problems:
+        raise OutputInvalid(what, problems, kind="MJCF")
+    return True

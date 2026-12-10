@@ -122,3 +122,40 @@ def test_a_urdf_checked_before_its_folder_exists_resolves(tmp_path):
         str(tmp_path / "urdf" / "r.urdf"))
     assert exists("../meshes/a.glb")
     assert not exists("../meshes/b.glb")
+
+
+def test_an_mjcf_mujoco_refuses_is_named(tmp_path):
+    pytest.importorskip("mujoco")
+    good = tmp_path / "good.xml"
+    good.write_text('<mujoco><worldbody><body name="b"><geom size="0.1"/>'
+                    '</body></worldbody></mujoco>')
+    assert output_gate.require_loadable_mjcf(str(good))
+    bad = tmp_path / "bad.xml"
+    bad.write_text('<mujoco><worldbody><body name="b">'
+                   '<geom type="mesh" mesh="gone"/></body></worldbody>'
+                   '</mujoco>')
+    with pytest.raises(OutputInvalid) as e:
+        output_gate.require_loadable_mjcf(str(bad), what="p/mjcf/r.xml")
+    assert "p/mjcf/r.xml is not a valid MJCF" in str(e.value)
+    assert "gone" in str(e.value)
+
+
+def test_an_mjcf_export_that_mujoco_refuses_stops(tmp_path, monkeypatch):
+    """The MuJoCo package was written and reported as done whatever the
+    converter and the extras made of it."""
+    pytest.importorskip("mujoco")
+    from sw2robot.exporter import mjcf_export
+    from sw2robot.exporter.export import build
+
+    def broken(path, name):
+        with open(path, "w", encoding="utf-8") as f:
+            f.write("<mujoco><worldbody><geom type='mesh' mesh='gone'/>"
+                    "</worldbody></mujoco>")
+
+    pkg = tmp_path / "hook_robot"
+    shutil.copytree(os.path.join(EXAMPLES, "hook_robot"), pkg)
+    monkeypatch.setattr(mjcf_export, "_set_model_name", broken)
+    with pytest.raises(OutputInvalid) as e:
+        build(str(pkg), config_path=str(pkg / "hook_robot.joints.yaml"),
+              check_geometry=False, mujoco=True)
+    assert "hook_robot_mjcf/mjcf/" in str(e.value)
