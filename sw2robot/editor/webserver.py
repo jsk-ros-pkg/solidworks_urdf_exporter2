@@ -1032,7 +1032,7 @@ def _export_zip(pkg_dir, robot_name, visual_fmt="dae", collision_fmt="stl",
                 collision="copy", coacd_quality="balanced",
                 merge_fixed=False, mesh_dir=None, progress=None,
                 should_cancel=None, urdf_text=None, mass_only=None,
-                loop_closures=None, gazebo_sensors=None):
+                loop_closures=None, gazebo_sensors=None, materials=None):
     """ZIP a portable ROS package (package:// URLs), named ``pkg_name`` if given
     else ``<robot_name>_description``; the URDF inside is named ``urdf_name`` if
     given, else the package name, and its ``<robot name>`` is ``robot_tag`` if
@@ -1047,8 +1047,10 @@ def _export_zip(pkg_dir, robot_name, visual_fmt="dae", collision_fmt="stl",
 
     ``ros_version`` (1 = catkin, 2 = ament_cmake) selects the build files.
     ``urdf_text`` / ``mass_only`` / ``loop_closures`` / ``gazebo_sensors``
-    package a URDF rendered in memory (a build variant) instead of the on-disk
-    one and its sidecars.
+    package a URDF rendered in memory (the build's result,
+    :func:`_export_params`) instead of the on-disk one and its sidecars;
+    ``materials`` is the joint config's ``materials:`` (PBR finish of ``glb``
+    visuals), as the CLI's ``--ros-pkg`` passes it.
     Returns ``(pkg, bytes)`` so the caller can name the download after the
     actual package."""
     if visual_fmt not in ("dae", "stl", "glb"):
@@ -1088,7 +1090,8 @@ def _export_zip(pkg_dir, robot_name, visual_fmt="dae", collision_fmt="stl",
                                   should_cancel=should_cancel,
                                   urdf_text=urdf_text, mass_only=mass_only,
                                   loop_closures=loop_closures,
-                                  gazebo_sensors=gazebo_sensors)
+                                  gazebo_sensors=gazebo_sensors,
+                                  materials=materials)
     buf = _io.BytesIO()
     n = len(files)
     if progress:
@@ -1257,24 +1260,32 @@ class _VariantExportError(ValueError):
         self.validation = validation
 
 
-def _variant_export_params(pkg_dir, urdf_rel, robot_name, params):
-    """``(robot name, export params)`` for ``params``' build variant.
+def _export_params(pkg_dir, urdf_rel, robot_name, params):
+    """``(robot name, export params)`` for what ``params`` exports.
+
+    A CAD package is packaged from the build's result, made by the sequence
+    the CLI's ``build`` (:func:`~sw2robot.exporter.pipeline.normal_output`)
+    or ``build --variant`` (:func:`~sw2robot.exporter.pipeline.
+    variant_output`, through the variant preview) runs, not from the files a
+    rebuild left on disk; the joint config's ``materials:`` go with it, as
+    the CLI's ``--ros-pkg`` passes them.  A URDF opened directly (the
+    overlay) is returned unchanged.
 
     Parameters
     ----------
     pkg_dir, urdf_rel, robot_name : str
-        The open CAD package, its URDF and robot name.
+        The open package, its URDF and robot name.
     params : dict
         :func:`_parse_export_query`'s result; its ``variant`` names the
-        variant (empty: the normal robot, returned unchanged).
+        variant (empty: the normal robot).
 
     Returns
     -------
     (str, dict)
-        The variant's robot name (``<robot>_<variant>``, so the package is
-        named after it) and the params carrying its in-memory URDF, its
-        mass-only links, its Gazebo sensors (re-placed onto the variant's
-        links) and its closed-loop data.
+        The robot name (a variant's is ``<robot>_<variant>``, so the package
+        is named after it) and the params carrying the in-memory URDF, its
+        mass-only links, its Gazebo sensors (a variant's re-placed onto its
+        links), its closed-loop data and the ``materials:`` overrides.
 
     Raises
     ------
@@ -1282,8 +1293,13 @@ def _variant_export_params(pkg_dir, urdf_rel, robot_name, params):
         When the variant's plan has errors: nothing is packaged.
     ValueError
         When the joint config does not define the variant, as
-        ``build --variant`` refuses it.
+        ``build --variant`` refuses it, or when the robot does not build
+        (an invalid config, an output that fails the check).
     """
+    if not _cad_mode(pkg_dir):
+        return robot_name, params
+    if not (params.get("variant") or ""):
+        return robot_name, _normal_export_params(pkg_dir, urdf_rel, params)
     from sw2robot.exporter.state import GraphState
     from sw2robot.exporter.variant import variant_robot_name
 
@@ -1311,7 +1327,36 @@ def _variant_export_params(pkg_dir, urdf_rel, robot_name, params):
                loop_closures=preview["closures"])
     if out.get("target") != "mujoco":
         out["gazebo_sensors"] = preview["sensors"]
+        out["materials"] = _yaml_config(txt).get("materials")
     return variant_robot, out
+
+
+def _normal_export_params(pkg_dir, urdf_rel, params):
+    """:func:`_export_params` for the normal robot of a CAD package: the
+    joints.yaml built as the editor's rebuild builds it (:func:`_rebuild`)."""
+    from sw2robot.exporter import jointcfg
+    from sw2robot.exporter.pipeline import normal_output
+    from sw2robot.exporter.report import ignoring
+    from sw2robot.exporter.ros_export import _own_pkg_names
+    from sw2robot.exporter.state import GraphState
+
+    graph = GraphState.load(os.path.join(pkg_dir, "graph.json"))
+    stem = os.path.splitext(os.path.basename(urdf_rel))[0]
+    yml = os.path.join(pkg_dir, stem + ".joints.yaml")
+    config = jointcfg.load(yml) if os.path.exists(yml) else None
+    # the rebuild that made the served URDF already reported this build
+    with ignoring():
+        out = normal_output(graph, config,
+                            urdf_path=os.path.join(pkg_dir, urdf_rel),
+                            meshes_dir=os.path.join(pkg_dir, "meshes"),
+                            own_pkgs=_own_pkg_names(pkg_dir))
+    result = dict(params, urdf_text=out.urdf, mass_only=out.mass_only,
+                  loop_closures=out.closures)
+    if result.get("target") != "mujoco":
+        result["gazebo_sensors"] = out.sensors
+        if isinstance(config, dict):
+            result["materials"] = config.get("materials")
+    return result
 
 
 def _run_export(pkg_dir, robot_name, urdf_rel, params, gen):
@@ -5266,7 +5311,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 if err:
                     return self._send_json({"error": err[0]}, err[1])
                 try:
-                    robot_name, params = _variant_export_params(
+                    robot_name, params = _export_params(
                         cls.pkg_dir, cls.urdf_rel, cls.robot_name, params)
                 except _VariantExportError as e:
                     return self._send_json(
@@ -5302,7 +5347,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 if err:
                     return self._send_json({"error": err[0]}, err[1])
                 try:
-                    robot_name, params = _variant_export_params(
+                    robot_name, params = _export_params(
                         cls.pkg_dir, cls.urdf_rel, cls.robot_name, params)
                 except _VariantExportError as e:
                     return self._send_json(

@@ -87,3 +87,40 @@ def test_the_export_runs_its_dropped_geometry_check(tmp_path, capsys):
     capsys.readouterr()
     webserver._warn_dropped_geometry_on_export(str(pkg))
     assert "check skipped" not in capsys.readouterr().out
+
+
+def _glb_finish(files, link):
+    """``{glb file name: [(metallic, roughness), ...]}`` of ``link``'s
+    ``.glb`` meshes among ``(name, bytes)`` pairs (collision is ``.stl``)."""
+    from sw2robot.exporter.pbr import glb_materials
+    return {os.path.basename(n): [(m[2], m[3]) for m in glb_materials(data)]
+            for n, data in files if n.endswith(f"/{link}.glb")}
+
+
+def test_the_editor_export_applies_the_materials_the_cli_applies(tmp_path):
+    """The editor's ZIP left the joint config's ``materials:`` out: a glb
+    visual came out with the finish the CAD gave it, where ``build
+    --ros-pkg`` applied the override."""
+    import io
+    import zipfile
+
+    from sw2robot.editor import webserver
+    from sw2robot.exporter.export import build
+
+    pkg, yml = _package(tmp_path, materials={
+        "arm_1": {"metallic": 1.0, "roughness": 0.05}})
+    build(str(pkg), config_path=str(yml), check_geometry=False,
+          ros_pkg=True, visual_format="glb")
+    desc = tmp_path / "hook_robot_description"
+    cli = _glb_finish(
+        [(str(p.relative_to(tmp_path)), p.read_bytes())
+         for p in desc.rglob("*.glb")], "arm_1")
+    assert cli and all(f == [(1.0, 0.05)] for f in cli.values()), cli
+    rel = "urdf/hook_robot.urdf"
+    name, params = webserver._export_params(
+        str(pkg), rel, "hook_robot", {"target": "ros", "visual_fmt": "glb"})
+    _, data = webserver._export_target(
+        str(pkg), name, webserver._read_colors(str(pkg), rel), params)
+    z = zipfile.ZipFile(io.BytesIO(data))
+    assert _glb_finish([(n, z.read(n)) for n in z.namelist()],
+                       "arm_1") == cli
