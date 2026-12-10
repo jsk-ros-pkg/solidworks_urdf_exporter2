@@ -24,8 +24,11 @@ import xml.etree.ElementTree as ET
 from typing import Callable, Iterable, Optional
 
 
-class OutputInvalid(RuntimeError):
+class OutputInvalid(ValueError):
     """A URDF about to be written breaks a rule its consumers hold it to.
+
+    A ``ValueError``, like the other errors that stop a build over what the
+    package or its joint config asks for (``ConfigError``, ``VariantError``).
 
     Parameters
     ----------
