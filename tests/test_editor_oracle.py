@@ -24,7 +24,11 @@ the example, the seed, the edits so far, and the shortest edit list
 reproduces it.
 """
 
+import contextlib
+import io
+import os
 import shutil
+import subprocess
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -46,6 +50,11 @@ from test_config_invariants import (
 )
 
 MIRROR_PREFIX = "gen_"
+# urdfdom's parser (ROS's own URDF reader) and a ROS 2 install for xacro
+CHECK_URDF = shutil.which("check_urdf")
+ROS_SETUP = next((str(s) for s in sorted(Path("/opt/ros").glob(
+    "*/setup.bash")) if (s.parent / "bin" / "xacro").is_file()), None) \
+    if Path("/opt/ros").is_dir() else None
 SEEDS = (0, 1, 2, 3)
 N_EDITS = 8
 TOL = 1e-5
@@ -255,44 +264,91 @@ def _num(x):
     return None if x is None else float(x)
 
 
+def _value(ctx, lo, hi):
+    """A number for a field: mostly in ``[lo, hi]``, sometimes 0, a
+    negative one or a large one."""
+    kind = ctx.pick(("range", "range", "range", "zero", "negative", "large"))
+    if kind == "zero":
+        return 0.0
+    if kind == "negative":
+        return -round(float(ctx.rng.uniform(lo, hi)), 4)
+    if kind == "large":
+        return round(float(ctx.rng.uniform(1e3, 1e5)), 2)
+    return round(float(ctx.rng.uniform(lo, hi)), 4)
+
+
 def _plan_limits(ctx, model):
-    j, kind = _pick_joint(ctx, model, lambda j: j.type in ("revolute",
-                                                           "prismatic"))
+    j, kind = _pick_joint(ctx, model)
     if j is None:
         return None
+    shape = ctx.pick(("normal", "normal", "reversed", "equal", "zero",
+                      "continuous"))
     lo = round(float(ctx.rng.uniform(-1.5, -0.1)), 4)
     hi = round(float(ctx.rng.uniform(0.1, 1.5)), 4)
-    child = model.names[j.child]
+    if shape == "reversed":
+        lo, hi = hi, lo
+    elif shape == "equal":
+        hi = lo
+    elif shape == "zero":
+        lo = hi = 0.0
+    item = {"child": model.names[j.child], "lower": lo, "upper": hi}
+    if shape == "continuous":
+        item["continuous"] = True
 
-    def check(el, _m):
+    def check(el, m):
+        got = m.joints[j.ident]
+        if shape == "continuous":
+            assert got.type == "continuous", ("limits continuous", j.name)
+            return
         lim = el[j.ident].get("limit", {})
         assert (_num(lim.get("lower")), _num(lim.get("upper"))) == \
             pytest.approx((lo, hi)), ("limits", j.name, lim)
-    return Plan(f"limits {j.name} [{kind}] {lo} {hi}", "/api/set_limits",
-                {"limits": [{"child": child, "lower": lo, "upper": hi}]},
-                child, j.ident, check, kind)
+    return Plan(f"limits {j.name} [{kind}, {j.type}] {shape} {lo} {hi}",
+                "/api/set_limits", {"limits": [item]},
+                item["child"], j.ident, check, kind)
+
+
+# the editor's physics fields (selection.js), and the URDF element and
+# attribute each lands in
+PHYSICS = {
+    "effort": ("limit", "effort", 1, 9),
+    "velocity": ("limit", "velocity", 0.5, 5),
+    "damping": ("dynamics", "damping", 0.01, 0.5),
+    "friction": ("dynamics", "friction", 0.01, 0.5),
+    "soft_lower_limit": ("safety_controller", "soft_lower_limit", -1.5,
+                         -0.1),
+    "soft_upper_limit": ("safety_controller", "soft_upper_limit", 0.1, 1.5),
+    "k_position": ("safety_controller", "k_position", 1, 100),
+    "k_velocity": ("safety_controller", "k_velocity", 1, 100),
+    "cal_rising": ("calibration", "rising", -1, 1),
+    "cal_falling": ("calibration", "falling", -1, 1),
+}
 
 
 def _plan_physics(ctx, model):
-    j, kind = _pick_joint(ctx, model, lambda j: j.type in MOVABLE)
+    """Any subset of the physics fields, the others left blank (null), as
+    the panel sends them."""
+    j, kind = _pick_joint(ctx, model)
     if j is None:
         return None
-    effort = round(float(ctx.rng.uniform(1, 9)), 3)
-    velocity = round(float(ctx.rng.uniform(0.5, 5)), 3)
-    damping = round(float(ctx.rng.uniform(0.01, 0.5)), 3)
-    child = model.names[j.child]
+    item = {"child": model.names[j.child]}
+    for key, (_tag, _attr, lo, hi) in PHYSICS.items():
+        item[key] = _value(ctx, lo, hi) if ctx.rng.random() < 0.4 else None
 
     def check(el, _m):
         e = el[j.ident]
-        got = (_num(e.get("limit", {}).get("effort")),
-               _num(e.get("limit", {}).get("velocity")),
-               _num(e.get("dynamics", {}).get("damping")))
-        assert got == pytest.approx((effort, velocity, damping)), \
-            ("physics", j.name, e)
-    return Plan(f"physics {j.name} [{kind}]", "/api/set_physics",
-                {"physics": [{"child": child, "effort": effort,
-                              "velocity": velocity, "damping": damping}]},
-                child, j.ident, check, kind)
+        for key, (tag, attr, _lo, _hi) in PHYSICS.items():
+            want = item[key]
+            got = _num(e.get(tag, {}).get(attr))
+            if want is not None:
+                assert got == pytest.approx(want), ("physics", j.name, key,
+                                                    e)
+            elif tag != "limit":
+                assert got is None, ("physics blank", j.name, key, e)
+    given = sorted(k for k in PHYSICS if item[k] is not None)
+    return Plan(f"physics {j.name} [{kind}, {j.type}] {given}",
+                "/api/set_physics", {"physics": [item]},
+                item["child"], j.ident, check, kind)
 
 
 def _plan_flip(ctx, model):
@@ -309,16 +365,17 @@ def _plan_flip(ctx, model):
 
 def _plan_type(ctx, model):
     masters = {j.mimic[0] for j in model.joints.values() if j.mimic}
-    j, kind = _pick_joint(ctx, model, lambda j: j.type in ("revolute",
-                                                           "continuous")
-                          and j.mimic is None and j.name not in masters)
+    j, kind = _pick_joint(ctx, model, lambda j: j.mimic is None
+                          and j.name not in masters)
     if j is None:
         return None
-    new = "continuous" if j.type == "revolute" else "revolute"
+    new = ctx.pick(sorted({"revolute", "continuous", "prismatic", "fixed"}
+                          - {j.type}))
 
     def check(_el, m):
         assert m.joints[j.ident].type == new, ("type", j.name)
-    return Plan(f"type {j.name} [{kind}] {new}", "/api/set_types",
+    return Plan(f"type {j.name} [{kind}] {j.type} -> {new}",
+                "/api/set_types",
                 {"changes": [{"child": model.names[j.child], "type": new,
                               "name": j.name}]},
                 j.name, j.ident, check, kind)
@@ -340,7 +397,8 @@ def _plan_mimic(ctx, model):
                              key=lambda j: j.name))
     if master is None:
         return None
-    mult = round(float(ctx.rng.uniform(0.2, 1.5)), 3)
+    mult = ctx.pick((round(float(ctx.rng.uniform(0.2, 1.5)), 3), 0.0,
+                     -round(float(ctx.rng.uniform(0.2, 1.5)), 3)))
     off = round(float(ctx.rng.uniform(-0.2, 0.2)), 3)
     child = model.names[follower.child]
 
@@ -349,7 +407,7 @@ def _plan_mimic(ctx, model):
         assert got is not None, ("mimic", follower.name)
         assert got[0] == m.joints[master.ident].name
         assert got[1:] == pytest.approx((mult, off))
-    return Plan(f"mimic {follower.name} [{kind}] <- {master.name}",
+    return Plan(f"mimic {follower.name} [{kind}] <- {master.name} x{mult}",
                 "/api/set_mimic",
                 {"changes": [{"child": child, "master": master.name,
                               "multiplier": mult, "offset": off}]},
@@ -358,11 +416,13 @@ def _plan_mimic(ctx, model):
 
 def _plan_rename_joint(ctx, model):
     j, kind = _pick_joint(ctx, model)
-    new = f"joint_{ctx.seed}_{ctx.step}"
+    new = ctx.pick((f"joint_{ctx.seed}_{ctx.step}",) * 3
+                   + (ctx.pick(sorted(x.name for x in model.joints.values())),
+                      f"{ctx.step}bad name"))
 
     def check(_el, m):
         assert m.joints[j.ident].name == new, ("rename joint", j.name)
-    return Plan(f"rename joint {j.name} [{kind}]", "/api/rename",
+    return Plan(f"rename joint {j.name} [{kind}] -> {new}", "/api/rename",
                 {"kind": "joint", "old": j.name, "new": new},
                 j.name, j.ident, check, kind)
 
@@ -370,11 +430,14 @@ def _plan_rename_joint(ctx, model):
 def _plan_rename_link(ctx, model):
     j, kind = _pick_joint(ctx, model)
     key = j.child
-    new = f"link_{ctx.seed}_{ctx.step}"
+    new = ctx.pick((f"link_{ctx.seed}_{ctx.step}",) * 3
+                   + (ctx.pick(sorted(model.names.values())),
+                      f"{ctx.step}bad name"))
 
     def check(_el, m):
         assert m.names[key] == new, ("rename link", key)
-    return Plan(f"rename link {model.names[key]} [{kind}]", "/api/rename",
+    return Plan(f"rename link {model.names[key]} [{kind}] -> {new}",
+                "/api/rename",
                 {"kind": "link", "old": model.names[key], "new": new},
                 model.names[key], j.ident, check, kind)
 
@@ -385,7 +448,7 @@ def _plan_mass(ctx, model):
     if j is None:
         return None
     key = j.child
-    mass = round(float(ctx.rng.uniform(0.05, 2.0)), 4)
+    mass = _value(ctx, 0.05, 2.0)
 
     def check(_el, m):
         assert m.inertials[key][0] == pytest.approx(mass, rel=1e-6), \
@@ -397,6 +460,93 @@ def _plan_mass(ctx, model):
 
 PLANS = (_plan_limits, _plan_physics, _plan_flip, _plan_type, _plan_mimic,
          _plan_rename_joint, _plan_rename_link, _plan_mass)
+
+
+# --------------------------------------------------------------- acceptance
+def _rejection(urdf):
+    """What urdfdom's ``check_urdf`` says against ``urdf``, or None when it
+    accepts it (or is not installed: see
+    :func:`test_urdf_acceptance_tools_are_installed`).
+
+    Parameters
+    ----------
+    urdf : pathlib.Path
+
+    Returns
+    -------
+    str or None
+    """
+    if CHECK_URDF is None:
+        return None
+    run = subprocess.run([CHECK_URDF, str(urdf)], capture_output=True,
+                         text=True, timeout=60)
+    if run.returncode == 0:
+        return None
+    return (run.stderr or run.stdout).strip().splitlines()[0]
+
+
+def _xacro(top, prefix, pkg_name):
+    """``top`` expanded by ROS 2's xacro, ``$(find pkg_name)`` resolving
+    through an ament index made at ``prefix``; None without ROS 2."""
+    if ROS_SETUP is None:
+        return None
+    index = prefix / "share" / "ament_index" / "resource_index" / "packages"
+    index.mkdir(parents=True, exist_ok=True)
+    (index / pkg_name).touch()
+    link = prefix / "share" / pkg_name
+    if not link.exists():
+        link.symlink_to(top.parent.parent)
+    env = {**os.environ, "SETUP": ROS_SETUP, "PREFIX": str(prefix),
+           "TOP": str(top)}
+    run = subprocess.run(
+        ["bash", "-c", 'source "$SETUP" && '
+                       'AMENT_PREFIX_PATH="$PREFIX:$AMENT_PREFIX_PATH" '
+                       'xacro "$TOP"'],
+        capture_output=True, text=True, env=env, timeout=120)
+    assert run.returncode == 0, ("xacro", top.name, run.stderr[-2000:])
+    return run.stdout
+
+
+def _ros_rejections(pkg, out):
+    """Build the ROS 1 and ROS 2 packages of ``pkg`` into ``out`` and pass
+    every URDF in them, and the ROS 2 control xacro expanded, to
+    ``check_urdf``.
+
+    Returns
+    -------
+    list of tuple
+        ``[(file, what check_urdf said)]`` of the rejected ones.
+    """
+    from sw2robot.exporter.ros_export import build_ros_description
+
+    bad = []
+    for version in (1, 2):
+        with contextlib.redirect_stdout(io.StringIO()):
+            files = dict(build_ros_description(
+                str(pkg), pkg.name, ros_version=version,
+                ctx_fmt=(("visual", "stl"), ("collision", "stl"))))
+        root = out / f"ros{version}"
+        for arc, data in files.items():
+            path = root / arc
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data if isinstance(data, bytes)
+                             else data.encode("utf-8"))
+            if arc.endswith(".urdf"):
+                why = _rejection(path)
+                if why is not None:
+                    bad.append((f"ros{version}/{arc}", why))
+        for arc in files:
+            if version == 2 and arc.endswith("_control.urdf.xacro"):
+                top = root / arc
+                text = _xacro(top, out / "prefix", arc.split("/")[0])
+                if text is None:
+                    continue
+                expanded = root / (arc + ".expanded.urdf")
+                expanded.write_text(text, encoding="utf-8")
+                why = _rejection(expanded)
+                if why is not None:
+                    bad.append((f"ros2/{arc} (xacro)", why))
+    return bad
 
 
 # ------------------------------------------------------------------- oracle
@@ -442,6 +592,10 @@ def _run(ctx, plan):
             raise AssertionError(
                 f"{plan.label}: answered applied ({reply}) but the {what} "
                 f"URDF does not have it: {e!r}") from e
+    for what, urdf in (("served", served), ("rebuilt", rebuilt)):
+        why = _rejection(urdf)
+        assert why is None, (plan.label, f"check_urdf rejects the {what} "
+                             f"URDF", why)
     diff = _same_elements(_elements(served), _elements(rebuilt))
     assert diff is None, (plan.label, "served != rebuilt", diff)
     ms, mr = _model(served), _model(rebuilt)
@@ -484,6 +638,17 @@ def _session(pkg, work, seed, plans=None):
                 done.append((plan, "FAILED"))
                 raise _Failure(done, e) from e
     return done
+
+
+def _assert_ros_accepted(pkg, work, labels):
+    """The ROS packages of ``pkg`` (after the edits ``labels``) pass
+    ``check_urdf``."""
+    out = work / "ros"
+    if out.exists():
+        shutil.rmtree(out)
+    bad = _ros_rejections(pkg, out)
+    assert not bad, (f"after the edits {labels}: check_urdf rejects the "
+                     f"ROS package", bad)
 
 
 class _Failure(Exception):
@@ -538,7 +703,19 @@ def test_applied_edits_survive_a_rebuild(mirrored, start, tmp_path, seed):
             f"minimal ({len(small)} of {len(labels)}): "
             f"{[(p.path, p.body) for p in small]}\n"
             f"{f.error}", pytrace=False)
-    assert done
+    _assert_ros_accepted(start, tmp_path, [p.label for p, _o in done])
+
+
+def test_urdf_acceptance_tools_are_installed():
+    """The acceptance checks above need urdfdom's ``check_urdf`` (and ROS
+    2's xacro for the control xacro); without them they pass silently, so
+    say so here."""
+    if CHECK_URDF is None:
+        pytest.skip("check_urdf (urdfdom) is not installed: URDF "
+                    "acceptance not checked")
+    if ROS_SETUP is None:
+        pytest.skip("no ROS 2 with xacro under /opt/ros: the control "
+                    "xacro is not expanded")
 
 
 def test_every_example_gets_generated_joints(mirrored):
