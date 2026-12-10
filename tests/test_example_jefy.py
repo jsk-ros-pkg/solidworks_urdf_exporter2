@@ -158,6 +158,33 @@ def test_sensors_move_onto_the_variant_link(sensor_packages):
                                    atol=1e-7)
 
 
+def test_sensors_named_by_key_of_a_renamed_link_move_alike(sensor_packages,
+                                                            tmp_path):
+    """A sensor's ``link`` may be the link's key even when ``link_names:``
+    renames it; the variant then moves it exactly as when it is named by
+    its URDF name (the foot's rename touches no variant link name)."""
+    import yaml
+
+    from sw2robot.exporter.export import build
+
+    pkg = tmp_path / "jefy"
+    shutil.copytree(EXAMPLE, pkg, ignore=shutil.ignore_patterns("cad"))
+    config = pkg / "jefy.joints.yaml"
+    cfg = yaml.safe_load(config.read_text(encoding="utf-8"))
+    cfg.setdefault("link_names", {})[FOOT] = "left_foot_renamed"
+    cfg["gazebo_sensors"] = [*SENSORS, BODY_CONTACT]
+    config.write_text(yaml.safe_dump(cfg, sort_keys=False), encoding="utf-8")
+    build(str(pkg), config_path=str(config), check_geometry=False,
+          ros_pkg=True, ros_version=2, variant="modules")
+    _, renamed = _package(tmp_path, "jefy_modules")
+    _, plain = _package(sensor_packages, "jefy_modules")
+    assert sorted(renamed) == sorted(plain)
+    for name, (link, sensor) in plain.items():
+        assert renamed[name][0] == link, name
+        np.testing.assert_allclose(_pose(renamed[name][1]), _pose(sensor),
+                                   atol=1e-9, err_msg=name)
+
+
 def test_sensor_frame_links_hang_from_the_right_link(sensor_packages):
     normal, _ = _package(sensor_packages, "jefy")
     modules, _ = _package(sensor_packages, "jefy_modules")

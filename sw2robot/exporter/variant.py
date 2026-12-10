@@ -1888,7 +1888,8 @@ def variant_gz_sensors(entries, normal, expanded, plan, model,
     if not entries:
         return []
     normal_index = model_index(normal, link_overrides)
-    source = {v: k for k, v in normal_index.outputs().items()}
+    # {URDF name of the normal build: link key}
+    source = normal_index.outputs()
     variant_names = emitted_link_names(model, link_overrides)
     normal_comps = {c.link_name: c for c in normal.components}
     normal_frames = link_frames(normal)
