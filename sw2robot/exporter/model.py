@@ -4041,7 +4041,9 @@ def _auto_loop_mimic(comps, adjacency, parent_of, edge_info, base):
                      if h is not driver and h["tedge"] is not None]
         step = np.radians(0.5)
         d0, d1, dm1 = solve(0.0), solve(step), solve(-step)
-        if d0 is None or d1 is None or not followers:
+        # one side may bind within a step (saved at a toggle); the other
+        # side still drives it
+        if d0 is None or (d1 is None and dm1 is None) or not followers:
             continue
 
         def frate(da, db):
@@ -4052,8 +4054,7 @@ def _auto_loop_mimic(comps, adjacency, parent_of, edge_info, base):
         # driver gets a real, drivable limit and the coupling fit stays accurate
         # driver arc and its home gearing, read both ways from the home pose:
         # which way is "+" follows the reported sign of a hinge axis
-        home_rate = max(frate(d1, d0),
-                        frate(dm1, d0) if dm1 is not None else 0.0)
+        home_rate = max(frate(d, d0) for d in (d1, dm1) if d is not None)
         rate_cap = max(4.0 * home_rate, 3.0)
 
         def reach(direction):
@@ -4068,16 +4069,18 @@ def _auto_loop_mimic(comps, adjacency, parent_of, edge_info, base):
         hi_phi, lo_phi = reach(+1), reach(-1)
         # One toggle can be far (the input rocker can swing most of a turn the
         # "long way", which collisions we don't model would block anyway, and
-        # over which the linear/cubic coupling is meaningless).  Take the NEAREST
-        # toggle on either side and use it symmetrically: a safe arc that clears
-        # both locks and keeps the coupling fit accurate.
-        # also cap at 60 deg: a change-point linkage (parallelogram) keeps one
-        # clean assembly branch only over a limited swing before the circle
-        # solve flips to the other branch and the fit would be corrupted; 60 deg
-        # is a safe, well-conditioned default (a CAD limit-mate can widen it)
-        tight = min(hi_phi, -lo_phi, np.radians(60.0))
-        tight -= min(np.radians(3.0), 0.08 * tight)    # margin off the toggle
-        if tight < np.radians(1):
+        # over which the linear/cubic coupling is meaningless), so each side is
+        # capped at 60 deg: a change-point linkage (parallelogram) keeps one
+        # clean assembly branch only over a limited swing, and 60 deg is a
+        # safe, well-conditioned default (a CAD limit-mate can widen it).
+        # Each side keeps its own extent: a linkage saved close to one toggle
+        # still swings the other way, and cutting that side down to the near
+        # toggle would leave no arc and the loop uncoupled.
+        def side(extent):
+            extent = min(extent, np.radians(60.0))
+            return extent - min(np.radians(3.0), 0.08 * extent)  # off the toggle
+        hi_phi, lo_phi = side(hi_phi), -side(-lo_phi)
+        if hi_phi - lo_phi < np.radians(1):
             continue                       # locked / degenerate -- not drivable
 
         mname = (f"{link_of[driver['tedge'][1]]}__"
@@ -4086,7 +4089,7 @@ def _auto_loop_mimic(comps, adjacency, parent_of, edge_info, base):
         # driver value q = sdrv * dphi.  Intersect the linkage arc with any
         # existing range (a SolidWorks limit-mate servo stop) so a real, tighter
         # CAD limit still wins.
-        geo_lo, geo_hi = -tight, tight
+        geo_lo, geo_hi = sorted((sdrv * lo_phi, sdrv * hi_phi))
         d_lo = geo_lo if di.get("lower") is None else max(geo_lo, di["lower"])
         d_hi = geo_hi if di.get("upper") is None else min(geo_hi, di["upper"])
         if d_hi - d_lo < np.radians(1):      # CAD limit disjoint -- keep linkage

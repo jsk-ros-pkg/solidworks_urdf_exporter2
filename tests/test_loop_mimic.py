@@ -475,3 +475,21 @@ def test_four_bar_coupling_ignores_the_reported_axis_signs():
         assert set(got) == set(want)
         for name in want:
             assert got[name][:2] == want[name][:2], (flip, name, got, want)
+
+
+def test_four_bar_saved_next_to_a_toggle_is_still_coupled():
+    # the coupler and output stand 0.1 off collinear, so the driver binds a
+    # degree or so one way but swings freely the other; the loop must still
+    # get its driver and two mimic followers, over the side that is free
+    a, d = np.array([0.0, 0.0]), np.array([2.0, 0.0])
+    b = np.array([np.cos(np.radians(60)), np.sin(np.radians(60))])
+    u = (b - d) / np.linalg.norm(b - d)
+    c = d + 1.2 * u + 0.1 * np.array([-u[1], u[0]])
+    model = build_model(_four_bar((*a, 0), (*b, 0), (*c, 0), (*d, 0)))
+    revs = [j for j in model.joints if j.jtype == "revolute"]
+    mimics = [j for j in revs if j.mimic]
+    assert len(mimics) == 2, [(j.name, j.mimic) for j in revs]
+    driver = next(j for j in revs if not j.mimic)
+    sign = 1.0 if driver.axis[2] > 0 else -1.0          # value about +Z
+    lo, hi = sorted((sign * driver.lower, sign * driver.upper))
+    assert lo < np.radians(-30) and 0.0 <= hi < np.radians(5), (lo, hi)
