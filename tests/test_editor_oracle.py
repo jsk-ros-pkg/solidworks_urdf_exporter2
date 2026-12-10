@@ -686,14 +686,17 @@ def _plan_mass_reviewed(ctx, model):
     if key is None:
         return None
     name = model.names[key]
+    held = {}  # the plan: a replay runs it in another session (ctx)
 
     def check(_link, urdf, _m):
-        row, gate = _shown(ctx, urdf, name)
+        row, gate = _shown(held["plan"].extra["ctx"], urdf, name)
         assert row is not None, ("mass reviewed", name, "not in the panel")
         assert row["reviewed"], ("mass reviewed", name, "not shown", row)
-    return _link_plan(f"mass reviewed {name} [{kind}]",
+    plan = _link_plan(f"mass reviewed {name} [{kind}]",
                       "/api/set_mass_reviewed",
                       {"link": name, "reviewed": True}, key, kind, check)
+    held["plan"] = plan
+    return plan
 
 
 def _plan_joint_reviewed(ctx, model):
@@ -703,15 +706,18 @@ def _plan_joint_reviewed(ctx, model):
     if key is None:
         return None
     name = model.names[key]
+    held = {}  # the plan: a replay runs it in another session (ctx)
 
     def check(_link, urdf, _m):
-        row, _gate = _shown(ctx, urdf, name)
+        row, _gate = _shown(held["plan"].extra["ctx"], urdf, name)
         assert row is not None, ("joint reviewed", name, "not in the panel")
         assert row["joint_reviewed"] and not row["joint_attention"], \
             ("joint reviewed", name, "not shown", row)
-    return _link_plan(f"joint reviewed {name} [{kind}]",
+    plan = _link_plan(f"joint reviewed {name} [{kind}]",
                       "/api/set_joint_reviewed",
                       {"link": name, "reviewed": True}, key, kind, check)
+    held["plan"] = plan
+    return plan
 
 
 LINK_PLANS = (_plan_colour, _plan_frame_only, _plan_mass_only, _plan_port,
@@ -857,6 +863,7 @@ def _run(ctx, plan):
             break
         try:
             plan.extra["urdf"] = urdf
+            plan.extra["ctx"] = ctx
             plan.check(_elements(urdf), _model(urdf))
         except (AssertionError, KeyError) as e:
             raise AssertionError(
