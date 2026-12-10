@@ -1748,6 +1748,52 @@ def settle_parts(graph, comps, adjacency, config, sw2, weld):
     return comps, cad_names
 
 
+def settled_mate_graph(graph, config, sw2, policy, exclude, **from_graph_args):
+    """The parts and mates a joint tree is made from, as ``config`` sets them.
+
+    :func:`from_graph` with the config's limit mates (`use_limit_joints:`),
+    fastener rule (`fastener:` / `not_fastener:` / `weld_fasteners:`, which
+    also decides which small bosses may be bearings) and `hidden_mass:`, then
+    :func:`settle_parts`.  The build and the editor's coupling detection both
+    ask here, so that the editor never finds a joint the build does not make.
+
+    Parameters
+    ----------
+    graph : GraphState
+    config : dict or None
+        The joint config.
+    sw2 : SW2URDFSource
+        What :func:`sw2urdf_source` gives for the two.
+    policy : RepresentationPolicy
+        Which sub-assemblies are kept whole.
+    exclude : list of str
+        The parts to leave out.
+    **from_graph_args
+        Passed on to :func:`from_graph`.
+
+    Returns
+    -------
+    tuple
+        The components, the adjacency, the ground, the names a joint config
+        may use for a part, and the limit mates on excluded parts that
+        nothing holds (for :func:`attach_base_held_limits`).
+    """
+    weld = True if config is None else config.get("weld_fasteners", True)
+    base_held = []
+    comps, adjacency, ground = from_graph(
+        graph, exclude=exclude, policy=policy,
+        use_limit_joints=policy.use_limit_joints, fasteners=policy.fasteners,
+        weld_fasteners=weld,
+        hidden_mass=config is None or config.get("hidden_mass", True),
+        base_held_out=base_held,
+        hidden_links=(frozenset(sw2.cfg["links"]) if sw2.cfg
+                      else frozenset()),
+        **from_graph_args)
+    comps, cad_names = settle_parts(graph, comps, adjacency, config, sw2,
+                                    weld)
+    return comps, adjacency, ground, cad_names, base_held
+
+
 def build_model(graph, robot_name=None, base_hint=None, config=None,
                 exclude=None, meshes_dir=None, variant_modes=None,
                 plane_config=None, variant_source=False, problems=None):
@@ -1784,28 +1830,18 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
     sw2cfg = sw2.cfg
     policy = representation_policy(graph, config, variant_modes, sw2.hold)
 
-    # the policy's limit mates (`use_limit_joints:`) and fastener rule (which
-    # also decides which small bosses may be bearings) shape the mate graph
-    weld = True if config is None else config.get("weld_fasteners", True)
-    base_held = []         # limit mates on excluded parts that nothing holds
     # without joint rows or an SW2URDF tree the tree is automatic: a limit
     # carried from an excluded part must fit the joint the mates make
     automatic_tree = not joints_section(config) and sw2cfg is None
     excluded = []      # instance paths ``exclude`` removed
     excluded_keys = []  # and their link keys
     hidden_dropped = []  # instance paths of the hidden parts it drops
-    comps, adjacency, ground = from_graph(
-        graph, exclude=exclude, policy=policy,
-        use_limit_joints=policy.use_limit_joints, fasteners=policy.fasteners,
-        weld_fasteners=weld,
+    comps, adjacency, ground, cad_names, base_held = settled_mate_graph(
+        graph, config, sw2, policy, exclude,
         pkg_dir=os.path.dirname(meshes_dir) if meshes_dir else None,
-        hidden_mass=config is None or config.get("hidden_mass", True),
-        base_held_out=base_held, check_carried=automatic_tree,
+        check_carried=automatic_tree,
         excluded_out=excluded, excluded_keys_out=excluded_keys,
-        hidden_out=hidden_dropped,
-        hidden_links=frozenset(sw2cfg["links"]) if sw2cfg else frozenset())
-    comps, cad_names = settle_parts(graph, comps, adjacency, config, sw2,
-                                    weld)
+        hidden_out=hidden_dropped)
     if config:
         check_pattern_refs(config, comps, excluded + excluded_keys,
                            cad_names, expand=variant_modes is None)
