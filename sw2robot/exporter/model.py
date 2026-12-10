@@ -6773,7 +6773,58 @@ def resolve_mimic_masters(joints, joint_names=None, index=None):
               f"names no joint of this model ({why}); its <mimic> points at "
               f"a missing joint and simulators will refuse the model -- fix "
               f"the mimic's `joint:` in the joint config")
+    _drop_mimic_cycles(joints)
     return dangling
+
+
+def _drop_mimic_cycles(joints):
+    """Report and drop every mimic on a cycle of mimic masters.
+
+    A joint that mimics itself, or a ring of joints each mimicking the next,
+    has no joint that moves on its own to follow; the editor refuses a joint
+    mimicking itself (``editor.core.set_mimic``).  Each joint on such a ring
+    is reported and its ``mimic`` dropped, so every one moves on its own.
+    A chain that ends in a free joint is left alone.
+
+    Parameters
+    ----------
+    joints : list of Joint
+        The model's joints, mimic masters already resolved to joint ids.
+
+    Returns
+    -------
+    list of list of str
+        The joint ids of each ring dropped, in mimic order.
+    """
+    master_of = {}
+    for j in joints:
+        mimic = getattr(j, "mimic", None)
+        if mimic and mimic.get("joint"):
+            master_of[j.name] = str(mimic["joint"])
+    by_id = {j.name: j for j in joints}
+    rings = []
+    done = set()
+    for start in master_of:
+        path = []
+        on_path = {}
+        cur = start
+        while cur in master_of and cur not in done and cur not in on_path:
+            on_path[cur] = len(path)
+            path.append(cur)
+            cur = master_of[cur]
+        if cur in on_path:
+            rings.append(path[on_path[cur]:])
+        done.update(path)
+    for ring in rings:
+        loop = " -> ".join([*ring, ring[0]])
+        print(f"      !!! WARN: mimic masters form a cycle ({loop}); no joint "
+              f"on it moves on its own, so the <mimic> of "
+              f"{', '.join(repr(r) for r in ring)} is dropped -- name a "
+              f"joint off the cycle in the mimic's `joint:` in the joint "
+              f"config")
+        for jid in ring:
+            by_id[jid].mimic = None
+    return rings
 
 
 def _config_link_index(comps, config, base_link, root_link_name):
