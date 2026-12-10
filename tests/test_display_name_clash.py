@@ -93,3 +93,21 @@ def test_an_asked_name_wins_over_a_parts_own_name(pkg):
                      text)
     assert re.search(r'<link name="shin_1_2">\s*<!-- sw2robot key="shin_1"',
                      text)
+
+
+def test_a_name_asked_for_twice_is_named_before_what_it_leads_to(pkg):
+    """The clash leaves the mirror_limbs root (the renamed link's name)
+    naming nothing, so the limb is not made and an entry on its copy names
+    nothing too: the build stops on the clash, not on that entry."""
+    pkg, cfg = pkg
+    cfg = yaml.safe_load(yaml.safe_dump(cfg))
+    cfg["mirror_limbs"] = [{"root": "front_left_thigh", "plane": "xz",
+                            "prefix": "m_"}]
+    cfg["densities"] = {"m_thigh_1": 1000.0}
+    _build(pkg, cfg)                           # builds before the clash
+    cfg["link_names"]["thigh_2"] = "front_left_thigh_x"
+    cfg["link_names"]["thigh_1"] = "front_left_thigh_x"
+    with pytest.raises(ConfigError, match=r"link name 'front_left_thigh_x' "
+                                          r"is asked for link 'thigh_1' and "
+                                          r"link 'thigh_2'"):
+        _build(pkg, cfg)

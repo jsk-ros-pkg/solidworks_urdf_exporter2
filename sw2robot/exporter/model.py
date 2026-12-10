@@ -8066,6 +8066,13 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
     # a frame-only tick set on a generated link behaves exactly as it does on an
     # extracted one.  (It used to run in export.build(), after the overrides had
     # already been applied, where those edits were accepted and silently lost.)
+    if config and config.get("link_names"):
+        from .names import emitted_names
+
+        # two links asked for one name: refuse it now, before a mirror_limbs
+        # entry or a per-link entry that names one of them stops on what the
+        # clash led to (the URDF writer checks again with every link)
+        emitted_names(model, [], config["link_names"], {})
     not_generated = []
     if config and config.get("mirror_limbs"):
         from .limb_mirror import mirror_limbs, print_limb_report
