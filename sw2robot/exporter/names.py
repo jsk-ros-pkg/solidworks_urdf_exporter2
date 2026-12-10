@@ -428,7 +428,6 @@ def package_names(yml_txt, pkg_dir=None, urdf_rel=None):
                         served_urdf_path(pkg_dir, urdf_rel))
 
 
-
 def joint_ids_by_child(pkg_dir, urdf_rel, yml_txt):
     """``{URDF child link: joint key}`` for each joint of a served URDF.
 
