@@ -26,8 +26,9 @@ as well.  The checks hold for every combination:
   (model._finalize_tree composes them onto the base part's frame).
 * Every build passes urdfdom's ``check_urdf``, when installed.
 
-A failure prints the example, the seed and the smallest set of added
-settings (``configgen.shrink``) that still fails, as joints.yaml.
+A failure prints the example, the seed, the smallest set of features that
+still fails (``configgen.shrink``; each feature draws from its own random
+stream, so dropping one leaves the others as they were) and its joints.yaml.
 
 The first ``CI_SEEDS`` seeds run by default; the rest carry the ``slow``
 mark (``pytest -m slow tests/test_config_combinations.py``).
@@ -78,56 +79,59 @@ def _build(pkg, cfg, variant=None, name="gen"):
     return G.canonical(urdf), urdf
 
 
-def _report(what, ex_name, seed, cfg, problems, variant=None):
+def _report(what, ex_name, seed, gen, problems, variant=None):
     lines = [f"{what}: example {ex_name}, seed {seed}"
              + (f", variant {variant!r}" if variant else ""),
+             f"smallest failing features: {gen.describe()}",
              *problems[:12]]
     if len(problems) > 12:
         lines.append(f"... ({len(problems) - 12} more)")
-    lines += ["smallest joints.yaml that still fails:", G.dump(cfg)]
+    lines += ["joints.yaml:", G.dump(gen.cfg)]
     return "\n".join(lines)
 
 
-def _shrunk(base_cfg, cfg, problems_of):
-    """The smallest additions to ``base_cfg`` for which ``problems_of``
-    still reports a problem; returns ``(cfg, problems)``."""
-    items = G.atoms(base_cfg, cfg)
-
-    def fails(trial):
-        try:
-            return bool(problems_of(G.apply_atoms(base_cfg, trial)))
-        except Exception:
-            return False
-
-    items = G.shrink(items, fails)
-    small = G.apply_atoms(base_cfg, items)
-    return small, problems_of(small)
-
-
-def _check(what, example, seed, cfg, problems_of, variant=None):
-    pkg, base_cfg, _baseline, _subs = example
+def _problems(problems_of, gen):
     try:
-        problems = problems_of(cfg)
+        return problems_of(gen)
     except Exception as e:      # a generated config only names what exists
-        problems = [f"build failed: {e!r}"]
-    if problems:
-        small, small_problems = _shrunk(base_cfg, cfg, problems_of)
-        pytest.fail(_report(what, pkg.name, seed, small,
-                            small_problems or problems, variant))
+        return [f"build failed: {e!r}"]
+
+
+def _check(what, example, seed, features, problems_of, variant=None):
+    """Fail with the smallest subset of ``features`` that still fails.
+
+    ``problems_of(gen)`` lists what is wrong with the build of the
+    :class:`configgen.Generated` ``gen``.
+    """
+    pkg, cfg, baseline, _subs = example
+
+    def make(fs):
+        return G.generate(cfg, baseline, seed, features=fs)
+
+    problems = _problems(problems_of, make(features))
+    if not problems:
+        return
+    small = G.shrink(features, lambda fs: bool(_problems(problems_of,
+                                                         make(fs))))
+    gen = make(small)
+    pytest.fail(_report(what, pkg.name, seed, gen,
+                        _problems(problems_of, gen) or problems, variant))
+
+
+def _features(seed, pool, p=0.5):
+    rng = np.random.default_rng([seed, 99])
+    return [f for f in pool if rng.random() < p], rng
 
 
 # ----------------------------------------------------------------- oracles
 def test_renames_only_rename(example, seed):
-    pkg, cfg, baseline, _subs = example
-    rng = np.random.default_rng(seed)
-    gen = G.generate(cfg, baseline, seed,
-                     features=[f for f in ("mimic", "mirror", "frame")
-                               if rng.random() < 0.5])
+    pkg, cfg, _baseline, _subs = example
+    features, rng = _features(seed, ("mimic", "mirror", "frame"))
     variant = _variant(cfg, rng)
 
-    def problems_of(a_cfg):
-        a, _ = _build(pkg, a_cfg, variant, name="a")
-        b_cfg = copy.deepcopy(a_cfg)
+    def problems_of(gen):
+        a, _ = _build(pkg, gen.cfg, variant, name="a")
+        b_cfg = copy.deepcopy(gen.cfg)
         links, joints = G.add_rename(b_cfg, a, np.random.default_rng(seed),
                                      f"s{seed}")
         b, _ = _build(pkg, b_cfg, variant, name="b")
@@ -138,48 +142,42 @@ def test_renames_only_rename(example, seed):
                 for k, n in joints.items() if b.joints[k].name != n]
         return out
 
-    _check("renames changed more than names", example, seed, gen.cfg,
+    _check("renames changed more than names", example, seed, features,
            problems_of, variant)
 
 
 def test_order_does_not_matter(example, seed):
-    pkg, cfg, baseline, _subs = example
-    rng = np.random.default_rng(seed)
-    gen = G.generate(cfg, baseline, seed,
-                     features=[f for f in ("rename", "mimic", "mirror",
-                                           "frame") if rng.random() < 0.5])
+    pkg, cfg, _baseline, _subs = example
+    features, rng = _features(seed, ("rename", "mimic", "mirror", "frame"))
     variant = _variant(cfg, rng)
 
-    def problems_of(a_cfg):
-        a, _ = _build(pkg, a_cfg, variant, name="a")
-        shuffled = G.shuffle(a_cfg, np.random.default_rng(seed))
+    def problems_of(gen):
+        a, _ = _build(pkg, gen.cfg, variant, name="a")
+        shuffled = G.shuffle(gen.cfg, np.random.default_rng(seed))
         b, _ = _build(pkg, shuffled, variant, name="b")
         return G.differences(a, b, atol=ATOL, names=True)
 
     _check("the same settings in another order built differently", example,
-           seed, gen.cfg, problems_of, variant)
+           seed, features, problems_of, variant)
 
 
 def test_variant_collapsing_nothing_is_the_normal_build(example, seed):
-    pkg, cfg, baseline, subs = example
+    pkg, _cfg, _baseline, subs = example
     if subs:
         pytest.skip("the model has CAD sub-assemblies for a variant to "
                     "collapse")
-    rng = np.random.default_rng(seed)
-    gen = G.generate(cfg, baseline, seed,
-                     features=[f for f in ("rename", "mimic", "mirror",
-                                           "frame") if rng.random() < 0.5])
+    features, rng = _features(seed, ("rename", "mimic", "mirror", "frame"))
     mode = str(rng.choice(["auto", "expand", "no_expand"]))
 
-    def problems_of(a_cfg):
-        a, _ = _build(pkg, a_cfg, name="a")
-        v_cfg = copy.deepcopy(a_cfg)
+    def problems_of(gen):
+        a, _ = _build(pkg, gen.cfg, name="a")
+        v_cfg = copy.deepcopy(gen.cfg)
         v_cfg.setdefault("variants", {})["probe"] = {"default": mode}
         b, _ = _build(pkg, v_cfg, variant="probe", name="b")
         return G.differences(a, b, atol=ATOL, names=True)
 
     _check(f"a variant (default {mode}) of a model without sub-assemblies "
-           "differs from the normal build", example, seed, gen.cfg,
+           "differs from the normal build", example, seed, features,
            problems_of)
 
 
@@ -193,31 +191,30 @@ def _mimic_problems(gen, a):
     return []
 
 
-def _subtree(a, root):
-    children = {}
-    for k, j in a.joints.items():
-        children.setdefault(j.parent, []).append(k)
-    out, todo = [], [root]
-    while todo:
-        k = todo.pop()
-        out.append(k)
-        todo += children.get(k, [])
-    return out
-
-
 def _mirror_problems(gen, a, rng):
-    spec = gen.mirror
+    """``gen.mirror``'s limb in ``a`` against its source limb.
+
+    The joints above the limb stay at 0: the copy hangs off the source's
+    own parent, so only the limb's own joints, driven alike on both sides,
+    give a mirror pose (limb_mirror.py module docstring).
+    """
+    spec = gen.mirror["spec"]
     signs = {"xz": (1, -1, 1), "yz": (-1, 1, 1), "xy": (1, 1, -1)}[
         spec["plane"]]
     M = np.diag([*signs, 1.0])
-    links = _subtree(a, spec["root"])
-    pairs = {k: spec["prefix"] + k for k in links}
-    out = [f"mirrored link {m!r} (of {k!r}) is missing"
-           for k, m in pairs.items() if m not in a.links]
+    by_name = {link.name: k for k, link in a.links.items()}
+    out = [f"mirrored link {n!r} (of {k!r}) is missing; links: "
+           f"{sorted(by_name)}"
+           for k, n in gen.mirror["links"].items() if n not in by_name]
     if out:
         return out
+    pairs = {k: by_name[n] for k, n in gen.mirror["links"].items()}
     for k, m in pairs.items():
         src, dst = a.joints[k], a.joints[m]
+        if dst.name != gen.mirror["joints"][k]:
+            out.append(f"joint into mirrored link {a.links[m].name!r} is "
+                       f"named {dst.name!r}, not "
+                       f"{gen.mirror['joints'][k]!r}")
         if (src.type, src.limit) != (dst.type, dst.limit):
             out.append(f"joint into {m!r}: {dst.type} {dst.limit}, its "
                        f"source {k!r}: {src.type} {src.limit}")
@@ -228,29 +225,29 @@ def _mirror_problems(gen, a, rng):
                        f"{ia and ia[1]}")
     for trial in range(3):
         q = G.random_q(a, rng) if trial else {}
-        q.update({pairs[k]: v for k, v in q.items() if k in pairs})
+        q = {k: v for k, v in q.items() if k in pairs}
+        q.update({pairs[k]: v for k, v in q.items()})
         place = G.placements(a, q)
         T = G.poses(a, q)
         for k, m in pairs.items():
             for what in ("visuals", "collisions"):
                 for i, (s, d) in enumerate(zip(place[k][what],
                                                place[m][what])):
-                    want = M @ s @ M
-                    if not np.allclose(d, want, atol=ATOL):
+                    if not np.allclose(d, M @ s @ M, atol=ATOL):
                         out.append(f"q={q}: {what}[{i}] of {m!r} is not the "
                                    f"reflection of {k!r}'s")
             if a.links[k].inertial is not None:
                 cs = place[k]["inertial"][:3, 3]
                 cd = place[m]["inertial"][:3, 3]
                 if not np.allclose(cd, M[:3, :3] @ cs, atol=ATOL):
-                    out.append(f"COM of {m!r} {cd} is not the reflection "
-                               f"of {k!r}'s {cs}")
+                    out.append(f"q={q}: COM of {m!r} {cd} is not the "
+                               f"reflection of {k!r}'s {cs}")
                 Is = G.world_inertia(a, k, T[k])
                 Id = G.world_inertia(a, m, T[m])
                 if not np.allclose(Id, M[:3, :3] @ Is @ M[:3, :3],
                                    atol=ATOL):
-                    out.append(f"inertia of {m!r} is not the reflection "
-                               f"of {k!r}'s")
+                    out.append(f"q={q}: inertia of {m!r} is not the "
+                               f"reflection of {k!r}'s")
         if out:
             break
     return out
@@ -293,41 +290,33 @@ def _check_urdf(urdf):
 
 
 def test_each_feature_reaches_the_urdf(example, seed):
-    pkg, cfg, baseline, _subs = example
-    rng = np.random.default_rng(seed)
-    gen = G.generate(cfg, baseline, seed,
-                     features=[f for f in ("rename", "mimic", "mirror",
-                                           "frame") if rng.random() < 0.6])
-    if gen.mimic is None and gen.mirror is None and gen.frame is None:
-        pytest.skip(f"nothing to check: {gen.describe()}")
+    pkg, _cfg, _baseline, _subs = example
+    features, _rng = _features(seed, ("rename", "mimic", "mirror", "frame"),
+                               p=0.6)
+    if not set(features) & {"mimic", "mirror", "frame"}:
+        pytest.skip(f"nothing to check with features {features}")
 
-    def problems_of(a_cfg):
+    def problems_of(gen):
         out = []
-        a, urdf = _build(pkg, a_cfg, name="a")
+        a, urdf = _build(pkg, gen.cfg, name="a")
         out += _check_urdf(urdf)
-        if gen.mimic is not None and "mimic" in _row(a_cfg, gen.mimic[0]):
+        if gen.mimic is not None:
             out += _mimic_problems(gen, a)
-        if gen.mirror is not None and a_cfg.get("mirror_limbs"):
+        if gen.mirror is not None:
             out += _mirror_problems(gen, a, np.random.default_rng(seed))
-        if gen.frame is not None and all(k in a_cfg for k in _ROOT_KEYS
-                                         if k in gen.cfg):
-            plain = {k: v for k, v in a_cfg.items() if k not in _ROOT_KEYS}
+        if gen.frame is not None:
+            plain = {k: v for k, v in gen.cfg.items() if k not in _ROOT_KEYS}
             p, _ = _build(pkg, plain, name="plain")
             # a mirrored limb is reflected through the (moved) root frame's
             # plane, so it moves with that frame and is left out here
-            mirrored = {k for k in a.links
-                        if gen.mirror and k.startswith(gen.mirror["prefix"])}
+            names = set(gen.mirror["links"].values()) if gen.mirror else ()
+            mirrored = {k for k, link in a.links.items() if link.name in names}
             out += _frame_problems(gen, p, a, np.random.default_rng(seed),
                                    skip=mirrored)
         return out
 
-    _check(f"a feature did not reach the URDF as asked ({gen.describe()})",
-           example, seed, gen.cfg, problems_of)
-
-
-def _row(cfg, child):
-    return next((r for r in cfg.get("joints") or []
-                 if isinstance(r, dict) and str(r.get("child")) == child), {})
+    _check("a feature did not reach the URDF as asked", example, seed,
+           features, problems_of)
 
 
 @pytest.fixture(params=SEEDS)

@@ -423,23 +423,85 @@ def limb_roots(base):
             if j.type in MOVABLE and not k.startswith("<")]
 
 
+def _joint_key(cfg, base, k):
+    """The ``joint_names:`` key of the joint into ``k``: the entry already
+    naming it, else its internal name (see :func:`add_rename`)."""
+    name = base.joints[k].name
+    for key, value in (cfg.get("joint_names") or {}).items():
+        if str(value) == name or str(key) == name:
+            return str(key)
+    return name
+
+
+def subtree(urdf, root):
+    """``root`` and every link below it."""
+    children = {}
+    for k, j in urdf.joints.items():
+        children.setdefault(j.parent, []).append(k)
+    out, todo = [], [root]
+    while todo:
+        k = todo.pop()
+        out.append(k)
+        todo += sorted(children.get(k, []))
+    return out
+
+
 def add_mirror(cfg, base, rng, tag, plane=None):
-    """Add a ``mirror_limbs:`` entry for one limb, named by ``prefix:``.
+    """Add a ``mirror_limbs:`` entry for one limb.
+
+    Half the time the new names come from ``prefix:``, else from a
+    ``rename:`` rule; for the rule, the limb's links and joints are given
+    display names (``link_names:`` / ``joint_names:``) holding the side
+    marker the rule swaps, as the users of both write them.  The root is
+    named by its key or its display name.
+
+    The generated names are expected from the display names: the rule (or
+    prefix) of limb_mirror applies to "the new names" (limb_mirror.py
+    ``mirror_limbs`` docstring), which are the URDF names a user sees.
 
     Returns
     -------
     dict or None
-        The entry added, or None when the model has no movable joint.
+        ``{"spec": entry, "links": {source key: generated link name},
+        "joints": {source child key: generated joint name}}``, or None
+        when the model has no movable joint.
     """
     roots = limb_roots(base)
     if not roots:
         return None
     root = str(rng.choice(roots))
+    limb = subtree(base, root)
     spec = {"root": root,
-            "plane": plane or str(rng.choice(["xz", "yz", "xy"])),
-            "prefix": f"{tag}_"}
+            "plane": plane or str(rng.choice(["xz", "yz", "xy"]))}
+    link_names = cfg.get("link_names") or {}
+    joint_names = cfg.get("joint_names") or {}
+    if rng.random() < 0.5:
+        spec["prefix"] = f"{tag}_"
+
+        def new(name):
+            return f"{tag}_{name}"
+    else:
+        side, other = f"{tag}R", f"{tag}L"
+        spec["rename"] = {side: other}
+        cfg["link_names"] = link_names
+        cfg["joint_names"] = joint_names
+        for i, k in enumerate(limb):
+            link_names[k] = f"{side}_l{i}"
+            joint_names[_joint_key(cfg, base, k)] = f"{side}_j{i}"
+
+        def new(name):
+            return name.replace(side, other, 1)
+    if rng.random() < 0.5:
+        spec["root"] = str(link_names.get(root) or base.links[root].name)
     cfg.setdefault("mirror_limbs", []).append(spec)
-    return spec
+    return {
+        "spec": spec,
+        "links": {k: new(str(link_names.get(k) or base.links[k].name))
+                  for k in limb},
+        "joints": {k: new(str(joint_names.get(_joint_key(cfg, base, k))
+                              or base.joints[k].name))
+                   for k in limb},
+    }
 
 
 def shuffle(cfg, rng):
@@ -477,6 +539,11 @@ def generate(cfg, base, seed, features=None):
     Returns
     -------
     Generated
+
+    Notes
+    -----
+    Each feature draws from its own random stream, so the same seed with a
+    feature dropped adds the same settings for the rest (see :func:`shrink`).
     """
     rng = np.random.default_rng(seed)
     if features is None:
@@ -486,9 +553,12 @@ def generate(cfg, base, seed, features=None):
         features = [f for f, p in zip(FEATURES, picks) if p]
     gen = Generated(cfg=copy.deepcopy(cfg), features=list(features))
     tag = f"s{seed}"
-    for feature in FEATURES:
+    for index, feature in enumerate(FEATURES):
         if feature not in features:
             continue
+        # a stream per feature: dropping one feature (to shrink a failing
+        # case) leaves what the others add as it was
+        rng = np.random.default_rng([seed, index])
         if feature == "mimic":
             gen.mimic = add_mimic(gen.cfg, base, rng)
             gen.notes.append(f"mimic {gen.mimic}")
@@ -660,46 +730,6 @@ def world_inertia(urdf, key, T_link):
 
 
 # ------------------------------------------------------------- shrinking
-def atoms(base_cfg, cfg):
-    """What ``cfg`` adds to ``base_cfg``, as ``(path, value)`` pairs.
-
-    A path is a tuple: ``(key,)`` for a top-level key ``base_cfg`` lacks,
-    ``(key, sub)`` for an entry added to a mapping it has, and
-    ``("joints", child, field)`` for a field added to a joints row.
-    """
-    out = []
-    rows = {str(r.get("child")): r for r in _rows(base_cfg)}
-    for k, v in cfg.items():
-        if k not in base_cfg:
-            out.append(((k,), copy.deepcopy(v)))
-        elif k == "joints":
-            for r in _rows(cfg):
-                old = rows.get(str(r.get("child"))) or {}
-                for f, fv in r.items():
-                    if f not in old:
-                        out.append((("joints", str(r.get("child")), f),
-                                    copy.deepcopy(fv)))
-        elif isinstance(v, dict) and isinstance(base_cfg[k], dict):
-            for s, sv in v.items():
-                if s not in base_cfg[k]:
-                    out.append(((k, s), copy.deepcopy(sv)))
-    return out
-
-
-def apply_atoms(base_cfg, items):
-    """``base_cfg`` with every ``(path, value)`` of ``items`` set."""
-    cfg = copy.deepcopy(base_cfg)
-    for path, value in items:
-        if path[0] == "joints":
-            row = next(r for r in _rows(cfg) if str(r.get("child")) == path[1])
-            row[path[2]] = copy.deepcopy(value)
-        elif len(path) == 1:
-            cfg[path[0]] = copy.deepcopy(value)
-        else:
-            cfg.setdefault(path[0], {})[path[1]] = copy.deepcopy(value)
-    return cfg
-
-
 def shrink(items, fails):
     """Greedily drop items while ``fails(items)`` stays true.
 
