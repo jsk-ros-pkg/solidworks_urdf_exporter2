@@ -689,6 +689,12 @@ def _um_set_physics(state, items):
     overlay (each null clears its field), mirroring _um_set_limits."""
     from . import core
     applied, missed = [], []
+    # every item first: a refused one must not leave the others half-set
+    for it in items:
+        j = _um_joint_by_child(state, it.get("child"))
+        if j:
+            core.check_joint_physics(
+                state, j, **{k: it.get(k) for k in _PHYS_KEYS})
     for it in items:
         child = it.get("child")
         j = _um_joint_by_child(state, child)
@@ -3645,6 +3651,74 @@ def _edit_joint_block(pkg_dir, urdf_rel, child, edit):
     return True
 
 
+def _unsaved_joint_edits(pkg_dir, urdf_rel, children, what):
+    """The joint edits joints.yaml has no row to keep, and why.
+
+    The limit, physics and mimic edits patch the served URDF in place and
+    keep the value in the joint's joints.yaml row.  A joint without a row
+    (one ``mirror_limbs:`` generates) would show the value until the next
+    rebuild puts the old one back, so such an edit is not applied, as a
+    flip is not (:func:`_flip_in_package_yaml`).
+
+    Parameters
+    ----------
+    pkg_dir, urdf_rel : str
+        The package and its served URDF.
+    children : list of str
+        The URDF child links of the edits whose joints.yaml part found no
+        row.
+    what : str
+        What the edit sets ("limits", "physics", "mimic").
+
+    Returns
+    -------
+    dict
+        ``{child: message}`` for each of ``children`` that is a joint of the
+        served URDF; the others are simply not matched.
+    """
+    parsed = _parse_urdf(pkg_dir, urdf_rel)
+    by_child = {j["child_link"]: j["name"]
+                for j in (parsed or {}).get("joints", [])}
+    return {c: f"'{by_child[c]}' has no joints.yaml entry (child '{c}'), "
+               f"so its {what} could not be saved"
+            for c in children if c in by_child}
+
+
+def _joint_type_refusal(pkg_dir, urdf_rel, children, allowed, what):
+    """Why an edit cannot apply to the joints of ``children``, or None.
+
+    A range belongs to a revolute or prismatic joint and the actuator and
+    physics fields to a movable one; joints.yaml would keep the value in
+    the row of a joint of another type while the served URDF has no place
+    for it, so the edit is refused before anything is written.
+
+    Parameters
+    ----------
+    pkg_dir, urdf_rel : str
+        The package and its served URDF.
+    children : list of str
+        The URDF child links the edit names.
+    allowed : tuple of str
+        The joint types the edit applies to.
+    what : str
+        What the edit sets ("a range", "physics").
+
+    Returns
+    -------
+    str or None
+        The message; None when every joint found has an allowed type
+        (children with no joint are left to be reported as not matched).
+    """
+    parsed = _parse_urdf(pkg_dir, urdf_rel)
+    by_child = {j["child_link"]: j for j in (parsed or {}).get("joints", [])}
+    bad = [by_child[c] for c in children
+           if c in by_child and by_child[c]["type"] not in allowed]
+    if not bad:
+        return None
+    return "; ".join(f"'{j['name']}' is {j['type']}: {what} needs a "
+                     f"{' or '.join(allowed)} joint" for j in bad)
+
+
 def _append_into_body(body, line):
     """Insert ``line`` (an indented element + newline) just before the body's
     trailing indentation (the run before ``</joint>``)."""
@@ -3956,6 +4030,51 @@ def _restore_yaml(pkg_dir, yml, text, history):
     except Exception as e:
         print(f"[sw2robot.web] the restored joints.yaml did not build "
               f"either: {e!r}")
+
+
+def _commit_patched(pkg_dir, yml, new_text, label, urdf_rel, urdf_before):
+    """Save a joint edit already patched into the served URDF.
+
+    The limit, physics, mimic and flip edits patch the served URDF in place
+    instead of rebuilding.  A ``mirror_limbs:`` copy of a joint is made by
+    the build from its source, so a patch of the source leaves the copy
+    with the old values until the next rebuild; a package with generated
+    links is therefore rebuilt (:func:`_commit_and_build`), and on a failed
+    rebuild the served URDF is put back as well.
+
+    Parameters
+    ----------
+    pkg_dir, yml, new_text, label, urdf_rel
+        As for :func:`_commit_yaml`.
+    urdf_before : str
+        The served URDF before the patch.
+
+    Returns
+    -------
+    Exception or None
+        The rebuild's error, None when saved.
+    """
+    if not _link_mirror_sources(pkg_dir, urdf_rel):
+        _commit_yaml(pkg_dir, yml, new_text, label, urdf_rel)
+        return None
+    try:
+        err = _commit_and_build(pkg_dir, yml, new_text, label, urdf_rel)
+    except Exception:
+        _write_text(os.path.join(pkg_dir, urdf_rel), urdf_before)
+        raise
+    if err is not None:
+        _write_text(os.path.join(pkg_dir, urdf_rel), urdf_before)
+    return err
+
+
+def _write_text(path, text):
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(text)
+
+
+def _urdf_text(pkg_dir, urdf_rel):
+    with open(os.path.join(pkg_dir, urdf_rel), encoding="utf-8") as f:
+        return f.read()
 
 
 def _commit_and_build(pkg_dir, yml, new_text, label, urdf_rel=None,
@@ -5987,26 +6106,47 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                                   float(lm.get("upper", 0.0)),
                                   bool(lm.get("continuous")))
                                  for lm in limits]
+                refusal = _joint_type_refusal(
+                    cls.pkg_dir, cls.urdf_rel,
+                    [c for c, _lo, _hi, cont in parsed_limits if not cont],
+                    ("revolute", "prismatic"), "a range")
+                if refusal is not None:
+                    return self._send_json({"error": refusal}, 409)
+                no_row = []
                 for child, lo, hi, cont in parsed_limits:
                     # persist to joints.yaml (survives re-extract / undo) ...
                     ky = _set_joint_limit(doc, linv.get(child, child),
                                           lo, hi, cont)
                     changed_yaml = changed_yaml or bool(ky)
+                    if not ky:
+                        no_row.append(child)
+                unsaved = _unsaved_joint_edits(cls.pkg_dir, cls.urdf_rel,
+                                               no_row, "limits")
+                if unsaved and not changed_yaml:
+                    return self._send_json(
+                        {"error": "; ".join(unsaved.values())}, 409)
                 txt = doc.text
                 if changed_yaml:     # refused before the URDF is touched
                     _check_yaml(cls.pkg_dir, yml, txt, cls.urdf_rel)
+                urdf_before = _urdf_text(cls.pkg_dir, cls.urdf_rel)
                 for child, lo, hi, cont in parsed_limits:
                     # ... but apply it INSTANTLY by editing the served URDF in
                     # place, skipping the inertia-recomputing full build()
-                    ok = _set_limit_in_urdf(cls.pkg_dir, cls.urdf_rel,
-                                            child, lo, hi, cont)
+                    ok = child not in unsaved and _set_limit_in_urdf(
+                        cls.pkg_dir, cls.urdf_rel, child, lo, hi, cont)
                     (applied if ok else missed).append(child)
                 if changed_yaml:
-                    _commit_yaml(cls.pkg_dir, yml, txt,
-                                 f"limits x{len(applied)}", cls.urdf_rel)
+                    err = _commit_patched(cls.pkg_dir, yml, txt,
+                                          f"limits x{len(applied)}",
+                                          cls.urdf_rel, urdf_before)
+                    if err is not None:
+                        return self._send_json(
+                            {"error": f"rebuild failed, joints.yaml not "
+                                      f"changed: {err}"}, 500)
                 print(f"[sw2robot.web] set_limits: {len(applied)} applied, "
                       f"{len(missed)} not matched")
-                return self._send_json({"applied": applied, "missed": missed})
+                return self._send_json({"applied": applied, "missed": missed,
+                                        "not_saved": list(unsaved.values())})
             if parsed.path == "/api/set_physics":
                 # effort/velocity + <dynamics>/<safety_controller>/<calibration>
                 # per joint (matched by child).  Payload carries the COMPLETE
@@ -6032,25 +6172,46 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 doc = _parse_doc(txt)
                 applied, missed = [], []
                 changed_yaml = False
+                refusal = _joint_type_refusal(
+                    cls.pkg_dir, cls.urdf_rel,
+                    [it.get("child") for it in items],
+                    ("revolute", "prismatic", "continuous"), "physics")
+                if refusal is not None:
+                    return self._send_json({"error": refusal}, 409)
+                no_row = []
                 for it in items:
                     child = it.get("child")
                     ky = _set_joint_physics_yaml(
                         doc, linv.get(child, child), it)
                     changed_yaml = changed_yaml or bool(ky)
+                    if not ky:
+                        no_row.append(child)
+                unsaved = _unsaved_joint_edits(cls.pkg_dir, cls.urdf_rel,
+                                               no_row, "physics")
+                if unsaved and not changed_yaml:
+                    return self._send_json(
+                        {"error": "; ".join(unsaved.values())}, 409)
                 txt = doc.text
                 if changed_yaml:     # refused before the URDF is touched
                     _check_yaml(cls.pkg_dir, yml, txt, cls.urdf_rel)
+                urdf_before = _urdf_text(cls.pkg_dir, cls.urdf_rel)
                 for it in items:
                     child = it.get("child")
-                    ok = _set_physics_in_urdf(cls.pkg_dir, cls.urdf_rel,
-                                              child, it)
+                    ok = child not in unsaved and _set_physics_in_urdf(
+                        cls.pkg_dir, cls.urdf_rel, child, it)
                     (applied if ok else missed).append(child)
                 if changed_yaml:
-                    _commit_yaml(cls.pkg_dir, yml, txt,
-                                 f"physics x{len(applied)}", cls.urdf_rel)
+                    err = _commit_patched(cls.pkg_dir, yml, txt,
+                                          f"physics x{len(applied)}",
+                                          cls.urdf_rel, urdf_before)
+                    if err is not None:
+                        return self._send_json(
+                            {"error": f"rebuild failed, joints.yaml not "
+                                      f"changed: {err}"}, 500)
                 print(f"[sw2robot.web] set_physics: {len(applied)} applied, "
                       f"{len(missed)} not matched")
-                return self._send_json({"applied": applied, "missed": missed})
+                return self._send_json({"applied": applied, "missed": missed,
+                                        "not_saved": list(unsaved.values())})
             if parsed.path == "/api/set_axis":
                 # reverse one or more joints' + direction directly in the served
                 # URDF (axis negated, limits swapped, mimic negated; frame kept).
@@ -6103,8 +6264,13 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                             {"error": f"flip failed: {e}"}, 500)
                     (applied if k else missed).append(jn)
                 if new_ytxt is not None and new_ytxt != ytxt:
-                    _commit_yaml(cls.pkg_dir, yml, new_ytxt,
-                                 f"flip axis x{len(applied)}", cls.urdf_rel)
+                    err = _commit_patched(cls.pkg_dir, yml, new_ytxt,
+                                          f"flip axis x{len(applied)}",
+                                          cls.urdf_rel, utxt)
+                    if err is not None:
+                        return self._send_json(
+                            {"error": f"rebuild failed, joints.yaml not "
+                                      f"changed: {err}"}, 500)
                 # a package without joints.yaml cannot keep a flip: say so
                 not_saved = applied if ytxt is None else []
                 if not_saved:
@@ -6207,6 +6373,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 applied, missed = [], []
                 changed_yaml = bool(n_old)
                 urdf_ops = []          # (change, URDF edit args or None)
+                no_row, saved_any = [], False
                 for ch in changes:
                     child = ch.get("child")
                     master = ch.get("master")
@@ -6221,25 +6388,41 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                                          jkeys.get(master, master), mult,
                                          off, clear)
                     changed_yaml = changed_yaml or bool(ky)
+                    if ky:
+                        saved_any = True
+                    else:
+                        no_row.append(child)
                     urdf_ops.append((ch, (child, master, mult, off, clear)))
+                unsaved = _unsaved_joint_edits(cls.pkg_dir, cls.urdf_rel,
+                                               no_row, "mimic")
+                if unsaved and not saved_any:
+                    return self._send_json(
+                        {"error": "; ".join(unsaved.values())}, 409)
                 txt = doc.text
                 if changed_yaml:     # refused before the URDF is touched
                     _check_yaml(cls.pkg_dir, yml, txt, cls.urdf_rel)
+                urdf_before = _urdf_text(cls.pkg_dir, cls.urdf_rel)
                 for ch, args in urdf_ops:
-                    if args is None:
+                    if args is None or args[0] in unsaved:
                         missed.append(ch)
                         continue
                     # ... and apply instantly in the served URDF (no rebuild)
                     ok = _set_mimic_in_urdf(cls.pkg_dir, cls.urdf_rel, *args)
                     (applied if ok else missed).append(ch)
                 if changed_yaml:
-                    _commit_yaml(cls.pkg_dir, yml, txt,
-                                 f"mimic x{len(applied)}", cls.urdf_rel)
+                    err = _commit_patched(cls.pkg_dir, yml, txt,
+                                          f"mimic x{len(applied)}",
+                                          cls.urdf_rel, urdf_before)
+                    if err is not None:
+                        return self._send_json(
+                            {"error": f"rebuild failed, joints.yaml not "
+                                      f"changed: {err}"}, 500)
                 print(f"[sw2robot.web] set_mimic: {len(applied)} applied, "
                       f"{len(missed)} not matched")
                 return self._send_json(
                     {"applied": [c.get("child") for c in applied],
-                     "missed": [c.get("child") for c in missed]})
+                     "missed": [c.get("child") for c in missed],
+                     "not_saved": list(unsaved.values())})
             if parsed.path == "/api/redetect_couplings":
                 # Re-run the AUTO closed-loop (four-bar) detection on the cached
                 # CAD graph and MERGE the resulting <mimic> couplings into the

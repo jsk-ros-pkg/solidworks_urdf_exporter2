@@ -567,3 +567,46 @@ def test_variant_subassembly_mode(editor):
     expect["variants"] = cfg["variants"]       # checked just above
     _check(ctx, before, expect, [("variants",)]
            + [(k,) for k in LEGACY_KEYS])
+
+
+def _served_types(ctx):
+    urdf = ET.parse(ctx.pkg / "urdf" / f"{ctx.pkg.name}.urdf").getroot()
+    return {j.find("child").get("link"): (j.get("name"), j.get("type"))
+            for j in urdf.findall("joint")}
+
+
+def _refused_unchanged(ctx, path, body, joint, jtype):
+    urdf = ctx.pkg / "urdf" / f"{ctx.pkg.name}.urdf"
+    text, served = ctx.yml.read_bytes(), urdf.read_bytes()
+    code, reply = _post(ctx.base, path, body)
+    assert code == 409, reply
+    assert f"'{joint}' is {jtype}" in reply["error"], reply
+    assert ctx.yml.read_bytes() == text
+    assert urdf.read_bytes() == served
+
+
+def test_set_physics_on_a_fixed_joint_is_refused(editor):
+    """A fixed joint has no actuator: the fields would sit in its row and
+    nowhere in the URDF."""
+    ctx = editor
+    fixed = [(c, n) for c, (n, t) in _served_types(ctx).items()
+             if t == "fixed"]
+    _need(fixed[0] if fixed else None)
+    child, joint = fixed[0]
+    _refused_unchanged(ctx, "/api/set_physics", {"physics": [
+        {"child": child, "effort": 3, "damping": 0.2}]}, joint, "fixed")
+
+
+def test_set_limits_on_a_continuous_joint_is_refused(editor):
+    """A continuous joint has no range: the values would sit in its row and
+    nowhere in the URDF.  Making it continuous (the flag) still works."""
+    ctx = editor
+    _need(ctx.mov)
+    child = ctx.urdf_link(str(ctx.mov.child))
+    joint = _served_types(ctx)[child][0]
+    code, reply = _post(ctx.base, "/api/set_limits", {"limits": [
+        {"child": child, "continuous": True}]})
+    assert code == 200 and reply["applied"] == [child], reply
+    _refused_unchanged(ctx, "/api/set_limits", {"limits": [
+        {"child": child, "lower": -0.5, "upper": 0.5}]}, joint,
+        "continuous")

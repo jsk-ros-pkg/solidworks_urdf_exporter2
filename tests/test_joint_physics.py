@@ -69,12 +69,13 @@ def test_physics_from_cfg_reads_and_drops_none():
     got = physics_from_cfg({
         "effort": 5, "velocity": 2,
         "dynamics": {"damping": 0.1},
-        "safety_controller": {"k_position": 100},   # URDF spelling
+        "safety_controller": {"k_position": 100,     # URDF spelling
+                              "k_velocity": 10},
         "calibration": {"rising": 0.0, "falling": None},
     })
     assert got["effort"] == 5.0 and got["velocity"] == 2.0
     assert got["dynamics"] == {"damping": 0.1}
-    assert got["safety"] == {"k_position": 100.0}
+    assert got["safety"] == {"k_position": 100.0, "k_velocity": 10.0}
     assert got["calibration"] == {"rising": 0.0}   # falling=None dropped
 
 
@@ -92,7 +93,8 @@ def test_write_template_roundtrips_physics(tmp_path):
     from sw2robot.exporter.model import physics_from_cfg
     j = _rev_joint(effort=5.0, velocity=2.0,
                    dynamics={"damping": 0.1, "friction": 0.0},
-                   safety={"soft_lower_limit": -0.9, "k_position": 100},
+                   safety={"soft_lower_limit": -0.9, "k_position": 100,
+                           "k_velocity": 10},
                    calibration={"rising": 0.0, "falling": 0.0},
                    mate_types=[], geo_note=None)
     model = types.SimpleNamespace(base_link="a", joints=[j], detected_edges=[])
@@ -102,7 +104,8 @@ def test_write_template_roundtrips_physics(tmp_path):
     back = physics_from_cfg(entry)
     assert back["effort"] == 5.0 and back["velocity"] == 2.0
     assert back["dynamics"] == {"damping": 0.1, "friction": 0.0}
-    assert back["safety"] == {"soft_lower_limit": -0.9, "k_position": 100.0}
+    assert back["safety"] == {"soft_lower_limit": -0.9, "k_position": 100.0,
+                              "k_velocity": 10.0}
     assert back["calibration"] == {"rising": 0.0, "falling": 0.0}
 
 

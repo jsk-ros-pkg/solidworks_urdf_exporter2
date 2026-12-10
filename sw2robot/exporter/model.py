@@ -1290,7 +1290,19 @@ def physics_from_cfg(j):
 
     Returns ``{effort, velocity, dynamics, safety, calibration}`` with any
     unset field left as None, so a plain config entry adds nothing.  Accepts
-    ``safety_controller`` (the URDF spelling) or ``safety`` as an alias."""
+    ``safety_controller`` (the URDF spelling) or ``safety`` as an alias.
+
+    Raises ValueError for a ``safety_controller`` URDF cannot hold (see
+    :func:`sw2robot.exporter.jointcfg.safety_problem`)."""
+    from sw2robot.exporter.jointcfg import safety_problem
+
+    message = safety_problem(_subdict(j.get("safety_controller")
+                                      or j.get("safety"), _SAFETY_KEYS))
+    if message is not None:
+        ends = (j.get("parent"), j.get("child")) if "parent" in j \
+            else tuple(j.get("between") or ("?", "?"))
+        raise ValueError(f"joints.yaml row {ends[0]} -> {ends[1]}: "
+                         f"{message}")
     return {
         "effort": _num(j.get("effort")),
         "velocity": _num(j.get("velocity")),

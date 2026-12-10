@@ -418,6 +418,34 @@ def _row_ends(row):
     return None
 
 
+def safety_problem(safety):
+    """Why a joint's ``safety_controller`` values make no valid URDF, or None.
+
+    URDF requires ``k_velocity`` on every ``<safety_controller>`` (urdfdom
+    refuses the file without it: ``joint safety: no k_velocity``), so soft
+    limits or ``k_position`` given without it are a problem; no value at
+    all is none.
+
+    Parameters
+    ----------
+    safety : dict or None
+        ``soft_lower_limit``, ``soft_upper_limit``, ``k_position``,
+        ``k_velocity``; a missing or None value is not set.
+
+    Returns
+    -------
+    str or None
+    """
+    if not isinstance(safety, dict):
+        return None
+    given = sorted(k for k, v in safety.items() if v is not None)
+    if not given or "k_velocity" in given:
+        return None
+    return (f"safety_controller has {', '.join(given)} but no k_velocity, "
+            f"which URDF requires (set k_velocity, or clear the "
+            f"safety_controller)")
+
+
 def validate(cfg, known_joints=None):
     """Structural problems of a joints.yaml config; empty when there are none.
 
@@ -435,6 +463,8 @@ def validate(cfg, known_joints=None):
       a row's pair written the other way round (see
       :class:`sw2robot.exporter.jointref.JointIndex`), or one of
       ``known_joints``;
+    - a row's ``safety_controller`` has ``k_velocity`` whenever it has a
+      value (see :func:`safety_problem`);
     - each key of ``joint_names:`` and each item of ``joint_reviewed:``
       names at most one joint, and no two of them in one section name the
       same joint (``a__b`` and ``b__a`` for one row, say).
@@ -511,6 +541,15 @@ def validate(cfg, known_joints=None):
             follower = (f"{ends[0]}__{ends[1]}" if ends else repr(row))
             problems.append(f"joint {follower!r} mimics {master!r}, which "
                             f"names no joint")
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        message = safety_problem(row.get("safety_controller")
+                                 or row.get("safety"))
+        if message is not None:
+            ends = _row_ends(row)
+            row_key = (f"{ends[0]}__{ends[1]}" if ends else repr(row))
+            problems.append(f"joint {row_key!r}: {message}")
     problems += index.section_problems(joint_names, "joint_names")
     reviewed = cfg.get("joint_reviewed")
     if isinstance(reviewed, list):
