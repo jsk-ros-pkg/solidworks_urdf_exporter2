@@ -265,14 +265,14 @@ def test_editor_opens_a_variant_when_only_the_variant_was_built(
 
     build(str(pkg), config_path=str(pkg / "t.joints.yaml"),
           check_geometry=False, variant="servo")
-    assert sorted(p.name for p in (pkg / "urdf").iterdir()) == ["t_servo.urdf"]
+    assert sorted(p.name for p in (pkg / "urdf").glob("*.urdf")) == ["t_servo.urdf"]
     assert webserver._resolve_package(str(pkg)) == (str(pkg), "urdf/t.urdf")
     monkeypatch.setattr(webserver, "_reap_orphaned_sw",
                         lambda: (_ for _ in ()).throw(_Started()))
     with pytest.raises(_Started):
         webserver.serve(str(pkg), variant="servo", open_browser=False)
     # the robot itself was built for the editor to show; the variant is kept
-    assert sorted(p.name for p in (pkg / "urdf").iterdir()) == [
+    assert sorted(p.name for p in (pkg / "urdf").glob("*.urdf")) == [
         "t.urdf", "t_servo.urdf"]
     # with both built, the robot is still the one opened
     assert webserver._resolve_package(str(pkg)) == (str(pkg), "urdf/t.urdf")

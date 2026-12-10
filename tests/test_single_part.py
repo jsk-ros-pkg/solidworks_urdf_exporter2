@@ -43,6 +43,8 @@ def test_single_part_builds_one_link_zero_joint_urdf(tmp_path):
 
     pkg = tmp_path
     (pkg / "meshes").mkdir()
+    (pkg / "meshes" / "widget.3dxml").touch()   # the build refuses a URDF
+                                                # naming a missing mesh
     comp = Component(
         name="widget", link_name="widget", part_path=r"C:\cad\widget.SLDPRT",
         is_subassembly=False, world=np.eye(4), fixed=True, dof=0,

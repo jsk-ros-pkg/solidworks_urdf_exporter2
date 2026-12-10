@@ -28,6 +28,7 @@ from skrobot.utils.inertia import (
     validate_inertia,
 )
 
+from . import report
 from .collision import collision_xml_lines
 from .geometry import fmt_urdf_vec, matrix_to_xyz_rpy
 from .inertia import link_inertial, scale_to_density, solidworks_solid_volume
@@ -193,6 +194,18 @@ def _inertial_xml(comp, mesh_dir, density):
     return lines, info["method"], problems
 
 
+#: inertia sources that are approximations (see :func:`_report_inertia`)
+_APPROXIMATE_INERTIA = ("hull", "bbox", "placeholder")
+
+
+def _approximate(method):
+    """Whether an inertia ``method`` tag (``'hull->mass'``, ``'mesh+bbox'``,
+    ...) involves an approximation."""
+    import re
+    return method is not None and any(
+        tag in _APPROXIMATE_INERTIA for tag in re.split(r"[^a-z_]+", method))
+
+
 def _report_inertia(methods):
     """Print a one-line summary of how each link's inertia was obtained, so any
     approximation (non-watertight mesh / placeholder) is visible rather than
@@ -226,6 +239,8 @@ def _report_inertia_problems(bad):
     for link, problems in sorted(bad.items()):
         for p in problems:
             print(f"        - {link}: {p}")
+            report.note("physics", f"{link}: physically invalid inertial: "
+                        f"{p}", subject=link, echo=False)
 
 
 def _link_xml(comp, ros_pkg=None, rn=lambda n: n, mesh_dir=None, density=None):
@@ -608,6 +623,10 @@ def render_urdf(model, urdf_path, ros_pkg=None, density=None,
             methods[method] = methods.get(method, 0) + 1
         if problems:
             bad_inertia[rn(comp.link_name)] = problems
+        if _approximate(method):
+            report.note("inferred",
+                        f"{rn(comp.link_name)}: inertia approximated "
+                        f"({method})", subject=rn(comp.link_name), echo=False)
         if getattr(comp, "mass_only", False):
             mass_only_links.add(rn(comp.link_name))
     _report_inertia(methods)

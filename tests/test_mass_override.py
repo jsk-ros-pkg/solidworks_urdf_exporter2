@@ -115,16 +115,22 @@ def test_build_model_masses_sets_target_and_wins_over_density():
     assert pcb.density_override is False     # mass wins over the density override
 
 
-def test_build_model_masses_unmatched_or_invalid_is_ignored():
+def test_build_model_masses_unmatched_is_ignored_invalid_stops():
+    import pytest
+
+    from sw2robot.exporter.jointcfg import ConfigError
     from sw2robot.exporter.model import build_model
     from sw2robot.exporter.state import ComponentState
     comps = [ComponentState(name="base", link_name="base", world=_eye(),
                             fixed=True, sw_mass=1.0, sw_com=[0, 0, 0],
                             sw_inertia=[1, 0, 0, 1, 0, 1])]
-    model = build_model(_graph(comps), config={
-        "masses": {"nope": 1.0, "base": -3.0}})   # unmatched name + non-positive
+    model = build_model(_graph(comps), config={"masses": {"nope": 1.0}})
     base = next(c for c in model.components if c.link_name == "base")
     assert base.mass_target is None
+    # a value the URDF cannot carry is not dropped with a warning
+    for bad in (-3.0, "heavy"):
+        with pytest.raises(ConfigError, match="masses: 'base'"):
+            build_model(_graph(comps), config={"masses": {"base": bad}})
 
 
 # ---------------------------------------------------------------- end-to-end build

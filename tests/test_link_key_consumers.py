@@ -119,10 +119,11 @@ def test_port_parent_resolves_like_a_key(capsys, ref):
         == [("tip", REFS[ref])]
 
 
-def test_port_parent_on_a_shared_mesh_is_skipped(capsys):
-    model, out = _build(capsys, ports=[{"parent": SHARED_MESH}])
-    assert model.ports == []
-    assert f"WARN: ports: '{SHARED_MESH}' is the mesh of 2 links" in out
+def test_port_parent_on_a_shared_mesh_stops_the_build(capsys):
+    from sw2robot.exporter.jointcfg import ConfigError
+    with pytest.raises(ConfigError) as e:
+        _build(capsys, ports=[{"parent": SHARED_MESH}])
+    assert f"'{SHARED_MESH}' is the mesh of 2 links" in str(e.value)
 
 
 def test_substring_port_parent_still_works_with_a_warning(capsys):
@@ -132,10 +133,11 @@ def test_substring_port_parent_still_works_with_a_warning(capsys):
     assert "write 'foot_1'" in out
 
 
-def test_unknown_port_parent_is_skipped(capsys):
-    model, out = _build(capsys, ports=[{"parent": "nothing_like_it"}])
-    assert model.ports == []
-    assert "port parent 'nothing_like_it' did not match a link" in out
+def test_unknown_port_parent_stops_the_build(capsys):
+    from sw2robot.exporter.jointcfg import ConfigError
+    with pytest.raises(ConfigError,
+                       match="ports: parent 'nothing_like_it': names no link"):
+        _build(capsys, ports=[{"parent": "nothing_like_it"}])
 
 
 @pytest.mark.parametrize("ref", ["left_thigh", "Thigh-1", "thigh_1"])

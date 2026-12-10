@@ -341,3 +341,11 @@ def test_set_limits_of_a_small_range_is_reported_applied(server):
     lim = _joint(_served_urdf(base), REV_JOINT).find("limit")
     assert float(lim.get("lower")) == -0.17453
     assert float(lim.get("upper")) == 0.17453
+
+
+def test_components_carry_the_build_report(server):
+    """The editor shows what the last rebuild inferred on its own."""
+    base, _pkg = server
+    notes = _get_json(base, "/api/components")["build_report"]
+    assert any(n["subject"] == SCREW_LINK and n["kind"] == "inferred"
+               for n in notes), notes

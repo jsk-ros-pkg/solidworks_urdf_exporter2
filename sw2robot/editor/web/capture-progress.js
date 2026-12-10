@@ -57,6 +57,16 @@ export function stopScreenRecording() {
 }
 
 let compMetaGen = 0;     // only the newest /api/components answer is applied
+let shownNotes = '';     // the build report last written to the log
+
+// The last build's report (what it inferred or corrected on its own) goes to
+// the log once per rebuild that changes it, as warnings.
+function logBuildReport(notes) {
+  const key = JSON.stringify(notes);
+  if (key === shownNotes) { return; }
+  shownNotes = key;
+  for (const n of notes) { log(t('build.note', n), 'wrn'); }
+}
 
 export async function refreshCompMeta() {
   const gen = ++compMetaGen;
@@ -79,6 +89,8 @@ export async function refreshCompMeta() {
       // `mirror_limbs:` entries, so a link panel knows whether THIS link
       // already generates the limb on the other side
       packageState.mirrorLimbs = r.mirror_limbs ?? [];
+      packageState.buildReport = r.build_report ?? [];
+      logBuildReport(packageState.buildReport);
       updateMassChip(r);
       refreshMassHeat();
       const chip = document.getElementById('exclchip');

@@ -70,7 +70,10 @@ dependencies = [
     # zero-volume stamped part, a perfectly flat sheet) so a real robot fails to
     # compile in MuJoCo, and has neither joint_damping='backemf' nor
     # home_base_height='auto', which sw2robot asks it for by name.
-    "scikit-robot>=0.4.27",
+    #
+    # >=0.5.2 is validate_urdf_structure(parser_rules=True), the check the
+    # build runs on a URDF before it writes it.
+    "scikit-robot>=0.5.2",
     # only the EXTRACT step (driving SolidWorks COM) needs this, and only on Windows
     "pywin32>=306; sys_platform == 'win32'",
 ]
