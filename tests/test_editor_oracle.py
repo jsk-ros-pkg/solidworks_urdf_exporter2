@@ -347,9 +347,8 @@ def _plan_physics(ctx, model):
             want = item[key]
             got = _num(e.get(tag, {}).get(attr))
             if want is not None:
-                assert got == pytest.approx(want, rel=REL), ("physics", j.name,
-                                                             key,
-                                                    e)
+                assert got == pytest.approx(want, rel=REL), \
+                    ("physics", j.name, key, e)
             elif tag != "limit":
                 assert got is None, ("physics blank", j.name, key, e)
     given = sorted(k for k in PHYSICS if item[k] is not None)
