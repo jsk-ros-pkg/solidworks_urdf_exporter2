@@ -43,6 +43,10 @@ from test_export_consumers import (
     editor_export,
 )
 
+# a check over generated inputs: the Linux pytest job runs it; the macOS
+# and Windows jobs leave it out to stay within their time limits
+pytestmark = pytest.mark.generated
+
 MASS_RTOL = 1e-4
 MASS_ATOL = 1e-6
 LEN_ATOL = 1e-4      # m

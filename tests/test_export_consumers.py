@@ -45,6 +45,10 @@ from dataclasses import dataclass, field
 import pytest
 import yaml
 
+# a check over generated inputs: the Linux pytest job runs it; the macOS
+# and Windows jobs leave it out to stay within their time limits
+pytestmark = pytest.mark.generated
+
 EXAMPLES_DIR = os.path.join(os.path.dirname(__file__), "..", "examples")
 # extracts of the classic ROS URDF-exporter sample assemblies: graph.json +
 # meshes and no joint config, so every limit and gain takes its default
