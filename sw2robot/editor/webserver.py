@@ -3676,6 +3676,39 @@ def _unsaved_joint_edits(pkg_dir, urdf_rel, children, what):
     return {c: f"'{by_child[c]}' has no joints.yaml entry (child '{c}'), "
                f"so its {what} could not be saved"
             for c in children if c in by_child}
+def _joint_type_refusal(pkg_dir, urdf_rel, children, allowed, what):
+    """Why an edit cannot apply to the joints of ``children``, or None.
+
+    A range belongs to a revolute or prismatic joint and the actuator and
+    physics fields to a movable one; joints.yaml would keep the value in
+    the row of a joint of another type while the served URDF has no place
+    for it, so the edit is refused before anything is written.
+
+    Parameters
+    ----------
+    pkg_dir, urdf_rel : str
+        The package and its served URDF.
+    children : list of str
+        The URDF child links the edit names.
+    allowed : tuple of str
+        The joint types the edit applies to.
+    what : str
+        What the edit sets ("a range", "physics").
+
+    Returns
+    -------
+    str or None
+        The message; None when every joint found has an allowed type
+        (children with no joint are left to be reported as not matched).
+    """
+    parsed = _parse_urdf(pkg_dir, urdf_rel)
+    by_child = {j["child_link"]: j for j in (parsed or {}).get("joints", [])}
+    bad = [by_child[c] for c in children
+           if c in by_child and by_child[c]["type"] not in allowed]
+    if not bad:
+        return None
+    return "; ".join(f"'{j['name']}' is {j['type']}: {what} needs a "
+                     f"{' or '.join(allowed)} joint" for j in bad)
 
 
 def _append_into_body(body, line):
@@ -6065,6 +6098,12 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                                   float(lm.get("upper", 0.0)),
                                   bool(lm.get("continuous")))
                                  for lm in limits]
+                refusal = _joint_type_refusal(
+                    cls.pkg_dir, cls.urdf_rel,
+                    [c for c, _lo, _hi, cont in parsed_limits if not cont],
+                    ("revolute", "prismatic"), "a range")
+                if refusal is not None:
+                    return self._send_json({"error": refusal}, 409)
                 no_row = []
                 for child, lo, hi, cont in parsed_limits:
                     # persist to joints.yaml (survives re-extract / undo) ...
@@ -6125,6 +6164,12 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 doc = _parse_doc(txt)
                 applied, missed = [], []
                 changed_yaml = False
+                refusal = _joint_type_refusal(
+                    cls.pkg_dir, cls.urdf_rel,
+                    [it.get("child") for it in items],
+                    ("revolute", "prismatic", "continuous"), "physics")
+                if refusal is not None:
+                    return self._send_json({"error": refusal}, 409)
                 no_row = []
                 for it in items:
                     child = it.get("child")
