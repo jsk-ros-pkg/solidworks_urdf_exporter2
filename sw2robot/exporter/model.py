@@ -4390,7 +4390,7 @@ LINK_SECTIONS = ("densities", "masses", "mass_only", "frame_only", "colors",
                  "materials", "collision")
 
 
-def check_link_refs(config, index, cad_names):
+def check_link_refs(config, index, cad_names, not_generated=()):
     """Stop the build on a per-link entry that names no link and no part.
 
     A key of a per-link section (:data:`LINK_SECTIONS`) resolves through
@@ -4410,11 +4410,17 @@ def check_link_refs(config, index, cad_names):
         The built model's links (:func:`~.linkref.model_index`).
     cad_names : set of str
         :func:`cad_part_names` of the graph.
+    not_generated : sequence of dict, optional
+        The ``mirror_limbs:`` entries this build did not generate
+        (:func:`~.limb_mirror.mirror_limbs` reports with ``skip``).  An entry
+        naming a link one of them would have made names nothing because of
+        that entry, so the error says why each was not generated.
 
     Raises
     ------
     ConfigError
-        One line per unknown key.
+        One line per unknown key, then why each entry of ``not_generated``
+        was not generated.
     """
     bad = []
     for section in LINK_SECTIONS:
@@ -4432,6 +4438,8 @@ def check_link_refs(config, index, cad_names):
                 bad.append(f"{section}: '{ref}' names no link and no part of "
                            "the assembly -- fix or remove the entry")
     if bad:
+        bad += [f"mirror_limbs '{r.get('root')}' was not generated -- "
+                f"{r['skip']}" for r in not_generated]
         raise _config_error("; ".join(bad))
 
 
@@ -7818,13 +7826,16 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
     # a frame-only tick set on a generated link behaves exactly as it does on an
     # extracted one.  (It used to run in export.build(), after the overrides had
     # already been applied, where those edits were accepted and silently lost.)
+    not_generated = []
     if config and config.get("mirror_limbs"):
         from .limb_mirror import mirror_limbs, print_limb_report
 
         before = len(model.components)
-        print_limb_report(mirror_limbs(
+        limb_reports = mirror_limbs(
             model, config["mirror_limbs"], meshes_dir=meshes_dir,
-            link_overrides=config.get("link_names")))
+            link_overrides=config.get("link_names"))
+        print_limb_report(limb_reports)
+        not_generated = [r for r in limb_reports if r.get("skip")]
         generated = model.components[before:]
         if generated:
             from .linkref import model_index
@@ -7844,5 +7855,5 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
     if config:
         from .linkref import model_index
         check_link_refs(config, model_index(model, config.get("link_names")),
-                        cad_part_names(graph))
+                        cad_part_names(graph), not_generated)
     return model

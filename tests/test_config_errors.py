@@ -149,3 +149,21 @@ def test_joint_entries_of_an_excluded_part_go_with_it(example):
     follower = next(j for j in model.joints if j.child == "arm_2")
     assert "arm_1" not in {c.link_name for c in model.components}
     assert follower.mimic is None
+
+
+def test_an_entry_on_a_mirrored_link_that_was_not_made_says_why(example,
+                                                                tmp_path):
+    graph, config = example
+    limb = {"root": "arm_2", "plane": "xz", "prefix": "m_"}
+    build_model(graph, config=_with(config, mirror_limbs=[limb],
+                                    frame_only=["m_arm_2"]),
+                meshes_dir=str(tmp_path))
+    # a mirror_limbs entry the build cannot generate leaves the entries on
+    # its links naming nothing: the stop says why it was not generated
+    with pytest.raises(ConfigError) as e:
+        build_model(graph, config=_with(
+            config, mirror_limbs=[{**limb, "plane": "zz"}],
+            frame_only=["m_arm_2"]), meshes_dir=str(tmp_path))
+    assert "frame_only: 'm_arm_2' names no link" in str(e.value)
+    assert "mirror_limbs 'arm_2' was not generated -- unknown plane 'zz'" in \
+        str(e.value)
