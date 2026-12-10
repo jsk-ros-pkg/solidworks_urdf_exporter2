@@ -1,0 +1,75 @@
+"""The normal build makes its robot as the variant build does.
+
+``build()`` used to write the URDF, check the file it had written, persist
+the mass-only links and the Gazebo sensors beside the package, and then have
+the package writers read those sidecar files back.  It now takes the robot
+from :func:`sw2robot.exporter.pipeline.normal_output` (model, sensors, loop
+closures, URDF text, all checked) and hands that result to the packages.
+"""
+import os
+import shutil
+
+import pytest
+import yaml
+
+EXAMPLES = os.path.join(os.path.dirname(os.path.dirname(
+    os.path.abspath(__file__))), "examples")
+
+
+def _package(tmp_path, **changes):
+    src = os.path.join(EXAMPLES, "hook_robot")
+    if not os.path.isfile(os.path.join(src, "graph.json")):
+        pytest.skip("missing hook_robot example")
+    pkg = tmp_path / "hook_robot"
+    shutil.copytree(src, pkg, ignore=shutil.ignore_patterns("cad"))
+    yml = pkg / "hook_robot.joints.yaml"
+    cfg = yaml.safe_load(yml.read_text(encoding="utf-8"))
+    cfg.update(changes)
+    yml.write_text(yaml.safe_dump(cfg, sort_keys=False), encoding="utf-8")
+    return pkg, yml
+
+
+def test_the_packages_take_the_build_result_not_the_sidecars(tmp_path,
+                                                            monkeypatch):
+    from sw2robot.exporter import ros_export
+    from sw2robot.exporter.export import build
+
+    def no_read_back(pkg_dir):
+        raise AssertionError(f"read a sidecar of {pkg_dir} back")
+
+    monkeypatch.setattr(ros_export, "_read_mass_only", no_read_back)
+    monkeypatch.setattr(ros_export, "_read_gz_sensors", no_read_back)
+    pkg, yml = _package(
+        tmp_path, mass_only=["hook_1"], collision={},
+        gazebo_sensors=[{"name": "arm_imu", "type": "imu", "link": "arm_1",
+                         "pose": [0, 0, 0, 0, 0, 0.7]}])
+    build(str(pkg), config_path=str(yml), check_geometry=False,
+          ros_pkg=True, ros_version=2)
+    desc = tmp_path / "hook_robot_description" / "urdf"
+    urdf = (desc / "hook_robot_description.urdf").read_text(encoding="utf-8")
+    assert '<link name="hook_1"' not in urdf          # mass-only: folded
+    assert '<link name="arm_imu_frame"' in urdf       # the sensor's frame
+    xacro = (desc / "hook_robot_description.ros2_control.xacro").read_text(
+        encoding="utf-8")
+    assert '<gazebo reference="${prefix}arm_imu_frame">' in xacro
+
+
+def test_a_build_that_fails_the_check_writes_no_urdf(tmp_path):
+    """The URDF is checked before it is written: a failed build leaves the
+    previous one (it used to overwrite it with the refused one)."""
+    from sw2robot.exporter.export import build
+    from sw2robot.exporter.output_gate import OutputInvalid
+
+    pkg, yml = _package(tmp_path)
+    urdf = build(str(pkg), config_path=str(yml), check_geometry=False)
+    with open(urdf, encoding="utf-8") as f:
+        before = f.read()
+    # an edit that changes the URDF, saved with a mesh gone from the package
+    cfg = yaml.safe_load(yml.read_text(encoding="utf-8"))
+    cfg["joint_names"] = {"body_1__arm_1": "shoulder"}
+    yml.write_text(yaml.safe_dump(cfg, sort_keys=False), encoding="utf-8")
+    os.remove(pkg / "meshes" / "hook_1.3dxml")
+    with pytest.raises(OutputInvalid):
+        build(str(pkg), config_path=str(yml), check_geometry=False)
+    with open(urdf, encoding="utf-8") as f:
+        assert f.read() == before
