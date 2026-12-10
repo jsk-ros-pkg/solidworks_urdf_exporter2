@@ -67,3 +67,19 @@ def test_rows_and_ports_of_an_excluded_part_go_with_it(example):
         config, exclude=["arm_2"], ports=[{"parent": "arm_2"}]))
     assert "arm_2" not in {c.link_name for c in model.components}
     assert model.ports == []
+
+
+def test_a_force_fixed_pair_with_an_excluded_part_goes_with_it(example):
+    """A weld naming an excluded part is skipped, as a row naming it is."""
+    graph, config = example
+    model = build_model(graph, config=_with(
+        config, exclude=["arm_2"], force_fixed=[["body_1", "arm_2"]]))
+    assert "arm_2" not in {c.link_name for c in model.components}
+
+
+def test_a_base_that_is_excluded_says_so(example):
+    graph, config = example
+    with pytest.raises(ConfigError, match="'arm_2' names a part this build "
+                                          "excludes"):
+        build_model(graph, config=_with(config, exclude=["arm_2"],
+                                        base="arm_2"))

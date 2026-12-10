@@ -2365,7 +2365,8 @@ def extract_limit_joints(doc, comps):
     return out
 
 
-def choose_base(comps, ground, base_hint=None, adjacency=None):
+def choose_base(comps, ground, base_hint=None, adjacency=None,
+                cad_names=None):
     """Pick the base/root component.
 
     If ``base_hint`` (a case-insensitive substring) matches a component name or
@@ -2381,7 +2382,11 @@ def choose_base(comps, ground, base_hint=None, adjacency=None):
     nearest the assembly centroid.  (Falls back to grounded/centroid when no
     adjacency is supplied.)  Standard hardware is never picked while any other
     part is left: a screw mated into many parts is a hub of the mate graph,
-    but the robot is not built from it."""
+    but the robot is not built from it.
+
+    ``cad_names`` (:func:`cad_part_names`) lets a ``base_hint`` naming a part
+    of the assembly that ``comps`` does not hold (excluded) say so when it
+    stops the build."""
     if base_hint:
         h = base_hint.lower()
         for c in comps:        # exact match wins (UI sends full link names)
@@ -2406,6 +2411,11 @@ def choose_base(comps, ground, base_hint=None, adjacency=None):
             for c in comps:
                 if c.name == collapsed:
                     return c
+        if cad_names and _names_cad_part(base_hint, cad_names):
+            raise _config_error(
+                f"base '{base_hint}' names a part this build excludes -- "
+                "the robot cannot be rooted at it; choose another base in "
+                "the joint config (or --base), or keep the part")
         raise _config_error(
             f"base '{base_hint}' names no part of the model -- fix the "
             "base in the joint config (or --base)")
@@ -7422,12 +7432,21 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
         for c in comps:
             alias[c.name] = c.name
             alias[c.link_name] = c.name
+        cad_names = cad_part_names(graph)
         for pair in config["force_fixed"]:
             a, b = alias.get(str(pair[0])), alias.get(str(pair[1]))
             key = frozenset((a, b)) if a and b else None
+            gone = [str(end) for end, got in zip(pair, (a, b))
+                    if got is None and _names_cad_part(end, cad_names)]
             if key in adjacency:
                 adjacency[key]["force_fixed"] = True
                 print(f"      force_fixed: {pair[0]} -- {pair[1]}")
+            elif gone:
+                # a part of the assembly this model does not hold (excluded):
+                # the weld goes with it, as a joint row naming it does
+                print(f"      force_fixed: {pair[0]} -- {pair[1]} skipped: "
+                      f"{', '.join(repr(g) for g in gone)} is not in this "
+                      "model (excluded)")
             else:
                 raise _config_error(
                     f"force_fixed: {pair} is no mated pair of parts of the "
@@ -7519,7 +7538,8 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
     root_z_offset = (config.get("root_z_offset", 0.0) if config else 0.0)
     root_xyz = (config.get("root_xyz") if config else None)
 
-    base = choose_base(comps, ground, base_hint, adjacency)
+    base = choose_base(comps, ground, base_hint, adjacency,
+                       cad_names=cad_part_names(graph))
     print(f"      base link: {base.link_name}")
     # the per-link sections and the ports name links as the URDF will (the
     # root's `base_link`, a `link_names:` rename), so they are resolved once
