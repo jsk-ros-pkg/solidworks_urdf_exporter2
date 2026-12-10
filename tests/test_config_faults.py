@@ -96,10 +96,15 @@ def _contact_without_collision(cfg, rng):
     """A contact sensor on a link ``frame_only:`` leaves without collision:
     there is nothing for it to report (skrobot's ROS 2 sensor export refuses
     it, and so does a variant build)."""
-    # a link with a `collision:` entry is refused as frame_only on its own
+    # a link with a `collision:` entry is refused as frame_only on its own;
+    # one that already carries a contact sensor would stop on that sensor
+    names = cfg.get("link_names") or {}
     kept = {str(k) for k in (cfg.get("collision") or {})}
+    kept |= {str(s.get("link")) for s in cfg.get("gazebo_sensors") or []
+             if isinstance(s, dict) and s.get("type") == "contact"}
     rows = [r for r in _rows(cfg) if str(r.get("child")) != str(cfg.get("base"))
-            and str(r.get("child")) not in kept]
+            and str(r.get("child")) not in kept
+            and str(names.get(str(r.get("child")))) not in kept]
     if not rows:
         return None
     link = str(rows[int(rng.integers(len(rows)))]["child"])
