@@ -4929,6 +4929,23 @@ def _parent_chain(parent_of, name):
     return out
 
 
+def _planar_mate_axis(rec):
+    # A coincident plane pair allows planar motion even when the classifier
+    # cannot return a single screw axis for its three-dimensional nullspace.
+    for mate in rec.get("mates") or ():
+        if mate.get("type") not in ("COINCIDENT", "DISTANCE"):
+            continue
+        entities = _mate_entities(mate)
+        if len(entities) == 2 and all(
+            kind == _ET_PLANE and point is not None and normal is not None
+            for kind, point, normal in entities
+        ):
+            _, point, normal = entities[0]
+            if abs(float(normal @ entities[1][2])) >= 1.0 - 1e-6:
+                return point, normal
+    return None
+
+
 def _row_axis(rec, jtype, child, parent):
     """The axis a joints.yaml row with no ``axis_dir`` gets from its edge.
 
@@ -5409,12 +5426,16 @@ def _config_tree(comps, adjacency, base, directed, chain, say=print,
                 # carry the joint only together (_bind_expanded)
                 ax = d.get("bound_axis")
         if jtype == "planar":
+            if ax is None:
+                ax = _planar_mate_axis(rec)
             point, normal = ax if ax is not None else (
                 by_name[child].world[:3, 3], np.array([0.0, 0.0, 1.0]))
             normal = np.asarray(normal, float)
             norm = float(np.linalg.norm(normal))
             if normal.shape != (3,) or not np.isfinite(norm) or norm <= 1e-12:
                 raise ValueError(f"{parent}->{child}: planar axis_dir needs a finite non-zero 3-vector")
+            if point is None:
+                point = by_name[child].world[:3, 3]
             ax = (point, normal / norm)
         elif jtype == "floating":
             ax = None

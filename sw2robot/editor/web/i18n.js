@@ -540,6 +540,8 @@
     // mimic linking (m): master + follower joints
     'mimic.bar': { en: a => `mimic: master <b>${a.master}</b> — click joints to add followers (<b>${a.n}</b>) · Enter apply · Esc cancel`,
                    ja: a => `mimic: master <b>${a.master}</b> — 関節をクリックで follower 追加 (<b>${a.n}</b>) · Enter 適用 · Esc 取消` },
+    'mimic.scalarOnly': { en: 'Mimic requires joints with one degree of freedom',
+      ja: 'ミミックには 1 自由度の関節が必要です' },
     'mimic.needMaster': { en: 'select a movable joint first, then press m to make others mimic it',
                           ja: '先に可動関節を選択してから m を押すと、他をそれに追従させられます' },
     'mimic.start': { en: a => `mimic mode: ${a.master} is the master — click joints to add followers`,

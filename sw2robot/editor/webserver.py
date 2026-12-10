@@ -785,7 +785,8 @@ def _um_set_axis(state, joints):
     applied, missed = [], []
     # the UI posts CURRENT (effective) joint names; the overlay is keyed by
     # original names, so map each back before flipping (as mimic/rename do)
-    by_effective = {state.effective_name(j["name"]): j["name"] for j in state.joints}
+    by_effective = {state.effective_name(j["name"]): j["name"] for j in state.joints
+                    if state.effective_type(j) != "floating"}
     for jn in joints:
         orig = by_effective.get(jn)
         if orig is None:
@@ -3177,7 +3178,7 @@ def _flip_in_package_yaml(doc, urdf_txt, joint_name, pkg_dir=None,
     tm = re.search(r'\btype="([^"]*)"', head)
     cm = re.search(r'<child\b[^>]*\blink="([^"]*)"', m.group(1))
     if not cm or not tm or tm.group(1) not in ("revolute", "continuous",
-                                                "prismatic"):
+                                                "prismatic", "planar"):
         return
     child = package_names(doc.text, pkg_dir).link_row_refs.get(
         cm.group(1), cm.group(1))
@@ -6332,6 +6333,13 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 # store each master by its joint key, which a later rename of
                 # the master leaves alone (the build maps it to the URDF name);
                 # masters an older editor stored by URDF name move over too
+                from sw2robot.exporter.state import MULTI_DOF_URDF_JOINT_TYPES
+
+                parsed_urdf = _parse_urdf(cls.pkg_dir, cls.urdf_rel)
+                multi_dof = [j for j in (parsed_urdf or {}).get("joints", [])
+                             if j["type"] in MULTI_DOF_URDF_JOINT_TYPES]
+                multi_names = {j["name"] for j in multi_dof}
+                multi_children = {j["child"] for j in multi_dof}
                 jkeys = package_names(txt).stale_joint_displays()
                 doc = _parse_doc(txt)
                 n_old = _repoint_mimic_masters(doc, jkeys)
@@ -6343,7 +6351,9 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                     child = ch.get("child")
                     master = ch.get("master")
                     clear = bool(ch.get("clear"))
-                    if not child or (not clear and not master):
+                    if not child or (not clear and (
+                        not master or master in multi_names or child in multi_children
+                    )):
                         wanted.append((ch, None))
                         continue
                     mult = float(ch.get("multiplier", 1.0))

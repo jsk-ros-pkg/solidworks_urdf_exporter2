@@ -415,3 +415,43 @@ def test_multi_dof_ros_description_and_simulator_limits(server):
         namespace["generate_launch_description"]()
     with pytest.raises(ValueError, match=r"MuJoCo.*(planar.*floating|floating.*planar)"):
         write_mjcf_package(str(pkg), "fingertip", str(pkg / "mjcf-test"))
+
+
+def test_planar_mate_normal_and_flip_survive_rebuild(server):
+    from test_classify_geo import O, X, coinc_planes, dup
+    from test_expand import _edge
+
+    from sw2robot.exporter.export import build
+    from sw2robot.exporter.state import GraphState
+
+    base, pkg = server
+    graph_path = pkg / "graph.json"
+    graph = GraphState.load(str(graph_path))
+    index = next(i for i, edge in enumerate(graph.edges)
+                 if {edge.a, edge.b} == {"fingertip_back-1", "fingertip_front-2"})
+    edge = graph.edges[index]
+    graph.edges[index] = _edge(edge.a, edge.b, dup(coinc_planes(O, X)))
+    graph.save(str(graph_path))
+    code, result = _post(
+        base, "/api/set_types",
+        {"changes": [{"name": REV_JOINT, "child": TIP_LINK, "type": "planar"}]},
+    )
+    assert code == 200 and result["applied"] == [REV_JOINT], result
+
+    def normal():
+        joint = _joint(_served_urdf(base), REV_JOINT)
+        return tuple(map(float, joint.find("axis").get("xyz").split()))
+
+    assert normal() == pytest.approx([1, 0, 0])
+    code, result = _post(base, "/api/set_axis", {"joints": [REV_JOINT]})
+    assert code == 200 and result["applied"] == [REV_JOINT], result
+    assert normal() == pytest.approx([-1, 0, 0])
+    build(str(pkg), config_path=str(pkg / "fingertip.joints.yaml"))
+    assert normal() == pytest.approx([-1, 0, 0])
+
+    code, result = _post(base, "/api/set_mimic", {
+        "changes": [{"child": TIP_LINK, "master": FIXED_JOINT},
+                    {"child": SCREW_LINK, "master": REV_JOINT}],
+    })
+    assert code == 200 and result["missed"] == [TIP_LINK, SCREW_LINK], result
+    assert _joint(_served_urdf(base), REV_JOINT).find("mimic") is None

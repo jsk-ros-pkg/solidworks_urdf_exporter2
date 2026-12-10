@@ -349,6 +349,7 @@
   'phys.done': '关节物理参数已应用',
   'phys.fail': a => `设置物理参数失败：${a.e}`,
   'mimic.bar': a => `联动：主关节 <b>${a.master}</b>——点击关节添加从动关节（<b>${a.n}</b>）· Enter 应用 · Esc 取消`,
+  'mimic.scalarOnly': '联动仅适用于单自由度关节',
   'mimic.needMaster': '请先选择一个可动关节，然后按 m 让其他关节联动它',
   'mimic.start': a => `联动模式：${a.master} 为主关节——点击关节添加从动关节`,
   'mimic.followerFixed': '固定关节不能作为从动关节——请先将其设为可动（t）',

@@ -349,6 +349,7 @@
   'phys.done': '關節物理參數已套用',
   'phys.fail': a => `設定物理參數失敗：${a.e}`,
   'mimic.bar': a => `聯動：主關節 <b>${a.master}</b>——按一下關節加入從動關節（<b>${a.n}</b>）· Enter 套用 · Esc 取消`,
+  'mimic.scalarOnly': '聯動僅適用於單自由度關節',
   'mimic.needMaster': '請先選取一個可動關節，然後按 m 讓其他關節與其聯動',
   'mimic.start': a => `聯動模式：${a.master} 為主關節——按一下關節加入從動關節`,
   'mimic.followerFixed': '固定關節不能作為從動關節——請先將其設為可動（t）',

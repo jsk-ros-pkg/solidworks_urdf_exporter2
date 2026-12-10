@@ -1777,7 +1777,7 @@ def _plan_joints(plan, model, graph, joints):
                    f"{g}: the joint axis has no direction", link=g)
             continue
         direction = direction / norm
-        if jtype in (*_ROTARY, "planar") and line is not None:
+        if jtype in _ROTARY and line is not None:
             off = _distance_to_line(F[:3, 3], line, direction)
             if off > ON_AXIS_TOLERANCE:
                 _issue(plan, "error", "origin_off_axis",
