@@ -420,3 +420,58 @@ def test_flip_follower_negates_its_own_mimic():
     doc = _parse_doc(_MIMIC_YAML)
     _flip(doc, "L2")
     assert _mimics(doc) == {"f1": (-1.35269, -0.1), "f2": (0.581031, 0.0)}
+
+
+def _four_bar(a, b, c, d, flip=()):
+    """Ground pivots ``a`` (driver side) and ``d``; ``b``, ``c`` the moving
+    pins.  ``flip`` lists the hinges (0..3) whose cylinder axis is reported
+    as -Z (an extractor reports it either way)."""
+    base = _comp("base", fixed=True)
+    edges = [_hinge_z("base", "inlink", a), _hinge_z("inlink", "coupler", b),
+             _hinge_z("coupler", "outlink", c), _hinge_z("outlink", "base", d)]
+    for k in flip:
+        conc = edges[k].mates[0]
+        conc.dirs = [[0.0, 0.0, -1.0], [0.0, 0.0, -1.0]]
+        edges[k].axis_dir = [0.0, 0.0, -1.0]
+    return _graph([base, _comp("inlink", a), _comp("coupler", b),
+                   _comp("outlink", c)], edges, ground=["base"])
+
+
+def test_parallelogram_swept_past_its_change_point_couples_exactly():
+    # the bars stand 30 deg off the ground line, so the +-57 deg sweep passes
+    # the collinear pose, where the two closures of the loop meet; the
+    # coupling must stay the parallelogram's own (+-1), not continue into the
+    # crossed assembly
+    c, s = np.cos(np.radians(30)), np.sin(np.radians(30))
+    model = build_model(_four_bar((0, 0, 0), (c, s, 0), (2 + c, s, 0),
+                                  (2, 0, 0)))
+    mimics = [j for j in model.joints if j.jtype == "revolute" and j.mimic]
+    assert len(mimics) == 2
+    for j in mimics:
+        m = j.mimic["multiplier"]
+        assert abs(abs(m) - 1.0) < 1e-6, (j.name, m)
+        np.testing.assert_allclose(j.mimic["poly"], [0.0, 0.0, m, 0.0],
+                                   atol=1e-6)
+
+
+def test_four_bar_coupling_ignores_the_reported_axis_signs():
+    pins = ((0, 0, 0), (0.3, 0.6, 0), (-1.2, 0.55, 0), (0.8, -0.4, 0))
+
+    def coupling(flip):
+        model = build_model(_four_bar(*pins, flip=flip))
+        out = {}
+        for j in model.joints:
+            if j.jtype != "revolute":
+                continue
+            sign = 1.0 if j.axis[2] > 0 else -1.0      # value about +Z
+            lo, hi = sorted((sign * j.lower, sign * j.upper))
+            mult = sign * j.mimic["multiplier"] if j.mimic else None
+            out[j.name] = (round(lo, 4), round(hi, 4), mult)
+        return out
+
+    want = coupling(())
+    for flip in ((0,), (1,), (0, 2), (3,)):
+        got = coupling(flip)
+        assert set(got) == set(want)
+        for name in want:
+            assert got[name][:2] == want[name][:2], (flip, name, got, want)

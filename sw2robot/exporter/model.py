@@ -3782,6 +3782,80 @@ def _circle_isect(c0, r0, c1, r1, branch):
     return m + branch * np.sqrt(h2) * perp
 
 
+def _unwrap_near(a, ref):
+    """``a`` plus the multiple of 2 pi that puts it nearest ``ref``."""
+    return float(ref + (a - ref + np.pi) % (2.0 * np.pi) - np.pi)
+
+
+class _FourBarTrack:
+    """A four-bar's coupler and output as its driver turns, followed
+    continuously from the saved pose.
+
+    Two things jump if each driver value is solved on its own:
+
+    * the coupler-output pin is one of the two intersections of the coupler
+      and output circles, and a fixed side of the line between their centres
+      stays on the linkage's assembly only until a change point (a
+      parallelogram whose bars go collinear with the ground), where the two
+      intersections meet and the same side continues as the *crossed*
+      assembly;
+    * a member's angle read with ``arctan2`` jumps by 2 pi where it crosses
+      +-pi (a parallelogram's coupler sits there whenever it points from the
+      driver's side towards the other ground pivot).
+
+    The track steps out from the saved pose, takes at each step the
+    intersection nearest the pin's path extrapolated from the last two
+    steps, and carries each member's angle on from the previous step.
+    """
+
+    STEP = np.radians(0.5)
+
+    def __init__(self, pd, pe, l_in, l_cpl, l_out, phi0, pi, po):
+        self.pd, self.pe = pd, pe
+        self.l_in, self.l_cpl, self.l_out, self.phi0 = l_in, l_cpl, l_out, phi0
+        po = np.asarray(po, float)
+        home = (po, float(np.arctan2(*(po - pi)[::-1])),
+                float(np.arctan2(*(po - pe)[::-1])))
+        # (pin, coupler angle, output angle) at k * STEP from the saved pose,
+        # per direction; None where the circles stop meeting (a toggle)
+        self.path = {1.0: [home], -1.0: [home]}
+
+    def _next(self, dphi, prev, prev2, frac=1.0):
+        pi_ = self.pd + self.l_in * np.array([np.cos(self.phi0 + dphi),
+                                              np.sin(self.phi0 + dphi)])
+        cands = [p for p in (_circle_isect(pi_, self.l_cpl, self.pe,
+                                           self.l_out, br) for br in (1, -1))
+                 if p is not None]
+        if not cands:
+            return None
+        guess = (prev[0] if prev2 is None
+                 else prev[0] + frac * (prev[0] - prev2[0]))
+        pin = min(cands, key=lambda p: float(np.linalg.norm(p - guess)))
+        return (pin,
+                _unwrap_near(np.arctan2(*(pin - pi_)[::-1]), prev[1]),
+                _unwrap_near(np.arctan2(*(pin - self.pe)[::-1]), prev[2]))
+
+    def state(self, dphi):
+        """``(pin, coupler angle, output angle)`` at driver ``dphi`` from the
+        saved pose (angles continuous from the saved ones), or None past a
+        toggle."""
+        sign = 1.0 if dphi >= 0 else -1.0
+        steps = abs(float(dphi)) / self.STEP
+        n = int(steps)
+        path = self.path[sign]
+        while len(path) <= n and path[-1] is not None:
+            k = len(path)
+            path.append(self._next(sign * k * self.STEP, path[-1],
+                                   path[-2] if k >= 2 else None))
+        if len(path) <= n or path[n] is None:
+            return None
+        frac = steps - n
+        if frac < 1e-12:
+            return path[n]
+        return self._next(dphi, path[n], path[n - 1] if n >= 1 else None,
+                          frac)
+
+
 def _auto_loop_mimic(comps, adjacency, parent_of, edge_info, base):
     """Couple the passive joints of a closed-loop *planar four-bar* to its driver.
 
@@ -3940,21 +4014,17 @@ def _auto_loop_mimic(comps, adjacency, parent_of, edge_info, base):
         if branch is None:
             continue
 
-        in0 = np.arctan2((Pi - Pd)[1], (Pi - Pd)[0])
         cpl0 = np.arctan2((Po - Pi)[1], (Po - Pi)[0])
         out0 = np.arctan2((Po - Pe)[1], (Po - Pe)[0])
+        track = _FourBarTrack(Pd, Pe, L_in, L_cpl, L_out, phi0, Pi, Po)
 
         def solve(dphi):
             """Group rotations {ground:0, in, coupler, out} at driver += dphi."""
-            Pi_ = Pd + L_in * np.array([np.cos(phi0 + dphi),
-                                        np.sin(phi0 + dphi)])
-            Po_ = _circle_isect(Pi_, L_cpl, Pe, L_out, branch)
-            if Po_ is None:
+            st = track.state(dphi)
+            if st is None:
                 return None
-            d_in = np.arctan2((Pi_ - Pd)[1], (Pi_ - Pd)[0]) - in0
-            d_cpl = np.arctan2((Po_ - Pi_)[1], (Po_ - Pi_)[0]) - cpl0
-            d_out = np.arctan2((Po_ - Pe)[1], (Po_ - Pe)[0]) - out0
-            return {ground: 0.0, g_in: d_in, g_cpl: d_cpl, g_out: d_out}
+            return {ground: 0.0, g_in: float(dphi), g_cpl: st[1] - cpl0,
+                    g_out: st[2] - out0}
 
         def jval(h, dth):
             c, p = h["tedge"]
@@ -3970,7 +4040,7 @@ def _auto_loop_mimic(comps, adjacency, parent_of, edge_info, base):
         followers = [h for h in (h_ic, h_oc, other_ground)
                      if h is not driver and h["tedge"] is not None]
         step = np.radians(0.5)
-        d0, d1 = solve(0.0), solve(step)
+        d0, d1, dm1 = solve(0.0), solve(step), solve(-step)
         if d0 is None or d1 is None or not followers:
             continue
 
@@ -3980,7 +4050,11 @@ def _auto_loop_mimic(comps, adjacency, parent_of, edge_info, base):
         # near a toggle the follower velocity ratio diverges; bound the usable
         # arc to where it stays well-conditioned (<= 4x the home gearing) so the
         # driver gets a real, drivable limit and the coupling fit stays accurate
-        rate_cap = max(4.0 * frate(d1, d0), 3.0)
+        # driver arc and its home gearing, read both ways from the home pose:
+        # which way is "+" follows the reported sign of a hinge axis
+        home_rate = max(frate(d1, d0),
+                        frate(dm1, d0) if dm1 is not None else 0.0)
+        rate_cap = max(4.0 * home_rate, 3.0)
 
         def reach(direction):
             prev, d, last = d0, 0.0, 0.0
