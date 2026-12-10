@@ -8,7 +8,9 @@ must do one of two things (the rule ``jointcfg.ConfigError`` /
 ``variant.VariantError`` / ``collision.CollisionConfigError`` follow: each
 is a ``ValueError`` naming what is wrong):
 
-* stop with a ``ValueError`` whose message names the bad value, or
+* stop with a ``ValueError`` whose message names the bad value (or key:
+  a top-level key no reader knows -- a typo, a row key out of its row --
+  is a fault too), or
 * finish, print a line naming the bad value (the build's ``WARN:`` lines,
   e.g. a port whose parent matches no link, model.resolve_ports), and
   write a URDF that urdfdom's ``check_urdf`` accepts.
@@ -196,7 +198,29 @@ def _mirror_plane(cfg, rng):
     return "zz_plane"
 
 
+def _top_level_typo(cfg, rng):
+    """A top-level key misspelt, as by hand: its last letter dropped
+    (``link_names`` -> ``link_name``), so the setting it held is lost."""
+    keys = [str(k) for k in cfg if str(k) not in ("joints", "base")]
+    if not keys:
+        return None
+    key = keys[int(rng.integers(len(keys)))]
+    typo = key[:-1]
+    cfg[typo] = cfg.pop(key)
+    return typo
+
+
+def _row_key_at_top(cfg, rng):
+    """A joints: row key written at the top level (indented one step too
+    little)."""
+    key = str(rng.choice(["lower", "upper", "mimic", "axis_dir"]))
+    cfg[key] = {"mimic": {"joint": BAD}, "axis_dir": [0, 0, 1]}.get(key, 0.5)
+    return key
+
+
 FAULTS = {
+    "top-level typo": _top_level_typo,
+    "row key at the top level": _row_key_at_top,
     "mimic master": _mimic_master,
     "mimic of a fixed joint": _mimic_of_fixed,
     "mirror root": _mirror_root,
