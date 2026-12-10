@@ -7608,6 +7608,11 @@ def _config_link_index(comps, config, base_link, root_link_name):
 
 def build_model(graph, robot_name=None, base_hint=None, config=None,
                 exclude=None, meshes_dir=None):
+    from .jointcfg import check_keys
+
+    # a top-level key no reader knows (a typo, a row key out of its row)
+    # would be ignored without a word: refuse it, naming it
+    check_keys(config)
     robot_name = robot_name or graph.robot_name
     exclude = list(exclude or [])
     if config and config.get("exclude"):

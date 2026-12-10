@@ -58,24 +58,13 @@ from skrobot.coordinates.math import (
 )
 
 from .geometry import matrix_to_xyz_rpy
-from .jointcfg import JOINT_TYPES
+from .jointcfg import JOINT_TYPES, LEGACY_VARIANT_KEYS
 from .model import UNDRIVEN
 
 VARIANTS_KEY = "variants"
 # the variant the deprecated top-level sub-assembly keys are read as
 LEGACY_VARIANT_NAME = "collapsed"
-LEGACY_KEYS = (
-    "subassembly_modes",
-    "subassembly_parent_overrides",
-    "subassembly_origin_links",
-    "subassembly_frame_sources",
-    "subassembly_frame_names",
-    "subassembly_driver_joints",
-    "collapsed_driver_joints",
-    "collapsed_joint_axis_sources",
-    "collapsed_joint_axis_names",
-    "subassembly_cycle_break_joints",
-)
+LEGACY_KEYS = LEGACY_VARIANT_KEYS
 
 MODES = ("auto", "expand", "no_expand")
 DEFAULT_MODE = "no_expand"
