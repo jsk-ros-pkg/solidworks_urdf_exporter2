@@ -24,8 +24,22 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 
+from .export import _loop_closures_cfg, world_link_kwargs
 from .model import RobotModel
-from .variant import VariantPlan, VariantSpec
+from .output_gate import file_exists_resolver, require_valid
+from .ros_export import gz_sensors_from_config, place_sensor_frames
+from .urdf_writer import render_urdf
+from .variant import (
+    VariantPlan,
+    VariantSpec,
+    expanded_model,
+    plan_variant,
+    quiet_normal_model,
+    variant_gz_sensors,
+    variant_model,
+    variant_ports,
+    variant_spec,
+)
 
 
 @dataclass
@@ -87,8 +101,6 @@ def urdf_settings(graph, config, density=None, world_link=None):
     ValueError
         When the root link cannot be placed (:func:`~.export.world_link_kwargs`).
     """
-    from .export import world_link_kwargs
-
     cfg = config if isinstance(config, dict) else {}
     if density is None:
         density = cfg.get("density")
@@ -148,20 +160,6 @@ def variant_output(graph, config, name, *, urdf_path=None, meshes_dir=None,
         Without ``collect``: an unresolvable plan, a port or sensor that
         cannot be placed, an output that fails the check.
     """
-    from .export import _loop_closures_cfg
-    from .output_gate import file_exists_resolver, require_valid
-    from .ros_export import gz_sensors_from_config, place_sensor_frames
-    from .urdf_writer import render_urdf
-    from .variant import (
-        expanded_model,
-        plan_variant,
-        quiet_normal_model,
-        variant_gz_sensors,
-        variant_model,
-        variant_ports,
-        variant_spec,
-    )
-
     cfg = config if isinstance(config, dict) else {}
     if expanded is None:
         expanded = expanded_model(graph, config, base_hint=base_hint,

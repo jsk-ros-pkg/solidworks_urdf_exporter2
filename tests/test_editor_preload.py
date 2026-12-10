@@ -58,9 +58,11 @@ def _lazy_imports():
 
 def test_preload_covers_every_lazy_import_in_the_handlers():
     lazy = _lazy_imports() - NOT_ON_A_REQUEST
-    # the two entry points of the reported deadlock are among them
+    # the two entry points of the reported deadlock are among them (the
+    # variant preview reaches urdf_writer through exporter.pipeline, which
+    # imports it at module level)
     assert {"skrobot.utils.convex_decomposition",
-            "sw2robot.exporter.urdf_writer"} <= lazy
+            "sw2robot.exporter.pipeline"} <= lazy
     # a fresh interpreter, so this test process's imports cannot hide a gap
     out = subprocess.run(
         [sys.executable, "-c",

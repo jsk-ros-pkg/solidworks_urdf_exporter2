@@ -119,10 +119,10 @@ _PRELOAD_MODULES = (
     "sw2robot.exporter.limb_mirror",
     "sw2robot.exporter.mjcf_export",
     "sw2robot.exporter.model",
+    "sw2robot.exporter.pipeline",
     "sw2robot.exporter.ros_export",
     "sw2robot.exporter.state",
     "sw2robot.exporter.swcom",
-    "sw2robot.exporter.urdf_writer",
     "sw2robot.exporter.validate",
     "sw2robot.exporter.variant",
 )
