@@ -124,3 +124,33 @@ def test_the_editor_export_applies_the_materials_the_cli_applies(tmp_path):
     z = zipfile.ZipFile(io.BytesIO(data))
     assert _glb_finish([(n, z.read(n)) for n in z.namelist()],
                        "arm_1") == cli
+
+
+def _tree(root):
+    return {str(p.relative_to(root)): p.read_bytes()
+            for p in sorted(root.rglob("*")) if p.is_file()}
+
+
+@pytest.mark.parametrize("variant", [None, "v"])
+def test_the_headless_mujoco_package_is_the_built_one(tmp_path, variant):
+    """The headless ``--export-mujoco`` left the joint config's ``colors:``
+    out (a link kept the colour the CAD gave it) and, for a variant, guessed
+    the mass-only links from the URDF's shape; it now packages the robot
+    ``build --mujoco`` packages."""
+    pytest.importorskip("mujoco")
+    from sw2robot.editor import cli
+    from sw2robot.exporter.export import build
+
+    pkg, yml = _package(tmp_path, colors={"arm_1": "#ff0000"},
+                        variants={"v": {}})
+    stem = "hook_robot" if variant is None else "hook_robot_v"
+    build(str(pkg), config_path=str(yml), check_geometry=False,
+          mujoco=True, variant=variant)
+    argv = [str(pkg), "--config", str(yml),
+            "--export-mujoco", str(tmp_path / "headless")]
+    if variant:
+        argv += ["--variant", variant]
+    cli.main(argv)
+    built = _tree(tmp_path / f"{stem}_mjcf")
+    assert b'rgba="1 0 0 1"' in built[f"mjcf/{stem}.xml"]
+    assert _tree(tmp_path / "headless" / f"{stem}_mjcf") == built

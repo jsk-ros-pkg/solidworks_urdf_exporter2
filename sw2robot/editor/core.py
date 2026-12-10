@@ -190,23 +190,61 @@ def import_module(package_dir, config_path=None, base_hint=None,
     return load_module(urdf_path, package_dir=package_dir)
 
 
-def mass_only_links(urdf_text):
-    """Links of a URDF that carry only weight: an ``<inertial>``, no
-    ``<visual>`` or ``<collision>``, on a fixed joint.
+def package_inputs(package_dir, config_path=None, base_hint=None,
+                   exclude=None, variant=None) -> dict:
+    """What a package writer takes from the build of a CAD package.
 
-    A package's mass-only list is a sidecar the normal build writes; a URDF
-    built otherwise (a build variant) is folded by this list instead, which
-    names exactly the links that add mass and nothing else to their parent.
+    The robot is made by the sequence ``build`` (or ``build --variant``)
+    runs (:mod:`sw2robot.exporter.pipeline`), so a package written from
+    these inputs is the one the CLI's ``build --mujoco`` writes.
+
+    Parameters
+    ----------
+    package_dir : str
+        A package with a ``graph.json``.
+    config_path : str, optional
+        The joint config.
+    base_hint, exclude : optional
+        As for :func:`import_module`.
+    variant : str, optional
+        A build variant of the config.
+
+    Returns
+    -------
+    dict
+        ``urdf_text``, ``mass_only``, ``loop_closures`` and the config's
+        ``colors`` (None without any).
+
+    Raises
+    ------
+    ValueError
+        When the robot does not build (``ConfigError``, ``VariantError``,
+        ``OutputInvalid``).
     """
-    import xml.etree.ElementTree as ET
+    import os
 
-    root = ET.fromstring(urdf_text)
-    fixed = {j.find("child").get("link") for j in root.findall("joint")
-             if j.get("type") == "fixed" and j.find("child") is not None}
-    return {link.get("name") for link in root.findall("link")
-            if link.get("name") in fixed and link.find("inertial") is not None
-            and link.find("visual") is None
-            and link.find("collision") is None}
+    from sw2robot.exporter import jointcfg
+    from sw2robot.exporter.pipeline import normal_output, variant_output
+    from sw2robot.exporter.report import ignoring
+    from sw2robot.exporter.ros_export import _own_pkg_names
+    from sw2robot.exporter.state import GraphState
+    from sw2robot.exporter.variant import variant_robot_name
+
+    graph = GraphState.load(os.path.join(package_dir, "graph.json"))
+    config = jointcfg.load(config_path) if config_path else None
+    stem = (variant_robot_name(graph.robot_name, variant, config)
+            if variant else graph.robot_name)
+    kwargs = {"urdf_path": os.path.join(package_dir, "urdf", stem + ".urdf"),
+              "meshes_dir": os.path.join(package_dir, "meshes"),
+              "base_hint": base_hint, "exclude": exclude,
+              "own_pkgs": _own_pkg_names(package_dir)}
+    # import_module's build has already reported this robot
+    with ignoring():
+        out = (variant_output(graph, config, variant, **kwargs) if variant
+               else normal_output(graph, config, **kwargs))
+    colors = config.get("colors") if isinstance(config, dict) else None
+    return {"urdf_text": out.urdf, "mass_only": set(out.mass_only),
+            "loop_closures": out.closures, "colors": colors or None}
 
 
 def extract_and_import(assembly_path, out_dir=None, robot_name=None,
@@ -386,14 +424,17 @@ def export_mjcf_package(state: RobotCompilerState, dest_dir, **options) -> Path:
 
     A thin wrapper over :func:`sw2robot.exporter.mjcf_export.write_mjcf_package`
     that supplies the module's own package directory and name, and the per-link
-    colour overrides the editor holds.  Extra keyword arguments (``collision``,
-    ``floating_base``, ``armature``, ...) go straight through.
+    colour overrides the editor holds, on top of the ``colors`` given (a CAD
+    package's: :func:`package_inputs`).  Extra keyword arguments
+    (``urdf_text``, ``mass_only``, ``collision``, ``floating_base``,
+    ``armature``, ...) go straight through.
     """
     from sw2robot.exporter.mjcf_export import write_mjcf_package
 
-    options.setdefault("colors", {link: edit.color
-                                  for link, edit in state.link_edits.items()
-                                  if getattr(edit, "color", None)} or None)
+    colors = dict(options.get("colors") or {})
+    colors.update({link: edit.color for link, edit in state.link_edits.items()
+                   if getattr(edit, "color", None)})
+    options["colors"] = colors or None
     return Path(write_mjcf_package(state.package_dir, state.robot_name,
                                    dest_dir, **options))
 
