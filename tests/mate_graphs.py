@@ -59,12 +59,32 @@ class PartType:
         4x4 local frames on the box faces, z the outward normal.
     origin : numpy.ndarray
         Where the part frame's origin is, in box-centred coordinates.
+    turn : numpy.ndarray
+        4x4 rotation of the part frame against the box axes (the part frame
+        is ``trans(origin) @ turn`` in box-centred coordinates).
     """
 
     name: str
     size: np.ndarray
     features: list
     origin: np.ndarray = field(default_factory=lambda: np.zeros(3))
+    turn: np.ndarray = field(default_factory=lambda: np.eye(4))
+
+    @property
+    def frame(self):
+        """The part frame in box-centred coordinates (4x4)."""
+        return trans(self.origin) @ self.turn
+
+    @property
+    def volume(self):
+        return float(np.prod(self.size))
+
+    def inertia(self):
+        """Mass (kg) and inertia about the box centre in box axes (3x3)."""
+        mass = DENSITY * self.volume
+        a, b, c = self.size
+        return mass, np.diag([b * b + c * c, a * a + c * c,
+                              a * a + b * b]) * mass / 12.0
 
     @property
     def part_path(self):
@@ -79,7 +99,7 @@ class PartType:
         import trimesh
 
         box = trimesh.creation.box(self.size)
-        box.apply_translation(-self.origin)
+        box.apply_transform(np.linalg.inv(self.frame))
         return box
 
 
@@ -102,6 +122,7 @@ class Attachment:
     kind: str
     point: np.ndarray
     axis: np.ndarray
+    loop: bool = False      # one hinge of a closed loop: the build may cut it
 
 
 @dataclass
@@ -408,6 +429,105 @@ def levers():
     return Generated(graph, {"Plate": base, "Lever": lever}, atts, None)
 
 
+def bar_type(name, spacing, rng, thick=0.005, width=0.012):
+    """A flat bar with a hole at each end through both faces.
+
+    Features: ``[hole 0 bottom, hole 0 top, hole 1 bottom, hole 1 top]``,
+    the holes ``spacing`` apart along the bar's x, x of every feature along
+    the bar.  The part origin is at hole 0, the bar's centre, or anywhere.
+    """
+    size = np.array([spacing + 0.02, width, thick])
+    u = spacing / 2 / size[0]
+    feats = [face_feature(size, 5, -u, 0.0, 0.0),
+             face_feature(size, 4, -u, 0.0, 0.0),
+             face_feature(size, 5, u, 0.0, 0.0),
+             face_feature(size, 4, u, 0.0, 0.0)]
+    roll = rng.random()
+    origin = (feats[0][:3, 3].copy() if roll < 0.4 else np.zeros(3)
+              if roll < 0.7 else rng.uniform(-size / 2, size / 2))
+    return PartType(name, size, [trans(-origin) @ f for f in feats], origin)
+
+
+def _angle(v):
+    return float(np.arctan2(v[1], v[0]))
+
+
+def fourbar(seed, parallelogram=None):
+    """A planar four-bar on a plate, its saved pose closing the loop.
+
+    Crank and rocker lie on the plate, pinned at ground pivots A and B; the
+    coupler lies on both and is pinned to each.  All four hinges turn about
+    the plate normal.  With ``parallelogram`` (random when None) crank and
+    rocker are two copies of one bar and the coupler is as long as the
+    ground, so the loop stays closed with linear (``<mimic>``) coupling.
+    The four mate edges are listed in a random order, so the build may cut
+    the loop at any of them.
+    """
+    rng = np.random.default_rng(seed)
+    if parallelogram is None:
+        parallelogram = bool(rng.random() < 0.5)
+    plate = PartType("Plate", np.array([0.4, 0.3, 0.01]), [], np.zeros(3))
+    ground = rng.uniform(0.04, 0.12)
+    a_len = rng.uniform(0.02, 0.06)
+    theta = rng.uniform(-np.pi, np.pi)
+    pa = rng.uniform([-0.1, -0.08], [0.0, 0.0])
+    pb = pa + ground * np.array([np.cos(theta), np.sin(theta)])
+    phi = rng.uniform(-np.pi, np.pi)
+    pi_ = pa + a_len * np.array([np.cos(phi), np.sin(phi)])
+    if parallelogram:
+        b_len, psi = a_len, phi
+    else:
+        while True:
+            b_len = rng.uniform(0.02, 0.08)
+            psi = rng.uniform(-np.pi, np.pi)
+            if np.linalg.norm(pb + b_len * np.array([np.cos(psi), np.sin(psi)])
+                              - pi_) > 0.02:
+                break
+    po = pb + b_len * np.array([np.cos(psi), np.sin(psi)])
+    c_len = float(np.linalg.norm(po - pi_))
+    top = plate.size[2] / 2
+    plate.features = [trans([pa[0], pa[1], top]), trans([pb[0], pb[1], top])]
+    crank = bar_type("Crank", a_len, rng)
+    rocker = crank if parallelogram else bar_type("Rocker", b_len, rng)
+    coupler = bar_type("Coupler", c_len, rng)
+    names = {"crank": "Crank-1",
+             "rocker": "Crank-2" if parallelogram else "Rocker-1",
+             "coupler": "Coupler-1"}
+    types = {"Plate": plate, "Crank": crank, "Coupler": coupler}
+    types[rocker.name] = rocker
+    worlds = {"Plate-1": np.eye(4)}
+    edges, atts = [], []
+
+    def hinge(parent, f_parent, child, ptype, f_child, value):
+        world, edge, att = attach(rng, "revolute", parent, worlds[parent],
+                                  ptype.features[f_parent], child,
+                                  types[child.rsplit("-", 1)[0]]
+                                  .features[f_child], value)
+        att.loop = True
+        edges.append(edge)
+        atts.append(att)
+        return world
+
+    worlds[names["crank"]] = hinge("Plate-1", 0, names["crank"], plate, 0, phi)
+    worlds[names["rocker"]] = hinge("Plate-1", 1, names["rocker"], plate, 0,
+                                    psi)
+    cpl = _angle(po - pi_)
+    worlds[names["coupler"]] = hinge(names["crank"], 3, names["coupler"],
+                                     crank, 0, cpl - phi)
+    closed = hinge(names["rocker"], 3, names["coupler"], rocker, 2, cpl - psi)
+    gap = pose_gap(closed, worlds[names["coupler"]])
+    if gap[0] > 1e-9 or gap[1] > 1e-6:
+        raise AssertionError(f"four-bar seed {seed} does not close: {gap}")
+    order = rng.permutation(len(edges))
+    comps = [_component("Plate-1", plate, np.eye(4), fixed=True)]
+    comps += [_component(n, types[n.rsplit("-", 1)[0]], worlds[n])
+              for n in (names["crank"], names["rocker"], names["coupler"])]
+    graph = GraphState(robot_name="gen", source_assembly="gen.SLDASM",
+                       components=comps, edges=[edges[i] for i in order],
+                       ground=["Plate-1"], base="Plate-1")
+    return Generated(graph, types, atts, seed)
+
+
 # ---------------------------------------------------------------- URDF side
 def rpy_matrix(rpy):
     """URDF's fixed-axis roll-pitch-yaw: ``Rz(y) @ Ry(p) @ Rx(r)``."""
@@ -437,6 +557,21 @@ def _axis_angle(axis, angle):
     t = np.eye(4)
     t[:3, :3] = np.eye(3) + np.sin(angle) * k + (1 - np.cos(angle)) * k @ k
     return t
+
+
+def _inertial(el):
+    """``(mass, com 3, inertia about the com 3x3)`` of an ``<inertial>``, in
+    its link's frame."""
+    o = _origin(el.find("origin"))
+    mass = float(el.find("mass").get("value"))
+    i = el.find("inertia")
+    g = {k: float(i.get(k, 0.0)) for k in
+         ("ixx", "ixy", "ixz", "iyy", "iyz", "izz")}
+    tensor = np.array([[g["ixx"], g["ixy"], g["ixz"]],
+                       [g["ixy"], g["iyy"], g["iyz"]],
+                       [g["ixz"], g["iyz"], g["izz"]]])
+    rot = o[:3, :3]
+    return mass, o[:3, 3].copy(), rot @ tensor @ rot.T
 
 
 @dataclass
@@ -470,13 +605,42 @@ class Urdf:
     joints: dict
     visuals: dict
     root: str
+    inertials: dict = field(default_factory=dict)
+    # where the root link sits in graph.json's world (see :func:`anchor`)
+    world: np.ndarray = field(default_factory=lambda: np.eye(4))
+    # joint name -> the joints.yaml mimic ``poly`` that replaces the linear
+    # ``<mimic>`` (a four-bar's exact coupling; see :meth:`load_polys`)
+    polys: dict = field(default_factory=dict)
+
+    def load_polys(self, joints_yaml):
+        """Drive mimic followers by the joints.yaml ``poly`` where it has one."""
+        import yaml
+
+        with open(joints_yaml) as f:
+            doc = yaml.safe_load(f) or {}
+        # joints.yaml names links before the root becomes base_link; the
+        # joint keeps the ``<parent>__<child>`` name of those
+        for row in doc.get("joints") or []:
+            mim = row.get("mimic") or {}
+            name = f"{row.get('parent')}__{row.get('child')}"
+            if name in self.joints and mim.get("poly"):
+                self.polys[name] = [float(c) for c in mim["poly"]]
+        return self
 
     @classmethod
     def parse(cls, path):
+        """Parse a URDF file (a path) or its text (bytes / str with ``<``)."""
         parser = ET.XMLParser(target=ET.TreeBuilder(insert_comments=True))
-        root = ET.parse(path, parser=parser).getroot()
-        visuals = {}
+        if isinstance(path, bytes) or (isinstance(path, str)
+                                       and path.lstrip().startswith("<")):
+            root = ET.fromstring(path, parser=parser)
+        else:
+            root = ET.parse(path, parser=parser).getroot()
+        visuals, inertials = {}, {}
         for link in root.findall("link"):
+            iner = link.find("inertial")
+            if iner is not None:
+                inertials[link.get("name")] = _inertial(iner)
             key = None
             for node in link:
                 if node.tag is ET.Comment and "sw2robot key=" in (node.text or ""):
@@ -508,8 +672,8 @@ class Urdf:
         roots = [x.get("name") for x in root.findall("link")
                  if x.get("name") not in children]
         if len(roots) != 1:
-            raise ValueError(f"{path}: {len(roots)} root links {roots}")
-        return cls(joints, visuals, roots[0])
+            raise ValueError(f"{len(roots)} root links {roots}")
+        return cls(joints, visuals, roots[0], inertials)
 
     def movable(self):
         return [j for j in self.joints.values()
@@ -521,11 +685,14 @@ class Urdf:
         q = dict(q or {})
         for j in self.joints.values():
             if j.mimic is not None:
-                q[j.name] = j.mimic[1] * q.get(j.mimic[0], 0.0) + j.mimic[2]
+                master = q.get(j.mimic[0], 0.0)
+                poly = self.polys.get(j.name)
+                q[j.name] = (float(np.polyval(poly, master)) if poly
+                             else j.mimic[1] * master + j.mimic[2])
         by_parent = {}
         for j in self.joints.values():
             by_parent.setdefault(j.parent, []).append(j)
-        poses = {self.root: np.eye(4)}
+        poses = {self.root: np.array(self.world, float)}
         todo = [self.root]
         while todo:
             link = todo.pop()
@@ -550,6 +717,23 @@ class Urdf:
 
 
 # ----------------------------------------------------------------- oracles
+def anchor(gen, urdf):
+    """Place the URDF in graph.json's world by its base component.
+
+    A URDF has no world: its root link is the origin.  The build makes the
+    base part's frame the root, which is graph.json's world only when the
+    base sits at the identity; anchoring on the base compares the rest of the
+    assembly whatever the base's saved pose.
+    """
+    base = next(c for c in gen.graph.components if c.name == gen.graph.base)
+    if base.link_name not in urdf.visuals:
+        return urdf
+    urdf.world = np.eye(4)
+    here = urdf.part_poses()[base.link_name]
+    urdf.world = np.array(base.world).reshape(4, 4) @ np.linalg.inv(here)
+    return urdf
+
+
 def _local(world, point, direction):
     inv = np.linalg.inv(world)
     return inv[:3, :3] @ point + inv[:3, 3], inv[:3, :3] @ direction
@@ -652,7 +836,8 @@ def check_urdf(gen, urdf, n_samples=4, rng_seed=0):
         j = next((j for j in urdf.joints.values()
                   if {j.parent, j.child} == pair), None)
         if j is None:
-            out.append(f"{a.parent} -> {a.child}: no joint between them")
+            if not a.loop:
+                out.append(f"{a.parent} -> {a.child}: no joint between them")
             continue
         jt = "revolute" if j.type == "continuous" else j.type
         if jt != a.kind:
@@ -698,3 +883,377 @@ def build_and_check(gen, pkg_dir, n_samples=4, config_path=None):
     urdf = Urdf.parse(os.path.join(pkg_dir, "urdf",
                                    f"{gen.graph.robot_name}.urdf"))
     return check_urdf(gen, urdf, n_samples=n_samples)
+
+
+# ------------------------------------------------------- mass properties
+# the URDF prints masses and inertias to 6 significant digits
+MASS_RTOL = 2e-5
+INERTIA_RTOL = 1e-4
+
+
+def combine(bodies):
+    """Total ``(mass, com, inertia about the com)`` of bodies in one frame.
+
+    Parameters
+    ----------
+    bodies : iterable of tuple
+        ``(mass, com 3, inertia about its com 3x3)``, all in one frame.
+
+    Returns
+    -------
+    tuple
+        The rigid union, in that frame (parallel-axis theorem).
+    """
+    bodies = list(bodies)
+    mass = float(sum(b[0] for b in bodies))
+    if mass <= 0:
+        return 0.0, np.zeros(3), np.zeros((3, 3))
+    com = sum(b[0] * np.asarray(b[1], float) for b in bodies) / mass
+    inertia = np.zeros((3, 3))
+    for m, c, i in bodies:
+        r = np.asarray(c, float) - com
+        inertia += np.asarray(i, float) + m * (r @ r * np.eye(3)
+                                               - np.outer(r, r))
+    return mass, com, inertia
+
+
+def placed(pose, body):
+    """A body given in a frame, expressed in the frame's parent (``pose``)."""
+    m, c, i = body
+    rot = pose[:3, :3]
+    return m, rot @ np.asarray(c, float) + pose[:3, 3], rot @ i @ rot.T
+
+
+def part_bodies(gen, part_poses):
+    """Each component's box as a world body, the part frames at ``part_poses``
+    (component name -> 4x4)."""
+    out = {}
+    for c in gen.graph.components:
+        t = gen.types[c.name.rsplit("-", 1)[0]]
+        box = part_poses[c.name] @ np.linalg.inv(t.frame)
+        mass, inertia = t.inertia()
+        out[c.name] = placed(box, (mass, np.zeros(3), inertia))
+    return out
+
+
+def urdf_bodies(urdf, q=None):
+    """Each link's ``<inertial>`` as a world body at joint values ``q``."""
+    poses = urdf.link_poses(q)
+    return {link: placed(poses[link], body)
+            for link, body in urdf.inertials.items() if link in poses}
+
+
+def body_gap(got, want):
+    """Why two bodies differ beyond print precision, or None."""
+    (m0, c0, i0), (m1, c1, i1) = got, want
+    if abs(m0 - m1) > MASS_RTOL * max(abs(m1), 1e-12):
+        return f"mass {m0:.6g} kg, expected {m1:.6g}"
+    off = float(np.linalg.norm(np.asarray(c0) - np.asarray(c1)))
+    if off > POSE_TOL:
+        return f"centre of mass {off * 1000:.3f} mm off"
+    scale = max(float(np.abs(i1).max()), 1e-15)
+    err = float(np.abs(np.asarray(i0) - np.asarray(i1)).max())
+    if err > INERTIA_RTOL * scale:
+        return f"inertia off by {err / scale:.3g} of its largest entry"
+    return None
+
+
+def check_inertia(gen, urdf):
+    """Every link's inertial against the box it shows, and the robot total.
+
+    Each component link's ``<inertial>`` must be its box (density x volume,
+    centred on the box, the box's inertia tensor) placed where the link's
+    visual puts the box; the whole robot's mass properties must be the rigid
+    union of all boxes.
+    """
+    out = []
+    key_of = {c.name: c.link_name for c in gen.graph.components}
+    if any(k not in urdf.visuals for k in key_of.values()):
+        return ["no single visual for some component"]
+    want = part_bodies(gen, {n: p for n, p in
+                             ((n, urdf.part_poses()[k])
+                              for n, k in key_of.items())})
+    got = urdf_bodies(urdf)
+    for name, body in want.items():
+        link = urdf.visuals[key_of[name]][0]
+        if link not in got:
+            out.append(f"inertia: {name} link {link} has no <inertial>")
+            continue
+        why = body_gap(got[link], body)
+        if why:
+            out.append(f"inertia: {name} link {link}: {why}")
+    why = body_gap(combine(got.values()), combine(want.values()))
+    if why:
+        out.append(f"inertia: whole robot: {why}")
+    return out
+
+
+def check_export(gen, pkg_dir, urdf, merge_fixed, n_samples=3, rng_seed=0):
+    """The ROS package's URDF moves like the build and weighs the same.
+
+    The ROS export bakes visual origins into the meshes and, with
+    ``merge_fixed``, folds fixed children into their parents; neither may
+    change any movable joint, nor the whole robot's mass properties at any
+    joint values.
+    """
+    from sw2robot.exporter.ros_export import build_ros_description
+
+    tag = "merged" if merge_fixed else "ros"
+    files = build_ros_description(pkg_dir, gen.graph.robot_name,
+                                  merge_fixed=merge_fixed)
+    text = next(b for n, b in files if n.endswith(".urdf"))
+    ros = Urdf.parse(text)
+    ros.world = urdf.world
+    out = []
+    moving = {j.name for j in urdf.movable()}
+    lost = sorted(moving - {j.name for j in ros.movable()})
+    if lost:
+        return [f"{tag}: movable joints {lost} missing"]
+    key_of = {c.name: c.link_name for c in gen.graph.components}
+    rng = np.random.default_rng(rng_seed)
+    movable = urdf.movable()
+    for s in range(1 + (n_samples if movable else 0)):
+        q = {} if s == 0 else {j.name: _sample(j, rng) for j in movable}
+        poses = urdf.part_poses(q)
+        want = combine(part_bodies(
+            gen, {n: poses[k] for n, k in key_of.items()}).values())
+        why = body_gap(combine(urdf_bodies(ros, q).values()), want)
+        if why:
+            qs = ", ".join(f"{k}={v:.3f}" for k, v in sorted(q.items()))
+            out.append(f"{tag}: whole robot at [{qs}]: {why}")
+    return out
+
+
+# ------------------------------------------------------- metamorphic
+def kinematics(gen, urdf):
+    """Each component's joint, by component name, in world terms.
+
+    Returns
+    -------
+    dict
+        Component name -> ``(parent component, type, axis, point, lower,
+        upper)``; ``axis`` / ``point`` are world, None for a fixed joint.
+        The root component maps to None.
+    """
+    comp_of = {urdf.visuals[c.link_name][0]: c.name
+               for c in gen.graph.components if c.link_name in urdf.visuals}
+    poses = urdf.link_poses()
+    out = {comp_of[urdf.root]: None} if urdf.root in comp_of else {}
+    for j in urdf.joints.values():
+        if j.child not in comp_of:
+            continue
+        jt = "revolute" if j.type == "continuous" else j.type
+        axis = point = None
+        if jt in ("revolute", "prismatic"):
+            frame = poses[j.parent] @ j.origin
+            axis = frame[:3, :3] @ (j.axis / np.linalg.norm(j.axis))
+            point = frame[:3, 3].copy()
+        out[comp_of[j.child]] = (comp_of.get(j.parent, j.parent), jt, axis,
+                                 point, j.lower, j.upper)
+    return out
+
+
+def kinematics_gap(a, b, rename=None):
+    """How two :func:`kinematics` results differ (``rename`` maps a's
+    component names to b's)."""
+    rename = rename or {}
+
+    def r(n):
+        return rename.get(n, n)
+
+    out = []
+    a = {r(k): v for k, v in a.items()}
+    if set(a) != set(b):
+        return [f"components {sorted(set(a) ^ set(b))} differ"]
+    for name in sorted(a):
+        ja, jb = a[name], b[name]
+        if ja is None or jb is None:
+            if (ja is None) != (jb is None):
+                out.append(f"{name}: root in one build only")
+            continue
+        if r(ja[0]) != jb[0] or ja[1] != jb[1]:
+            out.append(f"{name}: {ja[1]} on {r(ja[0])} vs {jb[1]} on {jb[0]}")
+            continue
+        if ja[2] is None:
+            continue
+        lo_a, hi_a = ja[4], ja[5]
+        dot = float(ja[2] @ jb[2])
+        if abs(abs(dot) - 1.0) > ANGLE_TOL:
+            out.append(f"{name}: axis {np.round(ja[2], 4).tolist()} vs "
+                       f"{np.round(jb[2], 4).tolist()}")
+            continue
+        if dot < 0 and lo_a is not None and hi_a is not None:
+            lo_a, hi_a = -hi_a, -lo_a
+        if (lo_a is None) != (jb[4] is None) or (
+                lo_a is not None and (abs(lo_a - jb[4]) > ANGLE_TOL
+                                      or abs(hi_a - jb[5]) > ANGLE_TOL)):
+            out.append(f"{name}: limits [{lo_a}, {hi_a}] vs "
+                       f"[{jb[4]}, {jb[5]}]")
+        if ja[1] == "revolute":
+            off = float(np.linalg.norm(np.cross(ja[3] - jb[3], jb[2])))
+            if off > POSE_TOL:
+                out.append(f"{name}: hinge lines {off * 1000:.3f} mm apart")
+    return out
+
+
+def _rename_graph(graph, rename):
+    import copy
+
+    g = copy.deepcopy(graph)
+    for c in g.components:
+        new = rename.get(c.name, c.name)
+        c.name, c.link_name = new, new.replace("-", "_")
+    for e in g.edges:
+        e.a, e.b = rename.get(e.a, e.a), rename.get(e.b, e.b)
+        for m in e.mates:
+            m.owners = [rename.get(o, o) for o in m.owners]
+    g.ground = [rename.get(n, n) for n in g.ground]
+    g.base = rename.get(g.base, g.base)
+    return g
+
+
+def relabel(gen, rng):
+    """The same assembly with the copies of each part numbered differently.
+
+    Returns
+    -------
+    tuple
+        ``(Generated, rename)``; ``rename`` maps old component names to new.
+    """
+    by_type = {}
+    for c in gen.graph.components:
+        by_type.setdefault(c.name.rsplit("-", 1)[0], []).append(c.name)
+    rename = {}
+    for tname, names in by_type.items():
+        # a cyclic shift by 1..n-1: every copy of a part with copies gets
+        # another copy's number
+        k = int(rng.integers(1, len(names))) if len(names) > 1 else 0
+        for old, new in zip(names, names[k:] + names[:k]):
+            rename[old] = new
+    atts = [Attachment(rename[a.parent], rename[a.child], a.kind, a.point,
+                       a.axis) for a in gen.attachments]
+    return (Generated(_rename_graph(gen.graph, rename), gen.types, atts,
+                      gen.seed), rename)
+
+
+def random_rotation(rng):
+    q = rng.normal(size=4)
+    w, x, y, z = q / np.linalg.norm(q)
+    t = np.eye(4)
+    t[:3, :3] = [[1 - 2 * (y * y + z * z), 2 * (x * y - w * z),
+                  2 * (x * z + w * y)],
+                 [2 * (x * y + w * z), 1 - 2 * (x * x + z * z),
+                  2 * (y * z - w * x)],
+                 [2 * (x * z - w * y), 2 * (y * z + w * x),
+                  1 - 2 * (x * x + y * y)]]
+    return t
+
+
+def reorigin(gen, rng, turn=True):
+    """The same assembly with every part file's origin (and, with ``turn``,
+    axes) taken somewhere else: the mesh, the features and each copy's saved
+    pose move with the frame, the mates (world) do not.
+    """
+    import copy
+
+    types, moves = {}, {}
+    for tname, t in gen.types.items():
+        move = trans(rng.uniform(-t.size / 2, t.size / 2))
+        if turn:
+            move = move @ random_rotation(rng)
+        moves[tname] = move
+        frame = t.frame @ move
+        rot = np.eye(4)
+        rot[:3, :3] = frame[:3, :3]
+        types[tname] = PartType(
+            t.name, t.size.copy(),
+            [np.linalg.inv(move) @ f for f in t.features],
+            origin=frame[:3, 3].copy(), turn=rot)
+    graph = copy.deepcopy(gen.graph)
+    for c in graph.components:
+        world = np.array(c.world).reshape(4, 4) @ moves[c.name.rsplit("-", 1)[0]]
+        c.world = [float(x) for x in world.flatten()]
+    return Generated(graph, types, list(gen.attachments), gen.seed)
+
+
+def build(gen, pkg_dir, config_path=None):
+    """Write ``gen`` to ``pkg_dir``, build it, return the parsed URDF."""
+    from sw2robot.exporter.export import build as _build
+
+    gen.write(pkg_dir)
+    _build(pkg_dir, config_path=config_path, check_geometry=False)
+    return anchor(gen, Urdf.parse(os.path.join(
+        pkg_dir, "urdf", f"{gen.graph.robot_name}.urdf")))
+
+
+def flip_signs(gen, rng):
+    """The same assembly with each CONCENTRIC mate's reported axis directions
+    drawn again: an extractor reports a cylinder's axis either way, so the
+    build may not depend on the sign."""
+    import copy
+
+    graph = copy.deepcopy(gen.graph)
+    for e in graph.edges:
+        for m in e.mates:
+            if m.type == "CONCENTRIC":
+                m.dirs = [[-x for x in d] if rng.random() < 0.5 else d
+                          for d in m.dirs]
+        conc = next((m for m in e.mates if m.type == "CONCENTRIC"), None)
+        if conc is not None:
+            e.axis_dir = conc.dirs[0]
+    return Generated(graph, gen.types, list(gen.attachments), gen.seed)
+
+
+# closure error a cubic ``poly`` may leave in a general four-bar (m); a
+# parallelogram's coupling is linear and must close to POSE_TOL
+LOOP_TOL = 1e-4
+
+
+def check_loop(gen, urdf, n_samples=25):
+    """A generated closed loop moves as one degree of freedom and stays shut.
+
+    The loop must leave exactly one independent joint (the others coupled by
+    ``<mimic>``, or the joints.yaml ``poly`` for a general four-bar), and at
+    driver values across its limits every mate -- the cut one included --
+    must hold: to print precision when the coupling is linear (every
+    follower without a ``poly``, as for a parallelogram), to
+    :data:`LOOP_TOL` through a ``poly``.
+    """
+    free = urdf.movable()
+    if len(free) != 1:
+        return [f"loop: {len(free)} independent joints "
+                f"{sorted(j.name for j in free)}, expected 1"]
+    drv = free[0]
+    tol = LOOP_TOL if urdf.polys else POSE_TOL
+    saved = {c.name: np.array(c.world).reshape(4, 4)
+             for c in gen.graph.components}
+    key_of = {c.name: c.link_name for c in gen.graph.components}
+    lo = drv.lower if drv.lower is not None else -np.pi
+    hi = drv.upper if drv.upper is not None else np.pi
+    out = []
+    for v in np.linspace(lo, hi, n_samples):
+        moved = urdf.part_poses({drv.name: float(v)})
+        after = {n: moved[key_of[n]] for n in saved}
+        for e in gen.graph.edges:
+            m = next(m for m in e.mates if m.type == "CONCENTRIC")
+            ents = [_to_world(after[o], _local(saved[o], np.asarray(p, float),
+                                               np.asarray(d, float)
+                                               / np.linalg.norm(d)))
+                    for o, p, d in zip(m.owners, m.points, m.dirs)]
+            off = float(np.linalg.norm(np.cross(ents[1][0] - ents[0][0],
+                                                ents[0][1])))
+            if off > tol:
+                out.append(f"loop: {e.a} -- {e.b} hinge {off * 1000:.3f} mm "
+                           f"open at {drv.name}={v:.3f}")
+                break
+        if out:
+            break
+    return out
+
+
+def check_poly_home(urdf):
+    """A follower's ``poly`` must give its home value (0) at driver 0: the
+    saved pose is a pose of the loop, so the coupling passes through it."""
+    return [f"poly: {name} is {p[-1]:.3g} rad off its saved pose at driver 0"
+            for name, p in sorted(urdf.polys.items())
+            if abs(p[-1]) > ANGLE_TOL]
