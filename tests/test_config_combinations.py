@@ -100,9 +100,14 @@ def example(request, tmp_path_factory):
         urdf_x, _log = G.build(pkg, probe, variant="probe_expand",
                                name="expanded")
         expanded = set(G.canonical(urdf_x).links)
+    variants = {}
+    for name in sorted(cfg.get("variants") or {}):
+        urdf_v, _log = G.build(pkg, cfg, variant=name, name=f"v_{name}")
+        variants[name] = G.canonical(urdf_v)
     return SimpleNamespace(pkg=pkg, cfg=cfg, baseline=G.canonical(urdf),
                            subassemblies=bool(graph.get("subassemblies")),
-                           frames=frames, expanded=expanded)
+                           frames=frames, expanded=expanded,
+                           variants=variants)
 
 
 def _variant(cfg, rng):
@@ -150,7 +155,9 @@ def _check(what, example, seed, features, problems_of, variant=None):
     def make(fs):
         return G.generate(example.cfg, example.baseline, seed, features=fs,
                           coordinate_systems=sorted(example.frames),
-                          allowed_links=example.expanded if variant else None)
+                          allowed_links=example.expanded if variant else None,
+                          variant=variant,
+                          variant_base=example.variants.get(variant))
 
     problems = _problems(problems_of, make(features))
     if not problems:
@@ -171,7 +178,7 @@ def _features(seed, pool, p=0.5):
 def test_renames_only_rename(example, seed):
     pkg, cfg = example.pkg, example.cfg
     features, rng = _features(seed, ("mimic", "mirror", "settings",
-                                     "frame", "ports", "sensors"))
+                                     "frame", "ports", "sensors", "vlinks"))
     variant = _variant(cfg, rng)
 
     def problems_of(gen):
@@ -194,7 +201,7 @@ def test_renames_only_rename(example, seed):
 def test_order_does_not_matter(example, seed):
     pkg, cfg = example.pkg, example.cfg
     features, rng = _features(seed, ("rename", "mimic", "mirror", "settings", "frame",
-                                     "ports", "sensors"))
+                                     "ports", "sensors", "vlinks"))
     variant = _variant(cfg, rng)
 
     def problems_of(gen):
@@ -210,7 +217,7 @@ def test_order_does_not_matter(example, seed):
 def test_aliases_resolve_alike(example, seed):
     pkg, cfg = example.pkg, example.cfg
     features, rng = _features(seed, ("mimic", "mirror", "settings", "frame",
-                                     "ports", "sensors"))
+                                     "ports", "sensors", "vlinks"))
     features = ["rename", *features]
     variant = _variant(cfg, rng)
 
@@ -703,6 +710,137 @@ def test_variant_keeps_frames_on_their_parts(example, seed):
         return _check_urdf(urdf_b) + G.frame_differences(a, b, atol=ATOL)
 
     _check(f"variant {variant!r} moved a port or CAD frame off its part",
+           example, seed, features, problems_of, variant)
+
+
+_ROOT_PROBE = "probe_root"
+
+
+def _refer_to_root(cfg, old, new):
+    """``cfg`` with each per-link reference written ``old`` written ``new``
+    (the places :func:`configgen.aliased` rewrites)."""
+    out = copy.deepcopy(cfg)
+
+    def swap(v):
+        return new if str(v) == old else v
+
+    for section in ("masses", "densities"):
+        if isinstance(out.get(section), dict):
+            out[section] = {swap(k): v for k, v in out[section].items()}
+    if isinstance(out.get("frame_only"), list):
+        out["frame_only"] = [swap(k) for k in out["frame_only"]]
+    for spec in out.get("mirror_limbs") or []:
+        if isinstance(spec, dict) and spec.get("root") is not None:
+            spec["root"] = swap(spec["root"])
+    for port in out.get("ports") or []:
+        if isinstance(port, dict) and port.get("parent") is not None:
+            port["parent"] = swap(port["parent"])
+    for sensor in out.get("gazebo_sensors") or []:
+        if isinstance(sensor, dict) and sensor.get("link") is not None:
+            sensor["link"] = swap(sensor["link"])
+    return out
+
+
+def test_root_name_only_names_the_root(example, seed):
+    """``root_link_name:`` names the base part's link and nothing else
+    (jointcfg module docstring "Module interface"; urdf_writer.render_urdf:
+    "The root link keeps using root_link_name"), under ``world_link:``
+    too, where the base is no longer the URDF's root.  The name it gives is
+    one more name the base answers to (model._config_link_index), so
+    references to the base written by that name build the same robot; an
+    empty value keeps the part's own name."""
+    pkg = example.pkg
+    features, rng = _features(seed, ("rename", "mimic", "mirror", "settings",
+                                     "world", "frame", "ports", "sensors"))
+    choice = str(rng.choice(["", f"s{seed}_root"]))
+
+    def problems_of(gen):
+        # find the base: the link that carries the config's root name
+        # (its key when that is empty)
+        old = gen.cfg.get("root_link_name", "base_link")
+        a, _ = _build(pkg, gen.cfg, name="a")
+        keys = [k for k, link in a.links.items() if link.name == old]
+        if old and len(keys) != 1:
+            return [f"no single link is named {old!r} after "
+                    f"root_link_name: {old}: {keys}"]
+        if not old:
+            probe = dict(gen.cfg, root_link_name=_ROOT_PROBE)
+            p, _ = _build(pkg, probe, name="p")
+            keys = [k for k, link in p.links.items()
+                    if link.name == _ROOT_PROBE]
+        root = keys[0]
+        # the same robot with every reference to the base by its key
+        a_cfg = _refer_to_root(gen.cfg, old or root, root)
+        a, _ = _build(pkg, a_cfg, name="a")
+        b_cfg = dict(a_cfg, root_link_name=choice)
+        b_cfg = _refer_to_root(b_cfg, root, choice or root)
+        b, urdf_b = _build(pkg, b_cfg, name="b")
+        out = _check_urdf(urdf_b) + G.differences(a, b, atol=ATOL)
+        want = choice or root
+        if root in b.links and b.links[root].name != want:
+            out.append(f"the base {root!r} is named {b.links[root].name!r}, "
+                       f"not {want!r}")
+        renamed = {k for k in set(a.links) & set(b.links) if k != root
+                   and a.links[k].name != b.links[k].name}
+        out += [f"link {k!r} was renamed {a.links[k].name!r} -> "
+                f"{b.links[k].name!r}" for k in sorted(renamed)]
+        out += [f"joint into {k!r} was renamed {a.joints[k].name!r} -> "
+                f"{b.joints[k].name!r}"
+                for k in sorted(set(a.joints) & set(b.joints))
+                # world_link's joint is named after the base
+                # (export.build: "<world>_to_<base>")
+                if k != root and a.joints[k].name != b.joints[k].name]
+        return out
+
+    _check(f"root_link_name {choice!r} changed more than the base's name",
+           example, seed, features, problems_of)
+
+
+def _vlink_problems(gen, b):
+    """Each variant ``links:`` joint override is what the boundary joint
+    into that link carries (variant.py module docstring: "the boundary
+    joint into this link ... limits / effort / velocity override")."""
+    out = []
+    fields = ("lower", "upper", "effort", "velocity")
+    for k, joint in gen.vlinks.items():
+        if k not in b.joints:
+            out.append(f"variant link {k!r} is not in the variant's URDF")
+            continue
+        j = b.joints[k]
+        want = joint.get("type")
+        if want is not None and j.type != want:
+            out.append(f"joint {j.name!r} into {k!r} is {j.type}, "
+                       f"not {want} as asked")
+        if j.type not in G.MOVABLE:
+            out.append(f"joint {j.name!r} into {k!r} is {j.type}, "
+                       "no longer movable")
+            continue
+        limit = dict(zip(fields, j.limit or (None,) * 4))
+        for name in fields:
+            if name in joint and (limit[name] is None
+                                  or abs(limit[name] - joint[name]) > ATOL):
+                out.append(f"joint {j.name!r} into {k!r} has {name} "
+                           f"{limit[name]}, not {joint[name]} as asked")
+    return out
+
+
+def test_variant_link_overrides_reach_the_urdf(example, seed):
+    """A variant's ``links:`` override of a boundary joint reaches that
+    joint, whatever else the config sets (renames are applied after the
+    variant is built, variant.py module docstring "Names:")."""
+    pkg, cfg = example.pkg, example.cfg
+    if not cfg.get("variants"):
+        pytest.skip("the example has no variants")
+    features, rng = _features(seed, ("rename", "mimic", "settings", "ports",
+                                     "shuffle"))
+    features = [*features, "vlinks"]
+    variant = str(rng.choice(sorted(cfg["variants"])))
+
+    def problems_of(gen):
+        b, urdf_b = _build(pkg, gen.cfg, variant, name="b")
+        return _check_urdf(urdf_b) + _vlink_problems(gen, b)
+
+    _check(f"variant {variant!r} did not apply a link's joint override",
            example, seed, features, problems_of, variant)
 
 

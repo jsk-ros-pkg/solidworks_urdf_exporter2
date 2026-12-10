@@ -43,7 +43,7 @@ EXAMPLES = sorted(p.parent for p in ROOT.glob("examples/*/*.joints.yaml")
                   if (p.parent / "graph.json").is_file())
 MOVABLE = ("revolute", "prismatic", "continuous")
 FEATURES = ("rename", "mimic", "mirror", "settings", "world", "frame",
-            "shuffle", "ports", "sensors")
+            "shuffle", "ports", "sensors", "vlinks")
 # build() writes the config's `gazebo_sensors:` here, link names resolved
 # to URDF names (ros_export.GZ_SENSORS_SIDECAR)
 SENSORS_SIDECAR = "gazebo_sensors.yaml"
@@ -365,6 +365,8 @@ class Generated:
     frame_only: list = field(default_factory=list)   # link names
     # (sensor name, link key, type, pose or None)
     sensors: list = field(default_factory=list)
+    # variant link key -> the `joint:` override added to its boundary joint
+    vlinks: dict = field(default_factory=dict)
     notes: list = field(default_factory=list)
 
     def describe(self):
@@ -660,7 +662,7 @@ def shuffle(cfg, rng):
 
 
 def generate(cfg, base, seed, features=None, coordinate_systems=None,
-             allowed_links=None):
+             allowed_links=None, variant=None, variant_base=None):
     """A joints.yaml combining features on top of ``cfg``.
 
     Parameters
@@ -678,6 +680,12 @@ def generate(cfg, base, seed, features=None, coordinate_systems=None,
     allowed_links : set of str, optional
         The only links per-link settings may name (see
         :func:`add_settings`).
+    variant : str, optional
+        The variant the config will be built as; ``vlinks`` adds settings
+        to it.
+    variant_base : Urdf, optional
+        The build of ``variant`` from ``cfg`` (its links and boundary
+        joints are what ``vlinks`` picks from).
 
     Returns
     -------
@@ -742,7 +750,57 @@ def generate(cfg, base, seed, features=None, coordinate_systems=None,
         elif feature == "sensors":
             gen.sensors = add_sensors(gen.cfg, base, rng, tag)
             gen.notes.append(f"sensors {gen.cfg.get('gazebo_sensors')}")
+        elif feature == "vlinks" and variant is not None:
+            gen.vlinks = add_variant_links(gen.cfg, variant, variant_base,
+                                           rng)
+            gen.notes.append(f"variant {variant!r} links {gen.vlinks}")
     return gen
+
+
+def add_variant_links(cfg, variant, vbase, rng):
+    """Override the boundary joint of one or two links of ``variant``.
+
+    The variant's ``links: {<link>: {joint: ...}}`` (variant.py module
+    docstring) is keyed by the link's internal name -- its key, before
+    ``link_names:`` renames -- and overrides the limits, effort, velocity
+    or type of the joint into that link.  Only movable boundary joints are
+    picked; a revolute joint may turn continuous (then without limits).
+
+    Returns
+    -------
+    dict
+        ``{link key: joint override}`` added.
+    """
+    spec = cfg.setdefault("variants", {}).setdefault(variant, {})
+    links = spec.setdefault("links", {}) or {}
+    spec["links"] = links
+    movable = [k for k, j in vbase.joints.items()
+               if j.type in MOVABLE and j.mimic is None
+               and not k.startswith("<") and k not in links]
+    if not movable:
+        return {}
+    n = int(rng.integers(1, min(2, len(movable)) + 1))
+    out = {}
+    for k in rng.choice(movable, size=n, replace=False):
+        k = str(k)
+        joint = {}
+        if vbase.joints[k].type == "revolute" and rng.random() < 0.25:
+            joint["type"] = "continuous"
+        else:
+            lower = float(rng.choice([-2.0, -1.0, -0.5, 0.0]))
+            upper = float(rng.choice([0.25, 0.5, 1.5]))
+            for name, value in (("lower", lower), ("upper", upper)):
+                if rng.random() < 0.7:
+                    joint[name] = value
+        if rng.random() < 0.5:
+            joint["effort"] = float(rng.choice([1.5, 7.0]))
+        if rng.random() < 0.5:
+            joint["velocity"] = float(rng.choice([0.5, 4.0]))
+        if not joint:
+            joint["upper"] = 0.5
+        links.setdefault(k, {})["joint"] = joint
+        out[k] = joint
+    return out
 
 
 def add_sensors(cfg, base, rng, tag):
