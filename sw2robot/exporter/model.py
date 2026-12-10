@@ -4288,15 +4288,91 @@ def _config_parent_map(comps, adjacency, base, directed):
     The config defines the kinematic chain.  Axis geometry for a revolute edge
     comes from the config (axis_point/axis_dir) or, failing that, the concentric
     mate between the two components.  Components not mentioned are attached to
-    the base with a fixed joint so the URDF stays a connected tree."""
+    the base with a fixed joint so the URDF stays a connected tree.
+
+    A base no row names (``base:`` edited by hand, or the editor's make-root
+    on such a part) is held where its mates hold it: on the first part a row
+    names that its rigid mate bonds reach (:func:`_bond_chain`, the bonds
+    :func:`_unlisted_riders` hangs unlisted parts on).  The rows are turned
+    around toward that part, as toward a base a row names
+    (:func:`_rows_toward_base`), and the bonded parts between carry it on
+    fixed joints -- the tree the normal base gives, re-rooted at the new
+    base.  Without that, the old root was fixed to the new base directly,
+    so the joints between them no longer moved anything relative to it."""
+    names = {c.name for c in comps}
+    named = {n for d in directed for n in (d["child"], d["parent"])} & names
+    chain = None
+    if named and base.name not in named:
+        probe = _config_tree(comps, adjacency, base, directed, (),
+                             say=_quiet, riders=False)
+        chain = _bond_chain(comps, adjacency, base.name, named, *probe)
+    return _config_tree(comps, adjacency, base, directed, chain or ())
+
+
+def _quiet(*_args, **_kwargs):
+    """A ``print`` that says nothing (a probe build's notes)."""
+
+
+def _bond_chain(comps, adjacency, start, named, parent_of, edge_info):
+    """The rigid mate bonds from ``start`` to the nearest part a row names.
+
+    Parameters
+    ----------
+    comps : list of Component
+    adjacency : dict
+        ``frozenset((a, b))`` -> adjacency record.
+    start : str
+        A component no ``joints:`` row names.
+    named : set of str
+        The components the rows name.
+    parent_of, edge_info : dict
+        The configured joints alone (``_config_tree(..., riders=False)``):
+        their axes tell a bearing from a bond, and their pairs are no bonds.
+
+    Returns
+    -------
+    list of str or None
+        ``[start, ..., part a row names]`` through parts no row names
+        (breadth first, names sorted), or None when the bonds reach none.
+    """
+    bonds, _pins = _mate_bonds(comps, adjacency, start, parent_of, edge_info)
+    came = {start: None}
+    queue = [start]
+    while queue:
+        u = queue.pop(0)
+        for m in sorted(bonds.get(u, ())):
+            if m in came:
+                continue
+            came[m] = u
+            if m in named:
+                path = [m]
+                while came[path[-1]] is not None:
+                    path.append(came[path[-1]])
+                return path[::-1]
+            queue.append(m)
+    return None
+
+
+def _config_tree(comps, adjacency, base, directed, chain, say=print,
+                 riders=True):
+    """:func:`_config_parent_map` for a base held by ``chain`` (``[base,
+    ..., part a row names]``, bonded parts on fixed joints; empty for a
+    base a row names or none); ``say`` prints its notes.  Without
+    ``riders`` only the configured joints are returned (no part a row does
+    not name is placed)."""
     names = {c.name for c in comps}
     by_name = {c.name: c for c in comps}
     parent_of = {}
     edge_info = {}
-    directed = _rows_toward_base(directed, base.name)
+    top = chain[-1] if chain else base.name
+    for lower, upper in zip(chain[1:], chain):
+        parent_of[lower] = upper
+        edge_info[(lower, upper)] = {"type": "fixed", "axis": None,
+                                     "lower": None, "upper": None}
+    directed = _rows_toward_base(directed, top)
     for d in directed:
         child, parent = d["child"], d["parent"]
-        if child not in names or parent not in names or child == base.name:
+        if child not in names or parent not in names or child == top:
             continue
         # a row turned around to reach the base (_rows_toward_base): its
         # child as written, through whose origin a default axis runs
@@ -4305,7 +4381,7 @@ def _config_parent_map(comps, adjacency, base, directed):
             # two entries that resolve to opposite directions between the
             # same components -- e.g. both ends of a sub-assembly kept whole
             # -- would make the parent pointers loop; the first one stands
-            print(f"      WARN: joint config '{parent}->{child}' closes a "
+            say(f"      WARN: joint config '{parent}->{child}' closes a "
                   f"cycle ({child} is already an ancestor of {parent}); "
                   "skipped")
             continue
@@ -4403,7 +4479,7 @@ def _config_parent_map(comps, adjacency, base, directed):
             at = by_name[parent if info.get("reversed") else child]
             info["axis"] = (at.world[:3, 3].copy(),
                             np.array([0.0, 0.0, 1.0]))
-            print(f"      note: {parent}->{child} {info['type']}: no CAD axis, "
+            say(f"      note: {parent}->{child} {info['type']}: no CAD axis, "
                   f"defaulting to world +Z (set axis_dir to change)")
     # flip_axis: reverse the joint's + direction (the editor's `f`).  Applied
     # to the axis itself, last, so every consumer -- the URDF <axis>, the
@@ -4417,11 +4493,13 @@ def _config_parent_map(comps, adjacency, base, directed):
             info["axis"] = (pt, -np.asarray(ax_dir, float))
             if not info.get("limits_given"):
                 info["lower"], info["upper"] = -info["upper"], -info["lower"]
+    if not riders:
+        return parent_of, edge_info
     # anything unlisted rides the configured joint its rigid mates hang it
     # on; the rest is fixed to base
     riders = _unlisted_riders(comps, adjacency, base, parent_of, edge_info)
     if riders:
-        print(f"      config: {len(riders)} unlisted part(s) ride a configured "
+        say(f"      config: {len(riders)} unlisted part(s) ride a configured "
               "joint through their mates (not fixed to the base)")
     for c in comps:
         if c.name != base.name and c.name not in parent_of:
@@ -4495,6 +4573,89 @@ def _is_bearing_of(rec, axes, radial_tol=_BEARING_RADIAL_TOL):
     return False
 
 
+def _mate_bonds(comps, adjacency, base_name, parent_of, edge_info):
+    """The rigid mate bonds :func:`_unlisted_riders` walks, and the pins.
+
+    A bond is a mate pair that is no configured joint, with a mate that
+    pins a position (no orientation-only or coupling mate alone) and not
+    only a configured hinge's bearing -- or any pair a fastener joins.  A
+    pin (see :func:`_unlisted_riders`) has no bond.
+
+    Parameters
+    ----------
+    comps : list of Component
+    adjacency : dict
+        ``frozenset((a, b))`` -> adjacency record.
+    base_name : str
+        The root's name (never a pin).
+    parent_of : dict
+        child -> parent of the configured joints.
+    edge_info : dict
+        ``(child, parent)`` -> joint info of the configured joints.
+
+    Returns
+    -------
+    tuple of (dict, dict)
+        ``{name: [bonded names]}`` and ``{pin name: its hinge's parent}``.
+    """
+    names = {c.name for c in comps}
+    axes = [info["axis"] for info in edge_info.values()
+            if info["type"] in ("revolute", "continuous")
+            and info.get("axis") is not None]
+    listed = {frozenset(k) for k in edge_info}
+    by_name = {c.name: c for c in comps}
+    hinges = [(parent, info["axis"]) for (_child, parent), info
+              in sorted(edge_info.items())
+              if info["type"] in ("revolute", "continuous")
+              and info.get("axis") is not None]
+
+    def hinge_of(name):
+        """The parent of the configured hinge whose axis ``name`` sits on."""
+        if name in parent_of or name == base_name:
+            return None
+        p = by_name[name].world[:3, 3]
+        for parent, (q, d) in hinges:
+            d = np.asarray(d, float) / np.linalg.norm(d)
+            v = p - np.asarray(q, float)
+            along = float(v @ d)
+            if (abs(along) <= _PIN_REACH
+                    and np.linalg.norm(v - along * d) <= _BEARING_RADIAL_TOL):
+                return parent
+        return None
+
+    # a part held by nothing but one LOCK to its sub-assembly's ground (the
+    # ground is LOCKed to every other fixed part, so it never qualifies)
+    holds = {}
+    for key, rec in adjacency.items():
+        if len(key) != 2 or not key <= names:
+            continue
+        lock = set(rec.get("types") or []) == {"LOCK"}
+        for n in key:
+            holds.setdefault(n, []).append(lock)
+    pins = {}
+    for n, kinds in holds.items():
+        if kinds == [True]:
+            parent = hinge_of(n)
+            if parent is not None:
+                pins[n] = parent
+    bonds = {}
+    for key, rec in adjacency.items():
+        if len(key) != 2 or key in listed or not key <= names:
+            continue
+        if key & pins.keys():
+            continue
+        positional = [t for t in rec.get("types") or []
+                      if t not in _ORIENTATION_ONLY_MATES
+                      and t not in _COUPLING_MATES]
+        if not rec.get("fastener"):
+            if not positional or _is_bearing_of(rec, axes):
+                continue
+        a, b = sorted(key)
+        bonds.setdefault(a, []).append(b)
+        bonds.setdefault(b, []).append(a)
+    return bonds, pins
+
+
 def _unlisted_riders(comps, adjacency, base, parent_of, edge_info):
     """Parents for unlisted parts that ride a configured movable joint.
 
@@ -4537,60 +4698,8 @@ def _unlisted_riders(comps, adjacency, base, parent_of, edge_info):
     kids = {}
     for child, parent in parent_of.items():
         kids.setdefault(parent, []).append(child)
-    axes = [info["axis"] for info in edge_info.values()
-            if info["type"] in ("revolute", "continuous")
-            and info.get("axis") is not None]
-    listed = {frozenset(k) for k in edge_info}
-    by_name = {c.name: c for c in comps}
-    hinges = [(parent, info["axis"]) for (_child, parent), info
-              in sorted(edge_info.items())
-              if info["type"] in ("revolute", "continuous")
-              and info.get("axis") is not None]
-
-    def hinge_of(name):
-        """The parent of the configured hinge whose axis ``name`` sits on."""
-        if name in parent_of or name == base.name:
-            return None
-        p = by_name[name].world[:3, 3]
-        for parent, (q, d) in hinges:
-            d = np.asarray(d, float) / np.linalg.norm(d)
-            v = p - np.asarray(q, float)
-            along = float(v @ d)
-            if (abs(along) <= _PIN_REACH
-                    and np.linalg.norm(v - along * d) <= _BEARING_RADIAL_TOL):
-                return parent
-        return None
-
-    # a part held by nothing but one LOCK to its sub-assembly's ground (the
-    # ground is LOCKed to every other fixed part, so it never qualifies)
-    holds = {}
-    for key, rec in adjacency.items():
-        if len(key) != 2 or not key <= names:
-            continue
-        lock = set(rec.get("types") or []) == {"LOCK"}
-        for n in key:
-            holds.setdefault(n, []).append(lock)
-    pins = {}
-    for n, kinds in holds.items():
-        if kinds == [True]:
-            parent = hinge_of(n)
-            if parent is not None:
-                pins[n] = parent
-    bonds = {}
-    for key, rec in adjacency.items():
-        if len(key) != 2 or key in listed or not key <= names:
-            continue
-        if key & pins.keys():
-            continue
-        positional = [t for t in rec.get("types") or []
-                      if t not in _ORIENTATION_ONLY_MATES
-                      and t not in _COUPLING_MATES]
-        if not rec.get("fastener"):
-            if not positional or _is_bearing_of(rec, axes):
-                continue
-        a, b = sorted(key)
-        bonds.setdefault(a, []).append(b)
-        bonds.setdefault(b, []).append(a)
+    bonds, pins = _mate_bonds(comps, adjacency, base.name, parent_of,
+                              edge_info)
 
     seen = {base.name, *pins}
     rides = {base.name: False}
