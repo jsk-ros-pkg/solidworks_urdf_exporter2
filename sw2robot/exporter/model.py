@@ -1564,7 +1564,17 @@ def coordinate_system_ports(graph, comps, joints, anchors, base,
         mode = str(mode).strip().lower()
         # YAML reads a bare `off:` as False and `on:`/`yes:` as True
         mode = {"false": "off", "true": "auto", "": "auto"}.get(mode, mode)
-        if mode not in ("auto", "all", "off", "select"):
+        if mode == "select":
+            # `select` is what a list of names means; the word alone names no
+            # frame, and guessing `auto` or `off` would make frames the config
+            # did not ask for, or drop the ones it meant to keep
+            from .jointcfg import ConfigError
+            raise ConfigError(
+                "coordinate_system_links: 'select' needs the names of the "
+                "coordinate systems to keep -- write them as a list "
+                "(coordinate_system_links: [<CoordSys name>, ...]), or use "
+                "auto, all or off")
+        if mode not in ("auto", "all", "off"):
             print(f"      WARN: coordinate_system_links={mode!r} is unknown; "
                   f"using 'auto'")
             mode = "auto"

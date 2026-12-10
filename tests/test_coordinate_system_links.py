@@ -8,6 +8,7 @@ config switch, and the owner lookup on the extraction side."""
 import xml.etree.ElementTree as ET
 
 import numpy as np
+import pytest
 
 
 def _eye():
@@ -381,3 +382,18 @@ def test_coordsys_owner_component_is_none_for_assembly_own_geometry(
 
     assert model_mod._coordsys_owner_component(_NoComponent(), doc=None) is None
     assert model_mod._coordsys_owner_component(_NoEntity(), doc=None) is None
+
+
+def test_select_without_names_stops_with_the_reason():
+    """`select` alone names no coordinate system.  The build stops with a
+    ConfigError that says to list the names, instead of a TypeError from the
+    missing list -- also for a model without any coordinate system."""
+    from sw2robot.exporter.jointcfg import ConfigError
+    from sw2robot.exporter.model import build_model
+    for frames in ([], [_frame("keep", _eye())]):
+        comps = _parts(("base", _eye(), "base.SLDPRT"))
+        graph = _graph(comps, part_coordinate_systems={
+            "base.SLDPRT": frames})
+        with pytest.raises(ConfigError, match="as a list"):
+            build_model(graph, config={
+                "base": "base", "coordinate_system_links": "select"})
