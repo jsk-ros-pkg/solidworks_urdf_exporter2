@@ -711,6 +711,9 @@ def test_urdf_acceptance_tools_are_installed():
     2's xacro for the control xacro); without them they pass silently, so
     say so here."""
     if CHECK_URDF is None:
+        # CI installs it and lists it, where a missing tool must fail
+        required = os.environ.get("SW2ROBOT_REQUIRE_EXTRAS", "").split(",")
+        assert "check_urdf" not in required, "check_urdf is not installed"
         pytest.skip("check_urdf (urdfdom) is not installed: URDF "
                     "acceptance not checked")
     if ROS_SETUP is None:
