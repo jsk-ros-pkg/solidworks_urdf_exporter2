@@ -442,7 +442,15 @@ def _plan_rename_link(ctx, model):
                    + (ctx.pick(sorted(model.names.values())),
                       f"{ctx.step}bad name"))
 
+    old = model.names[key]
+
     def check(_el, m):
+        if key not in m.names and key == old:
+            # a link with no part (a port) is keyed by its URDF name, which
+            # the rename changes: the new name is there and the old gone
+            assert new in m.names and old not in m.names.values(), \
+                ("rename link", key, sorted(m.names.values()))
+            return
         assert m.names[key] == new, ("rename link", key)
     return Plan(f"rename link {model.names[key]} [{kind}] -> {new}",
                 "/api/rename",
