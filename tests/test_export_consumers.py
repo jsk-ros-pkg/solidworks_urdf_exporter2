@@ -14,6 +14,9 @@ wrote to its real consumer:
 - every ``launch/*.launch.py``: the ROS 2 ``launch`` loader
 - ``config/ros2_controllers.yaml``: names only joints the control URDF moves
 - every MJCF: MuJoCo compiles it and :func:`sim_check.simulate` runs it
+- every XML-shaped file (``.xml .urdf .xacro .srdf .sdf``)
+  parses as one XML document, and every ``.yaml`` parses as YAML -- the floor
+  every one of their consumers stands on
 
 The oracle: an output that its consumer refuses is a bug, whatever the exit
 code of the export was.  A consumer that is not installed skips its part with
@@ -453,10 +456,31 @@ def _mjcf_problems(mjcf_dir):
     return problems
 
 
+XML_SUFFIXES = (".xml", ".urdf", ".xacro", ".srdf", ".sdf")
+
+
+def _parse_problems(out_root):
+    """Files that are not even one well-formed XML document / YAML stream."""
+    problems = []
+    for dirpath, _, filenames in os.walk(out_root):
+        for fn in sorted(filenames):
+            path = os.path.join(dirpath, fn)
+            try:
+                if fn.endswith(XML_SUFFIXES):
+                    ET.parse(path)
+                elif fn.endswith((".yaml", ".yml")):
+                    with open(path, encoding="utf-8") as f:
+                        list(yaml.safe_load_all(f))
+            except (ET.ParseError, yaml.YAMLError) as e:
+                problems.append(f"not parseable: {path}: "
+                                + str(e).splitlines()[0])
+    return problems
+
+
 def consumer_problems(out_root, tmp):
     """Every problem a consumer reports for the files under ``out_root``."""
     packages = _package_dirs(out_root)
-    problems = []
+    problems = _parse_problems(out_root)
     cache = {}
     for urdf in sorted(glob.glob(os.path.join(out_root, "**", "*.urdf"),
                                  recursive=True)):
@@ -523,6 +547,25 @@ def editor_export(target, params, tmp):
     return zip_root
 
 
+def headless_export(target, tmp):
+    """Run the headless editor CLI (``sw2robot <pkg> --export ZIP
+    --export-mujoco DIR [--variant V]``) in-process; return the directory
+    holding the unpacked ZIP and the MuJoCo package."""
+    from sw2robot.editor import cli
+    example, variant = target
+    _, pkg = _copy_example(example, tmp)
+    dest = os.path.join(tmp, "headless")
+    zip_path = os.path.join(tmp, "config.zip")
+    argv = [pkg, "--config", os.path.join(pkg, f"{example}.joints.yaml"),
+            "--export", zip_path, "--export-mujoco", dest]
+    if variant:
+        argv += ["--variant", variant]
+    cli.main(argv)
+    with zipfile.ZipFile(zip_path) as z:
+        z.extractall(os.path.join(dest, "zip"))
+    return dest
+
+
 # ---------------------------------------------------------------- tests
 
 def test_consumers_available():
@@ -548,6 +591,13 @@ def test_editor_zip_is_accepted(target, params, tmp_path):
     out_root = editor_export(target, params, str(tmp_path))
     _fail_with(consumer_problems(out_root, str(tmp_path)),
                f"editor export {_target_id(target)} {_row_id(params)}")
+
+
+@pytest.mark.parametrize("target", TARGETS, ids=_target_id)
+def test_headless_export_is_accepted(target, tmp_path):
+    out_root = headless_export(target, str(tmp_path))
+    _fail_with(consumer_problems(out_root, str(tmp_path)),
+               f"headless export {_target_id(target)}")
 
 
 if __name__ == "__main__":
