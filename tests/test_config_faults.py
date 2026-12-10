@@ -218,7 +218,34 @@ def _row_key_at_top(cfg, rng):
     return key
 
 
+def _name_taken(cfg, rng):
+    """One display name asked for twice: two ``link_names:`` (or two
+    ``joint_names:``) values alike, or ``root_link_name`` alike a
+    ``link_names:`` value.  The editor refuses the same rename ("'X'
+    already names another link", webserver ``/api/rename``)."""
+    base = str(cfg.get("base"))
+    rows = [r for r in _rows(cfg) if str(r.get("child")) != base]
+    if len(rows) < 2:
+        return None
+    i, j = (int(k) for k in rng.choice(len(rows), size=2, replace=False))
+    a, b = rows[i], rows[j]
+    how = str(rng.choice(["links", "joints", "root"]))
+    if how == "joints":
+        names = cfg.setdefault("joint_names", {})
+        for r in (a, b):
+            names[_row_id(r)] = "zz_twin_joint"
+        return "zz_twin_joint"
+    names = cfg.setdefault("link_names", {})
+    names[str(a["child"])] = "zz_twin"
+    if how == "links":
+        names[str(b["child"])] = "zz_twin"
+    else:
+        cfg["root_link_name"] = "zz_twin"
+    return "zz_twin"
+
+
 FAULTS = {
+    "display name taken": _name_taken,
     "top-level typo": _top_level_typo,
     "row key at the top level": _row_key_at_top,
     "mimic master": _mimic_master,
