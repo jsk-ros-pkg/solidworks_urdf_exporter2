@@ -3192,6 +3192,12 @@ def _mirror_axis_fallback(comps, edge_info, inherit_type=False):
     for (child, parent), info in edge_info.items():
         if info.get("axis") is not None or info.get("declared"):
             continue
+        # the child's OWN mates hold it rigid (a bolted mount, a fully
+        # constrained pair): that is evidence, where the twin is only an
+        # analogy -- the same part bolted here and hinged elsewhere is two
+        # roles, not a mirror copy
+        if info.get("rigid"):
+            continue
         cR = by_name.get(child)
         if cR is None or not cR.part_path:
             continue
@@ -3616,7 +3622,9 @@ def _auto_parent_map(comps, adjacency, base):
                                       "lower": lo, "upper": hi,
                                       "axis_follows_child": bool(
                                           lj and jt == lj["type"]
-                                          and lj.get("ref"))}
+                                          and lj.get("ref")),
+                                      "rigid": frozenset((child, parent))
+                                      in rigid}
         if declared and lj.get("name"):
             edge_info[(child, parent)]["name"] = safe_name(lj["name"])
         # a declared joint (movable, or welded by declaration) is the source's

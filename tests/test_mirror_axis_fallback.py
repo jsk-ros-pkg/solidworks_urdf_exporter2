@@ -123,3 +123,61 @@ def test_mirror_from_several_siblings_when_they_agree():
         assert ax is not None, f"{w} did not inherit the wheel spin axis"
         # the inherited axis is parallel to the part's spin axis (sign-free)
         assert abs(abs(float(np.asarray(ax[1], float) @ [1, 0, 0])) - 1.0) < 1e-6
+
+
+def test_a_copy_bolted_by_its_own_mates_does_not_take_its_twins_hinge(
+        tmp_path):
+    """One arm part used twice: one copy turns on a hinge, the other is
+    bolted down by two holes and a face.  The bolted copy's own mates leave
+    it no motion, so it stays fixed -- it is not a mate-less mirror copy."""
+    import xml.etree.ElementTree as ET
+
+    from sw2robot.exporter.export import build
+    from sw2robot.exporter.state import (
+        ComponentState,
+        GraphState,
+        MateEdge,
+        MateGeo,
+    )
+
+    def comp(name, xyz, fixed=False):
+        w = np.eye(4)
+        w[:3, 3] = xyz
+        return ComponentState(
+            name=name, link_name=name.replace("-", "_"),
+            part_path=f"C:/cad/{name.split('-')[0]}.SLDPRT",
+            world=[float(x) for x in w.flatten()], fixed=fixed,
+            sw_mass=0.05, sw_com=[0, 0, 0],
+            sw_inertia=[1e-5, 0, 0, 1e-5, 0, 1e-5])
+
+    def geo(kind, etype, p, owners):
+        return MateGeo(type=kind, etypes=[etype, etype], points=[p, p],
+                       dirs=[[0, 0, 1], [0, 0, 1]], radii=[0.004, 0.004],
+                       owners=owners)
+
+    def edge(a, b, mates):
+        mates = mates + mates         # GetMates lists each mate per component
+        return MateEdge(a=a, b=b, types=[m.type for m in mates],
+                        axis_point=mates[0].points[0],
+                        axis_dir=mates[0].dirs[0], mates=mates)
+
+    hinge = edge("base-1", "arm-1", [
+        geo("CONCENTRIC", 4, [0.0, 0.0, 0.0], ["base-1", "arm-1"]),
+        geo("COINCIDENT", 3, [0.0, 0.0, 0.0], ["base-1", "arm-1"])])
+    bolted = edge("base-1", "arm-2", [
+        geo("CONCENTRIC", 4, [0.1, 0.0, 0.0], ["base-1", "arm-2"]),
+        geo("CONCENTRIC", 4, [0.12, 0.0, 0.0], ["base-1", "arm-2"]),
+        geo("COINCIDENT", 3, [0.1, 0.0, 0.0], ["base-1", "arm-2"])])
+    graph = GraphState(
+        robot_name="arms", source_assembly="arms.SLDASM",
+        components=[comp("base-1", [0, 0, 0], fixed=True),
+                    comp("arm-1", [0, 0, 0]), comp("arm-2", [0.1, 0, 0])],
+        edges=[hinge, bolted], ground=["base-1"])
+    graph.save(str(tmp_path / "graph.json"))
+
+    build(str(tmp_path), check_geometry=False)
+
+    root = ET.parse(tmp_path / "urdf" / "arms.urdf").getroot()
+    types = {j.find("child").get("link"): j.get("type")
+             for j in root.findall("joint")}
+    assert types == {"arm_1": "revolute", "arm_2": "fixed"}
