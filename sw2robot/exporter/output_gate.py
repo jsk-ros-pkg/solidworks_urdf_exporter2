@@ -21,7 +21,7 @@ from __future__ import annotations
 import os
 import posixpath
 import xml.etree.ElementTree as ET
-from typing import Callable, Iterable, Optional
+from collections.abc import Callable, Iterable
 
 
 class OutputInvalid(ValueError):
@@ -82,7 +82,7 @@ def _mesh_refs(urdf_text: str) -> list[tuple[str, str]]:
 
 
 def mesh_problems(urdf_text: str,
-                  exists: Callable[[str], Optional[bool]]) -> list[str]:
+                  exists: Callable[[str], bool | None]) -> list[str]:
     """Mesh references of ``urdf_text`` that do not resolve.
 
     Parameters
@@ -116,7 +116,7 @@ def _is_external(ref: str) -> bool:
 
 def file_exists_resolver(urdf_path: str,
                          own_packages: Iterable[str] = ()
-                         ) -> Callable[[str], Optional[bool]]:
+                         ) -> Callable[[str], bool | None]:
     """Resolve mesh references of a URDF written at ``urdf_path``.
 
     Parameters
@@ -136,7 +136,7 @@ def file_exists_resolver(urdf_path: str,
     pkg_root = os.path.dirname(urdf_dir)
     own = set(own_packages)
 
-    def exists(ref: str) -> Optional[bool]:
+    def exists(ref: str) -> bool | None:
         ref = ref.replace("\\", "/")
         if ref.startswith("package://"):
             name, _, rel = ref[len("package://"):].partition("/")
@@ -150,7 +150,7 @@ def file_exists_resolver(urdf_path: str,
 
 
 def archive_resolver(urdf_arc: str, members: Iterable[str]
-                     ) -> Callable[[str], Optional[bool]]:
+                     ) -> Callable[[str], bool | None]:
     """Resolve mesh references of the URDF at ``urdf_arc`` in a file set.
 
     Parameters
@@ -170,7 +170,7 @@ def archive_resolver(urdf_arc: str, members: Iterable[str]
     pkg = urdf_arc.split("/", 1)[0]
     urdf_dir = posixpath.dirname(urdf_arc)
 
-    def exists(ref: str) -> Optional[bool]:
+    def exists(ref: str) -> bool | None:
         ref = ref.replace("\\", "/")
         if ref.startswith("package://"):
             name, _, rel = ref[len("package://"):].partition("/")
@@ -184,7 +184,7 @@ def archive_resolver(urdf_arc: str, members: Iterable[str]
 
 
 def require_valid(what: str, urdf_text: str,
-                  exists: Callable[[str], Optional[bool]]) -> None:
+                  exists: Callable[[str], bool | None]) -> None:
     """Raise :class:`OutputInvalid` unless ``urdf_text`` passes the gate.
 
     Parameters
