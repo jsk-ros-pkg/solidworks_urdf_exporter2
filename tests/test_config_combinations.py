@@ -40,7 +40,10 @@ as well.  The checks hold for every combination:
   way) keeps every part where it was relative to the others -- in the world
   frame, with a ``world_link:`` -- at the same joint motion, and keeps the
   joints' names (#469) and the links' (but for the roots).
-* Every build passes urdfdom's ``check_urdf``, when installed.
+* Every build passes urdfdom's ``check_urdf``, when installed.  Without it
+  that part of each check is left out and ``test_check_urdf_is_installed``
+  skips, saying so -- unless ``SW2ROBOT_REQUIRE_EXTRAS`` lists
+  ``check_urdf`` (CI), where it fails.
 
 A failure prints the example, the seed, the smallest set of features that
 still fails (``configgen.shrink``; each feature draws from its own random
@@ -53,6 +56,7 @@ mark (``pytest -m slow tests/test_config_combinations.py``).
 import copy
 import dataclasses
 import json
+import os
 import shutil
 import subprocess
 from types import SimpleNamespace
@@ -702,3 +706,16 @@ def test_each_feature_reaches_the_urdf(example, seed):
 @pytest.fixture(params=SEEDS)
 def seed(request):
     return request.param
+
+
+def test_check_urdf_is_installed():
+    """The checks above run urdfdom's ``check_urdf`` on every build when it
+    is on PATH; this says when it is not, so the gap is visible."""
+    required = os.environ.get("SW2ROBOT_REQUIRE_EXTRAS", "").split(",")
+    if CHECK_URDF is not None:
+        return
+    if "check_urdf" in required:
+        pytest.fail("check_urdf (urdfdom) is not on PATH, and "
+                    "SW2ROBOT_REQUIRE_EXTRAS requires it")
+    pytest.skip("check_urdf (urdfdom) is not on PATH: the config checks "
+                "ran without it (apt install liburdfdom-tools)")

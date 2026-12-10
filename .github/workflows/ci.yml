@@ -83,7 +83,8 @@ jobs:
 
       - name: Install urdfdom (check_urdf)
         # the URDF parser ROS itself uses: the editor checks
-        # (tests/test_editor_oracle.py) run every URDF they make through it
+        # (tests/test_editor_oracle.py) and the joints.yaml combination checks
+        # (tests/test_config_combinations.py) run every URDF they make through it
         # (the runner is not root, unlike the ROS containers below)
         run: sudo bash .github/scripts/apt-install.sh liburdfdom-tools
 
