@@ -144,25 +144,33 @@ def test_issue_483_generated_joint_edit_is_refused_unsaved(quadruped, path,
     assert yml.read_bytes() == text
     assert urdf.read_bytes() == served
 
-    # in a batch, the joints with a row are still applied
+    # in a batch, the joints with a row are still applied; the generated
+    # one does not get what was sent for it (its source joint is in the
+    # batch, with other values, and a copy may follow its source)
     batch = json.loads(json.dumps(body))
     items = next(iter(batch.values()))
-    items.append({**items[0], "child": "front_right_shin"})
-    if path == "/api/set_mimic":
-        items[-1]["master"] = "front_right_hip"
+    items.append({**items[0], "child": "front_right_shin", **{
+        "/api/set_limits": {"lower": -0.5, "upper": 0.5},
+        "/api/set_physics": {"effort": 7, "velocity": 2},
+        "/api/set_mimic": {"master": "front_right_hip",
+                           "multiplier": 0.5},
+    }[path]})
     code, resp = _post_json(base, path, batch)
     assert code == 200, resp
     assert resp["applied"] == ["front_right_shin"]
     assert resp["missed"] == ["left_shin_2"]
     assert "left_thigh_2__shin_2" in resp["not_saved"][0]
-
-    def generated(root):
-        return ET.tostring(next(j for j in root.findall("joint")
-                                if j.get("name") == "left_thigh_2__shin_2"))
-
-    # the generated joint is as it was
-    assert generated(ET.parse(urdf).getroot()) == \
-        generated(ET.fromstring(served))
+    gen = next(j for j in ET.parse(urdf).getroot().findall("joint")
+               if j.get("name") == "left_thigh_2__shin_2")
+    if path == "/api/set_limits":
+        assert float(gen.find("limit").get("lower")) != \
+            pytest.approx(-0.1745329252)
+    elif path == "/api/set_physics":
+        assert float(gen.find("limit").get("effort")) != 3
+    else:
+        mimic = gen.find("mimic")
+        assert mimic is None or abs(float(mimic.get("multiplier",
+                                                     1))) != 1
 
 
 # Regression: #284
