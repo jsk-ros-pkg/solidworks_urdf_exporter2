@@ -2927,13 +2927,42 @@ def _tree_rows_payload(base_link, links, joints):
     return out
 
 
-def _row_by_child(doc, child):
+def _row_by_child(doc, child, live=None):
     """The last ``joints:`` row of ``doc`` whose child is ``child`` (as the
-    row spells it), or None."""
-    return doc.row(child=child) if child else None
+    row spells it), or None.
+
+    With ``live`` (the positions of the rows the build makes a joint of,
+    :func:`_live_rows`), a row that is not one of them is None too: its
+    parent is gone (excluded, say) and the build skips it ("did not match
+    links"), so an edit saved in it would answer as applied and change
+    nothing.
+    """
+    row = doc.row(child=child) if child else None
+    if row is None or live is None:
+        return row
+    return row if row.index in live else None
 
 
-def _flip_joint_in_yaml(doc, child, joint_names):
+def _live_rows(pkg_dir, yml_txt):
+    """The positions in ``joints:`` of the rows the model built from
+    ``pkg_dir``'s graph.json with the joints.yaml text ``yml_txt`` makes a
+    joint of (``Joint.row``), or None without a graph.json (then every
+    row counts)."""
+    import io as _sio
+
+    gj = os.path.join(pkg_dir, "graph.json")
+    if not os.path.exists(gj):
+        return None
+    from sw2robot.exporter.model import build_model
+    from sw2robot.exporter.state import GraphState
+
+    with contextlib.redirect_stdout(_sio.StringIO()):  # model log
+        model = build_model(GraphState.load(gj),
+                            config=_yaml_config(yml_txt) or {})
+    return {j.row for j in model.joints if j.row is not None}
+
+
+def _flip_joint_in_yaml(doc, child, joint_names, live=None):
     """Toggle ``flip_axis`` on the row whose child is ``child`` and convert
     what the file stores in the joint's + sense, so the next build
     reverses the joint: axis negated, range swapped and negated, followers'
@@ -2960,7 +2989,7 @@ def _flip_joint_in_yaml(doc, child, joint_names):
     sw2robot.exporter.jointsdoc.JointsDocError
         A value to convert is not a plain number.
     """
-    row = _row_by_child(doc, child)
+    row = _row_by_child(doc, child, live)
     if row is None:
         return False
     # and every follower whose master resolves to this row (its id, the
@@ -2970,7 +2999,8 @@ def _flip_joint_in_yaml(doc, child, joint_names):
     return True
 
 
-def _flip_in_package_yaml(doc, urdf_txt, joint_name, pkg_dir=None):
+def _flip_in_package_yaml(doc, urdf_txt, joint_name, pkg_dir=None,
+                          live=None):
     """Record a flip of the served URDF's movable joint ``joint_name`` in
     ``doc`` (see :func:`_flip_joint_in_yaml`); nothing for a fixed joint or
     one the URDF does not have.  Raises ValueError for a movable joint that
@@ -2988,7 +3018,7 @@ def _flip_in_package_yaml(doc, urdf_txt, joint_name, pkg_dir=None):
     child = package_names(doc.text, pkg_dir).link_row_refs.get(
         cm.group(1), cm.group(1))
     key = package_names(doc.text).joint_keys.get(joint_name, joint_name)
-    if not _flip_joint_in_yaml(doc, child, {joint_name, key}):
+    if not _flip_joint_in_yaml(doc, child, {joint_name, key}, live):
         # flipping only the URDF would be undone by the next rebuild
         raise ValueError(f"'{joint_name}' has no joints.yaml entry (child "
                          f"'{child}'), so its flip could not be saved")
@@ -3136,7 +3166,8 @@ def _repoint_mimic_masters(doc, names):
     return count
 
 
-def _set_mimic_yaml(doc, child, master, multiplier, offset, clear, poly=None):
+def _set_mimic_yaml(doc, child, master, multiplier, offset, clear, poly=None,
+                    live=None):
     """Set or remove the ``mimic:`` of the row whose ``child:`` is the
     component ``child``.
 
@@ -3166,7 +3197,7 @@ def _set_mimic_yaml(doc, child, master, multiplier, offset, clear, poly=None):
     bool
         Whether the row was found.
     """
-    row = _row_by_child(doc, child)
+    row = _row_by_child(doc, child, live)
     if row is None:
         return False
     if clear or not master:
@@ -3304,7 +3335,7 @@ _PHYS_ELEMS = (
 _PHYS_KEYS = tuple(k for _tag, pairs in _PHYS_ELEMS for _attr, k in pairs)
 
 
-def _set_joint_physics_yaml(doc, child, phys):
+def _set_joint_physics_yaml(doc, child, phys, live=None):
     """Make the physics of the row whose ``child:`` is ``child`` equal
     ``phys``, preserving the row's other keys and comments.
 
@@ -3325,7 +3356,7 @@ def _set_joint_physics_yaml(doc, child, phys):
     int
         1 when the row was found, else 0.
     """
-    row = _row_by_child(doc, child)
+    row = _row_by_child(doc, child, live)
     if row is None:
         return 0
     keys = {k: phys.get(k) for k in ("effort", "velocity")}
@@ -4544,7 +4575,7 @@ def _run_auto_limits(pkg_dir, urdf_rel, step_deg, max_deg,
     return out, None
 
 
-def _set_joint_limit(doc, child, lower, upper, continuous):
+def _set_joint_limit(doc, child, lower, upper, continuous, live=None):
     """Set the range of the row whose ``child:`` is ``child``.
 
     ``continuous`` sets ``type: continuous`` (its ``# mates: ...`` comment
@@ -4569,7 +4600,7 @@ def _set_joint_limit(doc, child, lower, upper, continuous):
     int
         1 when the row was found and has a ``type:``, else 0.
     """
-    row = _row_by_child(doc, child)
+    row = _row_by_child(doc, child, live)
     if row is None or "type" not in row.data:
         return 0
     if continuous:
@@ -5650,9 +5681,10 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 if refusal is not None:
                     return self._send_json({"error": refusal}, 409)
                 no_row = []
+                live = _live_rows(cls.pkg_dir, txt)
                 for child, lo, hi, cont in parsed_limits:
                     ky = _set_joint_limit(doc, linv.get(child, child),
-                                          lo, hi, cont)
+                                          lo, hi, cont, live)
                     changed_yaml = changed_yaml or bool(ky)
                     if not ky:
                         no_row.append(child)
@@ -5711,10 +5743,11 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 if refusal is not None:
                     return self._send_json({"error": refusal}, 409)
                 no_row = []
+                live = _live_rows(cls.pkg_dir, txt)
                 for it in items:
                     child = it.get("child")
                     ky = _set_joint_physics_yaml(
-                        doc, linv.get(child, child), it)
+                        doc, linv.get(child, child), it, live)
                     changed_yaml = changed_yaml or bool(ky)
                     if not ky:
                         no_row.append(child)
@@ -5773,8 +5806,10 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 before = {jn: _axis_of(by_name.get(jn)) for jn in names}
                 try:
                     ydoc = _parse_doc(ytxt)
+                    live = _live_rows(cls.pkg_dir, ytxt)
                     for jn in names:
-                        _flip_in_package_yaml(ydoc, utxt, jn, cls.pkg_dir)
+                        _flip_in_package_yaml(ydoc, utxt, jn, cls.pkg_dir,
+                                              live)
                 except Exception as e:
                     return self._send_json(
                         {"error": f"flip failed: {e}"}, 500)
@@ -5822,6 +5857,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 # joint PLUS the child component on the `mass_only:` list (weight
                 # kept, geometry dropped).  Picking any real type clears it.
                 accepted = (*core.JOINT_TYPES, "mass_only")
+                live = _live_rows(cls.pkg_dir, txt)
                 mass_add, mass_remove = set(), set()
                 for ch in changes:
                     c, t = ch.get("child"), ch.get("type")
@@ -5834,7 +5870,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                     # a child exactly once, and the URDF renames the root
                     # link to base_link while the yaml keeps the component
                     # name -- so the parent is NOT a reliable key
-                    row = _row_by_child(doc, c)
+                    row = _row_by_child(doc, c, live)
                     if row is not None:
                         doc.set_type(row, eff)
                         (mass_add if t == "mass_only" else mass_remove).add(c)
@@ -5887,6 +5923,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 jkeys = package_names(txt).stale_joint_displays()
                 doc = _parse_doc(txt)
                 n_old = _repoint_mimic_masters(doc, jkeys)
+                live = _live_rows(cls.pkg_dir, txt)
                 changed_yaml = bool(n_old)
                 wanted = []            # (change, (master, mult, off, clear))
                 no_row, saved_any = [], False
@@ -5901,7 +5938,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                     off = float(ch.get("offset", 0.0))
                     ky = _set_mimic_yaml(doc, linv.get(child, child),
                                          jkeys.get(master, master), mult,
-                                         off, clear)
+                                         off, clear, live=live)
                     changed_yaml = changed_yaml or bool(ky)
                     if ky:
                         saved_any = True
