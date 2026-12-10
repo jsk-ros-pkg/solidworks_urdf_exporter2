@@ -135,6 +135,8 @@
   .joint select.t-revolute, .jpanel select.t-revolute     { color: #ff9d9d; }
   .joint select.t-continuous, .jpanel select.t-continuous { color: #ffc09d; }
   .joint select.t-prismatic, .jpanel select.t-prismatic   { color: #9dc4ff; }
+  .joint select.t-planar, .jpanel select.t-planar         { color: #84dfc1; }
+  .joint select.t-floating, .jpanel select.t-floating     { color: #dbb5ff; }
   .joint select.t-fixed, .jpanel select.t-fixed           { color: #888; }
   .joint select.t-mass_only, .jpanel select.t-mass_only   { color: #d6b36b; }
   /* "move" mode: hide the editor sections, show only the movable-joint sliders */

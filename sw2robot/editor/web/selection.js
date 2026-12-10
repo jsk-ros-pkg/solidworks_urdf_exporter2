@@ -220,6 +220,10 @@ export function jointPanelHtml(j, parentLink, childLink) {
   let body = '';
   if (isMultiDof(j.jointType)) {
     body = multiDofFields(j);
+    if (j.jointType === 'planar') {
+      body += `<div class="jp-row jp-fliprow">` +
+        `<button class="jp-flip" title="${t('jp.flipTitle')}">${t('jp.flip')}</button></div>`;
+    }
   } else if (movable && !mimic) {
     // continuous has no endpoints; revolute/prismatic get editable lo/hi that
     // POST to /api/set_limits (the same path the auto-limit sweep writes) so a
