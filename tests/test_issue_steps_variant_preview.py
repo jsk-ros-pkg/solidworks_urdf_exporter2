@@ -245,3 +245,37 @@ def test_canonical_tree_has_the_links_the_variant_build_starts_from(
         with urllib.request.urlopen(f"{base}/api/canonical_tree") as r:
             tree = json.loads(r.read())
     assert sorted(x["link_name"] for x in tree["links"]) == want
+
+
+
+def test_the_editor_builds_its_checks_with_the_package_meshes(
+        jefy_mirrored, monkeypatch):
+    """The re-root and row checks build the model as the build does, with
+    the package's meshes (a mirrored limb and a copy mated through another
+    feature depend on them), and a mirrored copy is still no part."""
+    from sw2robot.editor import webserver
+    from sw2robot.exporter import model as model_mod
+    from sw2robot.exporter.jointsdoc import JointsDoc
+    from sw2robot.exporter.state import GraphState
+
+    pkg = jefy_mirrored
+    meshes = str(pkg / "meshes")
+    txt = (pkg / "jefy.joints.yaml").read_text(encoding="utf-8")
+    seen = []
+    real = model_mod.build_model
+
+    def recording(*args, **kwargs):
+        seen.append(kwargs.get("meshes_dir"))
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(model_mod, "build_model", recording)
+    parts = webserver._model_parts(str(pkg), txt)
+    assert "lid_krs_2" in parts and "mlid_krs_2" not in parts
+    webserver._live_rows(str(pkg), txt)
+    cfg = webserver._yaml_config(txt)
+    webserver._keep_mirror_planes(str(pkg / "graph.json"), cfg,
+                                  JointsDoc(txt))
+    webserver._move_link_frame_settings(
+        JointsDoc(txt + "ports: [{parent: lid_krs_2, name: tip}]\n"),
+        GraphState.load(str(pkg / "graph.json")), cfg, meshes_dir=meshes)
+    assert seen and all(m == meshes for m in seen), seen

@@ -2695,7 +2695,7 @@ def _drop_root_variant_settings(doc, graph):
     return dropped
 
 
-def _move_link_frame_settings(doc, graph, before):
+def _move_link_frame_settings(doc, graph, before, meshes_dir=None):
     """Re-express the poses joints.yaml gives in a link's frame after a
     re-root (``/api/set_base``) moved that frame: each ``collision:``
     primitive and each ``ports:`` entry.
@@ -2716,6 +2716,9 @@ def _move_link_frame_settings(doc, graph, before):
     graph : sw2robot.exporter.state.GraphState
     before : dict
         The joint config before the re-root.
+    meshes_dir : str, optional
+        The package's meshes, as the build is given them (a mirrored limb
+        and a copy mated through another feature depend on them).
 
     Returns
     -------
@@ -2737,8 +2740,8 @@ def _move_link_frame_settings(doc, graph, before):
     if not after.get(C.COLLISION_KEY) and not after.get("ports"):
         return []
     with contextlib.redirect_stdout(io.StringIO()):  # model log
-        mb = build_model(graph, config=before)
-        ma = build_model(graph, config=after)
+        mb = build_model(graph, config=before, meshes_dir=meshes_dir)
+        ma = build_model(graph, config=after, meshes_dir=meshes_dir)
     fb, fa = link_frames(mb), link_frames(ma)
     ib = model_index(mb, before.get("link_names"))
     ia = model_index(ma, after.get("link_names"))
@@ -3060,7 +3063,8 @@ def _live_rows(pkg_dir, yml_txt):
 
     with contextlib.redirect_stdout(_sio.StringIO()):  # model log
         model = build_model(GraphState.load(gj),
-                            config=_yaml_config(yml_txt) or {})
+                            config=_yaml_config(yml_txt) or {},
+                            meshes_dir=os.path.join(pkg_dir, "meshes"))
     return {j.row for j in model.joints if j.row is not None}
 
 
@@ -3142,9 +3146,12 @@ def _model_parts(pkg_dir, txt):
 
     gs = GraphState.load(os.path.join(pkg_dir, "graph.json"))
     with contextlib.redirect_stdout(_sio.StringIO()):  # model log
-        model = build_model(gs, config=_yaml_config(txt) or {})
-    return ({c.name for c in model.components}
-            | {c.link_name for c in model.components})
+        model = build_model(gs, config=_yaml_config(txt) or {},
+                            meshes_dir=os.path.join(pkg_dir, "meshes"))
+    # a mirrored limb's copy is made by the build, not a part
+    parts = [c for c in model.components
+             if not getattr(c, "mirrored_from", None)]
+    return {c.name for c in parts} | {c.link_name for c in parts}
 
 
 def _keep_mirror_planes(graph_path, before, doc):
@@ -3192,8 +3199,9 @@ def _keep_mirror_planes(graph_path, before, doc):
         return []
     gs = GraphState.load(graph_path)
     with contextlib.redirect_stdout(_sio.StringIO()):  # model log
-        mb = build_model(gs, config=before)
-        ma = build_model(gs, config=after)
+        meshes_dir = os.path.join(os.path.dirname(graph_path), "meshes")
+        mb = build_model(gs, config=before, meshes_dir=meshes_dir)
+        ma = build_model(gs, config=after, meshes_dir=meshes_dir)
     old = link_frames(mb)[mb.base_link]
     new = link_frames(ma)[ma.base_link]
 
@@ -6386,7 +6394,9 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                     gs = GraphState.load(graph_path)
                     try:
                         frame_moved = _move_link_frame_settings(
-                            doc, gs, _yaml_config(txt))
+                            doc, gs, _yaml_config(txt),
+                            meshes_dir=os.path.join(
+                                os.path.dirname(graph_path), "meshes"))
                     except ValueError as e:
                         return self._send_json(
                             {"error": f"re-root: {e}; joints.yaml not "
