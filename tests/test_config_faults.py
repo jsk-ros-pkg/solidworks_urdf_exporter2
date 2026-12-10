@@ -53,8 +53,9 @@ def _movable_rows(cfg):
     return [r for r in _rows(cfg) if r.get("type") in G.MOVABLE]
 
 
-# Each fault: (name, apply(cfg, rng) -> (token the build must name) or None
-# when the config has nothing to break that way).
+# Each fault: (name, apply(cfg, rng) -> the token the build must name -- or
+# a tuple of tokens, any one of which will do -- or None when the config has
+# nothing to break that way).
 def _mimic_master(cfg, rng):
     rows = _movable_rows(cfg)
     if not rows:
@@ -150,6 +151,51 @@ def _limits_crossed(cfg, rng):
     return "lower"
 
 
+def _row_id(row):
+    return row.get("name") or f"{row['parent']}__{row['child']}"
+
+
+def _mimic_self(cfg, rng):
+    """A movable joint naming itself as its mimic master."""
+    rows = _movable_rows(cfg)
+    if not rows:
+        return None
+    row = rows[int(rng.integers(len(rows)))]
+    jid = _row_id(row)
+    row["mimic"] = {"joint": jid, "multiplier": 1.0, "offset": 0.0}
+    return jid
+
+
+def _mimic_cycle(cfg, rng):
+    """Two movable joints each naming the other as mimic master."""
+    rows = _movable_rows(cfg)
+    if len(rows) < 2:
+        return None
+    i, j = rng.choice(len(rows), size=2, replace=False)
+    a, b = rows[int(i)], rows[int(j)]
+    a["mimic"] = {"joint": _row_id(b), "multiplier": 1.0, "offset": 0.0}
+    b["mimic"] = {"joint": _row_id(a), "multiplier": 1.0, "offset": 0.0}
+    return (_row_id(a), _row_id(b))
+
+
+def _collision_key(cfg, rng):
+    cfg.setdefault("collision", {})[BAD] = {"mode": "hull"}
+    return BAD
+
+
+def _coordinate_system(cfg, rng):
+    cfg["coordinate_system_links"] = [BAD]
+    return BAD
+
+
+def _mirror_plane(cfg, rng):
+    cfg["mirror_limbs"] = [dict(m, plane="zz_plane")
+                           for m in cfg.get("mirror_limbs") or []]
+    if not cfg["mirror_limbs"]:
+        return None
+    return "zz_plane"
+
+
 FAULTS = {
     "mimic master": _mimic_master,
     "mimic of a fixed joint": _mimic_of_fixed,
@@ -165,6 +211,11 @@ FAULTS = {
     "up_axis": _up_axis,
     "world_link": _world_link,
     "limits crossed": _limits_crossed,
+    "mimic of itself": _mimic_self,
+    "mimic cycle": _mimic_cycle,
+    "collision key": _collision_key,
+    "coordinate system name": _coordinate_system,
+    "mirror plane": _mirror_plane,
 }
 
 
@@ -178,19 +229,25 @@ def _check_urdf(urdf):
     return []
 
 
+def _names(text, token):
+    """Whether ``text`` names ``token`` (or one of a tuple of tokens)."""
+    tokens = token if isinstance(token, tuple) else (token,)
+    return any(t.lower() in text.lower() for t in tokens)
+
+
 def _outcome(pkg, cfg, token):
     """What is wrong with how the build of ``cfg`` treats ``token``."""
     try:
         urdf, log = G.build(pkg, cfg, name="fault")
     except ValueError as e:
-        if token.lower() in str(e).lower():
+        if _names(str(e), token):
             return []
         return [f"stopped with {type(e).__name__} not naming {token!r}: "
                 f"{str(e)[:600]}"]
     except Exception as e:     # noqa: BLE001 -- the point of the check
         return [f"crashed with {type(e).__name__}: {str(e)[:600]}"]
     out = []
-    if token.lower() not in log.lower():
+    if not _names(log, token):
         out.append(f"built without a word about {token!r}")
     return out + _check_urdf(urdf)
 
