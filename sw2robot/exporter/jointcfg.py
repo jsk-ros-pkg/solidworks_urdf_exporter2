@@ -28,13 +28,14 @@ Format::
 
 A planar joint allows two in-plane translations and rotation about its normal.
 Use ``axis_dir`` for a document-frame normal. It defaults to the CAD mate axis
-or a coincident/distance plane normal when available, and to document +Z otherwise. ``axis_point`` sets the plane
-origin when supplied with the normal. A floating joint has six coordinates
+or a coincident/distance plane normal when available, and to document +Z
+otherwise. ``axis_point`` sets the plane origin when supplied with the normal. A floating joint has six coordinates
 and uses the child frame. Neither type uses scalar limits, mimic or actuators.
 The web viewer offers individual pose inputs for their coordinates.
 
 ROS 2 descriptions preserve both joint types. KDL-based robot_state_publisher
-represents them as fixed transforms. Scalar ros2_control controllers
+does not publish their motion: planar is static and floating is skipped.
+Scalar ros2_control controllers
 exclude them, and the generated Gazebo launch reports them as unsupported by
 URDF-to-SDF spawning. The sensor bridge configuration remains available.
 MuJoCo package conversion reports an error for these joints instead of
