@@ -576,6 +576,9 @@ def test_another_base_keeps_the_robot(example, seed):
                 f"on base {new_base!r}"
                 for k, j in a.joints.items() if _pair(a, k) in pairs_b
                 and by_pair[_pair(a, k)].name != j.name]
+        authored = {k for k in a.links
+                    if k in (gen.cfg.get("collision") or {})
+                    or a.links[k].name in (gen.cfg.get("collision") or {})}
         for trial in range(3):
             q = G.random_q(a, pick) if trial else {}
             qb = _reroot_values(a, b, q)
@@ -588,20 +591,24 @@ def test_another_base_keeps_the_robot(example, seed):
                 ra = rb = np.eye(4)     # the world root holds every part where
                 #                         the CAD does, whichever is the base
             for k in pa:
-                for what in ("visuals", "collisions"):
+                # `collision:` primitives are written in the link frame, as
+                # ports are (collision.Primitive): they keep their numbers
+                kinds = (("visuals",) if k in authored
+                         else ("visuals", "collisions"))
+                for what in kinds:
                     for i, (s, d) in enumerate(zip(pa[k][what],
                                                    pb[k][what])):
                         if not np.allclose(rb @ d, ra @ s, atol=ATOL):
                             out.append(f"q={q}: on base {new_base!r}, "
                                        f"{what}[{i}] of {k!r} moved")
-            # a top-assembly CAD coordinate system hangs from the root,
-            # whichever part that is (see the decisions in PROGRESS); a port
-            # from the link its entry names
-            out += [f"q={q}: on base {new_base!r}: {p}"
-                    for p in G.frame_differences(a, b, q, qb, atol=ATOL,
-                                                 skip=example.frames)]
             if out:
                 break
+        # a top-assembly CAD coordinate system hangs from the root,
+        # whichever part that is (see the decisions in PROGRESS); a port
+        # from the link its entry names, at xyz/rpy in that link's frame --
+        # which sits on the joint for a child and on the part for the root,
+        # so the port keeps its numbers, not its place on the part
+        out += [f"on base {new_base!r}: {p}" for p in _port_problems(gen, b)]
         return out
 
     _check("another base: moved parts or renamed joints", example, seed,
