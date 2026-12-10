@@ -161,7 +161,7 @@ def _features(seed, pool, p=0.5):
 def test_renames_only_rename(example, seed):
     pkg, cfg = example.pkg, example.cfg
     features, rng = _features(seed, ("mimic", "mirror", "settings",
-                                            "frame"))
+                                     "frame", "ports"))
     variant = _variant(cfg, rng)
 
     def problems_of(gen):
@@ -183,7 +183,8 @@ def test_renames_only_rename(example, seed):
 
 def test_order_does_not_matter(example, seed):
     pkg, cfg = example.pkg, example.cfg
-    features, rng = _features(seed, ("rename", "mimic", "mirror", "settings", "frame"))
+    features, rng = _features(seed, ("rename", "mimic", "mirror", "settings", "frame",
+                                     "ports"))
     variant = _variant(cfg, rng)
 
     def problems_of(gen):
@@ -198,7 +199,8 @@ def test_order_does_not_matter(example, seed):
 
 def test_aliases_resolve_alike(example, seed):
     pkg, cfg = example.pkg, example.cfg
-    features, rng = _features(seed, ("mimic", "mirror", "settings", "frame"))
+    features, rng = _features(seed, ("mimic", "mirror", "settings", "frame",
+                                     "ports"))
     features = ["rename", *features]
     variant = _variant(cfg, rng)
 
@@ -219,7 +221,8 @@ def test_variant_collapsing_nothing_is_the_normal_build(example, seed):
     if subs:
         pytest.skip("the model has CAD sub-assemblies for a variant to "
                     "collapse")
-    features, rng = _features(seed, ("rename", "mimic", "mirror", "settings", "frame"))
+    features, rng = _features(seed, ("rename", "mimic", "mirror", "settings", "frame",
+                                     "ports"))
     mode = str(rng.choice(["auto", "expand", "no_expand"]))
 
     def problems_of(gen):
@@ -430,7 +433,7 @@ def _world_problems(gen, a, b, frames, rng, skip=()):
 def test_world_root_keeps_the_robot_in_place(example, seed):
     pkg = example.pkg
     features, _rng = _features(seed, ("rename", "mimic", "mirror",
-                                      "settings"))
+                                      "settings", "ports"))
     features = [*features, "world", "frame"]
 
     def problems_of(gen):
@@ -444,6 +447,7 @@ def test_world_root_keeps_the_robot_in_place(example, seed):
         out = _check_urdf(urdf_a) + _check_urdf(urdf_b)
         out += _world_problems(gen, a, b, example.frames,
                                np.random.default_rng(seed), skip=mirrored)
+        out += G.frame_differences(a, b, atol=ATOL)
         out += [f"link {k!r} is named {b.links[k].name!r} with root frame "
                 f"keys, {a.links[k].name!r} without"
                 for k in a.links if k in b.links
@@ -457,7 +461,7 @@ def test_world_root_keeps_the_robot_in_place(example, seed):
 def test_flip_turns_only_the_sign(example, seed):
     pkg = example.pkg
     features, rng = _features(seed, ("rename", "mimic", "mirror", "settings",
-                                     "frame"))
+                                     "frame", "ports"))
 
     def problems_of(gen):
         a, _ = _build(pkg, gen.cfg, name="a")
@@ -496,6 +500,8 @@ def test_flip_turns_only_the_sign(example, seed):
                         if not np.allclose(d, s, atol=ATOL):
                             out.append(f"q={q}: flipping {child!r} moved "
                                        f"{what}[{i}] of {k!r} at -q")
+            out += [f"q={q}: flipping {child!r}: {p}"
+                    for p in G.frame_differences(a, b, q, qb, atol=ATOL)]
             if out:
                 break
         return out
@@ -525,7 +531,8 @@ def _reroot_values(a, b, q):
 
 def test_another_base_keeps_the_robot(example, seed):
     pkg = example.pkg
-    features, rng = _features(seed, ("rename", "mimic", "settings", "world"))
+    features, rng = _features(seed, ("rename", "mimic", "settings", "world",
+                                     "ports"))
 
     def problems_of(gen):
         a, urdf_a = _build(pkg, gen.cfg, name="a")
@@ -587,12 +594,56 @@ def test_another_base_keeps_the_robot(example, seed):
                         if not np.allclose(rb @ d, ra @ s, atol=ATOL):
                             out.append(f"q={q}: on base {new_base!r}, "
                                        f"{what}[{i}] of {k!r} moved")
+            out += [f"q={q}: on base {new_base!r}: {p}"
+                    for p in G.frame_differences(a, b, q, qb, atol=ATOL)]
             if out:
                 break
         return out
 
     _check("another base: moved parts or renamed joints", example, seed,
            features, problems_of)
+
+
+def _port_problems(gen, a):
+    """Each port is an empty link of its name on a fixed joint from its
+    parent link, at ``xyz`` / ``rpy`` in that link's frame (jointcfg module
+    docstring, "Declare output ports")."""
+    frames = G.frame_links(a)
+    out = []
+    for name, parent, T in gen.ports:
+        k = frames.get(name)
+        if k is None:
+            out.append(f"no empty link {name!r} for the port on {parent!r}")
+            continue
+        j = a.joints[k]
+        if j.parent != parent:
+            out.append(f"port {name!r} hangs from {j.parent!r}, not "
+                       f"{parent!r}")
+        elif not np.allclose(G.origin_matrix(j.origin[:3], j.origin[3:]), T,
+                             atol=ATOL):
+            out.append(f"port {name!r} is at {j.origin}, not where its "
+                       f"xyz/rpy put it in {parent!r}")
+    return out
+
+
+def test_variant_keeps_frames_on_their_parts(example, seed):
+    """A variant lumps parts into fewer links; each port and CAD coordinate
+    system link stays where it was on its part (variant.variant_model
+    re-expresses a port in its group's frame)."""
+    pkg, cfg = example.pkg, example.cfg
+    if not cfg.get("variants"):
+        pytest.skip("the example has no variants")
+    features, rng = _features(seed, ("rename", "mimic", "mirror", "settings"))
+    features = [*features, "ports"]
+    variant = str(rng.choice(sorted(cfg["variants"])))
+
+    def problems_of(gen):
+        a, _ = _build(pkg, gen.cfg, name="a")
+        b, urdf_b = _build(pkg, gen.cfg, variant, name="b")
+        return _check_urdf(urdf_b) + G.frame_differences(a, b, atol=ATOL)
+
+    _check(f"variant {variant!r} moved a port or CAD frame off its part",
+           example, seed, features, problems_of, variant)
 
 
 def _check_urdf(urdf):
@@ -607,9 +658,9 @@ def _check_urdf(urdf):
 
 def test_each_feature_reaches_the_urdf(example, seed):
     pkg = example.pkg
-    features, _rng = _features(seed, ("rename", "mimic", "mirror", "settings", "frame"),
-                               p=0.6)
-    if not set(features) & {"mimic", "mirror", "settings", "frame"}:
+    features, _rng = _features(seed, ("rename", "mimic", "mirror", "settings",
+                                      "frame", "ports"), p=0.6)
+    if not set(features) & {"mimic", "mirror", "settings", "frame", "ports"}:
         pytest.skip(f"nothing to check with features {features}")
 
     def problems_of(gen):
@@ -621,6 +672,7 @@ def test_each_feature_reaches_the_urdf(example, seed):
         if gen.mirror is not None:
             out += _mirror_problems(gen, a, np.random.default_rng(seed))
         out += _settings_problems(gen, a)
+        out += _port_problems(gen, a)
         if gen.frame is not None:
             plain = {k: v for k, v in gen.cfg.items() if k not in _ROOT_KEYS}
             p, _ = _build(pkg, plain, name="plain")

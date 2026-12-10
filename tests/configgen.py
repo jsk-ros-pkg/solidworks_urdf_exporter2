@@ -13,7 +13,9 @@ baseline model holds:
 * ``world``: ``world_link:`` -- true, or the name of a CAD coordinate
   system of the top assembly (:func:`add_coordinate_systems` puts some in);
 * ``frame``: ``up_axis:`` / ``root_rpy:`` / ``root_xyz:`` / ``root_z_offset:``;
-* ``shuffle``: the same settings in another order (rows and mapping keys).
+* ``shuffle``: the same settings in another order (rows and mapping keys);
+* ``ports``: one or two ``ports:`` (output connectors, each an empty
+  ``dummy_link`` on a fixed joint) on non-root links, named or not.
 
 The URDF is compared in a *canonical* form that does not depend on names:
 links are keyed by their ``sw2robot key=`` stamp (the component link name,
@@ -41,7 +43,7 @@ EXAMPLES = sorted(p.parent for p in ROOT.glob("examples/*/*.joints.yaml")
                   if (p.parent / "graph.json").is_file())
 MOVABLE = ("revolute", "prismatic", "continuous")
 FEATURES = ("rename", "mimic", "mirror", "settings", "world", "frame",
-            "shuffle")
+            "shuffle", "ports")
 _KEY = re.compile(r'sw2robot key="([^"]*)"')
 
 
@@ -114,11 +116,23 @@ def _floats(text, n):
     return tuple(vals) if vals else (0.0,) * n
 
 
+def _rpy(rpy):
+    """The one spelling of the rotation ``rpy`` with pitch in
+    [-pi/2, pi/2] (URDF ``rpy`` has two for each rotation off gimbal lock,
+    and writers may emit either)."""
+    R = origin_matrix((0, 0, 0), rpy)[:3, :3]
+    p = float(np.arcsin(np.clip(-R[2, 0], -1.0, 1.0)))
+    if abs(np.cos(p)) < 1e-9:
+        return (float(np.arctan2(-R[1, 2], R[1, 1])), p, 0.0)
+    return (float(np.arctan2(R[2, 1], R[2, 2])), p,
+            float(np.arctan2(R[1, 0], R[0, 0])))
+
+
 def _origin(elem):
     o = elem.find("origin") if elem is not None else None
     if o is None:
         return (0.0,) * 6
-    return _floats(o.get("xyz"), 3) + _floats(o.get("rpy"), 3)
+    return _floats(o.get("xyz"), 3) + _rpy(_floats(o.get("rpy"), 3))
 
 
 def _geometry(elem):
@@ -329,6 +343,7 @@ class Generated:
     frame: object = None             # 4x4 new root in the old, or None
     world: object = None             # the world_link: value, or None
     masses: dict = field(default_factory=dict)       # link name -> kg
+    ports: list = field(default_factory=list)  # (name, parent key, 4x4)
     frame_only: list = field(default_factory=list)   # link names
     notes: list = field(default_factory=list)
 
@@ -591,6 +606,9 @@ def aliased(cfg, urdf):
     for spec in out.get("mirror_limbs") or []:
         if isinstance(spec, dict) and spec.get("root") is not None:
             spec["root"] = other.get(str(spec["root"]), spec["root"])
+    for port in out.get("ports") or []:
+        if isinstance(port, dict) and port.get("parent") is not None:
+            port["parent"] = other.get(str(port["parent"]), port["parent"])
     by_id = {f"{j.parent}__{k}": j.name for k, j in urdf.joints.items()}
     for row in _rows(out):
         m = row.get("mimic")
@@ -693,7 +711,119 @@ def generate(cfg, base, seed, features=None, coordinate_systems=None,
         elif feature == "shuffle":
             gen.cfg = shuffle(gen.cfg, rng)
             gen.notes.append("shuffled")
+        elif feature == "ports":
+            gen.ports = add_ports(gen.cfg, base, rng, tag,
+                                  allowed=allowed_links)
+            gen.notes.append("ports " + ", ".join(
+                f"{n} on {k}" for n, k, _T in gen.ports))
     return gen
+
+
+def add_ports(cfg, base, rng, tag, allowed=None):
+    """One or two ``ports:`` entries on distinct non-root links of ``base``.
+
+    ``parent`` is the link's key; ``xyz`` / ``rpy`` place the port in that
+    link's frame (jointcfg module docstring, "Declare output ports").  A
+    port without ``name`` is ``dummy_link`` when it is the first entry,
+    ``dummy_linkN`` (N = its 1-based place) after (model.resolve_ports).
+    The root is left out: the root frame keys move the root link's frame.
+
+    Returns
+    -------
+    list of tuple
+        ``(URDF link name, parent link key, 4x4 port in the parent link)``.
+    """
+    pool = [k for k in base.links if k != base.root and not k.startswith("<")
+            and (allowed is None or k in allowed)]
+    if not pool:
+        return []
+    ports = cfg.setdefault("ports", []) or []
+    cfg["ports"] = ports
+    out = []
+    n = int(rng.integers(1, min(2, len(pool)) + 1))
+    for k in rng.choice(pool, size=n, replace=False):
+        k = str(k)
+        xyz = [float(v) for v in rng.uniform(-0.05, 0.05, 3).round(4)]
+        rpy = [float(v) for v in rng.uniform(-np.pi, np.pi, 3).round(3)]
+        entry = {"parent": k, "xyz": xyz, "rpy": rpy}
+        if rng.random() < 0.5:
+            entry["name"] = f"{tag}_port{len(ports)}"
+            name = entry["name"]
+        else:
+            name = ("dummy_link" if not ports
+                    else f"dummy_link{len(ports) + 1}")
+        ports.append(entry)
+        out.append((name, k, origin_matrix(xyz, rpy)))
+    return out
+
+
+def frame_links(urdf):
+    """The links with no key stamp, no shape and no mass on a fixed joint
+    (ports, CAD coordinate system links), by URDF name -> key."""
+    return {link.name: k for k, link in urdf.links.items()
+            if k.startswith("<") and not link.visuals and not link.collisions
+            and link.inertial is None and k in urdf.joints
+            and urdf.joints[k].type == "fixed"}
+
+
+def mesh_poses(urdf, q=None):
+    """Each visual whose geometry (mesh file, scale) appears once in the
+    URDF, in the root frame: geometry -> 4x4."""
+    seen, out = set(), {}
+    for key, place in placements(urdf, q).items():
+        for (_o, geom, _m), T in zip(urdf.links[key].visuals,
+                                     place["visuals"]):
+            if geom in seen:
+                out.pop(geom, None)
+            else:
+                out[geom] = T
+            seen.add(geom)
+    return out
+
+
+def frames_on_parts(urdf, q=None):
+    """Each frame link (:func:`frame_links`) seen from a part it rides on.
+
+    The part is the first visual, with a geometry no other visual has, of
+    the frame's parent link or the nearest ancestor that has one.
+
+    Returns
+    -------
+    dict
+        Frame link name -> ``(geometry, 4x4 frame in that visual)``.
+    """
+    T = poses(urdf, q)
+    meshes = mesh_poses(urdf, q)
+    out = {}
+    for name, k in frame_links(urdf).items():
+        link = urdf.joints[k].parent
+        while True:
+            geoms = [g for _o, g, _m in urdf.links[link].visuals
+                     if g in meshes]
+            if geoms or link not in urdf.joints:
+                break
+            link = urdf.joints[link].parent
+        if geoms:
+            out[name] = (geoms[0], np.linalg.inv(meshes[geoms[0]]) @ T[k])
+    return out
+
+
+def frame_differences(a, b, qa=None, qb=None, atol=1e-6):
+    """Frame links of ``a`` that ``b`` lacks or holds elsewhere on the
+    same part (see :func:`frames_on_parts`)."""
+    fa = frames_on_parts(a, qa)
+    fb = frame_links(b)
+    Tb, meshes = poses(b, qb), mesh_poses(b, qb)
+    out = []
+    for name, (geom, rel) in sorted(fa.items()):
+        if name not in fb:
+            out.append(f"frame link {name!r} is missing")
+        elif geom in meshes:
+            got = np.linalg.inv(meshes[geom]) @ Tb[fb[name]]
+            if not np.allclose(got, rel, atol=atol):
+                out.append(f"frame link {name!r} moved on the part it "
+                           f"rides on ({geom[:2]})")
+    return out
 
 
 # ------------------------------------------------------- CAD coordinates
