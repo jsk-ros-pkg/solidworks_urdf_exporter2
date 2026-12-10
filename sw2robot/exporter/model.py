@@ -6721,7 +6721,9 @@ def resolve_mimic_masters(joints, joint_names=None, index=None):
     round (a row reversed after the mimic was written; with a note), and a
     ``joint_names:`` display name of exactly one joint (the form an older
     editor wrote).  A master that names no joint of the model is reported,
-    not dropped.
+    not dropped.  A master that is a fixed joint is reported and the mimic
+    dropped: the follower then moves on its own, as in a variant that
+    freezes the master.
 
     Parameters
     ----------
@@ -6742,18 +6744,27 @@ def resolve_mimic_masters(joints, joint_names=None, index=None):
         from .jointref import JointIndex
         index = JointIndex.from_joints(joints, joint_names)
     dangling = []
+    by_id = {j.name: j for j in joints}
     for j in joints:
         mimic = getattr(j, "mimic", None)
         if not mimic or not mimic.get("joint"):
             continue
         master = str(mimic["joint"])
         m = index.match(master)
-        if m.how == "key":
-            continue
         if m.key is not None:
-            if m.note:
-                print(f"      note: joint '{j.name}' mimic: {m.note}")
-            j.mimic = dict(mimic, joint=m.key)
+            if m.how != "key":
+                if m.note:
+                    print(f"      note: joint '{j.name}' mimic: {m.note}")
+                j.mimic = dict(mimic, joint=m.key)
+            target = by_id.get(m.key)
+            if target is not None and target.jtype not in _MOVABLE_TYPES:
+                # a variant drops a mimic of a joint it freezes the same way
+                # (variant.variant_model); the editor refuses such a master
+                print(f"      !!! WARN: joint '{j.name}' mimics '{master}', "
+                      f"which is a {target.jtype} joint and never moves; "
+                      f"its <mimic> is dropped -- name a moving joint in "
+                      f"the mimic's `joint:` in the joint config")
+                j.mimic = None
             continue
         dangling.append((j.name, master))
         why = (m.note if m.how == "ambiguous" else
