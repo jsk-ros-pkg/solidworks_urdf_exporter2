@@ -40,6 +40,12 @@ import time
 import urllib.parse
 
 from sw2robot.exporter.jointcfg import ConfigError
+from sw2robot.exporter.names import (
+    package_names,
+    rename_inverse,
+    served_link_index,
+    served_urdf_path,
+)
 
 from . import vendor_fetch
 
@@ -1355,55 +1361,11 @@ def _run_export(pkg_dir, robot_name, urdf_rel, params, gen):
 _VALID_NAME = re.compile(r"^[A-Za-z_][0-9A-Za-z_]*$")
 
 
-def _names_inverse(yml_txt, mapkey):
-    """``{display name -> stable key}`` for a joints.yaml rename map
-    (``link_names`` / ``joint_names``); empty when the map is absent.  Used to
-    reverse-map an edit request's display name back to the component key the
-    rest of joints.yaml is keyed by."""
-    from sw2robot.exporter import jointcfg as _jointcfg
-    try:
-        cfg = _jointcfg.loads(yml_txt) or {}
-    except Exception:
-        return {}
-    m = cfg.get(mapkey) or {}
-    return {disp: key for key, disp in m.items() if disp}
-
-
-def _built_urdf_path(pkg_dir):
-    """The CAD package's own built URDF (``urdf/<robot_name>.urdf``), or
-    None for a package with no graph.json or no such file yet."""
-    if not pkg_dir or not _cad_mode(pkg_dir):
-        return None
-    try:
-        name = _cad_robot_name(pkg_dir)
-    except ValueError:
-        return None
-    path = os.path.join(pkg_dir, "urdf", name + ".urdf")
-    return path if os.path.isfile(path) else None
-
-
-def _link_index(pkg_dir, urdf_rel=None):
-    """The :class:`~sw2robot.exporter.linkref.LinkIndex` of the package's
-    built URDF (``urdf_rel``, else the CAD robot's), with its graph's
-    components; None when there is no URDF to read."""
-    from sw2robot.exporter.linkref import LinkIndex
-
-    path = (os.path.join(pkg_dir, *urdf_rel.split("/"))
-            if pkg_dir and urdf_rel else _built_urdf_path(pkg_dir))
-    if not path or not os.path.isfile(path):
-        return None
-    try:
-        return LinkIndex.from_urdf_file(
-            path, os.path.join(pkg_dir, "graph.json"))
-    except (OSError, ValueError, SyntaxError):
-        return None
-
-
 def _config_link_index(pkg_dir, urdf_rel, components):
     """The index the joint config's per-link keys resolve in: the built
-    URDF's (:func:`_link_index`), else one of the graph's ``components``,
+    URDF's (:func:`~sw2robot.exporter.names.served_link_index`), else one of the graph's ``components``,
     which knows every key and SolidWorks name but no URDF name."""
-    index = _link_index(pkg_dir, urdf_rel)
+    index = served_link_index(pkg_dir, served_urdf_path(pkg_dir, urdf_rel))
     if index is not None:
         return index
     from sw2robot.exporter.linkref import component_index
@@ -1505,90 +1467,6 @@ def _config_link_numbers(index, cfg, section):
     return out
 
 
-def _urdf_link_keys(pkg_dir):
-    """``{URDF link name -> canonical key}`` from the ``key=`` stamps of the
-    package's built URDF (see urdf_writer._provenance_comment).  Empty when
-    there is no URDF or none of its links is stamped (an older build)."""
-    import xml.etree.ElementTree as ET
-
-    from sw2robot.exporter.pbr import provenance
-
-    path = _built_urdf_path(pkg_dir)
-    if path is None:
-        return {}
-    try:
-        parser = ET.XMLParser(target=ET.TreeBuilder(insert_comments=True))
-        root = ET.parse(path, parser=parser).getroot()
-    except (OSError, ET.ParseError):
-        return {}
-    out = {}
-    for link in root.findall("link"):
-        key = provenance(link).get("key")
-        if key and link.get("name"):
-            out[link.get("name")] = key
-    return out
-
-
-def _link_names_inverse(yml_txt, pkg_dir=None, *, joint_entries=False):
-    """``{URDF (display) link name -> component key}`` for an edit request.
-
-    The built URDF's ``key=`` stamps say exactly which link each emitted name
-    is -- after the writer's sanitising, de-duplication and the root's
-    ``base_link`` -- so with ``pkg_dir`` they are the map.  Without them (no
-    package, an unbuilt or older URDF) it is the inverse of ``link_names:``
-    plus ``base_link -> base:``."""
-    inv = _names_inverse(yml_txt, "link_names")
-    from sw2robot.exporter import jointcfg as _jointcfg
-    try:
-        cfg = _jointcfg.loads(yml_txt) or {}
-    except Exception:
-        return inv
-    base = cfg.get("base")
-    root_name = cfg.get("root_link_name", "base_link")
-    if base and root_name:
-        inv[root_name] = base
-    if not pkg_dir:
-        return inv
-    stamped = _urdf_link_keys(pkg_dir)
-    if stamped:
-        inv = stamped
-
-    from sw2robot.exporter.model import legacy_link_aliases
-    from sw2robot.exporter.state import GraphState
-
-    try:
-        graph = GraphState.load(os.path.join(pkg_dir, "graph.json"))
-    except (OSError, ValueError):
-        return inv
-    aliases = {old: comp.link_name
-               for old, comp in legacy_link_aliases(graph.components).items()}
-    if not aliases and not stamped:
-        # no non-ASCII part had an old key: nothing to translate
-        return inv
-    current = {name: c.link_name for c in graph.components
-               for name in (c.name, c.link_name)}
-    current.update(aliases)
-    explicit = cfg.get("link_names") or {}
-    inv = {display: current.get(key, key) for display, key in inv.items()
-           if key not in aliases or aliases[key] not in explicit
-           or display == root_name}
-    for old, key in aliases.items():
-        inv.setdefault(old, key)
-
-    if joint_entries:
-        # A row is looked up by its child as the row spells it.
-        stored = {}
-        for entry in cfg.get("joints") or []:
-            between = entry.get("between") or []
-            child = entry.get("child") or (between[1] if len(between) == 2 else None)
-            if child in current:
-                stored[current[child]] = child
-        inv = {display: stored.get(key, key) for display, key in inv.items()}
-        for key, child in stored.items():
-            inv.setdefault(key, child)
-    return inv
-
-
 # --- joints.yaml edits ---------------------------------------------------------
 # Every write goes through sw2robot.exporter.jointsdoc.JointsDoc: an edit
 # splices the text inside the spans the YAML parser reports, so comments,
@@ -1667,7 +1545,8 @@ def _viewer_colors(pkg_dir, urdf_rel):
     single link is left out, as the export leaves it out; the build reports
     it.  Without a built URDF, the block as stored."""
     raw = _read_colors(pkg_dir, urdf_rel)
-    index = _link_index(pkg_dir, urdf_rel) if raw else None
+    index = (served_link_index(pkg_dir, served_urdf_path(pkg_dir, urdf_rel))
+             if raw else None)
     if index is None:
         return raw
     by_key = index.resolve_map(raw, "colors", report=None)
@@ -1999,7 +1878,7 @@ def _joint_ids_by_child(pkg_dir, urdf_rel, yml_txt):
         root = ET.parse(path).getroot()
     except Exception:
         return {}
-    inv = _names_inverse(yml_txt, "joint_names")
+    inv = package_names(yml_txt).joint_keys
     index = _joint_index(yml_txt)
     out = {}
     for j in root.findall("joint"):
@@ -2204,29 +2083,6 @@ def _editor_variant_spec(cfg, graph, name, known_links=()):
 
 
 # ---- per-link collision geometry (`collision:`, see exporter.collision) ----
-def _collision_display_names(txt, pkg_dir=None, urdf_rel=None):
-    """``config key -> URDF link name`` for the joint config ``txt``.
-
-    With a built URDF in ``pkg_dir`` a key resolves as the build resolves
-    it (:class:`~sw2robot.exporter.linkref.LinkIndex`), to the URDF name of
-    the link it means; a key naming no single link stays as written, so
-    the panel still shows it.  Without one, the inverse of ``link_names:``,
-    else the key's safe name (what the URDF writer emits for an un-renamed
-    link)."""
-    from sw2robot.exporter.model import safe_name
-
-    index = _link_index(pkg_dir, urdf_rel) if pkg_dir else None
-    if index is not None:
-        def display(key):
-            found = index.match(key).key
-            entry = index.entries.get(found) if found else None
-            return entry.output if entry and entry.output else str(key)
-        return display
-    inverse = _link_names_inverse(txt)
-    forward = {key: disp for disp, key in inverse.items()}
-    return lambda key: forward.get(key) or safe_name(key)
-
-
 def _collision_payload(txt, pkg_dir=None, urdf_rel=None):
     """What the editor's collision panel reads: every configured link's
     entry keyed by its URDF link name, plus the choices the panel offers."""
@@ -2237,7 +2093,7 @@ def _collision_payload(txt, pkg_dir=None, urdf_rel=None):
     cfg = _yaml_config(txt)
     raw = cfg.get(C.COLLISION_KEY) or {}
     specs = C.parse_collision_config(raw)
-    display = _collision_display_names(txt, pkg_dir, urdf_rel)
+    display = package_names(txt, pkg_dir, urdf_rel).link_display
     links = {display(key): {"key": key, "entry": spec.to_config()}
              for key, spec in specs.items()}
     return {"links": links, "modes": list(C.MODES),
@@ -2253,7 +2109,7 @@ def _set_link_collision_yaml(doc, link, entry, key=None, pkg_dir=None):
 
     ``link`` is the URDF link name; ``key`` the config key the entry already
     has, if any (it may be a SolidWorks name).  ``pkg_dir``'s built URDF
-    maps ``link`` to its key (:func:`_link_names_inverse`).  ``doc`` (a
+    maps ``link`` to its key (:meth:`~sw2robot.exporter.names.PackageNames.link_key`).  ``doc`` (a
     JointsDoc) is edited in place; only the entries of ``collision:`` that
     change are rewritten.  Returns ``(key, normalised entry)``;
     CollisionConfigError for a malformed entry."""
@@ -2262,7 +2118,7 @@ def _set_link_collision_yaml(doc, link, entry, key=None, pkg_dir=None):
     cfg = doc.data or {}
     raw = dict(cfg.get(C.COLLISION_KEY) or {})
     if not key or key not in raw:
-        key = _link_names_inverse(doc.text, pkg_dir).get(link, link)
+        key = package_names(doc.text, pkg_dir).link_keys.get(link, link)
     normal = {}
     if entry is not None:
         normal = C.parse_link_collision(
@@ -3230,9 +3086,9 @@ def _flip_in_package_yaml(doc, urdf_txt, joint_name, pkg_dir=None):
     if not cm or not tm or tm.group(1) not in ("revolute", "continuous",
                                                 "prismatic"):
         return
-    child = _link_names_inverse(doc.text, pkg_dir, joint_entries=True).get(
+    child = package_names(doc.text, pkg_dir).link_row_refs.get(
         cm.group(1), cm.group(1))
-    key = _names_inverse(doc.text, "joint_names").get(joint_name, joint_name)
+    key = package_names(doc.text).joint_keys.get(joint_name, joint_name)
     if not _flip_joint_in_yaml(doc, child, {joint_name, key}):
         # flipping only the URDF would be undone by the next rebuild
         raise ValueError(f"'{joint_name}' has no joints.yaml entry (child "
@@ -3338,27 +3194,6 @@ def _reroot_rows(graph_path, doc, path):
             converted.append(display.get(jid) or jid)
         count += 1
     return count, converted
-
-
-def _mimic_master_keys(yml_txt):
-    """``{display name -> joint key}`` for the renamed joints a mimic may name.
-
-    A display name that is also a key of ``joint_names:`` is left out: the
-    build reads such a value as that key, so it is no stale display name.
-
-    Parameters
-    ----------
-    yml_txt : str
-        The joints.yaml text.
-
-    Returns
-    -------
-    dict
-        Display name -> ``parent__child`` joint key.
-    """
-    inv = _names_inverse(yml_txt, "joint_names")
-    return {disp: key for disp, key in inv.items()
-            if disp not in inv.values() or disp == key}
 
 
 def _repoint_mimic_masters(doc, names):
@@ -5209,7 +5044,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 # renamed links included -- so the mass editor lists them all, not
                 # just top-level graph components.  Resolve each display name back
                 # through the rename map to its graph component for material etc.
-                inv = _link_names_inverse(yml_txt, cls.pkg_dir)
+                inv = package_names(yml_txt, cls.pkg_dir).link_keys
                 mirror_sources = _link_mirror_sources(cls.pkg_dir, cls.urdf_rel)
                 # a link built from a part of an expanded sub-assembly has
                 # its own component, which the graph keeps inside the
@@ -5893,7 +5728,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                         {"error": "joints.yaml not found"}, 400)
                 with open(yml, encoding="utf-8") as f:
                     txt = f.read()
-                linv = _link_names_inverse(txt, cls.pkg_dir, joint_entries=True)
+                linv = package_names(txt, cls.pkg_dir).link_row_refs
                 doc = _parse_doc(txt)
                 changed_yaml = False
                 parsed_limits = [(lm.get("child"),
@@ -5959,7 +5794,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                         {"error": "joints.yaml not found"}, 400)
                 with open(yml, encoding="utf-8") as f:
                     txt = f.read()
-                linv = _link_names_inverse(txt, cls.pkg_dir, joint_entries=True)
+                linv = package_names(txt, cls.pkg_dir).link_row_refs
                 doc = _parse_doc(txt)
                 changed_yaml = False
                 refusal = _joint_type_refusal(
@@ -6073,7 +5908,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 from . import core
                 with open(yml, encoding="utf-8") as f:
                     txt = f.read()
-                linv = _link_names_inverse(txt, cls.pkg_dir, joint_entries=True)
+                linv = package_names(txt, cls.pkg_dir).link_row_refs
                 doc = _parse_doc(txt)
                 applied, missed = [], []
                 # "mass_only" is a front-end-only joint type: it maps to a fixed
@@ -6138,11 +5973,11 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                                   f"this package once"}, 400)
                 with open(yml, encoding="utf-8") as f:
                     txt = f.read()
-                linv = _link_names_inverse(txt, cls.pkg_dir, joint_entries=True)
+                linv = package_names(txt, cls.pkg_dir).link_row_refs
                 # store each master by its joint key, which a later rename of
                 # the master leaves alone (the build maps it to the URDF name);
                 # masters an older editor stored by URDF name move over too
-                jkeys = _mimic_master_keys(txt)
+                jkeys = package_names(txt).stale_joint_displays()
                 doc = _parse_doc(txt)
                 n_old = _repoint_mimic_masters(doc, jkeys)
                 changed_yaml = bool(n_old)
@@ -6285,7 +6120,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 with open(yml, encoding="utf-8") as f:
                     txt = f.read()
                 # a renamed link comes back as its display name -> component
-                inv = _link_names_inverse(txt, cls.pkg_dir, joint_entries=True)
+                inv = package_names(txt, cls.pkg_dir).link_row_refs
                 new_root = inv.get(new_root, new_root)
                 # a directed joints list must stay a tree rooted at `base:`
                 # or _config_parent_map drops edges.  FIRST compute the
@@ -6454,7 +6289,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                         {"error": "joints.yaml not found"}, 400)
                 with open(yml, encoding="utf-8") as f:
                     txt = f.read()
-                linv = _link_names_inverse(txt, cls.pkg_dir)    # renamed link -> component
+                linv = package_names(txt, cls.pkg_dir).link_keys    # renamed link -> component
                 names = [linv.get(x, x) for x in names]
                 commit_label = (
                     "restore excluded" if body.get("clear")
@@ -6539,7 +6374,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                         {"error": "joints.yaml not found"}, 400)
                 with open(yml, encoding="utf-8") as f:
                     txt = f.read()
-                link = _link_names_inverse(txt, cls.pkg_dir).get(link, link)
+                link = package_names(txt, cls.pkg_dir).link_keys.get(link, link)
                 doc = _parse_doc(txt)
                 _set_number_override(doc, "densities", link, density)
                 if density:
@@ -6589,7 +6424,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                         {"error": "joints.yaml not found"}, 400)
                 with open(yml, encoding="utf-8") as f:
                     txt = f.read()
-                link = _link_names_inverse(txt, cls.pkg_dir).get(link, link)
+                link = package_names(txt, cls.pkg_dir).link_keys.get(link, link)
                 doc = _parse_doc(txt)
                 _set_number_override(doc, "masses", link, mass)
                 if mass is not None:
@@ -6626,7 +6461,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                         {"error": "joints.yaml not found"}, 400)
                 with open(yml, encoding="utf-8") as f:
                     txt = f.read()
-                link = _link_names_inverse(txt, cls.pkg_dir).get(link, link)
+                link = package_names(txt, cls.pkg_dir).link_keys.get(link, link)
                 doc = _parse_doc(txt)
                 reviewed = doc.update_list("mass_reviewed",
                                            add=[link] if on else (),
@@ -6667,7 +6502,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 jid = jid_of.get(link)
                 if jid is None:
                     # the component name instead of the display name
-                    inv = _link_names_inverse(txt, cls.pkg_dir)
+                    inv = package_names(txt, cls.pkg_dir).link_keys
                     jid = next((v for d, v in jid_of.items()
                                 if inv.get(d, d) == link), None)
                 if jid is None:
@@ -6707,7 +6542,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                         {"error": "joints.yaml not found"}, 400)
                 with open(yml, encoding="utf-8") as f:
                     txt = f.read()
-                link = _link_names_inverse(txt, cls.pkg_dir).get(link, link)
+                link = package_names(txt, cls.pkg_dir).link_keys.get(link, link)
                 if on:
                     _refuse_shapeless_with_collision(
                         cls.pkg_dir, cls.urdf_rel, txt, [link], "mass_only")
@@ -6838,7 +6673,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                         {"error": "joints.yaml not found"}, 400)
                 with open(yml, encoding="utf-8") as f:
                     txt = f.read()
-                link = _link_names_inverse(txt, cls.pkg_dir).get(link, link)
+                link = package_names(txt, cls.pkg_dir).link_keys.get(link, link)
                 if on:
                     _refuse_shapeless_with_collision(
                         cls.pkg_dir, cls.urdf_rel, txt, [link], "frame_only")
@@ -6891,7 +6726,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 with open(yml, encoding="utf-8") as f:
                     txt = f.read()
                 doc = _parse_doc(txt)
-                comp = _link_names_inverse(txt, cls.pkg_dir).get(link, link)
+                comp = package_names(txt, cls.pkg_dir).link_keys.get(link, link)
                 specs = _read_mirror_limbs(cls.pkg_dir, cls.urdf_rel)
                 idx = next((i for i, sp in enumerate(specs)
                             if sp.get("root") in (link, comp)), None)
@@ -7018,7 +6853,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                         {"error": "joints.yaml not found"}, 400)
                 with open(yml, encoding="utf-8") as f:
                     txt = f.read()
-                comp = _link_names_inverse(txt, cls.pkg_dir).get(link, link)
+                comp = package_names(txt, cls.pkg_dir).link_keys.get(link, link)
                 doc = _parse_doc(txt)
                 if norm:
                     # written quoted: a bare '#...' is a YAML comment
@@ -7090,11 +6925,11 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                     # a mimic an older editor stored by the master's URDF name
                     # would keep that name through the rename / reset; give it
                     # the joint key, which neither changes
-                    _repoint_mimic_masters(doc, _mimic_master_keys(txt))
+                    _repoint_mimic_masters(doc, package_names(txt).stale_joint_displays())
                 is_root = (kind == "link"
                            and old == _urdf_root_link(cls.pkg_dir, cls.urdf_rel))
                 mapkey = "link_names" if kind == "link" else "joint_names"
-                key = _names_inverse(txt, mapkey).get(old, old)
+                key = rename_inverse(_read_cfg(txt), mapkey).get(old, old)
                 if reset:
                     commit_label = f"reset {kind} name {old}"
                     if is_root:
@@ -7156,7 +6991,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 # the rest of joints.yaml is keyed by the COMPONENT link name;
                 # reverse-map the on-screen (display) name so resolve_ports'
                 # _match_component finds the tip link
-                comp = _link_names_inverse(txt, cls.pkg_dir).get(link, link)
+                comp = package_names(txt, cls.pkg_dir).link_keys.get(link, link)
                 import math
 
                 def _vec3(v, default):
@@ -7296,7 +7131,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 doc = _parse_doc(txt)
                 if not (doc.has(("link_names",)) or doc.has(("joint_names",))):
                     return self._send_json({"ok": True, "reset": 0})
-                _repoint_mimic_masters(doc, _mimic_master_keys(txt))
+                _repoint_mimic_masters(doc, package_names(txt).stale_joint_displays())
                 doc.remove_section("link_names")
                 doc.remove_section("joint_names")
                 txt = doc.text

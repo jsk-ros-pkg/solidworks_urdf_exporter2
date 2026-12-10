@@ -1,0 +1,465 @@
+"""The names a link or a joint goes by, and the one place that maps them.
+
+Every link and joint has one stable key, and the joint config is keyed by
+it:
+
+* a link's key is its component's ``link_name`` (stamped on each URDF link
+  as ``<!-- sw2robot key="..." -->``);
+* a joint's key is its row id: the row's ``name:``, else ``parent__child``
+  (:func:`sw2robot.exporter.jointref.row_id`).
+
+A key is never shown or emitted as such.  The other names are derived from
+it, or resolved to it, here and in the two resolvers this module builds on:
+
+========================  ==========================================  ======================================
+direction                 what                                        where
+========================  ==========================================  ======================================
+config reference -> key   a per-link / per-joint entry of the config  :class:`~.linkref.LinkIndex`,
+                          (key, SolidWorks name, old key, URDF name,  :class:`~.jointref.JointIndex`
+                          mesh; joint id, reversed pair, display)
+key -> emitted name       the sanitised, de-duplicated URDF names     :func:`emitted_names`
+emitted name -> key       an editor request, which names a link or    :class:`PackageNames`
+                          joint as the served URDF does
+========================  ==========================================  ======================================
+
+The editor speaks emitted (display) names and edits a config keyed by keys,
+so every handler maps a request through one :class:`PackageNames`
+(:func:`package_names`) rather than through a map of its own.
+"""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass, field
+from functools import cached_property
+
+
+def _load_cfg(yml_txt):
+    """The joint config of ``yml_txt``, or None when it does not load.
+
+    Parameters
+    ----------
+    yml_txt : str
+
+    Returns
+    -------
+    dict or None
+    """
+    from . import jointcfg
+    try:
+        cfg = jointcfg.loads(yml_txt) or {}
+    except Exception:
+        return None
+    return cfg if isinstance(cfg, dict) else {}
+
+
+def rename_inverse(cfg, mapkey):
+    """``{display name: key}`` of a rename map of the config.
+
+    Parameters
+    ----------
+    cfg : dict or None
+        The joint config.
+    mapkey : str
+        ``link_names`` or ``joint_names``.
+
+    Returns
+    -------
+    dict
+        Empty when the map is absent.
+    """
+    m = (cfg or {}).get(mapkey) or {}
+    if not isinstance(m, dict):
+        return {}
+    return {disp: key for key, disp in m.items() if disp}
+
+
+def built_urdf_path(pkg_dir):
+    """The CAD package's own built URDF (``urdf/<robot_name>.urdf``).
+
+    Parameters
+    ----------
+    pkg_dir : str or None
+
+    Returns
+    -------
+    str or None
+        None for a package with no ``graph.json`` or no such file yet.
+    """
+    import json
+
+    if not pkg_dir or not os.path.exists(os.path.join(pkg_dir, "graph.json")):
+        return None
+    try:
+        with open(os.path.join(pkg_dir, "graph.json"), encoding="utf-8") as f:
+            name = json.load(f).get("robot_name")
+    except (OSError, ValueError, AttributeError):
+        return None
+    if not isinstance(name, str) or not name.strip():
+        return None
+    path = os.path.join(pkg_dir, "urdf", name + ".urdf")
+    return path if os.path.isfile(path) else None
+
+
+def stamped_link_keys(urdf_path):
+    """``{URDF link name: key}`` from the ``key=`` stamps of a built URDF.
+
+    Parameters
+    ----------
+    urdf_path : str or None
+
+    Returns
+    -------
+    dict
+        Empty when there is no URDF or none of its links is stamped (an
+        older build).
+    """
+    import xml.etree.ElementTree as ET
+
+    from .pbr import provenance
+
+    if not urdf_path:
+        return {}
+    try:
+        parser = ET.XMLParser(target=ET.TreeBuilder(insert_comments=True))
+        root = ET.parse(urdf_path, parser=parser).getroot()
+    except (OSError, ET.ParseError):
+        return {}
+    out = {}
+    for link in root.findall("link"):
+        key = provenance(link).get("key")
+        if key and link.get("name"):
+            out[link.get("name")] = key
+    return out
+
+
+def _link_inverse(cfg, pkg_dir, urdf_path, joint_entries):
+    """``{emitted link name: key}`` (see :meth:`PackageNames.link_key`).
+
+    Parameters
+    ----------
+    cfg : dict or None
+        The joint config; None for text that does not load.
+    pkg_dir : str or None
+    urdf_path : str or None
+        The package's built URDF.
+    joint_entries : bool
+        Map to the ``joints:`` rows' spelling of the link instead of its key.
+
+    Returns
+    -------
+    dict
+    """
+    inv = rename_inverse(cfg, "link_names")
+    if cfg is None:
+        return inv
+    base = cfg.get("base")
+    root_name = cfg.get("root_link_name", "base_link")
+    if base and root_name:
+        inv[root_name] = base
+    if not pkg_dir:
+        return inv
+    stamped = stamped_link_keys(urdf_path)
+    if stamped:
+        inv = stamped
+
+    from .model import legacy_link_aliases
+    from .state import GraphState
+
+    try:
+        graph = GraphState.load(os.path.join(pkg_dir, "graph.json"))
+    except (OSError, ValueError):
+        return inv
+    aliases = {old: comp.link_name
+               for old, comp in legacy_link_aliases(graph.components).items()}
+    if not aliases and not stamped:
+        # no non-ASCII part had an old key: nothing to translate
+        return inv
+    current = {name: c.link_name for c in graph.components
+               for name in (c.name, c.link_name)}
+    current.update(aliases)
+    explicit = cfg.get("link_names") or {}
+    inv = {display: current.get(key, key) for display, key in inv.items()
+           if key not in aliases or aliases[key] not in explicit
+           or display == root_name}
+    for old, key in aliases.items():
+        inv.setdefault(old, key)
+
+    if joint_entries:
+        # A row is looked up by its child as the row spells it.
+        stored = {}
+        for entry in cfg.get("joints") or []:
+            between = entry.get("between") or []
+            child = entry.get("child") or (
+                between[1] if len(between) == 2 else None)
+            if child in current:
+                stored[current[child]] = child
+        inv = {display: stored.get(key, key) for display, key in inv.items()}
+        for key, child in stored.items():
+            inv.setdefault(key, child)
+    return inv
+
+
+@dataclass
+class PackageNames:
+    """The names of one package's links and joints, for an editor request.
+
+    Build it with :func:`package_names`.  Each map is computed on first use.
+
+    Attributes
+    ----------
+    cfg : dict or None
+        The joint config; None for text that does not load.
+    pkg_dir : str or None
+        The package; without it only the config's rename maps are known.
+    urdf_path : str or None
+        The package's own built URDF, whose ``key=`` stamps map an emitted
+        link name to its key.
+    served_urdf : str or None
+        The URDF the editor serves (a variant's, say), whose links a
+        config reference is shown as (:meth:`link_display`).
+    """
+
+    cfg: dict | None
+    pkg_dir: str | None = None
+    urdf_path: str | None = None
+    served_urdf: str | None = None
+    _cache: dict = field(default_factory=dict, repr=False)
+
+    @cached_property
+    def link_keys(self):
+        """``{emitted link name: key}``.
+
+        The built URDF's ``key=`` stamps say exactly which link each emitted
+        name is -- after the writer's sanitising, de-duplication and the
+        root's ``base_link`` -- so with a package they are the map.  Without
+        them (no package, an unbuilt or older URDF) it is the inverse of
+        ``link_names:`` plus ``root_link_name -> base:``; an old ASCII key
+        of a non-ASCII part maps to its current key.
+
+        Returns
+        -------
+        dict
+        """
+        return _link_inverse(self.cfg, self.pkg_dir, self.urdf_path, False)
+
+    @cached_property
+    def link_row_refs(self):
+        """:attr:`link_keys`, mapped on to how the ``joints:`` rows spell a
+        link (a row may name its child by SolidWorks name), plus
+        ``{key: row spelling}``.
+
+        Returns
+        -------
+        dict
+        """
+        return _link_inverse(self.cfg, self.pkg_dir, self.urdf_path, True)
+
+    @cached_property
+    def joint_keys(self):
+        """``{emitted joint name: key}`` of the renamed joints.
+
+        Returns
+        -------
+        dict
+        """
+        return rename_inverse(self.cfg, "joint_names")
+
+    def link_key(self, name):
+        """The key of the link emitted as ``name``; ``name`` itself when it
+        is no emitted name (a key already, say).
+
+        Parameters
+        ----------
+        name : str
+
+        Returns
+        -------
+        str
+        """
+        return self.link_keys.get(name, name)
+
+    def link_row_ref(self, name):
+        """How the ``joints:`` rows spell the link emitted (or keyed) as
+        ``name``.
+
+        Parameters
+        ----------
+        name : str
+
+        Returns
+        -------
+        str
+        """
+        return self.link_row_refs.get(name, name)
+
+    def joint_key(self, name):
+        """The key of the joint emitted as ``name``.
+
+        Parameters
+        ----------
+        name : str
+
+        Returns
+        -------
+        str
+        """
+        return self.joint_keys.get(name, name)
+
+    def stale_joint_displays(self):
+        """``{display name: key}`` of the renamed joints a mimic may still
+        name by display name.
+
+        A display name that is also a key of ``joint_names:`` is left out:
+        the build reads such a value as that key, so it is no stale display
+        name.
+
+        Returns
+        -------
+        dict
+        """
+        inv = self.joint_keys
+        return {disp: key for disp, key in inv.items()
+                if disp not in inv.values() or disp == key}
+
+    def link_display(self, ref):
+        """The emitted name of the link a config reference ``ref`` means.
+
+        With a served URDF the reference resolves as the build resolves it
+        (:class:`~.linkref.LinkIndex`); one naming no single link stays as
+        written.  Without one, the ``link_names:`` display name, else the
+        key's safe name (what the writer emits for an un-renamed link).
+
+        Parameters
+        ----------
+        ref : str
+
+        Returns
+        -------
+        str
+        """
+        index = self._served_index()
+        if index is not None:
+            found = index.match(ref).key
+            entry = index.entries.get(found) if found else None
+            return entry.output if entry and entry.output else str(ref)
+        from .model import safe_name
+        forward = self._cache.get("forward")
+        if forward is None:
+            forward = {key: disp for disp, key in _link_inverse(
+                self.cfg, None, None, False).items()}
+            self._cache["forward"] = forward
+        return forward.get(ref) or safe_name(ref)
+
+    def _served_index(self):
+        """The :class:`~.linkref.LinkIndex` of the served URDF, or None.
+
+        Returns
+        -------
+        LinkIndex or None
+        """
+        if "index" not in self._cache:
+            self._cache["index"] = served_link_index(
+                self.pkg_dir, self.served_urdf)
+        return self._cache["index"]
+
+
+def served_link_index(pkg_dir, urdf_path):
+    """The :class:`~.linkref.LinkIndex` of a URDF of the package, with its
+    graph's components.
+
+    Parameters
+    ----------
+    pkg_dir : str or None
+    urdf_path : str or None
+
+    Returns
+    -------
+    LinkIndex or None
+        None when there is no URDF to read.
+    """
+    from .linkref import LinkIndex
+
+    if not pkg_dir or not urdf_path or not os.path.isfile(urdf_path):
+        return None
+    try:
+        return LinkIndex.from_urdf_file(
+            urdf_path, os.path.join(pkg_dir, "graph.json"))
+    except (OSError, ValueError, SyntaxError):
+        return None
+
+
+def package_names(yml_txt, pkg_dir=None, urdf_rel=None):
+    """The :class:`PackageNames` of a package's joint config text.
+
+    Parameters
+    ----------
+    yml_txt : str
+        The joints.yaml text.
+    pkg_dir : str, optional
+        The package.
+    urdf_rel : str, optional
+        The served URDF, relative to ``pkg_dir``; the package's own built
+        URDF when omitted.
+
+    Returns
+    -------
+    PackageNames
+    """
+    pkg_dir = str(pkg_dir) if pkg_dir else None
+    return PackageNames(_load_cfg(yml_txt), pkg_dir, built_urdf_path(pkg_dir),
+                        served_urdf_path(pkg_dir, urdf_rel))
+
+
+def served_urdf_path(pkg_dir, urdf_rel=None):
+    """The path of the URDF ``urdf_rel`` of a package, else of its own
+    built URDF (:func:`built_urdf_path`).
+
+    Parameters
+    ----------
+    pkg_dir : str or None
+    urdf_rel : str, optional
+        ``/``-separated, relative to ``pkg_dir``.
+
+    Returns
+    -------
+    str or None
+    """
+    if pkg_dir and urdf_rel:
+        return os.path.join(str(pkg_dir), *urdf_rel.split("/"))
+    return built_urdf_path(str(pkg_dir) if pkg_dir else None)
+
+
+def emitted_names(model, ports, link_overrides, joint_overrides):
+    """The emitted (sanitised, de-duplicated) names of a model's links,
+    joints and ports.
+
+    Parameters
+    ----------
+    model : RobotModel
+    ports : list
+        The model's ports.
+    link_overrides, joint_overrides : dict
+        The config's ``link_names:`` / ``joint_names:``.
+
+    Returns
+    -------
+    tuple of dict
+        ``(links, joints)``, keyed ``("comp", link name)``,
+        ``("joint", joint name)`` and ``("port", index)``.
+    """
+    from .urdf_writer import _component_name_items, _unique_safe
+
+    root_name = getattr(model, "root_link_name", "") or model.base_link
+    comp_name_items = _component_name_items(
+        model.components, model.base_link, root_name, link_overrides)
+    link_names = _unique_safe(
+        comp_name_items
+        + [(("port", i), p.name) for i, p in enumerate(ports)])
+    joint_names = _unique_safe(
+        [(("joint", j.name), joint_overrides.get(j.name, j.name))
+         for j in model.joints]
+        + [(("port", i), p.joint_name or ("dummy_joint" + (
+            p.name[len("dummy_link"):] if p.name.startswith("dummy_link")
+            else "_" + p.name))) for i, p in enumerate(ports)])
+    return link_names, joint_names
