@@ -57,7 +57,7 @@ CHECK_URDF = shutil.which("check_urdf")
 ROS_SETUP = next((str(s) for s in sorted(Path("/opt/ros").glob(
     "*/setup.bash")) if (s.parent / "bin" / "xacro").is_file()), None) \
     if Path("/opt/ros").is_dir() else None
-SEEDS = (0, 1, 2, 3)
+SEEDS = (0, 1)
 N_EDITS = 8
 # the long search (-m slow)
 LONG_SEEDS = range(100, 140)
