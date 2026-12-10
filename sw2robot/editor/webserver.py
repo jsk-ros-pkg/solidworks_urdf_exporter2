@@ -2695,6 +2695,108 @@ def _drop_root_variant_settings(doc, graph):
     return dropped
 
 
+def _move_link_frame_settings(doc, graph, before):
+    """Re-express the poses joints.yaml gives in a link's frame after a
+    re-root (``/api/set_base``) moved that frame: each ``collision:``
+    primitive and each ``ports:`` entry.
+
+    A link's frame sits at the joint above it, so the links between the new
+    root and the old one get new frames while their parts stay where they
+    are.  A pose kept as written would then sit somewhere else on the part.
+    Each one is turned into the new frame, as a build variant does when it
+    moves a link frame (:func:`sw2robot.exporter.variant.variant_model`).
+    An entry whose key or ``parent:`` would name another link after the
+    re-root (the root's ``base_link`` name moves to the new root) is pointed
+    at its link's key.
+
+    Parameters
+    ----------
+    doc : sw2robot.exporter.jointsdoc.JointsDoc
+        The joints.yaml after the re-root; edited in place.
+    graph : sw2robot.exporter.state.GraphState
+    before : dict
+        The joint config before the re-root.
+
+    Returns
+    -------
+    list of str
+        What was moved: ``collision <key>`` / ``port <i>``.
+    """
+    import io
+
+    import numpy as np
+
+    from sw2robot.exporter import collision as C
+    from sw2robot.exporter.geometry import matrix_to_xyz_rpy
+    from sw2robot.exporter.jointsdoc import Flow, format_number
+    from sw2robot.exporter.linkref import model_index
+    from sw2robot.exporter.model import build_model, resolve_ports
+    from sw2robot.exporter.variant import _pose_matrix, link_frames
+
+    after = doc.data or {}
+    if not after.get(C.COLLISION_KEY) and not after.get("ports"):
+        return []
+    with contextlib.redirect_stdout(io.StringIO()):  # model log
+        mb = build_model(graph, config=before)
+        ma = build_model(graph, config=after)
+    fb, fa = link_frames(mb), link_frames(ma)
+    ib = model_index(mb, before.get("link_names"))
+    ia = model_index(ma, after.get("link_names"))
+
+    def moved(link):
+        """New frame from old for ``link``, None where it did not move."""
+        if link not in fb or link not in fa:
+            return None
+        T = np.linalg.inv(fa[link]) @ fb[link]
+        return None if np.allclose(T, np.eye(4), atol=1e-12) else T
+
+    out = []
+    raw = after.get(C.COLLISION_KEY)
+    if isinstance(raw, dict):
+        entries, changed = {}, False
+        for key, entry in raw.items():
+            link = ib.match(str(key)).key
+            if link not in fb:
+                entries[key] = entry
+                continue
+            new_key = key if ia.match(str(key)).key == link else link
+            T = moved(link)
+            if T is not None:
+                entry = C.parse_link_collision(
+                    entry, f"{C.COLLISION_KEY}.{key}").moved(T).to_config()
+            if T is not None or new_key != key:
+                changed = True
+                out.append(f"collision {key}")
+            entries[new_key] = entry
+        if changed:
+            doc.set_section(C.COLLISION_KEY, entries)
+
+    def fmt(v):
+        return Flow([format_number(float(x), ".6g") for x in v])
+
+    for i, port in enumerate(after.get("ports") or []):
+        if not isinstance(port, dict):
+            continue
+        with contextlib.redirect_stdout(io.StringIO()):
+            was = resolve_ports(mb.components, [port], index=ib)
+            now = resolve_ports(ma.components, [port], index=ia)
+        if not was:
+            continue
+        link = was[0].parent_link
+        T = moved(link)
+        if T is not None:
+            xyz, rpy = matrix_to_xyz_rpy(
+                T @ _pose_matrix(was[0].xyz, was[0].rpy))
+            doc.set_value(("ports", i, "xyz"), fmt(xyz))
+            doc.set_value(("ports", i, "rpy"), fmt(rpy))
+        if not now or now[0].parent_link != link:
+            ref = "parent" if "parent" in port else "link"
+            doc.set_value(("ports", i, ref), link)
+        if T is not None or not now or now[0].parent_link != link:
+            out.append(f"port {i}")
+    return out
+
+
 def _apply_parent(spec, preview, row):
     link = _choice_link(row)
     parent = str(row.get("parent") or "").strip()
@@ -6189,12 +6291,19 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 # component's own frame (undo restores the whole yaml)
                 for key in ("root_rpy", "root_xyz", "root_z_offset"):
                     doc.remove_section(key)
-                dropped = []
+                dropped, frame_moved = [], []
                 if graph_path:
                     from sw2robot.exporter.state import GraphState
 
-                    dropped = _drop_root_variant_settings(
-                        doc, GraphState.load(graph_path))
+                    gs = GraphState.load(graph_path)
+                    try:
+                        frame_moved = _move_link_frame_settings(
+                            doc, gs, _yaml_config(txt))
+                    except ValueError as e:
+                        return self._send_json(
+                            {"error": f"re-root: {e}; joints.yaml not "
+                                      f"changed"}, 400)
+                    dropped = _drop_root_variant_settings(doc, gs)
                 txt = doc.text
                 err = _commit_and_build(
                     cls.pkg_dir, yml, txt, f"re-root to {new_root}",
@@ -6213,10 +6322,14 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                     print("[sw2robot.web] set_base: dropped the parent/joint "
                           "settings of variant root links: "
                           + ", ".join(dropped))
+                if frame_moved:
+                    print("[sw2robot.web] set_base: re-expressed in the new "
+                          "link frames: " + ", ".join(frame_moved))
                 return self._send_json({"base": new_root, "flipped": flips,
                                         "ranges_reversed": ranges_reversed,
                                         "variant_root_settings_dropped":
-                                        dropped})
+                                        dropped,
+                                        "frame_settings_moved": frame_moved})
             if parsed.path == "/api/set_root_pose":
                 # click-to-align: origin at `xyz`, +Z along `zdir` (both in
                 # the CURRENT root frame).  Compose with the existing
