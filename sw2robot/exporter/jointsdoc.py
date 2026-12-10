@@ -162,6 +162,11 @@ def _dump_number(v):
     return text.splitlines()[0]
 
 
+#: The :func:`format` spec a joint range is saved with (five decimals,
+#: ``-1.57000``): what a rebuilt URDF can have of an edited range.
+LIMIT_FORMAT = ".5f"
+
+
 def format_number(value, spec="g"):
     """A number in the editor's format, as :class:`Raw`.
 
@@ -1258,8 +1263,8 @@ class JointsDoc:
             The range (rad or m).
         """
         p = self._ri(row)
-        lo = format_number(lower, ".5f")
-        up = format_number(upper, ".5f")
+        lo = format_number(lower, LIMIT_FORMAT)
+        up = format_number(upper, LIMIT_FORMAT)
         if self.has((*p, "lower")) and self.has((*p, "upper")):
             self.set_value((*p, "lower"), lo)
             self.set_value((*p, "upper"), up)

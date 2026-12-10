@@ -324,3 +324,20 @@ def test_joint_drives_are_read_from_the_urdf(tmp_path):
         '</joint></robot>', encoding="utf-8")
     assert _joint_drives_from_urdf(str(tmp_path), "r.urdf") == {
         "b": {"drive": "motor", "why": "turned by a motor (XL430_1)"}}
+
+
+def test_set_limits_of_a_small_range_is_reported_applied(server):
+    """joints.yaml keeps a range to five decimals, so a rebuilt URDF has
+    0.17453 for an asked 0.1745329 (10 degrees).  The edit is reported as
+    applied: the answer compares what the file can hold, not the unrounded
+    value."""
+    import math
+    base, pkg = server
+    ten = math.radians(10)
+    code, r = _post(base, "/api/set_limits",
+                    {"limits": [{"child": TIP_LINK, "lower": -ten,
+                                 "upper": ten, "continuous": False}]})
+    assert code == 200 and r["applied"] == [TIP_LINK], r
+    lim = _joint(_served_urdf(base), REV_JOINT).find("limit")
+    assert float(lim.get("lower")) == -0.17453
+    assert float(lim.get("upper")) == 0.17453

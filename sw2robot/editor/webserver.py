@@ -3791,8 +3791,20 @@ def _limit_in_joint(joint, lower, upper, continuous):
     if continuous:
         return joint.get("type") == "continuous"
     lim = joint.find("limit")
-    return (lim is not None and _urdf_num_eq(lim.get("lower"), lower)
-            and _urdf_num_eq(lim.get("upper"), upper))
+    return (lim is not None
+            and _urdf_num_eq(lim.get("lower"), _saved_limit(lower))
+            and _urdf_num_eq(lim.get("upper"), _saved_limit(upper)))
+
+
+def _saved_limit(value):
+    """``value`` as joints.yaml keeps a range bound
+    (:data:`~sw2robot.exporter.jointsdoc.LIMIT_FORMAT`), which is all a rebuilt
+    URDF can have of it: comparing the unrounded value would call a small
+    bound (|value| < 0.5 or so) not applied."""
+    from sw2robot.exporter.jointsdoc import LIMIT_FORMAT, format_number
+    if value is None:
+        return None
+    return float(format_number(value, LIMIT_FORMAT).text)
 
 
 def _physics_in_joint(joint, phys):
