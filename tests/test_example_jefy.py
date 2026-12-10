@@ -476,9 +476,12 @@ def test_variant_drops_a_mimic_of_a_master_it_freezes(capsys):
             "freezes") in capsys.readouterr().out
 
 
-def test_variant_leaves_a_setting_on_no_link_at_all_to_a_warning(capsys):
+def test_variant_stops_on_a_setting_on_no_link_and_no_part():
     pytest.importorskip("skrobot")
+    from sw2robot.exporter.jointcfg import ConfigError
 
-    _model, plan = _jefy_variant(masses={"no_such_link": 0.5})
-    assert plan.ok
-    assert "masses: 'no_such_link' matched no link" in capsys.readouterr().out
+    # a name of no link and no part is a misspelt or stale entry: dropping
+    # it with a warning line would build without the setting
+    with pytest.raises(ConfigError, match="masses: 'no_such_link' names no "
+                                          "link and no part"):
+        _jefy_variant(masses={"no_such_link": 0.5})

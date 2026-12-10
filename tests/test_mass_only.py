@@ -92,14 +92,17 @@ def test_build_model_sets_mass_only_on_fixed_child_only():
     assert by["arm"].mass_only is False         # revolute -> guard cleared it
 
 
-def test_build_model_mass_only_unmatched_name_is_ignored():
+def test_build_model_mass_only_unknown_name_stops():
+    import pytest
+
+    from sw2robot.exporter.jointcfg import ConfigError
     from sw2robot.exporter.model import build_model
     from sw2robot.exporter.state import ComponentState
     comps = [ComponentState(name="base", link_name="base", world=_eye(),
                             fixed=True, sw_mass=1.0, sw_com=[0, 0, 0],
                             sw_inertia=[1, 0, 0, 1, 0, 1])]
-    model = build_model(_graph(comps), config={"mass_only": ["nope"]})
-    assert all(not c.mass_only for c in model.components)
+    with pytest.raises(ConfigError, match="mass_only: 'nope' names no link"):
+        build_model(_graph(comps), config={"mass_only": ["nope"]})
 
 
 # --------------------------------------------------------------- sidecar

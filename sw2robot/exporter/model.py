@@ -4385,6 +4385,73 @@ def _names_cad_part(ref, cad_names):
     return any(r in n or rs in n for n in cad_names)
 
 
+# the per-link sections of the joint config that change the built links
+LINK_SECTIONS = ("densities", "masses", "mass_only", "frame_only", "colors",
+                 "materials", "collision")
+
+
+def check_link_refs(config, index, cad_names):
+    """Stop the build on a per-link entry that names no link and no part.
+
+    A key of a per-link section (:data:`LINK_SECTIONS`) resolves through
+    ``index`` (the built model's links, the mirrored ones included).  One
+    naming nothing there that names a part of the CAD graph (excluded,
+    dropped by a variant) or a sub-assembly this build expands (a variant
+    checks those against its normal build) is a setting for a link this
+    build does not make, and is left alone; one naming no part at all (a misspelt or stale name)
+    is a ``ConfigError``: its setting would otherwise be dropped with a
+    warning line.
+
+    Parameters
+    ----------
+    config : dict
+        The joint config.
+    index : LinkIndex
+        The built model's links (:func:`~.linkref.model_index`).
+    cad_names : set of str
+        :func:`cad_part_names` of the graph.
+
+    Raises
+    ------
+    ConfigError
+        One line per unknown key.
+    """
+    bad = []
+    for section in LINK_SECTIONS:
+        raw = config.get(section)
+        if isinstance(raw, dict):
+            refs = list(raw)
+        elif isinstance(raw, (list, tuple)):
+            refs = list(raw)
+        else:
+            continue
+        for ref in refs:
+            if (index.match(ref).how == "none"
+                    and not _names_cad_part(ref, cad_names)
+                    and not _names_expanded(ref, index)):
+                bad.append(f"{section}: '{ref}' names no link and no part of "
+                           "the assembly -- fix or remove the entry")
+    if bad:
+        raise _config_error("; ".join(bad))
+
+
+def _names_expanded(ref, index):
+    """Whether ``ref`` is the key of a sub-assembly this build expands:
+    the ``__``-joined prefix of its parts' link keys.
+
+    Parameters
+    ----------
+    ref : str
+    index : LinkIndex
+
+    Returns
+    -------
+    bool
+    """
+    prefixes = {str(ref) + "__", safe_name(ref) + "__"}
+    return any(key.startswith(p) for key in index.entries for p in prefixes)
+
+
 def _config_error(message):
     """The ``ConfigError`` for a joint config setting the build cannot apply
     as written: it stops the build instead of being skipped with a warning
@@ -7672,4 +7739,8 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
                                            keep_unknown=True)
     resolve_mimic_masters(model.joints, joint_names, index=jindex)
     _resign_reversed_followers(model.joints)
+    if config:
+        from .linkref import model_index
+        check_link_refs(config, model_index(model, config.get("link_names")),
+                        cad_part_names(graph))
     return model

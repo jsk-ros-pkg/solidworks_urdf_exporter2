@@ -83,3 +83,26 @@ def test_a_base_that_is_excluded_says_so(example):
                                           "excludes"):
         build_model(graph, config=_with(config, exclude=["arm_2"],
                                         base="arm_2"))
+
+
+@pytest.mark.parametrize("section, value", [
+    ("masses", {"no_such_link": 0.5}),
+    ("densities", {"no_such_link": 1000.0}),
+    ("colors", {"no_such_link": "#ff0000"}),
+    ("mass_only", ["no_such_link"]),
+    ("frame_only", ["no_such_link"]),
+])
+def test_a_per_link_entry_naming_no_part_stops_the_build(example, section,
+                                                          value):
+    graph, config = example
+    with pytest.raises(ConfigError,
+                       match=f"{section}: 'no_such_link' names no link"):
+        build_model(graph, config=_with(config, **{section: value}))
+
+
+def test_per_link_entries_of_an_excluded_part_go_with_it(example):
+    graph, config = example
+    model = build_model(graph, config=_with(
+        config, exclude=["arm_2"], masses={"arm_2": 0.5},
+        frame_only=["arm_2"]))
+    assert "arm_2" not in {c.link_name for c in model.components}
