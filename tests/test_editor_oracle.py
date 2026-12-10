@@ -43,7 +43,9 @@ from test_config_invariants import (
     _get,
     _model,
     _open,
+    _parse,
     _post,
+    _rpy,
     _serve,
     _served,
     _urdf_path,
@@ -464,6 +466,208 @@ def _plan_mass(ctx, model):
                 model.names[key], j.ident, check, kind)
 
 
+# ------------------------------------------------------------- link edits
+PORT_PREFIX = "oport_"
+
+
+def _pick_link(ctx, model, need=lambda key: True):
+    """A link satisfying ``need``: first a kind (row, generated, other)
+    among those that have one, then a link of that kind.  Ports the
+    sequence added are left out."""
+    rows = _row_children(ctx.pkg)
+    kinds = {}
+    for key in sorted(model.names):
+        name = model.names[key]
+        if name.startswith(PORT_PREFIX) or not need(key):
+            continue
+        if key in rows:
+            kind = "row"
+        elif name.startswith(MIRROR_PREFIX) or key.startswith(MIRROR_PREFIX):
+            kind = "generated"
+        else:
+            kind = "other"
+        kinds.setdefault(kind, []).append(key)
+    if not kinds:
+        return None, None
+    kind = ctx.pick(sorted(kinds))
+    return ctx.pick(kinds[kind]), kind
+
+
+def _link_el(urdf, key):
+    """The ``<link>`` element of ``key`` in ``urdf``, or None."""
+    from sw2robot.exporter.linkref import link_key
+
+    return next((link for link in _parse(urdf).findall("link")
+                 if link_key(link) == key), None)
+
+
+def _pose_of(elem):
+    m = np.eye(4)
+    if elem is not None:
+        m[:3, :3] = _rpy([float(x) for x in elem.get("rpy", "0 0 0").split()])
+        m[:3, 3] = [float(x) for x in elem.get("xyz", "0 0 0").split()]
+    return m
+
+
+def _pose(xyz, rpy):
+    m = np.eye(4)
+    m[:3, :3] = _rpy(rpy)
+    m[:3, 3] = xyz
+    return m
+
+
+def _vec(ctx, lo, hi):
+    return [round(float(x), 4) for x in ctx.rng.uniform(lo, hi, 3)]
+
+
+def _link_plan(label, path, body, key, kind, check):
+    """A :class:`Plan` on a link; ``check(link_element, urdf, model)``."""
+    where = {}
+
+    def run(_el, m):
+        urdf = where["urdf"]
+        check(_link_el(urdf, key), urdf, m)
+    return Plan(label, path, body, body.get("link") or body.get("name"),
+                None, run, kind, where)
+
+
+def _plan_colour(ctx, model):
+    key, kind = _pick_link(ctx, model, lambda k: model.visuals[k])
+    if key is None:
+        return None
+    colour = "#" + "".join(f"{int(x):02x}"
+                           for x in ctx.rng.integers(0, 256, 3))
+    want = [int(colour[i:i + 2], 16) / 255 for i in (1, 3, 5)]
+    pkg = ctx.pkg
+    seen = {}
+
+    def check(_link, _urdf, _m):
+        # the colour is painted at export (joints.yaml `colors:` passed to
+        # the ROS package, export.py _write_packages); once per edit
+        if seen:
+            return
+        seen["done"] = True
+        from sw2robot.exporter import jointcfg
+        from sw2robot.exporter.linkref import link_key
+        from sw2robot.exporter.ros_export import build_ros_description
+
+        cfg = jointcfg.load(str(_yml(pkg))) or {}
+        with contextlib.redirect_stdout(io.StringIO()):
+            files = dict(build_ros_description(
+                str(pkg), pkg.name, ctx_fmt=(("visual", "stl"),
+                                             ("collision", "stl")),
+                colors=cfg.get("colors"), merge_fixed=False))
+        text = next(v for k, v in files.items() if k.endswith(".urdf"))
+        names = {n: k for k, n in _served(pkg).names.items()}
+        link = next((el for el in _parse(text).findall("link")
+                     if names.get(el.get("name"), link_key(el)) == key),
+                    None)
+        assert link is not None, ("colour", key, "no link in the ROS URDF")
+        got = [vis.find("material/color") for vis in link.findall("visual")]
+        assert got and all(
+            c is not None and [float(x) for x in c.get("rgba").split()][:3]
+            == pytest.approx(want, abs=2e-3) for c in got), \
+            ("colour", key, colour, [c.attrib if c is not None else None
+                                     for c in got])
+    return _link_plan(f"colour {model.names[key]} [{kind}] {colour}",
+                      "/api/set_color",
+                      {"link": model.names[key], "color": colour},
+                      key, kind, check)
+
+
+def _plan_frame_only(ctx, model):
+    key, kind = _pick_link(ctx, model, lambda k: k != model.root)
+    if key is None:
+        return None
+
+    def check(link, _urdf, _m):
+        assert link is not None, ("frame only", key, "link gone")
+        assert not link.findall("visual") and not link.findall("collision"), \
+            ("frame only", key, "still has geometry")
+    return _link_plan(f"frame only {model.names[key]} [{kind}]",
+                      "/api/set_frame_only",
+                      {"link": model.names[key], "on": True},
+                      key, kind, check)
+
+
+def _plan_mass_only(ctx, model):
+    key, kind = _pick_link(ctx, model, lambda k: k != model.root
+                           and model.inertials[k] is not None)
+    if key is None:
+        return None
+
+    def check(link, _urdf, _m):
+        assert link is not None, ("mass only", key, "link gone")
+        assert not link.findall("visual"), ("mass only", key, "visual kept")
+        assert link.find("inertial") is not None, ("mass only", key)
+    return _link_plan(f"mass only {model.names[key]} [{kind}]",
+                      "/api/set_mass_only",
+                      {"link": model.names[key], "on": True},
+                      key, kind, check)
+
+
+def _plan_port(ctx, model):
+    key, kind = _pick_link(ctx, model)
+    if key is None:
+        return None
+    name = f"{PORT_PREFIX}{ctx.seed}_{ctx.step}"
+    xyz, rpy = _vec(ctx, -0.03, 0.03), _vec(ctx, -1.2, 1.2)
+
+    def check(_link, urdf, m):
+        port = next((k for k, n in m.names.items() if n == name), None)
+        assert port is not None, ("port", name, "not in the URDF")
+        joint = m.by_child(port)
+        assert joint.parent == key, ("port", name, "on", joint.parent)
+        np.testing.assert_allclose(joint.origin, _pose(xyz, rpy), atol=1e-5,
+                                   err_msg=f"port {name} pose")
+    return _link_plan(f"port {name} on {model.names[key]} [{kind}]",
+                      "/api/add_port",
+                      {"link": model.names[key], "name": name, "xyz": xyz,
+                       "rpy": rpy}, key, kind, check)
+
+
+def _plan_collision(ctx, model):
+    key, kind = _pick_link(ctx, model, lambda k: model.visuals[k])
+    if key is None:
+        return None
+    xyz, rpy = _vec(ctx, -0.02, 0.02), _vec(ctx, -1.2, 1.2)
+    size = [0.01, 0.02, 0.03]
+    entry = {"combine": "add", "primitives": [
+        {"name": f"obox_{ctx.step}", "type": "box", "xyz": xyz, "rpy": rpy,
+         "size": size}]}
+
+    def check(link, _urdf, _m):
+        assert link is not None, ("collision", key, "link gone")
+        boxes = [c for c in link.findall("collision")
+                 if c.find("geometry/box") is not None
+                 and [float(x) for x in c.find("geometry/box").get(
+                     "size").split()] == pytest.approx(size)]
+        assert any(np.allclose(_pose_of(c.find("origin")), _pose(xyz, rpy),
+                               atol=1e-5) for c in boxes), \
+            ("collision", key, "no box at the pose given",
+             [c.find("origin").attrib for c in boxes])
+    return _link_plan(f"collision box on {model.names[key]} [{kind}]",
+                      "/api/set_collision",
+                      {"link": model.names[key], "entry": entry},
+                      key, kind, check)
+
+
+def _plan_exclude(ctx, model):
+    key, kind = _pick_link(ctx, model, lambda k: k != model.root)
+    if key is None:
+        return None
+
+    def check(link, _urdf, _m):
+        assert link is None, ("exclude", key, "still in the URDF")
+    return _link_plan(f"exclude {model.names[key]} [{kind}]",
+                      "/api/set_exclude", {"name": model.names[key]},
+                      key, kind, check)
+
+
+LINK_PLANS = (_plan_colour, _plan_frame_only, _plan_mass_only, _plan_port,
+              _plan_collision, _plan_exclude)
+
+
 PLANS = (_plan_limits, _plan_physics, _plan_flip, _plan_type, _plan_mimic,
          _plan_rename_joint, _plan_rename_link, _plan_mass)
 
@@ -563,6 +767,9 @@ def _applied(plan, code, reply):
         assert isinstance(reply, dict) and reply.get("error"), \
             (plan.label, code, "an HTTP error without a message", reply)
         return False
+    if isinstance(reply.get("applied"), bool):
+        # one link's flag (/api/set_mass_only): whether the build took it
+        return reply["applied"]
     if "applied" in reply or "missed" in reply:
         names = [x if isinstance(x, str) else x.get("child") or x.get("name")
                  for x in reply.get("applied") or []]
@@ -593,6 +800,7 @@ def _run(ctx, plan):
     rebuilt = _urdf_path(shadow)
     for what, urdf in (("served", served), ("rebuilt", rebuilt)):
         try:
+            plan.extra["urdf"] = urdf
             plan.check(_elements(urdf), _model(urdf))
         except (AssertionError, KeyError) as e:
             raise AssertionError(
@@ -614,7 +822,7 @@ def _run(ctx, plan):
     return "applied"
 
 
-def _session(pkg, work, seed, plans=None, n_edits=N_EDITS):
+def _session(pkg, work, seed, plans=None, n_edits=N_EDITS, pool=PLANS):
     """Run a seeded edit sequence (or the given ``plans``) on ``pkg``.
 
     Returns
@@ -635,7 +843,7 @@ def _session(pkg, work, seed, plans=None, n_edits=N_EDITS):
             if plans is None:
                 plan = None
                 while plan is None:
-                    plan = ctx.pick(PLANS)(ctx, _served(pkg))
+                    plan = ctx.pick(pool)(ctx, _served(pkg))
             else:
                 plan = plans[ctx.step]
             try:
@@ -706,13 +914,29 @@ def test_applied_edits_survive_a_rebuild_long(mirrored, start, tmp_path,
     _check_sequence(mirrored, start, tmp_path, seed, LONG_EDITS)
 
 
-def _check_sequence(mirrored, start, tmp_path, seed, n_edits):
-    """Run ``n_edits`` seeded edits on ``start`` and fail with the shortest
-    edit list that still fails."""
+@pytest.mark.parametrize("seed", SEEDS)
+def test_link_edits_survive_a_rebuild(mirrored, start, tmp_path, seed):
+    """The same rule for the per-link edits (colour, frame only, mass only,
+    port, collision, exclude), mixed with the joint edits, on every link
+    the editor shows: generated ones included."""
+    _check_sequence(mirrored, start, tmp_path, seed, N_EDITS,
+                    PLANS + LINK_PLANS * 2)
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("seed", LONG_SEEDS)
+def test_link_edits_survive_a_rebuild_long(mirrored, start, tmp_path, seed):
+    _check_sequence(mirrored, start, tmp_path, seed, LONG_EDITS,
+                    PLANS + LINK_PLANS * 2)
+
+
+def _check_sequence(mirrored, start, tmp_path, seed, n_edits, pool=PLANS):
+    """Run ``n_edits`` seeded edits from ``pool`` on ``start`` and fail with
+    the shortest edit list that still fails."""
     pristine = tmp_path / "pristine" / start.name
     shutil.copytree(start, pristine)
     try:
-        done = _session(start, tmp_path, seed, n_edits=n_edits)
+        done = _session(start, tmp_path, seed, n_edits=n_edits, pool=pool)
     except _Failure as f:
         labels = [f"{p.label}: {o}" for p, o in f.done]
         small = _shrink(pristine, tmp_path, [p for p, _o in f.done])
