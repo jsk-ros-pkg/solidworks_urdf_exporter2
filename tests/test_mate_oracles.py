@@ -24,10 +24,21 @@ import os
 
 import numpy as np
 import pytest
-from mate_graphs import (build, check_export,
-                         check_inertia, check_loop, check_poly_home,
-                         check_urdf, flip_signs, fourbar, generate,
-                         kinematics, kinematics_gap, relabel, reorigin)
+from mate_graphs import (
+    build,
+    check_export,
+    check_inertia,
+    check_loop,
+    check_poly_home,
+    check_urdf,
+    flip_signs,
+    fourbar,
+    generate,
+    kinematics,
+    kinematics_gap,
+    relabel,
+    reorigin,
+)
 
 N_FAST = 200
 N_SLOW = 1000

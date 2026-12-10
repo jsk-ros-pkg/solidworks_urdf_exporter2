@@ -10,10 +10,21 @@ specially, each with the physical property it must keep:
 """
 from __future__ import annotations
 
-import numpy as np
+import itertools
 
-from mate_graphs import (CYLINDER, POSE_TOL, Generated, PartType, _component,
-                         _sample, attach, face_feature, trans)
+import numpy as np
+from mate_graphs import (
+    CYLINDER,
+    POSE_TOL,
+    Generated,
+    PartType,
+    _component,
+    _sample,
+    attach,
+    face_feature,
+    trans,
+)
+
 from sw2robot.exporter.state import GraphState, MateEdge, MateGeo
 
 LINE = 1
@@ -157,7 +168,7 @@ def check_racks(gen, urdf, n_samples=6, rng_seed=0):
     rng = np.random.default_rng(rng_seed)
     u = gen.rack_dir
     out = []
-    for s in range(n_samples):
+    for _ in range(n_samples):
         q = {j.name: _sample(j, rng) for j in free}
         moved = urdf.part_poses(q)
         d = [moved[key_of[n]][:3, 3] - saved[n][:3, 3] for n in gen.racks]
@@ -212,7 +223,7 @@ def gears(seed):
         add("revolute", "Plate-1", plate.features[k], name, t, 0,
             rng.uniform(-np.pi, np.pi))
         names.append(name)
-    for a, b in zip(names, names[1:]):
+    for a, b in itertools.pairwise(names):
         pa = worlds[a][:3, 3]
         pb = worlds[b][:3, 3]
         z = np.array([0.0, 0.0, 1.0])
@@ -235,3 +246,344 @@ def gears(seed):
                        components=comps, edges=[edges[i] for i in order],
                        ground=["Plate-1"], base="Plate-1")
     return Generated(graph, types, atts, seed)
+
+
+# ------------------------------------------------------------ limit mates
+def limited(seed):
+    """A generated tree where some hinges and slides carry a limit mate.
+
+    Each chosen slide gets a DISTANCE mate between faces normal to its
+    travel, each chosen hinge an ANGLE mate between faces through its axis
+    -- constraints the classifier alone reads as fixing the pair -- and a
+    :class:`LimitJoint` saying it moves: side ``a`` (the parent or the child,
+    drawn) travels ``q`` along ``axis_dir`` (turns ``q`` about it) against
+    ``b`` for ``q`` in ``[lower, upper]``.  A LimitAngle's ``axis_point``
+    lies on the angle faces, off the hinge line.
+    """
+    from mate_graphs import PLANE, _geo, generate
+
+    from sw2robot.exporter.state import LimitJoint
+
+    gen = generate(seed, kinds=("revolute", "prismatic", "prismatic",
+                                "revolute", "fixed"))
+    rng = np.random.default_rng(seed + 100003)
+    by_pair = {(e.a, e.b): e for e in gen.graph.edges}
+    limits, specs = [], []
+    for att in gen.attachments:
+        if att.kind == "fixed" or rng.random() < 0.3:
+            continue
+        e = by_pair[(att.parent, att.child)]
+        owners = (att.parent, att.child)
+        d = att.axis / np.linalg.norm(att.axis)
+        if att.kind == "prismatic":
+            # faces normal to the travel, some way apart
+            gap = rng.uniform(0.005, 0.03)
+            pts = [att.point, att.point + d * gap]
+            m = _geo("DISTANCE", PLANE, pts, [d, -d], owners)
+            ref_pt = att.point
+        else:
+            w = np.cross(d, [1.0, 0.0, 0.0])
+            if np.linalg.norm(w) < 0.1:
+                w = np.cross(d, [0.0, 1.0, 0.0])
+            w /= np.linalg.norm(w)
+            ang = rng.uniform(0.2, 1.3)
+            c, s = np.cos(ang), np.sin(ang)
+            w2 = c * w + s * np.cross(d, w)
+            off = rng.uniform(0.005, 0.03)
+            # a point on the parent's angle face, off the hinge line
+            ref_pt = att.point + np.cross(d, w) * off
+            m = _geo("ANGLE", PLANE, [ref_pt, att.point + np.cross(d, w2)
+                                      * off], [w, w2], owners)
+        half = len(e.mates) // 2
+        e.mates = [*e.mates[:half], m, *e.mates[half:], m]
+        e.types = [x.type for x in e.mates]
+        a, b = owners if rng.random() < 0.5 else owners[::-1]
+        sign = 1.0 if rng.random() < 0.5 else -1.0
+        span = 0.02 if att.kind == "prismatic" else 1.2
+        lower = -float(rng.uniform(0.1, 1.0)) * span
+        upper = float(rng.uniform(0.1, 1.0)) * span
+        lj = LimitJoint(a=a, b=b, type=att.kind,
+                        axis_point=[float(x) for x in ref_pt],
+                        axis_dir=[float(x) for x in sign * d],
+                        lower=lower, upper=upper)
+        specs.append(lj)
+        limits.append((lj, att))
+    gen.graph.limit_joints = specs
+    gen.limits = limits
+    return gen
+
+
+def _motion(kind, point, d, q):
+    """4x4 world motion: slide ``q`` along ``d`` or turn ``q`` about the line
+    through ``point``."""
+    from mate_graphs import _axis_angle
+
+    if kind == "prismatic":
+        return trans(d * q)
+    return trans(point) @ _axis_angle(d, q) @ trans(-point)
+
+
+def check_limits(gen, urdf, n_samples=3, rng_seed=0):
+    """Each limit mate's pair moves the way the mate says, over its range.
+
+    For every :class:`LimitJoint` there must be a joint of its type between
+    the two parts with limits ``[lower, upper]``, and setting that joint to
+    ``q`` (at both limits and in between, the other joints at zero) must move
+    ``a`` against ``b`` by ``q`` along ``axis_dir`` -- or turn it by ``q``
+    about the hinge line -- whichever part is the URDF child.
+    """
+    stated = [(lj.a, lj.b, lj.type, lj.axis_dir, att.point, lj.lower,
+               lj.upper) for lj, att in gen.limits]
+    return _check_stated(gen, urdf, stated, "limit", rng_seed)
+
+
+def _check_stated(gen, urdf, stated, label, rng_seed=0):
+    """Joints a source states: ``(a, b, type, axis_dir, line point, lower,
+    upper)``, ``a`` moving by ``q`` along / about ``axis_dir`` against ``b``.
+    ``lower``/``upper`` None: any build default is accepted, ``q`` is drawn
+    from the joint's own range."""
+    from mate_graphs import pose_gap
+
+    key_of = {c.name: c.link_name for c in gen.graph.components}
+    saved = {c.name: np.array(c.world).reshape(4, 4)
+             for c in gen.graph.components}
+    link_of = {n: urdf.visuals[key_of[n]][0] for n in saved}
+    rng = np.random.default_rng(rng_seed)
+    out = []
+    for a, b, jtype, axis_dir, point, lower, upper in stated:
+        pair = {link_of[a], link_of[b]}
+        j = next((j for j in urdf.joints.values()
+                  if {j.parent, j.child} == pair), None)
+        tag = f"{label} {jtype} {a} vs {b}"
+        want_type = {"continuous"} if jtype == "continuous" else {jtype}
+        if jtype == "revolute" and lower is None:
+            want_type.add("continuous")
+        if j is None or j.type not in want_type:
+            out.append(f"{tag}: joint {getattr(j, 'name', None)} is "
+                       f"{getattr(j, 'type', None)}")
+            continue
+        if jtype == "fixed":
+            continue
+        if j.mimic is not None:
+            out.append(f"{tag}: joint {j.name} mimics {j.mimic[0]}")
+            continue
+        if lower is not None and (
+                j.lower is None or j.upper is None
+                or abs(j.lower - lower) > POSE_TOL
+                or abs(j.upper - upper) > POSE_TOL):
+            out.append(f"{tag}: joint {j.name} limits [{j.lower}, {j.upper}]"
+                       f", expected [{lower:.6g}, {upper:.6g}]")
+        lo = lower if lower is not None else (
+            j.lower if j.lower is not None else -np.pi)
+        hi = upper if upper is not None else (
+            j.upper if j.upper is not None else np.pi)
+        d = np.asarray(axis_dir, float)
+        d = d / np.linalg.norm(d)
+        kind = "prismatic" if jtype == "prismatic" else "revolute"
+        for q in (lo, hi, float(rng.uniform(lo, hi))):
+            moved = urdf.part_poses({j.name: q})
+            rel = np.linalg.inv(moved[key_of[b]]) @ moved[key_of[a]]
+            # a moved by the motion, seen from b (b at its saved pose)
+            want = np.linalg.inv(saved[b]) @ _motion(
+                kind, np.asarray(point, float), d, q) @ saved[a]
+            dt, dr = pose_gap(rel, want)
+            if dt > POSE_TOL or dr > 1e-5:
+                out.append(f"{tag}: at {j.name}={q:.4f} {a} is "
+                           f"{dt * 1000:.3f} mm / {np.degrees(dr):.3f} deg "
+                           f"from where the joint puts it against {b}")
+                break
+    return out
+
+
+# ------------------------------------------------------- contact planes
+def contact_hinges(seed):
+    """A generated tree whose hinge axes are reported far from the joint.
+
+    SolidWorks reports a CONCENTRIC mate's points wherever each cylinder
+    surface has its origin -- for axles extruded from one sketch, the same
+    far end for every one.  Each hinge's CONCENTRIC points are moved along
+    the axis (both by one offset up to 100 mm, or each its own), and some
+    hinges get a second contact plane on the child's far face (a clevis).
+    """
+    from mate_graphs import PLANE, _geo, generate
+
+    gen = generate(seed, kinds=("revolute", "revolute", "revolute",
+                                "prismatic", "fixed"))
+    rng = np.random.default_rng(seed + 200003)
+    types = gen.types
+    by_pair = {(e.a, e.b): e for e in gen.graph.edges}
+    worlds = {c.name: np.array(c.world).reshape(4, 4)
+              for c in gen.graph.components}
+    gen.contacts = {}
+    for att in gen.attachments:
+        if att.kind != "revolute":
+            continue
+        e = by_pair[(att.parent, att.child)]
+        d = att.axis / np.linalg.norm(att.axis)
+        shared = rng.uniform(-0.1, 0.1)
+        half = len(e.mates) // 2
+        mates = e.mates[:half]
+        for m in mates:
+            if m.type == "CONCENTRIC":
+                m.points = [[float(x) for x in np.asarray(p) + d * (
+                    shared if rng.random() < 0.5 else rng.uniform(-0.1, 0.1))]
+                    for p in m.points]
+        planes = [np.asarray(att.point, float)]
+        if rng.random() < 0.4:
+            # the child's far face along the axis, against a second jaw
+            t = types[att.child.rsplit("-", 1)[0]]
+            local = np.linalg.inv(worlds[att.child])
+            ax_local = local[:3, :3] @ d
+            depth = float(np.abs(ax_local) @ t.size)
+            far = np.asarray(att.point, float) + d * depth
+            mates.append(_geo("COINCIDENT", PLANE, [far, far], [-d, d],
+                              (att.parent, att.child)))
+            planes.append(far)
+        e.mates = mates + mates
+        e.types = [m.type for m in e.mates]
+        conc = next(m for m in mates if m.type == "CONCENTRIC")
+        e.axis_point = conc.points[0]
+        gen.contacts[(att.parent, att.child)] = (d, planes)
+    return gen
+
+
+def check_contact(gen, urdf):
+    """A hinge's joint frame sits on a plane where its two parts meet.
+
+    The build slides the reported axis point along the axis onto a COINCIDENT
+    plane perpendicular to it (``_contact_point_on_axis``): the joint origin
+    is where the parts touch, wherever the cylinder had its origin.
+    """
+    key_of = {c.name: c.link_name for c in gen.graph.components}
+    link_of = {n: urdf.visuals[key_of[n]][0] for n in key_of}
+    poses0 = urdf.link_poses()
+    out = []
+    for (parent, child), (d, planes) in sorted(gen.contacts.items()):
+        pair = {link_of[parent], link_of[child]}
+        j = next((j for j in urdf.joints.values()
+                  if {j.parent, j.child} == pair), None)
+        if j is None or j.type not in ("revolute", "continuous"):
+            continue                      # check_urdf reports the type
+        o = (poses0[j.parent] @ j.origin)[:3, 3]
+        off = min(abs(float((o - p) @ d)) for p in planes)
+        if off > POSE_TOL:
+            out.append(f"contact: joint {j.name} origin {off * 1000:.3f} mm "
+                       f"along the axis from the nearest contact plane of "
+                       f"{parent} -- {child}")
+    return out
+
+
+# ------------------------------------------------------- declared joints
+def declared(seed):
+    """A generated tree where some joints are stated in ``GraphState.joints``.
+
+    For each chosen hinge or slide the declaration names the pair either way
+    round, a point anywhere on the axis, a direction of either sign, and
+    limits or none (a hinge may be declared ``continuous``).  Some declared
+    pairs keep their mates, some lose them (a CAD joint feature with no mate
+    behind it, as from Inventor or Fusion); some movable pairs are declared
+    ``fixed``, so the expected joint becomes fixed.
+    """
+    from mate_graphs import generate
+
+    from sw2robot.exporter.state import DeclaredJoint
+
+    gen = generate(seed, kinds=("revolute", "prismatic", "revolute",
+                                "fixed"))
+    rng = np.random.default_rng(seed + 300007)
+    by_pair = {(e.a, e.b): e for e in gen.graph.edges}
+    joints, stated = [], []
+    for att in gen.attachments:
+        if att.kind == "fixed" or rng.random() < 0.35:
+            continue
+        e = by_pair[(att.parent, att.child)]
+        parent, child = (att.parent, att.child) if rng.random() < 0.5 \
+            else (att.child, att.parent)
+        d = att.axis / np.linalg.norm(att.axis) * rng.choice([-1.0, 1.0])
+        point = np.asarray(att.point, float) + d * rng.uniform(-0.05, 0.05)
+        roll = rng.random()
+        if roll < 0.15:
+            jtype, lower, upper = "fixed", None, None
+            att.kind = "fixed"
+        elif roll < 0.3 and att.kind == "revolute":
+            jtype, lower, upper = "continuous", None, None
+        else:
+            jtype = att.kind
+            span = 0.02 if jtype == "prismatic" else 1.2
+            if rng.random() < 0.3:
+                lower = upper = None
+            else:
+                lower = -float(rng.uniform(0.1, 1.0)) * span
+                upper = float(rng.uniform(0.1, 1.0)) * span
+        joints.append(DeclaredJoint(
+            parent=parent, child=child, type=jtype,
+            axis_point=(None if jtype == "fixed" or rng.random() < 0.2
+                        else [float(x) for x in point]),
+            axis_dir=None if jtype == "fixed" else [float(x) for x in d],
+            lower=lower, upper=upper,
+            name=f"j{len(joints)}" if rng.random() < 0.5 else None))
+        if joints[-1].axis_point is None and jtype != "fixed":
+            # the build puts the axis through the declared child's origin
+            point = np.array(next(c.world for c in gen.graph.components
+                                  if c.name == child)).reshape(4, 4)[:3, 3]
+            if jtype != "prismatic":
+                # not on the hinge line: the declaration is not this
+                # mechanism's hinge any more; keep it on the line
+                joints[-1].axis_point = [float(x) for x in att.point]
+                point = np.asarray(att.point, float)
+        stated.append((child, parent, jtype, d, point, lower, upper))
+        if rng.random() < 0.3:
+            e.mates, e.types = [], []
+            e.axis_point = e.axis_dir = None
+    gen.graph.joints = joints
+    gen.stated = stated
+    return gen
+
+
+def check_declared(gen, urdf, rng_seed=0):
+    """Every declared joint is in the URDF as declared: its type, its range
+    when given, and the child moving by ``q`` along / about ``axis_dir``."""
+    return _check_stated(gen, urdf, gen.stated, "declared", rng_seed)
+
+
+def check_roundtrip(gen, pkg_dir, urdf):
+    """Building again from the joints.yaml the build wrote gives the same
+    kinematics, and the URDF still meets every tree oracle."""
+    import os
+
+    from mate_graphs import build, check_urdf, kinematics, kinematics_gap
+
+    cfg = os.path.join(pkg_dir, f"{gen.graph.robot_name}.joints.yaml")
+    other = build(gen, pkg_dir + "_again", config_path=cfg)
+    out = [f"joints.yaml again: {x}" for x in kinematics_gap(
+        kinematics(gen, urdf), kinematics(gen, other))]
+    out += [f"joints.yaml again: {x}" for x in check_urdf(gen, other)]
+    return out
+
+
+# ----------------------------------------------------------- hidden parts
+def hidden_parts(seed):
+    """A generated tree with some parts hidden in the assembly.
+
+    Only parts held rigidly to the base (bolted, through bolted parts) are
+    hidden -- pins, shafts, brackets a designer hides to see past them.  Such
+    a part moves with the base, so hiding it changes nothing about how the
+    visible parts move: a part hinged or sliding on a hidden one must keep
+    that joint, whatever else it is mated to.  Hidden parts export no
+    visual and no mass.  Mostly bolted mounts near the base, so that hidden
+    parts carry joints.
+    """
+    from mate_graphs import generate
+
+    rng = np.random.default_rng(seed + 400009)
+    gen = generate(seed, n_parts=int(rng.integers(3, 9)),
+                   kinds=("fixed", "fixed", "revolute", "prismatic"))
+    rigid = {gen.graph.base}
+    for att in gen.attachments:           # attachments come parent first
+        if att.parent in rigid and att.kind == "fixed":
+            rigid.add(att.child)
+    candidates = sorted(rigid - {gen.graph.base})
+    hidden = {n for n in candidates if rng.random() < 0.7}
+    gen.graph.hidden = sorted(hidden)
+    gen.hidden = hidden
+    return gen

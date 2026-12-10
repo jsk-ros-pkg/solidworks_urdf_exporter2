@@ -797,7 +797,7 @@ def _sample(joint, rng):
     return float(rng.uniform(lo, hi))
 
 
-def check_urdf(gen, urdf, n_samples=4, rng_seed=0):
+def check_urdf(gen, urdf, n_samples=4, rng_seed=0, hidden=()):
     """Every violation of the generated assembly's physics in a built URDF.
 
     Parameters
@@ -810,6 +810,11 @@ def check_urdf(gen, urdf, n_samples=4, rng_seed=0):
         Random joint configurations to try the mates at.
     rng_seed : int
         Seed for those configurations.
+    hidden : collection of str
+        Components hidden in the assembly, each held rigidly to the base:
+        they must show no visual, and their mates are checked against their
+        saved pose.  A part attached to one must still move the way the
+        attachment says, under whatever URDF parent.
 
     Returns
     -------
@@ -817,26 +822,41 @@ def check_urdf(gen, urdf, n_samples=4, rng_seed=0):
         One line per violation; empty when the URDF is right.
     """
     out = []
+    hidden = set(hidden)
     saved = {c.name: np.array(c.world).reshape(4, 4)
              for c in gen.graph.components}
     key_of = {c.name: c.link_name for c in gen.graph.components}
-    missing = [n for n, k in key_of.items() if k not in urdf.visuals]
+    shown = [n for n in hidden if key_of[n] in urdf.visuals]
+    if shown:
+        out.append(f"hidden parts with a visual: {sorted(shown)}")
+    missing = [n for n, k in key_of.items()
+               if k not in urdf.visuals and n not in hidden]
     if missing:
-        return [f"no single visual for {missing}"]
+        return [*out, f"no single visual for {missing}"]
     # 1. zero joint values: every part where graph.json put it
     zero = urdf.part_poses()
     for name, world in saved.items():
+        if name in hidden:
+            continue
         dt, dr = pose_gap(zero[key_of[name]], world)
         if dt > POSE_TOL or dr > ANGLE_TOL:
             out.append(f"zero pose: {name} is {dt * 1000:.3f} mm / "
                        f"{np.degrees(dr):.3f} deg from its graph.json pose")
     # 2. the joint between each attached pair: kind and axis
-    link_of = {name: urdf.visuals[key_of[name]][0] for name in saved}
+    link_of = {name: urdf.visuals[key_of[name]][0] for name in saved
+               if name not in hidden}
     poses0 = urdf.link_poses()
     for a in gen.attachments:
-        pair = {link_of[a.parent], link_of[a.child]}
-        j = next((j for j in urdf.joints.values()
-                  if {j.parent, j.child} == pair), None)
+        if a.child in hidden:
+            continue
+        if a.parent in hidden:
+            # the part moves against the base however the tree holds it
+            j = next((j for j in urdf.joints.values()
+                      if j.child == link_of[a.child]), None)
+        else:
+            pair = {link_of[a.parent], link_of[a.child]}
+            j = next((j for j in urdf.joints.values()
+                      if {j.parent, j.child} == pair), None)
         if j is None:
             if not a.loop:
                 out.append(f"{a.parent} -> {a.child}: no joint between them")
@@ -865,7 +885,8 @@ def check_urdf(gen, urdf, n_samples=4, rng_seed=0):
     for s in range(n_samples if movable else 0):
         q = {j.name: _sample(j, rng) for j in movable}
         moved = urdf.part_poses(q)
-        after = {name: moved[key_of[name]] for name in saved}
+        after = {name: (saved[name] if name in hidden
+                        else moved[key_of[name]]) for name in saved}
         for e in gen.graph.edges:
             for m in e.mates[:len(e.mates) // 2]:
                 why = mate_violation(m, saved, after)
@@ -931,6 +952,8 @@ def part_bodies(gen, part_poses):
     (component name -> 4x4)."""
     out = {}
     for c in gen.graph.components:
+        if c.name not in part_poses:
+            continue
         t = gen.types[c.name.rsplit("-", 1)[0]]
         box = part_poses[c.name] @ np.linalg.inv(t.frame)
         mass, inertia = t.inertia()
@@ -960,21 +983,22 @@ def body_gap(got, want):
     return None
 
 
-def check_inertia(gen, urdf):
+def check_inertia(gen, urdf, hidden=()):
     """Every link's inertial against the box it shows, and the robot total.
 
     Each component link's ``<inertial>`` must be its box (density x volume,
     centred on the box, the box's inertia tensor) placed where the link's
     visual puts the box; the whole robot's mass properties must be the rigid
-    union of all boxes.
+    union of all boxes.  ``hidden`` components are not exported: they weigh
+    nothing.
     """
     out = []
-    key_of = {c.name: c.link_name for c in gen.graph.components}
+    key_of = {c.name: c.link_name for c in gen.graph.components
+              if c.name not in hidden}
     if any(k not in urdf.visuals for k in key_of.values()):
         return ["no single visual for some component"]
-    want = part_bodies(gen, {n: p for n, p in
-                             ((n, urdf.part_poses()[k])
-                              for n, k in key_of.items())})
+    poses = urdf.part_poses()
+    want = part_bodies(gen, {n: poses[k] for n, k in key_of.items()})
     got = urdf_bodies(urdf)
     for name, body in want.items():
         link = urdf.visuals[key_of[name]][0]
@@ -1126,7 +1150,7 @@ def relabel(gen, rng):
     for c in gen.graph.components:
         by_type.setdefault(c.name.rsplit("-", 1)[0], []).append(c.name)
     rename = {}
-    for tname, names in by_type.items():
+    for names in by_type.values():
         # a cyclic shift by 1..n-1: every copy of a part with copies gets
         # another copy's number
         k = int(rng.integers(1, len(names))) if len(names) > 1 else 0
