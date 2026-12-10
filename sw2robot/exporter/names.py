@@ -595,12 +595,16 @@ def canonical_link_overrides(comps, overrides):
     return resolved
 
 
-def _unique_safe(items):
+def _unique_safe(items, first=()):
     """``{key: safe, de-duplicated name}`` of ``(key, raw name)`` items.
+
+    The keys in ``first`` get their names before the others, so a name one
+    of them asks for is never the one given a ``_2``.
 
     Parameters
     ----------
     items : list of tuple
+    first : set, optional
 
     Returns
     -------
@@ -609,7 +613,10 @@ def _unique_safe(items):
     from .model import safe_name, unique_name
 
     used = set()
-    return {key: unique_name(safe_name(raw), used) for key, raw in items}
+    ordered = ([item for item in items if item[0] in first]
+               + [item for item in items if item[0] not in first])
+    out = {key: unique_name(safe_name(raw), used) for key, raw in ordered}
+    return {key: out[key] for key, _raw in items}
 
 
 def _component_name_items(components, base_link, root_name, link_overrides):
@@ -687,16 +694,78 @@ def emitted_names(model, ports, link_overrides, joint_overrides):
     root_name = getattr(model, "root_link_name", "") or model.base_link
     comp_name_items = _component_name_items(
         model.components, model.base_link, root_name, link_overrides)
-    link_names = _unique_safe(
-        comp_name_items
-        + [(("port", i), p.name) for i, p in enumerate(ports)])
-    joint_names = _unique_safe(
+    link_items = (comp_name_items
+                  + [(("port", i), p.name) for i, p in enumerate(ports)])
+    joint_items = (
         [(("joint", j.name), joint_overrides.get(j.name, j.name))
          for j in model.joints]
         + [(("port", i), p.joint_name or ("dummy_joint" + (
             p.name[len("dummy_link"):] if p.name.startswith("dummy_link")
             else "_" + p.name))) for i, p in enumerate(ports)])
-    return link_names, joint_names
+    # the names the config asks for, and the root's (``base_link`` by the
+    # module convention, or root_link_name:): they keep them, and another
+    # link whose own name is alike gets the ``_2``
+    asked_links = {("comp", k) for k in canonical_link_overrides(
+        model.components, link_overrides)} | {("comp", model.base_link)}
+    asked_joints = {("joint", k) for k in joint_overrides}
+    _refuse_asked_twice(link_items, asked_links, "link", "link_names:")
+    _refuse_asked_twice(joint_items, asked_joints, "joint", "joint_names:")
+    return (_unique_safe(link_items, asked_links),
+            _unique_safe(joint_items, asked_joints))
+
+
+def _refuse_asked_twice(items, asked, kind, section):
+    """Refuse one name the config asks for on two links (joints).
+
+    Two names that come out alike are told apart with ``_2``, ``_3``
+    (:func:`_unique_safe`), the names asked for first: right for a name the
+    build made itself (two parts transliterated alike, a part whose own
+    name a rename takes).  Two names asked for -- ``link_names:`` /
+    ``joint_names:`` values, the root's name -- cannot both be kept, and
+    one would silently not be the name in the URDF; the editor's rename
+    refuses the same name ("already names another").
+
+    Parameters
+    ----------
+    items : list of tuple
+        ``(key, raw name)`` of every link (joint), as for
+        :func:`_unique_safe`.
+    asked : set
+        The keys whose name the config asks for.
+    kind : str
+        ``"link"`` or ``"joint"``, for the message.
+    section : str
+        The config section that renames them, for the message.
+
+    Raises
+    ------
+    sw2robot.exporter.jointcfg.ConfigError
+        Naming the name and the links (joints) that have it.
+    """
+    from .jointcfg import ConfigError
+    from .model import safe_name
+
+    by_name = {}
+    for key, raw in items:
+        by_name.setdefault(safe_name(raw), []).append(key)
+    clashes = [(name, [k for k in keys if k in asked])
+               for name, keys in by_name.items()
+               if len([k for k in keys if k in asked]) > 1]
+    if clashes:
+        raise ConfigError("; ".join(
+            f"{kind} name {name!r} is asked for "
+            f"{' and '.join(_describe_key(k) for k in keys)}"
+            for name, keys in clashes)
+            + f": give each {kind} its own name ({section}"
+            + (", root_link_name:" if kind == "link" else "") + ")")
+
+
+def _describe_key(key):
+    """How a message names the link, joint or port of ``key``."""
+    kind, name = key
+    return {"comp": f"link {name!r}", "joint": f"joint {name!r}",
+            "port": f"port #{name + 1}" if isinstance(name, int)
+            else f"port {name!r}"}[kind]
 
 
 def emitted_link_names(model, link_overrides=None):
