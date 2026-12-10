@@ -33,7 +33,12 @@ from skrobot.utils.inertia import validate_inertia
 
 from . import jointcfg, screws
 from .model import build_model, mate_motion_basis
-from .state import SINGLE_DOF_JOINT_TYPES, GraphState, package_path
+from .state import (
+    MULTI_DOF_URDF_JOINT_TYPES,
+    SINGLE_DOF_JOINT_TYPES,
+    GraphState,
+    package_path,
+)
 
 Severity = Literal["error", "warning", "info"]
 
@@ -230,6 +235,20 @@ def check_model(model):
     """
     out = []
     for j in model.joints:
+        if j.jtype in MULTI_DOF_URDF_JOINT_TYPES:
+            axis = np.asarray(j.axis, dtype=float)
+            if j.jtype == "planar" and (
+                axis.shape != (3,) or not np.all(np.isfinite(axis))
+                or not np.isclose(np.linalg.norm(axis), 1.0)
+            ):
+                out.append(Finding(
+                    "joint-invalid-plane-normal", "error",
+                    f"{j.name}: planar joint needs a unit plane normal", [j.name]))
+            out.append(Finding(
+                "joint-scalar-control-unsupported", "info",
+                f"{j.name}: {j.jtype} has multiple coordinates and is excluded "
+                "from scalar joint control and limit sweeps", [j.name],
+                {"type": j.jtype}))
         default = DEFAULT_RANGES.get(j.jtype)
         if default and (j.lower, j.upper) == default:
             out.append(Finding(
@@ -492,7 +511,8 @@ def _report(graph_path, graph, findings, model, extra_counts=None):
         counts["links"] = len(model.components)
         counts["joints"] = len(model.joints)
         counts["movable_joints"] = sum(
-            j.jtype in SINGLE_DOF_JOINT_TYPES for j in model.joints)
+            j.jtype in (*SINGLE_DOF_JOINT_TYPES, *MULTI_DOF_URDF_JOINT_TYPES)
+            for j in model.joints)
     counts.update(extra_counts or {})
     return {
         "ok": counts["error"] == 0,

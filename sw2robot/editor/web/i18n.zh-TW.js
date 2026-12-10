@@ -161,6 +161,7 @@
   'subasm.overrideAuto': 'auto',
   'subasm.overrideExpand': 'expand',
   'subasm.overrideNoExpand': 'no_expand',
+  'jointDof.rotation': '旋轉 (rad)',
   'subasm.modeDefault': '預設',
   'subasm.setOk': a => `${a.name}：${a.mode} ✓`,
   'subasm.settingPreview': a => `正在儲存次組合件預覽模式：${a.name} → ${a.mode} ...`,

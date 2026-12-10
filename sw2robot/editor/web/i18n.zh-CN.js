@@ -161,6 +161,7 @@
   'subasm.overrideAuto': 'auto',
   'subasm.overrideExpand': 'expand',
   'subasm.overrideNoExpand': 'no_expand',
+  'jointDof.rotation': '旋转 (rad)',
   'subasm.modeDefault': '默认',
   'subasm.setOk': a => `${a.name}：${a.mode} ✓`,
   'subasm.settingPreview': a => `正在保存子装配体预览模式：${a.name} → ${a.mode} ...`,

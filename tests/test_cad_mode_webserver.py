@@ -369,7 +369,7 @@ def test_cad_multi_dof_joint_round_trip(server, joint_type):
                for row in yaml.safe_load(_joints_yaml(pkg))["joints"])
     for rebuild in (False, True):
         if rebuild:
-            build(str(pkg))
+            build(str(pkg), config_path=str(pkg / "fingertip.joints.yaml"))
         joint = _joint(_served_urdf(base), REV_JOINT)
         assert joint.get("type") == joint_type
         assert joint.find("limit") is None
@@ -379,3 +379,39 @@ def test_cad_multi_dof_joint_round_trip(server, joint_type):
             assert normal == pytest.approx(expected)
         else:
             assert joint.find("axis") is None
+
+
+def test_multi_dof_ros_description_and_simulator_limits(server):
+    from sw2robot.exporter.check import check_package
+    from sw2robot.exporter.mjcf_export import write_mjcf_package
+    from sw2robot.exporter.ros_export import build_ros_description
+
+    base, pkg = server
+    code, response = _post(
+        base, "/api/set_types",
+        {"changes": [
+            {"name": REV_JOINT, "child": TIP_LINK, "type": "planar"},
+            {"name": FIXED_JOINT, "child": SCREW_LINK, "type": "floating"},
+        ]},
+    )
+    assert code == 200 and response["applied"] == [REV_JOINT, FIXED_JOINT], response
+    report = check_package(str(pkg), config_path=pkg / "fingertip.joints.yaml",
+                           screw_check=False)
+    assert {f["subjects"][0] for f in report["findings"]
+            if f["code"] == "joint-scalar-control-unsupported"} == {
+                REV_JOINT, FIXED_JOINT}
+
+    files = dict(build_ros_description(str(pkg), "fingertip", ros_version=2))
+    prefix = "fingertip_description/"
+    root = ET.fromstring(files[prefix + "urdf/fingertip_description.urdf.xacro"])
+    for name, kind in ((REV_JOINT, "planar"), (FIXED_JOINT, "floating")):
+        assert any(j.get("name") == "${prefix}" + name and j.get("type") == kind
+                   for j in root.iter("joint"))
+        assert name.encode() not in files[prefix + "config/ros2_controllers.yaml"]
+    assert b"/clock" in files[prefix + "config/ros_gz_bridge.yaml"]
+    namespace = {}
+    exec(files[prefix + "launch/gz_sim.launch.py"], namespace)
+    with pytest.raises(RuntimeError, match=r"Gazebo.*(planar.*floating|floating.*planar)"):
+        namespace["generate_launch_description"]()
+    with pytest.raises(ValueError, match=r"MuJoCo.*(planar.*floating|floating.*planar)"):
+        write_mjcf_package(str(pkg), "fingertip", str(pkg / "mjcf-test"))

@@ -1239,3 +1239,14 @@ def test_export_zip_obj_formats(server, visual, collision):
                     mtl = filename.with_suffix(".mtl")
                     assert archive.read(str(filename)).splitlines()[0] == f"mtllib {mtl.name}".encode()
                     assert archive.read(str(mtl)).startswith(b"newmtl ")
+
+
+@pytest.mark.parametrize("kind", ["planar", "floating"])
+def test_multi_dof_type_in_urdf_input(server, kind):
+    code, result = _post(server, "/api/set_types",
+                         {"changes": [{"child": TIP_LINK, "type": kind}]})
+    assert code == 200 and result["applied"] == [TIP_LINK], result
+    joint = _joint(_served_urdf(server), REV_JOINT)
+    assert joint.get("type") == kind
+    assert joint.find("limit") is None
+    assert (joint.find("axis") is not None) == (kind == "planar")

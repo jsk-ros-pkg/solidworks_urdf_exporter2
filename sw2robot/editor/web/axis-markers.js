@@ -5,7 +5,7 @@ import { THREE } from './three-setup.js';
 // ---- joint axis markers: depth-test OFF so they shine through the meshes;
 // children of the joint Object3D, so they follow FK for free ---------------
 const AXIS_COLORS = { revolute: 0xff5050, continuous: 0xffa050,
-                      prismatic: 0x4090ff, mimic: 0xb38cff };
+                      prismatic: 0x4090ff, planar: 0x55c6a3, mimic: 0xb38cff };
 // rotation-arc accent: same hue family as the axis but brighter, so the joint
 // type stays readable from the axis colour while the + turn direction pops
 const ARC_COLORS  = { revolute: 0xffae1a, continuous: 0xffe000,
@@ -138,7 +138,7 @@ function makeAxisGlyph(j, axis) {
   g.add(cone);
 
   // rotary joints: an arc curling in the positive (right-hand-rule) direction
-  if (j.jointType === 'revolute' || j.jointType === 'continuous') {
+  if (['revolute', 'continuous', 'planar'].includes(j.jointType)) {
     const radius = Math.min(Math.max(girth * 0.32, 0.018), 0.075);
     // (u, v) is a right-handed basis about `axis`: rotating u by +90deg = v, so
     // sweeping angle 0 -> + goes u -> v = the joint's positive rotation.
@@ -182,6 +182,7 @@ export function addAxisMarkers(robot) {
   robot.updateMatrixWorld(true);
   let ghosts = 0;
   for (const j of Object.values(robot.joints)) {
+    if (j.jointType === 'floating') { continue; }
     if (j.jointType !== 'fixed' && j.axis) {
       const ax = j.axis.clone().normalize();
       axisMemory.set(j.name, j.axis.toArray());

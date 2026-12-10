@@ -6,6 +6,31 @@ import { packageState, selectionState } from './state.js';
 // ---- joint rows: slider (movable) + type select + bulk checkbox ---------
 export function fmt(v) { return (Math.abs(v) < 1e-10 ? 0 : v).toFixed(2); }
 export const rows = new Map();        // joint name -> row record
+export const isMultiDof = type => type === 'planar' || type === 'floating';
+
+export function multiDofFields(joint) {
+  const labels = joint.jointType === 'planar'
+    ? ['U (m)', 'V (m)', t('jointDof.rotation')]
+    : ['X (m)', 'Y (m)', 'Z (m)', 'Roll (rad)', 'Pitch (rad)', 'Yaw (rad)'];
+  return labels.map((label, i) =>
+    `<label class="jp-row"><span class="jp-lbl">${label}</span>` +
+    `<input class="jp-num jp-dof" type="number" step="0.01" value="${joint.jointValue[i]}"></label>`
+  ).join('');
+}
+
+export function wireMultiDofFields(panel, joint) {
+  const fields = [...panel.querySelectorAll('.jp-dof')];
+  fields.forEach((input, i) => input.addEventListener('change', () => {
+    const value = input.valueAsNumber;
+    if (Number.isFinite(value)) {
+      const values = joint.jointValue.slice();
+      values[i] = value;
+      viewer.setJointValue(joint.name, ...values);
+    }
+    input.value = joint.jointValue[i];
+  }));
+}
+
 export const playRows = new Map();    // joint name -> "move" mode slider record
 
 // Keep the range continuous for exact limits and pose updates. Restore the

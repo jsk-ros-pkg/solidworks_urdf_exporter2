@@ -3,7 +3,7 @@ import {
   hideLoadbar, pollProgress, refreshCompMeta, setProgressStop, showLoadbar,
 } from './capture-progress.js';
 import { viewer } from './dom.js';
-import { playRows, rows } from './joint-rows.js';
+import { isMultiDof, playRows, rows } from './joint-rows.js';
 import { selectLink } from './link-info.js';
 import { loadRobot } from './load.js';
 import { buildPlayRows, withJointOpSuppressed } from './play-mode.js';
@@ -115,11 +115,10 @@ export function applyTypeChanges(changes) {
     selectionState.reselectAfterLoad = null;
     return false;
   }
-  // mass-only toggles (to OR away from) change the built link set -- geometry is
-  // stripped and the link folds into its parent -- which the optimistic in-place
-  // patch can't represent.  Persist and reload the whole batch instead.
-  if (changes.some(ch => ch.type === 'mass_only' || packageState.massOnlyLinks.has(ch.child))) {
-    selectionState.reselectAfterLoad = null;
+  // Reload mass-only changes and multi-DOF transitions from the rebuilt URDF.
+  // These can change the geometry, joint frame, or pose coordinates.
+  if (changes.some(ch => ch.type === 'mass_only' || packageState.massOnlyLinks.has(ch.child)
+      || isMultiDof(ch.type) || isMultiDof(viewer.robot.joints[ch.name]?.jointType))) {
     log(t('types.applied', { n: changes.length }));
     typePersistChain = typePersistChain
       .then(() => persistTypeChanges(changes, { reload: true }));
@@ -232,7 +231,7 @@ export function flipTargetJointAxis() {
     rec = rows.get(selectionState.hoveredAxis);
   }
   if (!rec) { log(t('flip.noTarget'), 'wrn'); return; }
-  if (rec.joint.jointType === 'fixed') { log(t('flip.notMovable'), 'wrn'); return; }
+  if (['fixed', 'floating'].includes(rec.joint.jointType)) { log(t('flip.notMovable'), 'wrn'); return; }
   applyAxisFlip(rec.joint.name, rec.child);
 }
 

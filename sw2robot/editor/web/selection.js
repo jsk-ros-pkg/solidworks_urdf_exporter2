@@ -4,7 +4,10 @@ import {
 import { markHelper } from './bootstrap.js';
 import { viewer } from './dom.js';
 import { makeTriad } from './frames.js';
-import { attachInlineRename, previewJoint, rows, wireJointSliderKeys } from './joint-rows.js';
+import {
+  attachInlineRename, isMultiDof, multiDofFields, previewJoint, rows,
+  wireJointSliderKeys, wireMultiDofFields,
+} from './joint-rows.js';
 import {
   applyAxisFlip, applyJointLimits, applyTypeChanges,
 } from './joint-type.js';
@@ -95,7 +98,7 @@ export function showSelectionVisuals(name) {
 
 // --- in-viewer joint editor: clicking a link surfaces its parent joint so the
 // type and angle can be edited right on the model (no scrolling the sidebar) --
-const JTYPES = ['revolute', 'continuous', 'prismatic', 'fixed'];
+const JTYPES = ['revolute', 'continuous', 'prismatic', 'planar', 'floating', 'fixed'];
 // the type dropdowns also offer "mass-only": a fixed joint whose child link
 // keeps its weight but drops its geometry (value 'mass_only', shown 'mass-only')
 const JTYPES_SEL = [...JTYPES, 'mass_only'];
@@ -215,7 +218,9 @@ export function jointPanelHtml(j, parentLink, childLink) {
   const curType = packageState.massOnlyLinks.has(childLink) ? 'mass_only' : j.jointType;
   const typeOpts = typeOptionsHtml(curType);
   let body = '';
-  if (movable && !mimic) {
+  if (isMultiDof(j.jointType)) {
+    body = multiDofFields(j);
+  } else if (movable && !mimic) {
     // continuous has no endpoints; revolute/prismatic get editable lo/hi that
     // POST to /api/set_limits (the same path the auto-limit sweep writes) so a
     // joint WITHOUT a SolidWorks limit mate -- e.g. the Z gantry -- can still
@@ -291,6 +296,7 @@ export function jointPanelHtml(j, parentLink, childLink) {
 export function wireJointPanel(el, j) {
   const panel = el.querySelector('.jpanel');
   if (!panel) { return; }
+  if (isMultiDof(j.jointType)) { wireMultiDofFields(panel, j); }
   // dbl-click a name to rename (link = child link, joint = the joint name)
   panel.querySelectorAll('.jp-rename').forEach(el =>
     attachInlineRename(el, el.dataset.kind, () => el.dataset.old));
