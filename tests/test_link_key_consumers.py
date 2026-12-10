@@ -280,3 +280,31 @@ def test_components_api_resolves_flow_style_and_urdf_name_keys(pkg):
                    "foot_1_2": (4.0, None, False),
                    "base_link": (None, 1234.0, False),
                    "foot_1": (None, None, True)}
+
+
+@pytest.mark.parametrize("frame_only", [False, True])
+def test_contact_sensor_on_a_link_without_collision_stops_the_build(
+        tmp_path, frame_only):
+    """A contact sensor reports its link's collisions.  On a link left with
+    none (here ``frame_only:``) the build wrote it anyway, and only the ROS 2
+    export refused it later -- a variant build refuses it at once."""
+    import trimesh
+    import yaml
+
+    from sw2robot.exporter.export import build
+
+    (tmp_path / "meshes").mkdir()
+    trimesh.creation.box().export(str(tmp_path / "meshes" / "wheel.stl"))
+    _graph().save(str(tmp_path / "graph.json"))
+    cfg = _config(gazebo_sensors=[{"name": "bump", "type": "contact",
+                                   "link": "wheel_1"}])
+    if frame_only:
+        cfg["frame_only"] = ["wheel_1"]
+    config = tmp_path / "demo.joints.yaml"
+    config.write_text(yaml.safe_dump(cfg, sort_keys=False), encoding="utf-8")
+    if not frame_only:
+        build(str(tmp_path), config_path=str(config), check_geometry=False)
+        return
+    with pytest.raises(ValueError, match="'bump' is on link 'wheel_1', "
+                                         "which has no collision"):
+        build(str(tmp_path), config_path=str(config), check_geometry=False)
