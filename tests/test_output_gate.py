@@ -86,3 +86,27 @@ def test_a_built_example_passes(tmp_path):
     urdf = build(str(pkg), config_path=str(pkg / "hook_robot.joints.yaml"),
                  check_geometry=False, ros_pkg=True, ros_version=2)
     output_gate.require_valid_file(urdf)
+
+
+def test_a_failed_build_keeps_the_last_good_urdf(tmp_path):
+    """The URDF is checked before it is written: a build that stops leaves
+    the URDF of the last good build, and its report, as they were."""
+    from sw2robot.exporter import report
+    from sw2robot.exporter.export import build
+    pkg = tmp_path / "hook_robot"
+    shutil.copytree(os.path.join(EXAMPLES, "hook_robot"), pkg)
+    cfg = str(pkg / "hook_robot.joints.yaml")
+    urdf = os.path.abspath(build(str(pkg), config_path=cfg,
+                                 check_geometry=False))
+    side = report.report_path(str(pkg), urdf)
+    good = open(urdf, encoding="utf-8").read()
+    good_report = open(side, encoding="utf-8").read()
+    # a URDF that differs from the good one (a renamed link) and names a
+    # mesh the package no longer has
+    with open(cfg, "a", encoding="utf-8") as f:
+        f.write("link_names:\n  arm_1: renamed_arm\n")
+    os.remove(pkg / "meshes" / "hook_1.3dxml")
+    with pytest.raises(OutputInvalid):
+        build(str(pkg), config_path=cfg, check_geometry=False)
+    assert open(urdf, encoding="utf-8").read() == good
+    assert open(side, encoding="utf-8").read() == good_report

@@ -60,7 +60,7 @@ from .swcom import (
     safe_prop,
     solidworks_job_lock,
 )
-from .urdf_writer import write_ros_package, write_urdf
+from .urdf_writer import render_urdf, write_ros_package
 
 GRAPH_FILE = "graph.json"
 
@@ -718,13 +718,24 @@ def world_link_kwargs(graph, config, world_link=None):
     return out
 
 
-def _require_valid_urdf(pkg_dir, urdf_path):
-    """Raise ``OutputInvalid`` unless the URDF just written to ``urdf_path``
-    loads in ROS and every mesh it names is in the package
-    (:mod:`sw2robot.exporter.output_gate`)."""
-    from .output_gate import require_valid_file
+def _write_valid_urdf(pkg_dir, model, urdf_path, **kwargs):
+    """Write ``model``'s URDF to ``urdf_path`` (:func:`render_urdf`); return
+    the set of emitted mass-only link names.
+
+    The text is checked first (:mod:`sw2robot.exporter.output_gate`): a URDF
+    ROS would not load, or one naming a mesh the package does not have,
+    raises ``OutputInvalid`` and leaves the file of the last good build as it
+    was."""
+    from .output_gate import file_exists_resolver, require_valid
     from .ros_export import _own_pkg_names
-    require_valid_file(urdf_path, _own_pkg_names(pkg_dir))
+    text, mass_only_links = render_urdf(model, urdf_path, **kwargs)
+    # the folder first: a reference like ../meshes/x resolves through it
+    os.makedirs(os.path.dirname(urdf_path), exist_ok=True)
+    require_valid(urdf_path, text,
+                  file_exists_resolver(urdf_path, _own_pkg_names(pkg_dir)))
+    with open(urdf_path, "w", encoding="utf-8") as f:
+        f.write(text)
+    return mass_only_links
 
 
 def _reporting(fn):
@@ -838,8 +849,8 @@ def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
     # auto-limits resolve those); the portable ROS variant is a SEPARATE package.
     # The working URDF KEEPS each mass-only link (geometry stripped) so it stays
     # selectable in the editor tree; only the exported package folds it away.
-    mass_only_links = write_urdf(model, urdf_path, **urdf_kwargs)
-    _require_valid_urdf(pkg_dir, urdf_path)
+    mass_only_links = _write_valid_urdf(pkg_dir, model, urdf_path,
+                                        **urdf_kwargs)
     # (an SW2URDF config's member components, lumped into their configured
     # link, are folded by write_urdf itself)
     # Surface parts that resolved + got a mesh but whose geometry never makes it
@@ -1055,8 +1066,7 @@ def _build_variant(pkg_dir, graph, config, name, urdf_kwargs, package_opts,
                                       model.joint_names)
     if isinstance(config, dict):
         urdf_kwargs = dict(urdf_kwargs, joint_overrides=model.joint_names)
-    mass_only = write_urdf(model, urdf_path, **urdf_kwargs)
-    _require_valid_urdf(pkg_dir, urdf_path)
+    mass_only = _write_valid_urdf(pkg_dir, model, urdf_path, **urdf_kwargs)
     closures = _loop_closures_cfg(model, model.joint_names) or {}
     desc_dir, isaac_dir, mjcf_dir = _write_packages(
         pkg_dir, stem, config, closures, mass_only=mass_only,
