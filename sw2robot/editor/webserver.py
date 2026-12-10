@@ -948,10 +948,8 @@ def _warn_dropped_geometry_on_export(pkg_dir):
         import glob as _glob
         import json as _json
 
-        from sw2robot.exporter.export import (
-            build_model,
-            dropped_geometry_exempt,
-        )
+        from sw2robot.exporter.export import dropped_geometry_exempt
+        from sw2robot.exporter.model import build_model
         from sw2robot.exporter.state import GraphState
         from sw2robot.exporter.validate import warn_dropped_geometry
 

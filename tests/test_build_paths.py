@@ -73,3 +73,17 @@ def test_a_build_that_fails_the_check_writes_no_urdf(tmp_path):
         build(str(pkg), config_path=str(yml), check_geometry=False)
     with open(urdf, encoding="utf-8") as f:
         assert f.read() == before
+
+
+def test_the_export_runs_its_dropped_geometry_check(tmp_path, capsys):
+    """The editor's export runs the check the per-edit rebuilds skip; it is
+    advisory and swallows its own failures, so one that cannot even start
+    (an import gone) has to be caught here."""
+    from sw2robot.editor import webserver
+    from sw2robot.exporter.export import build
+
+    pkg, yml = _package(tmp_path)
+    build(str(pkg), config_path=str(yml), check_geometry=False)
+    capsys.readouterr()
+    webserver._warn_dropped_geometry_on_export(str(pkg))
+    assert "check skipped" not in capsys.readouterr().out
