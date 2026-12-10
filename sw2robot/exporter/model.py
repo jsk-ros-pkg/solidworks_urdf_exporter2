@@ -4367,8 +4367,11 @@ def _config_tree(comps, adjacency, base, directed, chain, say=print,
     top = chain[-1] if chain else base.name
     for lower, upper in zip(chain[1:], chain):
         parent_of[lower] = upper
-        edge_info[(lower, upper)] = {"type": "fixed", "axis": None,
-                                     "lower": None, "upper": None}
+        # the id the normal tree gives it (where ``lower`` holds ``upper``),
+        # as a row turned around keeps its own: joint_names: keys it so
+        edge_info[(lower, upper)] = {
+            "type": "fixed", "axis": None, "lower": None, "upper": None,
+            "name": f"{by_name[lower].link_name}__{by_name[upper].link_name}"}
     directed = _rows_toward_base(directed, top)
     for d in directed:
         child, parent = d["child"], d["parent"]
