@@ -229,7 +229,8 @@ def _name_taken(cfg, rng, built=None):
     binds to one of its parts, and a rename keyed by that row's id then
     names nothing, which is no fault (jointcfg.validate docstring)."""
     base = str(cfg.get("base"))
-    joints = {j.name for j in built.joints.values()} if built else None
+    joints = ({G.joint_id(built, k) for k in built.joints} if built
+              else None)
     rows = [r for r in _rows(cfg) if str(r.get("child")) != base
             and (built is None or (str(r.get("child")) in built.links
                                    and _row_id(r) in joints))]
