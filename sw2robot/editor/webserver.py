@@ -5955,7 +5955,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 graph = GraphState.load(gj)
                 comps, adjacency, _gnd = _M.from_graph(
                     graph, exclude=list(cfg.get("exclude") or []),
-                    expand=cfg.get("expand"), no_expand=cfg.get("no_expand"))
+                    expand=cfg.get("expand"), no_expand=cfg.get("no_expand"),
+                    pkg_dir=cls.pkg_dir)
                 base = _M.choose_base(comps, _gnd, cfg.get("base"), adjacency)
                 joints = _M.build_tree(comps, adjacency, base)
                 by_name = {j.name: j for j in joints}

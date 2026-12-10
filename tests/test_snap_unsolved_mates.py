@@ -12,6 +12,7 @@ collapse the part onto a sibling instance.
 """
 
 import numpy as np
+import pytest
 
 from sw2robot.exporter.model import Component, _snap_unsolved_mates
 
@@ -73,3 +74,72 @@ def test_snap_still_repairs_a_genuine_unsolved_mate():
 
     # snapped perpendicular onto the X axis: y -> 0, x kept
     np.testing.assert_allclose(outlier.world[:3, 3], [0.10, 0.0, 0.0], atol=1e-9)
+
+
+def test_copies_pinned_through_different_holes_keep_their_poses(tmp_path):
+    """Two copies of one lever (holes 60 mm apart, origin at the first)
+    pinned to a base 300 mm apart, the first through its first hole and the
+    second through its second.  Both poses satisfy their mates, so the build
+    moves neither: the second lever's origin stays 60 mm from its pin."""
+    import xml.etree.ElementTree as ET
+
+    import trimesh
+
+    from sw2robot.exporter.export import build
+    from sw2robot.exporter.state import (
+        ComponentState,
+        GraphState,
+        MateEdge,
+        MateGeo,
+    )
+
+    (tmp_path / "meshes").mkdir()
+    base = trimesh.creation.box((0.4, 0.05, 0.01))
+    base.apply_translation((0.15, 0, 0))
+    base.export(tmp_path / "meshes" / "base.stl")
+    lever = trimesh.creation.box((0.08, 0.02, 0.005))
+    lever.apply_translation((0.03, 0, 0))
+    lever.export(tmp_path / "meshes" / "lever.stl")
+
+    def comp(name, part, x, fixed=False):
+        w = np.eye(4)
+        w[:3, 3] = [x, 0.0, 0.01 if part == "lever" else 0.0]
+        return ComponentState(
+            name=name, link_name=name.replace("-", "_"),
+            part_path=f"C:/cad/{part}.SLDPRT",
+            world=[float(v) for v in w.flatten()], fixed=fixed,
+            mesh_file=f"meshes/{part}.stl", density=1000.0)
+
+    def pin(lever_name, x):
+        owners = ["base-1", lever_name]
+        mates = [MateGeo(type="CONCENTRIC", etypes=[4, 4],
+                         points=[[x, 0, 0.005]] * 2, dirs=[[0, 0, 1]] * 2,
+                         radii=[0.004] * 2, owners=owners),
+                 MateGeo(type="COINCIDENT", etypes=[3, 3],
+                         points=[[x, 0, 0.005]] * 2,
+                         dirs=[[0, 0, 1], [0, 0, -1]], radii=[None] * 2,
+                         owners=owners)] * 2
+        return MateEdge(a="base-1", b=lever_name,
+                        types=[m.type for m in mates],
+                        axis_point=[x, 0, 0.005], axis_dir=[0, 0, 1],
+                        mates=mates)
+
+    GraphState(
+        robot_name="levers", source_assembly="levers.SLDASM",
+        components=[comp("base-1", "base", 0.0, fixed=True),
+                    comp("lever-1", "lever", 0.0),
+                    comp("lever-2", "lever", 0.24)],
+        edges=[pin("lever-1", 0.0), pin("lever-2", 0.30)],
+        ground=["base-1"]).save(str(tmp_path / "graph.json"))
+
+    build(str(tmp_path), check_geometry=False)
+
+    root = ET.parse(tmp_path / "urdf" / "levers.urdf").getroot()
+    joint = next(j for j in root.findall("joint")
+                 if j.find("child").get("link") == "lever_2")
+    link = next(x for x in root.findall("link") if x.get("name") == "lever_2")
+    joint_x = float(joint.find("origin").get("xyz").split()[0])
+    visual_x = float(link.find("visual/origin").get("xyz").split()[0])
+    assert joint_x == pytest.approx(0.30)
+    # the lever's origin, 60 mm back from the pinned hole
+    assert joint_x + visual_x == pytest.approx(0.24)

@@ -5793,7 +5793,70 @@ def extract_part_graph(doc, robot_name, part_path):
     return [comp], {}, [comp.name]
 
 
-def _warn_unsolved_mates(comps, adjacency):
+def _axis_meets_own_part(comp, point, direction, radius, pkg_dir, cache):
+    """Whether a mate axis passes through ``comp``'s own mesh in its saved pose.
+
+    A CONCENTRIC entity is a cylinder face of its owner part, so wherever the
+    part really sits, the mate's axis runs through the part.  If, in the saved
+    pose, the axis crosses the part's mesh bounds (padded by the hole
+    radius), some feature of the part is on the axis: the pose is consistent
+    with the mate.
+
+    Parameters
+    ----------
+    comp : Component
+        The mate's owner instance.
+    point, direction : array_like
+        The mate axis in world coordinates.
+    radius : float | None
+        The entity's cylinder radius (m).
+    pkg_dir : str | None
+        The package directory ``comp.mesh_file`` is relative to.
+    cache : dict
+        Loaded meshes by ``mesh_file``, shared between calls.
+
+    Returns
+    -------
+    bool | None
+        None when the part has no readable mesh.
+    """
+    if pkg_dir is None or not comp.mesh_file:
+        return None
+    from .screws import _load_mesh
+
+    try:
+        mesh = _load_mesh(pkg_dir, comp.mesh_file, cache)
+    except Exception as e:
+        print(f"      WARN: could not read {comp.mesh_file!r} to check "
+              f"'{comp.name}' against its mate axis ({e!r})")
+        cache[comp.mesh_file] = None
+        return None
+    if mesh is None or not len(getattr(mesh, "vertices", ())):
+        return None
+    inv = np.linalg.inv(np.asarray(comp.world, float))
+    p = inv[:3, :3] @ np.asarray(point, float) + inv[:3, 3]
+    d = inv[:3, :3] @ np.asarray(direction, float)
+    pad = max(float(radius or 0.0), _OWN_PART_PAD)
+    lo = np.asarray(mesh.bounds[0], float) - pad
+    hi = np.asarray(mesh.bounds[1], float) + pad
+    # the infinite line p + t d against the box, one slab per axis
+    t_in, t_out = -np.inf, np.inf
+    for k in range(3):
+        if abs(d[k]) < 1e-12:
+            if p[k] < lo[k] or p[k] > hi[k]:
+                return False
+            continue
+        t1, t2 = sorted(((lo[k] - p[k]) / d[k], (hi[k] - p[k]) / d[k]))
+        t_in, t_out = max(t_in, t1), min(t_out, t2)
+    return bool(t_in <= t_out)
+
+
+# how far outside its mesh bounds a mate axis may pass and still count as
+# going through the part (m): tessellation, and a hole at the very edge
+_OWN_PART_PAD = 0.001
+
+
+def _warn_unsolved_mates(comps, adjacency, pkg_dir=None):
     """Flag components whose saved pose ignores a CONCENTRIC mate.
 
     SolidWorks keeps the mate's entity axis at the SOLVED location even when
@@ -5802,8 +5865,16 @@ def _warn_unsolved_mates(comps, adjacency):
     is meaningless in absolute terms (a long arm is mated at its tip), so
     compare INSTANCES of the same part in the same mate pattern: when some
     sit on their axis and a sibling sits decimetres off, the sibling's mate
-    is not being solved."""
+    is not being solved.
+
+    Instances of one part can also be mated through DIFFERENT features (two
+    levers pinned one through each end), which looks the same.  With
+    ``pkg_dir`` the outlier's own mesh decides: when the mate axis passes
+    through the part in its saved pose (see :func:`_axis_meets_own_part`),
+    a feature of the part sits on the axis and the instance is not flagged."""
     pos = {c.name: c.world[:3, 3] for c in comps}
+    by_name = {c.name: c for c in comps}
+    meshes = {}
     path_of = {c.name: c.part_path for c in comps}
     # (owner part_path, partner part_path) -> [(owner instance, offset)]
     pattern = {}
@@ -5812,8 +5883,11 @@ def _warn_unsolved_mates(comps, adjacency):
         for g in rec.get("mates", []):
             if g.get("type") != "CONCENTRIC":
                 continue
-            for owner, p, d in zip(g.get("owners", []), g.get("points", []),
-                                   g.get("dirs", [])):
+            radii = list(g.get("radii") or [])
+            for i, (owner, p, d) in enumerate(zip(g.get("owners", []),
+                                                  g.get("points", []),
+                                                  g.get("dirs", []))):
+                radius = radii[i] if i < len(radii) else None
                 top = _top_level(owner) if owner else None
                 if top not in pos:
                     continue
@@ -5830,16 +5904,24 @@ def _warn_unsolved_mates(comps, adjacency):
                 # mates at different distances (a cover bolted to two
                 # boards) -- comparing those against each other mis-fires.
                 if top not in per or off < per[top][0]:
-                    per[top] = (off, p, d)
+                    per[top] = (off, p, d, radius)
     flagged = {}
     for _sig, per in pattern.items():
         if len(per) < 2:               # needs at least two DISTINCT instances
             continue
-        best = min(off for off, _, _ in per.values())
-        for top, (off, p, d) in per.items():
+        best = min(off for off, _, _, _ in per.values())
+        for top, (off, p, d, radius) in per.items():
             if top in flagged:
                 continue
             if off > max(10 * best, 0.02) and off - best > 0.02:
+                if _axis_meets_own_part(by_name[top], p, d, radius, pkg_dir,
+                                        meshes):
+                    print(f"      note: '{top}' sits {off*1000:.0f} mm off "
+                          f"its CONCENTRIC mate axis while a sibling "
+                          f"instance sits at {best*1000:.0f} mm, but the "
+                          f"axis runs through its own part -- mated through "
+                          f"another feature; keeping its pose")
+                    continue
                 flagged[top] = (off, best, p, d)
                 print(f"      WARN: '{top}' sits {off*1000:.0f} mm off its "
                       f"CONCENTRIC mate axis while a sibling instance sits "
@@ -5849,7 +5931,7 @@ def _warn_unsolved_mates(comps, adjacency):
     return flagged
 
 
-def _snap_unsolved_mates(comps, adjacency):
+def _snap_unsolved_mates(comps, adjacency, pkg_dir=None):
     """Repair components whose saved pose ignores their CONCENTRIC mate.
 
     The mate's entity data remembers the SOLVED location while the saved
@@ -5858,7 +5940,7 @@ def _snap_unsolved_mates(comps, adjacency):
     at what distance from the mate axis this part family is supposed to sit,
     so translate the outlier perpendicular to the axis until it matches.
     Rotation about the axis is left untouched."""
-    flagged = _warn_unsolved_mates(comps, adjacency)
+    flagged = _warn_unsolved_mates(comps, adjacency, pkg_dir=pkg_dir)
     if not flagged:
         return
     by_name = {c.name: c for c in comps}
@@ -6650,7 +6732,7 @@ def _hidden_anchors(graph, names, hidden, use_limit_joints, *, strict=False,
 def from_graph(graph, exclude=None, expand=None, no_expand=None,
                strict_min_radius_cfg=None,
                force_no_expand=None, use_limit_joints=True,
-               fasteners=(None, None), weld_fasteners=True):
+               fasteners=(None, None), weld_fasteners=True, pkg_dir=None):
     """GraphState -> (comps, adjacency, ground), applying ``exclude`` and
     expanding sub-assemblies whose internals move (see
     :func:`_expand_subassemblies`).  ``use_limit_joints`` turns the
@@ -6658,7 +6740,10 @@ def from_graph(graph, exclude=None, expand=None, no_expand=None,
     sub-assemblies -- into the slider/hinge on their edge.  ``fasteners``
     is passed to :func:`observed_turning_pairs`.  ``weld_fasteners`` says
     whether the build welds fastener mates fixed, which decides whether a
-    hidden fastener can anchor a joint (see :func:`_hidden_anchors`)."""
+    hidden fastener can anchor a joint (see :func:`_hidden_anchors`).
+    ``pkg_dir`` is the package the meshes are in: the unsolved-mate repair
+    reads a part's mesh to tell a copy mated through another feature from
+    one whose mate is not solved (see :func:`_warn_unsolved_mates`)."""
     exclude = [e.lower() for e in (exclude or [])]
     included = [cs for cs in graph.components
                 if not _excluded(cs.name, cs.link_name, exclude)]
@@ -6695,7 +6780,7 @@ def from_graph(graph, exclude=None, expand=None, no_expand=None,
             continue
         adjacency[frozenset((e.a, e.b))] = _edge_rec(e)
     ground = {g for g in graph.ground if g in names}
-    _snap_unsolved_mates(comps, adjacency)
+    _snap_unsolved_mates(comps, adjacency, pkg_dir=pkg_dir)
     limit_specs = []
     comps, adjacency, ground = _expand_subassemblies(
         graph, comps, adjacency, ground, expand=expand, no_expand=no_expand,
@@ -7674,7 +7759,8 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
                                if config else None),
         force_no_expand=sw2_force_no_expand,
         use_limit_joints=use_limit_joints, fasteners=fastener_rule,
-        weld_fasteners=weld)
+        weld_fasteners=weld,
+        pkg_dir=os.path.dirname(meshes_dir) if meshes_dir else None)
 
     if sw2cfg is not None and sw2_link_names is not None:
         for c in comps:
