@@ -8,6 +8,8 @@ baseline model holds:
 * ``rename``: ``link_names:`` / ``joint_names:`` for some links and joints;
 * ``mimic``: one movable joint row follows another movable joint;
 * ``mirror``: a ``mirror_limbs:`` entry for one limb (``prefix:`` names);
+* ``settings``: per-link ``masses:`` / ``densities:`` / ``frame_only:``,
+  on extracted links and on links a mirrored limb generates;
 * ``frame``: ``up_axis:`` / ``root_rpy:`` / ``root_xyz:`` / ``root_z_offset:``;
 * ``shuffle``: the same settings in another order (rows and mapping keys).
 
@@ -36,7 +38,7 @@ ROOT = Path(__file__).resolve().parents[1]
 EXAMPLES = sorted(p.parent for p in ROOT.glob("examples/*/*.joints.yaml")
                   if (p.parent / "graph.json").is_file())
 MOVABLE = ("revolute", "prismatic", "continuous")
-FEATURES = ("rename", "mimic", "mirror", "frame", "shuffle")
+FEATURES = ("rename", "mimic", "mirror", "settings", "frame", "shuffle")
 _KEY = re.compile(r'sw2robot key="([^"]*)"')
 
 
@@ -322,6 +324,8 @@ class Generated:
     mimic: tuple | None = None       # (follower, master, multiplier, offset)
     mirror: dict | None = None       # the mirror_limbs entry added
     frame: object = None             # 4x4 new root in the old, or None
+    masses: dict = field(default_factory=dict)       # link name -> kg
+    frame_only: list = field(default_factory=list)   # link names
     notes: list = field(default_factory=list)
 
     def describe(self):
@@ -499,6 +503,85 @@ def add_mirror(cfg, base, rng, tag, plane=None):
     return {"spec": spec, "links": links, "joints": joints}
 
 
+def add_settings(cfg, base, rng, mirror=None):
+    """Per-link ``masses:``, ``densities:`` and ``frame_only:`` on a few
+    distinct non-root links, named by key; links a ``mirror`` limb
+    generates are candidates too, by their generated name (a per-link key
+    reaches a generated link: model.apply_link_overrides runs again on
+    them).
+
+    Returns
+    -------
+    tuple of (dict, list)
+        ``{link name: target mass}`` and the frame-only link names, by the
+        name the URDF gives the link (key when it is not renamed).
+    """
+    names = cfg.get("link_names") or {}
+    pool = [k for k in base.links if k != base.root and not k.startswith("<")
+            and base.links[k].inertial is not None]
+    if mirror:
+        pool += sorted(mirror["links"].values())
+    picks = [str(k) for k in rng.permutation(pool)[:3]]
+    masses, frame_only = {}, []
+    for k, what in zip(picks, rng.permutation(["mass", "density", "frame"])):
+        shown = str(names.get(k) or (base.links[k].name if k in base.links
+                                     else k))
+        if what == "mass":
+            m = float(round(rng.uniform(0.01, 1.0), 4))
+            cfg.setdefault("masses", {})[k] = m
+            masses[shown] = m
+        elif what == "density":
+            cfg.setdefault("densities", {})[k] = float(
+                round(rng.uniform(200.0, 8000.0), 1))
+        else:
+            cfg.setdefault("frame_only", []).append(k)
+            frame_only.append(shown)
+    return masses, frame_only
+
+
+def aliased(cfg, urdf):
+    """``cfg`` with each reference to a link or joint written by its other
+    name: a link key by the link's URDF name and a URDF name by the key; a
+    mimic master's ``parent__child`` id by the joint's URDF name.
+
+    Every per-link key and ``mirror_limbs:`` ``root`` resolves through
+    linkref.LinkIndex, which takes either (model.apply_link_overrides,
+    limb_mirror.mirror_limbs docstrings); a mimic master may be named by a
+    ``joint_names:`` display name (jointcfg.validate docstring).
+
+    Parameters
+    ----------
+    cfg : dict
+    urdf : Urdf
+        The build of ``cfg``.
+
+    Returns
+    -------
+    dict
+    """
+    other = {}
+    for k, link in urdf.links.items():
+        if not k.startswith("<") and link.name != k and k != urdf.root:
+            other[k] = link.name
+            other[link.name] = k
+    out = copy.deepcopy(cfg)
+    for section in ("masses", "densities"):
+        if isinstance(out.get(section), dict):
+            out[section] = {other.get(str(k), k): v
+                            for k, v in out[section].items()}
+    if isinstance(out.get("frame_only"), list):
+        out["frame_only"] = [other.get(str(k), k) for k in out["frame_only"]]
+    for spec in out.get("mirror_limbs") or []:
+        if isinstance(spec, dict) and spec.get("root") is not None:
+            spec["root"] = other.get(str(spec["root"]), spec["root"])
+    by_id = {f"{j.parent}__{k}": j.name for k, j in urdf.joints.items()}
+    for row in _rows(out):
+        m = row.get("mimic")
+        if isinstance(m, dict) and str(m.get("joint")) in by_id:
+            m["joint"] = by_id[str(m["joint"])]
+    return out
+
+
 def shuffle(cfg, rng):
     """The same settings in another order: ``joints:`` rows, and the keys
     of every mapping at the top level and one level down."""
@@ -560,6 +643,12 @@ def generate(cfg, base, seed, features=None):
         elif feature == "mirror":
             gen.mirror = add_mirror(gen.cfg, base, rng, tag + "m")
             gen.notes.append(f"mirror {gen.mirror}")
+        elif feature == "settings":
+            gen.masses, gen.frame_only = add_settings(gen.cfg, base, rng,
+                                                      gen.mirror)
+            gen.notes.append(f"masses {gen.masses} frame_only "
+                             f"{gen.frame_only} densities "
+                             f"{gen.cfg.get('densities')}")
         elif feature == "frame":
             gen.frame = add_frame(gen.cfg, rng)
             gen.notes.append("frame " + ", ".join(

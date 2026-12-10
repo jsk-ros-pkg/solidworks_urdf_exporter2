@@ -3,7 +3,8 @@
 ``tests/configgen.py`` adds features to each checked-in example's own
 joints.yaml from a seed -- ``link_names:`` / ``joint_names:`` renames, a
 ``mimic:``, a ``mirror_limbs:`` limb, a re-oriented root (``up_axis:``,
-``root_rpy:``, ``root_xyz:``, ``root_z_offset:``), the same settings in
+``root_rpy:``, ``root_xyz:``, ``root_z_offset:``), per-link ``masses:`` /
+``densities:`` / ``frame_only:``, the same settings in
 another order -- and, where the example has ``variants:``, builds a variant
 as well.  The checks hold for every combination:
 
@@ -15,8 +16,11 @@ as well.  The checks hold for every combination:
   URDF, names included.
 * A variant that collapses nothing (a model without CAD sub-assemblies) is
   the normal build.
+* A link or joint named by its other name -- a link key by its URDF name
+  and back, a mimic master's id by its display name -- builds the same.
 * Each feature reaches the URDF: the mimic with its master, multiplier and
-  offset; every link of a mirrored limb.
+  offset; every link of a mirrored limb; each target mass; each frame-only
+  link without shape or weight.
 * A mirrored limb is the reflection of its source through the base_link
   plane at every joint value (limb_mirror.py module docstring: "driving the
   generated joint and its twin to the SAME q gives a mirror-symmetric
@@ -35,6 +39,7 @@ mark (``pytest -m slow tests/test_config_combinations.py``).
 """
 
 import copy
+import dataclasses
 import json
 import shutil
 import subprocess
@@ -126,7 +131,8 @@ def _features(seed, pool, p=0.5):
 # ----------------------------------------------------------------- oracles
 def test_renames_only_rename(example, seed):
     pkg, cfg, _baseline, _subs = example
-    features, rng = _features(seed, ("mimic", "mirror", "frame"))
+    features, rng = _features(seed, ("mimic", "mirror", "settings",
+                                            "frame"))
     variant = _variant(cfg, rng)
 
     def problems_of(gen):
@@ -148,7 +154,7 @@ def test_renames_only_rename(example, seed):
 
 def test_order_does_not_matter(example, seed):
     pkg, cfg, _baseline, _subs = example
-    features, rng = _features(seed, ("rename", "mimic", "mirror", "frame"))
+    features, rng = _features(seed, ("rename", "mimic", "mirror", "settings", "frame"))
     variant = _variant(cfg, rng)
 
     def problems_of(gen):
@@ -161,12 +167,30 @@ def test_order_does_not_matter(example, seed):
            seed, features, problems_of, variant)
 
 
+def test_aliases_resolve_alike(example, seed):
+    pkg, cfg, _baseline, _subs = example
+    features, rng = _features(seed, ("mimic", "mirror", "settings", "frame"))
+    features = ["rename", *features]
+    variant = _variant(cfg, rng)
+
+    def problems_of(gen):
+        a, _ = _build(pkg, gen.cfg, variant, name="a")
+        other = G.aliased(gen.cfg, a)
+        if other == gen.cfg:
+            return []
+        b, _ = _build(pkg, other, variant, name="b")
+        return G.differences(a, b, atol=ATOL, names=True)
+
+    _check("naming a link or joint by its other name built differently",
+           example, seed, features, problems_of, variant)
+
+
 def test_variant_collapsing_nothing_is_the_normal_build(example, seed):
     pkg, _cfg, _baseline, subs = example
     if subs:
         pytest.skip("the model has CAD sub-assemblies for a variant to "
                     "collapse")
-    features, rng = _features(seed, ("rename", "mimic", "mirror", "frame"))
+    features, rng = _features(seed, ("rename", "mimic", "mirror", "settings", "frame"))
     mode = str(rng.choice(["auto", "expand", "no_expand"]))
 
     def problems_of(gen):
@@ -209,6 +233,13 @@ def _mirror_problems(gen, a, rng):
     if out:
         return out
     pairs = {k: by_name[n] for k, n in gen.mirror["links"].items()}
+    # a per-link setting on either side changes that link on purpose
+    cfg = gen.cfg
+    set_ = {str(r) for section in ("masses", "densities")
+            for r in (cfg.get(section) or {})}
+    set_ |= {str(r) for r in cfg.get("frame_only") or []}
+    pairs = {k: m for k, m in pairs.items()
+             if not {k, m, a.links[k].name, a.links[m].name} & set_}
     for k, m in pairs.items():
         src, dst = a.joints[k], a.joints[m]
         if dst.name != gen.mirror["joints"][k]:
@@ -223,6 +254,11 @@ def _mirror_problems(gen, a, rng):
                 ia is not None and not G._close(ia[1], ib[1], ATOL)):
             out.append(f"mass of {m!r} {ib and ib[1]} != {k!r} "
                        f"{ia and ia[1]}")
+    # ... a mimic offset outside the limb would move them, so those go too
+    inside = set(pairs) | set(pairs.values())
+    a = dataclasses.replace(a, joints={
+        k: j if k in inside else dataclasses.replace(j, mimic=None)
+        for k, j in a.joints.items()})
     for trial in range(3):
         q = G.random_q(a, rng) if trial else {}
         q = {k: v for k, v in q.items() if k in pairs}
@@ -250,6 +286,30 @@ def _mirror_problems(gen, a, rng):
                                f"reflection of {k!r}'s")
         if out:
             break
+    return out
+
+
+def _settings_problems(gen, a):
+    """Each target mass is the link's mass; each frame-only link has no
+    visual, collision or inertial (model.apply_link_overrides)."""
+    by_name = {link.name: link for link in a.links.values()}
+    out = []
+    for name, m in gen.masses.items():
+        link = by_name.get(name)
+        got = None if link is None or link.inertial is None \
+            else link.inertial[1][0]
+        if got is None or abs(got - m) > ATOL * max(1.0, m):
+            out.append(f"link {name!r} weighs {got}, its target mass is {m}")
+    for name in gen.frame_only:
+        link = by_name.get(name)
+        if link is None:
+            out.append(f"frame-only link {name!r} is missing")
+        elif link.visuals or link.collisions or (
+                link.inertial is not None and link.inertial[1][0] > 0):
+            out.append(f"frame-only link {name!r} keeps "
+                       f"{len(link.visuals)} visual(s), "
+                       f"{len(link.collisions)} collision(s), inertial "
+                       f"{link.inertial}")
     return out
 
 
@@ -291,9 +351,9 @@ def _check_urdf(urdf):
 
 def test_each_feature_reaches_the_urdf(example, seed):
     pkg, _cfg, _baseline, _subs = example
-    features, _rng = _features(seed, ("rename", "mimic", "mirror", "frame"),
+    features, _rng = _features(seed, ("rename", "mimic", "mirror", "settings", "frame"),
                                p=0.6)
-    if not set(features) & {"mimic", "mirror", "frame"}:
+    if not set(features) & {"mimic", "mirror", "settings", "frame"}:
         pytest.skip(f"nothing to check with features {features}")
 
     def problems_of(gen):
@@ -304,6 +364,7 @@ def test_each_feature_reaches_the_urdf(example, seed):
             out += _mimic_problems(gen, a)
         if gen.mirror is not None:
             out += _mirror_problems(gen, a, np.random.default_rng(seed))
+        out += _settings_problems(gen, a)
         if gen.frame is not None:
             plain = {k: v for k, v in gen.cfg.items() if k not in _ROOT_KEYS}
             p, _ = _build(pkg, plain, name="plain")
