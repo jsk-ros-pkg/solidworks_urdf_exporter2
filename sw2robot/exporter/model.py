@@ -32,6 +32,7 @@ from skrobot.coordinates.math import (
 from . import report as _report
 from .geometry import matrix_to_xyz_rpy, transform_to_matrix
 from .inertia import solidworks_solid_volume
+from .jointcfg import ConfigError as _ConfigError
 from .state import (
     ComponentState,
     CoordinateSystemState,
@@ -1240,13 +1241,19 @@ def _bind_expanded(members, others, adjacency, movable, ref, other_ref):
             hits.append(m)
             break
     if not hits:
+        if not others:
+            # the other end is no part of this model (excluded, or a name
+            # the row check reports): nothing to bind against
+            return None
         need = "a mate with an axis" if movable else "a mate"
-        print(f"      WARN: joint config '{ref}' names an expanded "
-              f"sub-assembly, and none of its {len(members)} parts has "
-              f"{need} to '{other_ref}'")
-        return None
+        raise _config_error(
+            f"joint config '{ref}' names an expanded sub-assembly, and none "
+            f"of its {len(members)} parts has {need} to '{other_ref}' -- "
+            "name the part in the joint config")
     if len(hits) > 1:
-        print(f"      WARN: joint config '{ref}' names an expanded "
+        _report.note(
+            "inferred",
+            f"joint config '{ref}' names an expanded "
               f"sub-assembly with {len(hits)} parts mated to '{other_ref}' "
               f"({', '.join(hits)}); using '{hits[0]}' -- name the part "
               "in joints.yaml to choose another")
@@ -1314,7 +1321,8 @@ def physics_from_cfg(j):
     }
 
 
-def resolve_directed(comps, joints_cfg, adjacency=None, row_index=None):
+def resolve_directed(comps, joints_cfg, adjacency=None, row_index=None,
+                     cad_names=None):
     """Config 'joints' -> ordered list of directed edges.
 
     Each entry uses ``parent``/``child`` (preferred, defines the kinematic
@@ -1328,7 +1336,13 @@ def resolve_directed(comps, joints_cfg, adjacency=None, row_index=None):
 
     ``row_index`` (``{id(row): position in the config's joints: list}``)
     tags each edge with the row it came from (``"row"``), so a built joint
-    can be traced back to the row that made it."""
+    can be traced back to the row that made it.
+
+    ``cad_names`` (:func:`cad_part_names`) makes a row naming no part of the
+    CAD graph at all (a misspelt or stale name) a ``ConfigError``.  A row
+    naming a part of the graph that this model does not hold (excluded,
+    dropped by a variant) is skipped either way: that part's joints are
+    what removing it removes."""
     out = []
     aliases = legacy_link_aliases(comps) if joints_cfg else {}
     for j in joints_cfg or []:
@@ -1357,7 +1371,17 @@ def resolve_directed(comps, joints_cfg, adjacency=None, row_index=None):
         if np_ and nc and np_ == nc:
             continue
         if not (np_ and nc):
-            print(f"      WARN: joint config '{pa}->{ca}' did not match links")
+            unknown = [r for r, n in ((pa, np_), (ca, nc))
+                       if not n and cad_names is not None
+                       and not _names_cad_part(r, cad_names)]
+            if unknown:
+                raise _config_error(
+                    f"joint config row '{pa}->{ca}' names "
+                    + " and ".join(repr(r) for r in unknown)
+                    + ", which is no part of the assembly -- fix or remove "
+                    "the row")
+            print(f"      joint config row '{pa}->{ca}': a part it names is "
+                  "not in this model; skipped")
             continue
         out.append({"name": j.get("name"),
                     "row": (row_index or {}).get(id(j)),
@@ -1389,7 +1413,7 @@ def _substring_links(comps, ref):
             if ref in c.link_name or ref in str(c.name)]
 
 
-def resolve_ports(comps, ports_cfg, index=None):
+def resolve_ports(comps, ports_cfg, index=None, cad_names=None):
     """Config ``ports`` -> ``list[Port]`` (robot-compiler output connectors).
 
     Each entry: ``parent`` = the tip link the port hangs off, resolved
@@ -1401,7 +1425,9 @@ def resolve_ports(comps, ports_cfg, index=None):
 
     A ``parent`` naming no link at all, but contained in a link's name, is
     still accepted for now -- the old rule -- with a warning naming the link
-    to write instead.  One naming several links is skipped.
+    to write instead.  One naming several links, or none, is a
+    ``ConfigError``; with ``cad_names`` (:func:`cad_part_names`), one naming
+    a part of the CAD graph this model does not hold (excluded) is skipped.
 
     Parameters
     ----------
@@ -1409,6 +1435,7 @@ def resolve_ports(comps, ports_cfg, index=None):
     ports_cfg : list of dict or None
     index : LinkIndex, optional
         Default: an index of ``comps`` (no URDF names).
+    cad_names : set of str, optional
 
     Returns
     -------
@@ -1425,6 +1452,7 @@ def resolve_ports(comps, ports_cfg, index=None):
     for i, p in enumerate(ports_cfg):
         ref = p.get("parent") or p.get("link")
         parent_link = None
+        why = "names no link of the model"
         if ref:
             match = index.match(ref)
             if match.key in keys:
@@ -1443,11 +1471,17 @@ def resolve_ports(comps, ports_cfg, index=None):
                           f"'{parent_link}' (a partial name will stop "
                           "matching in a later release)")
             else:
-                print(f"      WARN: ports: {match.note}")
+                why = match.note
         if parent_link is None:
-            print(f"      WARN: port parent '{ref}' did not match a link; "
-                  f"skipping port")
-            continue
+            if (ref and why == "names no link of the model"
+                    and cad_names is not None
+                    and _names_cad_part(ref, cad_names)):
+                print(f"      ports: parent '{ref}' is not in this model; "
+                      "port skipped")
+                continue
+            raise _config_error(
+                f"ports: parent '{ref}': {why} -- fix the port's parent in "
+                "the joint config")
         name = p.get("name") or ("dummy_link" if i == 0 else f"dummy_link{i + 1}")
         out.append(Port(name=name, parent_link=parent_link,
                         xyz=list(p.get("xyz", [0.0, 0.0, 0.0])),
@@ -1581,16 +1615,15 @@ def coordinate_system_ports(graph, comps, joints, anchors, base,
             # `select` is what a list of names means; the word alone names no
             # frame, and guessing `auto` or `off` would make frames the config
             # did not ask for, or drop the ones it meant to keep
-            from .jointcfg import ConfigError
-            raise ConfigError(
+            raise _config_error(
                 "coordinate_system_links: 'select' needs the names of the "
                 "coordinate systems to keep -- write them as a list "
                 "(coordinate_system_links: [<CoordSys name>, ...]), or use "
                 "auto, all or off")
         if mode not in ("auto", "all", "off"):
-            print(f"      WARN: coordinate_system_links={mode!r} is unknown; "
-                  f"using 'auto'")
-            mode = "auto"
+            raise _config_error(
+                f"coordinate_system_links: {mode!r} is not one of auto, "
+                "all, off or a list of coordinate system names")
     if mode == "off":
         return []
     consumed = {str(c) for c in (consumed or ())}
@@ -1669,11 +1702,12 @@ def coordinate_system_ports(graph, comps, joints, anchors, base,
     if mode == "select":
         unknown = sorted(wanted - {cs.name for _owner, cs, _w in todo})
         if unknown:
-            print(f"      !!! WARN: coordinate_system_links names "
-                  f"{len(unknown)} coordinate system(s) the assembly does "
-                  f"not have, so no frame link is made for them: "
-                  + ", ".join(repr(n) for n in unknown)
-                  + " -- fix the name in the joint config")
+            known = sorted({cs.name for _owner, cs, _w in todo})
+            raise _config_error(
+                f"coordinate_system_links names {len(unknown)} coordinate "
+                f"system(s) the assembly does not have: "
+                + ", ".join(repr(n) for n in unknown)
+                + f" (it has {known}) -- fix the name in the joint config")
 
     # a frame name repeated across instances (or documents) is disambiguated by
     # its link, so every dummy_link keeps a name that says where it sits
@@ -2372,8 +2406,9 @@ def choose_base(comps, ground, base_hint=None, adjacency=None):
             for c in comps:
                 if c.name == collapsed:
                     return c
-        print(f"      WARN: base hint '{base_hint}' matched nothing; "
-              f"falling back to auto")
+        raise _config_error(
+            f"base '{base_hint}' names no part of the model -- fix the "
+            "base in the joint config (or --base)")
 
     deg = {c.name: 0 for c in comps}
     for key in (adjacency or ()):
@@ -4332,6 +4367,40 @@ def _config_parent_map(comps, adjacency, base, directed):
     return _config_tree(comps, adjacency, base, directed, chain or ())
 
 
+def cad_part_names(graph):
+    """Every name a joint config may use for a part of ``graph``: the
+    component names at every depth and their URDF link-name forms,
+    lower-cased."""
+    names = set()
+    for c in graph.components or []:
+        names.update((c.name, getattr(c, "link_name", "") or ""))
+    for sub in (getattr(graph, "subassemblies", None) or {}).values():
+        for c in sub.components or []:
+            names.update((c.name, getattr(c, "link_name", "") or ""))
+    names.update(getattr(graph, "deep_worlds", None) or {})
+    names.update(getattr(graph, "hidden", None) or [])
+    out = set()
+    for n in names:
+        if n:
+            out.update((str(n).lower(), safe_name(n).lower()))
+    return out
+
+
+def _names_cad_part(ref, cad_names):
+    """Whether config reference ``ref`` names a part in ``cad_names``, by the
+    rule rows resolve by (exact, then a part of the name)."""
+    r = str(ref).lower()
+    rs = safe_name(ref).lower()
+    return any(r in n or rs in n for n in cad_names)
+
+
+def _config_error(message):
+    """The ``ConfigError`` for a joint config setting the build cannot apply
+    as written: it stops the build instead of being skipped with a warning
+    (:mod:`sw2robot.exporter.report` holds what the build decides itself)."""
+    return _ConfigError(message)
+
+
 def _quiet(*_args, **_kwargs):
     """A ``print`` that says nothing (a probe build's notes)."""
 
@@ -4403,8 +4472,11 @@ def _config_tree(comps, adjacency, base, directed, chain, say=print,
         if child == top:
             # turned toward the top (_rows_toward_base), a row still into
             # it closes a loop of rows
-            say(f"      WARN: joint config '{parent}->{child}' closes a "
-                f"cycle ({child} is the root of the rows); skipped")
+            if say is not _quiet:
+                _report.note(
+                    "corrected",
+                    f"joint config '{parent}->{child}' closes a cycle "
+                    f"({child} is the root of the rows); skipped")
             continue
         # a row turned around to reach the base (_rows_toward_base): its
         # child as written, through whose origin a default axis runs
@@ -4413,9 +4485,12 @@ def _config_tree(comps, adjacency, base, directed, chain, say=print,
             # two entries that resolve to opposite directions between the
             # same components -- e.g. both ends of a sub-assembly kept whole
             # -- would make the parent pointers loop; the first one stands
-            say(f"      WARN: joint config '{parent}->{child}' closes a "
-                  f"cycle ({child} is already an ancestor of {parent}); "
-                  "skipped")
+            if say is not _quiet:
+                _report.note(
+                    "corrected",
+                    f"joint config '{parent}->{child}' closes a cycle "
+                    f"({child} is already an ancestor of {parent}); "
+                    "skipped")
             continue
         jtype = d.get("type", "fixed")
         rec = adjacency.get(frozenset((child, parent)), {})
@@ -6914,8 +6989,9 @@ def apply_link_overrides(comps, config, warn=True, index=None):
         if not raw:
             return {}
         if not isinstance(raw, dict):
-            warn_(f"      WARN: {name}: expected a mapping of link to value")
-            return {}
+            raise _config_error(
+                f"{name}: expected a mapping of link to value, got "
+                f"{type(raw).__name__}")
         return {key: value for key, value
                 in index.resolve_map(raw, name, report=report).items()
                 if key in by_ln}
@@ -6925,8 +7001,8 @@ def apply_link_overrides(comps, config, warn=True, index=None):
         if not raw:
             return []
         if not isinstance(raw, (list, tuple)):
-            warn_(f"      WARN: {name}: expected a list of links")
-            return []
+            raise _config_error(
+                f"{name}: expected a list of links, got {type(raw).__name__}")
         return [key for key in index.resolve_keys(raw, name, report=report)
                 if key in by_ln]
 
@@ -6955,11 +7031,10 @@ def apply_link_overrides(comps, config, warn=True, index=None):
         try:
             m = float(v)
         except (TypeError, ValueError):
-            warn_(f"      WARN: masses: '{key}' -> {v!r} is not a number")
-            continue
+            raise _config_error(
+                f"masses: '{key}' -> {v!r} is not a number") from None
         if not (m > 0):
-            warn_(f"      WARN: masses: '{key}' -> {m} is not positive")
-            continue
+            raise _config_error(f"masses: '{key}' -> {m} is not positive")
         c.mass_target = m
         c.density_override = False   # mass wins over any density override
 
@@ -7036,10 +7111,13 @@ def resolve_mimic_masters(joints, joint_names=None, index=None):
             if target is not None and target.jtype not in _MOVABLE_TYPES:
                 # a variant drops a mimic of a joint it freezes the same way
                 # (variant.variant_model); the editor refuses such a master
-                print(f"      !!! WARN: joint '{j.name}' mimics '{master}', "
+                _report.note(
+                    "corrected",
+                    f"joint '{j.name}' mimics '{master}', "
                       f"which is a {target.jtype} joint and never moves; "
                       f"its <mimic> is dropped -- name a moving joint in "
-                      f"the mimic's `joint:` in the joint config")
+                      f"the mimic's `joint:` in the joint config",
+                    subject=j.name)
                 j.mimic = None
             continue
         dangling.append((j.name, master))
@@ -7093,7 +7171,9 @@ def _drop_mimic_cycles(joints):
         done.update(path)
     for ring in rings:
         loop = " -> ".join([*ring, ring[0]])
-        print(f"      !!! WARN: mimic masters form a cycle ({loop}); no joint "
+        _report.note(
+            "corrected",
+            f"mimic masters form a cycle ({loop}); no joint "
               f"on it moves on its own, so the <mimic> of "
               f"{', '.join(repr(r) for r in ring)} is dropped -- name a "
               f"joint off the cycle in the mimic's `joint:` in the joint "
@@ -7145,8 +7225,9 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
     # embedded config stayed applied.
     sw2_mode = {"false": "off", "true": "auto"}.get(sw2_mode, sw2_mode)
     if sw2_mode not in ("auto", "off", "require", "sw2urdf_compat"):
-        print(f"      WARN: sw2urdf_config={sw2_mode!r} is unknown; using 'auto'")
-        sw2_mode = "auto"
+        raise _config_error(
+            f"sw2urdf_config: {sw2_mode!r} is not one of auto, off, require, "
+            "sw2urdf_compat")
     # 'sw2urdf_compat' migrates the add-in's OWN output: it only has meaning
     # payload route (the other routes reconstruct from geometry and have no
     # authored sign or inertial to copy), so it implies 'require'.
@@ -7327,8 +7408,8 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
     # YAML reads a bare `off:` as the boolean False
     ra_mode = {"false": "off", "true": "auto"}.get(ra_mode, ra_mode)
     if ra_mode not in ("auto", "off"):
-        print(f"      WARN: reference_axes={ra_mode!r} is unknown; using 'auto'")
-        ra_mode = "auto"
+        raise _config_error(
+            f"reference_axes: {ra_mode!r} is not one of auto, off")
     if ra_mode != "off" and sw2cfg is None:
         apply_reference_axis_overrides(
             comps, adjacency, graph.reference_axes,
@@ -7348,7 +7429,9 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
                 adjacency[key]["force_fixed"] = True
                 print(f"      force_fixed: {pair[0]} -- {pair[1]}")
             else:
-                print(f"      WARN: force_fixed edge not found: {pair}")
+                raise _config_error(
+                    f"force_fixed: {pair} is no mated pair of parts of the "
+                    "model -- fix or remove the entry")
 
     directed = None
     root_rpy = None
@@ -7364,7 +7447,8 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
         base_hint = base_hint or config.get("base")
         if sw2cfg is None:
             directed = resolve_directed(comps, user_rows, adjacency,
-                                        row_index=row_index)
+                                        row_index=row_index,
+                                        cad_names=cad_part_names(graph))
         root_rpy = config.get("root_rpy")
         if "root_link_name" in config:
             # falsy -> keep the component's own link name (no rename)
@@ -7385,9 +7469,9 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
         sw2_directed = sw2_directed + _sw2urdf_rigid_members(
             comps, sw2cfg, sw2_directed, sw2_bound)
         if config:
-            directed = claimed + resolve_directed(comps, user_rows,
-                                                  adjacency,
-                                                  row_index=row_index)
+            directed = claimed + resolve_directed(
+                comps, user_rows, adjacency, row_index=row_index,
+                cad_names=cad_part_names(graph))
         # component-less config links become ports (empty dummy links); their
         # pose is the authored frame expressed in the parent link's anchor
         for fl in sw2cfg.get("frame_links") or []:
@@ -7446,7 +7530,8 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
     if config:
         # the config's ports come before the SW2URDF frame links
         ports = resolve_ports(comps, config.get("ports"),
-                              index=link_index) + ports
+                              index=link_index,
+                              cad_names=cad_part_names(graph)) + ports
     closures_out = []
     # authored link frames (CoordSys) -> anchors, so the URDF comes out in
     # the frames the SW2URDF config declares
@@ -7519,7 +7604,10 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
                 why = ("it is the base link" if c.link_name == base.link_name
                        else f"its joint is '{parent_jtype.get(c.link_name)}', "
                             f"not fixed")
-                print(f"      WARN: mass_only ignored for '{c.link_name}': {why}")
+                _report.note(
+                    "corrected",
+                    f"mass_only ignored for '{c.link_name}': {why}",
+                    subject=c.link_name)
                 c.mass_only = False
 
     name2link = {c.name: c.link_name for c in comps}
