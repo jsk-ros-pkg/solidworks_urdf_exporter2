@@ -101,15 +101,22 @@ def _own_parts(model):
                   if not model.names[k].startswith(MIRROR_PREFIX))
 
 
-@pytest.fixture(scope="module", params=EXAMPLES, ids=lambda p: p.name)
+@pytest.fixture(scope="module",
+                params=[(ex, m) for ex in EXAMPLES for m in (False, True)],
+                ids=lambda p: f"{p[0].name}-{'mirrored' if p[1] else 'plain'}")
 def decorated(request, tmp_path_factory):
-    """The example built, given a mirrored limb through the editor, then a
-    port and a box on every link: the package."""
-    ex = request.param
+    """The example built, given (``-mirrored``) a mirrored limb through the
+    editor, then a port and a box on every link: the package.
+
+    Both forms are kept: with a mirrored limb, Make root is refused on most
+    links (the copy's plane cannot follow), which would hide what Make root
+    does to the rows, collision shapes and ports."""
+    ex, mirror = request.param
     pkg = tmp_path_factory.mktemp(ex.name) / ex.name
     _copy_example(ex, pkg)
     _build(pkg)
-    _mirror_one_limb(pkg)
+    if mirror:
+        _mirror_one_limb(pkg)
     _decorate(pkg, np.random.default_rng(SEED))
     return pkg
 
@@ -287,14 +294,15 @@ def test_make_root_keeps_everything_on_its_part_every_link(decorated,
     _check(decorated, tmp_path, _candidates(decorated, every=True))
 
 
-def test_the_setup_puts_ports_and_boxes_on_parts(decorated):
-    """The setup works: every link with a part has a port, the mirrored
-    limb is there, and a box shape is in the URDF."""
+def test_the_setup_puts_ports_and_boxes_on_parts(decorated, request):
+    """The setup works: every link with a part has a port, a box shape is
+    in the URDF, and the ``-mirrored`` form has its mirrored limb."""
     model = _served(decorated)
     ports = [n for n in model.names.values() if n.startswith(PORT_PREFIX)]
     assert len(ports) == len(_own_parts(model))
-    assert any(BOX_NAME in str(sig) or sig[0] == "box"
+    assert any(sig[0] == "box"
                for shapes in _collisions(_urdf_path(decorated)).values()
                for sig, _m in shapes)
-    if model.movable():
-        assert any(n.startswith(MIRROR_PREFIX) for n in model.names.values())
+    generated = any(n.startswith(MIRROR_PREFIX) for n in model.names.values())
+    mirrored = request.node.callspec.id.endswith("mirrored")
+    assert generated == (mirrored and bool(model.movable()))
