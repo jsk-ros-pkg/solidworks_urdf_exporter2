@@ -357,6 +357,8 @@ class Generated:
     link_names: dict = field(default_factory=dict)   # key -> name added
     joint_names: dict = field(default_factory=dict)  # child key -> name
     mimic: tuple | None = None       # (follower, master, multiplier, offset)
+    # a second mimic whose master is the first one's follower, or None
+    mimic_chain: tuple | None = None
     mirror: dict | None = None       # the mirror_limbs entry added
     frame: object = None             # 4x4 new root in the old, or None
     world: object = None             # the world_link: value, or None
@@ -425,6 +427,36 @@ def add_rename(cfg, base, rng, tag):
             new_joints[k] = f"{tag}_joint{i}"
             joint_names[base.joints[k].name] = new_joints[k]
     return new_links, new_joints
+
+
+def add_mimic_chain(cfg, base, rng, first):
+    """Make a second movable row follow the follower of ``first``: a mimic
+    whose master is a mimic.  Allowed: the editor takes any movable master
+    (editor/core.py ``set_mimic``), and the URDF names each follower's own
+    master.  The first mimic's master is left out (that would be a cycle).
+
+    Returns
+    -------
+    tuple or None
+        ``(follower child key, master child key, multiplier, offset)``.
+    """
+    f1, m1 = first[0], first[1]
+    rows = {str(r.get("child")): r for r in _rows(cfg)
+            if r.get("type") in MOVABLE and not r.get("mimic")}
+
+    def kind(k):
+        return "prismatic" if base.joints[k].type == "prismatic" else "rotary"
+
+    pool = [k for k in rows if k in base.joints and k not in (f1, m1)
+            and base.joints[k].type in MOVABLE and kind(k) == kind(f1)]
+    if not pool:
+        return None
+    f = pool[int(rng.integers(len(pool)))]
+    mult = float(rng.choice([1.0, -1.0, 0.5]))
+    off = float(rng.choice([0.0, 0.05]))
+    rows[f]["mimic"] = {"joint": joint_id(base, f1), "multiplier": mult,
+                        "offset": off}
+    return f, f1, mult, off
 
 
 def add_mimic(cfg, base, rng):
@@ -713,6 +745,10 @@ def generate(cfg, base, seed, features=None, coordinate_systems=None,
         if feature == "mimic":
             gen.mimic = add_mimic(gen.cfg, base, rng)
             gen.notes.append(f"mimic {gen.mimic}")
+            if gen.mimic is not None and rng.random() < 0.5:
+                gen.mimic_chain = add_mimic_chain(gen.cfg, base, rng,
+                                                  gen.mimic)
+                gen.notes.append(f"mimic chain {gen.mimic_chain}")
         elif feature == "mirror":
             gen.mirror = add_mirror(gen.cfg, base, rng, tag + "m")
             gen.notes.append(f"mirror {gen.mirror}")

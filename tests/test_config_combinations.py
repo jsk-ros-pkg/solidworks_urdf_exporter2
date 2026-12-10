@@ -255,13 +255,20 @@ def test_variant_collapsing_nothing_is_the_normal_build(example, seed):
 
 
 def _mimic_problems(gen, a):
-    follower, master, mult, off = gen.mimic
-    got = a.joints[follower].mimic
-    want = (master, mult, off)
-    if got is None or got[0] != master or not G._close(got[1:], want[1:],
-                                                       ATOL):
-        return [f"joint into {follower!r} mimics {got}, not {want}"]
-    return []
+    """Each generated mimic -- a chain's second link included, whose master
+    is itself a mimic -- names its own master with its own multiplier and
+    offset in the URDF."""
+    out = []
+    for mimic in (gen.mimic, gen.mimic_chain):
+        if mimic is None:
+            continue
+        follower, master, mult, off = mimic
+        got = a.joints[follower].mimic
+        want = (master, mult, off)
+        if got is None or got[0] != master or not G._close(
+                got[1:], want[1:], ATOL):
+            out.append(f"joint into {follower!r} mimics {got}, not {want}")
+    return out
 
 
 def _mirror_problems(gen, a, rng):
