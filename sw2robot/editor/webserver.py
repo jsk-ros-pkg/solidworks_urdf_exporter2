@@ -6999,21 +6999,20 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 # reverse-map the on-screen (display) name so resolve_ports'
                 # _match_component finds the tip link
                 comp = package_names(txt, cls.pkg_dir).link_keys.get(link, link)
-                if _cad_mode(cls.pkg_dir) and os.path.exists(
-                        os.path.join(cls.pkg_dir, "graph.json")):
-                    try:
-                        parts = _model_parts(cls.pkg_dir, txt)
-                    except ValueError as e:
-                        return self._send_json({"error": str(e)}, 400)
-                    if comp not in parts:
-                        # the build resolves a port's parent among the
-                        # model's links (parts and mirror_limbs copies);
-                        # another port or a CAD frame is not one, and the
-                        # port would be skipped
-                        return self._send_json(
-                            {"error": f"'{link}' is a port or a frame, not a "
-                                      f"link of the assembly; add the port "
-                                      f"on the link it hangs from"}, 400)
+                # the build resolves a port's parent among the model's links
+                # before it adds the ports, so a port on another port would
+                # be skipped (its link is the entry's `name`, by default
+                # dummy_link, dummy_link2 ...)
+                ports = [p if isinstance(p, dict) else {}
+                         for p in (doc.data or {}).get("ports") or []]
+                port_links = {str(p.get("name") or (
+                    "dummy_link" if i == 0 else f"dummy_link{i + 1}"))
+                    for i, p in enumerate(ports)}
+                if link in port_links or comp in port_links:
+                    return self._send_json(
+                        {"error": f"'{link}' is a port, not a link of the "
+                                  f"assembly; add the port on the link it "
+                                  f"hangs from"}, 400)
                 import math
 
                 def _vec3(v, default):

@@ -31,7 +31,7 @@ def test_add_port_refuses_a_port_parent(tmp_path):
         code, reply = _post(base, "/api/add_port", {"link": "tool_a",
                                                     "name": "tool_b"})
         assert code == 400, reply
-        assert "port or a frame" in reply["error"]
+        assert "is a port" in reply["error"]
         assert yml.read_bytes() == text
         # a port on a part is added as before
         leaf = model.names[model.movable()[0].child]
