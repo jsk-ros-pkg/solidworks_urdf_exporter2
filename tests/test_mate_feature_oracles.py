@@ -40,6 +40,10 @@ from mate_features import (
 )
 from mate_graphs import build, check_inertia, check_urdf, generate
 
+# a check over generated inputs: the Linux pytest job runs it; the macOS
+# and Windows jobs leave it out to stay within their time limits
+pytestmark = pytest.mark.generated
+
 N_FAST = 40
 N_SLOW = 260
 

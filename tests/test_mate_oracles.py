@@ -40,6 +40,10 @@ from mate_graphs import (
     reorigin,
 )
 
+# a check over generated inputs: the Linux pytest job runs it; the macOS
+# and Windows jobs leave it out to stay within their time limits
+pytestmark = pytest.mark.generated
+
 N_FAST = 200
 N_SLOW = 1000
 

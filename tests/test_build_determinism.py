@@ -18,6 +18,10 @@ import sys
 
 import pytest
 
+# a check over generated inputs: the Linux pytest job runs it; the macOS
+# and Windows jobs leave it out to stay within their time limits
+pytestmark = pytest.mark.generated
+
 HASH_SEEDS = ("0", "1", "2")
 TESTS = os.path.dirname(os.path.abspath(__file__))
 
