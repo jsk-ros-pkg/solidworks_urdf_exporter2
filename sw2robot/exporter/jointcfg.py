@@ -217,10 +217,14 @@ def write_template(model, path):
         if m and m.get("joint"):
             lines.append("    mimic:")
             lines.append(f"      joint: {m['joint']}")
-            lines.append(f"      multiplier: {float(m.get('multiplier', 1.0)):g}")
-            lines.append(f"      offset: {float(m.get('offset', 0.0)):g}")
+            # ``+ 0.0`` writes a zero as 0 whatever its sign: a mimic of a
+            # row read the other way round is negated, and -0.0 would make
+            # the same coupling print differently from one build to another
+            lines.append("      multiplier: "
+                         f"{float(m.get('multiplier', 1.0)) + 0.0:g}")
+            lines.append(f"      offset: {float(m.get('offset', 0.0)) + 0.0:g}")
             if m.get("poly"):
-                poly = ", ".join(repr(float(x)) for x in m["poly"])
+                poly = ", ".join(repr(float(x) + 0.0) for x in m["poly"])
                 lines.append(f"      poly: [{poly}]")
         # round-trip optional joint physics so editor / hand edits survive a
         # rebuild and a re-extract (the editor rebuilds from this config, which
