@@ -10,6 +10,8 @@ baseline model holds:
 * ``mirror``: a ``mirror_limbs:`` entry for one limb (``prefix:`` names);
 * ``settings``: per-link ``masses:`` / ``densities:`` / ``frame_only:``,
   on extracted links and on links a mirrored limb generates;
+* ``world``: ``world_link:`` -- true, or the name of a CAD coordinate
+  system of the top assembly (:func:`add_coordinate_systems` puts some in);
 * ``frame``: ``up_axis:`` / ``root_rpy:`` / ``root_xyz:`` / ``root_z_offset:``;
 * ``shuffle``: the same settings in another order (rows and mapping keys).
 
@@ -38,7 +40,8 @@ ROOT = Path(__file__).resolve().parents[1]
 EXAMPLES = sorted(p.parent for p in ROOT.glob("examples/*/*.joints.yaml")
                   if (p.parent / "graph.json").is_file())
 MOVABLE = ("revolute", "prismatic", "continuous")
-FEATURES = ("rename", "mimic", "mirror", "settings", "frame", "shuffle")
+FEATURES = ("rename", "mimic", "mirror", "settings", "world", "frame",
+            "shuffle")
 _KEY = re.compile(r'sw2robot key="([^"]*)"')
 
 
@@ -324,6 +327,7 @@ class Generated:
     mimic: tuple | None = None       # (follower, master, multiplier, offset)
     mirror: dict | None = None       # the mirror_limbs entry added
     frame: object = None             # 4x4 new root in the old, or None
+    world: object = None             # the world_link: value, or None
     masses: dict = field(default_factory=dict)       # link name -> kg
     frame_only: list = field(default_factory=list)   # link names
     notes: list = field(default_factory=list)
@@ -503,12 +507,18 @@ def add_mirror(cfg, base, rng, tag, plane=None):
     return {"spec": spec, "links": links, "joints": joints}
 
 
-def add_settings(cfg, base, rng, mirror=None):
+def add_settings(cfg, base, rng, mirror=None, allowed=None):
     """Per-link ``masses:``, ``densities:`` and ``frame_only:`` on a few
     distinct non-root links, named by key; links a ``mirror`` limb
     generates are candidates too, by their generated name (a per-link key
     reaches a generated link: model.apply_link_overrides runs again on
     them).
+
+    A link with a ``collision:`` entry is not made frame-only (the build
+    refuses the pair, collision.py), and with ``allowed`` (the links of a
+    variant's expanded model) only those links and their mirrored copies
+    are picked: a setting on a link the variant does not have stops the
+    variant build (variant.py).
 
     Returns
     -------
@@ -518,12 +528,19 @@ def add_settings(cfg, base, rng, mirror=None):
     """
     names = cfg.get("link_names") or {}
     pool = [k for k in base.links if k != base.root and not k.startswith("<")
-            and base.links[k].inertial is not None]
+            and base.links[k].inertial is not None
+            and (allowed is None or k in allowed)]
     if mirror:
-        pool += sorted(mirror["links"].values())
+        pool += sorted(n for k, n in mirror["links"].items()
+                       if allowed is None or k in allowed)
+    collision = {str(k) for k in (cfg.get("collision") or {})}
     picks = [str(k) for k in rng.permutation(pool)[:3]]
+    kinds = list(rng.permutation(["mass", "density", "frame"]))
     masses, frame_only = {}, []
-    for k, what in zip(picks, rng.permutation(["mass", "density", "frame"])):
+    for k, what in zip(picks, kinds):
+        if what == "frame" and (k in collision
+                                or str(names.get(k, "")) in collision):
+            what = "mass"
         shown = str(names.get(k) or (base.links[k].name if k in base.links
                                      else k))
         if what == "mass":
@@ -601,7 +618,8 @@ def shuffle(cfg, rng):
     return out
 
 
-def generate(cfg, base, seed, features=None):
+def generate(cfg, base, seed, features=None, coordinate_systems=None,
+             allowed_links=None):
     """A joints.yaml combining features on top of ``cfg``.
 
     Parameters
@@ -613,6 +631,12 @@ def generate(cfg, base, seed, features=None):
     seed : int
     features : sequence of str, optional
         Which of :data:`FEATURES` to use; default a random non-empty subset.
+    coordinate_systems : list of str, optional
+        Names of the top assembly's CAD coordinate systems, for
+        ``world_link:``.
+    allowed_links : set of str, optional
+        The only links per-link settings may name (see
+        :func:`add_settings`).
 
     Returns
     -------
@@ -644,11 +668,17 @@ def generate(cfg, base, seed, features=None):
             gen.mirror = add_mirror(gen.cfg, base, rng, tag + "m")
             gen.notes.append(f"mirror {gen.mirror}")
         elif feature == "settings":
-            gen.masses, gen.frame_only = add_settings(gen.cfg, base, rng,
-                                                      gen.mirror)
+            gen.masses, gen.frame_only = add_settings(
+                gen.cfg, base, rng, gen.mirror, allowed=allowed_links)
             gen.notes.append(f"masses {gen.masses} frame_only "
                              f"{gen.frame_only} densities "
                              f"{gen.cfg.get('densities')}")
+        elif feature == "world":
+            names = coordinate_systems or []
+            gen.world = (str(rng.choice(names))
+                         if names and rng.random() < 0.5 else True)
+            gen.cfg["world_link"] = gen.world
+            gen.notes.append(f"world_link {gen.world!r}")
         elif feature == "frame":
             gen.frame = add_frame(gen.cfg, rng)
             gen.notes.append("frame " + ", ".join(
@@ -664,6 +694,40 @@ def generate(cfg, base, seed, features=None):
             gen.cfg = shuffle(gen.cfg, rng)
             gen.notes.append("shuffled")
     return gen
+
+
+# ------------------------------------------------------- CAD coordinates
+COORDINATE_SYSTEMS = {
+    "cs_floor": ((0.03, -0.12, 0.02), (0.0, 0.0, 0.7)),
+    "cs_tool": ((-0.05, 0.04, 0.11), (0.4, -1.1, 2.0)),
+}
+
+
+def add_coordinate_systems(pkg):
+    """Put :data:`COORDINATE_SYSTEMS` into ``pkg``'s graph.json as named
+    coordinate systems of the top assembly (none of the examples has one).
+
+    The build turns each into a frame-only link on the part it sits on
+    (``coordinate_system_links:`` defaults to auto, model.py), and
+    ``world_link:`` can name one.
+
+    Returns
+    -------
+    dict
+        Name -> 4x4 assembly-from-frame.
+    """
+    import json
+
+    path = pkg / "graph.json"
+    graph = json.loads(path.read_text(encoding="utf-8"))
+    out = {name: origin_matrix(xyz, rpy)
+           for name, (xyz, rpy) in COORDINATE_SYSTEMS.items()}
+    graph["coordinate_systems"] = [
+        {"name": name, "document_from_frame": [float(v)
+                                               for v in T.reshape(-1)]}
+        for name, T in out.items()]
+    path.write_text(json.dumps(graph), encoding="utf-8")
+    return out
 
 
 # ------------------------------------------------------------- root frame

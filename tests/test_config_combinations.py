@@ -28,6 +28,9 @@ as well.  The checks hold for every combination:
 * The root frame keys move the whole robot rigidly: every visual,
   collision and inertial is where it was, seen from the new root frame
   (model._finalize_tree composes them onto the base part's frame).
+* A ``world_link:`` root keeps every part, and every CAD coordinate
+  system's frame-only link, where the CAD puts it, whatever the root frame
+  keys say (urdf_writer._world_link_xml docstring).
 * Every build passes urdfdom's ``check_urdf``, when installed.
 
 A failure prints the example, the seed, the smallest set of features that
@@ -43,6 +46,7 @@ import dataclasses
 import json
 import shutil
 import subprocess
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -61,14 +65,30 @@ _ROOT_KEYS = ("up_axis", "root_rpy", "root_xyz", "root_z_offset")
 
 @pytest.fixture(scope="module", params=G.EXAMPLES, ids=lambda p: p.name)
 def example(request, tmp_path_factory):
-    """``(pkg, cfg, baseline, has_subassemblies)`` of one example."""
+    """One example, copied and built with its own joints.yaml.
+
+    Its graph.json gets the named coordinate systems of
+    ``configgen.COORDINATE_SYSTEMS`` (for ``world_link:``; the build makes
+    each a frame-only link).  ``expanded`` is the link keys of the expanded
+    model a variant is built from, None without ``variants:``.
+    """
     ex = request.param
     pkg = tmp_path_factory.mktemp(ex.name) / ex.name
     G.copy_example(ex, pkg)
+    frames = G.add_coordinate_systems(pkg)
     cfg = G.load(ex / f"{ex.name}.joints.yaml")
     urdf, _log = G.build(pkg, cfg, name="baseline")
     graph = json.loads((ex / "graph.json").read_text(encoding="utf-8"))
-    return pkg, cfg, G.canonical(urdf), bool(graph.get("subassemblies"))
+    expanded = None
+    if cfg.get("variants"):
+        probe = copy.deepcopy(cfg)
+        probe["variants"]["probe_expand"] = {"default": "expand"}
+        urdf_x, _log = G.build(pkg, probe, variant="probe_expand",
+                               name="expanded")
+        expanded = set(G.canonical(urdf_x).links)
+    return SimpleNamespace(pkg=pkg, cfg=cfg, baseline=G.canonical(urdf),
+                           subassemblies=bool(graph.get("subassemblies")),
+                           frames=frames, expanded=expanded)
 
 
 def _variant(cfg, rng):
@@ -108,10 +128,10 @@ def _check(what, example, seed, features, problems_of, variant=None):
     ``problems_of(gen)`` lists what is wrong with the build of the
     :class:`configgen.Generated` ``gen``.
     """
-    pkg, cfg, baseline, _subs = example
-
     def make(fs):
-        return G.generate(cfg, baseline, seed, features=fs)
+        return G.generate(example.cfg, example.baseline, seed, features=fs,
+                          coordinate_systems=sorted(example.frames),
+                          allowed_links=example.expanded if variant else None)
 
     problems = _problems(problems_of, make(features))
     if not problems:
@@ -119,7 +139,7 @@ def _check(what, example, seed, features, problems_of, variant=None):
     small = G.shrink(features, lambda fs: bool(_problems(problems_of,
                                                          make(fs))))
     gen = make(small)
-    pytest.fail(_report(what, pkg.name, seed, gen,
+    pytest.fail(_report(what, example.pkg.name, seed, gen,
                         _problems(problems_of, gen) or problems, variant))
 
 
@@ -130,7 +150,7 @@ def _features(seed, pool, p=0.5):
 
 # ----------------------------------------------------------------- oracles
 def test_renames_only_rename(example, seed):
-    pkg, cfg, _baseline, _subs = example
+    pkg, cfg = example.pkg, example.cfg
     features, rng = _features(seed, ("mimic", "mirror", "settings",
                                             "frame"))
     variant = _variant(cfg, rng)
@@ -153,7 +173,7 @@ def test_renames_only_rename(example, seed):
 
 
 def test_order_does_not_matter(example, seed):
-    pkg, cfg, _baseline, _subs = example
+    pkg, cfg = example.pkg, example.cfg
     features, rng = _features(seed, ("rename", "mimic", "mirror", "settings", "frame"))
     variant = _variant(cfg, rng)
 
@@ -168,7 +188,7 @@ def test_order_does_not_matter(example, seed):
 
 
 def test_aliases_resolve_alike(example, seed):
-    pkg, cfg, _baseline, _subs = example
+    pkg, cfg = example.pkg, example.cfg
     features, rng = _features(seed, ("mimic", "mirror", "settings", "frame"))
     features = ["rename", *features]
     variant = _variant(cfg, rng)
@@ -186,7 +206,7 @@ def test_aliases_resolve_alike(example, seed):
 
 
 def test_variant_collapsing_nothing_is_the_normal_build(example, seed):
-    pkg, _cfg, _baseline, subs = example
+    pkg, subs = example.pkg, example.subassemblies
     if subs:
         pytest.skip("the model has CAD sub-assemblies for a variant to "
                     "collapse")
@@ -294,13 +314,23 @@ def _settings_problems(gen, a):
     visual, collision or inertial (model.apply_link_overrides)."""
     by_name = {link.name: link for link in a.links.values()}
     out = []
+    # a mirrored link is a copy of its source, per-link settings included:
+    # the copy of a frame-only link is frame-only (and frame-only wins over
+    # a target mass on one link, model.apply_link_overrides)
+    frame_only = set(gen.frame_only)
+    if gen.mirror:
+        listed = {str(r) for r in gen.cfg.get("frame_only") or []}
+        frame_only |= {n for k, n in gen.mirror["links"].items()
+                       if {k, a.links[k].name} & listed}
     for name, m in gen.masses.items():
+        if name in frame_only:
+            continue
         link = by_name.get(name)
         got = None if link is None or link.inertial is None \
             else link.inertial[1][0]
         if got is None or abs(got - m) > ATOL * max(1.0, m):
             out.append(f"link {name!r} weighs {got}, its target mass is {m}")
-    for name in gen.frame_only:
+    for name in sorted(frame_only):
         link = by_name.get(name)
         if link is None:
             out.append(f"frame-only link {name!r} is missing")
@@ -339,6 +369,82 @@ def _frame_problems(gen, a, b, rng, skip=()):
     return out
 
 
+def _up(cfg):
+    from sw2robot.exporter.model import _up_axis_matrix
+
+    return _up_axis_matrix(str(cfg.get("up_axis", "y")).lower())
+
+
+def _world_problems(gen, a, b, frames, rng, skip=()):
+    """``a`` and ``b`` share a ``world_link:``; ``b`` adds root frame keys.
+
+    The world root sits at the CAD assembly origin (turned Z-up with
+    ``up_axis: z``), or at the named coordinate system, whatever the base
+    link's frame (urdf_writer._world_link_xml: "the part, and with it the
+    whole robot, stays where the CAD puts it").  So in the world frame
+    every part is where it was, up to that Z-up turn, and each CAD
+    coordinate system's frame-only link is at ``inv(world) @ frame``.
+    """
+    named = isinstance(gen.world, str)
+    world_a = frames[gen.world] if named else _up({})
+    world_b = frames[gen.world] if named else _up(gen.cfg)
+    W = np.linalg.inv(world_b) @ world_a
+    out = []
+    for trial in range(2):
+        q = G.random_q(a, rng) if trial else {}
+        pa, pb = G.placements(a, q), G.placements(b, q)
+        for k in pa:
+            if k in skip:
+                continue
+            for what in ("visuals", "collisions"):
+                for i, (s, d) in enumerate(zip(pa[k][what], pb[k][what])):
+                    if not np.allclose(d, W @ s, atol=ATOL):
+                        out.append(f"q={q}: {what}[{i}] of {k!r} moved in "
+                                   f"the world frame")
+        if out:
+            break
+    for urdf, world in ((a, world_a), (b, world_b)):
+        T = G.poses(urdf)
+        for name, frame in frames.items():
+            key = f"<unstamped>{name}"
+            if named and name == gen.world:
+                continue          # the root itself (no second link of it)
+            if key not in T:
+                out.append(f"no link for CAD coordinate system {name!r}")
+            elif not np.allclose(T[key], np.linalg.inv(world) @ frame,
+                                 atol=ATOL):
+                out.append(f"CAD coordinate system {name!r} is not where "
+                           f"the CAD puts it in the world frame")
+    return out
+
+
+def test_world_root_keeps_the_robot_in_place(example, seed):
+    pkg = example.pkg
+    features, _rng = _features(seed, ("rename", "mimic", "mirror",
+                                      "settings"))
+    features = [*features, "world", "frame"]
+
+    def problems_of(gen):
+        if gen.world is None or gen.frame is None:
+            return []
+        plain = {k: v for k, v in gen.cfg.items() if k not in _ROOT_KEYS}
+        a, urdf_a = _build(pkg, plain, name="a")
+        b, urdf_b = _build(pkg, gen.cfg, name="b")
+        names = set(gen.mirror["links"].values()) if gen.mirror else ()
+        mirrored = {k for k, link in a.links.items() if link.name in names}
+        out = _check_urdf(urdf_a) + _check_urdf(urdf_b)
+        out += _world_problems(gen, a, b, example.frames,
+                               np.random.default_rng(seed), skip=mirrored)
+        out += [f"link {k!r} is named {b.links[k].name!r} with root frame "
+                f"keys, {a.links[k].name!r} without"
+                for k in a.links if k in b.links
+                and a.links[k].name != b.links[k].name]
+        return out
+
+    _check("a world root did not keep the robot where the CAD has it",
+           example, seed, features, problems_of)
+
+
 def _check_urdf(urdf):
     if CHECK_URDF is None:
         return []
@@ -350,7 +456,7 @@ def _check_urdf(urdf):
 
 
 def test_each_feature_reaches_the_urdf(example, seed):
-    pkg, _cfg, _baseline, _subs = example
+    pkg = example.pkg
     features, _rng = _features(seed, ("rename", "mimic", "mirror", "settings", "frame"),
                                p=0.6)
     if not set(features) & {"mimic", "mirror", "settings", "frame"}:
