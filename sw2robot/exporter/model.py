@@ -1548,7 +1548,8 @@ def coordinate_system_ports(graph, comps, joints, anchors, base,
 
     ``mode``: ``'auto'`` (default, every frame except those an SW2URDF config
     already consumed as a link anchor), ``'all'``, ``'off'``, or an explicit
-    list of coordinate-system names.  ``consumed`` is that SW2URDF anchor-name
+    list of coordinate-system names (a listed name the assembly has no frame
+    of is reported, as a misspelt mode is).  ``consumed`` is that SW2URDF anchor-name
     set.  ``anchors`` maps component name -> the 4x4 frame its URDF origins are
     expressed in (see :func:`_finalize_tree`)."""
     wanted = None
@@ -1638,6 +1639,14 @@ def coordinate_system_ports(graph, comps, joints, anchors, base,
         print(f"      WARN: {len(skipped)} coordinate system(s) hang off a "
               f"component that is not in the model; skipped: "
               + ", ".join(sorted(set(skipped))))
+    if mode == "select":
+        unknown = sorted(wanted - {cs.name for _owner, cs, _w in todo})
+        if unknown:
+            print(f"      !!! WARN: coordinate_system_links names "
+                  f"{len(unknown)} coordinate system(s) the assembly does "
+                  f"not have, so no frame link is made for them: "
+                  + ", ".join(repr(n) for n in unknown)
+                  + " -- fix the name in the joint config")
 
     # a frame name repeated across instances (or documents) is disambiguated by
     # its link, so every dummy_link keeps a name that says where it sits

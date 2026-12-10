@@ -248,6 +248,23 @@ def test_coordinate_system_links_list_selects_by_cad_name():
     assert list(_ports(model)) == ["keep"]
 
 
+def test_a_listed_name_the_assembly_does_not_have_is_named(capsys):
+    """A misspelt name in the list makes no frame link; the build says so
+    (as it does for a misspelt mode) instead of dropping the frame
+    silently."""
+    from sw2robot.exporter.model import build_model
+    comps = _parts(("base", _eye(), "base.SLDPRT"))
+    graph = _graph(comps, part_coordinate_systems={
+        "base.SLDPRT": [_frame("keep", _eye())]})
+    model = build_model(graph, config={
+        "base": "base", "coordinate_system_links": ["keep", "kepe"]})
+    assert list(_ports(model)) == ["keep"]
+    warned = [line for line in capsys.readouterr().out.splitlines()
+              if "WARN" in line and "'kepe'" in line]
+    assert warned
+    assert not any("'keep'" in line for line in warned)
+
+
 def test_frames_an_sw2urdf_config_already_uses_as_link_anchors_are_skipped():
     """`auto` (the default) must not duplicate the add-in's per-link frames as
     dummy links -- those already ARE the link origins.  `all` emits them
