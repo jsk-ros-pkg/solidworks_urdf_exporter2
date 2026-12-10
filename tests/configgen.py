@@ -808,10 +808,10 @@ def frames_on_parts(urdf, q=None):
     return out
 
 
-def frame_differences(a, b, qa=None, qb=None, atol=1e-6):
-    """Frame links of ``a`` that ``b`` lacks or holds elsewhere on the
-    same part (see :func:`frames_on_parts`)."""
-    fa = frames_on_parts(a, qa)
+def frame_differences(a, b, qa=None, qb=None, atol=1e-6, skip=()):
+    """Frame links of ``a`` (but those named in ``skip``) that ``b`` lacks
+    or holds elsewhere on the same part (see :func:`frames_on_parts`)."""
+    fa = {n: v for n, v in frames_on_parts(a, qa).items() if n not in skip}
     fb = frame_links(b)
     Tb, meshes = poses(b, qb), mesh_poses(b, qb)
     out = []

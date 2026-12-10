@@ -594,8 +594,12 @@ def test_another_base_keeps_the_robot(example, seed):
                         if not np.allclose(rb @ d, ra @ s, atol=ATOL):
                             out.append(f"q={q}: on base {new_base!r}, "
                                        f"{what}[{i}] of {k!r} moved")
+            # a top-assembly CAD coordinate system hangs from the root,
+            # whichever part that is (see the decisions in PROGRESS); a port
+            # from the link its entry names
             out += [f"q={q}: on base {new_base!r}: {p}"
-                    for p in G.frame_differences(a, b, q, qb, atol=ATOL)]
+                    for p in G.frame_differences(a, b, q, qb, atol=ATOL,
+                                                 skip=example.frames)]
             if out:
                 break
         return out
