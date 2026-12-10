@@ -36,8 +36,9 @@ as well.  The checks hold for every combination:
   editor's ``f`` does -- only turns the sign: at ``-q`` every part is where
   it was at ``q`` (model._finalize_tree comment on flip_axis), and the
   limits become ``(-upper, -lower)``.
-* Another ``base:`` with the same rows (some rows now point the other
-  way) keeps every part where it was relative to the others -- in the world
+* Another ``base:`` with the same rows -- a part a row names (some rows
+  now point the other way) or a part no row names (it rides the part its
+  mates bond it to) -- keeps every part where it was relative to the others -- in the world
   frame, with a ``world_link:`` -- at the same joint motion, and keeps the
   joints' names (#469) and the links' (but for the roots).
 * Every build passes urdfdom's ``check_urdf``, when installed.  Without it
@@ -540,14 +541,11 @@ def test_another_base_keeps_the_robot(example, seed):
 
     def problems_of(gen):
         a, urdf_a = _build(pkg, gen.cfg, name="a")
-        # a part some row names: one no row names rides where the build
-        # puts it (_unlisted_riders), which another base may change
-        named = {str(r.get(e)) for r in gen.cfg.get("joints") or []
-                 for e in ("parent", "child")}
-        candidates = sorted(k for k in a.links if k != a.root
-                            and not k.startswith("<") and k in named)
+        # a part a row names, or one no row names (it rides the part its
+        # mates bond it to, _unlisted_riders: as the base it carries the
+        # robot just the same)
         pick = np.random.default_rng([seed, 11])
-        new_base = candidates[int(pick.integers(len(candidates)))]
+        new_base, _unlisted = G.pick_base(gen.cfg, a, pick)
         b_cfg = copy.deepcopy(gen.cfg)
         b_cfg["base"] = new_base
         b, urdf_b = _build(pkg, b_cfg, name="b")

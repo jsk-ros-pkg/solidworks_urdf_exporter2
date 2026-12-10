@@ -1034,6 +1034,40 @@ def shrink(items, fails):
     return items
 
 
+# ------------------------------------------------------------------- base
+def pick_base(cfg, urdf, rng):
+    """Another part to write as ``base:``, and whether a ``joints:`` row
+    names it.
+
+    Half the time, when the model has one, the pick is a part no row names:
+    the build hangs it on the part its mates bond it to (the
+    ``_unlisted_riders`` walk of ``model._config_parent_map``), so as the
+    base it must carry the robot the same way -- the tree turned around at
+    that part, as a row's child is (#469: make-root).  Otherwise it is a
+    part some row names.
+
+    Parameters
+    ----------
+    cfg : dict
+    urdf : Urdf
+        The build of ``cfg``.
+    rng : numpy.random.Generator
+
+    Returns
+    -------
+    tuple of (str, bool)
+        The part's key and True when it is in no row.
+    """
+    named = {str(r.get(e)) for r in _rows(cfg) for e in ("parent", "child")}
+    parts = sorted(k for k in urdf.links if k != urdf.root
+                   and not k.startswith("<"))
+    unlisted = [k for k in parts if k not in named]
+    listed = [k for k in parts if k in named]
+    pool = unlisted if unlisted and (not listed or rng.random() < 0.5) \
+        else listed
+    return pool[int(rng.integers(len(pool)))], pool is unlisted
+
+
 # ------------------------------------------------------------------- flip
 def flip_row(cfg, urdf, child):
     """``cfg`` with the joint into ``child`` turned around, as the editor's
