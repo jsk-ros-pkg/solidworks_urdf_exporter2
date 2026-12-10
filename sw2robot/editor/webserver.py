@@ -3235,6 +3235,56 @@ def _keep_mirror_planes(graph_path, before, doc):
     return renamed
 
 
+def _mirrored_limb_holding(pkg_dir, txt, link):
+    """The ``mirror_limbs:`` limb (its root link) that has ``link`` in it,
+    or None.
+
+    A limb is its root and every link below it in the model built from
+    ``pkg_dir``'s graph.json and the joints.yaml text ``txt``.  Making one
+    of those links the root turns the limb's root row around, and the limb
+    would then hang everything else of the robot below it.  This is refused
+    whatever the planes: a link whose origin lies on the mirror plane keeps
+    the plane (:func:`_keep_mirror_planes`), and the copy would still
+    reflect the whole robot.
+
+    Parameters
+    ----------
+    pkg_dir : str
+    txt : str
+    link : str
+        A part's component or link name.
+
+    Returns
+    -------
+    str or None
+    """
+    import io as _sio
+
+    from sw2robot.exporter.limb_mirror import subtree_links
+    from sw2robot.exporter.linkref import model_index
+    from sw2robot.exporter.model import build_model
+    from sw2robot.exporter.state import GraphState
+
+    cfg = _yaml_config(txt)
+    specs = [s for s in cfg.get("mirror_limbs") or [] if isinstance(s, dict)]
+    if not specs:
+        return None
+    gs = GraphState.load(os.path.join(pkg_dir, "graph.json"))
+    with contextlib.redirect_stdout(_sio.StringIO()):  # model log
+        model = build_model(gs, config=cfg,
+                            meshes_dir=os.path.join(pkg_dir, "meshes"))
+    key = next((c.link_name for c in model.components
+                if link in (c.name, c.link_name)), None)
+    if key is None:
+        return None
+    index = model_index(model, cfg.get("link_names"))
+    for spec in specs:
+        root = index.match(str(spec.get("root"))).key
+        if root and key in subtree_links(model.joints, root):
+            return root
+    return None
+
+
 def _reroot_rows(graph_path, doc, path):
     """Reverse the rows a re-root turns around, keeping each joint.
 
@@ -6334,6 +6384,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 if _cad_mode(cls.pkg_dir):
                     try:
                         parts = _model_parts(cls.pkg_dir, txt)
+                        limb = _mirrored_limb_holding(cls.pkg_dir, txt,
+                                                      new_root)
                     except ValueError as e:
                         return self._send_json({"error": str(e)}, 400)
                     if new_root not in parts:
@@ -6345,6 +6397,14 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                                       f"of the assembly (a generated link, "
                                       f"a port or a frame), so it cannot be "
                                       f"the root"}, 400)
+                    if limb is not None:
+                        return self._send_json(
+                            {"error": f"'{body.get('link')}' is in the limb "
+                                      f"mirror_limbs copies from '{limb}': "
+                                      f"as the root, that limb would hold "
+                                      f"the rest of the robot and the copy "
+                                      f"with it.  Turn that mirrored limb "
+                                      f"off first"}, 409)
                 # a directed joints list must stay a tree rooted at `base:`
                 # or _config_parent_map drops edges.  FIRST compute the
                 # path new_root -> old_root from the original text, THEN

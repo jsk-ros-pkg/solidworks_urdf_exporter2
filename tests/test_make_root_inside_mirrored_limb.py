@@ -39,3 +39,25 @@ def test_make_root_refuses_a_link_of_a_mirrored_limb(tmp_path):
             assert "mirror" in reply["error"]
     assert yml.read_bytes() == text
     assert _urdf_path(pkg).read_bytes() == urdf
+
+
+def test_make_root_refuses_a_limb_root_on_the_mirror_plane(tmp_path):
+    """Reflected through the base link's xy plane, the limb's root has its
+    origin on that plane, so the new base link keeps the plane.  Make root
+    is refused all the same, by the limb it is in, not by the plane."""
+    pkg = tmp_path / EXAMPLE.name
+    _copy_example(EXAMPLE, pkg)
+    _build(pkg)
+    model = _served(pkg)
+    limb = next(j.child for j in model.movable() if j.parent == model.root)
+    with _serve(pkg) as base:
+        _ok(base, "/api/set_mirror_limb", {
+            "link": model.names[limb], "on": True, "plane": "xy",
+            "prefix": "gen_"})
+        yml = pkg / f"{pkg.name}.joints.yaml"
+        text = yml.read_bytes()
+        code, reply = _post(base, "/api/set_base",
+                            {"link": model.names[limb]})
+    assert code == 409, reply
+    assert "mirror_limbs copies from" in reply["error"], reply
+    assert yml.read_bytes() == text
