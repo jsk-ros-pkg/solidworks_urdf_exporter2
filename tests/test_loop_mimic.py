@@ -521,3 +521,25 @@ def test_four_bar_poly_passes_through_the_saved_pose_and_closes_the_loop():
         c_output = turn(c, d, q_out)
         gap = float(np.linalg.norm(c_coupler - c_output))
         assert gap < 1e-4, (q, gap)
+
+
+def test_loop_closures_do_not_depend_on_the_hash_seed():
+    # the cut hinge's two links come from a frozenset; the written
+    # loop_closures must be the same in every process
+    import json
+    import os
+    import subprocess
+    import sys
+
+    script = ("import json, sys; sys.path.insert(0, sys.argv[1]); "
+              "import test_loop_mimic as t; "
+              "print(json.dumps(t.build_model(t._parallelogram())"
+              ".loop_closures, sort_keys=True))")
+    here = os.path.dirname(os.path.abspath(__file__))
+    outs = set()
+    for seed in ("0", "1", "2", "3"):
+        env = dict(os.environ, PYTHONHASHSEED=seed)
+        r = subprocess.run([sys.executable, "-c", script, here], env=env,
+                           capture_output=True, text=True, check=True)
+        outs.add(r.stdout.strip().splitlines()[-1])
+    assert len(outs) == 1, [json.loads(o)["closures"] for o in outs]

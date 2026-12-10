@@ -4217,7 +4217,9 @@ def _collect_loop_closures(comps, adjacency, parent_of, edge_info, base):
         jt, ax, _n = classify_edge_auto(rec)
         if jt not in _MOVABLE_TYPES or ax is None:
             continue
-        a, b = tuple(key)
+        # ``key`` is a frozenset, iterated in string-hash order (which
+        # changes from process to process): sort for a stable link_a / link_b
+        a, b = sorted(key)
         if a not in parent_of or b not in parent_of:
             continue
         pa, pb = root_path(a), root_path(b)
