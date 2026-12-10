@@ -838,6 +838,9 @@ class Component:
     # exporter.limb_mirror).  Set only on GENERATED links -- they have no CAD
     # behind them, so nothing downstream should treat them as extracted parts.
     mirrored_from: str | None = None
+    # index of the `mirror_limbs:` entry that generated this component (one
+    # limb may be mirrored by several entries); None unless mirrored_from is
+    mirror_spec: int | None = None
     # set when a per-link density override (config / web editor) should drive
     # the inertial, overriding the SolidWorks-native values
     density_override: bool = False

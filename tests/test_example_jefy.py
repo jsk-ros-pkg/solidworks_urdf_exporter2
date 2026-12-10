@@ -322,6 +322,45 @@ def test_modules_variant_keeps_a_mirrored_limb_apart(tmp_path):
     assert any(j.get("name").startswith("mirrored_") for j in _moving(modules))
 
 
+def test_modules_variant_places_a_sensor_on_a_limb_that_was_mirrored(
+        tmp_path):
+    """A sensor on a sub-assembly link of a limb that ``mirror_limbs:``
+    copies goes onto that limb's module.  The mirrored copies keep the
+    instance names of the limb's parts, and were taken for parts of the
+    sensor's link, so the variant refused the sensor as split over the
+    module and the copies."""
+    pytest.importorskip("skrobot")
+    import yaml
+
+    from sw2robot.exporter.export import build
+    from sw2robot.exporter.variant import VariantError
+
+    pkg = tmp_path / "jefy"
+    shutil.copytree(EXAMPLE, pkg, ignore=shutil.ignore_patterns("cad"))
+    config = pkg / "jefy.joints.yaml"
+    cfg = yaml.safe_load(config.read_text(encoding="utf-8"))
+    cfg["mirror_limbs"] = [{
+        "root": "body_servo_krs_1__KRS3300_4__small_diameter_hornB_1",
+        "plane": "yz", "prefix": "mirrored_"}]
+    cfg["gazebo_sensors"] = [{"name": "foot_imu", "type": "imu",
+                              "link": FOOT}]
+    config.write_text(yaml.safe_dump(cfg, sort_keys=False), encoding="utf-8")
+    # raised "splits over ['leg_left_krs_1', 'mirrored_leg_left_krs_1__...']"
+    build(str(pkg), config_path=str(config), check_geometry=False,
+          variant="modules")
+    modules = ET.parse(pkg / "urdf" / "jefy_modules.urdf").getroot()
+    assert any(j.get("name").startswith("mirrored_") for j in _moving(modules))
+
+    # the copy of that foot is no sub-assembly: the variant keeps its parts
+    # as links, and a sensor on it names them
+    cfg["gazebo_sensors"] = [{"name": "foot_imu", "type": "imu",
+                              "link": "mirrored_" + FOOT}]
+    config.write_text(yaml.safe_dump(cfg, sort_keys=False), encoding="utf-8")
+    with pytest.raises(VariantError, match="splits over .*mirrored_"):
+        build(str(pkg), config_path=str(config), check_geometry=False,
+              variant="modules")
+
+
 def test_one_limit_above_the_inherited_other_is_an_error():
     """``lower: 4`` alone on a hip whose source joint ends at pi gave a
     plan that resolved and a URDF limit with lower above upper."""

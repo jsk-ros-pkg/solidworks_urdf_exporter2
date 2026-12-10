@@ -803,6 +803,47 @@ def subassembly_member_links(model, name):
             and getattr(c, "mirrored_from", None) is None]
 
 
+def normal_link_parts(expanded, normal, link):
+    """The components of ``expanded`` that the normal build's ``link`` is.
+
+    A link of the normal build is one part, or a CAD sub-assembly the normal
+    build keeps whole; the expanded model has that part, or the
+    sub-assembly's parts (instance names under its own).  A ``mirror_limbs:``
+    copy keeps the instance name of the part it was copied from (plus
+    ``__mirrored``), so instance names alone mix a limb with its copies: a
+    copy is matched to a copy made by the same ``mirror_limbs:`` entry from
+    a part of the link the normal copy was made from.
+
+    Parameters
+    ----------
+    expanded : RobotModel
+    normal : RobotModel
+    link : str
+        A component link name of ``normal``.
+
+    Returns
+    -------
+    list of Component
+    """
+    x_comps = {c.link_name: c for c in expanded.components}
+    n_comps = {c.link_name: c for c in normal.components}
+
+    def made_of(part, comp):
+        p_src = getattr(part, "mirrored_from", None)
+        n_src = getattr(comp, "mirrored_from", None)
+        if n_src is None:
+            return p_src is None and (part.name == comp.name
+                                      or part.name.startswith(comp.name + "/"))
+        return (p_src is not None
+                and getattr(part, "mirror_spec", None)
+                == getattr(comp, "mirror_spec", None)
+                and p_src in x_comps and n_src in n_comps
+                and made_of(x_comps[p_src], n_comps[n_src]))
+
+    comp = n_comps[link]
+    return [c for c in expanded.components if made_of(c, comp)]
+
+
 def _setting_names(config, key):
     """The link names under the per-link setting ``key`` of ``config``.
 
@@ -1907,9 +1948,7 @@ def variant_gz_sensors(entries, normal, expanded, plan, model,
         if link not in normal_comps:
             out.append(entry)           # a frame link, or not the model's
             continue
-        name = normal_comps[link].name
-        parts = [c for c in expanded.components
-                 if c.name == name or c.name.startswith(name + "/")]
+        parts = normal_link_parts(expanded, normal, link)
         groups = sorted({plan.group_of[c.link_name] for c in parts})
         if len(groups) != 1:
             raise VariantError(
