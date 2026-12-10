@@ -218,13 +218,21 @@ def _row_key_at_top(cfg, rng):
     return key
 
 
-def _name_taken(cfg, rng):
+def _name_taken(cfg, rng, built=None):
     """One display name asked for twice: two ``link_names:`` (or two
     ``joint_names:``) values alike, or ``root_link_name`` alike a
     ``link_names:`` value.  The editor refuses the same rename ("'X'
-    already names another link", webserver ``/api/rename``)."""
+    already names another link", webserver ``/api/rename``).
+
+    Only rows whose child is a link and whose id is a joint of ``built``
+    (the build without the fault) are used: a row end naming a sub-assembly
+    binds to one of its parts, and a rename keyed by that row's id then
+    names nothing, which is no fault (jointcfg.validate docstring)."""
     base = str(cfg.get("base"))
-    rows = [r for r in _rows(cfg) if str(r.get("child")) != base]
+    joints = {j.name for j in built.joints.values()} if built else None
+    rows = [r for r in _rows(cfg) if str(r.get("child")) != base
+            and (built is None or (str(r.get("child")) in built.links
+                                   and _row_id(r) in joints))]
     if len(rows) < 2:
         return None
     i, j = (int(k) for k in rng.choice(len(rows), size=2, replace=False))
@@ -314,7 +322,11 @@ def test_a_bad_setting_stops_or_is_named(example, seed, fault):  # noqa: F811
         gen = G.generate(example.cfg, example.baseline, seed, features=fs,
                          coordinate_systems=sorted(example.frames))
         cfg = copy.deepcopy(gen.cfg)
-        token = FAULTS[fault](cfg, np.random.default_rng([seed, 37]))
+        fault_rng = np.random.default_rng([seed, 37])
+        if FAULTS[fault] is _name_taken:     # picks what the build has
+            token = _name_taken(cfg, fault_rng, example.baseline)
+        else:
+            token = FAULTS[fault](cfg, fault_rng)
         if token is None:
             return gen, cfg, None, []
         return gen, cfg, token, _outcome(pkg, cfg, token)
