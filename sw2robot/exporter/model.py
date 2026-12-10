@@ -1398,7 +1398,8 @@ def _substring_links(comps, ref):
             if ref in c.link_name or ref in str(c.name)]
 
 
-def resolve_ports(comps, ports_cfg, index=None, cad_names=None):
+def resolve_ports(comps, ports_cfg, index=None, deferred=None,
+                  positions=None, cad_names=None):
     """Config ``ports`` -> ``list[Port]`` (robot-compiler output connectors).
 
     Each entry: ``parent`` = the tip link the port hangs off, resolved
@@ -1420,6 +1421,15 @@ def resolve_ports(comps, ports_cfg, index=None, cad_names=None):
     ports_cfg : list of dict or None
     index : LinkIndex, optional
         Default: an index of ``comps`` (no URDF names).
+    deferred : list, optional
+        When given, an entry whose parent names no link of ``comps`` is
+        appended here as ``(position, entry)`` (the entry with its default
+        name written in) instead of being warned about and skipped: the
+        caller resolves it again once more links exist, e.g. the links a
+        ``mirror_limbs:`` entry generates.
+    positions : list, optional
+        When given, the position in ``ports_cfg`` of each returned port is
+        appended here.
     cad_names : set of str, optional
 
     Returns
@@ -1437,6 +1447,7 @@ def resolve_ports(comps, ports_cfg, index=None, cad_names=None):
     for i, p in enumerate(ports_cfg):
         ref = p.get("parent") or p.get("link")
         parent_link = None
+        unknown = False
         why = "names no link of the model"
         if ref:
             match = index.match(ref)
@@ -1446,6 +1457,7 @@ def resolve_ports(comps, ports_cfg, index=None, cad_names=None):
                     print(f"note: ports: {match.note}")
             elif match.how == "none":
                 hits = _substring_links(comps, str(ref))
+                unknown = not hits
                 if hits:
                     parent_link = hits[0]
                     others = (f" (also in {', '.join(hits[1:])})"
@@ -1457,6 +1469,10 @@ def resolve_ports(comps, ports_cfg, index=None, cad_names=None):
                           "matching in a later release)")
             else:
                 why = match.note
+        name = p.get("name") or ("dummy_link" if i == 0 else f"dummy_link{i + 1}")
+        if parent_link is None and unknown and deferred is not None:
+            deferred.append((i, {**p, "name": name}))
+            continue
         if parent_link is None:
             if (ref and why == "names no link of the model"
                     and cad_names is not None
@@ -1467,7 +1483,8 @@ def resolve_ports(comps, ports_cfg, index=None, cad_names=None):
             raise _config_error(
                 f"ports: parent '{ref}': {why} -- fix the port's parent in "
                 "the joint config")
-        name = p.get("name") or ("dummy_link" if i == 0 else f"dummy_link{i + 1}")
+        if positions is not None:
+            positions.append(i)
         out.append(Port(name=name, parent_link=parent_link,
                         xyz=list(p.get("xyz", [0.0, 0.0, 0.0])),
                         rpy=list(p.get("rpy", [0.0, 0.0, 0.0])),
@@ -7943,10 +7960,14 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
     link_index = _config_link_index(comps, config, base.link_name,
                                     root_link_name)
     apply_link_overrides(comps, config, index=link_index)
+    # a port on a link no part makes yet (a mirrored limb's) waits for
+    # mirror_limbs below; the config's ports come before the SW2URDF frame
+    # links
+    deferred_ports, port_positions = [], []
     if config:
-        # the config's ports come before the SW2URDF frame links
-        ports = resolve_ports(comps, config.get("ports"),
-                              index=link_index,
+        ports = resolve_ports(comps, config.get("ports"), index=link_index,
+                              deferred=deferred_ports,
+                              positions=port_positions,
                               cad_names=cad_part_names(graph)) + ports
     closures_out = []
     # authored link frames (CoordSys) -> anchors, so the URDF comes out in
@@ -7981,7 +8002,7 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
     if sw2cfg is not None:
         consumed = {rec.get("origin_name") for rec in sw2cfg["links"].values()
                     if rec.get("origin_name")}
-    taken = {p.name for p in ports}
+    taken = {p.name for p in ports} | {e["name"] for _i, e in deferred_ports}
     cad_ports = [p for p in coordinate_system_ports(
         graph, comps, joints, anchors, base, mode=cs_mode, consumed=consumed)
         if p.name not in taken]
@@ -8089,6 +8110,19 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
             apply_link_overrides(
                 generated, config, warn=False,
                 index=model_index(model, config.get("link_names")))
+    if deferred_ports:
+        # the ports waiting for a generated link, in the config's order
+        from .linkref import model_index
+
+        index = model_index(model, (config or {}).get("link_names"))
+        placed = list(zip(port_positions, model.ports))
+        for i, entry in deferred_ports:
+            late = resolve_ports(model.components, [entry], index=index,
+                                 cad_names=cad_part_names(graph))
+            placed += [(i, p) for p in late]
+        placed.sort(key=lambda ip: ip[0])
+        model.ports = ([p for _i, p in placed]
+                       + model.ports[len(port_positions):])
     joint_names = (config or {}).get("joint_names")
     joint_names = joint_names if isinstance(joint_names, dict) else {}
     from .jointref import JointIndex

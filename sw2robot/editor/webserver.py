@@ -2695,6 +2695,111 @@ def _drop_root_variant_settings(doc, graph):
     return dropped
 
 
+def _move_link_frame_settings(doc, graph, before, meshes_dir=None):
+    """Re-express the poses joints.yaml gives in a link's frame after a
+    re-root (``/api/set_base``) moved that frame: each ``collision:``
+    primitive and each ``ports:`` entry.
+
+    A link's frame sits at the joint above it, so the links between the new
+    root and the old one get new frames while their parts stay where they
+    are.  A pose kept as written would then sit somewhere else on the part.
+    Each one is turned into the new frame, as a build variant does when it
+    moves a link frame (:func:`sw2robot.exporter.variant.variant_model`).
+    An entry whose key or ``parent:`` would name another link after the
+    re-root (the root's ``base_link`` name moves to the new root) is pointed
+    at its link's key.
+
+    Parameters
+    ----------
+    doc : sw2robot.exporter.jointsdoc.JointsDoc
+        The joints.yaml after the re-root; edited in place.
+    graph : sw2robot.exporter.state.GraphState
+    before : dict
+        The joint config before the re-root.
+    meshes_dir : str, optional
+        The package's meshes, as the build is given them (a mirrored limb
+        and a copy mated through another feature depend on them).
+
+    Returns
+    -------
+    list of str
+        What was moved: ``collision <key>`` / ``port <i>``.
+    """
+    import io
+
+    import numpy as np
+
+    from sw2robot.exporter import collision as C
+    from sw2robot.exporter.geometry import matrix_to_xyz_rpy
+    from sw2robot.exporter.jointsdoc import Flow, format_number
+    from sw2robot.exporter.linkref import model_index
+    from sw2robot.exporter.model import build_model, resolve_ports
+    from sw2robot.exporter.variant import _pose_matrix, link_frames
+
+    after = doc.data or {}
+    if not after.get(C.COLLISION_KEY) and not after.get("ports"):
+        return []
+    with contextlib.redirect_stdout(io.StringIO()):  # model log
+        mb = build_model(graph, config=before, meshes_dir=meshes_dir)
+        ma = build_model(graph, config=after, meshes_dir=meshes_dir)
+    fb, fa = link_frames(mb), link_frames(ma)
+    ib = model_index(mb, before.get("link_names"))
+    ia = model_index(ma, after.get("link_names"))
+
+    def moved(link):
+        """New frame from old for ``link``, None where it did not move."""
+        if link not in fb or link not in fa:
+            return None
+        T = np.linalg.inv(fa[link]) @ fb[link]
+        return None if np.allclose(T, np.eye(4), atol=1e-12) else T
+
+    out = []
+    raw = after.get(C.COLLISION_KEY)
+    if isinstance(raw, dict):
+        entries, changed = {}, False
+        for key, entry in raw.items():
+            link = ib.match(str(key)).key
+            if link not in fb:
+                entries[key] = entry
+                continue
+            new_key = key if ia.match(str(key)).key == link else link
+            T = moved(link)
+            if T is not None:
+                entry = C.parse_link_collision(
+                    entry, f"{C.COLLISION_KEY}.{key}").moved(T).to_config()
+            if T is not None or new_key != key:
+                changed = True
+                out.append(f"collision {key}")
+            entries[new_key] = entry
+        if changed:
+            doc.set_section(C.COLLISION_KEY, entries)
+
+    def fmt(v):
+        return Flow([format_number(float(x), ".6g") for x in v])
+
+    for i, port in enumerate(after.get("ports") or []):
+        if not isinstance(port, dict):
+            continue
+        with contextlib.redirect_stdout(io.StringIO()):
+            was = resolve_ports(mb.components, [port], index=ib)
+            now = resolve_ports(ma.components, [port], index=ia)
+        if not was:
+            continue
+        link = was[0].parent_link
+        T = moved(link)
+        if T is not None:
+            xyz, rpy = matrix_to_xyz_rpy(
+                T @ _pose_matrix(was[0].xyz, was[0].rpy))
+            doc.set_value(("ports", i, "xyz"), fmt(xyz))
+            doc.set_value(("ports", i, "rpy"), fmt(rpy))
+        if not now or now[0].parent_link != link:
+            ref = "parent" if "parent" in port else "link"
+            doc.set_value(("ports", i, ref), link)
+        if T is not None or not now or now[0].parent_link != link:
+            out.append(f"port {i}")
+    return out
+
+
 def _apply_parent(spec, preview, row):
     link = _choice_link(row)
     parent = str(row.get("parent") or "").strip()
@@ -2927,13 +3032,43 @@ def _tree_rows_payload(base_link, links, joints):
     return out
 
 
-def _row_by_child(doc, child):
+def _row_by_child(doc, child, live=None):
     """The last ``joints:`` row of ``doc`` whose child is ``child`` (as the
-    row spells it), or None."""
-    return doc.row(child=child) if child else None
+    row spells it), or None.
+
+    With ``live`` (the positions of the rows the build makes a joint of,
+    :func:`_live_rows`), a row that is not one of them is None too: its
+    parent is gone (excluded, say) and the build skips it ("did not match
+    links"), so an edit saved in it would answer as applied and change
+    nothing.
+    """
+    row = doc.row(child=child) if child else None
+    if row is None or live is None:
+        return row
+    return row if row.index in live else None
 
 
-def _flip_joint_in_yaml(doc, child, joint_names):
+def _live_rows(pkg_dir, yml_txt):
+    """The positions in ``joints:`` of the rows the model built from
+    ``pkg_dir``'s graph.json with the joints.yaml text ``yml_txt`` makes a
+    joint of (``Joint.row``), or None without a graph.json (then every
+    row counts)."""
+    import io as _sio
+
+    gj = os.path.join(pkg_dir, "graph.json")
+    if not os.path.exists(gj):
+        return None
+    from sw2robot.exporter.model import build_model
+    from sw2robot.exporter.state import GraphState
+
+    with contextlib.redirect_stdout(_sio.StringIO()):  # model log
+        model = build_model(GraphState.load(gj),
+                            config=_yaml_config(yml_txt) or {},
+                            meshes_dir=os.path.join(pkg_dir, "meshes"))
+    return {j.row for j in model.joints if j.row is not None}
+
+
+def _flip_joint_in_yaml(doc, child, joint_names, live=None):
     """Toggle ``flip_axis`` on the row whose child is ``child`` and convert
     what the file stores in the joint's + sense, so the next build
     reverses the joint: axis negated, range swapped and negated, followers'
@@ -2960,7 +3095,7 @@ def _flip_joint_in_yaml(doc, child, joint_names):
     sw2robot.exporter.jointsdoc.JointsDocError
         A value to convert is not a plain number.
     """
-    row = _row_by_child(doc, child)
+    row = _row_by_child(doc, child, live)
     if row is None:
         return False
     # and every follower whose master resolves to this row (its id, the
@@ -2970,7 +3105,8 @@ def _flip_joint_in_yaml(doc, child, joint_names):
     return True
 
 
-def _flip_in_package_yaml(doc, urdf_txt, joint_name, pkg_dir=None):
+def _flip_in_package_yaml(doc, urdf_txt, joint_name, pkg_dir=None,
+                          live=None):
     """Record a flip of the served URDF's movable joint ``joint_name`` in
     ``doc`` (see :func:`_flip_joint_in_yaml`); nothing for a fixed joint or
     one the URDF does not have.  Raises ValueError for a movable joint that
@@ -2988,10 +3124,165 @@ def _flip_in_package_yaml(doc, urdf_txt, joint_name, pkg_dir=None):
     child = package_names(doc.text, pkg_dir).link_row_refs.get(
         cm.group(1), cm.group(1))
     key = package_names(doc.text).joint_keys.get(joint_name, joint_name)
-    if not _flip_joint_in_yaml(doc, child, {joint_name, key}):
+    if not _flip_joint_in_yaml(doc, child, {joint_name, key}, live):
         # flipping only the URDF would be undone by the next rebuild
         raise ValueError(f"'{joint_name}' has no joints.yaml entry (child "
                          f"'{child}'), so its flip could not be saved")
+
+
+def _model_parts(pkg_dir, txt):
+    """The names a ``base:`` can give: each part's component and link name
+    in the model built from ``pkg_dir``'s graph.json with the joints.yaml
+    text ``txt`` (the parts of an expanded sub-assembly included).
+
+    Returns
+    -------
+    set of str
+    """
+    import io as _sio
+
+    from sw2robot.exporter.model import build_model
+    from sw2robot.exporter.state import GraphState
+
+    gs = GraphState.load(os.path.join(pkg_dir, "graph.json"))
+    with contextlib.redirect_stdout(_sio.StringIO()):  # model log
+        model = build_model(gs, config=_yaml_config(txt) or {},
+                            meshes_dir=os.path.join(pkg_dir, "meshes"))
+    # a mirrored limb's copy is made by the build, not a part
+    parts = [c for c in model.components
+             if not getattr(c, "mirrored_from", None)]
+    return {c.name for c in parts} | {c.link_name for c in parts}
+
+
+def _keep_mirror_planes(graph_path, before, doc):
+    """Keep each ``mirror_limbs:`` limb reflected through the same plane
+    after a re-root (``/api/set_base``).
+
+    A limb is reflected through a plane of the base link's frame
+    (``plane: xz | yz | xy``, :data:`sw2robot.exporter.limb_mirror.PLANES`).
+    A re-root gives the robot another base link, whose frame is that part's
+    own, so the same name would mean another plane and the copy would move.
+    Each entry gets the name of the new base link's plane that is the same
+    plane in the assembly.
+
+    Parameters
+    ----------
+    graph_path : str
+        The package's graph.json.
+    before : dict
+        The joint config before the re-root.
+    doc : sw2robot.exporter.jointsdoc.JointsDoc
+        The joints.yaml after the re-root; edited in place.
+
+    Returns
+    -------
+    list of str
+        ``<root>: <old> -> <new>`` for each renamed plane.
+
+    Raises
+    ------
+    ValueError
+        When no plane of the new base link is the limb's plane.
+    """
+    import io as _sio
+
+    import numpy as np
+
+    from sw2robot.exporter.limb_mirror import DEFAULT_PLANE, PLANES
+    from sw2robot.exporter.model import build_model
+    from sw2robot.exporter.state import GraphState
+    from sw2robot.exporter.variant import link_frames
+
+    after = doc.data or {}
+    specs = after.get("mirror_limbs") or []
+    if not any(isinstance(s, dict) for s in specs):
+        return []
+    gs = GraphState.load(graph_path)
+    with contextlib.redirect_stdout(_sio.StringIO()):  # model log
+        meshes_dir = os.path.join(os.path.dirname(graph_path), "meshes")
+        mb = build_model(gs, config=before, meshes_dir=meshes_dir)
+        ma = build_model(gs, config=after, meshes_dir=meshes_dir)
+    old = link_frames(mb)[mb.base_link]
+    new = link_frames(ma)[ma.base_link]
+
+    def reflection(frame, plane):
+        """The plane ``plane`` of ``frame`` as a reflection of the
+        assembly."""
+        S = np.diag([*PLANES[plane], 1.0])
+        return frame @ S @ np.linalg.inv(frame)
+
+    renamed = []
+    for i, spec in enumerate(specs):
+        if not isinstance(spec, dict):
+            continue
+        plane = str(spec.get("plane") or DEFAULT_PLANE).lower()
+        if plane not in PLANES:
+            continue       # the build reports it and skips the limb
+        want = reflection(old, plane)
+        same = [p for p in sorted(PLANES)
+                if np.allclose(reflection(new, p), want, atol=1e-6)]
+        if not same:
+            raise ValueError(
+                f"mirror_limbs: the limb from '{spec.get('root')}' is "
+                f"reflected through the base link's {plane} plane, and no "
+                f"plane of the new base link '{ma.base_link}' is that "
+                f"plane, so the copy would move.  Turn that mirrored limb "
+                f"off first, or keep the base")
+        if plane in same:
+            continue
+        doc.set_value(("mirror_limbs", i, "plane"), same[0])
+        renamed.append(f"{spec.get('root')}: {plane} -> {same[0]}")
+    return renamed
+
+
+def _mirrored_limb_holding(pkg_dir, txt, link):
+    """The ``mirror_limbs:`` limb (its root link) that has ``link`` in it,
+    or None.
+
+    A limb is its root and every link below it in the model built from
+    ``pkg_dir``'s graph.json and the joints.yaml text ``txt``.  Making one
+    of those links the root turns the limb's root row around, and the limb
+    would then hang everything else of the robot below it.  This is refused
+    whatever the planes: a link whose origin lies on the mirror plane keeps
+    the plane (:func:`_keep_mirror_planes`), and the copy would still
+    reflect the whole robot.
+
+    Parameters
+    ----------
+    pkg_dir : str
+    txt : str
+    link : str
+        A part's component or link name.
+
+    Returns
+    -------
+    str or None
+    """
+    import io as _sio
+
+    from sw2robot.exporter.limb_mirror import subtree_links
+    from sw2robot.exporter.linkref import model_index
+    from sw2robot.exporter.model import build_model
+    from sw2robot.exporter.state import GraphState
+
+    cfg = _yaml_config(txt)
+    specs = [s for s in cfg.get("mirror_limbs") or [] if isinstance(s, dict)]
+    if not specs:
+        return None
+    gs = GraphState.load(os.path.join(pkg_dir, "graph.json"))
+    with contextlib.redirect_stdout(_sio.StringIO()):  # model log
+        model = build_model(gs, config=cfg,
+                            meshes_dir=os.path.join(pkg_dir, "meshes"))
+    key = next((c.link_name for c in model.components
+                if link in (c.name, c.link_name)), None)
+    if key is None:
+        return None
+    index = model_index(model, cfg.get("link_names"))
+    for spec in specs:
+        root = index.match(str(spec.get("root"))).key
+        if root and key in subtree_links(model.joints, root):
+            return root
+    return None
 
 
 def _reroot_rows(graph_path, doc, path):
@@ -3004,7 +3295,10 @@ def _reroot_rows(graph_path, doc, path):
     and the URDF name stays), and its range and mimic are converted for
     ``-q`` unless the build orients the joint's axis for its child.  Which
     one applies is read from the model built from the text before the
-    re-root (``Joint.axis_follows_child``).
+    re-root (``Joint.axis_follows_child``).  A row whose axis the build runs
+    through its child's origin (``axis_dir:`` without ``axis_point:``) gets
+    the joint's point from that model written as ``axis_point:``, so the
+    axis stays where it was when the child changes.
 
     Parameters
     ----------
@@ -3034,7 +3328,7 @@ def _reroot_rows(graph_path, doc, path):
 
     from sw2robot.exporter.jointref import JointIndex, pair_key
 
-    link_of, joints = {}, []
+    link_of, joints, frames = {}, [], {}
     names = (doc.data or {}).get("joint_names")
     names = names if isinstance(names, dict) else {}
     display = JointIndex.from_rows((doc.data or {}).get("joints") or [],
@@ -3055,6 +3349,11 @@ def _reroot_rows(graph_path, doc, path):
                                         "meshes"))
         joints = model.joints
         display = model.joint_names
+        # where each joint is: a row whose axis runs through its child's
+        # origin keeps its axis there when the child changes
+        from sw2robot.exporter.variant import link_frames
+
+        frames = link_frames(model)
 
     def model_joint(row):
         """The model's joint built from ``row`` (``Joint.row``), else the
@@ -3091,11 +3390,56 @@ def _reroot_rows(graph_path, doc, path):
         stored = (("lower" in row.data or "upper" in row.data
                    or isinstance(row.data.get("mimic"), dict))
                   or bool(doc.followers(row)))
+        frame = frames.get(jm.child) if jm else None
         if doc.reverse_row(row, axis_follows_child=bool(
-                jm and jm.axis_follows_child), key_of=key_of) and stored:
+                jm and jm.axis_follows_child), key_of=key_of,
+                axis_point=None if frame is None else frame[:3, 3]) \
+                and stored:
             converted.append(display.get(jid) or jid)
         count += 1
     return count, converted
+
+
+def _port_names(doc):
+    """``[(link name, joint name)]`` of each ``ports:`` entry of ``doc``,
+    named as the URDF writer names them (``urdf_writer._port_xml``): the
+    entry's ``name`` (default ``dummy_link``, ``dummy_link2``, ...) and its
+    ``joint_name`` (default ``dummy_joint`` plus the link name's suffix)."""
+    out = []
+    for i, p in enumerate((doc.data or {}).get("ports") or []):
+        p = p if isinstance(p, dict) else {}
+        name = str(p.get("name") or ("dummy_link" if i == 0
+                                     else f"dummy_link{i + 1}"))
+        suffix = (name[len("dummy_link"):] if name.startswith("dummy_link")
+                  else "_" + name)
+        out.append((name, str(p.get("joint_name") or "dummy_joint" + suffix)))
+    return out
+
+
+def _port_named(doc, kind, name):
+    """The position in ``ports:`` of the port whose link (``kind`` link) or
+    joint (``kind`` joint) the URDF names ``name``, or None."""
+    at = 0 if kind == "link" else 1
+    return next((i for i, names in enumerate(_port_names(doc))
+                 if names[at] == name), None)
+
+
+def _rename_port(doc, i, kind, new):
+    """Give port ``i``'s link or joint the name ``new`` (None: back to the
+    default) in its ``ports:`` entry.  Renaming the link keeps the joint's
+    name: a joint named after the link by default is written out first."""
+    if kind == "link":
+        if new is not None and not ((doc.data or {}).get("ports")[i]
+                                    or {}).get("joint_name"):
+            doc.set_value(("ports", i, "joint_name"), _port_names(doc)[i][1])
+        key = "name"
+    else:
+        key = "joint_name"
+    if new is None:
+        if doc.has(("ports", i, key)):
+            doc.delete(("ports", i, key))
+    else:
+        doc.set_value(("ports", i, key), new)
 
 
 def _repoint_mimic_masters(doc, names):
@@ -3136,7 +3480,8 @@ def _repoint_mimic_masters(doc, names):
     return count
 
 
-def _set_mimic_yaml(doc, child, master, multiplier, offset, clear, poly=None):
+def _set_mimic_yaml(doc, child, master, multiplier, offset, clear, poly=None,
+                    live=None):
     """Set or remove the ``mimic:`` of the row whose ``child:`` is the
     component ``child``.
 
@@ -3166,7 +3511,7 @@ def _set_mimic_yaml(doc, child, master, multiplier, offset, clear, poly=None):
     bool
         Whether the row was found.
     """
-    row = _row_by_child(doc, child)
+    row = _row_by_child(doc, child, live)
     if row is None:
         return False
     if clear or not master:
@@ -3304,7 +3649,7 @@ _PHYS_ELEMS = (
 _PHYS_KEYS = tuple(k for _tag, pairs in _PHYS_ELEMS for _attr, k in pairs)
 
 
-def _set_joint_physics_yaml(doc, child, phys):
+def _set_joint_physics_yaml(doc, child, phys, live=None):
     """Make the physics of the row whose ``child:`` is ``child`` equal
     ``phys``, preserving the row's other keys and comments.
 
@@ -3325,7 +3670,7 @@ def _set_joint_physics_yaml(doc, child, phys):
     int
         1 when the row was found, else 0.
     """
-    row = _row_by_child(doc, child)
+    row = _row_by_child(doc, child, live)
     if row is None:
         return 0
     keys = {k: phys.get(k) for k in ("effort", "velocity")}
@@ -4544,7 +4889,7 @@ def _run_auto_limits(pkg_dir, urdf_rel, step_deg, max_deg,
     return out, None
 
 
-def _set_joint_limit(doc, child, lower, upper, continuous):
+def _set_joint_limit(doc, child, lower, upper, continuous, live=None):
     """Set the range of the row whose ``child:`` is ``child``.
 
     ``continuous`` sets ``type: continuous`` (its ``# mates: ...`` comment
@@ -4569,7 +4914,7 @@ def _set_joint_limit(doc, child, lower, upper, continuous):
     int
         1 when the row was found and has a ``type:``, else 0.
     """
-    row = _row_by_child(doc, child)
+    row = _row_by_child(doc, child, live)
     if row is None or "type" not in row.data:
         return 0
     if continuous:
@@ -5650,9 +5995,10 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 if refusal is not None:
                     return self._send_json({"error": refusal}, 409)
                 no_row = []
+                live = _live_rows(cls.pkg_dir, txt)
                 for child, lo, hi, cont in parsed_limits:
                     ky = _set_joint_limit(doc, linv.get(child, child),
-                                          lo, hi, cont)
+                                          lo, hi, cont, live)
                     changed_yaml = changed_yaml or bool(ky)
                     if not ky:
                         no_row.append(child)
@@ -5711,10 +6057,11 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 if refusal is not None:
                     return self._send_json({"error": refusal}, 409)
                 no_row = []
+                live = _live_rows(cls.pkg_dir, txt)
                 for it in items:
                     child = it.get("child")
                     ky = _set_joint_physics_yaml(
-                        doc, linv.get(child, child), it)
+                        doc, linv.get(child, child), it, live)
                     changed_yaml = changed_yaml or bool(ky)
                     if not ky:
                         no_row.append(child)
@@ -5773,8 +6120,10 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 before = {jn: _axis_of(by_name.get(jn)) for jn in names}
                 try:
                     ydoc = _parse_doc(ytxt)
+                    live = _live_rows(cls.pkg_dir, ytxt)
                     for jn in names:
-                        _flip_in_package_yaml(ydoc, utxt, jn, cls.pkg_dir)
+                        _flip_in_package_yaml(ydoc, utxt, jn, cls.pkg_dir,
+                                              live)
                 except Exception as e:
                     return self._send_json(
                         {"error": f"flip failed: {e}"}, 500)
@@ -5822,6 +6171,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 # joint PLUS the child component on the `mass_only:` list (weight
                 # kept, geometry dropped).  Picking any real type clears it.
                 accepted = (*core.JOINT_TYPES, "mass_only")
+                live = _live_rows(cls.pkg_dir, txt)
                 mass_add, mass_remove = set(), set()
                 for ch in changes:
                     c, t = ch.get("child"), ch.get("type")
@@ -5834,7 +6184,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                     # a child exactly once, and the URDF renames the root
                     # link to base_link while the yaml keeps the component
                     # name -- so the parent is NOT a reliable key
-                    row = _row_by_child(doc, c)
+                    row = _row_by_child(doc, c, live)
                     if row is not None:
                         doc.set_type(row, eff)
                         (mass_add if t == "mass_only" else mass_remove).add(c)
@@ -5887,6 +6237,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 jkeys = package_names(txt).stale_joint_displays()
                 doc = _parse_doc(txt)
                 n_old = _repoint_mimic_masters(doc, jkeys)
+                live = _live_rows(cls.pkg_dir, txt)
                 changed_yaml = bool(n_old)
                 wanted = []            # (change, (master, mult, off, clear))
                 no_row, saved_any = [], False
@@ -5901,7 +6252,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                     off = float(ch.get("offset", 0.0))
                     ky = _set_mimic_yaml(doc, linv.get(child, child),
                                          jkeys.get(master, master), mult,
-                                         off, clear)
+                                         off, clear, live=live)
                     changed_yaml = changed_yaml or bool(ky)
                     if ky:
                         saved_any = True
@@ -6030,6 +6381,30 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 # a renamed link comes back as its display name -> component
                 inv = package_names(txt, cls.pkg_dir).link_row_refs
                 new_root = inv.get(new_root, new_root)
+                if _cad_mode(cls.pkg_dir):
+                    try:
+                        parts = _model_parts(cls.pkg_dir, txt)
+                        limb = _mirrored_limb_holding(cls.pkg_dir, txt,
+                                                      new_root)
+                    except ValueError as e:
+                        return self._send_json({"error": str(e)}, 400)
+                    if new_root not in parts:
+                        # a link the build makes without a part of its own
+                        # (a mirrored copy, a port, a frame): `base:` names a
+                        # part, and the build would keep the old root
+                        return self._send_json(
+                            {"error": f"'{body.get('link')}' is not a part "
+                                      f"of the assembly (a generated link, "
+                                      f"a port or a frame), so it cannot be "
+                                      f"the root"}, 400)
+                    if limb is not None:
+                        return self._send_json(
+                            {"error": f"'{body.get('link')}' is in the limb "
+                                      f"mirror_limbs copies from '{limb}': "
+                                      f"as the root, that limb would hold "
+                                      f"the rest of the robot and the copy "
+                                      f"with it.  Turn that mirrored limb "
+                                      f"off first"}, 409)
                 # a directed joints list must stay a tree rooted at `base:`
                 # or _config_parent_map drops edges.  FIRST compute the
                 # path new_root -> old_root from the original text, THEN
@@ -6064,12 +6439,29 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 # component's own frame (undo restores the whole yaml)
                 for key in ("root_rpy", "root_xyz", "root_z_offset"):
                     doc.remove_section(key)
-                dropped = []
+                planes = []
+                if graph_path:
+                    try:
+                        planes = _keep_mirror_planes(
+                            graph_path, _yaml_config(txt), doc)
+                    except ValueError as e:
+                        return self._send_json(
+                            {"error": f"{e}; joints.yaml not changed"}, 409)
+                dropped, frame_moved = [], []
                 if graph_path:
                     from sw2robot.exporter.state import GraphState
 
-                    dropped = _drop_root_variant_settings(
-                        doc, GraphState.load(graph_path))
+                    gs = GraphState.load(graph_path)
+                    try:
+                        frame_moved = _move_link_frame_settings(
+                            doc, gs, _yaml_config(txt),
+                            meshes_dir=os.path.join(
+                                os.path.dirname(graph_path), "meshes"))
+                    except ValueError as e:
+                        return self._send_json(
+                            {"error": f"re-root: {e}; joints.yaml not "
+                                      f"changed"}, 400)
+                    dropped = _drop_root_variant_settings(doc, gs)
                 txt = doc.text
                 err = _commit_and_build(
                     cls.pkg_dir, yml, txt, f"re-root to {new_root}",
@@ -6088,10 +6480,18 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                     print("[sw2robot.web] set_base: dropped the parent/joint "
                           "settings of variant root links: "
                           + ", ".join(dropped))
+                if frame_moved:
+                    print("[sw2robot.web] set_base: re-expressed in the new "
+                          "link frames: " + ", ".join(frame_moved))
+                if planes:
+                    print("[sw2robot.web] set_base: mirror planes renamed "
+                          "for the new base link: " + ", ".join(planes))
                 return self._send_json({"base": new_root, "flipped": flips,
                                         "ranges_reversed": ranges_reversed,
                                         "variant_root_settings_dropped":
-                                        dropped})
+                                        dropped,
+                                        "frame_settings_moved": frame_moved,
+                                        "mirror_planes_renamed": planes})
             if parsed.path == "/api/set_root_pose":
                 # click-to-align: origin at `xyz`, +Z along `zdir` (both in
                 # the CURRENT root frame).  Compose with the existing
@@ -6199,6 +6599,28 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                     txt = f.read()
                 linv = package_names(txt, cls.pkg_dir).link_keys    # renamed link -> component
                 names = [linv.get(x, x) for x in names]
+                if (_cad_mode(cls.pkg_dir) and body.get("on", True)
+                        and not body.get("clear")):
+                    from sw2robot.exporter.state import GraphState
+
+                    try:
+                        known = _model_parts(cls.pkg_dir, txt)
+                    except ValueError as e:
+                        return self._send_json({"error": str(e)}, 400)
+                    gs = GraphState.load(
+                        os.path.join(cls.pkg_dir, "graph.json"))
+                    known |= {c.name for c in gs.components}
+                    known |= {c.link_name for c in gs.components}
+                    unknown = [x for x in names if x not in known]
+                    if unknown:
+                        # a link the build makes without a part (a mirrored
+                        # copy, a port, a frame): `exclude:` names parts, so
+                        # the link would stay
+                        return self._send_json(
+                            {"error": f"not a part of the assembly (a "
+                                      f"generated link, a port or a "
+                                      f"frame), so it cannot be excluded: "
+                                      f"{', '.join(unknown)}"}, 400)
                 commit_label = (
                     "restore excluded" if body.get("clear")
                     else (f"exclude {names[0][:30]}"
@@ -6370,6 +6792,25 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 with open(yml, encoding="utf-8") as f:
                     txt = f.read()
                 link = package_names(txt, cls.pkg_dir).link_keys.get(link, link)
+                if on:
+                    from sw2robot.exporter.state import GraphState
+
+                    gs = GraphState.load(
+                        os.path.join(cls.pkg_dir, "graph.json"))
+                    # the parts the build makes links of (an expanded
+                    # sub-assembly's included), the ones the panel reads
+                    # the mark back for
+                    parts = _link_components(gs, _yaml_config(txt))
+                    if link not in ({c.link_name for c in parts}
+                                    | {c.name for c in parts}):
+                        # only a part's SolidWorks mass is judged
+                        # (_default_mass_links): a mirror_limbs copy takes
+                        # its source's mass, and a port has none
+                        return self._send_json(
+                            {"error": f"'{link}' is not a part of the "
+                                      f"assembly (a generated link, a port "
+                                      f"or a frame), so it has no "
+                                      f"SolidWorks mass to review"}, 400)
                 doc = _parse_doc(txt)
                 reviewed = doc.update_list("mass_reviewed",
                                            add=[link] if on else (),
@@ -6838,7 +7279,14 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                            and old == _urdf_root_link(cls.pkg_dir, cls.urdf_rel))
                 mapkey = "link_names" if kind == "link" else "joint_names"
                 key = rename_inverse(_read_cfg(txt), mapkey).get(old, old)
-                if reset:
+                port = _port_named(doc, kind, old)
+                if port is not None:
+                    # a port's link and joint are named by its `ports:`
+                    # entry, which `link_names:` / `joint_names:` do not reach
+                    commit_label = (f"{'reset' if reset else 'rename'} "
+                                    f"{kind} name {old}")
+                    _rename_port(doc, port, kind, None if reset else new)
+                elif reset:
                     commit_label = f"reset {kind} name {old}"
                     if is_root:
                         # the template's commented line stays
@@ -6900,6 +7348,20 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 # reverse-map the on-screen (display) name so resolve_ports'
                 # _match_component finds the tip link
                 comp = package_names(txt, cls.pkg_dir).link_keys.get(link, link)
+                # the build resolves a port's parent among the model's links
+                # before it adds the ports, so a port on another port would
+                # be skipped (its link is the entry's `name`, by default
+                # dummy_link, dummy_link2 ...)
+                ports = [p if isinstance(p, dict) else {}
+                         for p in (doc.data or {}).get("ports") or []]
+                port_links = {str(p.get("name") or (
+                    "dummy_link" if i == 0 else f"dummy_link{i + 1}"))
+                    for i, p in enumerate(ports)}
+                if link in port_links or comp in port_links:
+                    return self._send_json(
+                        {"error": f"'{link}' is a port, not a link of the "
+                                  f"assembly; add the port on the link it "
+                                  f"hangs from"}, 400)
                 import math
 
                 def _vec3(v, default):
