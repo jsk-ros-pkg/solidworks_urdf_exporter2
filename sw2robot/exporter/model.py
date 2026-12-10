@@ -4104,6 +4104,7 @@ def _auto_loop_mimic(comps, adjacency, parent_of, edge_info, base):
                 last, prev = direction * d, cur
             return last
         hi_phi, lo_phi = reach(+1), reach(-1)
+
         # One toggle can be far (the input rocker can swing most of a turn the
         # "long way", which collisions we don't model would block anyway, and
         # over which the linear/cubic coupling is meaningless), so each side is
