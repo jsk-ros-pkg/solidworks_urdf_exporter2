@@ -568,8 +568,8 @@ def editor_export(target, params, tmp):
     robot_name = _robot_name(pkg)
     urdf_rel = os.path.join("urdf", f"{robot_name}.urdf")
     params = dict(params, variant=variant or "")
-    robot, params = webserver._variant_export_params(pkg, urdf_rel,
-                                                     robot_name, params)
+    robot, params = webserver._export_params(pkg, urdf_rel,
+                                             robot_name, params)
     colors = webserver._read_colors(pkg, urdf_rel)
     _, data = webserver._export_target(pkg, robot, colors, params)
     zip_root = os.path.join(tmp, "zip")
