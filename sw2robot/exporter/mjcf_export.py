@@ -61,6 +61,11 @@ _MIN_FOOT_RADIUS = 1e-3     # 1 mm: below this a contact sphere is pointless
 
 _SITE_MARKER_SIZE = "0.005"
 
+# The integrator written on <option>: the one MuJoCo integrates velocity-
+# dependent forces (actuator ``kv``, joint damping) implicitly with, at the cost
+# of Euler's (https://mujoco.readthedocs.io/en/stable/computation/index.html).
+MJCF_INTEGRATOR = "implicitfast"
+
 # A URDF capsule (cylinder + two end spheres) is recognised when the spheres'
 # radius and centres match the cylinder's to within this: the MJCF converter
 # prints 9 significant digits, so a real capsule matches far more tightly.
@@ -673,6 +678,10 @@ def _produce_mjcf_package(pkg_dir, robot_name, out_root, *, pkg,
         #    height at which the home pose rests on the floor.  The collision
         #    meshes are already the ones `collision` asked for, CoACD parts
         #    included, so it must not decompose them a second time.
+        #    The actuators' velocity gain and the back-EMF damping are
+        #    integrated implicitly only under ``implicitfast`` (or
+        #    ``implicit``); MuJoCo's default Euler takes the actuator ``kv``
+        #    explicitly, and on a light link that diverges within a few steps.
         _report("mjcf", "converting to MJCF")
         os.makedirs(asset_dir, exist_ok=True)
         urdf_to_mjcf(
@@ -684,6 +693,7 @@ def _produce_mjcf_package(pkg_dir, robot_name, out_root, *, pkg,
             joint_armature=armature,
             joint_damping="backemf" if backemf_damping else 0.0,
             add_ground=add_ground, self_collision=self_collision,
+            integrator=MJCF_INTEGRATOR,
             home=dict(home or {}), home_base_height="auto",
             convex_decompose_collision=False)
     finally:

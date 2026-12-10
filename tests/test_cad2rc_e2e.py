@@ -134,8 +134,30 @@ def test_export_ros_package_from_the_quadruped_example(tmp_path):
                         "include_servo_mapping": False,
                         "include_imitation_learning": False})
     with zipfile.ZipFile(only_urdf) as z:
-        assert set(z.namelist()) == {"quadruped/urdf/quadruped.urdf",
-                                     "quadruped/README.md"}
+        assert {n for n in z.namelist() if not n.startswith(
+            "quadruped/meshes/")} == {"quadruped/urdf/quadruped.urdf",
+                                      "quadruped/README.md"}
+
+
+def test_export_ros_package_ships_every_mesh_its_urdf_names(tmp_path):
+    """The ZIP's URDF must not point at files the ZIP does not hold, nor at
+    meshes in a format ROS loaders cannot read (the raw CAD export)."""
+    import posixpath
+
+    example = REPO_ROOT / "examples" / "fingertip"
+    pkg = tmp_path / "fingertip"
+    shutil.copytree(example, pkg, ignore=shutil.ignore_patterns("cad", "rl"))
+    state = c.import_module(pkg, config_path=pkg / "fingertip.joints.yaml")
+    zip_path = c.export_ros_package(state, tmp_path / "f.zip")
+    with zipfile.ZipFile(zip_path) as z:
+        sizes = {i.filename: i.file_size for i in z.infolist()}
+        root = ET.fromstring(z.read("fingertip/urdf/fingertip.urdf"))
+    refs = [m.get("filename") for m in root.iter("mesh")]
+    assert refs
+    for ref in refs:
+        assert ref.endswith((".dae", ".stl")), ref
+        member = posixpath.normpath(posixpath.join("fingertip/urdf", ref))
+        assert sizes.get(member, 0) > 0, f"{ref} -> {member} not in the ZIP"
 
 
 def test_il_config_carries_the_joint_limits():

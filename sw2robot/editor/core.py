@@ -19,10 +19,12 @@ issues (lower>=upper, duplicate servo ids) are surfaced by ``validate()``.
 
 from __future__ import annotations
 
+import io
 import math
 import re
 import shutil
 import xml.etree.ElementTree as ET
+import zipfile
 from pathlib import Path
 
 from .state import RobotCompilerState
@@ -981,6 +983,30 @@ def _servo_mappings(state: RobotCompilerState, parsed_joints: list) -> list:
     return out
 
 
+def _portable_urdf(state: RobotCompilerState):
+    """The state's URDF with every mesh converted to what ROS loaders read
+    (colour ``.dae`` visuals, ``.stl`` collisions) and referenced relative to
+    the URDF as ``../meshes/<file>``, plus ``[("meshes/<file>", bytes), ...]``
+    -- the same conversion the editor's ROS ZIP export does."""
+    from sw2robot.exporter.ros_export import build_ros_description
+
+    colors = {link: edit.color for link, edit in state.link_edits.items()
+              if getattr(edit, "color", None)} or None
+    files = build_ros_description(state.package_dir, state.robot_name,
+                                  colors=colors, urdf_text=build_urdf(state),
+                                  url_style="relative")
+    urdfs = [blob for arc, blob in files if arc.endswith(".urdf")]
+    if len(urdfs) != 1:
+        raise RuntimeError(f"expected one URDF from the ROS conversion, "
+                           f"got {len(urdfs)}")
+    meshes = []
+    for arc, blob in files:
+        _, _, rel = arc.partition("/")
+        if rel.startswith("meshes/"):
+            meshes.append((rel, blob))
+    return urdfs[0].decode("utf-8"), meshes
+
+
 def export_ros_package(state: RobotCompilerState, out_path,
                        export_options: dict | None = None,
                        strict: bool = False) -> Path:
@@ -1010,9 +1036,9 @@ def export_ros_package(state: RobotCompilerState, out_path,
         # to leave out (the camelCase spellings, e.g. includeMoveIt, are gone)
         raise ValueError(f"unknown export_options: {sorted(unknown)}")
 
-    urdf = build_urdf(state)
-    parsed = parse_urdf_content(urdf)
     name = state.robot_name
+    urdf, meshes = _portable_urdf(state)
+    parsed = parse_urdf_content(urdf)
     extra = {}
     if options.get("include_servo_mapping", True):
         extra[f"{name}/config/servo_mapping.yaml"] = \
@@ -1027,6 +1053,13 @@ def export_ros_package(state: RobotCompilerState, out_path,
         export_options={k: v for k, v in options.items()
                         if k in skrobot_keys} or None,
         extra_files=extra)
+    if options.get("include_urdf", True):
+        # the URDF refers to ../meshes/<file> next to it: ship those files
+        buf = io.BytesIO(data)
+        with zipfile.ZipFile(buf, "a", zipfile.ZIP_DEFLATED) as zf:
+            for rel, blob in meshes:
+                zf.writestr(f"{name}/{rel}", blob)
+        data = buf.getvalue()
     out_path = Path(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_bytes(data)
