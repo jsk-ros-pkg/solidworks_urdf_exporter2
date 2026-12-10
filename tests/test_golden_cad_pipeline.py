@@ -13,8 +13,8 @@ SolidWorks):
   * base build                      -> fingertip_base.urdf
   * config build (rename/type/      -> fingertip_edited.urdf
     limits/mimic)
-  * _flip_axis_in_urdf (axis flip)  -> fingertip_flip.urdf
-  * _rename_in_urdf (direct rename) -> fingertip_rename_direct.urdf
+  * axis flip saved in joints.yaml  -> fingertip_flip.urdf
+  * rename saved in joints.yaml     -> fingertip_rename_direct.urdf
   * colors: round-trip through joints.yaml -> _read_colors
 
 To intentionally re-baseline after a deliberate output change, run with
@@ -120,35 +120,46 @@ def test_golden_edited_build(tmp_path):
     _assert_golden("fingertip_edited.urdf", Path(urdf).read_text(encoding="utf-8"))
 
 
-def test_golden_flip_axis_direct(tmp_path):
-    """_flip_axis_in_urdf negates the revolute joint's axis directly in the
-    served URDF (no rebuild) -- the existing URDF-direct edit path."""
-    _require_fixture()
-    from sw2robot.editor.webserver import _flip_axis_in_urdf
+def _edit_yaml_and_rebuild(work, edit):
+    """Build ``work``, change its joints.yaml with ``edit(doc, urdf_text)``
+    as the editor does, and rebuild; return the rebuilt URDF text."""
+    from sw2robot.editor.webserver import _parse_doc
     from sw2robot.exporter.export import build
 
-    work = _fresh_pkg(tmp_path)
     build(str(work))
-    flipped = _flip_axis_in_urdf(str(work), URDF_REL, REV_JOINT)
-    assert flipped == 1, "expected exactly one axis flipped"
-    _assert_golden("fingertip_flip.urdf",
-                   (work / "urdf" / "fingertip.urdf").read_text(encoding="utf-8"))
+    yml = work / "fingertip.joints.yaml"
+    doc = _parse_doc(yml.read_text(encoding="utf-8"))
+    edit(doc, (work / URDF_REL).read_text(encoding="utf-8"))
+    yml.write_text(doc.text, encoding="utf-8")
+    build(str(work), config_path=str(yml))
+    return (work / URDF_REL).read_text(encoding="utf-8")
 
 
-def test_golden_rename_direct(tmp_path):
-    """_rename_in_urdf renames a link and a joint (and their references) directly
-    in the served URDF -- the existing URDF-direct edit path."""
+def test_golden_flip_axis(tmp_path):
+    """A flip recorded in joints.yaml (the editor's /api/set_axis) reverses
+    the revolute joint in the rebuilt URDF."""
     _require_fixture()
-    from sw2robot.editor.webserver import _rename_in_urdf
-    from sw2robot.exporter.export import build
+    from sw2robot.editor.webserver import _flip_in_package_yaml
 
     work = _fresh_pkg(tmp_path)
-    build(str(work))
-    n_link = _rename_in_urdf(str(work), URDF_REL, "link", TIP_LINK, "tip")
-    n_joint = _rename_in_urdf(str(work), URDF_REL, "joint", REV_JOINT, "bend")
-    assert (n_link, n_joint) == (2, 1), "rename touched an unexpected ref count"
+    urdf = _edit_yaml_and_rebuild(
+        work, lambda doc, utxt: _flip_in_package_yaml(doc, utxt, REV_JOINT,
+                                                      str(work)))
+    _assert_golden("fingertip_flip.urdf", urdf)
+
+
+def test_golden_rename(tmp_path):
+    """A link and a joint renamed in joints.yaml (the editor's /api/rename)
+    carry the new names, and every reference to them, in the rebuilt URDF."""
+    _require_fixture()
+
+    def rename(doc, _utxt):
+        doc.set_map_entry("link_names", TIP_LINK, "tip", at="start")
+        doc.set_map_entry("joint_names", REV_JOINT, "bend", at="start")
+
+    work = _fresh_pkg(tmp_path)
     _assert_golden("fingertip_rename_direct.urdf",
-                   (work / "urdf" / "fingertip.urdf").read_text(encoding="utf-8"))
+                   _edit_yaml_and_rebuild(work, rename))
 
 
 def test_color_config_round_trips(tmp_path):

@@ -196,14 +196,13 @@ def test_a_failed_batch_leaves_urdf_and_yaml_untouched(server, monkeypatch):
     urdf = pkg / "urdf" / "fingertip.urdf"
     yml_before = yml.read_text(encoding="utf-8")
     urdf_before = urdf.read_text(encoding="utf-8")
-    real = webserver._flip_axis_in_urdf
 
-    def flaky(pkg_dir, urdf_rel, joint_name):
-        if joint_name == FOLLOWER:
-            raise OSError("disk full")
-        return real(pkg_dir, urdf_rel, joint_name)
+    def flaky(pkg_dir, yml):
+        raise OSError("disk full")
 
-    monkeypatch.setattr(webserver, "_flip_axis_in_urdf", flaky)
+    # the flip is saved and the package rebuilt; a rebuild that fails must
+    # put joints.yaml back and leave the served URDF as it was
+    monkeypatch.setattr(webserver, "_rebuild", flaky)
     req = urllib.request.Request(
         base + "/api/set_axis",
         data=json.dumps({"joints": [DRIVER, FOLLOWER]}).encode(),
