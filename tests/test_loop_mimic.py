@@ -493,3 +493,31 @@ def test_four_bar_saved_next_to_a_toggle_is_still_coupled():
     sign = 1.0 if driver.axis[2] > 0 else -1.0          # value about +Z
     lo, hi = sorted((sign * driver.lower, sign * driver.upper))
     assert lo < np.radians(-30) and 0.0 <= hi < np.radians(5), (lo, hi)
+
+
+def test_four_bar_poly_passes_through_the_saved_pose_and_closes_the_loop():
+    # a general four-bar: driving the followers by their joints.yaml poly
+    # must give the saved pose at driver 0 and keep the cut hinge shut
+    a, b, c, d = ((0.0, 0.0), (0.3, 0.6), (-1.2, 0.55), (0.8, -0.4))
+    model = build_model(_four_bar(*((*p, 0.0) for p in (a, b, c, d))))
+    by_name = {j.name: j for j in model.joints}
+    drv = by_name["base__inlink"]
+    assert drv.mimic is None
+    polys = {n: by_name[n].mimic["poly"]
+             for n in ("inlink__coupler", "base__outlink")}
+    for name, poly in polys.items():
+        assert np.polyval(poly, 0.0) == 0.0, (name, poly)
+
+    def turn(p, pivot, ang):
+        r = np.array([[np.cos(ang), -np.sin(ang)], [np.sin(ang), np.cos(ang)]])
+        return np.asarray(pivot) + r @ (np.asarray(p) - np.asarray(pivot))
+
+    for q in np.linspace(drv.lower, drv.upper, 41):
+        q_ic = np.polyval(polys["inlink__coupler"], q)
+        q_out = np.polyval(polys["base__outlink"], q)
+        # every axis is +Z: the coupler turns by q + q_ic about b carried by
+        # the input bar; the output bar by q_out about d
+        c_coupler = turn(turn(c, b, q_ic), a, q)
+        c_output = turn(c, d, q_out)
+        gap = float(np.linalg.norm(c_coupler - c_output))
+        assert gap < 1e-4, (q, gap)

@@ -3856,6 +3856,34 @@ class _FourBarTrack:
                           frac)
 
 
+# The four-bar coupling poly: samples over the driver's arc, the largest
+# follower error (rad) it may leave, and the highest degree tried for it.
+_LOOP_FIT_SAMPLES = 81
+_LOOP_FIT_TOL = 1e-6
+_LOOP_FIT_MAX_DEG = 13
+
+
+def _fit_through_origin(q, f, tol=_LOOP_FIT_TOL, max_deg=_LOOP_FIT_MAX_DEG):
+    """Least-squares polynomial ``f(q)`` with ``f(0) = 0``, coefficients
+    highest power first (``numpy.polyval`` order), constant term 0.
+
+    The saved pose is a pose of the loop (driver 0, follower 0), so the
+    coupling passes through it exactly.  The degree rises from 3 until the
+    fit leaves at most ``tol`` at every sample (or reaches ``max_deg``)."""
+    q, f = np.asarray(q, float), np.asarray(f, float)
+    best = None
+    for deg in range(3, min(max_deg, len(q) - 1) + 1):
+        a = np.stack([q ** k for k in range(deg, 0, -1)], axis=1)
+        c, *_ = np.linalg.lstsq(a, f, rcond=None)
+        coeffs = [round(float(x), 8) for x in c] + [0.0]
+        err = float(np.max(np.abs(np.polyval(coeffs, q) - f)))
+        if best is None or err < best[0]:
+            best = (err, coeffs)
+        if err <= tol:
+            break
+    return best[1]
+
+
 def _auto_loop_mimic(comps, adjacency, parent_of, edge_info, base):
     """Couple the passive joints of a closed-loop *planar four-bar* to its driver.
 
@@ -4098,7 +4126,7 @@ def _auto_loop_mimic(comps, adjacency, parent_of, edge_info, base):
 
         # sample the coupling over the REACHABLE range -> the poly fits the real
         # travel and each follower's limit is its actual swing (not mult*pi)
-        qs = np.linspace(d_lo, d_hi, 25)
+        qs = np.linspace(d_lo, d_hi, _LOOP_FIT_SAMPLES)
         dths = [(q, solve(q / sdrv)) for q in qs]
         dths = [(q, d) for q, d in dths if d is not None]
         if len(dths) < 4:
@@ -4116,11 +4144,11 @@ def _auto_loop_mimic(comps, adjacency, parent_of, edge_info, base):
             if den < 1e-12:
                 continue
             mult = float(qa @ qf) / den
-            # a cubic captures the four-bar's nonlinearity that the linear URDF
-            # <mimic> cannot (a consumer can drive the follower by this poly for
-            # an exact loop); highest-degree coeff first, numpy.polyval order
-            deg = min(3, len(dths) - 1)
-            poly = [round(float(c), 8) for c in np.polyfit(qa, qf, deg)]
+            # a polynomial captures the four-bar's nonlinearity that the
+            # linear URDF <mimic> cannot (a consumer can drive the follower by
+            # this poly for an exact loop); highest-degree coeff first,
+            # numpy.polyval order
+            poly = _fit_through_origin(qa, qf)
             fi["mimic"] = {"joint": mname, "multiplier": round(mult, 6),
                            "offset": 0.0, "poly": poly}
             # the follower's real limit is the span it actually sweeps over the
