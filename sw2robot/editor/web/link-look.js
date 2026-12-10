@@ -200,12 +200,10 @@ async function collisionCheck() {
     }
   } catch { /* transient; next angle change retries */ }
   finally {
-    if (viewer.robot === robot) {
-      collisionState.colBusy = false;
-      if (collisionState.colQueued) {
-        collisionState.colQueued = false;
-        collisionCheck();
-      }
+    collisionState.colBusy = false;
+    if (collisionState.colQueued) {
+      collisionState.colQueued = false;
+      collisionCheck();
     }
   }
 }

@@ -265,7 +265,8 @@ function clearViewer() {
   axisMarkers.clear();                           // gone with the robot tree
   axisGlyphs.clear();                            // gone with the robot tree
   clearTimeout(collisionState.colPoll); collisionState.colPoll = 0;            // stop self-collision polling
-  collisionState.colReady = false; collisionState.colBusy = false; collisionState.colQueued = false;
+  // The in-flight collision request releases its slot when it completes.
+  collisionState.colReady = false; collisionState.colQueued = false;
   removeLoadCover();
   const r = viewer.robot;
   if (r && r.parent) { r.parent.remove(r); }
