@@ -310,6 +310,145 @@ def check_row_values(rows):
                               f"upper {limits['upper']:g}")
 
 
+# The older form of build variants: one coarse model, read as a variant
+# ``collapsed`` (sw2robot.exporter.variant.LEGACY_KEYS).
+LEGACY_VARIANT_KEYS = (
+    "subassembly_modes",
+    "subassembly_parent_overrides",
+    "subassembly_origin_links",
+    "subassembly_frame_sources",
+    "subassembly_frame_names",
+    "subassembly_driver_joints",
+    "collapsed_driver_joints",
+    "collapsed_joint_axis_sources",
+    "collapsed_joint_axis_names",
+    "subassembly_cycle_break_joints",
+)
+
+# Every top-level key of a joints.yaml and what reads it: the one list a
+# config is checked against (:func:`unknown_key_problems`).  A key no reader
+# knows -- a typo, a key in the wrong place -- would otherwise be ignored
+# without a word.
+TOP_LEVEL_KEYS = {
+    # the tree (model.resolve_directed, model.build_model)
+    "base": "root part",
+    "joints": "the joint rows",
+    # names (export.build, model.build_model, variant)
+    "link_names": "link display names",
+    "joint_names": "joint display names",
+    "joint_reviewed": "joints marked reviewed in the editor",
+    # generated and coarser models (limb_mirror, variant)
+    "mirror_limbs": "limbs to build by reflection",
+    "variants": "build variants (--variant NAME)",
+    **dict.fromkeys(LEGACY_VARIANT_KEYS, "older build-variant form"),
+    # the root and its frame (model.build_model, export.world_link_kwargs)
+    "world_link": "a world link at the CAD origin or a coordinate system",
+    "root_link_name": "the root link's URDF name",
+    "root_rpy": "root orientation",
+    "root_xyz": "root position",
+    "root_z_offset": "root height",
+    "up_axis": "the CAD up axis",
+    # frames (model.resolve_ports, model.build_model)
+    "ports": "output ports",
+    "coordinate_system_links": "CAD coordinate systems as links",
+    # per-link settings (variant.LINK_SETTING_KEYS, editor)
+    "colors": "link colours",
+    "materials": "link PBR materials",
+    "densities": "per-link density",
+    "masses": "per-link target mass",
+    "mass_only": "links kept for their mass only",
+    "frame_only": "links kept as frames only",
+    "mass_reviewed": "masses marked reviewed in the editor",
+    "collision": "collision shapes",
+    "density": "default density",
+    # ROS output (export.build)
+    "gazebo_sensors": "Gazebo sensors",
+    # reading the extracted graph (model.build_model)
+    "expand": "sub-assemblies to expand",
+    "no_expand": "sub-assemblies to keep whole",
+    "strict_min_radius": "fastener size limit",
+    "use_limit_joints": "limit mates as joints",
+    "weld_fasteners": "fasteners welded to what they hold",
+    "fastener": "parts to treat as fasteners",
+    "not_fastener": "parts never treated as fasteners",
+    "use_declared_joints": "joints declared in the CAD",
+    "force_fixed": "pairs forced fixed",
+    "exclude": "parts left out",
+    "reference_axes": "CAD reference axes",
+    "axis_joints": "joints defined by reference axes",
+    "actuators": "actuated joints",
+    "not_actuator": "joints never actuated",
+    "actuated_joints_only": "keep only actuated joints movable",
+    "sw2urdf_config": "an embedded SW2URDF configuration",
+}
+
+# How alike (difflib ratio) a known key must be to be offered for an unknown
+# one, and to be offered before a row key the unknown one spells out.
+_CLOSE = 0.6
+_VERY_CLOSE = 0.75
+
+# Keys of a ``joints:`` row, offered when one is written at the top level.
+ROW_KEYS = ("parent", "child", "between", "type", "lower", "upper",
+            "axis_point", "axis_dir", "flip_axis", "mimic", "name")
+
+
+def unknown_key_problems(cfg):
+    """One message per top-level key of ``cfg`` that no reader knows.
+
+    Each names the key and, when one is close, the known key it may stand
+    for (a row key written at the top level is said to belong in a row).
+
+    Parameters
+    ----------
+    cfg : dict
+        The loaded config.
+
+    Returns
+    -------
+    list of str
+    """
+    import difflib
+
+    if not isinstance(cfg, dict):
+        return []
+    out = []
+    for key in cfg:
+        if key in TOP_LEVEL_KEYS:
+            continue
+        text = str(key)
+        hint = ""
+        close = difflib.get_close_matches(text, list(TOP_LEVEL_KEYS), n=1,
+                                          cutoff=_CLOSE)
+        # a row key spelled out in the name (``mimic_joint``), or close to
+        # it, belongs in a row -- unless a top-level key is closer still
+        row = [k for k in ROW_KEYS if k in text.split("_")] or \
+            difflib.get_close_matches(text, ROW_KEYS, n=1, cutoff=_CLOSE)
+        if close and (not row or difflib.SequenceMatcher(
+                None, text, close[0]).ratio() >= _VERY_CLOSE):
+            hint = f"; did you mean {close[0]!r}?"
+        elif row and row[0] == text:
+            hint = "; it is a key of a joints: row, not of the top level"
+        elif row:
+            hint = (f"; did you mean {row[0]!r}, a key of a joints: row "
+                    "(not of the top level)?")
+        out.append(f"unknown top-level key {text!r}{hint}")
+    return out
+
+
+def check_keys(cfg):
+    """Raise :class:`ConfigError` naming every unknown top-level key of
+    ``cfg`` (see :func:`unknown_key_problems`); do nothing when there is
+    none.
+
+    Parameters
+    ----------
+    cfg : dict or None
+    """
+    problems = unknown_key_problems(cfg) if cfg else []
+    if problems:
+        raise ConfigError("joints.yaml: " + "; ".join(problems))
+
+
 # YAML's merge key: its value is folded into the mapping, so it may repeat a
 # key on purpose (the mapping's own entry overrides the merged one)
 _MERGE_TAG = "tag:yaml.org,2002:merge"
@@ -468,6 +607,7 @@ def validate(cfg, known_joints=None):
     - each key of ``joint_names:`` and each item of ``joint_reviewed:``
       names at most one joint, and no two of them in one section name the
       same joint (``a__b`` and ``b__a`` for one row, say).
+    - every top-level key is one of :data:`TOP_LEVEL_KEYS`.
 
     A ``joint_names:`` key that matches no row is not a problem: fixed joints
     the build adds for unlisted parts, and keys an older editor wrote, have
@@ -551,6 +691,7 @@ def validate(cfg, known_joints=None):
             row_key = (f"{ends[0]}__{ends[1]}" if ends else repr(row))
             problems.append(f"joint {row_key!r}: {message}")
     problems += index.section_problems(joint_names, "joint_names")
+    problems += unknown_key_problems(cfg)
     reviewed = cfg.get("joint_reviewed")
     if isinstance(reviewed, list):
         problems += index.section_problems(reviewed, "joint_reviewed",

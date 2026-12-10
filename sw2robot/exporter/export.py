@@ -819,6 +819,7 @@ def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
     # auto-limits resolve those); the portable ROS variant is a SEPARATE package.
     # The working URDF KEEPS each mass-only link (geometry stripped) so it stays
     # selectable in the editor tree; only the exported package folds it away.
+    _check_contact_sensors(out.urdf, out.sensors)
     os.makedirs(os.path.dirname(urdf_path), exist_ok=True)
     with open(urdf_path, "w", encoding="utf-8") as f:
         f.write(out.urdf)
@@ -993,6 +994,47 @@ def _write_packages(pkg_dir, stem, config, closures, *, ros_pkg, ros_version,
             mass_only=mass_only)
 
     return desc_dir, isaac_dir, mjcf_dir
+
+
+def _check_contact_sensors(urdf, sensors):
+    """Stop on a contact sensor whose link has no collision to report.
+
+    A contact sensor reports the contacts of its link's collisions; the ROS
+    2 export refuses one on a link without any (skrobot's
+    ``gz_sensor_elements``), and a variant refuses one whose parts left it
+    none (``variant.variant_gz_sensors``).  A link is without collisions when
+    every part of it is ``frame_only:`` or ``mass_only:``, or has no mesh.
+
+    Parameters
+    ----------
+    urdf : str
+        The URDF text the build is about to write; ``link`` of each entry is
+        one of its link names (:func:`~.ros_export.place_sensor_frames`
+        resolved them).
+    sensors : list of dict
+        The ``gazebo_sensors:`` entries.
+
+    Raises
+    ------
+    ValueError
+        Naming the sensor and its link.
+    """
+    contacts = [s for s in sensors or [] if s.get("type") == "contact"]
+    if not contacts:
+        return
+    import xml.etree.ElementTree as ET
+
+    robot = ET.fromstring(urdf)
+    collisions = {el.get("name"): len(el.findall("collision"))
+                  for el in robot.findall("link")}
+    for sensor in contacts:
+        link = str(sensor.get("link"))
+        if collisions.get(link, 1) == 0:
+            raise ValueError(
+                f"gazebo_sensors: contact sensor {sensor.get('name')!r} is on "
+                f"link {link!r}, which has no collision to report (its parts "
+                "are frame_only, mass_only or without a mesh); put it on a "
+                "link with a collision")
 
 
 def _build_variant(pkg_dir, graph, config, name, package_opts,

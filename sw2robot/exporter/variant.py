@@ -58,24 +58,13 @@ from skrobot.coordinates.math import (
 )
 
 from .geometry import matrix_to_xyz_rpy
-from .jointcfg import JOINT_TYPES
+from .jointcfg import JOINT_TYPES, LEGACY_VARIANT_KEYS
 from .model import UNDRIVEN
 
 VARIANTS_KEY = "variants"
 # the variant the deprecated top-level sub-assembly keys are read as
 LEGACY_VARIANT_NAME = "collapsed"
-LEGACY_KEYS = (
-    "subassembly_modes",
-    "subassembly_parent_overrides",
-    "subassembly_origin_links",
-    "subassembly_frame_sources",
-    "subassembly_frame_names",
-    "subassembly_driver_joints",
-    "collapsed_driver_joints",
-    "collapsed_joint_axis_sources",
-    "collapsed_joint_axis_names",
-    "subassembly_cycle_break_joints",
-)
+LEGACY_KEYS = LEGACY_VARIANT_KEYS
 
 MODES = ("auto", "expand", "no_expand")
 DEFAULT_MODE = "no_expand"
@@ -812,6 +801,47 @@ def subassembly_member_links(model, name):
     return [c.link_name for c in model.components
             if c.name.startswith(prefix)
             and getattr(c, "mirrored_from", None) is None]
+
+
+def normal_link_parts(expanded, normal, link):
+    """The components of ``expanded`` that the normal build's ``link`` is.
+
+    A link of the normal build is one part, or a CAD sub-assembly the normal
+    build keeps whole; the expanded model has that part, or the
+    sub-assembly's parts (instance names under its own).  A ``mirror_limbs:``
+    copy keeps the instance name of the part it was copied from (plus
+    ``__mirrored``), so instance names alone mix a limb with its copies: a
+    copy is matched to a copy made by the same ``mirror_limbs:`` entry from
+    a part of the link the normal copy was made from.
+
+    Parameters
+    ----------
+    expanded : RobotModel
+    normal : RobotModel
+    link : str
+        A component link name of ``normal``.
+
+    Returns
+    -------
+    list of Component
+    """
+    x_comps = {c.link_name: c for c in expanded.components}
+    n_comps = {c.link_name: c for c in normal.components}
+
+    def made_of(part, comp):
+        p_src = getattr(part, "mirrored_from", None)
+        n_src = getattr(comp, "mirrored_from", None)
+        if n_src is None:
+            return p_src is None and (part.name == comp.name
+                                      or part.name.startswith(comp.name + "/"))
+        return (p_src is not None
+                and getattr(part, "mirror_spec", None)
+                == getattr(comp, "mirror_spec", None)
+                and p_src in x_comps and n_src in n_comps
+                and made_of(x_comps[p_src], n_comps[n_src]))
+
+    comp = n_comps[link]
+    return [c for c in expanded.components if made_of(c, comp)]
 
 
 def _setting_names(config, key):
@@ -1899,7 +1929,8 @@ def variant_gz_sensors(entries, normal, expanded, plan, model,
     if not entries:
         return []
     normal_index = model_index(normal, link_overrides)
-    source = {v: k for k, v in normal_index.outputs().items()}
+    # {URDF name of the normal build: link key}
+    source = normal_index.outputs()
     variant_names = emitted_link_names(model, link_overrides)
     normal_comps = {c.link_name: c for c in normal.components}
     normal_frames = link_frames(normal)
@@ -1917,9 +1948,7 @@ def variant_gz_sensors(entries, normal, expanded, plan, model,
         if link not in normal_comps:
             out.append(entry)           # a frame link, or not the model's
             continue
-        name = normal_comps[link].name
-        parts = [c for c in expanded.components
-                 if c.name == name or c.name.startswith(name + "/")]
+        parts = normal_link_parts(expanded, normal, link)
         groups = sorted({plan.group_of[c.link_name] for c in parts})
         if len(groups) != 1:
             raise VariantError(

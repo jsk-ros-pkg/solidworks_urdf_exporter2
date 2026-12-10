@@ -461,7 +461,7 @@ def mirror_limbs(model, specs, meshes_dir=None, link_overrides=None):
     anchors = link_anchors(model.joints, root)
 
     reports = []
-    for spec in specs:
+    for spec_index, spec in enumerate(specs):
         if not isinstance(spec, dict):
             continue
         limb_root = spec.get("root")
@@ -575,6 +575,7 @@ def mirror_limbs(model, specs, meshes_dir=None, link_overrides=None):
                         f"cannot mirror {os.path.basename(comp.mesh_file)} "
                         f"of '{link}'", subject=names[link])
             new = _mirrored_component(comp, link, names[link], signs, mesh_file)
+            new.mirror_spec = spec_index
             model.components.append(new)
             by_link[new.link_name] = new
             added_mass += float(comp.sw_mass or 0.0)

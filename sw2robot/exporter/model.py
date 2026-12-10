@@ -838,6 +838,9 @@ class Component:
     # exporter.limb_mirror).  Set only on GENERATED links -- they have no CAD
     # behind them, so nothing downstream should treat them as extracted parts.
     mirrored_from: str | None = None
+    # index of the `mirror_limbs:` entry that generated this component (one
+    # limb may be mirrored by several entries); None unless mirrored_from is
+    mirror_spec: int | None = None
     # set when a per-link density override (config / web editor) should drive
     # the inertial, overriding the SolidWorks-native values
     density_override: bool = False
@@ -7608,6 +7611,11 @@ def _config_link_index(comps, config, base_link, root_link_name):
 
 def build_model(graph, robot_name=None, base_hint=None, config=None,
                 exclude=None, meshes_dir=None):
+    from .jointcfg import check_keys
+
+    # a top-level key no reader knows (a typo, a row key out of its row)
+    # would be ignored without a word: refuse it, naming it
+    check_keys(config)
     robot_name = robot_name or graph.robot_name
     exclude = list(exclude or [])
     if config and config.get("exclude"):
@@ -8058,6 +8066,13 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
     # a frame-only tick set on a generated link behaves exactly as it does on an
     # extracted one.  (It used to run in export.build(), after the overrides had
     # already been applied, where those edits were accepted and silently lost.)
+    if config and config.get("link_names"):
+        from .names import emitted_names
+
+        # two links asked for one name: refuse it now, before a mirror_limbs
+        # entry or a per-link entry that names one of them stops on what the
+        # clash led to (the URDF writer checks again with every link)
+        emitted_names(model, [], config["link_names"], {})
     not_generated = []
     if config and config.get("mirror_limbs"):
         from .limb_mirror import mirror_limbs, print_limb_report
