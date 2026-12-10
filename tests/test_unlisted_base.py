@@ -45,8 +45,8 @@ def _tree(pkg, txt, name):
         urdf = build(str(pkg), config_path=str(yml), check_geometry=False)
     text = Path(urdf).read_text(encoding="utf-8")
     # links by key: the root is written as root_link_name, its key stamped
-    key = dict(re.findall(r'<link name="([^"]*)">\s*<!-- sw2robot key="([^"]*)"',
-                          text))
+    key = dict(re.findall(r'<link name="([^"]*)">\s*'
+                          r'<!-- sw2robot key="([^"]*)"', text))
     robot = ET.fromstring(text)
     return {key.get(c, c): (key.get(p, p), j.get("name"), j.get("type"))
             for j in robot.findall("joint")

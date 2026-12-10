@@ -4375,7 +4375,13 @@ def _config_tree(comps, adjacency, base, directed, chain, say=print,
     directed = _rows_toward_base(directed, top)
     for d in directed:
         child, parent = d["child"], d["parent"]
-        if child not in names or parent not in names or child == top:
+        if child not in names or parent not in names:
+            continue
+        if child == top:
+            # turned toward the top (_rows_toward_base), a row still into
+            # it closes a loop of rows
+            say(f"      WARN: joint config '{parent}->{child}' closes a "
+                f"cycle ({child} is the root of the rows); skipped")
             continue
         # a row turned around to reach the base (_rows_toward_base): its
         # child as written, through whose origin a default axis runs
