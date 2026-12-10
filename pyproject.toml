@@ -191,6 +191,9 @@ cache-keys = [
 # put the repo root on sys.path so `sw2robot` imports without an install
 pythonpath = ["."]
 testpaths = ["tests"]
+# long seeded searches (`pytest -m slow` runs them); left out of a plain run
+markers = ["slow: a long seeded search, run with -m slow"]
+addopts = "-m 'not slow'"
 
 [tool.ruff]
 target-version = "py312"

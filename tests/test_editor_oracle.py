@@ -57,6 +57,9 @@ ROS_SETUP = next((str(s) for s in sorted(Path("/opt/ros").glob(
     if Path("/opt/ros").is_dir() else None
 SEEDS = (0, 1, 2, 3)
 N_EDITS = 8
+# the long search (-m slow)
+LONG_SEEDS = range(100, 140)
+LONG_EDITS = 16
 TOL = 1e-5
 
 
@@ -608,7 +611,7 @@ def _run(ctx, plan):
     return "applied"
 
 
-def _session(pkg, work, seed, plans=None):
+def _session(pkg, work, seed, plans=None, n_edits=N_EDITS):
     """Run a seeded edit sequence (or the given ``plans``) on ``pkg``.
 
     Returns
@@ -624,7 +627,7 @@ def _session(pkg, work, seed, plans=None):
     done = []
     with _serve(pkg) as base:
         ctx = Ctx(base, pkg, work, np.random.default_rng(seed), seed)
-        steps = range(N_EDITS) if plans is None else range(len(plans))
+        steps = range(n_edits) if plans is None else range(len(plans))
         for ctx.step in steps:
             if plans is None:
                 plan = None
@@ -690,10 +693,23 @@ def _shrink(start_pkg, tmp_path, plans):
 
 @pytest.mark.parametrize("seed", SEEDS)
 def test_applied_edits_survive_a_rebuild(mirrored, start, tmp_path, seed):
+    _check_sequence(mirrored, start, tmp_path, seed, N_EDITS)
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("seed", LONG_SEEDS)
+def test_applied_edits_survive_a_rebuild_long(mirrored, start, tmp_path,
+                                              seed):
+    _check_sequence(mirrored, start, tmp_path, seed, LONG_EDITS)
+
+
+def _check_sequence(mirrored, start, tmp_path, seed, n_edits):
+    """Run ``n_edits`` seeded edits on ``start`` and fail with the shortest
+    edit list that still fails."""
     pristine = tmp_path / "pristine" / start.name
     shutil.copytree(start, pristine)
     try:
-        done = _session(start, tmp_path, seed)
+        done = _session(start, tmp_path, seed, n_edits=n_edits)
     except _Failure as f:
         labels = [f"{p.label}: {o}" for p, o in f.done]
         small = _shrink(pristine, tmp_path, [p for p, _o in f.done])
