@@ -3682,6 +3682,8 @@ def _unsaved_joint_edits(pkg_dir, urdf_rel, children, what):
     return {c: f"'{by_child[c]}' has no joints.yaml entry (child '{c}'), "
                f"so its {what} could not be saved"
             for c in children if c in by_child}
+
+
 def _joint_type_refusal(pkg_dir, urdf_rel, children, allowed, what):
     """Why an edit cannot apply to the joints of ``children``, or None.
 
