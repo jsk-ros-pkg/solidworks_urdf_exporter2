@@ -2080,19 +2080,15 @@ def build_variant(graph, config, name, meshes_dir=None, model=None,
     ------
     VariantError
         On an unknown variant, malformed settings or an unresolvable plan.
+
+    See Also
+    --------
+    sw2robot.exporter.pipeline.variant_output : the whole sequence (this is
+        its model, without Gazebo sensors and URDF).
     """
-    if model is None:
-        model = expanded_model(graph, config, meshes_dir=meshes_dir)
-    known = [c.link_name for c in model.components]
-    spec = variant_spec(config, name, graph=graph, known_links=known)
-    plan = plan_variant(model, graph, spec, config, normal_model=normal_model)
-    if plan.ok:
-        if normal_model is None:
-            def normal_model():
-                return quiet_normal_model(graph, config,
-                                          meshes_dir=meshes_dir)
-        model = replace(model, ports=variant_ports(model, plan, config,
-                                                   normal_model))
-    # `joint_names:` as the expanded build resolved it (keyed by joint id)
-    return variant_model(model, plan, name=f"{model.name}_{name}",
-                         joint_names=model.joint_names), plan
+    from .pipeline import variant_output
+
+    out = variant_output(graph, config, name, meshes_dir=meshes_dir,
+                         expanded=model, normal_model=normal_model,
+                         place_sensors=False)
+    return out.model, out.plan

@@ -700,6 +700,10 @@ def _produce_mjcf_package(pkg_dir, robot_name, out_root, *, pkg,
     report = add_rl_extras(
         mjcf_path, home=home, foot_contacts=foot_contacts,
         foot_links=foot_links, imu_sensors=imu_sensors)
+    # nothing leaves as a MuJoCo package that MuJoCo refuses to load
+    from .output_gate import require_loadable_mjcf
+    require_loadable_mjcf(
+        mjcf_path, what=f"{pkg}/mjcf/{os.path.basename(mjcf_path)}")
 
     with open(os.path.join(out_root, "README.md"), "w", encoding="utf-8") as f:
         f.write(_README.format(pkg=pkg, robot=robot_name, stem=stem,

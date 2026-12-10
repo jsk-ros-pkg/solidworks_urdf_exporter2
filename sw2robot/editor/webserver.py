@@ -85,7 +85,8 @@ _DATA_DIR = _app_data_dir()
 _VARIANT_PREVIEW_CACHE = {}
 _VARIANT_PREVIEW_CACHE_LOCK = threading.Lock()
 _VARIANT_PREVIEW_CACHE_MAX = 8
-# (pkg_dir, served path) -> a variant preview URDF rendered in memory
+# (pkg_dir, served path) -> (a variant preview URDF rendered in memory, its
+# emitted mass-only link names)
 _VARIANT_PREVIEW_URDF = {}
 
 # Modules the request handlers import lazily, imported once by serve()
@@ -118,10 +119,10 @@ _PRELOAD_MODULES = (
     "sw2robot.exporter.limb_mirror",
     "sw2robot.exporter.mjcf_export",
     "sw2robot.exporter.model",
+    "sw2robot.exporter.pipeline",
     "sw2robot.exporter.ros_export",
     "sw2robot.exporter.state",
     "sw2robot.exporter.swcom",
-    "sw2robot.exporter.urdf_writer",
     "sw2robot.exporter.validate",
     "sw2robot.exporter.variant",
 )
@@ -947,10 +948,8 @@ def _warn_dropped_geometry_on_export(pkg_dir):
         import glob as _glob
         import json as _json
 
-        from sw2robot.exporter.export import (
-            build_model,
-            dropped_geometry_exempt,
-        )
+        from sw2robot.exporter.export import dropped_geometry_exempt
+        from sw2robot.exporter.model import build_model
         from sw2robot.exporter.state import GraphState
         from sw2robot.exporter.validate import warn_dropped_geometry
 
@@ -1033,7 +1032,7 @@ def _export_zip(pkg_dir, robot_name, visual_fmt="dae", collision_fmt="stl",
                 collision="copy", coacd_quality="balanced",
                 merge_fixed=False, mesh_dir=None, progress=None,
                 should_cancel=None, urdf_text=None, mass_only=None,
-                loop_closures=None, gazebo_sensors=None):
+                loop_closures=None, gazebo_sensors=None, materials=None):
     """ZIP a portable ROS package (package:// URLs), named ``pkg_name`` if given
     else ``<robot_name>_description``; the URDF inside is named ``urdf_name`` if
     given, else the package name, and its ``<robot name>`` is ``robot_tag`` if
@@ -1048,8 +1047,10 @@ def _export_zip(pkg_dir, robot_name, visual_fmt="dae", collision_fmt="stl",
 
     ``ros_version`` (1 = catkin, 2 = ament_cmake) selects the build files.
     ``urdf_text`` / ``mass_only`` / ``loop_closures`` / ``gazebo_sensors``
-    package a URDF rendered in memory (a build variant) instead of the on-disk
-    one and its sidecars.
+    package a URDF rendered in memory (the build's result,
+    :func:`_export_params`) instead of the on-disk one and its sidecars;
+    ``materials`` is the joint config's ``materials:`` (PBR finish of ``glb``
+    visuals), as the CLI's ``--ros-pkg`` passes it.
     Returns ``(pkg, bytes)`` so the caller can name the download after the
     actual package."""
     if visual_fmt not in ("dae", "stl", "glb"):
@@ -1089,7 +1090,8 @@ def _export_zip(pkg_dir, robot_name, visual_fmt="dae", collision_fmt="stl",
                                   should_cancel=should_cancel,
                                   urdf_text=urdf_text, mass_only=mass_only,
                                   loop_closures=loop_closures,
-                                  gazebo_sensors=gazebo_sensors)
+                                  gazebo_sensors=gazebo_sensors,
+                                  materials=materials)
     buf = _io.BytesIO()
     n = len(files)
     if progress:
@@ -1258,24 +1260,32 @@ class _VariantExportError(ValueError):
         self.validation = validation
 
 
-def _variant_export_params(pkg_dir, urdf_rel, robot_name, params):
-    """``(robot name, export params)`` for ``params``' build variant.
+def _export_params(pkg_dir, urdf_rel, robot_name, params):
+    """``(robot name, export params)`` for what ``params`` exports.
+
+    A CAD package is packaged from the build's result, made by the sequence
+    the CLI's ``build`` (:func:`~sw2robot.exporter.pipeline.normal_output`)
+    or ``build --variant`` (:func:`~sw2robot.exporter.pipeline.
+    variant_output`, through the variant preview) runs, not from the files a
+    rebuild left on disk; the joint config's ``materials:`` go with it, as
+    the CLI's ``--ros-pkg`` passes them.  A URDF opened directly (the
+    overlay) is returned unchanged.
 
     Parameters
     ----------
     pkg_dir, urdf_rel, robot_name : str
-        The open CAD package, its URDF and robot name.
+        The open package, its URDF and robot name.
     params : dict
         :func:`_parse_export_query`'s result; its ``variant`` names the
-        variant (empty: the normal robot, returned unchanged).
+        variant (empty: the normal robot).
 
     Returns
     -------
     (str, dict)
-        The variant's robot name (``<robot>_<variant>``, so the package is
-        named after it) and the params carrying its in-memory URDF, its
-        mass-only links, its Gazebo sensors (re-placed onto the variant's
-        links) and its closed-loop data.
+        The robot name (a variant's is ``<robot>_<variant>``, so the package
+        is named after it) and the params carrying the in-memory URDF, its
+        mass-only links, its Gazebo sensors (a variant's re-placed onto its
+        links), its closed-loop data and the ``materials:`` overrides.
 
     Raises
     ------
@@ -1283,9 +1293,13 @@ def _variant_export_params(pkg_dir, urdf_rel, robot_name, params):
         When the variant's plan has errors: nothing is packaged.
     ValueError
         When the joint config does not define the variant, as
-        ``build --variant`` refuses it.
+        ``build --variant`` refuses it, or when the robot does not build
+        (an invalid config, an output that fails the check).
     """
-    from sw2robot.exporter.export import _loop_closures_cfg
+    if not _cad_mode(pkg_dir):
+        return robot_name, params
+    if not (params.get("variant") or ""):
+        return robot_name, _normal_export_params(pkg_dir, urdf_rel, params)
     from sw2robot.exporter.state import GraphState
     from sw2robot.exporter.variant import variant_robot_name
 
@@ -1308,14 +1322,41 @@ def _variant_export_params(pkg_dir, urdf_rel, robot_name, params):
         raise _VariantExportError(
             f"variant {preview['name']!r} cannot be exported: "
             + "; ".join(errors), preview["payload"]["validation"])
-    cfg = preview["config"]
-    closures = _loop_closures_cfg(preview["model"],
-                                  cfg.get("joint_names") or {}) or {}
     out = dict(params, urdf_text=preview["urdf"],
-               mass_only=set(preview["mass_only"]), loop_closures=closures)
+               mass_only=set(preview["mass_only"]),
+               loop_closures=preview["closures"])
     if out.get("target") != "mujoco":
         out["gazebo_sensors"] = preview["sensors"]
+        out["materials"] = _yaml_config(txt).get("materials")
     return variant_robot, out
+
+
+def _normal_export_params(pkg_dir, urdf_rel, params):
+    """:func:`_export_params` for the normal robot of a CAD package: the
+    joints.yaml built as the editor's rebuild builds it (:func:`_rebuild`)."""
+    from sw2robot.exporter import jointcfg
+    from sw2robot.exporter.pipeline import normal_output
+    from sw2robot.exporter.report import ignoring
+    from sw2robot.exporter.ros_export import _own_pkg_names
+    from sw2robot.exporter.state import GraphState
+
+    graph = GraphState.load(os.path.join(pkg_dir, "graph.json"))
+    stem = os.path.splitext(os.path.basename(urdf_rel))[0]
+    yml = os.path.join(pkg_dir, stem + ".joints.yaml")
+    config = jointcfg.load(yml) if os.path.exists(yml) else None
+    # the rebuild that made the served URDF already reported this build
+    with ignoring():
+        out = normal_output(graph, config,
+                            urdf_path=os.path.join(pkg_dir, urdf_rel),
+                            meshes_dir=os.path.join(pkg_dir, "meshes"),
+                            own_pkgs=_own_pkg_names(pkg_dir))
+    result = dict(params, urdf_text=out.urdf, mass_only=out.mass_only,
+                  loop_closures=out.closures)
+    if result.get("target") != "mujoco":
+        result["gazebo_sensors"] = out.sensors
+        if isinstance(config, dict):
+            result["materials"] = config.get("materials")
+    return result
 
 
 def _run_export(pkg_dir, robot_name, urdf_rel, params, gen):
@@ -2148,28 +2189,6 @@ def _issue_text(plan, link, codes):
                      if i.get("link") == link and i["code"] in codes)
 
 
-def _variant_sensors(graph, cfg, expanded, plan, model):
-    """The config's ``gazebo_sensors:`` placed on the variant ``model``
-    (rotated ones on frame links added to it); ValueError for a sensor that
-    cannot be placed."""
-    from sw2robot.exporter.model import build_model
-    from sw2robot.exporter.ros_export import (
-        gz_sensors_from_config,
-        place_sensor_frames,
-    )
-    from sw2robot.exporter.variant import variant_gz_sensors
-
-    sensors = cfg.get("gazebo_sensors") or []
-    gz_sensors_from_config(sensors)
-    if not sensors:
-        return []
-    normal = build_model(graph, config=cfg)
-    sensors = variant_gz_sensors(sensors, normal, expanded, plan, model,
-                                 cfg.get("link_names"))
-    return place_sensor_frames(model, sensors, cfg.get("link_names"),
-                               cfg.get("joint_names"))
-
-
 def _variant_preview(graph, yml_txt, variant="", pkg_dir=None, urdf_rel=None):
     """Plan (and, when it resolves, build) a variant for the editor.
 
@@ -2177,22 +2196,18 @@ def _variant_preview(graph, yml_txt, variant="", pkg_dir=None, urdf_rel=None):
     ``plan``, ``expanded`` (the expanded model), ``model`` (the variant
     model, or None while the plan has errors), ``urdf`` (the variant's
     URDF text, rendered in memory when ``pkg_dir`` is given, else None),
-    ``mass_only`` (its emitted mass-only link names) and ``sensors`` (the
-    config's Gazebo sensors placed on the variant).
+    ``mass_only`` (its emitted mass-only link names), ``sensors`` (the
+    config's Gazebo sensors placed on the variant) and ``closures`` (its
+    loop-closure data), all from :func:`~sw2robot.exporter.pipeline.
+    variant_output`, the sequence ``build --variant`` runs.
     """
-    from dataclasses import replace
-
-    from sw2robot.exporter.export import world_link_kwargs
     from sw2robot.exporter.model import safe_name
-    from sw2robot.exporter.urdf_writer import render_urdf
+    from sw2robot.exporter.pipeline import variant_output
+    from sw2robot.exporter.ros_export import _own_pkg_names
     from sw2robot.exporter.variant import (
         JOINT_TYPES,
         MOVABLE,
         expanded_model,
-        plan_variant,
-        quiet_normal_model,
-        variant_model,
-        variant_ports,
     )
 
     cfg = _yaml_config(yml_txt)
@@ -2203,49 +2218,18 @@ def _variant_preview(graph, yml_txt, variant="", pkg_dir=None, urdf_rel=None):
     expanded = expanded_model(graph, cfg, meshes_dir=meshes_dir)
     known = [c.link_name for c in expanded.components]
     spec = _editor_variant_spec(cfg, graph, name, known)
-    plan = plan_variant(expanded, graph, spec, cfg)
-    model = None
-    urdf = None
-    mass_only = set()
-    emitted = {"links": {}, "joints": {}}
-    sensors = []
-    if plan.ok:
-        try:
-            expanded = replace(expanded, ports=variant_ports(
-                expanded, plan, cfg,
-                lambda: quiet_normal_model(graph, cfg,
-                                           meshes_dir=meshes_dir)))
-        except ValueError as e:
-            plan.issues.append({"severity": "error", "code": "port",
-                                "message": str(e)})
-    if plan.ok:
-        model = variant_model(expanded, plan,
-                              name=f"{expanded.name}_{name}",
-                              joint_names=cfg.get("joint_names"))
-        try:
-            sensors = _variant_sensors(graph, cfg, expanded, plan, model)
-        except ValueError as e:
-            plan.issues.append({"severity": "error", "code": "gazebo_sensor",
-                                "message": str(e)})
-            model = None
-    if model is not None:
-        if pkg_dir and urdf_rel:
-            kwargs = {"link_overrides": cfg.get("link_names") or {},
-                      "joint_overrides": cfg.get("joint_names") or {}}
-            if cfg.get("density") is not None:
-                kwargs["density"] = float(cfg["density"])
-            try:
-                # the root `build --variant` gives it (`world_link:`)
-                kwargs.update(world_link_kwargs(graph, cfg))
-            except ValueError as e:
-                plan.issues.append({"severity": "error",
-                                    "code": "world_link",
-                                    "message": str(e)})
-                model = None
-        if model is not None and pkg_dir and urdf_rel:
-            path = os.path.join(pkg_dir, *str(urdf_rel).split("/"))
-            urdf, mass_only = render_urdf(model, path, emitted_names=emitted,
-                                          **kwargs)
+    # the sequence `build --variant` runs (exporter.pipeline), its failures
+    # collected as the plan's issues for the panels
+    render = bool(pkg_dir and urdf_rel)
+    out = variant_output(
+        graph, cfg, name, spec=spec, expanded=expanded,
+        meshes_dir=meshes_dir, collect=True,
+        urdf_path=(os.path.join(pkg_dir, *str(urdf_rel).split("/"))
+                   if render else None),
+        own_pkgs=_own_pkg_names(pkg_dir) if render else ())
+    plan, expanded, model = out.plan, out.expanded, out.model
+    urdf, mass_only, sensors = out.urdf, out.mass_only, out.sensors
+    emitted = out.emitted
 
     def link_name(g):
         return emitted["links"].get(g) or safe_name(g)
@@ -2503,7 +2487,7 @@ def _variant_preview(graph, yml_txt, variant="", pkg_dir=None, urdf_rel=None):
     return {"payload": payload, "spec": spec, "plan": plan, "name": name,
             "sensors": sensors, "graph": graph,
             "expanded": expanded, "model": model, "urdf": urdf,
-            "mass_only": mass_only,
+            "mass_only": mass_only, "closures": out.closures,
             "known_links": known, "config": cfg}
 
 
@@ -4669,7 +4653,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 "collapse_plan": payload["collapse_plan"]}, 400)
         rel = _variant_preview_rel(cls.urdf_rel, preview["name"])
         with _VARIANT_PREVIEW_CACHE_LOCK:
-            _VARIANT_PREVIEW_URDF[(cls.pkg_dir, rel)] = preview["urdf"]
+            _VARIANT_PREVIEW_URDF[(cls.pkg_dir, rel)] = (
+                preview["urdf"], set(preview["mass_only"]))
         return self._send_json({
             "ok": True, "variant": preview["name"],
             "urdf": "/pkg/" + urllib.parse.quote(rel),
@@ -5326,7 +5311,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 if err:
                     return self._send_json({"error": err[0]}, err[1])
                 try:
-                    robot_name, params = _variant_export_params(
+                    robot_name, params = _export_params(
                         cls.pkg_dir, cls.urdf_rel, cls.robot_name, params)
                 except _VariantExportError as e:
                     return self._send_json(
@@ -5362,7 +5347,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 if err:
                     return self._send_json({"error": err[0]}, err[1])
                 try:
-                    robot_name, params = _variant_export_params(
+                    robot_name, params = _export_params(
                         cls.pkg_dir, cls.urdf_rel, cls.robot_name, params)
                 except _VariantExportError as e:
                     return self._send_json(
@@ -5514,7 +5499,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 # same meshes still resolve)
                 merged = query.get("merged") == ["1"]
 
-                def _maybe_merge(txt):
+                def _maybe_merge(txt, mass_only=None):
                     if not merged:
                         return txt
                     import xml.etree.ElementTree as _ET
@@ -5524,19 +5509,23 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                     from sw2robot.exporter.ros_export import _read_mass_only
                     # fold the mass-only links too, so the "merge fixed" preview
                     # matches what the export produces (build_ros_description folds
-                    # them via the same sidecar).  In URDF mode there is no sidecar
-                    # -> empty set -> a no-op (build_urdf already folded them above).
+                    # them via the same sidecar; a variant's export folds the
+                    # variant's own, which its preview carries).  In URDF mode
+                    # there is no sidecar -> empty set -> a no-op (build_urdf
+                    # already folded them above).
+                    if mass_only is None:
+                        mass_only = _read_mass_only(cls.pkg_dir)
                     root = _ET.fromstring(txt)
-                    merge_fixed_links(
-                        root, force_merge=_read_mass_only(cls.pkg_dir))
+                    merge_fixed_links(root, force_merge=mass_only)
                     return _ET.tostring(root, encoding="unicode")
                 # a build variant's preview, rendered in memory
                 with _VARIANT_PREVIEW_CACHE_LOCK:
                     preview_urdf = _VARIANT_PREVIEW_URDF.get(
                         (cls.pkg_dir, urllib.parse.unquote(rel)))
                 if preview_urdf is not None:
+                    text, preview_mass_only = preview_urdf
                     return self._send_bytes(
-                        _maybe_merge(preview_urdf).encode("utf-8"),
+                        _maybe_merge(text, preview_mass_only).encode("utf-8"),
                         "application/xml")
                 # URDF-input mode: the URDF URL is the overlay-applied URDF,
                 # computed on the fly so the on-disk file stays the pristine base
