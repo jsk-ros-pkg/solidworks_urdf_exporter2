@@ -284,3 +284,61 @@ def test_omitting_attach_to_keeps_the_original_parent(server):
     attach = next(j for j in root.findall("joint")
                   if j.find("child").get("link") == "m_right_arm_1")
     assert attach.find("parent").get("link") == "right_arm_0"
+
+
+# ------------------------------------------- editing the source of a copy
+
+def _joint(pkg, child):
+    """The URDF joint whose child link is ``child``."""
+    root = ET.parse(str(pkg / "urdf" / "demo.urdf")).getroot()
+    return next(j for j in root.findall("joint")
+                if j.find("child").get("link") == child)
+
+
+def _elements(joint):
+    """A joint's axis and optional elements, as comparable dicts."""
+    return {tag: dict(joint.find(tag).attrib) for tag in
+            ("axis", "limit", "dynamics", "safety_controller",
+             "calibration", "mimic") if joint.find(tag) is not None}
+
+
+@pytest.mark.parametrize("path", ["/api/set_limits", "/api/set_physics",
+                                  "/api/set_mimic", "/api/set_axis"],
+                         ids=["limits", "physics", "mimic", "flip"])
+def test_an_edit_of_the_source_joint_reaches_its_copy(server, tmp_path,
+                                                      path):
+    """The copy is built from its source: after an edit of the source the
+    served copy is the one a build of the saved joints.yaml gives, not the
+    old one."""
+    import shutil
+
+    from sw2robot.exporter.export import build
+
+    base, pkg = server
+    code, r = _post(base, "/api/set_mirror_limb",
+                    {"link": "right_arm_0", "on": True, "plane": "xz",
+                     "rename_from": "right", "rename_to": "left"})
+    assert code == 200, r
+    body = {
+        "/api/set_limits": {"limits": [{"child": "right_arm_1",
+                                        "lower": -0.3, "upper": 0.7}]},
+        "/api/set_physics": {"physics": [{"child": "right_arm_1",
+                                          "effort": 3.5, "velocity": 2.5,
+                                          "damping": 0.4}]},
+        "/api/set_mimic": {"changes": [{
+            "child": "right_arm_1",
+            "master": _joint(pkg, "right_arm_0").get("name"),
+            "multiplier": 0.5, "offset": 0.1}]},
+        "/api/set_axis": {"joints": [_joint(pkg, "right_arm_1").get("name")]},
+    }[path]
+    before = _elements(_joint(pkg, "left_arm_1"))
+    code, r = _post(base, path, body)
+    assert code == 200 and r["applied"], r
+    served = _elements(_joint(pkg, "left_arm_1"))
+
+    shadow = tmp_path / "shadow"
+    shutil.copytree(pkg, shadow)
+    build(str(shadow), config_path=str(shadow / "demo.joints.yaml"))
+    rebuilt = _elements(_joint(shadow, "left_arm_1"))
+    assert rebuilt != before          # the edit reaches the copy in a build
+    assert served == rebuilt

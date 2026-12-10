@@ -3991,6 +3991,51 @@ def _restore_yaml(pkg_dir, yml, text, history):
               f"either: {e!r}")
 
 
+def _commit_patched(pkg_dir, yml, new_text, label, urdf_rel, urdf_before):
+    """Save a joint edit already patched into the served URDF.
+
+    The limit, physics, mimic and flip edits patch the served URDF in place
+    instead of rebuilding.  A ``mirror_limbs:`` copy of a joint is made by
+    the build from its source, so a patch of the source leaves the copy
+    with the old values until the next rebuild; a package with generated
+    links is therefore rebuilt (:func:`_commit_and_build`), and on a failed
+    rebuild the served URDF is put back as well.
+
+    Parameters
+    ----------
+    pkg_dir, yml, new_text, label, urdf_rel
+        As for :func:`_commit_yaml`.
+    urdf_before : str
+        The served URDF before the patch.
+
+    Returns
+    -------
+    Exception or None
+        The rebuild's error, None when saved.
+    """
+    if not _link_mirror_sources(pkg_dir, urdf_rel):
+        _commit_yaml(pkg_dir, yml, new_text, label, urdf_rel)
+        return None
+    try:
+        err = _commit_and_build(pkg_dir, yml, new_text, label, urdf_rel)
+    except Exception:
+        _write_text(os.path.join(pkg_dir, urdf_rel), urdf_before)
+        raise
+    if err is not None:
+        _write_text(os.path.join(pkg_dir, urdf_rel), urdf_before)
+    return err
+
+
+def _write_text(path, text):
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(text)
+
+
+def _urdf_text(pkg_dir, urdf_rel):
+    with open(os.path.join(pkg_dir, urdf_rel), encoding="utf-8") as f:
+        return f.read()
+
+
 def _commit_and_build(pkg_dir, yml, new_text, label, urdf_rel=None,
                       build=None):
     """:func:`_commit_yaml` ``new_text``, then rebuild; when the rebuild
@@ -6036,6 +6081,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 txt = doc.text
                 if changed_yaml:     # refused before the URDF is touched
                     _check_yaml(cls.pkg_dir, yml, txt, cls.urdf_rel)
+                urdf_before = _urdf_text(cls.pkg_dir, cls.urdf_rel)
                 for child, lo, hi, cont in parsed_limits:
                     # ... but apply it INSTANTLY by editing the served URDF in
                     # place, skipping the inertia-recomputing full build()
@@ -6043,8 +6089,13 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                         cls.pkg_dir, cls.urdf_rel, child, lo, hi, cont)
                     (applied if ok else missed).append(child)
                 if changed_yaml:
-                    _commit_yaml(cls.pkg_dir, yml, txt,
-                                 f"limits x{len(applied)}", cls.urdf_rel)
+                    err = _commit_patched(cls.pkg_dir, yml, txt,
+                                          f"limits x{len(applied)}",
+                                          cls.urdf_rel, urdf_before)
+                    if err is not None:
+                        return self._send_json(
+                            {"error": f"rebuild failed, joints.yaml not "
+                                      f"changed: {err}"}, 500)
                 print(f"[sw2robot.web] set_limits: {len(applied)} applied, "
                       f"{len(missed)} not matched")
                 return self._send_json({"applied": applied, "missed": missed,
@@ -6090,14 +6141,20 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 txt = doc.text
                 if changed_yaml:     # refused before the URDF is touched
                     _check_yaml(cls.pkg_dir, yml, txt, cls.urdf_rel)
+                urdf_before = _urdf_text(cls.pkg_dir, cls.urdf_rel)
                 for it in items:
                     child = it.get("child")
                     ok = child not in unsaved and _set_physics_in_urdf(
                         cls.pkg_dir, cls.urdf_rel, child, it)
                     (applied if ok else missed).append(child)
                 if changed_yaml:
-                    _commit_yaml(cls.pkg_dir, yml, txt,
-                                 f"physics x{len(applied)}", cls.urdf_rel)
+                    err = _commit_patched(cls.pkg_dir, yml, txt,
+                                          f"physics x{len(applied)}",
+                                          cls.urdf_rel, urdf_before)
+                    if err is not None:
+                        return self._send_json(
+                            {"error": f"rebuild failed, joints.yaml not "
+                                      f"changed: {err}"}, 500)
                 print(f"[sw2robot.web] set_physics: {len(applied)} applied, "
                       f"{len(missed)} not matched")
                 return self._send_json({"applied": applied, "missed": missed,
@@ -6154,8 +6211,13 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                             {"error": f"flip failed: {e}"}, 500)
                     (applied if k else missed).append(jn)
                 if new_ytxt is not None and new_ytxt != ytxt:
-                    _commit_yaml(cls.pkg_dir, yml, new_ytxt,
-                                 f"flip axis x{len(applied)}", cls.urdf_rel)
+                    err = _commit_patched(cls.pkg_dir, yml, new_ytxt,
+                                          f"flip axis x{len(applied)}",
+                                          cls.urdf_rel, utxt)
+                    if err is not None:
+                        return self._send_json(
+                            {"error": f"rebuild failed, joints.yaml not "
+                                      f"changed: {err}"}, 500)
                 # a package without joints.yaml cannot keep a flip: say so
                 not_saved = applied if ytxt is None else []
                 if not_saved:
@@ -6286,6 +6348,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 txt = doc.text
                 if changed_yaml:     # refused before the URDF is touched
                     _check_yaml(cls.pkg_dir, yml, txt, cls.urdf_rel)
+                urdf_before = _urdf_text(cls.pkg_dir, cls.urdf_rel)
                 for ch, args in urdf_ops:
                     if args is None or args[0] in unsaved:
                         missed.append(ch)
@@ -6294,8 +6357,13 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                     ok = _set_mimic_in_urdf(cls.pkg_dir, cls.urdf_rel, *args)
                     (applied if ok else missed).append(ch)
                 if changed_yaml:
-                    _commit_yaml(cls.pkg_dir, yml, txt,
-                                 f"mimic x{len(applied)}", cls.urdf_rel)
+                    err = _commit_patched(cls.pkg_dir, yml, txt,
+                                          f"mimic x{len(applied)}",
+                                          cls.urdf_rel, urdf_before)
+                    if err is not None:
+                        return self._send_json(
+                            {"error": f"rebuild failed, joints.yaml not "
+                                      f"changed: {err}"}, 500)
                 print(f"[sw2robot.web] set_mimic: {len(applied)} applied, "
                       f"{len(missed)} not matched")
                 return self._send_json(
