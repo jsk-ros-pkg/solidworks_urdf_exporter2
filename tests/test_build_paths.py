@@ -113,7 +113,7 @@ def test_the_editor_export_applies_the_materials_the_cli_applies(tmp_path):
           ros_pkg=True, visual_format="glb")
     desc = tmp_path / "hook_robot_description"
     cli = _glb_finish(
-        [(str(p.relative_to(tmp_path)), p.read_bytes())
+        [(p.relative_to(tmp_path).as_posix(), p.read_bytes())
          for p in desc.rglob("*.glb")], "arm_1")
     assert cli and all(f == [(1.0, 0.05)] for f in cli.values()), cli
     rel = "urdf/hook_robot.urdf"
