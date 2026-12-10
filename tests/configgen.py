@@ -423,16 +423,6 @@ def limb_roots(base):
             if j.type in MOVABLE and not k.startswith("<")]
 
 
-def _joint_key(cfg, base, k):
-    """The ``joint_names:`` key of the joint into ``k``: the entry already
-    naming it, else its internal name (see :func:`add_rename`)."""
-    name = base.joints[k].name
-    for key, value in (cfg.get("joint_names") or {}).items():
-        if str(value) == name or str(key) == name:
-            return str(key)
-    return name
-
-
 def subtree(urdf, root):
     """``root`` and every link below it."""
     children = {}
@@ -446,18 +436,29 @@ def subtree(urdf, root):
     return out
 
 
+def _common_token(names):
+    """A ``_``-separated token of the first name found in every name, or
+    None."""
+    first = names[0]
+    for token in sorted(set(first.split("_")) - {""}, key=len,
+                        reverse=True):
+        if all(token in n for n in names):
+            return token
+    return None
+
+
 def add_mirror(cfg, base, rng, tag, plane=None):
     """Add a ``mirror_limbs:`` entry for one limb.
 
-    Half the time the new names come from ``prefix:``, else from a
-    ``rename:`` rule; for the rule, the limb's links and joints are given
-    display names (``link_names:`` / ``joint_names:``) holding the side
-    marker the rule swaps, as the users of both write them.  The root is
-    named by its key or its display name.
-
-    The generated names are expected from the display names: the rule (or
-    prefix) of limb_mirror applies to "the new names" (limb_mirror.py
-    ``mirror_limbs`` docstring), which are the URDF names a user sees.
+    The new names come from ``prefix:``, or, when the limb's names share a
+    token, from a ``rename:`` rule swapping it.  Both act on the internal
+    names -- the component link names and the ``parent__child`` joint ids
+    -- not on ``link_names:`` / ``joint_names:`` display names: limb_mirror
+    renames ``model`` link names, and the editor refuses a rule whose source
+    is not in the component name (webserver ``/api/set_mirror_limb``).  A
+    joint the rule leaves as it was gets ``__mirrored``.  The root is named
+    by its key or by its display name (both resolve, limb_mirror.py
+    ``mirror_limbs`` docstring).
 
     Returns
     -------
@@ -471,37 +472,31 @@ def add_mirror(cfg, base, rng, tag, plane=None):
         return None
     root = str(rng.choice(roots))
     limb = subtree(base, root)
+    ids = {k: f"{base.joints[k].parent}__{k}" for k in limb}
     spec = {"root": root,
             "plane": plane or str(rng.choice(["xz", "yz", "xy"]))}
-    link_names = cfg.get("link_names") or {}
-    joint_names = cfg.get("joint_names") or {}
-    if rng.random() < 0.5:
+    token = _common_token(limb + list(ids.values()))
+    taken = set(base.links) | {j.name for j in base.joints.values()}
+    if token is not None and rng.random() < 0.5:
+        swap = f"{token}{tag}"
+        spec["rename"] = {token: swap}
+
+        def new(name):
+            return name.replace(token, swap, 1)
+    else:
         spec["prefix"] = f"{tag}_"
 
         def new(name):
             return f"{tag}_{name}"
-    else:
-        side, other = f"{tag}R", f"{tag}L"
-        spec["rename"] = {side: other}
-        cfg["link_names"] = link_names
-        cfg["joint_names"] = joint_names
-        for i, k in enumerate(limb):
-            link_names[k] = f"{side}_l{i}"
-            joint_names[_joint_key(cfg, base, k)] = f"{side}_j{i}"
-
-        def new(name):
-            return name.replace(side, other, 1)
     if rng.random() < 0.5:
-        spec["root"] = str(link_names.get(root) or base.links[root].name)
+        spec["root"] = str((cfg.get("link_names") or {}).get(root)
+                           or base.links[root].name)
     cfg.setdefault("mirror_limbs", []).append(spec)
-    return {
-        "spec": spec,
-        "links": {k: new(str(link_names.get(k) or base.links[k].name))
-                  for k in limb},
-        "joints": {k: new(str(joint_names.get(_joint_key(cfg, base, k))
-                              or base.joints[k].name))
-                   for k in limb},
-    }
+    links = {k: new(k) for k in limb}
+    joints = {k: new(i) if new(i) != i else f"{i}__mirrored"
+              for k, i in ids.items()}
+    assert not (set(links.values()) & taken), (links, taken)
+    return {"spec": spec, "links": links, "joints": joints}
 
 
 def shuffle(cfg, rng):
