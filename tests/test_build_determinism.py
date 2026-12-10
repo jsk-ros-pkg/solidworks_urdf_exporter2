@@ -93,11 +93,11 @@ def check_same(kind, seed, part, tmp_path_factory):
 
 
 # four-bars too: their coupling fit and loop closures are built from set
-# walks (needs the four-bar fixes this branch sits on)
+# walks
 KINDS = ("tree", "racks", "gears", "limits", "contact", "declared", "hidden",
          "wrapped", "parallelogram", "fourbar")
-N_FAST = 2
-N_SLOW = 10
+N_FAST = 1
+N_SLOW = 11
 
 
 def _cases(seeds):
