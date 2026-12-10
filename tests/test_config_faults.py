@@ -38,6 +38,10 @@ import numpy as np
 import pytest
 from test_config_combinations import example  # noqa: F401  (fixture)
 
+# a check over generated inputs: the Linux pytest job runs it; the macOS
+# and Windows jobs leave it out to stay within their time limits
+pytestmark = pytest.mark.generated
+
 CI_SEEDS = 3
 SLOW_SEEDS = 200
 SEEDS = ([pytest.param(s, id=f"seed{s}") for s in range(CI_SEEDS)]
