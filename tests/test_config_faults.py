@@ -1,0 +1,229 @@
+"""joints.yaml with one bad setting among valid feature combinations.
+
+``tests/configgen.py`` builds a valid combination of features from a seed
+(see ``tests/test_config_combinations.py``); one setting is then made
+wrong -- a reference to a link, joint, part, frame or variant that does not
+exist, or a value of the wrong kind.  Whatever the combination, the build
+must do one of two things (the rule ``jointcfg.ConfigError`` /
+``variant.VariantError`` / ``collision.CollisionConfigError`` follow: each
+is a ``ValueError`` naming what is wrong):
+
+* stop with a ``ValueError`` whose message names the bad value, or
+* finish, print a line naming the bad value (the build's ``WARN:`` lines,
+  e.g. a port whose parent matches no link, model.resolve_ports), and
+  write a URDF that urdfdom's ``check_urdf`` accepts.
+
+A ``link_names:`` / ``joint_names:`` key that names nothing is not a
+fault: "fixed joints the build adds for unlisted parts, and keys an older
+editor wrote, have one legitimately" (jointcfg.validate docstring).
+
+A crash with any other exception (``KeyError``, ``TypeError``,
+``AttributeError`` ...) or a build that says nothing about the bad value is
+a failure.  A failure prints the example, the seed, the fault, the smallest
+set of features it still fails with, and the joints.yaml.
+
+The first ``CI_SEEDS`` seeds run by default; the rest carry the ``slow``
+mark.
+"""
+
+import copy
+import shutil
+import subprocess
+
+import numpy as np
+import pytest
+
+import configgen as G
+from test_config_combinations import example  # noqa: F401  (fixture)
+
+CI_SEEDS = 3
+SLOW_SEEDS = 200
+SEEDS = ([pytest.param(s, id=f"seed{s}") for s in range(CI_SEEDS)]
+         + [pytest.param(s, id=f"seed{s}", marks=pytest.mark.slow)
+            for s in range(CI_SEEDS, CI_SEEDS + SLOW_SEEDS)])
+CHECK_URDF = shutil.which("check_urdf")
+BAD = "zz_no_such_thing"
+
+
+def _rows(cfg):
+    return [r for r in cfg.get("joints") or [] if isinstance(r, dict)]
+
+
+def _movable_rows(cfg):
+    return [r for r in _rows(cfg) if r.get("type") in G.MOVABLE]
+
+
+# Each fault: (name, apply(cfg, rng) -> (token the build must name) or None
+# when the config has nothing to break that way).
+def _mimic_master(cfg, rng):
+    rows = _movable_rows(cfg)
+    if not rows:
+        return None
+    row = rows[int(rng.integers(len(rows)))]
+    row["mimic"] = {"joint": BAD, "multiplier": 1.0, "offset": 0.0}
+    return BAD
+
+
+def _mirror_root(cfg, rng):
+    cfg.setdefault("mirror_limbs", []).append({"root": BAD,
+                                               "prefix": "zz_"})
+    return BAD
+
+
+def _per_link(section):
+    def apply(cfg, rng):
+        if section == "frame_only":
+            cfg.setdefault("frame_only", []).append(BAD)
+        else:
+            cfg.setdefault(section, {})[BAD] = 0.5 if section == "masses" \
+                else 1000.0
+        return BAD
+    return apply
+
+
+def _port_parent(cfg, rng):
+    cfg.setdefault("ports", []).append({"parent": BAD, "xyz": [0, 0, 0.01]})
+    return BAD
+
+
+def _row_child(cfg, rng):
+    rows = _rows(cfg)
+    if not rows:
+        return None
+    rows[int(rng.integers(len(rows)))]["child"] = BAD
+    return BAD
+
+
+def _row_parent(cfg, rng):
+    rows = _rows(cfg)
+    if not rows:
+        return None
+    rows[int(rng.integers(len(rows)))]["parent"] = BAD
+    return BAD
+
+
+def _base(cfg, rng):
+    cfg["base"] = BAD
+    return BAD
+
+
+def _row_type(cfg, rng):
+    rows = _rows(cfg)
+    if not rows:
+        return None
+    rows[int(rng.integers(len(rows)))]["type"] = "zz_hinge"
+    return "zz_hinge"
+
+
+def _up_axis(cfg, rng):
+    cfg["up_axis"] = "zz_up"
+    return "zz_up"
+
+
+def _world_link(cfg, rng):
+    cfg["world_link"] = BAD
+    return BAD
+
+
+def _mimic_of_fixed(cfg, rng):
+    """A mimic naming a joint that exists but does not move."""
+    rows = _movable_rows(cfg)
+    fixed = [r for r in _rows(cfg) if r.get("type") == "fixed"]
+    if not rows or not fixed:
+        return None
+    f = fixed[int(rng.integers(len(fixed)))]
+    jid = f"{f['parent']}__{f['child']}"
+    row = rows[int(rng.integers(len(rows)))]
+    if row is f:
+        return None
+    row["mimic"] = {"joint": jid, "multiplier": 1.0, "offset": 0.0}
+    return jid
+
+
+def _limits_crossed(cfg, rng):
+    rows = [r for r in _rows(cfg) if r.get("type") in ("revolute",
+                                                        "prismatic")]
+    if not rows:
+        return None
+    row = rows[int(rng.integers(len(rows)))]
+    row["lower"], row["upper"] = 0.5, -0.5
+    return "lower"
+
+
+FAULTS = {
+    "mimic master": _mimic_master,
+    "mimic of a fixed joint": _mimic_of_fixed,
+    "mirror root": _mirror_root,
+    "masses key": _per_link("masses"),
+    "densities key": _per_link("densities"),
+    "frame_only entry": _per_link("frame_only"),
+    "port parent": _port_parent,
+    "row child": _row_child,
+    "row parent": _row_parent,
+    "base": _base,
+    "row type": _row_type,
+    "up_axis": _up_axis,
+    "world_link": _world_link,
+    "limits crossed": _limits_crossed,
+}
+
+
+def _check_urdf(urdf):
+    if CHECK_URDF is None:
+        return []
+    run = subprocess.run([CHECK_URDF, str(urdf)], capture_output=True,
+                         text=True, timeout=60)
+    if run.returncode != 0:
+        return [f"check_urdf refused it: {(run.stdout + run.stderr)[-800:]}"]
+    return []
+
+
+def _outcome(pkg, cfg, token):
+    """What is wrong with how the build of ``cfg`` treats ``token``."""
+    try:
+        urdf, log = G.build(pkg, cfg, name="fault")
+    except ValueError as e:
+        if token.lower() in str(e).lower():
+            return []
+        return [f"stopped with {type(e).__name__} not naming {token!r}: "
+                f"{str(e)[:600]}"]
+    except Exception as e:     # noqa: BLE001 -- the point of the check
+        return [f"crashed with {type(e).__name__}: {str(e)[:600]}"]
+    out = []
+    if token.lower() not in log.lower():
+        out.append(f"built without a word about {token!r}")
+    return out + _check_urdf(urdf)
+
+
+@pytest.mark.parametrize("fault", sorted(FAULTS))
+def test_a_bad_setting_stops_or_is_named(example, seed, fault):  # noqa: F811
+    pkg = example.pkg
+    rng = np.random.default_rng([seed, 31])
+    pool = ("rename", "mimic", "mirror", "settings", "frame", "ports")
+    features = [f for f in pool if rng.random() < 0.5]
+
+    def attempt(fs):
+        gen = G.generate(example.cfg, example.baseline, seed, features=fs,
+                         coordinate_systems=sorted(example.frames))
+        cfg = copy.deepcopy(gen.cfg)
+        token = FAULTS[fault](cfg, np.random.default_rng([seed, 37]))
+        if token is None:
+            return gen, cfg, None, []
+        return gen, cfg, token, _outcome(pkg, cfg, token)
+
+    gen, cfg, token, problems = attempt(features)
+    if token is None:
+        pytest.skip(f"nothing to break as {fault!r} with {features}")
+    if not problems:
+        return
+    small = G.shrink(features, lambda fs: bool(attempt(fs)[3]))
+    gen, cfg, token, problems = attempt(small)
+    pytest.fail("\n".join([
+        f"fault {fault!r} ({token!r}): example {pkg.name}, seed {seed}",
+        f"smallest failing features: {gen.describe()}", *problems,
+        "joints.yaml:", G.dump(cfg)]))
+
+
+@pytest.fixture(params=SEEDS)
+def seed(request):
+    return request.param
