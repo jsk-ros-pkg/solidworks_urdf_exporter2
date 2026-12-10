@@ -510,23 +510,16 @@ def _pair(urdf, k):
 
 def _reroot_values(a, b, q):
     """``q`` of ``a`` as values of ``b``'s joints, joint by joint (a joint
-    is the pair of links it connects): the same motion, so the sign follows
-    the world axes, and turns once more for a joint now written the other
-    way round (the parent moves by ``-q`` about the line the child moved
-    about)."""
-    Ta, Tb = G.poses(a), G.poses(b)
+    is the pair of links it connects).  A joint whose row the build read the
+    other way round keeps its axis, so it reaches the same pose at ``-q``,
+    with its range and mimic converted for that -- what the editor's
+    make-root writes into the file (JointsDoc.reverse_row)."""
     by_pair = {_pair(b, k): k for k in b.joints}
     out = {}
     for k, v in q.items():
         kb = by_pair.get(_pair(a, k))
-        if kb is None:
-            continue
-        wa = Ta[k][:3, :3] @ np.asarray(a.joints[k].axis, float)
-        wb = Tb[kb][:3, :3] @ np.asarray(b.joints[kb].axis, float)
-        sign = 1.0 if float(wa @ wb) > 0 else -1.0
-        if kb != k:                     # the row now points the other way
-            sign = -sign
-        out[kb] = sign * v
+        if kb is not None:
+            out[kb] = v if kb == k else -v
     return out
 
 
@@ -536,23 +529,34 @@ def test_another_base_keeps_the_robot(example, seed):
 
     def problems_of(gen):
         a, urdf_a = _build(pkg, gen.cfg, name="a")
+        # a part some row names: one no row names rides where the build
+        # puts it (_unlisted_riders), which another base may change
+        named = {str(r.get(e)) for r in gen.cfg.get("joints") or []
+                 for e in ("parent", "child")}
         candidates = sorted(k for k in a.links if k != a.root
-                            and not k.startswith("<"))
+                            and not k.startswith("<") and k in named)
         pick = np.random.default_rng([seed, 11])
         new_base = candidates[int(pick.integers(len(candidates)))]
         b_cfg = copy.deepcopy(gen.cfg)
         b_cfg["base"] = new_base
         b, urdf_b = _build(pkg, b_cfg, name="b")
         out = _check_urdf(urdf_b)
-        ref = next(k for k in a.links if not k.startswith("<"))
-        # a top-assembly CAD coordinate system's frame link hangs off
-        # whichever link is the root, so those joints are left out
-        pairs_a = {_pair(a, k) for k in a.joints if not k.startswith("<")}
-        pairs_b = {_pair(b, k) for k in b.joints if not k.startswith("<")}
-        if pairs_a != pairs_b:
-            out.append(f"base {new_base!r} joins other pairs of links: "
-                       f"{sorted(map(sorted, pairs_a ^ pairs_b))[:4]}")
+        # a link frame moves with the tree (a root's is the base anchor, a
+        # child's sits on its joint), so parts are seen from a mesh
+        ref = next(k for k in a.links if not k.startswith("<")
+                   and a.links[k].visuals and b.links[k].visuals)
+        # every movable joint joins the same two links (rigidly joined
+        # parts may hang in another order: that moves nothing)
+        moving_b = {_pair(b, k): j.type for k, j in b.joints.items()
+                    if j.type in G.MOVABLE}
+        out += [f"base {new_base!r}: the {j.type} joint {j.name!r} between "
+                f"{sorted(_pair(a, k))} is "
+                f"{moving_b.get(_pair(a, k), 'gone (fixed or regrouped)')}"
+                for k, j in a.joints.items() if j.type in G.MOVABLE
+                and moving_b.get(_pair(a, k)) != j.type]
+        if out:
             return out
+        pairs_b = {_pair(b, k) for k in b.joints}
         # the joints keep their names (#469); the links theirs, but for the
         # two roots (root_link_name names whichever link is the root)
         roots = {a.root, b.root, gen.cfg.get("base"), new_base}
@@ -563,19 +567,19 @@ def test_another_base_keeps_the_robot(example, seed):
         by_pair = {_pair(b, k): b.joints[k] for k in b.joints}
         out += [f"joint {j.name!r} is named {by_pair[_pair(a, k)].name!r} "
                 f"on base {new_base!r}"
-                for k, j in a.joints.items() if not k.startswith("<")
+                for k, j in a.joints.items() if _pair(a, k) in pairs_b
                 and by_pair[_pair(a, k)].name != j.name]
         for trial in range(3):
             q = G.random_q(a, pick) if trial else {}
             qb = _reroot_values(a, b, q)
             pa, pb = G.placements(a, q), G.placements(b, qb)
-            if gen.world is None:       # the robot as seen from one part
-                ra = np.linalg.inv(pa[ref]["visuals"][0] if pa[ref]["visuals"]
-                                   else G.poses(a, q)[ref])
-                rb = np.linalg.inv(pb[ref]["visuals"][0] if pb[ref]["visuals"]
-                                   else G.poses(b, qb)[ref])
-            else:                       # the world root stays at the CAD's
-                ra = rb = np.eye(4)
+            at_zero = not any(G.joint_values(a, q).values())
+            if gen.world is None or not at_zero:  # as seen from one part
+                ra = np.linalg.inv(pa[ref]["visuals"][0])
+                rb = np.linalg.inv(pb[ref]["visuals"][0])
+            else:   # with every joint at zero (no mimic offset moving one)
+                ra = rb = np.eye(4)     # the world root holds every part where
+                #                         the CAD does, whichever is the base
             for k in pa:
                 for what in ("visuals", "collisions"):
                     for i, (s, d) in enumerate(zip(pa[k][what],
