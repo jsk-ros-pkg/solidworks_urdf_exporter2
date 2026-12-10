@@ -420,3 +420,131 @@ def test_flip_follower_negates_its_own_mimic():
     doc = _parse_doc(_MIMIC_YAML)
     _flip(doc, "L2")
     assert _mimics(doc) == {"f1": (-1.35269, -0.1), "f2": (0.581031, 0.0)}
+
+
+def _four_bar(a, b, c, d, flip=()):
+    """Ground pivots ``a`` (driver side) and ``d``; ``b``, ``c`` the moving
+    pins.  ``flip`` lists the hinges (0..3) whose cylinder axis is reported
+    as -Z (an extractor reports it either way)."""
+    base = _comp("base", fixed=True)
+    edges = [_hinge_z("base", "inlink", a), _hinge_z("inlink", "coupler", b),
+             _hinge_z("coupler", "outlink", c), _hinge_z("outlink", "base", d)]
+    for k in flip:
+        conc = edges[k].mates[0]
+        conc.dirs = [[0.0, 0.0, -1.0], [0.0, 0.0, -1.0]]
+        edges[k].axis_dir = [0.0, 0.0, -1.0]
+    return _graph([base, _comp("inlink", a), _comp("coupler", b),
+                   _comp("outlink", c)], edges, ground=["base"])
+
+
+def test_parallelogram_swept_past_its_change_point_couples_exactly():
+    # the bars stand 30 deg off the ground line, so the +-57 deg sweep passes
+    # the collinear pose, where the two closures of the loop meet; the
+    # coupling must stay the parallelogram's own (+-1), not continue into the
+    # crossed assembly
+    c, s = np.cos(np.radians(30)), np.sin(np.radians(30))
+    model = build_model(_four_bar((0, 0, 0), (c, s, 0), (2 + c, s, 0),
+                                  (2, 0, 0)))
+    mimics = [j for j in model.joints if j.jtype == "revolute" and j.mimic]
+    assert len(mimics) == 2
+    for j in mimics:
+        m = j.mimic["multiplier"]
+        assert abs(abs(m) - 1.0) < 1e-6, (j.name, m)
+        np.testing.assert_allclose(j.mimic["poly"], [0.0, 0.0, m, 0.0],
+                                   atol=1e-6)
+
+
+def test_four_bar_coupling_ignores_the_reported_axis_signs():
+    pins = ((0, 0, 0), (0.3, 0.6, 0), (-1.2, 0.55, 0), (0.8, -0.4, 0))
+
+    def coupling(flip):
+        model = build_model(_four_bar(*pins, flip=flip))
+        revs = [j for j in model.joints if j.jtype == "revolute"]
+        # each joint's value about +Z is its value times this sign
+        sign = {j.name: 1.0 if j.axis[2] > 0 else -1.0 for j in revs}
+        out = {}
+        for j in revs:
+            lo, hi = sorted((sign[j.name] * j.lower, sign[j.name] * j.upper))
+            mult = None
+            if j.mimic:
+                # q_f = m q_m  ->  (s_f q_f) = (s_f m s_m) (s_m q_m)
+                mult = round(sign[j.name] * j.mimic["multiplier"]
+                             * sign[j.mimic["joint"]], 4)
+            out[j.name] = (round(lo, 4), round(hi, 4), mult)
+        return out
+
+    want = coupling(())
+    assert sum(v[2] is not None for v in want.values()) == 2, want
+    for flip in ((0,), (1,), (0, 2), (3,)):
+        got = coupling(flip)
+        assert set(got) == set(want)
+        for name in want:
+            assert got[name] == want[name], (flip, name, got, want)
+
+
+def test_four_bar_saved_next_to_a_toggle_is_still_coupled():
+    # the coupler and output stand 0.1 off collinear, so the driver binds a
+    # degree or so one way but swings freely the other; the loop must still
+    # get its driver and two mimic followers, over the side that is free
+    a, d = np.array([0.0, 0.0]), np.array([2.0, 0.0])
+    b = np.array([np.cos(np.radians(60)), np.sin(np.radians(60))])
+    u = (b - d) / np.linalg.norm(b - d)
+    c = d + 1.2 * u + 0.1 * np.array([-u[1], u[0]])
+    model = build_model(_four_bar((*a, 0), (*b, 0), (*c, 0), (*d, 0)))
+    revs = [j for j in model.joints if j.jtype == "revolute"]
+    mimics = [j for j in revs if j.mimic]
+    assert len(mimics) == 2, [(j.name, j.mimic) for j in revs]
+    driver = next(j for j in revs if not j.mimic)
+    sign = 1.0 if driver.axis[2] > 0 else -1.0          # value about +Z
+    lo, hi = sorted((sign * driver.lower, sign * driver.upper))
+    assert lo < np.radians(-30) and 0.0 <= hi < np.radians(5), (lo, hi)
+
+
+def test_four_bar_poly_passes_through_the_saved_pose_and_closes_the_loop():
+    # a general four-bar: driving the followers by their joints.yaml poly
+    # must give the saved pose at driver 0 and keep the cut hinge shut
+    a, b, c, d = ((0.0, 0.0), (0.3, 0.6), (-1.2, 0.55), (0.8, -0.4))
+    model = build_model(_four_bar(*((*p, 0.0) for p in (a, b, c, d))))
+    by_name = {j.name: j for j in model.joints}
+    drv = by_name["base__inlink"]
+    assert drv.mimic is None
+    polys = {n: by_name[n].mimic["poly"]
+             for n in ("inlink__coupler", "base__outlink")}
+    for name, poly in polys.items():
+        assert np.polyval(poly, 0.0) == 0.0, (name, poly)
+
+    def turn(p, pivot, ang):
+        r = np.array([[np.cos(ang), -np.sin(ang)], [np.sin(ang), np.cos(ang)]])
+        return np.asarray(pivot) + r @ (np.asarray(p) - np.asarray(pivot))
+
+    for q in np.linspace(drv.lower, drv.upper, 41):
+        q_ic = np.polyval(polys["inlink__coupler"], q)
+        q_out = np.polyval(polys["base__outlink"], q)
+        # every axis is +Z: the coupler turns by q + q_ic about b carried by
+        # the input bar; the output bar by q_out about d
+        c_coupler = turn(turn(c, b, q_ic), a, q)
+        c_output = turn(c, d, q_out)
+        gap = float(np.linalg.norm(c_coupler - c_output))
+        assert gap < 1e-4, (q, gap)
+
+
+def test_loop_closures_do_not_depend_on_the_hash_seed():
+    # the cut hinge's two links come from a frozenset; the written
+    # loop_closures must be the same in every process
+    import json
+    import os
+    import subprocess
+    import sys
+
+    script = ("import json, sys; sys.path.insert(0, sys.argv[1]); "
+              "import test_loop_mimic as t; "
+              "print(json.dumps(t.build_model(t._parallelogram())"
+              ".loop_closures, sort_keys=True))")
+    here = os.path.dirname(os.path.abspath(__file__))
+    outs = set()
+    for seed in ("0", "1", "2", "3"):
+        env = dict(os.environ, PYTHONHASHSEED=seed)
+        r = subprocess.run([sys.executable, "-c", script, here], env=env,
+                           capture_output=True, text=True, check=True)
+        outs.add(r.stdout.strip().splitlines()[-1])
+    assert len(outs) == 1, [json.loads(o)["closures"] for o in outs]

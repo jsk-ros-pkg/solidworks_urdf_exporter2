@@ -17,6 +17,7 @@ back with the link's ``<visual>`` origin.
 
 from __future__ import annotations
 
+import itertools
 import os
 import re
 from dataclasses import dataclass, field
@@ -3191,6 +3192,12 @@ def _mirror_axis_fallback(comps, edge_info, inherit_type=False):
     for (child, parent), info in edge_info.items():
         if info.get("axis") is not None or info.get("declared"):
             continue
+        # the child's OWN mates hold it rigid (a bolted mount, a fully
+        # constrained pair): that is evidence, where the twin is only an
+        # analogy -- the same part bolted here and hinged elsewhere is two
+        # roles, not a mirror copy
+        if info.get("rigid"):
+            continue
         cR = by_name.get(child)
         if cR is None or not cR.part_path:
             continue
@@ -3615,7 +3622,9 @@ def _auto_parent_map(comps, adjacency, base):
                                       "lower": lo, "upper": hi,
                                       "axis_follows_child": bool(
                                           lj and jt == lj["type"]
-                                          and lj.get("ref"))}
+                                          and lj.get("ref")),
+                                      "rigid": frozenset((child, parent))
+                                      in rigid}
         if declared and lj.get("name"):
             edge_info[(child, parent)]["name"] = safe_name(lj["name"])
         # a declared joint (movable, or welded by declaration) is the source's
@@ -3782,6 +3791,108 @@ def _circle_isect(c0, r0, c1, r1, branch):
     return m + branch * np.sqrt(h2) * perp
 
 
+def _unwrap_near(a, ref):
+    """``a`` plus the multiple of 2 pi that puts it nearest ``ref``."""
+    return float(ref + (a - ref + np.pi) % (2.0 * np.pi) - np.pi)
+
+
+class _FourBarTrack:
+    """A four-bar's coupler and output as its driver turns, followed
+    continuously from the saved pose.
+
+    Two things jump if each driver value is solved on its own:
+
+    * the coupler-output pin is one of the two intersections of the coupler
+      and output circles, and a fixed side of the line between their centres
+      stays on the linkage's assembly only until a change point (a
+      parallelogram whose bars go collinear with the ground), where the two
+      intersections meet and the same side continues as the *crossed*
+      assembly;
+    * a member's angle read with ``arctan2`` jumps by 2 pi where it crosses
+      +-pi (a parallelogram's coupler sits there whenever it points from the
+      driver's side towards the other ground pivot).
+
+    The track steps out from the saved pose, takes at each step the
+    intersection nearest the pin's path extrapolated from the last two
+    steps, and carries each member's angle on from the previous step.
+    """
+
+    STEP = np.radians(0.5)
+
+    def __init__(self, pd, pe, l_in, l_cpl, l_out, phi0, pi, po):
+        self.pd, self.pe = pd, pe
+        self.l_in, self.l_cpl, self.l_out, self.phi0 = l_in, l_cpl, l_out, phi0
+        po = np.asarray(po, float)
+        home = (po, float(np.arctan2(*(po - pi)[::-1])),
+                float(np.arctan2(*(po - pe)[::-1])))
+        # (pin, coupler angle, output angle) at k * STEP from the saved pose,
+        # per direction; None where the circles stop meeting (a toggle)
+        self.path = {1.0: [home], -1.0: [home]}
+
+    def _next(self, dphi, prev, prev2, frac=1.0):
+        pi_ = self.pd + self.l_in * np.array([np.cos(self.phi0 + dphi),
+                                              np.sin(self.phi0 + dphi)])
+        cands = [p for p in (_circle_isect(pi_, self.l_cpl, self.pe,
+                                           self.l_out, br) for br in (1, -1))
+                 if p is not None]
+        if not cands:
+            return None
+        guess = (prev[0] if prev2 is None
+                 else prev[0] + frac * (prev[0] - prev2[0]))
+        pin = min(cands, key=lambda p: float(np.linalg.norm(p - guess)))
+        return (pin,
+                _unwrap_near(np.arctan2(*(pin - pi_)[::-1]), prev[1]),
+                _unwrap_near(np.arctan2(*(pin - self.pe)[::-1]), prev[2]))
+
+    def state(self, dphi):
+        """``(pin, coupler angle, output angle)`` at driver ``dphi`` from the
+        saved pose (angles continuous from the saved ones), or None past a
+        toggle."""
+        sign = 1.0 if dphi >= 0 else -1.0
+        steps = abs(float(dphi)) / self.STEP
+        n = int(steps)
+        path = self.path[sign]
+        while len(path) <= n and path[-1] is not None:
+            k = len(path)
+            path.append(self._next(sign * k * self.STEP, path[-1],
+                                   path[-2] if k >= 2 else None))
+        if len(path) <= n or path[n] is None:
+            return None
+        frac = steps - n
+        if frac < 1e-12:
+            return path[n]
+        return self._next(dphi, path[n], path[n - 1] if n >= 1 else None,
+                          frac)
+
+
+# The four-bar coupling poly: samples over the driver's arc, the largest
+# follower error (rad) it may leave, and the highest degree tried for it.
+_LOOP_FIT_SAMPLES = 81
+_LOOP_FIT_TOL = 1e-6
+_LOOP_FIT_MAX_DEG = 13
+
+
+def _fit_through_origin(q, f, tol=_LOOP_FIT_TOL, max_deg=_LOOP_FIT_MAX_DEG):
+    """Least-squares polynomial ``f(q)`` with ``f(0) = 0``, coefficients
+    highest power first (``numpy.polyval`` order), constant term 0.
+
+    The saved pose is a pose of the loop (driver 0, follower 0), so the
+    coupling passes through it exactly.  The degree rises from 3 until the
+    fit leaves at most ``tol`` at every sample (or reaches ``max_deg``)."""
+    q, f = np.asarray(q, float), np.asarray(f, float)
+    best = None
+    for deg in range(3, min(max_deg, len(q) - 1) + 1):
+        a = np.stack([q ** k for k in range(deg, 0, -1)], axis=1)
+        c, *_ = np.linalg.lstsq(a, f, rcond=None)
+        coeffs = [round(float(x), 8) for x in c] + [0.0]
+        err = float(np.max(np.abs(np.polyval(coeffs, q) - f)))
+        if best is None or err < best[0]:
+            best = (err, coeffs)
+        if err <= tol:
+            break
+    return best[1]
+
+
 def _auto_loop_mimic(comps, adjacency, parent_of, edge_info, base):
     """Couple the passive joints of a closed-loop *planar four-bar* to its driver.
 
@@ -3940,21 +4051,17 @@ def _auto_loop_mimic(comps, adjacency, parent_of, edge_info, base):
         if branch is None:
             continue
 
-        in0 = np.arctan2((Pi - Pd)[1], (Pi - Pd)[0])
         cpl0 = np.arctan2((Po - Pi)[1], (Po - Pi)[0])
         out0 = np.arctan2((Po - Pe)[1], (Po - Pe)[0])
+        track = _FourBarTrack(Pd, Pe, L_in, L_cpl, L_out, phi0, Pi, Po)
 
         def solve(dphi):
             """Group rotations {ground:0, in, coupler, out} at driver += dphi."""
-            Pi_ = Pd + L_in * np.array([np.cos(phi0 + dphi),
-                                        np.sin(phi0 + dphi)])
-            Po_ = _circle_isect(Pi_, L_cpl, Pe, L_out, branch)
-            if Po_ is None:
+            st = track.state(dphi)
+            if st is None:
                 return None
-            d_in = np.arctan2((Pi_ - Pd)[1], (Pi_ - Pd)[0]) - in0
-            d_cpl = np.arctan2((Po_ - Pi_)[1], (Po_ - Pi_)[0]) - cpl0
-            d_out = np.arctan2((Po_ - Pe)[1], (Po_ - Pe)[0]) - out0
-            return {ground: 0.0, g_in: d_in, g_cpl: d_cpl, g_out: d_out}
+            return {ground: 0.0, g_in: float(dphi), g_cpl: st[1] - cpl0,
+                    g_out: st[2] - out0}
 
         def jval(h, dth):
             c, p = h["tedge"]
@@ -3970,8 +4077,10 @@ def _auto_loop_mimic(comps, adjacency, parent_of, edge_info, base):
         followers = [h for h in (h_ic, h_oc, other_ground)
                      if h is not driver and h["tedge"] is not None]
         step = np.radians(0.5)
-        d0, d1 = solve(0.0), solve(step)
-        if d0 is None or d1 is None or not followers:
+        d0, d1, dm1 = solve(0.0), solve(step), solve(-step)
+        # one side may bind within a step (saved at a toggle); the other
+        # side still drives it
+        if d0 is None or (d1 is None and dm1 is None) or not followers:
             continue
 
         def frate(da, db):
@@ -3980,7 +4089,10 @@ def _auto_loop_mimic(comps, adjacency, parent_of, edge_info, base):
         # near a toggle the follower velocity ratio diverges; bound the usable
         # arc to where it stays well-conditioned (<= 4x the home gearing) so the
         # driver gets a real, drivable limit and the coupling fit stays accurate
-        rate_cap = max(4.0 * frate(d1, d0), 3.0)
+        # driver arc and its home gearing, read both ways from the home pose:
+        # which way is "+" follows the reported sign of a hinge axis
+        home_rate = max(frate(d, d0) for d in (d1, dm1) if d is not None)
+        rate_cap = max(4.0 * home_rate, 3.0)
 
         def reach(direction):
             prev, d, last = d0, 0.0, 0.0
@@ -3992,18 +4104,21 @@ def _auto_loop_mimic(comps, adjacency, parent_of, edge_info, base):
                 last, prev = direction * d, cur
             return last
         hi_phi, lo_phi = reach(+1), reach(-1)
+
         # One toggle can be far (the input rocker can swing most of a turn the
         # "long way", which collisions we don't model would block anyway, and
-        # over which the linear/cubic coupling is meaningless).  Take the NEAREST
-        # toggle on either side and use it symmetrically: a safe arc that clears
-        # both locks and keeps the coupling fit accurate.
-        # also cap at 60 deg: a change-point linkage (parallelogram) keeps one
-        # clean assembly branch only over a limited swing before the circle
-        # solve flips to the other branch and the fit would be corrupted; 60 deg
-        # is a safe, well-conditioned default (a CAD limit-mate can widen it)
-        tight = min(hi_phi, -lo_phi, np.radians(60.0))
-        tight -= min(np.radians(3.0), 0.08 * tight)    # margin off the toggle
-        if tight < np.radians(1):
+        # over which the linear/cubic coupling is meaningless), so each side is
+        # capped at 60 deg: a change-point linkage (parallelogram) keeps one
+        # clean assembly branch only over a limited swing, and 60 deg is a
+        # safe, well-conditioned default (a CAD limit-mate can widen it).
+        # Each side keeps its own extent: a linkage saved close to one toggle
+        # still swings the other way, and cutting that side down to the near
+        # toggle would leave no arc and the loop uncoupled.
+        def side(extent):
+            extent = min(extent, np.radians(60.0))
+            return extent - min(np.radians(3.0), 0.08 * extent)  # off the toggle
+        hi_phi, lo_phi = side(hi_phi), -side(-lo_phi)
+        if hi_phi - lo_phi < np.radians(1):
             continue                       # locked / degenerate -- not drivable
 
         mname = (f"{link_of[driver['tedge'][1]]}__"
@@ -4012,7 +4127,7 @@ def _auto_loop_mimic(comps, adjacency, parent_of, edge_info, base):
         # driver value q = sdrv * dphi.  Intersect the linkage arc with any
         # existing range (a SolidWorks limit-mate servo stop) so a real, tighter
         # CAD limit still wins.
-        geo_lo, geo_hi = -tight, tight
+        geo_lo, geo_hi = sorted((sdrv * lo_phi, sdrv * hi_phi))
         d_lo = geo_lo if di.get("lower") is None else max(geo_lo, di["lower"])
         d_hi = geo_hi if di.get("upper") is None else min(geo_hi, di["upper"])
         if d_hi - d_lo < np.radians(1):      # CAD limit disjoint -- keep linkage
@@ -4021,7 +4136,7 @@ def _auto_loop_mimic(comps, adjacency, parent_of, edge_info, base):
 
         # sample the coupling over the REACHABLE range -> the poly fits the real
         # travel and each follower's limit is its actual swing (not mult*pi)
-        qs = np.linspace(d_lo, d_hi, 25)
+        qs = np.linspace(d_lo, d_hi, _LOOP_FIT_SAMPLES)
         dths = [(q, solve(q / sdrv)) for q in qs]
         dths = [(q, d) for q, d in dths if d is not None]
         if len(dths) < 4:
@@ -4039,11 +4154,11 @@ def _auto_loop_mimic(comps, adjacency, parent_of, edge_info, base):
             if den < 1e-12:
                 continue
             mult = float(qa @ qf) / den
-            # a cubic captures the four-bar's nonlinearity that the linear URDF
-            # <mimic> cannot (a consumer can drive the follower by this poly for
-            # an exact loop); highest-degree coeff first, numpy.polyval order
-            deg = min(3, len(dths) - 1)
-            poly = [round(float(c), 8) for c in np.polyfit(qa, qf, deg)]
+            # a polynomial captures the four-bar's nonlinearity that the
+            # linear URDF <mimic> cannot (a consumer can drive the follower by
+            # this poly for an exact loop); highest-degree coeff first,
+            # numpy.polyval order
+            poly = _fit_through_origin(qa, qf)
             fi["mimic"] = {"joint": mname, "multiplier": round(mult, 6),
                            "offset": 0.0, "poly": poly}
             # the follower's real limit is the span it actually sweeps over the
@@ -4112,7 +4227,9 @@ def _collect_loop_closures(comps, adjacency, parent_of, edge_info, base):
         jt, ax, _n = classify_edge_auto(rec)
         if jt not in _MOVABLE_TYPES or ax is None:
             continue
-        a, b = tuple(key)
+        # ``key`` is a frozenset, iterated in string-hash order (which
+        # changes from process to process): sort for a stable link_a / link_b
+        a, b = sorted(key)
         if a not in parent_of or b not in parent_of:
             continue
         pa, pb = root_path(a), root_path(b)
@@ -5677,7 +5794,70 @@ def extract_part_graph(doc, robot_name, part_path):
     return [comp], {}, [comp.name]
 
 
-def _warn_unsolved_mates(comps, adjacency):
+def _axis_meets_own_part(comp, point, direction, radius, pkg_dir, cache):
+    """Whether a mate axis passes through ``comp``'s own mesh in its saved pose.
+
+    A CONCENTRIC entity is a cylinder face of its owner part, so wherever the
+    part really sits, the mate's axis runs through the part.  If, in the saved
+    pose, the axis crosses the part's mesh bounds (padded by the hole
+    radius), some feature of the part is on the axis: the pose is consistent
+    with the mate.
+
+    Parameters
+    ----------
+    comp : Component
+        The mate's owner instance.
+    point, direction : array_like
+        The mate axis in world coordinates.
+    radius : float | None
+        The entity's cylinder radius (m).
+    pkg_dir : str | None
+        The package directory ``comp.mesh_file`` is relative to.
+    cache : dict
+        Loaded meshes by ``mesh_file``, shared between calls.
+
+    Returns
+    -------
+    bool | None
+        None when the part has no readable mesh.
+    """
+    if pkg_dir is None or not comp.mesh_file:
+        return None
+    from .screws import _load_mesh
+
+    try:
+        mesh = _load_mesh(pkg_dir, comp.mesh_file, cache)
+    except Exception as e:
+        print(f"      WARN: could not read {comp.mesh_file!r} to check "
+              f"'{comp.name}' against its mate axis ({e!r})")
+        cache[comp.mesh_file] = None
+        return None
+    if mesh is None or not len(getattr(mesh, "vertices", ())):
+        return None
+    inv = np.linalg.inv(np.asarray(comp.world, float))
+    p = inv[:3, :3] @ np.asarray(point, float) + inv[:3, 3]
+    d = inv[:3, :3] @ np.asarray(direction, float)
+    pad = max(float(radius or 0.0), _OWN_PART_PAD)
+    lo = np.asarray(mesh.bounds[0], float) - pad
+    hi = np.asarray(mesh.bounds[1], float) + pad
+    # the infinite line p + t d against the box, one slab per axis
+    t_in, t_out = -np.inf, np.inf
+    for k in range(3):
+        if abs(d[k]) < 1e-12:
+            if p[k] < lo[k] or p[k] > hi[k]:
+                return False
+            continue
+        t1, t2 = sorted(((lo[k] - p[k]) / d[k], (hi[k] - p[k]) / d[k]))
+        t_in, t_out = max(t_in, t1), min(t_out, t2)
+    return bool(t_in <= t_out)
+
+
+# how far outside its mesh bounds a mate axis may pass and still count as
+# going through the part (m): tessellation, and a hole at the very edge
+_OWN_PART_PAD = 0.001
+
+
+def _warn_unsolved_mates(comps, adjacency, pkg_dir=None):
     """Flag components whose saved pose ignores a CONCENTRIC mate.
 
     SolidWorks keeps the mate's entity axis at the SOLVED location even when
@@ -5686,8 +5866,16 @@ def _warn_unsolved_mates(comps, adjacency):
     is meaningless in absolute terms (a long arm is mated at its tip), so
     compare INSTANCES of the same part in the same mate pattern: when some
     sit on their axis and a sibling sits decimetres off, the sibling's mate
-    is not being solved."""
+    is not being solved.
+
+    Instances of one part can also be mated through DIFFERENT features (two
+    levers pinned one through each end), which looks the same.  With
+    ``pkg_dir`` the outlier's own mesh decides: when the mate axis passes
+    through the part in its saved pose (see :func:`_axis_meets_own_part`),
+    a feature of the part sits on the axis and the instance is not flagged."""
     pos = {c.name: c.world[:3, 3] for c in comps}
+    by_name = {c.name: c for c in comps}
+    meshes = {}
     path_of = {c.name: c.part_path for c in comps}
     # (owner part_path, partner part_path) -> [(owner instance, offset)]
     pattern = {}
@@ -5696,8 +5884,11 @@ def _warn_unsolved_mates(comps, adjacency):
         for g in rec.get("mates", []):
             if g.get("type") != "CONCENTRIC":
                 continue
-            for owner, p, d in zip(g.get("owners", []), g.get("points", []),
-                                   g.get("dirs", [])):
+            radii = list(g.get("radii") or [])
+            for i, (owner, p, d) in enumerate(zip(g.get("owners", []),
+                                                  g.get("points", []),
+                                                  g.get("dirs", []))):
+                radius = radii[i] if i < len(radii) else None
                 top = _top_level(owner) if owner else None
                 if top not in pos:
                     continue
@@ -5714,16 +5905,24 @@ def _warn_unsolved_mates(comps, adjacency):
                 # mates at different distances (a cover bolted to two
                 # boards) -- comparing those against each other mis-fires.
                 if top not in per or off < per[top][0]:
-                    per[top] = (off, p, d)
+                    per[top] = (off, p, d, radius)
     flagged = {}
     for _sig, per in pattern.items():
         if len(per) < 2:               # needs at least two DISTINCT instances
             continue
-        best = min(off for off, _, _ in per.values())
-        for top, (off, p, d) in per.items():
+        best = min(off for off, _, _, _ in per.values())
+        for top, (off, p, d, radius) in per.items():
             if top in flagged:
                 continue
             if off > max(10 * best, 0.02) and off - best > 0.02:
+                if _axis_meets_own_part(by_name[top], p, d, radius, pkg_dir,
+                                        meshes):
+                    print(f"      note: '{top}' sits {off*1000:.0f} mm off "
+                          f"its CONCENTRIC mate axis while a sibling "
+                          f"instance sits at {best*1000:.0f} mm, but the "
+                          f"axis runs through its own part -- mated through "
+                          f"another feature; keeping its pose")
+                    continue
                 flagged[top] = (off, best, p, d)
                 print(f"      WARN: '{top}' sits {off*1000:.0f} mm off its "
                       f"CONCENTRIC mate axis while a sibling instance sits "
@@ -5733,7 +5932,7 @@ def _warn_unsolved_mates(comps, adjacency):
     return flagged
 
 
-def _snap_unsolved_mates(comps, adjacency):
+def _snap_unsolved_mates(comps, adjacency, pkg_dir=None):
     """Repair components whose saved pose ignores their CONCENTRIC mate.
 
     The mate's entity data remembers the SOLVED location while the saved
@@ -5742,7 +5941,7 @@ def _snap_unsolved_mates(comps, adjacency):
     at what distance from the mate axis this part family is supposed to sit,
     so translate the outlier perpendicular to the axis until it matches.
     Rotation about the axis is left untouched."""
-    flagged = _warn_unsolved_mates(comps, adjacency)
+    flagged = _warn_unsolved_mates(comps, adjacency, pkg_dir=pkg_dir)
     if not flagged:
         return
     by_name = {c.name: c for c in comps}
@@ -6358,44 +6557,39 @@ def _sw2urdf_merge_directed(sw2_directed, user_directed):
     return ordered + extra, replaced
 
 
-def _hidden_support_path(start, moving_side, hidden, neighbors, held):
-    """Hidden parts linking ``start`` to the part that holds it, or None.
+def _path_to_held(start, allowed, neighbors, held):
+    """The shortest mate chain from ``start`` to a held part, or None.
 
-    Walks breadth-first from ``start`` through hidden parts only, never
-    through ``moving_side``, until it reaches a fixed or grounded part or a
-    visible part other than ``moving_side``.
+    Walks breadth-first from ``start`` through ``allowed`` parts only.
 
     Parameters
     ----------
     start : str
-        The hidden part the joint hangs from.
-    moving_side : str
-        The visible part that moves on ``start``.
-    hidden : set of str
-        Hidden part names.
+        Where the walk starts.
+    allowed : set of str
+        Parts the chain may pass through.
     neighbors : dict
         Part name -> set of part names it shares a mate with.
     held : set of str
-        Fixed or grounded part names.
+        Fixed or grounded part names; the chain ends at an allowed one.
 
     Returns
     -------
     list of str or None
-        The hidden parts on the shortest such chain, ``start`` included, or
-        None when nothing holds ``start``.
+        The parts from ``start`` to the held part, both included, or None
+        when no such chain exists.
     """
     previous = {start: None}
     queue = [start]
     for node in queue:
-        if node in held or (node != start and node not in hidden):
+        if node in held:
             chain = []
             while node is not None:
-                if node in hidden:
-                    chain.append(node)
+                chain.append(node)
                 node = previous[node]
-            return chain
+            return chain[::-1]
         for other in sorted(neighbors.get(node, ())):
-            if other == moving_side or other in previous:
+            if other in previous or other not in allowed:
                 continue
             previous[other] = node
             queue.append(other)
@@ -6405,19 +6599,25 @@ def _hidden_support_path(start, moving_side, hidden, neighbors, held):
 def _hidden_anchors(graph, names, hidden, use_limit_joints, *, strict=False,
                     min_radius=None, hardware=None, fasteners=None,
                     turning=(), weld_fasteners=False):
-    """Hidden parts to keep as frame-only links because a joint hangs on them.
+    """Hidden parts to keep as frame-only links because visible parts hang on
+    them.
 
-    A hidden part H is kept when all of these hold:
+    A hidden part is still in the assembly: SolidWorks solves its mates and
+    only does not draw it.  Dropping it drops its mates, so a visible part
+    held through it -- turning on a hidden pin, sliding in a hidden slot,
+    bolted to a hidden bracket -- comes loose, and the build re-attaches it
+    with a guessed joint.  So every group of visible parts that no longer
+    reaches a fixed or grounded part through visible parts (and the hidden
+    parts already kept) keeps the hidden parts on its shortest mate chain to
+    one, as links without geometry.  Parts that only move on a hidden part do
+    not hold it.
 
-    - H has a moving mate to a visible part V: a limit mate, or a mate edge
-      that classifies as movable the way the build classifies it (strict
-      mode inside sub-assemblies, and fastener welding / bearing evidence);
-    - V is not fixed or grounded, and V has no moving mate (limit mate or
-      movable edge) to another visible part, so without H it would lose its
-      joint;
-    - H is held by the rest: it is fixed or grounded, or a chain of hidden
-      parts (not through V) reaches a fixed or grounded part or another
-      visible part.  The hidden parts on that chain are kept too.
+    One case needs nothing: when no visible part is fixed or grounded and the
+    visible parts form one group that the chain holds rigidly (every edge on
+    it classifies fixed, the way the build classifies it -- strict mode
+    inside sub-assemblies, fastener welding, bearing evidence), that group
+    simply becomes the root.  Every other hidden part is dropped, so
+    assemblies with many hidden parts do not gain empty links.
 
     Parameters
     ----------
@@ -6428,7 +6628,7 @@ def _hidden_anchors(graph, names, hidden, use_limit_joints, *, strict=False,
     hidden : set of str
         Hidden component names at this level.
     use_limit_joints : bool
-        Whether limit mates count as moving mates.
+        Whether limit mates count as mates (moving ones) between their parts.
     strict : bool
         Classify edges in strict mode (sub-assembly internals).
     min_radius : float or None
@@ -6445,7 +6645,8 @@ def _hidden_anchors(graph, names, hidden, use_limit_joints, *, strict=False,
     Returns
     -------
     set of str
-        Hidden part names to keep as frame-only links.
+        Hidden part names to keep as frame-only links.  At a level with no
+        fixed or grounded part nothing holds anything, and none is kept.
     """
     hidden = hidden & names
     if not hidden:
@@ -6470,42 +6671,69 @@ def _hidden_anchors(graph, names, hidden, use_limit_joints, *, strict=False,
         return classify_edge_auto(rec)[0] in _MOVABLE_TYPES
 
     neighbors = {}
+    edges = {}
     moving = set()
+
+    def link(a, b):
+        neighbors.setdefault(a, set()).add(b)
+        neighbors.setdefault(b, set()).add(a)
+
     if use_limit_joints:
         for limit in getattr(graph, "limit_joints", None) or []:
             if limit.a in names and limit.b in names and limit.a != limit.b:
-                moving.add((limit.a, limit.b))
-                moving.add((limit.b, limit.a))
+                link(limit.a, limit.b)
+                moving.add(frozenset((limit.a, limit.b)))
     for edge in graph.edges:
         if edge.a not in names or edge.b not in names or edge.a == edge.b:
             continue
-        neighbors.setdefault(edge.a, set()).add(edge.b)
-        neighbors.setdefault(edge.b, set()).add(edge.a)
-        if (edge.a, edge.b) in moving:
+        # a coupling mate (gear, rack) relates two motions, it holds nothing
+        if edge.types and all(t in _COUPLING_MATES for t in edge.types):
             continue
-        if edge.a in hidden and edge.b in hidden:
-            continue
-        if movable(edge):
-            moving.add((edge.a, edge.b))
-            moving.add((edge.b, edge.a))
+        link(edge.a, edge.b)
+        edges.setdefault(frozenset((edge.a, edge.b)), []).append(edge)
 
-    moves_visibly = {a for a, b in moving if a in visible and b in visible}
+    def rigid(chain):
+        for a, b in itertools.pairwise(chain):
+            key = frozenset((a, b))
+            if key in moving or any(movable(e) for e in edges.get(key, ())):
+                return False
+        return True
+
+    def group(v, shown):
+        seen, todo = {v}, [v]
+        for node in todo:
+            for other in neighbors.get(node, ()):
+                if other in shown and other not in seen:
+                    seen.add(other)
+                    todo.append(other)
+        return seen
+
     anchors = set()
-    for h, v in sorted(moving):
-        if h not in hidden or v not in visible:
-            continue
-        if v in held or v in moves_visibly:
-            continue
-        chain = _hidden_support_path(h, v, hidden, neighbors, held)
-        if chain:
-            anchors.update(chain)
+    changed = True
+    while changed:
+        changed = False
+        shown = visible | anchors
+        loose = [v for v in sorted(visible - held)
+                 if not _path_to_held(v, shown, neighbors, held)]
+        for v in loose:
+            chain = _path_to_held(v, names, neighbors, held)
+            if chain is None:
+                continue
+            if (not visible & held and group(v, shown) >= visible
+                    and rigid(chain)):
+                continue                  # the visible parts become the root
+            new = {n for n in chain if n in hidden} - anchors
+            if new:
+                anchors |= new
+                changed = True
+                break
     return anchors
 
 
 def from_graph(graph, exclude=None, expand=None, no_expand=None,
                strict_min_radius_cfg=None,
                force_no_expand=None, use_limit_joints=True,
-               fasteners=(None, None), weld_fasteners=True):
+               fasteners=(None, None), weld_fasteners=True, pkg_dir=None):
     """GraphState -> (comps, adjacency, ground), applying ``exclude`` and
     expanding sub-assemblies whose internals move (see
     :func:`_expand_subassemblies`).  ``use_limit_joints`` turns the
@@ -6513,7 +6741,10 @@ def from_graph(graph, exclude=None, expand=None, no_expand=None,
     sub-assemblies -- into the slider/hinge on their edge.  ``fasteners``
     is passed to :func:`observed_turning_pairs`.  ``weld_fasteners`` says
     whether the build welds fastener mates fixed, which decides whether a
-    hidden fastener can anchor a joint (see :func:`_hidden_anchors`)."""
+    hidden fastener can anchor a joint (see :func:`_hidden_anchors`).
+    ``pkg_dir`` is the package the meshes are in: the unsolved-mate repair
+    reads a part's mesh to tell a copy mated through another feature from
+    one whose mate is not solved (see :func:`_warn_unsolved_mates`)."""
     exclude = [e.lower() for e in (exclude or [])]
     included = [cs for cs in graph.components
                 if not _excluded(cs.name, cs.link_name, exclude)]
@@ -6550,7 +6781,7 @@ def from_graph(graph, exclude=None, expand=None, no_expand=None,
             continue
         adjacency[frozenset((e.a, e.b))] = _edge_rec(e)
     ground = {g for g in graph.ground if g in names}
-    _snap_unsolved_mates(comps, adjacency)
+    _snap_unsolved_mates(comps, adjacency, pkg_dir=pkg_dir)
     limit_specs = []
     comps, adjacency, ground = _expand_subassemblies(
         graph, comps, adjacency, ground, expand=expand, no_expand=no_expand,
@@ -7529,7 +7760,8 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
                                if config else None),
         force_no_expand=sw2_force_no_expand,
         use_limit_joints=use_limit_joints, fasteners=fastener_rule,
-        weld_fasteners=weld)
+        weld_fasteners=weld,
+        pkg_dir=os.path.dirname(meshes_dir) if meshes_dir else None)
 
     if sw2cfg is not None and sw2_link_names is not None:
         for c in comps:

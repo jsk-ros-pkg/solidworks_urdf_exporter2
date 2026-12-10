@@ -966,7 +966,8 @@ def _warn_dropped_geometry_on_export(pkg_dir):
         import contextlib
         import io as _sio
         with contextlib.redirect_stdout(_sio.StringIO()):   # model log, not ours
-            model = build_model(graph, config=config)
+            model = build_model(graph, config=config,
+                                meshes_dir=os.path.join(pkg_dir, "meshes"))
         with open(graph_path, encoding="utf-8") as f:
             raw = _json.load(f)
         dropped = warn_dropped_geometry(
@@ -1406,7 +1407,7 @@ def _run_export(pkg_dir, robot_name, urdf_rel, params, gen):
 _VALID_NAME = re.compile(r"^[A-Za-z_][0-9A-Za-z_]*$")
 
 
-def _link_components(graph, cfg):
+def _link_components(graph, cfg, pkg_dir=None):
     """The components the build makes links of: the graph's top-level ones
     plus the parts of every sub-assembly it expands, each keyed by its
     ``link_name`` (the key a URDF link is stamped with).
@@ -1416,6 +1417,9 @@ def _link_components(graph, cfg):
     graph : GraphState
     cfg : dict
         The joint config (its ``exclude:`` / ``expand:`` / ``no_expand:``).
+    pkg_dir : str, optional
+        The package, whose meshes decide what the build decides from them
+        (a copy mated through another feature of its part keeps its pose).
 
     Returns
     -------
@@ -1430,7 +1434,8 @@ def _link_components(graph, cfg):
     with contextlib.redirect_stdout(io.StringIO()):
         built, _adjacency, _ground = _M.from_graph(
             graph, exclude=list(cfg.get("exclude") or []),
-            expand=cfg.get("expand"), no_expand=cfg.get("no_expand"))
+            expand=cfg.get("expand"), no_expand=cfg.get("no_expand"),
+            pkg_dir=pkg_dir)
     seen = {c.link_name for c in graph.components}
     return list(graph.components) + [c for c in built
                                       if c.link_name not in seen]
@@ -2111,12 +2116,15 @@ def _subassembly_member_links(model, name):
     return subassembly_member_links(model, name)
 
 
-def _canonical_tree_payload(graph, yml_txt=""):
+def _canonical_tree_payload(graph, yml_txt="", meshes_dir=None):
     """The fully expanded tree and each top-level CAD sub-assembly's links,
-    internal joints and boundary joints in it (the variant's source)."""
+    internal joints and boundary joints in it (the variant's source).
+    ``meshes_dir`` is the package's meshes, as the variant build passes
+    them: a mirrored limb is made only with them."""
     from sw2robot.exporter.variant import expanded_model
 
-    model = expanded_model(graph, _yaml_config(yml_txt))
+    model = expanded_model(graph, _yaml_config(yml_txt),
+                           meshes_dir=meshes_dir)
     joints = [{"name": j.name, "parent": j.parent, "child": j.child,
                "type": j.jtype} for j in model.joints]
     subassemblies = []
@@ -3041,7 +3049,10 @@ def _reroot_rows(graph_path, doc, path):
             link_of[c.name] = c.link_name
             link_of[c.link_name] = c.link_name
         with contextlib.redirect_stdout(_sio.StringIO()):  # model log
-            model = build_model(gs, config=doc.data or {})
+            model = build_model(
+                gs, config=doc.data or {},
+                meshes_dir=os.path.join(os.path.dirname(graph_path),
+                                        "meshes"))
         joints = model.joints
         display = model.joint_names
 
@@ -4629,7 +4640,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         try:
             graph, yml, txt = self._variant_inputs()
             if path == "/api/canonical_tree":
-                payload = _canonical_tree_payload(graph, txt)
+                payload = _canonical_tree_payload(
+                    graph, txt, os.path.join(cls.pkg_dir, "meshes"))
                 payload["mode"] = "cad"
                 return self._send_json(payload)
             preview = _variant_preview_cached(
@@ -4940,7 +4952,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 # a link built from a part of an expanded sub-assembly has
                 # its own component, which the graph keeps inside the
                 # sub-assembly
-                comps = _link_components(gs, ycfg)
+                comps = _link_components(gs, ycfg, cls.pkg_dir)
                 by_ln = {c.link_name: c for c in comps}
                 by_nm = {}
                 for c in comps:
@@ -5955,7 +5967,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 graph = GraphState.load(gj)
                 comps, adjacency, _gnd = _M.from_graph(
                     graph, exclude=list(cfg.get("exclude") or []),
-                    expand=cfg.get("expand"), no_expand=cfg.get("no_expand"))
+                    expand=cfg.get("expand"), no_expand=cfg.get("no_expand"),
+                    pkg_dir=cls.pkg_dir)
                 base = _M.choose_base(comps, _gnd, cfg.get("base"), adjacency)
                 joints = _M.build_tree(comps, adjacency, base)
                 by_name = {j.name: j for j in joints}
