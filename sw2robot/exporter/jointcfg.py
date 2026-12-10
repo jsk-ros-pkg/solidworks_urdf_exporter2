@@ -340,7 +340,7 @@ TOP_LEVEL_KEYS = {
     # generated and coarser models (limb_mirror, variant)
     "mirror_limbs": "limbs to build by reflection",
     "variants": "build variants (--variant NAME)",
-    **{k: "older build-variant form" for k in LEGACY_VARIANT_KEYS},
+    **dict.fromkeys(LEGACY_VARIANT_KEYS, "older build-variant form"),
     # the root and its frame (model.build_model, export.world_link_kwargs)
     "world_link": "a world link at the CAD origin or a coordinate system",
     "root_link_name": "the root link's URDF name",

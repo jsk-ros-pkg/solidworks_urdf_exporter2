@@ -127,8 +127,8 @@ def test_the_link_index_names_links_as_the_urdf_does(pkg):
     del cfg["link_names"]["shin_1"]
     cfg["link_names"]["thigh_4"] = "shin_1"
     text = _build(pkg, cfg)
-    urdf = dict((key, name) for name, key in re.findall(
-        r'<link name="([^"]+)">\s*<!-- sw2robot key="([^"]+)"', text))
+    urdf = {key: name for name, key in re.findall(
+        r'<link name="([^"]+)">\s*<!-- sw2robot key="([^"]+)"', text)}
     assert urdf["thigh_4"] == "shin_1" and urdf["shin_1"] == "shin_1_2"
     with contextlib.redirect_stdout(io.StringIO()):
         model = build_model(GraphState.load(str(pkg / "graph.json")),

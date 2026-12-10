@@ -356,7 +356,7 @@ def test_modules_variant_places_a_sensor_on_a_limb_that_was_mirrored(
     cfg["gazebo_sensors"] = [{"name": "foot_imu", "type": "imu",
                               "link": "mirrored_" + FOOT}]
     config.write_text(yaml.safe_dump(cfg, sort_keys=False), encoding="utf-8")
-    with pytest.raises(VariantError, match="splits over .*mirrored_"):
+    with pytest.raises(VariantError, match=r"splits over .*mirrored_"):
         build(str(pkg), config_path=str(config), check_geometry=False,
               variant="modules")
 
