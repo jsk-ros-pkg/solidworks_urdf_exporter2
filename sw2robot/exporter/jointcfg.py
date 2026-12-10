@@ -217,10 +217,14 @@ def write_template(model, path):
         if m and m.get("joint"):
             lines.append("    mimic:")
             lines.append(f"      joint: {m['joint']}")
-            lines.append(f"      multiplier: {float(m.get('multiplier', 1.0)):g}")
-            lines.append(f"      offset: {float(m.get('offset', 0.0)):g}")
+            # ``+ 0.0`` writes a zero as 0 whatever its sign: a mimic of a
+            # row read the other way round is negated, and -0.0 would make
+            # the same coupling print differently from one build to another
+            lines.append("      multiplier: "
+                         f"{float(m.get('multiplier', 1.0)) + 0.0:g}")
+            lines.append(f"      offset: {float(m.get('offset', 0.0)) + 0.0:g}")
             if m.get("poly"):
-                poly = ", ".join(repr(float(x)) for x in m["poly"])
+                poly = ", ".join(repr(float(x) + 0.0) for x in m["poly"])
                 lines.append(f"      poly: [{poly}]")
         # round-trip optional joint physics so editor / hand edits survive a
         # rebuild and a re-extract (the editor rebuilds from this config, which
@@ -249,6 +253,61 @@ def write_template(model, path):
 
 class ConfigError(ValueError):
     """A joints.yaml that cannot be read as written (e.g. a duplicate key)."""
+
+
+# the joint types a ``joints:`` row (and a variant's ``joint:``) may set
+JOINT_TYPES = ("fixed", "revolute", "continuous", "prismatic")
+
+
+def check_row_values(rows):
+    """Refuse a ``joints:`` row whose values the URDF cannot carry.
+
+    A row's ``type`` must be one of :data:`JOINT_TYPES` (it is written into
+    ``<joint type=>`` as given, and urdfdom refuses any other), and its
+    ``lower`` / ``upper``, when given, must be finite numbers with ``lower``
+    not above ``upper`` -- the checks a variant's ``joint:``
+    (:mod:`sw2robot.exporter.variant`) and the editor's limit fields make.
+
+    Parameters
+    ----------
+    rows : list
+        The config's ``joints:`` entries (entries that are not mappings are
+        skipped, as the build skips them).
+
+    Raises
+    ------
+    ConfigError
+        Naming the row and the value.
+    """
+    import math
+
+    for row in rows or []:
+        if not isinstance(row, dict):
+            continue
+        ends = _row_ends(row)
+        where = (f"joints row {ends[0]} -> {ends[1]}" if ends
+                 else f"joints row {row!r}")
+        jtype = row.get("type")
+        if jtype is not None and jtype not in JOINT_TYPES:
+            raise ConfigError(f"{where}: type must be one of "
+                              f"{list(JOINT_TYPES)}, not {jtype!r}")
+        limits = {}
+        for key in ("lower", "upper"):
+            value = row.get(key)
+            if value is None:
+                continue
+            try:
+                number = float(value)
+            except (TypeError, ValueError):
+                raise ConfigError(f"{where}: {key} must be a number, "
+                                  f"not {value!r}") from None
+            if not math.isfinite(number):
+                raise ConfigError(f"{where}: {key} must be a finite number, "
+                                  f"not {value!r}")
+            limits[key] = number
+        if len(limits) == 2 and limits["lower"] > limits["upper"]:
+            raise ConfigError(f"{where}: lower {limits['lower']:g} is above "
+                              f"upper {limits['upper']:g}")
 
 
 # YAML's merge key: its value is folded into the mapping, so it may repeat a

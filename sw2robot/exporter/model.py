@@ -928,6 +928,10 @@ class Joint:
     # so the joint value keeps its motion without converting the row; see
     # JointsDoc.reverse_row
     axis_follows_child: bool = False
+    # a row the build read the other way round to reach the base
+    # (_rows_toward_base) with its axis kept: the joint value is the row's
+    # turned to -q, and its range and mimic were converted for that
+    sense_reversed: bool = False
     # the position in the config's joints: list of the row this joint was
     # built from; None for a joint no row made
     row: int | None = None
@@ -1548,7 +1552,8 @@ def coordinate_system_ports(graph, comps, joints, anchors, base,
 
     ``mode``: ``'auto'`` (default, every frame except those an SW2URDF config
     already consumed as a link anchor), ``'all'``, ``'off'``, or an explicit
-    list of coordinate-system names.  ``consumed`` is that SW2URDF anchor-name
+    list of coordinate-system names (a listed name the assembly has no frame
+    of is reported, as a misspelt mode is).  ``consumed`` is that SW2URDF anchor-name
     set.  ``anchors`` maps component name -> the 4x4 frame its URDF origins are
     expressed in (see :func:`_finalize_tree`)."""
     wanted = None
@@ -1559,7 +1564,17 @@ def coordinate_system_ports(graph, comps, joints, anchors, base,
         mode = str(mode).strip().lower()
         # YAML reads a bare `off:` as False and `on:`/`yes:` as True
         mode = {"false": "off", "true": "auto", "": "auto"}.get(mode, mode)
-        if mode not in ("auto", "all", "off", "select"):
+        if mode == "select":
+            # `select` is what a list of names means; the word alone names no
+            # frame, and guessing `auto` or `off` would make frames the config
+            # did not ask for, or drop the ones it meant to keep
+            from .jointcfg import ConfigError
+            raise ConfigError(
+                "coordinate_system_links: 'select' needs the names of the "
+                "coordinate systems to keep -- write them as a list "
+                "(coordinate_system_links: [<CoordSys name>, ...]), or use "
+                "auto, all or off")
+        if mode not in ("auto", "all", "off"):
             print(f"      WARN: coordinate_system_links={mode!r} is unknown; "
                   f"using 'auto'")
             mode = "auto"
@@ -1638,6 +1653,14 @@ def coordinate_system_ports(graph, comps, joints, anchors, base,
         print(f"      WARN: {len(skipped)} coordinate system(s) hang off a "
               f"component that is not in the model; skipped: "
               + ", ".join(sorted(set(skipped))))
+    if mode == "select":
+        unknown = sorted(wanted - {cs.name for _owner, cs, _w in todo})
+        if unknown:
+            print(f"      !!! WARN: coordinate_system_links names "
+                  f"{len(unknown)} coordinate system(s) the assembly does "
+                  f"not have, so no frame link is made for them: "
+                  + ", ".join(repr(n) for n in unknown)
+                  + " -- fix the name in the joint config")
 
     # a frame name repeated across instances (or documents) is disambiguated by
     # its link, so every dummy_link keeps a name that says where it sits
@@ -4174,26 +4197,210 @@ def _same_axis(a, b, jtype):
     return float(np.linalg.norm(np.cross(off, da))) < 1e-6
 
 
+def _rows_toward_base(directed, base):
+    """``directed`` with the rows from ``base`` up to their root turned
+    around, so the base is the root of the tree they make.
+
+    The rows define the tree from the root they were written for; a base
+    chosen otherwise (``base:`` edited by hand, ``build --base``) is the
+    child of a row.  Each row on the path from it up is read the other way
+    round -- what the editor's make-root writes into the file
+    (JointsDoc.reverse_row) -- instead of being dropped, which fixed the
+    part above the base to it and lost the joint.
+
+    Parameters
+    ----------
+    directed : list of dict
+        :func:`resolve_directed`'s rows (component names).
+    base : str
+        The base component's name.
+
+    Returns
+    -------
+    list of dict
+        The rows; a turned one is a copy with ``parent`` / ``child``
+        swapped and ``reversed: True``.
+    """
+    parent_row = {}
+    for i, d in enumerate(directed):
+        parent_row[d["child"]] = i          # the loop keeps the last row too
+    path, node, seen = [], base, {base}
+    while node in parent_row:
+        i = parent_row[node]
+        path.append(i)
+        node = directed[i]["parent"]
+        if node in seen:                    # a cycle: reported by the caller
+            break
+        seen.add(node)
+    if not path:
+        return directed
+    out = list(directed)
+    for i in path:
+        d = dict(directed[i])
+        d["parent"], d["child"] = d["child"], d["parent"]
+        d["reversed"] = True
+        out[i] = d
+    return out
+
+
+def _negated_mimic(mimic, follower):
+    """``mimic`` for a joint value turned to ``-q``, as
+    JointsDoc.reverse_sense rewrites it.
+
+    Parameters
+    ----------
+    mimic : dict or None
+        A row's ``mimic:`` (``multiplier`` / ``offset`` / ``poly``, highest
+        power first).
+    follower : bool
+        Whether the master's value turned (``q_f = f(-q_m)``: the
+        multiplier and the odd powers change sign) rather than the joint's
+        own (``-q_f = f(q_m)``: every term does).
+
+    Returns
+    -------
+    dict or None
+        A new dict; anything else is returned as given.
+    """
+    if not isinstance(mimic, dict):
+        return mimic
+    out = dict(mimic)
+    for k in ("multiplier", "offset"):
+        if out.get(k) is not None and (k == "multiplier" or not follower):
+            out[k] = -out[k]
+    poly = out.get("poly")
+    if isinstance(poly, list):
+        n = len(poly)
+        out["poly"] = [-c if not follower or (n - 1 - i) % 2 else c
+                       for i, c in enumerate(poly)]
+    return out
+
+
+def _resign_reversed_followers(joints):
+    """Convert each mimic of a joint whose value turned to ``-q`` (a row
+    :func:`_rows_toward_base` read the other way round) for that.
+
+    Parameters
+    ----------
+    joints : list of Joint
+        The model's joints, their ``mimic`` resolved to the master's id
+        (:func:`resolve_mimic_masters`); a converted ``mimic`` is replaced.
+    """
+    turned = {j.name for j in joints if j.sense_reversed}
+    for j in joints:
+        if j.mimic and str(j.mimic.get("joint")) in turned:
+            j.mimic = _negated_mimic(j.mimic, follower=True)
+
+
 def _config_parent_map(comps, adjacency, base, directed):
     """Build parent_of + edge_info from an explicit directed joint list.
 
     The config defines the kinematic chain.  Axis geometry for a revolute edge
     comes from the config (axis_point/axis_dir) or, failing that, the concentric
     mate between the two components.  Components not mentioned are attached to
-    the base with a fixed joint so the URDF stays a connected tree."""
+    the base with a fixed joint so the URDF stays a connected tree.
+
+    A base no row names (``base:`` edited by hand, or the editor's make-root
+    on such a part) is held where its mates hold it: on the first part a row
+    names that its rigid mate bonds reach (:func:`_bond_chain`, the bonds
+    :func:`_unlisted_riders` hangs unlisted parts on).  The rows are turned
+    around toward that part, as toward a base a row names
+    (:func:`_rows_toward_base`), and the bonded parts between carry it on
+    fixed joints -- the tree the normal base gives, re-rooted at the new
+    base.  Without that, the old root was fixed to the new base directly,
+    so the joints between them no longer moved anything relative to it."""
+    names = {c.name for c in comps}
+    named = {n for d in directed for n in (d["child"], d["parent"])} & names
+    chain = None
+    if named and base.name not in named:
+        probe = _config_tree(comps, adjacency, base, directed, (),
+                             say=_quiet, riders=False)
+        chain = _bond_chain(comps, adjacency, base.name, named, *probe)
+    return _config_tree(comps, adjacency, base, directed, chain or ())
+
+
+def _quiet(*_args, **_kwargs):
+    """A ``print`` that says nothing (a probe build's notes)."""
+
+
+def _bond_chain(comps, adjacency, start, named, parent_of, edge_info):
+    """The rigid mate bonds from ``start`` to the nearest part a row names.
+
+    Parameters
+    ----------
+    comps : list of Component
+    adjacency : dict
+        ``frozenset((a, b))`` -> adjacency record.
+    start : str
+        A component no ``joints:`` row names.
+    named : set of str
+        The components the rows name.
+    parent_of, edge_info : dict
+        The configured joints alone (``_config_tree(..., riders=False)``):
+        their axes tell a bearing from a bond, and their pairs are no bonds.
+
+    Returns
+    -------
+    list of str or None
+        ``[start, ..., part a row names]`` through parts no row names
+        (breadth first, names sorted), or None when the bonds reach none.
+    """
+    bonds, _pins = _mate_bonds(comps, adjacency, start, parent_of, edge_info)
+    came = {start: None}
+    queue = [start]
+    while queue:
+        u = queue.pop(0)
+        for m in sorted(bonds.get(u, ())):
+            if m in came:
+                continue
+            came[m] = u
+            if m in named:
+                path = [m]
+                while came[path[-1]] is not None:
+                    path.append(came[path[-1]])
+                return path[::-1]
+            queue.append(m)
+    return None
+
+
+def _config_tree(comps, adjacency, base, directed, chain, say=print,
+                 riders=True):
+    """:func:`_config_parent_map` for a base held by ``chain`` (``[base,
+    ..., part a row names]``, bonded parts on fixed joints; empty for a
+    base a row names or none); ``say`` prints its notes.  Without
+    ``riders`` only the configured joints are returned (no part a row does
+    not name is placed)."""
     names = {c.name for c in comps}
     by_name = {c.name: c for c in comps}
     parent_of = {}
     edge_info = {}
+    top = chain[-1] if chain else base.name
+    for lower, upper in zip(chain[1:], chain):
+        parent_of[lower] = upper
+        # the id the normal tree gives it (where ``lower`` holds ``upper``),
+        # as a row turned around keeps its own: joint_names: keys it so
+        edge_info[(lower, upper)] = {
+            "type": "fixed", "axis": None, "lower": None, "upper": None,
+            "name": f"{by_name[lower].link_name}__{by_name[upper].link_name}"}
+    directed = _rows_toward_base(directed, top)
     for d in directed:
         child, parent = d["child"], d["parent"]
-        if child not in names or parent not in names or child == base.name:
+        if child not in names or parent not in names:
             continue
+        if child == top:
+            # turned toward the top (_rows_toward_base), a row still into
+            # it closes a loop of rows
+            say(f"      WARN: joint config '{parent}->{child}' closes a "
+                f"cycle ({child} is the root of the rows); skipped")
+            continue
+        # a row turned around to reach the base (_rows_toward_base): its
+        # child as written, through whose origin a default axis runs
+        row_child = parent if d.get("reversed") else child
         if child in _parent_chain(parent_of, parent):
             # two entries that resolve to opposite directions between the
             # same components -- e.g. both ends of a sub-assembly kept whole
             # -- would make the parent pointers loop; the first one stands
-            print(f"      WARN: joint config '{parent}->{child}' closes a "
+            say(f"      WARN: joint config '{parent}->{child}' closes a "
                   f"cycle ({child} is already an ancestor of {parent}); "
                   "skipped")
             continue
@@ -4204,7 +4411,7 @@ def _config_parent_map(comps, adjacency, base, directed):
         if d.get("axis_dir"):
             # explicit direction wins; a point is optional (default: child origin)
             pt = (np.asarray(d["axis_point"], float) if d.get("axis_point")
-                  else by_name[child].world[:3, 3].copy())
+                  else by_name[row_child].world[:3, 3].copy())
             ax = (pt, np.asarray(d["axis_dir"], float))
         else:
             ax = _row_axis(rec, jtype, by_name[child], by_name[parent])
@@ -4212,6 +4419,17 @@ def _config_parent_map(comps, adjacency, base, directed):
                              and jtype == lj["type"] and lj.get("ref"))
         parent_of[child] = parent
         lo = d.get("lower"); up = d.get("upper")
+        mimic = d.get("mimic")
+        # turned around with the axis kept, the same motion is at -q: the
+        # row's values are converted as the editor's make-root converts
+        # them in the file (JointsDoc.reverse_sense; the followers' mimic
+        # in _resign_reversed_followers), unless the axis turns with the
+        # ends (a limit mate's, oriented for the child)
+        sense_reversed = bool(d.get("reversed") and not follows_child)
+        if sense_reversed:
+            lo, up = (None if up is None else -up,
+                      None if lo is None else -lo)
+            mimic = _negated_mimic(mimic, follower=False)
         if lj and jtype == lj["type"]:        # oriented limit-mate travel
             _, olo, ohi = _oriented_limit(lj, by_name[child], by_name[parent])
             lo = olo if lo is None else lo
@@ -4231,8 +4449,16 @@ def _config_parent_map(comps, adjacency, base, directed):
             if inferred and inferred != jtype:
                 note = ((note + "; ") if note else "") + \
                     f"config sets {jtype} (inference said {inferred})"
+        name = d.get("name")
+        if not name and d.get("reversed"):
+            # the joint keeps the id its row spells, as when the editor
+            # turns a row around (JointsDoc.reverse_row pins it), so
+            # joint_names:, a mimic of it and the URDF name stay with it
+            # (turned around: the row's parent is this edge's child)
+            name = f"{by_name[child].link_name}__{by_name[parent].link_name}"
         edge_info[(child, parent)] = {
-            "name": d.get("name"),
+            "name": name,
+            "reversed": bool(d.get("reversed")),
             "type": jtype, "axis": ax, "note": note,
             "axis_follows_child": follows_child,
             "row": d.get("row"),
@@ -4243,7 +4469,8 @@ def _config_parent_map(comps, adjacency, base, directed):
                              or d.get("upper") is not None),
             "lower": -3.141592 if lo is None else lo,
             "upper": 3.141592 if up is None else up,
-            "mimic": d.get("mimic"),
+            "mimic": mimic,
+            "sense_reversed": sense_reversed,
             "effort": d.get("effort"), "velocity": d.get("velocity"),
             "dynamics": d.get("dynamics"), "safety": d.get("safety"),
             "calibration": d.get("calibration")}
@@ -4267,9 +4494,11 @@ def _config_parent_map(comps, adjacency, base, directed):
             cp = by_name[child].part_path
             if cp and cp in axed_parts:
                 continue                      # ambiguous mirror twin -- leave it
-            info["axis"] = (by_name[child].world[:3, 3].copy(),
+            # through the child the row names (turned around: the parent)
+            at = by_name[parent if info.get("reversed") else child]
+            info["axis"] = (at.world[:3, 3].copy(),
                             np.array([0.0, 0.0, 1.0]))
-            print(f"      note: {parent}->{child} {info['type']}: no CAD axis, "
+            say(f"      note: {parent}->{child} {info['type']}: no CAD axis, "
                   f"defaulting to world +Z (set axis_dir to change)")
     # flip_axis: reverse the joint's + direction (the editor's `f`).  Applied
     # to the axis itself, last, so every consumer -- the URDF <axis>, the
@@ -4283,11 +4512,13 @@ def _config_parent_map(comps, adjacency, base, directed):
             info["axis"] = (pt, -np.asarray(ax_dir, float))
             if not info.get("limits_given"):
                 info["lower"], info["upper"] = -info["upper"], -info["lower"]
+    if not riders:
+        return parent_of, edge_info
     # anything unlisted rides the configured joint its rigid mates hang it
     # on; the rest is fixed to base
     riders = _unlisted_riders(comps, adjacency, base, parent_of, edge_info)
     if riders:
-        print(f"      config: {len(riders)} unlisted part(s) ride a configured "
+        say(f"      config: {len(riders)} unlisted part(s) ride a configured "
               "joint through their mates (not fixed to the base)")
     for c in comps:
         if c.name != base.name and c.name not in parent_of:
@@ -4361,6 +4592,89 @@ def _is_bearing_of(rec, axes, radial_tol=_BEARING_RADIAL_TOL):
     return False
 
 
+def _mate_bonds(comps, adjacency, base_name, parent_of, edge_info):
+    """The rigid mate bonds :func:`_unlisted_riders` walks, and the pins.
+
+    A bond is a mate pair that is no configured joint, with a mate that
+    pins a position (no orientation-only or coupling mate alone) and not
+    only a configured hinge's bearing -- or any pair a fastener joins.  A
+    pin (see :func:`_unlisted_riders`) has no bond.
+
+    Parameters
+    ----------
+    comps : list of Component
+    adjacency : dict
+        ``frozenset((a, b))`` -> adjacency record.
+    base_name : str
+        The root's name (never a pin).
+    parent_of : dict
+        child -> parent of the configured joints.
+    edge_info : dict
+        ``(child, parent)`` -> joint info of the configured joints.
+
+    Returns
+    -------
+    tuple of (dict, dict)
+        ``{name: [bonded names]}`` and ``{pin name: its hinge's parent}``.
+    """
+    names = {c.name for c in comps}
+    axes = [info["axis"] for info in edge_info.values()
+            if info["type"] in ("revolute", "continuous")
+            and info.get("axis") is not None]
+    listed = {frozenset(k) for k in edge_info}
+    by_name = {c.name: c for c in comps}
+    hinges = [(parent, info["axis"]) for (_child, parent), info
+              in sorted(edge_info.items())
+              if info["type"] in ("revolute", "continuous")
+              and info.get("axis") is not None]
+
+    def hinge_of(name):
+        """The parent of the configured hinge whose axis ``name`` sits on."""
+        if name in parent_of or name == base_name:
+            return None
+        p = by_name[name].world[:3, 3]
+        for parent, (q, d) in hinges:
+            d = np.asarray(d, float) / np.linalg.norm(d)
+            v = p - np.asarray(q, float)
+            along = float(v @ d)
+            if (abs(along) <= _PIN_REACH
+                    and np.linalg.norm(v - along * d) <= _BEARING_RADIAL_TOL):
+                return parent
+        return None
+
+    # a part held by nothing but one LOCK to its sub-assembly's ground (the
+    # ground is LOCKed to every other fixed part, so it never qualifies)
+    holds = {}
+    for key, rec in adjacency.items():
+        if len(key) != 2 or not key <= names:
+            continue
+        lock = set(rec.get("types") or []) == {"LOCK"}
+        for n in key:
+            holds.setdefault(n, []).append(lock)
+    pins = {}
+    for n, kinds in holds.items():
+        if kinds == [True]:
+            parent = hinge_of(n)
+            if parent is not None:
+                pins[n] = parent
+    bonds = {}
+    for key, rec in adjacency.items():
+        if len(key) != 2 or key in listed or not key <= names:
+            continue
+        if key & pins.keys():
+            continue
+        positional = [t for t in rec.get("types") or []
+                      if t not in _ORIENTATION_ONLY_MATES
+                      and t not in _COUPLING_MATES]
+        if not rec.get("fastener"):
+            if not positional or _is_bearing_of(rec, axes):
+                continue
+        a, b = sorted(key)
+        bonds.setdefault(a, []).append(b)
+        bonds.setdefault(b, []).append(a)
+    return bonds, pins
+
+
 def _unlisted_riders(comps, adjacency, base, parent_of, edge_info):
     """Parents for unlisted parts that ride a configured movable joint.
 
@@ -4403,60 +4717,8 @@ def _unlisted_riders(comps, adjacency, base, parent_of, edge_info):
     kids = {}
     for child, parent in parent_of.items():
         kids.setdefault(parent, []).append(child)
-    axes = [info["axis"] for info in edge_info.values()
-            if info["type"] in ("revolute", "continuous")
-            and info.get("axis") is not None]
-    listed = {frozenset(k) for k in edge_info}
-    by_name = {c.name: c for c in comps}
-    hinges = [(parent, info["axis"]) for (_child, parent), info
-              in sorted(edge_info.items())
-              if info["type"] in ("revolute", "continuous")
-              and info.get("axis") is not None]
-
-    def hinge_of(name):
-        """The parent of the configured hinge whose axis ``name`` sits on."""
-        if name in parent_of or name == base.name:
-            return None
-        p = by_name[name].world[:3, 3]
-        for parent, (q, d) in hinges:
-            d = np.asarray(d, float) / np.linalg.norm(d)
-            v = p - np.asarray(q, float)
-            along = float(v @ d)
-            if (abs(along) <= _PIN_REACH
-                    and np.linalg.norm(v - along * d) <= _BEARING_RADIAL_TOL):
-                return parent
-        return None
-
-    # a part held by nothing but one LOCK to its sub-assembly's ground (the
-    # ground is LOCKed to every other fixed part, so it never qualifies)
-    holds = {}
-    for key, rec in adjacency.items():
-        if len(key) != 2 or not key <= names:
-            continue
-        lock = set(rec.get("types") or []) == {"LOCK"}
-        for n in key:
-            holds.setdefault(n, []).append(lock)
-    pins = {}
-    for n, kinds in holds.items():
-        if kinds == [True]:
-            parent = hinge_of(n)
-            if parent is not None:
-                pins[n] = parent
-    bonds = {}
-    for key, rec in adjacency.items():
-        if len(key) != 2 or key in listed or not key <= names:
-            continue
-        if key & pins.keys():
-            continue
-        positional = [t for t in rec.get("types") or []
-                      if t not in _ORIENTATION_ONLY_MATES
-                      and t not in _COUPLING_MATES]
-        if not rec.get("fastener"):
-            if not positional or _is_bearing_of(rec, axes):
-                continue
-        a, b = sorted(key)
-        bonds.setdefault(a, []).append(b)
-        bonds.setdefault(b, []).append(a)
+    bonds, pins = _mate_bonds(comps, adjacency, base.name, parent_of,
+                              edge_info)
 
     seen = {base.name, *pins}
     rides = {base.name: False}
@@ -4656,6 +4918,7 @@ def _finalize_tree(comps, adjacency, base, parent_of, edge_info, root_rpy=None,
             mate_types=rec.get("types", []), mimic=info.get("mimic"),
             sw_axis_point=sw_pt, sw_axis_dir=sw_dir,
             axis_follows_child=bool(info.get("axis_follows_child")),
+            sense_reversed=bool(info.get("sense_reversed")),
             row=info.get("row"),
             axis_for_config=axis_for_config,
             config_axis_point=([round(float(x), 9)
@@ -6721,7 +6984,9 @@ def resolve_mimic_masters(joints, joint_names=None, index=None):
     round (a row reversed after the mimic was written; with a note), and a
     ``joint_names:`` display name of exactly one joint (the form an older
     editor wrote).  A master that names no joint of the model is reported,
-    not dropped.
+    not dropped.  A master that is a fixed joint is reported and the mimic
+    dropped: the follower then moves on its own, as in a variant that
+    freezes the master.
 
     Parameters
     ----------
@@ -6742,18 +7007,27 @@ def resolve_mimic_masters(joints, joint_names=None, index=None):
         from .jointref import JointIndex
         index = JointIndex.from_joints(joints, joint_names)
     dangling = []
+    by_id = {j.name: j for j in joints}
     for j in joints:
         mimic = getattr(j, "mimic", None)
         if not mimic or not mimic.get("joint"):
             continue
         master = str(mimic["joint"])
         m = index.match(master)
-        if m.how == "key":
-            continue
         if m.key is not None:
-            if m.note:
-                print(f"      note: joint '{j.name}' mimic: {m.note}")
-            j.mimic = dict(mimic, joint=m.key)
+            if m.how != "key":
+                if m.note:
+                    print(f"      note: joint '{j.name}' mimic: {m.note}")
+                j.mimic = dict(mimic, joint=m.key)
+            target = by_id.get(m.key)
+            if target is not None and target.jtype not in _MOVABLE_TYPES:
+                # a variant drops a mimic of a joint it freezes the same way
+                # (variant.variant_model); the editor refuses such a master
+                print(f"      !!! WARN: joint '{j.name}' mimics '{master}', "
+                      f"which is a {target.jtype} joint and never moves; "
+                      f"its <mimic> is dropped -- name a moving joint in "
+                      f"the mimic's `joint:` in the joint config")
+                j.mimic = None
             continue
         dangling.append((j.name, master))
         why = (m.note if m.how == "ambiguous" else
@@ -6762,7 +7036,58 @@ def resolve_mimic_masters(joints, joint_names=None, index=None):
               f"names no joint of this model ({why}); its <mimic> points at "
               f"a missing joint and simulators will refuse the model -- fix "
               f"the mimic's `joint:` in the joint config")
+    _drop_mimic_cycles(joints)
     return dangling
+
+
+def _drop_mimic_cycles(joints):
+    """Report and drop every mimic on a cycle of mimic masters.
+
+    A joint that mimics itself, or a ring of joints each mimicking the next,
+    has no joint that moves on its own to follow; the editor refuses a joint
+    mimicking itself (``editor.core.set_mimic``).  Each joint on such a ring
+    is reported and its ``mimic`` dropped, so every one moves on its own.
+    A chain that ends in a free joint is left alone.
+
+    Parameters
+    ----------
+    joints : list of Joint
+        The model's joints, mimic masters already resolved to joint ids.
+
+    Returns
+    -------
+    list of list of str
+        The joint ids of each ring dropped, in mimic order.
+    """
+    master_of = {}
+    for j in joints:
+        mimic = getattr(j, "mimic", None)
+        if mimic and mimic.get("joint"):
+            master_of[j.name] = str(mimic["joint"])
+    by_id = {j.name: j for j in joints}
+    rings = []
+    done = set()
+    for start in master_of:
+        path = []
+        on_path = {}
+        cur = start
+        while cur in master_of and cur not in done and cur not in on_path:
+            on_path[cur] = len(path)
+            path.append(cur)
+            cur = master_of[cur]
+        if cur in on_path:
+            rings.append(path[on_path[cur]:])
+        done.update(path)
+    for ring in rings:
+        loop = " -> ".join([*ring, ring[0]])
+        print(f"      !!! WARN: mimic masters form a cycle ({loop}); no joint "
+              f"on it moves on its own, so the <mimic> of "
+              f"{', '.join(repr(r) for r in ring)} is dropped -- name a "
+              f"joint off the cycle in the mimic's `joint:` in the joint "
+              f"config")
+        for jid in ring:
+            by_id[jid].mimic = None
+    return rings
 
 
 def _config_link_index(comps, config, base_link, root_link_name):
@@ -7017,6 +7342,10 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
     ports = []
     root_link_name = "base_link"
     user_rows = list((config or {}).get("joints") or [])
+    if user_rows:
+        from .jointcfg import check_row_values
+
+        check_row_values(user_rows)
     row_index = {id(r): i for i, r in enumerate(user_rows)}
     if config:
         base_hint = base_hint or config.get("base")
@@ -7238,4 +7567,5 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
     model.joint_names = jindex.resolve_map(joint_names, "joint_names",
                                            keep_unknown=True)
     resolve_mimic_masters(model.joints, joint_names, index=jindex)
+    _resign_reversed_followers(model.joints)
     return model

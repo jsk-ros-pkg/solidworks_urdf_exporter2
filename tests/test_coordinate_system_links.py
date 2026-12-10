@@ -8,6 +8,7 @@ config switch, and the owner lookup on the extraction side."""
 import xml.etree.ElementTree as ET
 
 import numpy as np
+import pytest
 
 
 def _eye():
@@ -248,6 +249,23 @@ def test_coordinate_system_links_list_selects_by_cad_name():
     assert list(_ports(model)) == ["keep"]
 
 
+def test_a_listed_name_the_assembly_does_not_have_is_named(capsys):
+    """A misspelt name in the list makes no frame link; the build says so
+    (as it does for a misspelt mode) instead of dropping the frame
+    silently."""
+    from sw2robot.exporter.model import build_model
+    comps = _parts(("base", _eye(), "base.SLDPRT"))
+    graph = _graph(comps, part_coordinate_systems={
+        "base.SLDPRT": [_frame("keep", _eye())]})
+    model = build_model(graph, config={
+        "base": "base", "coordinate_system_links": ["keep", "kepe"]})
+    assert list(_ports(model)) == ["keep"]
+    warned = [line for line in capsys.readouterr().out.splitlines()
+              if "WARN" in line and "'kepe'" in line]
+    assert warned
+    assert not any("'keep'" in line for line in warned)
+
+
 def test_frames_an_sw2urdf_config_already_uses_as_link_anchors_are_skipped():
     """`auto` (the default) must not duplicate the add-in's per-link frames as
     dummy links -- those already ARE the link origins.  `all` emits them
@@ -364,3 +382,18 @@ def test_coordsys_owner_component_is_none_for_assembly_own_geometry(
 
     assert model_mod._coordsys_owner_component(_NoComponent(), doc=None) is None
     assert model_mod._coordsys_owner_component(_NoEntity(), doc=None) is None
+
+
+def test_select_without_names_stops_with_the_reason():
+    """`select` alone names no coordinate system.  The build stops with a
+    ConfigError that says to list the names, instead of a TypeError from the
+    missing list -- also for a model without any coordinate system."""
+    from sw2robot.exporter.jointcfg import ConfigError
+    from sw2robot.exporter.model import build_model
+    for frames in ([], [_frame("keep", _eye())]):
+        comps = _parts(("base", _eye(), "base.SLDPRT"))
+        graph = _graph(comps, part_coordinate_systems={
+            "base.SLDPRT": frames})
+        with pytest.raises(ConfigError, match="as a list"):
+            build_model(graph, config={
+                "base": "base", "coordinate_system_links": "select"})
