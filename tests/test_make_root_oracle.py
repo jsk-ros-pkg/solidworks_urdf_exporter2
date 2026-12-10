@@ -165,8 +165,7 @@ def _collisions(urdf):
         shapes = []
         for col in link.findall("collision"):
             geom = col.find("geometry")[0]
-            sig = (geom.tag,) + tuple(sorted(
-                (k, v) for k, v in geom.attrib.items() if k != "filename"))
+            sig = (geom.tag, *tuple(sorted((k, v) for k, v in geom.attrib.items() if k != "filename")))
             if geom.tag == "mesh":
                 sig += (geom.get("filename").rsplit("/", 1)[-1],)
             o = col.find("origin")

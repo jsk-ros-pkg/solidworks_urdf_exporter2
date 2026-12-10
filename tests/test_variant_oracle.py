@@ -94,7 +94,7 @@ def _edit_driver(rng, p):
     c = rng.choice(choices)
     good = [x["source_joint"] for x in c["candidates"]
             if x["role"] != "stale"]
-    source = rng.choice(good + ["auto"] if rng.random() < 0.85
+    source = rng.choice([*good, "auto"] if rng.random() < 0.85
                         else [BOGUS])
     path = rng.choice(["/api/set_subassembly_driver_joint",
                        "/api/set_collapsed_driver_joint"])
