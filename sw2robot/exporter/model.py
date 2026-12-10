@@ -7017,6 +7017,10 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
     ports = []
     root_link_name = "base_link"
     user_rows = list((config or {}).get("joints") or [])
+    if user_rows:
+        from .jointcfg import check_row_values
+
+        check_row_values(user_rows)
     row_index = {id(r): i for i, r in enumerate(user_rows)}
     if config:
         base_hint = base_hint or config.get("base")

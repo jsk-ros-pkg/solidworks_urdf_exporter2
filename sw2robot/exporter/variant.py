@@ -58,6 +58,7 @@ from skrobot.coordinates.math import (
 )
 
 from .geometry import matrix_to_xyz_rpy
+from .jointcfg import JOINT_TYPES
 from .model import UNDRIVEN
 
 VARIANTS_KEY = "variants"
@@ -79,7 +80,6 @@ LEGACY_KEYS = (
 MODES = ("auto", "expand", "no_expand")
 DEFAULT_MODE = "no_expand"
 ORIGIN_KINDS = ("link", "subassembly_coordinate_system", "coordinate_system")
-JOINT_TYPES = ("fixed", "revolute", "continuous", "prismatic")
 MOVABLE = ("revolute", "continuous", "prismatic")
 # two joints move about (or along) one line within these (metres, |cos|)
 _COAXIAL_TOL = 2e-3
