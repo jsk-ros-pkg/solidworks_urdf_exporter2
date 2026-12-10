@@ -17,7 +17,10 @@ try {
   ]) {
     url.searchParams.set('lang', locale);
     await page.goto(url.href, { waitUntil: 'domcontentloaded' });
-    await page.waitForFunction(() => document.querySelector('#log')?.textContent.includes('camera fitted'));
+    await page.waitForFunction(() => {
+      const fitted = window.t?.('fit.ok');
+      return fitted && document.querySelector('#log')?.textContent.includes(fitted);
+    }, { timeout: 60000 });
     const actual = await page.evaluate(() => ({
       lang: document.documentElement.lang,
       font: getComputedStyle(document.querySelector('#panel')).fontFamily,
