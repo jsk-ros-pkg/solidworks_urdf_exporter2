@@ -92,8 +92,10 @@ def check_same(kind, seed, part, tmp_path_factory):
                         f"PYTHONHASHSEED {'/'.join(HASH_SEEDS)}: {differ}")
 
 
+# four-bars too: their coupling fit and loop closures are built from set
+# walks (needs the four-bar fixes this branch sits on)
 KINDS = ("tree", "racks", "gears", "limits", "contact", "declared", "hidden",
-         "wrapped")
+         "wrapped", "parallelogram", "fourbar")
 N_FAST = 2
 N_SLOW = 10
 # The joints.yaml template lists every mate-connected pair as a comment, in
