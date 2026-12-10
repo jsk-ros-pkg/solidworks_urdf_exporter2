@@ -34,6 +34,10 @@ from test_config_invariants import (
 
 from sw2robot.exporter.variant import JOINT_TYPES, MODES
 
+# a check over generated inputs: the Linux pytest job runs it; the macOS
+# and Windows jobs leave it out to stay within their time limits
+pytestmark = pytest.mark.generated
+
 EXAMPLES = sorted(
     p.parent for p in (ROOT / "examples").glob("*/*.joints.yaml")
     if (yaml.safe_load(p.read_text()) or {}).get("variants"))

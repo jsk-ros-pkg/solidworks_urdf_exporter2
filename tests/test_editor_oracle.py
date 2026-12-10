@@ -51,6 +51,10 @@ from test_config_invariants import (
     _urdf_path,
 )
 
+# a check over generated inputs: the Linux pytest job runs it; the macOS
+# and Windows jobs leave it out to stay within their time limits
+pytestmark = pytest.mark.generated
+
 MIRROR_PREFIX = "gen_"
 # urdfdom's parser (ROS's own URDF reader) and a ROS 2 install for xacro
 CHECK_URDF = shutil.which("check_urdf")

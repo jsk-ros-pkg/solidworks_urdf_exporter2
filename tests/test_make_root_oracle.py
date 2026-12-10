@@ -40,6 +40,10 @@ from test_config_invariants import (
 )
 from test_editor_oracle import MIRROR_PREFIX, _mirror_one_limb, _yml
 
+# a check over generated inputs: the Linux pytest job runs it; the macOS
+# and Windows jobs leave it out to stay within their time limits
+pytestmark = pytest.mark.generated
+
 PORT_PREFIX = "oracle_port_"
 BOX_NAME = "oracle_box"
 # in CI: this many children of movable joints (the rows Make root turns

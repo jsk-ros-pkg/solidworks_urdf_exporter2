@@ -118,7 +118,7 @@ jobs:
           uv pip install --system ".[ui,test,coacd]"
 
       - name: Run tests
-        run: pytest -q -n auto
+        run: pytest -q -m "not slow and not generated" -n auto
 
   # Separate (non-required) job, like macOS: the Win32-only tests (named mutexes,
   # SLDWORKS.exe launch/stop in tests/test_sw_dedicated.py) are skipped on Linux
@@ -146,7 +146,7 @@ jobs:
           uv pip install --system ".[ui,test,coacd]"
 
       - name: Run tests
-        run: pytest -q -rs -n auto --durations=25
+        run: pytest -q -m "not slow and not generated" -rs -n auto --durations=25
 
   build-check:
     name: PyInstaller freeze (x64)
