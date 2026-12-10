@@ -6450,6 +6450,25 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 with open(yml, encoding="utf-8") as f:
                     txt = f.read()
                 link = package_names(txt, cls.pkg_dir).link_keys.get(link, link)
+                if on:
+                    from sw2robot.exporter.state import GraphState
+
+                    gs = GraphState.load(
+                        os.path.join(cls.pkg_dir, "graph.json"))
+                    # the parts the build makes links of (an expanded
+                    # sub-assembly's included), the ones the panel reads
+                    # the mark back for
+                    parts = _link_components(gs, _yaml_config(txt))
+                    if link not in ({c.link_name for c in parts}
+                                    | {c.name for c in parts}):
+                        # only a part's SolidWorks mass is judged
+                        # (_default_mass_links): a mirror_limbs copy takes
+                        # its source's mass, and a port has none
+                        return self._send_json(
+                            {"error": f"'{link}' is not a part of the "
+                                      f"assembly (a generated link, a port "
+                                      f"or a frame), so it has no "
+                                      f"SolidWorks mass to review"}, 400)
                 doc = _parse_doc(txt)
                 reviewed = doc.update_list("mass_reviewed",
                                            add=[link] if on else (),
