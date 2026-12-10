@@ -106,3 +106,46 @@ def test_per_link_entries_of_an_excluded_part_go_with_it(example):
         config, exclude=["arm_2"], masses={"arm_2": 0.5},
         frame_only=["arm_2"]))
     assert "arm_2" not in {c.link_name for c in model.components}
+
+
+def _mimic_rows(config, master):
+    rows = copy.deepcopy(config["joints"])
+    for row in rows:
+        if row.get("child") == "arm_2":
+            row["mimic"] = {"joint": master, "multiplier": 1.0}
+    return rows
+
+
+@pytest.mark.parametrize("changes, named", [
+    ({"joint_names": {"body_1__no_such_part": "x"}},
+     "joint_names: 'body_1__no_such_part' names no joint"),
+    ({"joint_names": {"no_such_joint": "x"}},
+     "joint_names: 'no_such_joint' names no joint"),
+])
+def test_a_joint_names_entry_naming_no_joint_stops_the_build(example, changes,
+                                                             named):
+    graph, config = example
+    with pytest.raises(ConfigError, match=named):
+        build_model(graph, config=_with(config, **changes))
+
+
+def test_a_mimic_of_no_joint_stops_the_build(example):
+    graph, config = example
+    rows = _mimic_rows(config, "no_such_joint")
+    with pytest.raises(ConfigError,
+                       match="mimic: 'no_such_joint' names no joint"):
+        build_model(graph, config=_with(config, joints=rows))
+
+
+def test_joint_entries_of_an_excluded_part_go_with_it(example):
+    graph, config = example
+    # arm_2 mimics arm_1, whose row stays in the config but whose part this
+    # build excludes: the name and the mimic are settings for a joint this
+    # build does not make, so the mimic is dropped and the build goes on
+    rows = _mimic_rows(config, "body_1__arm_1")
+    model = build_model(graph, config=_with(
+        config, joints=rows, exclude=["arm_1"],
+        joint_names={"body_1__arm_1": "shoulder"}))
+    follower = next(j for j in model.joints if j.child == "arm_2")
+    assert "arm_1" not in {c.link_name for c in model.components}
+    assert follower.mimic is None
