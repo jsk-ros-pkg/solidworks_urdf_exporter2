@@ -1043,25 +1043,6 @@ def _note_legacy_link(comp, old):
         noted.add(old)
 
 
-def canonical_link_key(ref, aliases):
-    comp = aliases.get(ref)
-    if comp is None:
-        return ref
-    _note_legacy_link(comp, ref)
-    return comp.link_name
-
-
-def canonical_link_overrides(comps, overrides):
-    """Resolve old mapping keys, preferring explicitly supplied current keys."""
-    aliases = legacy_link_aliases(comps) if overrides else {}
-    resolved = {}
-    for key, value in overrides.items():
-        current = canonical_link_key(key, aliases)
-        if key == current or current not in overrides:
-            resolved[current] = value
-    return resolved
-
-
 def _match_component(comps, ref, aliases=None):
     """Resolve a config reference (link name, exact or substring) to Name2."""
     for c in comps:
@@ -7211,7 +7192,7 @@ def _config_link_index(comps, config, base_link, root_link_name):
     LinkIndex
     """
     from .linkref import component_index
-    from .urdf_writer import component_output_names
+    from .names import component_output_names
 
     outputs = component_output_names(
         comps, base_link, root_link_name or base_link,

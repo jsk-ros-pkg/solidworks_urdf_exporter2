@@ -430,6 +430,109 @@ def served_urdf_path(pkg_dir, urdf_rel=None):
     return built_urdf_path(str(pkg_dir) if pkg_dir else None)
 
 
+def canonical_link_overrides(comps, overrides):
+    """The config's ``link_names:`` keyed by current keys.
+
+    An old ASCII-only key of a non-ASCII part (see
+    :func:`~.model.legacy_link_aliases`) becomes the part's key, with a
+    note; an entry under the current key wins over one under its old key.
+
+    Parameters
+    ----------
+    comps : list of Component
+    overrides : dict
+        ``{key or old key: display name}``.
+
+    Returns
+    -------
+    dict
+    """
+    from .model import _note_legacy_link, legacy_link_aliases
+
+    aliases = legacy_link_aliases(comps) if overrides else {}
+    resolved = {}
+    for key, value in overrides.items():
+        comp = aliases.get(key)
+        current = key
+        if comp is not None:
+            _note_legacy_link(comp, key)
+            current = comp.link_name
+        if key == current or current not in overrides:
+            resolved[current] = value
+    return resolved
+
+
+def _unique_safe(items):
+    """``{key: safe, de-duplicated name}`` of ``(key, raw name)`` items.
+
+    Parameters
+    ----------
+    items : list of tuple
+
+    Returns
+    -------
+    dict
+    """
+    from .model import safe_name, unique_name
+
+    used = set()
+    return {key: unique_name(safe_name(raw), used) for key, raw in items}
+
+
+def _component_name_items(components, base_link, root_name, link_overrides):
+    """``[(("comp", link name), raw URDF name)]``, the root link first.
+
+    Parameters
+    ----------
+    components : list of Component
+    base_link : str
+        The root component's link name.
+    root_name : str
+        The name the root link is emitted under.
+    link_overrides : dict
+        The joint config's ``link_names:``.
+
+    Returns
+    -------
+    list of tuple
+    """
+    link_overrides = canonical_link_overrides(components, link_overrides)
+    items = [
+        (("comp", c.link_name),
+         root_name if c.link_name == base_link
+         else link_overrides.get(c.link_name) or c.link_name)
+        for c in components]
+    items.sort(key=lambda item: item[0][1] != base_link)
+    return items
+
+
+def component_output_names(components, base_link, root_name,
+                           link_overrides=None):
+    """``{key: URDF link name}`` as the URDF writer names the components
+    (sanitised, de-duplicated, the root renamed).
+
+    The ports, named after the components, take no name from them, so
+    the components' names do not depend on the ports.
+
+    Parameters
+    ----------
+    components : list of Component
+    base_link : str
+        The root component's link name.
+    root_name : str
+        The name the root link is emitted under.
+    link_overrides : dict, optional
+        The joint config's ``link_names:``.
+
+    Returns
+    -------
+    dict
+    """
+    names = _unique_safe(_component_name_items(
+        components, base_link, root_name, link_overrides or {}))
+    return {key[1]: name for key, name in names.items()}
+
+
 def emitted_names(model, ports, link_overrides, joint_overrides):
     """The emitted (sanitised, de-duplicated) names of a model's links,
     joints and ports.
@@ -448,8 +551,6 @@ def emitted_names(model, ports, link_overrides, joint_overrides):
         ``(links, joints)``, keyed ``("comp", link name)``,
         ``("joint", joint name)`` and ``("port", index)``.
     """
-    from .urdf_writer import _component_name_items, _unique_safe
-
     root_name = getattr(model, "root_link_name", "") or model.base_link
     comp_name_items = _component_name_items(
         model.components, model.base_link, root_name, link_overrides)
@@ -463,3 +564,25 @@ def emitted_names(model, ports, link_overrides, joint_overrides):
             p.name[len("dummy_link"):] if p.name.startswith("dummy_link")
             else "_" + p.name))) for i, p in enumerate(ports)])
     return link_names, joint_names
+
+
+def emitted_link_names(model, link_overrides=None):
+    """``{key or port name: URDF link name}`` as the URDF writer writes
+    them (no ``world_link``).
+
+    Parameters
+    ----------
+    model : RobotModel
+    link_overrides : dict, optional
+        The config's ``link_names:``.
+
+    Returns
+    -------
+    dict
+    """
+    ports = list(getattr(model, "ports", []))
+    links, _joints = emitted_names(model, ports, link_overrides or {}, {})
+    out = {}
+    for key, name in links.items():
+        out[key[1] if key[0] == "comp" else ports[key[1]].name] = name
+    return out

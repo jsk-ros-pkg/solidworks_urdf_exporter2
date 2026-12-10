@@ -366,7 +366,7 @@ def component_index(comps, outputs=None):
     comps : list of Component
         The components; each one's ``link_name`` is its key.
     outputs : dict, optional
-        ``{key: emitted URDF name}`` (:func:`~.urdf_writer.
+        ``{key: emitted URDF name}`` (:func:`~.names.
         component_output_names`); without it no output name resolves.
 
     Returns
@@ -402,7 +402,7 @@ def model_index(model, link_overrides=None):
     -------
     LinkIndex
     """
-    from .urdf_writer import component_output_names
+    from .names import component_output_names
 
     outputs = component_output_names(
         model.components, model.base_link,

@@ -198,7 +198,7 @@ def place_sensor_frames(model, entries, link_overrides=None,
     from .geometry import matrix_to_xyz_rpy
     from .linkref import component_index
     from .model import Port
-    from .urdf_writer import _name_maps
+    from .names import emitted_names
 
     out = []
     for entry in entries or []:
@@ -207,8 +207,8 @@ def place_sensor_frames(model, entries, link_overrides=None,
                        and _rotation_angle(pose[3:]) > SENSOR_FRAME_ROTATION_TOLERANCE)
         ref = entry.get("link")
         ports = list(model.ports)
-        links, joints = _name_maps(model, ports, link_overrides or {},
-                                   joint_overrides or {})
+        links, joints = emitted_names(model, ports, link_overrides or {},
+                                      joint_overrides or {})
         if ref is not None and str(ref) not in links.values():
             # not a URDF link name: a link's key (or another name of it)
             outputs = {key[1]: name for key, name in links.items()
