@@ -41,6 +41,10 @@ import urllib.parse
 
 from sw2robot.exporter.jointcfg import ConfigError
 from sw2robot.exporter.names import (
+    config_link_index,
+    config_link_keys,
+    config_link_numbers,
+    joint_ids_by_child,
     package_names,
     rename_inverse,
     served_link_index,
@@ -1361,17 +1365,6 @@ def _run_export(pkg_dir, robot_name, urdf_rel, params, gen):
 _VALID_NAME = re.compile(r"^[A-Za-z_][0-9A-Za-z_]*$")
 
 
-def _config_link_index(pkg_dir, urdf_rel, components):
-    """The index the joint config's per-link keys resolve in: the built
-    URDF's (:func:`~sw2robot.exporter.names.served_link_index`), else one of the graph's ``components``,
-    which knows every key and SolidWorks name but no URDF name."""
-    index = served_link_index(pkg_dir, served_urdf_path(pkg_dir, urdf_rel))
-    if index is not None:
-        return index
-    from sw2robot.exporter.linkref import component_index
-    return component_index(components)
-
-
 def _link_components(graph, cfg):
     """The components the build makes links of: the graph's top-level ones
     plus the parts of every sub-assembly it expands, each keyed by its
@@ -1429,42 +1422,13 @@ def _refuse_shapeless_with_collision(pkg_dir, urdf_rel, txt, keys, which):
     if not cfg.get("collision"):
         return
     graph = GraphState.load(os.path.join(pkg_dir, "graph.json"))
-    index = _config_link_index(pkg_dir, urdf_rel, graph.components)
-    busy = sorted(set(keys) & _config_link_keys(index, cfg, ("collision",)))
+    index = config_link_index(pkg_dir, urdf_rel, graph.components)
+    busy = sorted(set(keys) & config_link_keys(index, cfg, ("collision",)))
     if busy:
         raise JointsYamlRefused([
             f"collision: link {k!r} has a collision: entry, and {which} "
             f"drops its geometry; remove the collision: entry first"
             for k in busy])
-
-
-def _config_link_keys(index, cfg, sections):
-    """The keys of the links the per-link ``sections`` of ``cfg`` name,
-    resolved as the build resolves them (quietly: the build reports)."""
-    keys = set()
-    for section in sections:
-        raw = cfg.get(section)
-        if isinstance(raw, dict):
-            keys.update(index.resolve_map(raw, section, report=None))
-        elif isinstance(raw, (list, tuple)):
-            keys.update(index.resolve_keys(raw, section, report=None))
-    return keys
-
-
-def _config_link_numbers(index, cfg, section):
-    """``{key: float}`` of the per-link mapping ``section`` of ``cfg``,
-    resolved as the build resolves it; a value that is not a number is
-    left out."""
-    raw = cfg.get(section)
-    if not isinstance(raw, dict):
-        return {}
-    out = {}
-    for key, value in index.resolve_map(raw, section, report=None).items():
-        try:
-            out[key] = float(value)
-        except (TypeError, ValueError):
-            continue
-    return out
 
 
 # --- joints.yaml edits ---------------------------------------------------------
@@ -1597,8 +1561,8 @@ def _default_mass_links(pkg_dir, urdf_rel):
     if not isinstance(cfg, dict):
         cfg = {}
     # override / acknowledgement keys name a link as any per-link key does
-    settled = _config_link_keys(
-        _config_link_index(pkg_dir, urdf_rel, gs.components), cfg,
+    settled = config_link_keys(
+        config_link_index(pkg_dir, urdf_rel, gs.components), cfg,
         ("densities", "masses", "mass_reviewed"))
 
     def _resolved(c):
@@ -1833,63 +1797,6 @@ def _joint_drives_from_urdf(pkg_dir, urdf_rel):
     return out
 
 
-def _joint_index(yml_txt):
-    """The :class:`~sw2robot.exporter.jointref.JointIndex` of a joints.yaml's
-    rows, with its ``joint_names:``; empty for text that does not load."""
-    from sw2robot.exporter import jointcfg as _jointcfg
-    from sw2robot.exporter.jointref import JointIndex
-
-    try:
-        cfg = _jointcfg.loads(yml_txt) or {}
-    except Exception:
-        cfg = {}
-    rows = cfg.get("joints") if isinstance(cfg.get("joints"), list) else []
-    names = cfg.get("joint_names")
-    return JointIndex.from_rows(rows,
-                                names if isinstance(names, dict) else None)
-
-
-def _joint_ids_by_child(pkg_dir, urdf_rel, yml_txt):
-    """``{URDF child link -> joint id}`` for each joint of the built URDF.
-
-    The id is the key the joint config's per-joint sections use (the row's
-    ``name:``, else ``parent__child``): the URDF name mapped back through
-    ``joint_names:``, then through the rows' index, so a key written for
-    the row's pair the other way round lands on the row's id.
-
-    Parameters
-    ----------
-    pkg_dir, urdf_rel : str
-        The package and its URDF.
-    yml_txt : str
-        The joints.yaml text.
-
-    Returns
-    -------
-    dict
-    """
-    if not pkg_dir or not urdf_rel:
-        return {}
-    path = os.path.join(pkg_dir, urdf_rel)
-    if not os.path.exists(path):
-        return {}
-    import xml.etree.ElementTree as ET
-    try:
-        root = ET.parse(path).getroot()
-    except Exception:
-        return {}
-    inv = package_names(yml_txt).joint_keys
-    index = _joint_index(yml_txt)
-    out = {}
-    for j in root.findall("joint"):
-        child = j.find("child")
-        if child is None or not child.get("link") or not j.get("name"):
-            continue
-        key = inv.get(j.get("name"), j.get("name"))
-        out[child.get("link")] = index.resolve(key)[0] or key
-    return out
-
-
 def _joint_reviewed_ids(yml_txt):
     """The joint ids ``joint_reviewed:`` lists.
 
@@ -1914,7 +1821,7 @@ def _joint_reviewed_ids(yml_txt):
     entries = cfg.get("joint_reviewed")
     if not isinstance(entries, list):
         return {}
-    index = _joint_index(yml_txt)
+    index = package_names(yml_txt).joint_index
     out = {}
     for e in entries:
         key = index.resolve(str(e), by_child=True)[0] or str(e)
@@ -4999,26 +4906,25 @@ class _Handler(http.server.BaseHTTPRequestHandler):
 
                 # each per-link key resolved to the link the build applies
                 # it to
-                link_index = _config_link_index(
+                link_index = config_link_index(
                     cls.pkg_dir, cls.urdf_rel, gs.components)
-                overrides = _config_link_numbers(link_index, ycfg, "densities")
-                mass_overrides = _config_link_numbers(
+                overrides = config_link_numbers(link_index, ycfg, "densities")
+                mass_overrides = config_link_numbers(
                     link_index, ycfg, "masses")
-                reviewed = _config_link_keys(
+                reviewed = config_link_keys(
                     link_index, ycfg, ("mass_reviewed",))
-                frame_only = _config_link_keys(
+                frame_only = config_link_keys(
                     link_index, ycfg, ("frame_only",))
                 # the per-joint entries are keyed by joint id (the row's
                 # `name:`, else parent__child), which a rename or a re-root
                 # does not change; each link shows its parent joint's
-                jid_of = _joint_ids_by_child(cls.pkg_dir, cls.urdf_rel,
-                                             yml_txt)
+                jid_of = joint_ids_by_child(cls.pkg_dir, cls.urdf_rel, yml_txt)
                 jreviewed = set(_joint_reviewed_ids(yml_txt))
                 # why each joint came out as it did + whether it is one of the
                 # guesses the user should check (see _JOINT_ATTENTION).  Prefer
                 # the URDF copy: the yaml one freezes once a package has a
                 # config, and the editor always rebuilds with one.
-                jindex = _joint_index(yml_txt)
+                jindex = package_names(yml_txt).joint_index
                 jnotes = {}
                 for child, rec in _joint_notes(yml_txt).items():
                     jid = jindex.resolve(child, by_child=True)[0]
@@ -6498,7 +6404,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 # sends the link's display name), which neither a rename
                 # nor a re-root changes; an entry an older editor wrote for
                 # the same joint (its child component) is replaced
-                jid_of = _joint_ids_by_child(cls.pkg_dir, cls.urdf_rel, txt)
+                jid_of = joint_ids_by_child(cls.pkg_dir, cls.urdf_rel, txt)
                 jid = jid_of.get(link)
                 if jid is None:
                     # the component name instead of the display name

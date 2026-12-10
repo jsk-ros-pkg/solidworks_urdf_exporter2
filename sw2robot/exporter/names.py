@@ -265,6 +265,23 @@ class PackageNames:
         """
         return rename_inverse(self.cfg, "joint_names")
 
+    @cached_property
+    def joint_index(self):
+        """The :class:`~.jointref.JointIndex` of the config's ``joints:``
+        rows, with its ``joint_names:``; empty for text that does not load.
+
+        Returns
+        -------
+        JointIndex
+        """
+        from .jointref import JointIndex
+
+        cfg = self.cfg or {}
+        rows = cfg.get("joints") if isinstance(cfg.get("joints"), list) else []
+        names = cfg.get("joint_names")
+        return JointIndex.from_rows(
+            rows, names if isinstance(names, dict) else None)
+
     def link_key(self, name):
         """The key of the link emitted as ``name``; ``name`` itself when it
         is no emitted name (a key already, say).
@@ -409,6 +426,123 @@ def package_names(yml_txt, pkg_dir=None, urdf_rel=None):
     pkg_dir = str(pkg_dir) if pkg_dir else None
     return PackageNames(_load_cfg(yml_txt), pkg_dir, built_urdf_path(pkg_dir),
                         served_urdf_path(pkg_dir, urdf_rel))
+
+
+
+def joint_ids_by_child(pkg_dir, urdf_rel, yml_txt):
+    """``{URDF child link: joint key}`` for each joint of a served URDF.
+
+    The URDF joint name maps back through ``joint_names:``, then through
+    the rows' index, so a key written for the row's pair the other way
+    round lands on the row's id.
+
+    Parameters
+    ----------
+    pkg_dir, urdf_rel : str
+        The package and its served URDF.
+    yml_txt : str
+        The joints.yaml text.
+
+    Returns
+    -------
+    dict
+    """
+    import xml.etree.ElementTree as ET
+
+    if not pkg_dir or not urdf_rel:
+        return {}
+    path = os.path.join(str(pkg_dir), urdf_rel)
+    if not os.path.exists(path):
+        return {}
+    try:
+        root = ET.parse(path).getroot()
+    except Exception:
+        return {}
+    names = package_names(yml_txt)
+    index = names.joint_index
+    out = {}
+    for j in root.findall("joint"):
+        child = j.find("child")
+        if child is None or not child.get("link") or not j.get("name"):
+            continue
+        key = names.joint_key(j.get("name"))
+        out[child.get("link")] = index.resolve(key)[0] or key
+    return out
+
+
+def config_link_index(pkg_dir, urdf_rel, components):
+    """The index the config's per-link references resolve in.
+
+    Parameters
+    ----------
+    pkg_dir, urdf_rel : str
+        The package and its served URDF.
+    components : list of Component
+        The graph's components.
+
+    Returns
+    -------
+    LinkIndex
+        The served URDF's (:func:`served_link_index`), else one of
+        ``components``, which knows every key and SolidWorks name but no
+        URDF name.
+    """
+    index = served_link_index(pkg_dir, served_urdf_path(pkg_dir, urdf_rel))
+    if index is not None:
+        return index
+    from .linkref import component_index
+    return component_index(components)
+
+
+def config_link_keys(index, cfg, sections):
+    """The keys of the links the per-link ``sections`` of ``cfg`` name,
+    resolved as the build resolves them (quietly: the build reports).
+
+    Parameters
+    ----------
+    index : LinkIndex
+    cfg : dict
+    sections : iterable of str
+
+    Returns
+    -------
+    set of str
+    """
+    keys = set()
+    for section in sections:
+        raw = cfg.get(section)
+        if isinstance(raw, dict):
+            keys.update(index.resolve_map(raw, section, report=None))
+        elif isinstance(raw, (list, tuple)):
+            keys.update(index.resolve_keys(raw, section, report=None))
+    return keys
+
+
+def config_link_numbers(index, cfg, section):
+    """``{key: float}`` of the per-link mapping ``section`` of ``cfg``,
+    resolved as the build resolves it; a value that is not a number is
+    left out.
+
+    Parameters
+    ----------
+    index : LinkIndex
+    cfg : dict
+    section : str
+
+    Returns
+    -------
+    dict
+    """
+    raw = cfg.get(section)
+    if not isinstance(raw, dict):
+        return {}
+    out = {}
+    for key, value in index.resolve_map(raw, section, report=None).items():
+        try:
+            out[key] = float(value)
+        except (TypeError, ValueError):
+            continue
+    return out
 
 
 def served_urdf_path(pkg_dir, urdf_rel=None):
