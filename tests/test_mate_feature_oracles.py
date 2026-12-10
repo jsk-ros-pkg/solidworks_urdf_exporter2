@@ -44,20 +44,6 @@ N_FAST = 40
 N_SLOW = 260
 
 
-def _known(table):
-    out = {}
-    for reason, seeds in table.items():
-        for s in seeds:
-            out[s] = f"{out[s]} + {reason}" if s in out else reason
-    return out
-
-
-def _params(seeds, known):
-    return [pytest.param(s, marks=pytest.mark.xfail(reason=known[s],
-                                                    strict=True))
-            if s in known else s for s in seeds]
-
-
 def _run(gen, extra, tmp_path, capsys):
     pkg = str(tmp_path / "pkg")
     urdf = build(gen, pkg)
@@ -79,21 +65,14 @@ def _roundtrip(gen, urdf, pkg):
 
 
 # ------------------------------------------------------ rack and pinion
-# A rack bolted to a carriage, with a copy of the rack sliding elsewhere,
-# takes its twin's slide (the mirror-copy joint fallback).
-RACK_MIRROR = set()          # none left: fixed
-RACK_KNOWN = _known({"mirror fallback on a rigid copy": RACK_MIRROR})
-
-
-@pytest.mark.parametrize("seed", _params(range(N_FAST), RACK_KNOWN),
+@pytest.mark.parametrize("seed", range(N_FAST),
                          ids=lambda s: f"seed_{s}")
 def test_racks_on_one_pinion_move_opposite(seed, tmp_path, capsys):
     _run(rack_pinion(seed), _with(check_racks), tmp_path, capsys)
 
 
 @pytest.mark.slow
-@pytest.mark.parametrize("seed", _params(range(N_FAST, N_FAST + N_SLOW),
-                                         RACK_KNOWN),
+@pytest.mark.parametrize("seed", range(N_FAST, N_FAST + N_SLOW),
                          ids=lambda s: f"seed_{s}")
 def test_racks_on_one_pinion_move_opposite_slow(seed, tmp_path, capsys):
     _run(rack_pinion(seed), _with(check_racks), tmp_path, capsys)
@@ -117,23 +96,14 @@ def test_gear_mates_leave_each_gear_on_its_pin_slow(seed, tmp_path, capsys):
 
 
 # ------------------------------------------------------------ limit mates
-# Seeds the two known tree bugs (#485 snap, mirror fallback on a rigid copy)
-# reach; found by running each with only the other bug fixed.
-LIMIT_SNAP = set()          # none left: fixed
-LIMIT_MIRROR = set()          # none left: fixed
-LIMIT_KNOWN = _known({"#485 unsolved-mate snap": LIMIT_SNAP,
-                      "mirror fallback on a rigid copy": LIMIT_MIRROR})
-
-
-@pytest.mark.parametrize("seed", _params(range(N_FAST), LIMIT_KNOWN),
+@pytest.mark.parametrize("seed", range(N_FAST),
                          ids=lambda s: f"seed_{s}")
 def test_limit_mates_move_their_pair_over_their_range(seed, tmp_path, capsys):
     _run(limited(seed), _with(check_limits), tmp_path, capsys)
 
 
 @pytest.mark.slow
-@pytest.mark.parametrize("seed", _params(range(N_FAST, N_FAST + N_SLOW),
-                                         LIMIT_KNOWN),
+@pytest.mark.parametrize("seed", range(N_FAST, N_FAST + N_SLOW),
                          ids=lambda s: f"seed_{s}")
 def test_limit_mates_move_their_pair_over_their_range_slow(seed, tmp_path,
                                                            capsys):
@@ -141,21 +111,14 @@ def test_limit_mates_move_their_pair_over_their_range_slow(seed, tmp_path,
 
 
 # --------------------------------------------------------- contact planes
-CONTACT_SNAP = set()          # none left: fixed
-CONTACT_MIRROR = set()          # none left: fixed
-CONTACT_KNOWN = _known({"#485 unsolved-mate snap": CONTACT_SNAP,
-                        "mirror fallback on a rigid copy": CONTACT_MIRROR})
-
-
-@pytest.mark.parametrize("seed", _params(range(N_FAST), CONTACT_KNOWN),
+@pytest.mark.parametrize("seed", range(N_FAST),
                          ids=lambda s: f"seed_{s}")
 def test_hinge_frame_sits_where_its_parts_meet(seed, tmp_path, capsys):
     _run(contact_hinges(seed), _with(check_contact), tmp_path, capsys)
 
 
 @pytest.mark.slow
-@pytest.mark.parametrize("seed", _params(range(N_FAST, N_FAST + N_SLOW),
-                                         CONTACT_KNOWN),
+@pytest.mark.parametrize("seed", range(N_FAST, N_FAST + N_SLOW),
                          ids=lambda s: f"seed_{s}")
 def test_hinge_frame_sits_where_its_parts_meet_slow(seed, tmp_path, capsys):
     _run(contact_hinges(seed), _with(check_contact), tmp_path, capsys)
@@ -164,21 +127,14 @@ def test_hinge_frame_sits_where_its_parts_meet_slow(seed, tmp_path, capsys):
 # ------------------------------------------------------ declared joints
 # GraphState.joints: type, range, and the child moving along / about the
 # declared axis, whichever way round the tree holds the pair.
-DECLARED_SNAP = set()          # none left: fixed
-DECLARED_MIRROR = set()          # none left: fixed
-DECLARED_KNOWN = _known({"#485 unsolved-mate snap": DECLARED_SNAP,
-                         "mirror fallback on a rigid copy": DECLARED_MIRROR})
-
-
-@pytest.mark.parametrize("seed", _params(range(N_FAST), DECLARED_KNOWN),
+@pytest.mark.parametrize("seed", range(N_FAST),
                          ids=lambda s: f"seed_{s}")
 def test_declared_joints_move_as_declared(seed, tmp_path, capsys):
     _run(declared(seed), _with(check_declared), tmp_path, capsys)
 
 
 @pytest.mark.slow
-@pytest.mark.parametrize("seed", _params(range(N_FAST, N_FAST + N_SLOW),
-                                         DECLARED_KNOWN),
+@pytest.mark.parametrize("seed", range(N_FAST, N_FAST + N_SLOW),
                          ids=lambda s: f"seed_{s}")
 def test_declared_joints_move_as_declared_slow(seed, tmp_path, capsys):
     _run(declared(seed), _with(check_declared), tmp_path, capsys)
@@ -186,61 +142,34 @@ def test_declared_joints_move_as_declared_slow(seed, tmp_path, capsys):
 
 # ----------------------------------------------- joints.yaml round trip
 # Building again from the joints.yaml a build wrote gives the same joints.
-ROUNDTRIP_SNAP = set()          # none left: fixed
-ROUNDTRIP_MIRROR = set()          # none left: fixed
-ROUNDTRIP_KNOWN = _known({"#485 unsolved-mate snap": ROUNDTRIP_SNAP,
-                          "mirror fallback on a rigid copy": ROUNDTRIP_MIRROR})
-
-
-@pytest.mark.parametrize("seed", _params(range(N_FAST), ROUNDTRIP_KNOWN),
+@pytest.mark.parametrize("seed", range(N_FAST),
                          ids=lambda s: f"seed_{s}")
 def test_build_again_from_its_joints_yaml(seed, tmp_path, capsys):
     _run(generate(seed), _roundtrip, tmp_path, capsys)
 
 
 @pytest.mark.slow
-@pytest.mark.parametrize("seed", _params(range(N_FAST, N_FAST + N_SLOW),
-                                         ROUNDTRIP_KNOWN),
+@pytest.mark.parametrize("seed", range(N_FAST, N_FAST + N_SLOW),
                          ids=lambda s: f"seed_{s}")
 def test_build_again_from_its_joints_yaml_slow(seed, tmp_path, capsys):
     _run(generate(seed), _roundtrip, tmp_path, capsys)
 
 
 # ----------------------------------------------------------- hidden parts
-# Leave-one-out: the seeds each bug breaks once every other fix is in.
-HIDDEN_SNAP = set()          # none left: fixed
-HIDDEN_MIRROR = set()          # none left: fixed
-# A visible part held only through a hidden part loses its joint: the
-# support walk stops at a part hanging on the hidden one, a moving mate to a
-# dependent part counts as holding, a rigid mount is never kept.
-HIDDEN_SUPPORT = set()          # none left: fixed
-HIDDEN_KNOWN = _known({"#485 unsolved-mate snap": HIDDEN_SNAP,
-                       "mirror fallback on a rigid copy": HIDDEN_MIRROR,
-                       "hidden part dropped under a part it holds":
-                       HIDDEN_SUPPORT})
-
-
-@pytest.mark.parametrize("seed", _params(range(N_FAST), HIDDEN_KNOWN),
+@pytest.mark.parametrize("seed", range(N_FAST),
                          ids=lambda s: f"seed_{s}")
 def test_hiding_a_rigid_part_keeps_the_motion(seed, tmp_path, capsys):
     _run(hidden_parts(seed), _nothing, tmp_path, capsys)
 
 
 @pytest.mark.slow
-@pytest.mark.parametrize("seed", _params(range(N_FAST, N_FAST + N_SLOW),
-                                         HIDDEN_KNOWN),
+@pytest.mark.parametrize("seed", range(N_FAST, N_FAST + N_SLOW),
                          ids=lambda s: f"seed_{s}")
 def test_hiding_a_rigid_part_keeps_the_motion_slow(seed, tmp_path, capsys):
     _run(hidden_parts(seed), _nothing, tmp_path, capsys)
 
 
 # --------------------------------------------------------- sub-assemblies
-WRAP_SNAP = set()          # none left: fixed
-WRAP_MIRROR = set()          # none left: fixed
-WRAP_KNOWN = _known({"#485 unsolved-mate snap": WRAP_SNAP,
-                     "mirror fallback on a rigid copy": WRAP_MIRROR})
-
-
 def _wrap_seeds(seeds):
     # seeds whose tree has a branch that moves inside (most of them)
     return [s for s in seeds if wrapped(s)[1] is not None]
@@ -255,16 +184,14 @@ def _check_wrapped(seed, tmp_path, capsys):
                                flat.describe()])
 
 
-@pytest.mark.parametrize("seed", _params(_wrap_seeds(range(N_FAST)),
-                                         WRAP_KNOWN),
+@pytest.mark.parametrize("seed", _wrap_seeds(range(N_FAST)),
                          ids=lambda s: f"seed_{s}")
 def test_a_sub_assembly_builds_the_flat_robot(seed, tmp_path, capsys):
     _check_wrapped(seed, tmp_path, capsys)
 
 
 @pytest.mark.slow
-@pytest.mark.parametrize("seed", _params(
-    _wrap_seeds(range(N_FAST, N_FAST + N_SLOW)), WRAP_KNOWN),
-    ids=lambda s: f"seed_{s}")
+@pytest.mark.parametrize("seed", _wrap_seeds(range(N_FAST, N_FAST + N_SLOW)),
+                         ids=lambda s: f"seed_{s}")
 def test_a_sub_assembly_builds_the_flat_robot_slow(seed, tmp_path, capsys):
     _check_wrapped(seed, tmp_path, capsys)
