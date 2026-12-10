@@ -4435,6 +4435,100 @@ def check_link_refs(config, index, cad_names):
         raise _config_error("; ".join(bad))
 
 
+def _names_part_pair(ref, cad_names):
+    """Whether joint id ``ref`` spells ``parent__child`` of two parts of the
+    CAD graph (a joint of a part this build excludes or a variant drops).
+
+    Either end may be a sub-assembly's expanded key (``sub__part``), so an
+    end also counts when its last ``__`` segment names a part.
+
+    Parameters
+    ----------
+    ref : str
+    cad_names : set of str
+        :func:`cad_part_names` of the graph.
+
+    Returns
+    -------
+    bool
+    """
+    def names_end(end):
+        return bool(end) and (_names_cad_part(end, cad_names)
+                              or _names_cad_part(end.split("__")[-1],
+                                                 cad_names))
+
+    ref = str(ref)
+    start = ref.find("__")
+    while start >= 0:
+        if names_end(ref[:start]) and names_end(ref[start + 2:]):
+            return True
+        start = ref.find("__", start + 1)
+    return False
+
+
+def check_joint_refs(config, model_index, cad_names):
+    """Stop the build on a per-joint entry that names no joint and no row,
+    or several joints.
+
+    A key of ``joint_names:`` and a mimic's ``joint:`` resolve through
+    ``model_index`` (the built model's joints).  One naming nothing there
+    that names a ``joints:`` row (its parts excluded or dropped) or spells
+    the ``parent__child`` of two parts of the CAD graph is a setting for a
+    joint this build does not make, and is left alone (a mimic of it is
+    dropped by :func:`resolve_mimic_masters`); one naming nothing at all (a
+    misspelt or stale name) is a ``ConfigError``: its setting would
+    otherwise be dropped quietly (``joint_names:``) or written as a
+    ``<mimic>`` of a missing joint.  One naming several joints (a pair
+    written the other way round by two rows) is a ``ConfigError`` too.
+
+    Parameters
+    ----------
+    config : dict
+        The joint config.
+    model_index : JointIndex
+        The built model's joints (:meth:`~.jointref.JointIndex.from_joints`).
+    cad_names : set of str
+        :func:`cad_part_names` of the graph.
+
+    Raises
+    ------
+    ConfigError
+        One line per unknown reference.
+    """
+    from .jointref import JointIndex
+
+    names = config.get("joint_names")
+    names = names if isinstance(names, dict) else {}
+    rows = config.get("joints")
+    rows = rows if isinstance(rows, list) else []
+    row_index = JointIndex.from_rows(rows, names)
+
+    def problem(ref):
+        m = model_index.match(ref)
+        if m.how == "ambiguous":
+            return m.note
+        if (m.how == "none" and row_index.match(ref).how == "none"
+                and not _names_part_pair(ref, cad_names)):
+            return f"'{ref}' names no joint and no joints: row"
+        return None
+
+    bad = []
+    for ref in names:
+        why = problem(ref)
+        if why:
+            bad.append(f"joint_names: {why} -- fix or remove the entry")
+    from .jointref import row_id
+    for row in rows:
+        mimic = row.get("mimic") if isinstance(row, dict) else None
+        if isinstance(mimic, dict) and mimic.get("joint"):
+            why = problem(mimic["joint"])
+            if why:
+                bad.append(f"joint '{row_id(row)}' mimic: {why} -- fix the "
+                           "mimic's `joint:`")
+    if bad:
+        raise _config_error("; ".join(bad))
+
+
 def _names_expanded(ref, index):
     """Whether ``ref`` is the key of a sub-assembly this build expands:
     the ``__``-joined prefix of its parts' link keys.
@@ -7129,8 +7223,8 @@ def resolve_mimic_masters(joints, joint_names=None, index=None):
     :class:`~.jointref.JointIndex`: the row's pair written the other way
     round (a row reversed after the mimic was written; with a note), and a
     ``joint_names:`` display name of exactly one joint (the form an older
-    editor wrote).  A master that names no joint of the model is reported,
-    not dropped.  A master that is a fixed joint is reported and the mimic
+    editor wrote).  A master that names no joint of the model (its parts
+    are left out of this build) is reported and the mimic dropped.  A master that is a fixed joint is reported and the mimic
     dropped: the follower then moves on its own, as in a variant that
     freezes the master.
 
@@ -7180,11 +7274,17 @@ def resolve_mimic_masters(joints, joint_names=None, index=None):
             continue
         dangling.append((j.name, master))
         why = (m.note if m.how == "ambiguous" else
-               "neither a joint id nor a joint_names: display name")
-        print(f"      !!! WARN: joint '{j.name}' mimics '{master}', which "
-              f"names no joint of this model ({why}); its <mimic> points at "
-              f"a missing joint and simulators will refuse the model -- fix "
-              f"the mimic's `joint:` in the joint config")
+               "a joint this build does not make")
+        # a master that names nothing at all stops the build first
+        # (check_joint_refs); one whose parts this build leaves out is
+        # dropped like a frozen master, so no <mimic> names a missing joint
+        _report.note(
+            "corrected",
+            f"joint '{j.name}' mimics '{master}', which names no joint of "
+            f"this model ({why}); its <mimic> is dropped and it moves on "
+            f"its own -- fix the mimic's `joint:` in the joint config",
+            subject=j.name)
+        j.mimic = None
     _drop_mimic_cycles(joints)
     return dangling
 
@@ -7735,6 +7835,8 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
     joint_names = joint_names if isinstance(joint_names, dict) else {}
     from .jointref import JointIndex
     jindex = JointIndex.from_joints(model.joints, joint_names)
+    if config:
+        check_joint_refs(config, jindex, cad_part_names(graph))
     model.joint_names = jindex.resolve_map(joint_names, "joint_names",
                                            keep_unknown=True)
     resolve_mimic_masters(model.joints, joint_names, index=jindex)
