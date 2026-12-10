@@ -349,3 +349,33 @@ def test_components_carry_the_build_report(server):
     notes = _get_json(base, "/api/components")["build_report"]
     assert any(n["subject"] == SCREW_LINK and n["kind"] == "inferred"
                for n in notes), notes
+
+
+@pytest.mark.parametrize("joint_type", ["planar", "floating"])
+def test_cad_multi_dof_joint_round_trip(server, joint_type):
+    import yaml
+
+    from sw2robot.exporter.export import build
+
+    base, pkg = server
+    before = _joint(_served_urdf(base), REV_JOINT)
+    code, response = _post(
+        base, "/api/set_types",
+        {"changes": [{"name": REV_JOINT, "child": TIP_LINK, "type": joint_type}]},
+    )
+    assert code == 200, response
+    assert response["applied"], response
+    assert any(row["type"] == joint_type and row["child"] == TIP_LINK
+               for row in yaml.safe_load(_joints_yaml(pkg))["joints"])
+    for rebuild in (False, True):
+        if rebuild:
+            build(str(pkg))
+        joint = _joint(_served_urdf(base), REV_JOINT)
+        assert joint.get("type") == joint_type
+        assert joint.find("limit") is None
+        if joint_type == "planar":
+            normal = tuple(map(float, joint.find("axis").get("xyz").split()))
+            expected = tuple(map(float, before.find("axis").get("xyz").split()))
+            assert normal == pytest.approx(expected)
+        else:
+            assert joint.find("axis") is None
