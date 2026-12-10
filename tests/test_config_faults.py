@@ -10,7 +10,8 @@ is a ``ValueError`` naming what is wrong):
 
 * stop with a ``ValueError`` whose message names the bad value (or key:
   a top-level key no reader knows -- a typo, a row key out of its row --
-  is a fault too), or
+  is a fault too), or that follows a ``WARN`` line naming it (the build
+  went on past the bad value and stopped on what it led to), or
 * finish, print a line naming the bad value (the build's ``WARN:`` lines,
   e.g. a port whose parent matches no link, model.resolve_ports), and
   write a URDF that urdfdom's ``check_urdf`` accepts.
@@ -303,12 +304,22 @@ def _names(text, token):
     return any(t.lower() in text.lower() for t in tokens)
 
 
+def _warnings(log):
+    """The build's WARN lines in ``log``."""
+    return "\n".join(line for line in log.splitlines() if "WARN" in line)
+
+
 def _outcome(pkg, cfg, token):
     """What is wrong with how the build of ``cfg`` treats ``token``."""
     try:
         urdf, log = G.build(pkg, cfg, name="fault")
     except ValueError as e:
         if _names(str(e), token):
+            return []
+        # a WARN naming the bad value, then a stop on what it led to (a bad
+        # `base:` falls back to another root, whose display name a sensor
+        # used): the bad value was named before the build stopped
+        if _names(_warnings(getattr(e, "build_log", "")), token):
             return []
         return [f"stopped with {type(e).__name__} not naming {token!r}: "
                 f"{str(e)[:600]}"]

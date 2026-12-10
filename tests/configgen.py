@@ -90,16 +90,22 @@ def build(pkg, cfg, variant=None, name="gen"):
     Returns
     -------
     tuple of (pathlib.Path, str)
-        The URDF written and what the build printed.
+        The URDF written and what the build printed.  When the build
+        raises, what it printed is on the exception as ``build_log``.
     """
     from sw2robot.exporter.export import build as _build
 
     yml = pkg / f"{name}.joints.yaml"
     yml.write_text(dump(cfg), encoding="utf-8")
     out = io.StringIO()
-    with contextlib.redirect_stdout(out):
-        urdf = _build(str(pkg), config_path=str(yml), check_geometry=False,
-                      variant=variant)
+    try:
+        with contextlib.redirect_stdout(out):
+            urdf = _build(str(pkg), config_path=str(yml),
+                          check_geometry=False, variant=variant)
+    except Exception as e:
+        # what the build printed before it stopped (its WARN lines)
+        e.build_log = out.getvalue()
+        raise
     return Path(urdf), out.getvalue()
 
 
