@@ -42,8 +42,10 @@ from test_editor_oracle import MIRROR_PREFIX, _mirror_one_limb, _yml
 
 PORT_PREFIX = "oracle_port_"
 BOX_NAME = "oracle_box"
-# in CI: this many links per example besides the movable joints' children
-SAMPLE = 3
+# in CI: this many children of movable joints (the rows Make root turns
+# around) and this many other links per example; -m slow tries every link
+MOVABLE_SAMPLE = 2
+SAMPLE = 2
 SEED = 0
 N_Q = 4
 # poses are compared to this; a written number has 6 significant digits
@@ -124,8 +126,9 @@ def decorated(request, tmp_path_factory):
 
 def _candidates(pkg, every):
     """The links to make root: every link but the root (``every``), else
-    the child of each movable joint (the rows Make root turns around, the
-    mirrored limb), one generated link and a seeded sample of the others.
+    a seeded sample of the movable joints' children (the rows Make root
+    turns around, the mirrored limb), one generated link and a seeded
+    sample of the others.
 
     Returns
     -------
@@ -147,8 +150,8 @@ def _candidates(pkg, every):
     movable = {j.child for j in model.movable()}
     generated = {k for k in links if model.names[k].startswith(MIRROR_PREFIX)}
     rest = set(links) - movable - generated
-    return (sorted(movable - generated) + sample(generated, 1)
-            + sample(rest, SAMPLE))
+    return (sample(movable - generated, MOVABLE_SAMPLE)
+            + sample(generated, 1) + sample(rest, SAMPLE))
 
 
 # ------------------------------------------------------------------ the URDF

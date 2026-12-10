@@ -105,7 +105,17 @@ def _mirror_one_limb(pkg):
     return None
 
 
-@pytest.fixture(scope="module", params=EXAMPLES, ids=lambda p: p.name)
+# examples run only with -m slow: building one and mirroring a limb of it
+# through the editor, then the first edit session, take about 100 s on one
+# CI worker, longer than the rest of this module together
+SLOW_EXAMPLES = {"fingertip"}
+
+
+@pytest.fixture(scope="module",
+                params=[pytest.param(ex, marks=pytest.mark.slow)
+                        if ex.name in SLOW_EXAMPLES else ex
+                        for ex in EXAMPLES],
+                ids=lambda p: p.name)
 def mirrored(request, tmp_path_factory):
     """The example built, then given a mirrored limb through the editor:
     ``(package, mirrored root or None)``."""
