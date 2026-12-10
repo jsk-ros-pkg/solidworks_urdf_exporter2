@@ -81,11 +81,17 @@ jobs:
           #          GraphBuilder (test_graph_builder.py)
           uv pip install --system ".[ui,test,coacd,mcp,sim,step]"
 
+      - name: Install urdfdom (check_urdf)
+        # the URDF parser ROS itself uses: the editor checks
+        # (tests/test_editor_oracle.py) run every URDF they make through it
+        # (the runner is not root, unlike the ROS containers below)
+        run: sudo bash .github/scripts/apt-install.sh liburdfdom-tools
+
       - name: Run tests
         # the extras installed above must import: a broken wheel fails the
         # job instead of quietly skipping the MCP and simulation tests
         env:
-          SW2ROBOT_REQUIRE_EXTRAS: mcp,mujoco,build123d,fcl
+          SW2ROBOT_REQUIRE_EXTRAS: mcp,mujoco,build123d,fcl,check_urdf
         run: pytest -q -n auto
 
   # Separate (non-required) job so the cross-platform coacd/python-fcl wheels are
@@ -112,7 +118,7 @@ jobs:
           uv pip install --system ".[ui,test,coacd]"
 
       - name: Run tests
-        run: pytest -q -n auto
+        run: pytest -q -m "not slow and not generated" -n auto
 
   # Separate (non-required) job, like macOS: the Win32-only tests (named mutexes,
   # SLDWORKS.exe launch/stop in tests/test_sw_dedicated.py) are skipped on Linux
@@ -140,7 +146,7 @@ jobs:
           uv pip install --system ".[ui,test,coacd]"
 
       - name: Run tests
-        run: pytest -q -rs -n auto --durations=25
+        run: pytest -q -m "not slow and not generated" -rs -n auto --durations=25
 
   build-check:
     name: PyInstaller freeze (x64)
