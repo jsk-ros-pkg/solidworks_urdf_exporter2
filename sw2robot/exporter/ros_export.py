@@ -807,15 +807,6 @@ def _ros2_control_files(urdf_text, root, pkg, urdf_stem, spawn_z=0.0,
         [{"name": "joint_trajectory_controller", "joints": joints}]
         if joints else [])
     spawn = ', "joint_trajectory_controller"' if joints else ""
-    gz_launch = generate_gz_sim_launch(
-        package_name=pkg, robot_name=urdf_stem,
-        description_file=f"urdf/{urdf_stem}_control.urdf.xacro",
-        xacro_args={"plugin": GZ_HARDWARE_PLUGIN},
-        spawn_pose=(0.0, 0.0, spawn_z, 0.0, 0.0, 0.0),
-        controllers=["joint_state_broadcaster"]
-        + (["joint_trajectory_controller"] if joints else []),
-        bridge_config=_GZ_BRIDGE_YAML,
-        rviz_config=f"rviz/{urdf_stem}.rviz")
     unsupported = [f"{j.get('name')} ({j.get('type')})"
                    for j in root.findall("joint")
                    if j.get("type") in MULTI_DOF_URDF_JOINT_TYPES]
@@ -823,6 +814,16 @@ def _ros2_control_files(urdf_text, root, pkg, urdf_stem, spawn_z=0.0,
         # URDF-to-SDF conversion can silently weld these joints.
         message = "Gazebo URDF spawning cannot preserve these joints: " + ", ".join(unsupported)
         gz_launch = f"def generate_launch_description():\n    raise RuntimeError({message!r})\n"
+    else:
+        gz_launch = generate_gz_sim_launch(
+            package_name=pkg, robot_name=urdf_stem,
+            description_file=f"urdf/{urdf_stem}_control.urdf.xacro",
+            xacro_args={"plugin": GZ_HARDWARE_PLUGIN},
+            spawn_pose=(0.0, 0.0, spawn_z, 0.0, 0.0, 0.0),
+            controllers=["joint_state_broadcaster"]
+            + (["joint_trajectory_controller"] if joints else []),
+            bridge_config=_GZ_BRIDGE_YAML,
+            rviz_config=f"rviz/{urdf_stem}.rviz")
     files = [
         (f"{pkg}/urdf/{urdf_stem}.urdf.xacro", robot_xacro),
         (f"{pkg}/urdf/{urdf_stem}.ros2_control.xacro",
@@ -2823,7 +2824,12 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
                       RVIZ_CONFIG_ROS2.format(fixed_frame=fixed_frame,
                                               tf_scale=tf_scale, **rviz_view)
                       .encode("utf-8")))
-        spawn_z = _gz_spawn_z(files, f"{pkg}/urdf/{urdf_stem}.urdf", pkg)
+        # Multi-DOF travel is unbounded and this package cannot spawn it in
+        # Gazebo. Still emit the description and the non-Gazebo launch files.
+        supports_gz = not any(j.get("type") in MULTI_DOF_URDF_JOINT_TYPES
+                              for j in root.findall("joint"))
+        spawn_z = (_gz_spawn_z(files, f"{pkg}/urdf/{urdf_stem}.urdf", pkg)
+                   if supports_gz else 0.0)
         files.extend(_ros2_control_files(new_urdf, root, pkg, urdf_stem,
                                          spawn_z=spawn_z, gz_sensors=gz_sensors,
                                          gz_placements=gz_placements))
