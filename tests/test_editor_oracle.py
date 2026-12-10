@@ -424,6 +424,8 @@ def _plan_mimic(ctx, model):
 
 def _plan_rename_joint(ctx, model):
     j, kind = _pick_joint(ctx, model)
+    if j is None:
+        return None
     new = ctx.pick((f"joint_{ctx.seed}_{ctx.step}",) * 3
                    + (ctx.pick(sorted(x.name for x in model.joints.values())),
                       f"{ctx.step}bad name"))
@@ -437,6 +439,8 @@ def _plan_rename_joint(ctx, model):
 
 def _plan_rename_link(ctx, model):
     j, kind = _pick_joint(ctx, model)
+    if j is None:
+        return None
     key = j.child
     new = ctx.pick((f"link_{ctx.seed}_{ctx.step}",) * 3
                    + (ctx.pick(sorted(model.names.values())),
