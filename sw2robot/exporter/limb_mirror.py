@@ -566,6 +566,14 @@ def mirror_limbs(model, specs, meshes_dir=None, link_overrides=None):
             mesh_file = comp.mesh_file
             if mesh_file and meshes_dir:
                 mesh_file = mesh_cache.get(mesh_file)
+                if mesh_file is None:
+                    # the reflection failed (mirror_mesh_file printed why, in
+                    # a worker process maybe): the link keeps its mass and
+                    # frame but has no geometry, so the report says so
+                    report.note(
+                        "cad", f"mirrored link '{names[link]}' has no mesh: "
+                        f"cannot mirror {os.path.basename(comp.mesh_file)} "
+                        f"of '{link}'", subject=names[link])
             new = _mirrored_component(comp, link, names[link], signs, mesh_file)
             model.components.append(new)
             by_link[new.link_name] = new
