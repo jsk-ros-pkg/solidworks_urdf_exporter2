@@ -768,8 +768,11 @@ def _applied(plan, code, reply):
             (plan.label, code, "an HTTP error without a message", reply)
         return False
     if isinstance(reply.get("applied"), bool):
-        # one link's flag (/api/set_mass_only): whether the build took it
-        return reply["applied"]
+        # one link's flag (/api/set_mass_only): saved either way, and
+        # whether the build folds the link now (a flag on a link that is
+        # not on a fixed joint is kept for later: mass-editor.js shows it
+        # set).  None: saved, no value to find in the URDF
+        return True if reply["applied"] else None
     if "applied" in reply or "missed" in reply:
         names = [x if isinstance(x, str) else x.get("child") or x.get("name")
                  for x in reply.get("applied") or []]
@@ -786,7 +789,7 @@ def _run(ctx, plan):
     code, reply = _post(ctx.base, plan.path, plan.body)
     applied = _applied(plan, code, reply)
     _open(ctx.base, pkg)
-    if not applied:
+    if applied is False:
         # (b) nothing saved, nothing shown
         assert _yml(pkg).read_bytes() == yml_before, \
             (plan.label, "refused or missed, but joints.yaml changed", reply)
@@ -799,6 +802,8 @@ def _run(ctx, plan):
     shadow, _log = _rebuilt(pkg, ctx.work / "shadow" / pkg.name)
     rebuilt = _urdf_path(shadow)
     for what, urdf in (("served", served), ("rebuilt", rebuilt)):
+        if applied is None:
+            break
         try:
             plan.extra["urdf"] = urdf
             plan.check(_elements(urdf), _model(urdf))
@@ -819,7 +824,7 @@ def _run(ctx, plan):
         assert (a.name, a.type) == (b.name, b.type), (plan.label, a, b)
         np.testing.assert_allclose(a.axis, b.axis, atol=1e-6,
                                    err_msg=f"{plan.label}: axis {a.name}")
-    return "applied"
+    return "applied" if applied else "saved, not in effect"
 
 
 def _session(pkg, work, seed, plans=None, n_edits=N_EDITS, pool=PLANS):
