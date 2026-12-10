@@ -180,9 +180,9 @@ def pkg(tmp_path):
 
 
 def test_headless_cli_variant(pkg, tmp_path):
-    state = cli.main([str(pkg), "--config", str(pkg / "t.joints.yaml"),
-                      "--variant", "servo",
-                      "--export-mujoco", str(tmp_path / "mj")])
+    state = cli.run([str(pkg), "--config", str(pkg / "t.joints.yaml"),
+                     "--variant", "servo",
+                     "--export-mujoco", str(tmp_path / "mj")])
     assert state.robot_name == "t_servo"
     assert {j["name"]: j["type"] for j in state.joints}[
         "plate_1__servo_1__case_1"] == "revolute"

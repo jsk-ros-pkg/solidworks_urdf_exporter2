@@ -17,7 +17,10 @@ from pathlib import Path
 from . import core
 
 
-def main(argv=None):
+def run(argv=None):
+    """Run the CLI on ``argv`` and return the imported
+    :class:`RobotCompilerState` (for Python callers; :func:`main` is the
+    console script)."""
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("package_dir",
@@ -92,5 +95,15 @@ def main(argv=None):
     return state
 
 
+def main(argv=None):
+    """The ``sw2robot`` console script: 0 when every step succeeded.
+
+    The installed wrapper does ``sys.exit(main())``, which turns anything but
+    an int or None into a printed message and exit status 1, so this returns
+    the status and leaves the state to :func:`run`."""
+    run(argv)
+    return 0
+
+
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())
