@@ -111,3 +111,29 @@ def test_a_name_asked_for_twice_is_named_before_what_it_leads_to(pkg):
                                           r"is asked for link 'thigh_1' and "
                                           r"link 'thigh_2'"):
         _build(pkg, cfg)
+
+
+def test_the_link_index_names_links_as_the_urdf_does(pkg):
+    """A rename that takes another part's own name pushes that part to
+    ``_2`` in the URDF.  The index the per-link settings and the sensors
+    resolve names through gives the same names, so ``shin_1_2`` is the
+    part ``shin_1`` there too, not the renamed one."""
+    from sw2robot.exporter.linkref import model_index
+    from sw2robot.exporter.model import build_model
+    from sw2robot.exporter.state import GraphState
+
+    pkg, cfg = pkg
+    cfg = yaml.safe_load(yaml.safe_dump(cfg))
+    del cfg["link_names"]["shin_1"]
+    cfg["link_names"]["thigh_4"] = "shin_1"
+    text = _build(pkg, cfg)
+    urdf = dict((key, name) for name, key in re.findall(
+        r'<link name="([^"]+)">\s*<!-- sw2robot key="([^"]+)"', text))
+    assert urdf["thigh_4"] == "shin_1" and urdf["shin_1"] == "shin_1_2"
+    with contextlib.redirect_stdout(io.StringIO()):
+        model = build_model(GraphState.load(str(pkg / "graph.json")),
+                            config=cfg)
+    index = model_index(model, cfg["link_names"])
+    assert index.match("shin_1_2").key == "shin_1"
+    assert {k: e.output for k, e in index.entries.items()
+            if k in urdf} == {k: urdf[k] for k in index.entries if k in urdf}

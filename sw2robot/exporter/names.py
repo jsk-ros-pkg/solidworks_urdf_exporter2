@@ -668,9 +668,21 @@ def component_output_names(components, base_link, root_name,
     -------
     dict
     """
-    names = _unique_safe(_component_name_items(
-        components, base_link, root_name, link_overrides or {}))
+    link_overrides = link_overrides or {}
+    names = _unique_safe(
+        _component_name_items(components, base_link, root_name,
+                              link_overrides),
+        _asked_link_keys(components, base_link, link_overrides))
     return {key[1]: name for key, name in names.items()}
+
+
+def _asked_link_keys(components, base_link, link_overrides):
+    """The component keys whose names are asked for: those ``link_names:``
+    renames, and the root's (``base_link`` by the module convention, or
+    ``root_link_name:``).  They keep their names, and another link whose own
+    name is alike gets the ``_2`` (:func:`_unique_safe`'s ``first``)."""
+    return ({("comp", k) for k in canonical_link_overrides(
+        components, link_overrides)} | {("comp", base_link)})
 
 
 def emitted_names(model, ports, link_overrides, joint_overrides):
@@ -702,11 +714,8 @@ def emitted_names(model, ports, link_overrides, joint_overrides):
         + [(("port", i), p.joint_name or ("dummy_joint" + (
             p.name[len("dummy_link"):] if p.name.startswith("dummy_link")
             else "_" + p.name))) for i, p in enumerate(ports)])
-    # the names the config asks for, and the root's (``base_link`` by the
-    # module convention, or root_link_name:): they keep them, and another
-    # link whose own name is alike gets the ``_2``
-    asked_links = {("comp", k) for k in canonical_link_overrides(
-        model.components, link_overrides)} | {("comp", model.base_link)}
+    asked_links = _asked_link_keys(model.components, model.base_link,
+                                   link_overrides)
     asked_joints = {("joint", k) for k in joint_overrides}
     _refuse_asked_twice(link_items, asked_links, "link", "link_names:")
     _refuse_asked_twice(joint_items, asked_joints, "joint", "joint_names:")
