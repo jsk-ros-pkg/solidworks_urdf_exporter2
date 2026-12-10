@@ -3149,6 +3149,48 @@ def _reroot_rows(graph_path, doc, path):
     return count, converted
 
 
+def _port_names(doc):
+    """``[(link name, joint name)]`` of each ``ports:`` entry of ``doc``,
+    named as the URDF writer names them (``urdf_writer._port_xml``): the
+    entry's ``name`` (default ``dummy_link``, ``dummy_link2``, ...) and its
+    ``joint_name`` (default ``dummy_joint`` plus the link name's suffix)."""
+    out = []
+    for i, p in enumerate((doc.data or {}).get("ports") or []):
+        p = p if isinstance(p, dict) else {}
+        name = str(p.get("name") or ("dummy_link" if i == 0
+                                     else f"dummy_link{i + 1}"))
+        suffix = (name[len("dummy_link"):] if name.startswith("dummy_link")
+                  else "_" + name)
+        out.append((name, str(p.get("joint_name") or "dummy_joint" + suffix)))
+    return out
+
+
+def _port_named(doc, kind, name):
+    """The position in ``ports:`` of the port whose link (``kind`` link) or
+    joint (``kind`` joint) the URDF names ``name``, or None."""
+    at = 0 if kind == "link" else 1
+    return next((i for i, names in enumerate(_port_names(doc))
+                 if names[at] == name), None)
+
+
+def _rename_port(doc, i, kind, new):
+    """Give port ``i``'s link or joint the name ``new`` (None: back to the
+    default) in its ``ports:`` entry.  Renaming the link keeps the joint's
+    name: a joint named after the link by default is written out first."""
+    if kind == "link":
+        if new is not None and not ((doc.data or {}).get("ports")[i]
+                                    or {}).get("joint_name"):
+            doc.set_value(("ports", i, "joint_name"), _port_names(doc)[i][1])
+        key = "name"
+    else:
+        key = "joint_name"
+    if new is None:
+        if doc.has(("ports", i, key)):
+            doc.delete(("ports", i, key))
+    else:
+        doc.set_value(("ports", i, key), new)
+
+
 def _repoint_mimic_masters(doc, names):
     """Rewrite each row's ``mimic: joint:`` master found in ``names``.
 
@@ -6937,7 +6979,14 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                            and old == _urdf_root_link(cls.pkg_dir, cls.urdf_rel))
                 mapkey = "link_names" if kind == "link" else "joint_names"
                 key = rename_inverse(_read_cfg(txt), mapkey).get(old, old)
-                if reset:
+                port = _port_named(doc, kind, old)
+                if port is not None:
+                    # a port's link and joint are named by its `ports:`
+                    # entry, which `link_names:` / `joint_names:` do not reach
+                    commit_label = (f"{'reset' if reset else 'rename'} "
+                                    f"{kind} name {old}")
+                    _rename_port(doc, port, kind, None if reset else new)
+                elif reset:
                     commit_label = f"reset {kind} name {old}"
                     if is_root:
                         # the template's commented line stays
