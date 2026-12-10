@@ -3055,7 +3055,10 @@ def _reroot_rows(graph_path, doc, path):
     and the URDF name stays), and its range and mimic are converted for
     ``-q`` unless the build orients the joint's axis for its child.  Which
     one applies is read from the model built from the text before the
-    re-root (``Joint.axis_follows_child``).
+    re-root (``Joint.axis_follows_child``).  A row whose axis the build runs
+    through its child's origin (``axis_dir:`` without ``axis_point:``) gets
+    the joint's point from that model written as ``axis_point:``, so the
+    axis stays where it was when the child changes.
 
     Parameters
     ----------
@@ -3085,7 +3088,7 @@ def _reroot_rows(graph_path, doc, path):
 
     from sw2robot.exporter.jointref import JointIndex, pair_key
 
-    link_of, joints = {}, []
+    link_of, joints, frames = {}, [], {}
     names = (doc.data or {}).get("joint_names")
     names = names if isinstance(names, dict) else {}
     display = JointIndex.from_rows((doc.data or {}).get("joints") or [],
@@ -3106,6 +3109,11 @@ def _reroot_rows(graph_path, doc, path):
                                         "meshes"))
         joints = model.joints
         display = model.joint_names
+        # where each joint is: a row whose axis runs through its child's
+        # origin keeps its axis there when the child changes
+        from sw2robot.exporter.variant import link_frames
+
+        frames = link_frames(model)
 
     def model_joint(row):
         """The model's joint built from ``row`` (``Joint.row``), else the
@@ -3142,8 +3150,11 @@ def _reroot_rows(graph_path, doc, path):
         stored = (("lower" in row.data or "upper" in row.data
                    or isinstance(row.data.get("mimic"), dict))
                   or bool(doc.followers(row)))
+        frame = frames.get(jm.child) if jm else None
         if doc.reverse_row(row, axis_follows_child=bool(
-                jm and jm.axis_follows_child), key_of=key_of) and stored:
+                jm and jm.axis_follows_child), key_of=key_of,
+                axis_point=None if frame is None else frame[:3, 3]) \
+                and stored:
             converted.append(display.get(jid) or jid)
         count += 1
     return count, converted
