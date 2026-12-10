@@ -902,3 +902,46 @@ def shrink(items, fails):
         else:
             i += 1
     return items
+
+
+# ------------------------------------------------------------------- flip
+def flip_row(cfg, urdf, child):
+    """``cfg`` with the joint into ``child`` turned around, as the editor's
+    ``f`` writes it: ``flip_axis:`` toggled, the row's own ``lower:`` /
+    ``upper:`` and ``mimic:`` rewritten in the flipped sense, and every
+    mimic of this joint given the opposite multiplier.
+
+    model._finalize_tree: "Limits and mimic written in the config are
+    already in the flipped sense (the editor converts them when it toggles
+    the flag); travel the build derived itself ... is converted here."  So
+    the joint moving by ``-q`` puts every part where ``q`` did before.
+
+    Parameters
+    ----------
+    cfg : dict
+    urdf : Urdf
+        The build of ``cfg`` (names the master references may use).
+    child : str
+        The child link key of a ``joints:`` row.
+
+    Returns
+    -------
+    dict
+    """
+    out = copy.deepcopy(cfg)
+    row = next(r for r in _rows(out) if str(r.get("child")) == child)
+    row["flip_axis"] = not row.get("flip_axis", False)
+    if row.get("lower") is not None and row.get("upper") is not None:
+        row["lower"], row["upper"] = -float(row["upper"]), -float(row["lower"])
+    m = row.get("mimic")
+    if isinstance(m, dict):
+        m["multiplier"] = -float(m.get("multiplier", 1.0))
+        m["offset"] = -float(m.get("offset", 0.0))
+    names = {joint_id(urdf, child), urdf.joints[child].name}
+    names |= {str(k) for k, v in (out.get("joint_names") or {}).items()
+              if str(v) == urdf.joints[child].name}
+    for r in _rows(out):
+        rm = r.get("mimic")
+        if isinstance(rm, dict) and str(rm.get("joint")) in names:
+            rm["multiplier"] = -float(rm.get("multiplier", 1.0))
+    return out

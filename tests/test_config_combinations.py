@@ -31,6 +31,11 @@ as well.  The checks hold for every combination:
 * A ``world_link:`` root keeps every part, and every CAD coordinate
   system's frame-only link, where the CAD puts it, whatever the root frame
   keys say (urdf_writer._world_link_xml docstring).
+* Turning a joint around -- ``flip_axis:`` with the row's limits and
+  mimic, and the mimics of it, rewritten in the flipped sense, as the
+  editor's ``f`` does -- only turns the sign: at ``-q`` every part is where
+  it was at ``q`` (model._finalize_tree comment on flip_axis), and the
+  limits become ``(-upper, -lower)``.
 * Every build passes urdfdom's ``check_urdf``, when installed.
 
 A failure prints the example, the seed, the smallest set of features that
@@ -443,6 +448,56 @@ def test_world_root_keeps_the_robot_in_place(example, seed):
 
     _check("a world root did not keep the robot where the CAD has it",
            example, seed, features, problems_of)
+
+
+def test_flip_turns_only_the_sign(example, seed):
+    pkg = example.pkg
+    features, rng = _features(seed, ("rename", "mimic", "mirror", "settings",
+                                     "frame"))
+
+    def problems_of(gen):
+        a, _ = _build(pkg, gen.cfg, name="a")
+        rows = sorted(str(r.get("child")) for r in gen.cfg.get("joints") or []
+                      if isinstance(r, dict) and str(r.get("child")) in a.joints
+                      and a.joints[str(r.get("child"))].type in G.MOVABLE)
+        if not rows:
+            return []
+        pick = np.random.default_rng([seed, 7])
+        child = rows[int(pick.integers(len(rows)))]
+        b_cfg = G.flip_row(gen.cfg, a, child)
+        b, urdf_b = _build(pkg, b_cfg, name="b")
+        flipped = {child}
+        if gen.mirror and child in gen.mirror["links"]:
+            twin = gen.mirror["links"][child]
+            flipped |= {k for k, link in a.links.items() if link.name == twin}
+        out = _check_urdf(urdf_b)
+        for k in sorted(flipped):
+            ja, jb = a.joints[k], b.joints[k]
+            if ja.type in ("revolute", "prismatic") and ja.limit is not None:
+                want = (-ja.limit[1], -ja.limit[0])
+                if jb.limit is None or not G._close(jb.limit[:2], want, ATOL):
+                    out.append(f"flipped joint into {k!r} has limits "
+                               f"{jb.limit and jb.limit[:2]}, not {want}")
+        out += [f"link {k!r} is named {b.links[k].name!r} after the flip, "
+                f"{a.links[k].name!r} before"
+                for k in a.links if a.links[k].name != b.links[k].name]
+        for trial in range(3):
+            q = G.random_q(a, pick) if trial else {}
+            qb = {k: (-v if k in flipped else v) for k, v in q.items()}
+            pa, pb = G.placements(a, q), G.placements(b, qb)
+            for k in pa:
+                for what in ("visuals", "collisions"):
+                    for i, (s, d) in enumerate(zip(pa[k][what],
+                                                   pb[k][what])):
+                        if not np.allclose(d, s, atol=ATOL):
+                            out.append(f"q={q}: flipping {child!r} moved "
+                                       f"{what}[{i}] of {k!r} at -q")
+            if out:
+                break
+        return out
+
+    _check("flip_axis with its limits and mimic rewritten moved more than "
+           "the joint's sign", example, seed, features, problems_of)
 
 
 def _check_urdf(urdf):
