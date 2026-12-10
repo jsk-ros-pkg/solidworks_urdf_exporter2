@@ -1,11 +1,12 @@
 """A display name joints.yaml asks for twice stops the build, named.
 
 Two links (joints) whose names come out alike are told apart with ``_2``.
-For a name the config asks for -- a ``link_names:`` / ``joint_names:``
-value, an explicit ``root_link_name:`` -- that meant the URDF silently did
-not carry the asked-for name on one of them.  The editor's rename refuses
-the same name ("already names another link"); the build now refuses it
-too, naming the name and both links.
+For two names the config asks for -- ``link_names:`` / ``joint_names:``
+values, the root's name -- that meant the URDF silently did not carry the
+asked-for name on one of them.  The editor's rename refuses the same name
+("already names another link"); the build now refuses it too, naming the
+name and both links.  A name asked for that is another link's own name
+takes it, and that link gets the ``_2`` (whatever their order).
 """
 
 import contextlib
@@ -58,7 +59,8 @@ def _build(pkg, cfg):
     (lambda c: c["joint_names"].update(body_1__thigh_2="front_left_hip"),
      r"joint name 'front_left_hip' is asked for joint 'body_1__thigh_1' and "
      r"joint 'body_1__thigh_2'"),
-], ids=["two links", "root and a link", "the root's default name", "two joints"])
+], ids=["two links", "root and a link", "the root's default name",
+         "two joints"])
 def test_a_name_asked_for_twice_stops_the_build(pkg, change, message):
     pkg, cfg = pkg
     cfg = yaml.safe_load(yaml.safe_dump(cfg))
@@ -76,3 +78,18 @@ def test_swapped_names_build(pkg):
     assert re.search(r'<link name="front_right_thigh">\s*'
                      r'<!-- sw2robot key="thigh_1"', text)
     assert "_thigh_2" not in text
+
+
+def test_an_asked_name_wins_over_a_parts_own_name(pkg):
+    """``body_1`` is the root (``base_link``), so its own name is free: a
+    link renamed to it takes it.  The rename of a part to the name another
+    part already has by default keeps the rename, as #467 relies on."""
+    pkg, cfg = pkg
+    cfg = yaml.safe_load(yaml.safe_dump(cfg))
+    del cfg["link_names"]["shin_1"]            # shin_1 keeps its own name
+    cfg["link_names"]["thigh_4"] = "shin_1"    # ... which a rename asks for
+    text = _build(pkg, cfg)
+    assert re.search(r'<link name="shin_1">\s*<!-- sw2robot key="thigh_4"',
+                     text)
+    assert re.search(r'<link name="shin_1_2">\s*<!-- sw2robot key="shin_1"',
+                     text)
