@@ -29,6 +29,7 @@ from skrobot.coordinates.math import (
     rpy2homogeneous,
 )
 
+from . import report as _report
 from .geometry import matrix_to_xyz_rpy, transform_to_matrix
 from .inertia import solidworks_solid_volume
 from .state import (
@@ -1436,7 +1437,7 @@ def resolve_ports(comps, ports_cfg, index=None):
                     parent_link = hits[0]
                     others = (f" (also in {', '.join(hits[1:])})"
                               if len(hits) > 1 else "")
-                    print(f"      WARN: port parent '{ref}' names no link; "
+                    _report.note("migration", f"port parent '{ref}' names no link; "
                           f"it is part of the name of link '{parent_link}'"
                           f"{others}, used for now -- write "
                           f"'{parent_link}' (a partial name will stop "
@@ -1662,7 +1663,7 @@ def coordinate_system_ports(graph, comps, joints, anchors, base,
         out.append((by_name[link_owner].link_name, _frame_link_name(cs.name),
                     list(xyz), list(rpy)))
     if skipped:
-        print(f"      WARN: {len(skipped)} coordinate system(s) hang off a "
+        _report.note("cad", f"{len(skipped)} coordinate system(s) hang off a "
               f"component that is not in the model; skipped: "
               + ", ".join(sorted(set(skipped))))
     if mode == "select":
@@ -2280,7 +2281,7 @@ def _merge_width_travel(specs, widths):
                     if n_hi - n_lo > 1e-9:
                         lo, hi = n_lo, n_hi
                     else:
-                        print(f"      WARN: limit mate {s['a']!r} <-> "
+                        _report.note("corrected", f"limit mate {s['a']!r} <-> "
                               f"{s['b']!r} [{s_lo:.3f}, {s_hi:.3f}] does not "
                               f"overlap the width mate travel [{lo:.3f}, "
                               f"{hi:.3f}]; using the width mate")
@@ -2734,7 +2735,7 @@ def classify_edge_auto(rec):
             if out is not None:
                 return out
         except Exception as e:
-            print(f"      WARN: geometric classify failed ({e!r}); "
+            _report.note("inferred", f"geometric classify failed ({e!r}); "
                   f"using mate-type heuristic")
     jt, ax = classify_edge(rec.get("types", []), rec.get("axis"))
     return jt, ax, None
@@ -2898,7 +2899,7 @@ def _attach_limit_joints(comps, adjacency, specs):
             gone = [x for x, got in ((s["a"], a), (s["b"], b)) if got is None]
             if gone and all(any(x == m or m.startswith(x + "/")
                                 for m in names) for x in gone):
-                print(f"      WARN: limit mate {s['a']!r} <-> {s['b']!r} not "
+                _report.note("cad", f"limit mate {s['a']!r} <-> {s['b']!r} not "
                       f"applied: {', '.join(map(repr, gone))} was expanded "
                       f"and this graph.json does not record which part the "
                       f"mate holds -- re-extract to apply it")
@@ -3282,7 +3283,7 @@ def apply_reference_axis_overrides(comps, adjacency, reference_axes,
         print(f"      reference axes: {applied} joint(s) taken from "
               "author-drawn CAD reference axes")
     for msg in notes:
-        print(f"      WARN: {msg}")
+        _report.note("inferred", f"{msg}")
     # an axis nobody claimed is a hint the author left in the CAD: say it is
     # there rather than dropping it silently
     used = {str((e or {}).get("axis") or "").strip()
@@ -3637,7 +3638,7 @@ def apply_declared_joints(comps, adjacency, declared):
         label = dj.name or f"{dj.parent}--{dj.child}"
         missing = [x for x in (dj.parent, dj.child) if x not in names]
         if missing:
-            print(f"      WARN: declared joint {label!r} names "
+            _report.note("cad", f"declared joint {label!r} names "
                   f"{', '.join(map(repr, missing))}, not in the model; skipped")
             continue
         rec = adjacency.setdefault(frozenset((dj.parent, dj.child)),
@@ -3659,7 +3660,7 @@ def apply_declared_joints(comps, adjacency, declared):
             rec.pop("limit_joint", None)
             rec["force_fixed"] = True
             if dj.type != "fixed":
-                print(f"      WARN: declared joint {label!r} is {dj.type}; "
+                _report.note("corrected", f"declared joint {label!r} is {dj.type}; "
                       "URDF has no such joint, so it is exported FIXED")
             rec["declared_note"] = f"{note}: {dj.type}"
         n += 1
@@ -4876,7 +4877,7 @@ def _finalize_tree(comps, adjacency, base, parent_of, edge_info, root_rpy=None,
         axis_for_config = False
         if jtype in ("revolute", "continuous", "prismatic"):
             if info.get("axis") is None:
-                print(f"      WARN: {jtype} {pa.link_name}->{ch.link_name} "
+                _report.note("corrected", f"{jtype} {pa.link_name}->{ch.link_name} "
                       f"has no axis; using fixed")
                 jtype = "fixed"
             else:
@@ -7401,7 +7402,7 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
             parent_link = next((c.link_name for c in comps
                                 if c.name == parent_comp), None)
             if parent_link is None:
-                print(f"      WARN: frame link {fl['link_name']!r} parent "
+                _report.note("cad", f"frame link {fl['link_name']!r} parent "
                       f"{parent_comp!r} is not in the model; skipping")
                 continue
             ports.append(Port(name=safe_name(fl["link_name"]),

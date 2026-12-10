@@ -65,6 +65,7 @@
     'mesh.allLoaded': { en: 'all meshes loaded ✓', ja: 'メッシュをすべて読み込みました ✓' },
     // exclude chip
     'excl.chip': { en: a => `🗑 excluded: ${a.n} ↩`, ja: a => `🗑 除外: ${a.n} ↩` },
+    'build.note': { en: a => `build ${a.kind}: ${a.message}`, ja: a => `ビルドの${a.kind}: ${a.message}` },
     'excl.restoreAll': { en: '(click to restore)', ja: '(クリックで復元)' },
     'excl.popTitle': { en: a => `${a.n} deleted link(s) — ↩ to restore`,
                        ja: a => `削除済み ${a.n} 件 — ↩ で復元` },

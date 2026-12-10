@@ -150,6 +150,14 @@ class VariantSpec:
     drop_joints: list = field(default_factory=list)
 
 
+def _migration_note(message):
+    """A ``FutureWarning`` for a setting in an older form, also recorded in
+    the build report (:mod:`sw2robot.exporter.report`)."""
+    from . import report
+    warnings.warn(message, FutureWarning, stacklevel=3)
+    report.note("migration", message, echo=False)
+
+
 def _where(name, *path):
     return "variants." + ".".join([str(name), *[str(p) for p in path]])
 
@@ -584,20 +592,18 @@ def variant_spec(config, name, graph=None, known_links=()):
     raw = _variants_map(config)
     if name in raw:
         if name == LEGACY_VARIANT_NAME and has_legacy_keys(config):
-            warnings.warn(
+            _migration_note(
                 "joints.yaml: the top-level sub-assembly keys are ignored "
-                f"because variants.{name} is defined", FutureWarning,
-                stacklevel=2)
+                f"because variants.{name} is defined")
         return parse_variant(name, raw[name])
     if name == LEGACY_VARIANT_NAME and has_legacy_keys(config):
         if graph is None:
             raise VariantError(
                 "reading the deprecated sub-assembly keys needs the CAD graph")
         present = [k for k in LEGACY_KEYS if config.get(k) is not None]
-        warnings.warn(
+        _migration_note(
             f"joints.yaml: {', '.join(present)} are deprecated; read as "
-            f"variants.{LEGACY_VARIANT_NAME} (the editor saves that form)",
-            FutureWarning, stacklevel=2)
+            f"variants.{LEGACY_VARIANT_NAME} (the editor saves that form)")
         return parse_variant(name, migrate_legacy(config, graph, known_links))
     known = variant_names(config)
     raise VariantError(f"no variant {name!r} in the joint config; "
@@ -845,9 +851,10 @@ def quiet_normal_model(graph, config=None, meshes_dir=None,
     import contextlib
     import io
 
+    from . import report
     from .model import build_model
 
-    with contextlib.redirect_stdout(io.StringIO()):
+    with contextlib.redirect_stdout(io.StringIO()), report.ignoring():
         return build_model(graph, base_hint=base_hint, config=config,
                            exclude=exclude, meshes_dir=meshes_dir)
 

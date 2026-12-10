@@ -60,6 +60,7 @@ import posixpath
 import numpy as np
 from skrobot.coordinates.math import rpy2homogeneous
 
+from . import report
 from .geometry import matrix_to_xyz_rpy
 from .mirror import reflect_inertial
 from .state import package_path
@@ -619,11 +620,13 @@ def print_limb_report(reports):
               f"(+{r['mass']:.3f} kg): {', '.join(r['names'])}")
         sh = r.get("shared")
         if sh:
-            print(f"        WARN: the copy hangs off the same parent as "
-                  f"'{r['root']}', which joint '{sh['joint']}' drives -- so "
-                  f"that one joint now moves BOTH limbs.  The mount the copy "
-                  f"belongs on is already in the model: set "
-                  f"attach_to: {sh['attach_to']}")
+            report.note(
+                "inferred",
+                f"the copy hangs off the same parent as '{r['root']}', which "
+                f"joint '{sh['joint']}' drives -- so that one joint now moves "
+                f"BOTH limbs.  The mount the copy belongs on is already in "
+                f"the model: set attach_to: {sh['attach_to']}",
+                subject=r["root"], indent="        ")
     if any(not r.get("skip") for r in reports):
         print("        these links have NO CAD behind them -- they are exact "
               "reflections, so anything genuinely asymmetric is not modelled")

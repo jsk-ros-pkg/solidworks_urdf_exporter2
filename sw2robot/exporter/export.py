@@ -727,6 +727,26 @@ def _require_valid_urdf(pkg_dir, urdf_path):
     require_valid_file(urdf_path, _own_pkg_names(pkg_dir))
 
 
+def _reporting(fn):
+    """Run the build ``fn`` collecting its notes, and write them beside the
+    package as the report of the URDF it returns
+    (:mod:`sw2robot.exporter.report`)."""
+    import functools
+
+    from . import report
+
+    @functools.wraps(fn)
+    def wrapper(pkg_dir, *args, **kwargs):
+        with report.collecting() as notes:
+            urdf_path = fn(pkg_dir, *args, **kwargs)
+        path = report.write_report(pkg_dir, urdf_path, notes)
+        if notes:
+            print(f"  Report: {path}")
+        return urdf_path
+    return wrapper
+
+
+@_reporting
 def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
           ros_pkg=False, density=None, ros_version=1, ros_pkg_name=None,
           ros_urdf_name=None, ros_robot_name=None, collision="copy",

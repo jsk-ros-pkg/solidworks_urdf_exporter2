@@ -5279,6 +5279,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 # this map directly instead of compMeta)
                 # mass-only links (final URDF link names, so they match the
                 # viewer's link names directly) from the build sidecar
+                from sw2robot.exporter.report import read_report
                 from sw2robot.exporter.ros_export import _read_mass_only
                 return self._send_json({"links": links,
                                         "excluded": excluded,
@@ -5299,6 +5300,10 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                                         # panel can show "this limb is mirrored"
                                         # and offer to undo it
                                         "mirror_limbs": _read_mirror_limbs(
+                                            cls.pkg_dir, cls.urdf_rel),
+                                        # what the last build inferred or
+                                        # corrected on its own
+                                        "build_report": read_report(
                                             cls.pkg_dir, cls.urdf_rel)})
             if path in ("/api/subassemblies", "/api/canonical_tree",
                         "/api/collapse_preview",

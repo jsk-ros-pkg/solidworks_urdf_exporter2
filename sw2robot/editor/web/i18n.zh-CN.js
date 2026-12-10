@@ -49,6 +49,7 @@
   'mesh.loadFailed': '加载失败',
   'mesh.allLoaded': '所有网格已加载 ✓',
   'excl.chip': a => `🗑 已排除：${a.n} ↩`,
+  'build.note': a => `构建 ${a.kind}：${a.message}`,
   'excl.restoreAll': '（点击恢复）',
   'excl.popTitle': a => `已删除 ${a.n} 个连杆——点击 ↩ 恢复`,
   'excl.restoreAllBtn': '↩ 全部恢复',
