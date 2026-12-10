@@ -50,21 +50,22 @@ def test_no_overrides_is_unchanged(tmp_path):
 
 def test_webserver_yaml_helpers():
     from sw2robot.editor import webserver as w
+    from sw2robot.exporter.names import package_names, rename_inverse
     txt = ("base: foo\njoints:\n  - parent: a\n    child:  b\n"
            "    type:   fixed\n")
     doc = w._parse_doc(txt)
     doc.set_map_entry("link_names", "b", "distal", at="start")
     t2 = doc.text
-    assert w._names_inverse(t2, "link_names") == {"distal": "b"}
+    assert rename_inverse(w._read_cfg(t2), "link_names") == {"distal": "b"}
     # updating the same key replaces, does not duplicate
     doc.set_map_entry("link_names", "b", "distal2", at="start")
     t3 = doc.text
-    assert w._names_inverse(t3, "link_names") == {"distal2": "b"}
+    assert rename_inverse(w._read_cfg(t3), "link_names") == {"distal2": "b"}
     # the root's display name (root_link_name) reverse-maps to the base component
     root_yaml = ("base: rootcomp\nroot_link_name: root_disp\n"
                  "link_names:\n  b: distal2\n"
                  "joints:\n  - parent: a\n    child:  b\n    type: fixed\n")
-    inv = w._link_names_inverse(root_yaml)
+    inv = package_names(root_yaml).link_keys
     assert inv["root_disp"] == "rootcomp"
     assert inv["distal2"] == "b"
     # the new map went on top, the rest of the file is as it was

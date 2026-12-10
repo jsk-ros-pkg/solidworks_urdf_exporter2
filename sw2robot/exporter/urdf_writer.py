@@ -28,15 +28,14 @@ from skrobot.utils.inertia import (
     validate_inertia,
 )
 
+from . import names as _names
 from . import report
 from .collision import collision_xml_lines
 from .geometry import fmt_urdf_vec, matrix_to_xyz_rpy
 from .inertia import link_inertial, scale_to_density, solidworks_solid_volume
 from .model import (
     _up_axis_matrix,
-    canonical_link_overrides,
     safe_name,
-    unique_name,
 )
 from .state import package_path
 
@@ -49,6 +48,10 @@ _PLACEHOLDER_INERTIAL = {
     "mass": 0.1, "com": [0.0, 0.0, 0.0],
     "inertia": (1e-4, 0.0, 0.0, 1e-4, 0.0, 1e-4), "method": "placeholder",
 }
+
+# the forward name maps moved to .names; kept importable from here
+component_output_names = _names.component_output_names
+emitted_link_names = _names.emitted_link_names
 
 
 def _comment_safe(text):
@@ -433,96 +436,6 @@ def _port_xml(port, rn=lambda n: n, link_name=None, joint_name=None):
     ])
 
 
-def _unique_safe(items):
-    """``{key: safe, de-duplicated name}`` of ``(key, raw name)`` items."""
-    used = set()
-    return {key: unique_name(safe_name(raw), used) for key, raw in items}
-
-
-def _component_name_items(components, base_link, root_name, link_overrides):
-    """``[(("comp", link name), raw URDF name)]``, the root link first.
-
-    Parameters
-    ----------
-    components : list of Component
-    base_link : str
-        The root component's link name.
-    root_name : str
-        The name the root link is emitted under.
-    link_overrides : dict
-        The joint config's ``link_names:``.
-
-    Returns
-    -------
-    list of tuple
-    """
-    link_overrides = canonical_link_overrides(components, link_overrides)
-    items = [
-        (("comp", c.link_name),
-         root_name if c.link_name == base_link
-         else link_overrides.get(c.link_name) or c.link_name)
-        for c in components]
-    items.sort(key=lambda item: item[0][1] != base_link)
-    return items
-
-
-def component_output_names(components, base_link, root_name,
-                           link_overrides=None):
-    """``{component link name: URDF link name}`` as :func:`render_urdf`
-    names the components (sanitised, de-duplicated, the root renamed).
-
-    The ports, named after the components, take no name from them, so
-    the components' names do not depend on the ports.
-
-    Parameters
-    ----------
-    components : list of Component
-    base_link : str
-        The root component's link name.
-    root_name : str
-        The name the root link is emitted under.
-    link_overrides : dict, optional
-        The joint config's ``link_names:``.
-
-    Returns
-    -------
-    dict
-    """
-    names = _unique_safe(_component_name_items(
-        components, base_link, root_name, link_overrides or {}))
-    return {key[1]: name for key, name in names.items()}
-
-
-def _name_maps(model, ports, link_overrides, joint_overrides):
-    """The emitted (sanitised, de-duplicated) names of ``model``'s links,
-    joints and ``ports``: ``(links, joints)``, keyed ``("comp", link name)``,
-    ``("joint", joint name)`` and ``("port", index)``."""
-    root_name = getattr(model, "root_link_name", "") or model.base_link
-    comp_name_items = _component_name_items(
-        model.components, model.base_link, root_name, link_overrides)
-    link_names = _unique_safe(
-        comp_name_items
-        + [(("port", i), p.name) for i, p in enumerate(ports)])
-    joint_names = _unique_safe(
-        [(("joint", j.name), joint_overrides.get(j.name, j.name))
-         for j in model.joints]
-        + [(("port", i), p.joint_name or ("dummy_joint" + (
-            p.name[len("dummy_link"):] if p.name.startswith("dummy_link")
-            else "_" + p.name))) for i, p in enumerate(ports)])
-    return link_names, joint_names
-
-
-def emitted_link_names(model, link_overrides=None):
-    """``{component link name or port name: URDF link name}`` as
-    :func:`render_urdf` writes them (no ``world_link``)."""
-    ports = list(getattr(model, "ports", []))
-    links, _joints = _name_maps(model, ports, link_overrides or {}, {})
-    out = {}
-    for key, name in links.items():
-        out[key[1] if key[0] == "comp" else ports[key[1]].name] = name
-    return out
-
-
 def write_urdf(model, urdf_path, **kwargs):
     """Write :func:`render_urdf`'s URDF to ``urdf_path``; return the set of
     emitted mass-only link names (see :func:`render_urdf`)."""
@@ -579,8 +492,8 @@ def render_urdf(model, urdf_path, ros_pkg=None, density=None,
         # the root IS that coordinate system: its output port would be a
         # second link of the same name hanging off the base (a cycle)
         ports = [p for p in ports if p.name != world_link_name]
-    link_names, joint_names = _name_maps(model, ports, link_overrides,
-                                         joint_overrides)
+    link_names, joint_names = _names.emitted_names(
+        model, ports, link_overrides, joint_overrides)
     if emitted_names is not None:
         emitted_names["links"] = {
             key[1]: name for key, name in link_names.items() if key[0] == "comp"}

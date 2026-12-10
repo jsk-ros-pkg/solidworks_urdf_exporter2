@@ -1894,7 +1894,7 @@ def variant_gz_sensors(entries, normal, expanded, plan, model,
         contact sensor whose link has no collision left to report.
     """
     from .linkref import model_index
-    from .urdf_writer import emitted_link_names
+    from .names import emitted_link_names
 
     if not entries:
         return []

@@ -117,12 +117,14 @@ def test_build_model_frame_only_clears_a_mass_override_on_that_link():
     assert c.mass_target is None and c.mass_only is False
 
 
-def test_build_model_frame_only_unmatched_name_is_ignored(capsys):
+def test_build_model_frame_only_unknown_name_stops():
+    import pytest
+
+    from sw2robot.exporter.jointcfg import ConfigError
     from sw2robot.exporter.model import build_model
-    model = build_model(_graph(_states()),
-                        config={"base": "base", "frame_only": ["nope"]})
-    assert all(not c.frame_only for c in model.components)
-    assert "frame_only: 'nope' matched no link" in capsys.readouterr().out
+    with pytest.raises(ConfigError, match="frame_only: 'nope' names no link"):
+        build_model(_graph(_states()),
+                    config={"base": "base", "frame_only": ["nope"]})
 
 
 # --------------------------------------------------- dropped-geometry check

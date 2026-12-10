@@ -83,3 +83,87 @@ def test_a_base_that_is_excluded_says_so(example):
                                           "excludes"):
         build_model(graph, config=_with(config, exclude=["arm_2"],
                                         base="arm_2"))
+
+
+@pytest.mark.parametrize("section, value", [
+    ("masses", {"no_such_link": 0.5}),
+    ("densities", {"no_such_link": 1000.0}),
+    ("colors", {"no_such_link": "#ff0000"}),
+    ("mass_only", ["no_such_link"]),
+    ("frame_only", ["no_such_link"]),
+])
+def test_a_per_link_entry_naming_no_part_stops_the_build(example, section,
+                                                          value):
+    graph, config = example
+    with pytest.raises(ConfigError,
+                       match=f"{section}: 'no_such_link' names no link"):
+        build_model(graph, config=_with(config, **{section: value}))
+
+
+def test_per_link_entries_of_an_excluded_part_go_with_it(example):
+    graph, config = example
+    model = build_model(graph, config=_with(
+        config, exclude=["arm_2"], masses={"arm_2": 0.5},
+        frame_only=["arm_2"]))
+    assert "arm_2" not in {c.link_name for c in model.components}
+
+
+def _mimic_rows(config, master):
+    rows = copy.deepcopy(config["joints"])
+    for row in rows:
+        if row.get("child") == "arm_2":
+            row["mimic"] = {"joint": master, "multiplier": 1.0}
+    return rows
+
+
+@pytest.mark.parametrize("changes, named", [
+    ({"joint_names": {"body_1__no_such_part": "x"}},
+     "joint_names: 'body_1__no_such_part' names no joint"),
+    ({"joint_names": {"no_such_joint": "x"}},
+     "joint_names: 'no_such_joint' names no joint"),
+])
+def test_a_joint_names_entry_naming_no_joint_stops_the_build(example, changes,
+                                                             named):
+    graph, config = example
+    with pytest.raises(ConfigError, match=named):
+        build_model(graph, config=_with(config, **changes))
+
+
+def test_a_mimic_of_no_joint_stops_the_build(example):
+    graph, config = example
+    rows = _mimic_rows(config, "no_such_joint")
+    with pytest.raises(ConfigError,
+                       match="mimic: 'no_such_joint' names no joint"):
+        build_model(graph, config=_with(config, joints=rows))
+
+
+def test_joint_entries_of_an_excluded_part_go_with_it(example):
+    graph, config = example
+    # arm_2 mimics arm_1, whose row stays in the config but whose part this
+    # build excludes: the name and the mimic are settings for a joint this
+    # build does not make, so the mimic is dropped and the build goes on
+    rows = _mimic_rows(config, "body_1__arm_1")
+    model = build_model(graph, config=_with(
+        config, joints=rows, exclude=["arm_1"],
+        joint_names={"body_1__arm_1": "shoulder"}))
+    follower = next(j for j in model.joints if j.child == "arm_2")
+    assert "arm_1" not in {c.link_name for c in model.components}
+    assert follower.mimic is None
+
+
+def test_an_entry_on_a_mirrored_link_that_was_not_made_says_why(example,
+                                                                tmp_path):
+    graph, config = example
+    limb = {"root": "arm_2", "plane": "xz", "prefix": "m_"}
+    build_model(graph, config=_with(config, mirror_limbs=[limb],
+                                    frame_only=["m_arm_2"]),
+                meshes_dir=str(tmp_path))
+    # a mirror_limbs entry the build cannot generate leaves the entries on
+    # its links naming nothing: the stop says why it was not generated
+    with pytest.raises(ConfigError) as e:
+        build_model(graph, config=_with(
+            config, mirror_limbs=[{**limb, "plane": "zz"}],
+            frame_only=["m_arm_2"]), meshes_dir=str(tmp_path))
+    assert "frame_only: 'm_arm_2' names no link" in str(e.value)
+    assert "mirror_limbs 'arm_2' was not generated -- unknown plane 'zz'" in \
+        str(e.value)

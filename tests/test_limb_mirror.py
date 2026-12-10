@@ -627,3 +627,26 @@ def test_the_prefixed_joints_get_their_own_names_too():
     names = [j.name for j in model.joints]
     assert len(names) == len(set(names)), "duplicate joint names in the URDF"
     assert any(n.startswith("mirrored_") for n in names)
+
+
+def test_a_mirrored_link_whose_mesh_cannot_be_reflected_is_reported(tmp_path):
+    """A source mesh that will not load leaves the mirrored link without
+    geometry.  The build goes on (the link's mass and frame are still right),
+    but the build report names the link, so the editor shows it."""
+    from sw2robot.exporter import report
+    from sw2robot.exporter.model import build_model
+    from sw2robot.exporter.state import GraphState
+
+    pkg = tmp_path / "pkg"
+    config = _limb_package(pkg, [("right_arm_0", [0.1, -0.2, 0.3])])
+    (pkg / "meshes" / "servo.glb").write_text("this is not a mesh")
+    graph = GraphState.load(str(pkg / "graph.json"))
+    with report.collecting() as notes:
+        model = build_model(graph, config={**config, "mirror_limbs": [
+            {"root": "right_arm_0", "plane": "xz",
+             "rename": {"right": "left"}}]},
+            meshes_dir=str(pkg / "meshes"))
+    left = next(c for c in model.components if c.link_name == "left_arm_0")
+    assert left.mesh_file is None
+    assert [(n.kind, n.subject) for n in notes
+            if "has no mesh" in n.message] == [("cad", "left_arm_0")]
