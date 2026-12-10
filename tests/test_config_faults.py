@@ -92,6 +92,23 @@ def _sensor_link(cfg, rng):
     return BAD
 
 
+def _contact_without_collision(cfg, rng):
+    """A contact sensor on a link ``frame_only:`` leaves without collision:
+    there is nothing for it to report (skrobot's ROS 2 sensor export refuses
+    it, and so does a variant build)."""
+    # a link with a `collision:` entry is refused as frame_only on its own
+    kept = {str(k) for k in (cfg.get("collision") or {})}
+    rows = [r for r in _rows(cfg) if str(r.get("child")) != str(cfg.get("base"))
+            and str(r.get("child")) not in kept]
+    if not rows:
+        return None
+    link = str(rows[int(rng.integers(len(rows)))]["child"])
+    cfg.setdefault("frame_only", []).append(link)
+    cfg.setdefault("gazebo_sensors", []).append(
+        {"name": "zz_contact", "type": "contact", "link": link})
+    return ("zz_contact",)
+
+
 def _port_parent(cfg, rng):
     cfg.setdefault("ports", []).append({"parent": BAD, "xyz": [0, 0, 0.01]})
     return BAD
@@ -273,6 +290,7 @@ FAULTS = {
     "frame_only entry": _per_link("frame_only"),
     "port parent": _port_parent,
     "sensor link": _sensor_link,
+    "contact sensor without collision": _contact_without_collision,
     "row child": _row_child,
     "row parent": _row_parent,
     "base": _base,

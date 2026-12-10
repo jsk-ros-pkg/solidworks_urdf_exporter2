@@ -831,6 +831,10 @@ def add_sensors(cfg, base, rng, tag):
         name = f"{tag}_sensor{len(sensors)}"
         kind = str(rng.choice(["imu", "contact"]))
         shown = str(names.get(k) or base.links[k].name)
+        if kind == "contact" and not _has_collision(cfg, base, k, shown):
+            # a contact sensor reports its link's collisions; one on a link
+            # left without any stops the build (a fault, not a combination)
+            kind = "imu"
         entry = {"name": name, "type": kind,
                  "link": k if rng.random() < 0.5 else shown}
         pose = None
@@ -847,6 +851,16 @@ def add_sensors(cfg, base, rng, tag):
         sensors.append(entry)
         out.append((name, k, kind, pose))
     return out
+
+
+def _has_collision(cfg, base, key, shown):
+    """Whether link ``key`` keeps a collision under ``cfg``: it has one in
+    ``base`` and ``frame_only:`` / ``mass_only:`` do not name it."""
+    if not base.links[key].collisions:
+        return False
+    named = {str(v) for section in ("frame_only", "mass_only")
+             for v in (cfg.get(section) or [])}
+    return not named & {key, shown, base.links[key].name}
 
 
 def read_sensors(pkg, urdf):
