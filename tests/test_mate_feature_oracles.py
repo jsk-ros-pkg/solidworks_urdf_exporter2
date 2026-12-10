@@ -11,7 +11,13 @@ its feature:
 * ``limited``: a LimitDistance / LimitAngle pair moves ``a`` against ``b``
   by ``q`` along / about the mate's axis over exactly its range;
 * ``contact_hinges``: a hinge whose axis is reported far away gets its
-  joint frame on the plane where its parts meet.
+  joint frame on the plane where its parts meet;
+* ``declared``: a joint stated in graph.json moves its child as stated;
+* ``generate`` again from the joints.yaml its build wrote: the same joints;
+* ``hidden_parts``: hiding parts held rigidly to the base changes nothing
+  about how the visible parts move, and the hidden ones show and weigh
+  nothing;
+* ``wrapped``: a moving branch made a sub-assembly builds the flat robot.
 
 A failure prints the seed, every violation and the assembly.  The default
 run tries ``N_FAST`` seeds per generator; ``-m slow`` tries ``N_SLOW`` more.
@@ -23,11 +29,14 @@ from mate_features import (
     check_limits,
     check_racks,
     check_roundtrip,
+    check_wrapped,
     contact_hinges,
     declared,
     gears,
+    hidden_parts,
     limited,
     rack_pinion,
+    wrapped,
 )
 from mate_graphs import build, check_inertia, check_urdf, generate
 
@@ -52,8 +61,9 @@ def _params(seeds, known):
 def _run(gen, extra, tmp_path, capsys):
     pkg = str(tmp_path / "pkg")
     urdf = build(gen, pkg)
-    out = check_urdf(gen, urdf) + check_inertia(gen, urdf) + extra(gen, urdf,
-                                                                   pkg)
+    hidden = getattr(gen, "hidden", ())
+    out = check_urdf(gen, urdf, hidden=hidden) \
+        + check_inertia(gen, urdf, hidden=hidden) + extra(gen, urdf, pkg)
     capsys.readouterr()
     assert not out, "\n".join([f"{len(out)} violation(s):", *out,
                                gen.describe()])
@@ -230,3 +240,85 @@ def test_build_again_from_its_joints_yaml(seed, tmp_path, capsys):
                          ids=lambda s: f"seed_{s}")
 def test_build_again_from_its_joints_yaml_slow(seed, tmp_path, capsys):
     _run(generate(seed), _roundtrip, tmp_path, capsys)
+
+
+# ----------------------------------------------------------- hidden parts
+# Leave-one-out: the seeds each bug breaks once every other fix is in.
+HIDDEN_SNAP = {
+    59, 156, 178, 186, 203, 211, 243, 269, 278,
+}
+HIDDEN_MIRROR = {
+    3, 7, 10, 19, 21, 25, 27, 32, 33, 34, 44, 45, 46, 55, 63, 67, 68, 74, 75,
+    76, 85, 86, 88, 93, 95, 99, 104, 105, 106, 121, 134, 140, 144, 148, 152,
+    159, 160, 169, 174, 175, 176, 182, 188, 197, 198, 199, 202, 206, 211, 213,
+    215, 220, 225, 230, 235, 240, 243, 246, 247, 252, 259, 262, 263, 265, 266,
+    267, 270, 275, 280, 282, 296, 297,
+}
+# A visible part held only through a hidden part loses its joint: the
+# support walk stops at a part hanging on the hidden one, a moving mate to a
+# dependent part counts as holding, a rigid mount is never kept.
+HIDDEN_SUPPORT = {
+    17, 41, 44, 104, 141, 206, 263, 265, 267,
+}
+HIDDEN_KNOWN = _known({"#485 unsolved-mate snap": HIDDEN_SNAP,
+                       "mirror fallback on a rigid copy": HIDDEN_MIRROR,
+                       "hidden part dropped under a part it holds":
+                       HIDDEN_SUPPORT})
+
+
+@pytest.mark.parametrize("seed", _params(range(N_FAST), HIDDEN_KNOWN),
+                         ids=lambda s: f"seed_{s}")
+def test_hiding_a_rigid_part_keeps_the_motion(seed, tmp_path, capsys):
+    _run(hidden_parts(seed), _nothing, tmp_path, capsys)
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("seed", _params(range(N_FAST, N_FAST + N_SLOW),
+                                         HIDDEN_KNOWN),
+                         ids=lambda s: f"seed_{s}")
+def test_hiding_a_rigid_part_keeps_the_motion_slow(seed, tmp_path, capsys):
+    _run(hidden_parts(seed), _nothing, tmp_path, capsys)
+
+
+# --------------------------------------------------------- sub-assemblies
+WRAP_SNAP = {
+    5, 18, 43, 151, 223,
+}
+WRAP_MIRROR = {
+    4, 6, 9, 10, 14, 18, 22, 29, 36, 38, 39, 40, 50, 56, 57, 61, 64, 65, 66,
+    67, 68, 72, 73, 74, 81, 84, 86, 87, 92, 93, 94, 98, 101, 106, 114, 123,
+    130, 134, 142, 145, 149, 155, 167, 171, 175, 187, 189, 196, 206, 210, 212,
+    213, 215, 217, 219, 223, 225, 229, 231, 233, 234, 240, 242, 243, 252, 269,
+    274, 277, 281, 283, 289, 292,
+}
+WRAP_KNOWN = _known({"#485 unsolved-mate snap": WRAP_SNAP,
+                     "mirror fallback on a rigid copy": WRAP_MIRROR})
+
+
+def _wrap_seeds(seeds):
+    # seeds whose tree has a branch that moves inside (most of them)
+    return [s for s in seeds if wrapped(s)[1] is not None]
+
+
+def _check_wrapped(seed, tmp_path, capsys):
+    flat, gen = wrapped(seed)
+    out = check_wrapped(flat, gen, str(tmp_path / "pkg"))
+    capsys.readouterr()
+    assert not out, "\n".join([f"{len(out)} violation(s):", *out,
+                               f"wrapped: {sorted(gen.inside)}",
+                               flat.describe()])
+
+
+@pytest.mark.parametrize("seed", _params(_wrap_seeds(range(N_FAST)),
+                                         WRAP_KNOWN),
+                         ids=lambda s: f"seed_{s}")
+def test_a_sub_assembly_builds_the_flat_robot(seed, tmp_path, capsys):
+    _check_wrapped(seed, tmp_path, capsys)
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("seed", _params(
+    _wrap_seeds(range(N_FAST, N_FAST + N_SLOW)), WRAP_KNOWN),
+    ids=lambda s: f"seed_{s}")
+def test_a_sub_assembly_builds_the_flat_robot_slow(seed, tmp_path, capsys):
+    _check_wrapped(seed, tmp_path, capsys)

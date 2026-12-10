@@ -587,3 +587,147 @@ def hidden_parts(seed):
     gen.graph.hidden = sorted(hidden)
     gen.hidden = hidden
     return gen
+
+
+# ---------------------------------------------------------- sub-assemblies
+UNIT = "Unit-1"
+
+
+def wrapped(seed):
+    """A generated tree with one moving branch made a sub-assembly.
+
+    A non-base part P whose branch (P and every part attached below it)
+    holds a hinge or a slide becomes the sub-assembly ``Unit-1``: its
+    internals are stored once in the unit's own frame (P's saved frame,
+    turned and moved by a random amount), P grounded in it; the mate that
+    held P now names ``Unit-1`` with ``Unit-1/P`` as the owner of its side.
+    Expanding it must give the robot the flat assembly gives, each part
+    ``X`` of the branch as ``Unit-1/X``.
+
+    Returns
+    -------
+    tuple
+        ``(flat, wrapped)`` Generated, or ``(flat, None)`` when no branch
+        moves inside.
+    """
+    import copy
+
+    from mate_graphs import distinct_mates, generate, random_rotation
+
+    from sw2robot.exporter.state import ComponentState, SubGraph
+
+    rng = np.random.default_rng(seed + 500009)
+    flat = generate(seed, n_parts=int(rng.integers(4, 9)),
+                    kinds=("revolute", "prismatic", "revolute", "fixed"))
+    children = {}
+    for att in flat.attachments:
+        children.setdefault(att.parent, []).append(att)
+
+    def branch(p):
+        out = {p}
+        for att in children.get(p, []):
+            out |= branch(att.child)
+        return out
+
+    picks = []
+    for att in flat.attachments:
+        names = branch(att.child)
+        if any(a.kind != "fixed" and a.parent in names
+               for a in flat.attachments):
+            picks.append(att.child)
+    if not picks:
+        return flat, None
+    top = str(rng.choice(sorted(picks)))
+    inside = branch(top)
+    worlds = {c.name: np.array(c.world).reshape(4, 4)
+              for c in flat.graph.components}
+    frame = worlds[top] @ random_rotation(rng)
+    frame[:3, 3] += rng.uniform(-0.05, 0.05, 3)
+    inv = np.linalg.inv(frame)
+
+    def local_pt(p):
+        return [float(x) for x in inv[:3, :3] @ np.asarray(p) + inv[:3, 3]]
+
+    def local_dir(d):
+        return [float(x) for x in inv[:3, :3] @ np.asarray(d)]
+
+    graph = copy.deepcopy(flat.graph)
+    sub_comps, top_comps = [], []
+    deep = {}
+    for c in graph.components:
+        if c.name in inside:
+            lc = copy.deepcopy(c)
+            lc.world = [float(x) for x in (inv @ worlds[c.name]).flatten()]
+            lc.fixed = c.name == top
+            sub_comps.append(lc)
+            deep[f"{UNIT}/{c.name}"] = list(c.world)
+        else:
+            top_comps.append(c)
+    top_comps.append(ComponentState(
+        name=UNIT, link_name=UNIT.replace("-", "_"),
+        part_path="C:/cad/Unit.SLDASM", is_subassembly=True,
+        world=[float(x) for x in frame.flatten()]))
+    sub_edges, top_edges = [], []
+    for e in graph.edges:
+        if e.a in inside and e.b in inside:
+            le = copy.deepcopy(e)
+            for m in distinct_mates(le):
+                m.points = [local_pt(p) for p in m.points]
+                m.dirs = [local_dir(d) for d in m.dirs]
+            if le.axis_point is not None:
+                le.axis_point = local_pt(le.axis_point)
+                le.axis_dir = local_dir(le.axis_dir)
+            sub_edges.append(le)
+        elif e.a in inside or e.b in inside:
+            for m in distinct_mates(e):
+                m.owners = [f"{UNIT}/{o}" if o in inside else o
+                            for o in m.owners]
+            e.a = UNIT if e.a in inside else e.a
+            e.b = UNIT if e.b in inside else e.b
+            top_edges.append(e)
+        else:
+            top_edges.append(e)
+    graph.components = top_comps
+    graph.edges = top_edges
+    graph.subassemblies = {"C:/cad/Unit.SLDASM": SubGraph(
+        components=sub_comps, edges=sub_edges, ground=[top])}
+    graph.deep_worlds = deep
+    gen = Generated(graph, flat.types, flat.attachments, seed)
+    gen.inside = inside
+    return flat, gen
+
+
+def flat_view(flat, gen):
+    """``flat`` with each wrapped part's link key the expanded build gives it
+    (``Unit_1__<link>``), so the flat oracles read the wrapped build."""
+    import copy
+
+    view = copy.deepcopy(flat)
+    unit = UNIT.replace("-", "_")
+    for c in view.graph.components:
+        if c.name in gen.inside:
+            c.link_name = f"{unit}__{c.link_name}"
+    return view
+
+
+def check_wrapped(flat, gen, pkg_dir, urdf_flat=None):
+    """The wrapped assembly builds the flat one's robot.
+
+    Every flat oracle holds on the expanded build (zero pose, joint kinds
+    and axes, mates at any joint values, inertia), and its joints match the
+    flat build's (parent, type, world axis, hinge line, limits).
+    """
+    import os
+
+    from mate_graphs import build, check_inertia, check_urdf, kinematics, kinematics_gap
+
+    urdf = build(gen, pkg_dir)
+    view = flat_view(flat, gen)
+    from mate_graphs import anchor
+    anchor(view, urdf)
+    out = check_urdf(view, urdf) + check_inertia(view, urdf)
+    if urdf_flat is None:
+        urdf_flat = build(flat, os.path.join(pkg_dir + "_flat"))
+    out += [f"flat vs wrapped: {x}" for x in kinematics_gap(
+        kinematics(flat, urdf_flat), kinematics(view, urdf))]
+    return out

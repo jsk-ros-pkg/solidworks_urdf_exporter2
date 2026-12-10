@@ -1122,6 +1122,18 @@ def kinematics_gap(a, b, rename=None):
     return out
 
 
+def distinct_mates(edge):
+    """Each mate object of ``edge`` once: :func:`attach` lists every mate
+    twice (as SolidWorks does), as the same object, so changing them in
+    place must visit each once."""
+    seen, out = set(), []
+    for m in edge.mates or []:
+        if id(m) not in seen:
+            seen.add(id(m))
+            out.append(m)
+    return out
+
+
 def _rename_graph(graph, rename):
     import copy
 
@@ -1131,7 +1143,7 @@ def _rename_graph(graph, rename):
         c.name, c.link_name = new, new.replace("-", "_")
     for e in g.edges:
         e.a, e.b = rename.get(e.a, e.a), rename.get(e.b, e.b)
-        for m in e.mates:
+        for m in distinct_mates(e):
             m.owners = [rename.get(o, o) for o in m.owners]
     g.ground = [rename.get(n, n) for n in g.ground]
     g.base = rename.get(g.base, g.base)
@@ -1220,6 +1232,7 @@ def flip_signs(gen, rng):
 
     graph = copy.deepcopy(gen.graph)
     for e in graph.edges:
+        # a mate listed twice is drawn twice: still a fair redraw
         for m in e.mates:
             if m.type == "CONCENTRIC":
                 m.dirs = [[-x for x in d] if rng.random() < 0.5 else d
