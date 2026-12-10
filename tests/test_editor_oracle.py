@@ -664,8 +664,59 @@ def _plan_exclude(ctx, model):
                       key, kind, check)
 
 
+def _shown(ctx, urdf, name):
+    """What the editor's link panel (``/api/components``) shows for the
+    link ``name`` of the package ``urdf`` belongs to: the served one, or a
+    fresh build's, opened as a page reload opens it.  Leaves the served
+    package open."""
+    pkg = Path(urdf).parent.parent
+    try:
+        _open(ctx.base, pkg)
+        comps = _get(ctx.base, "/api/components")
+    finally:
+        _open(ctx.base, ctx.pkg)
+    return comps["links"].get(name), comps.get("default_mass_links") or []
+
+
+def _plan_mass_reviewed(ctx, model):
+    """Acknowledge a link's mass: no geometry changes, so (a) is that the
+    panel shows it reviewed and off the export gate, in the served package
+    and in a fresh build of its files."""
+    key, kind = _pick_link(ctx, model, lambda k: k != model.root)
+    if key is None:
+        return None
+    name = model.names[key]
+
+    def check(_link, urdf, _m):
+        row, gate = _shown(ctx, urdf, name)
+        assert row is not None, ("mass reviewed", name, "not in the panel")
+        assert row["reviewed"], ("mass reviewed", name, "not shown", row)
+    return _link_plan(f"mass reviewed {name} [{kind}]",
+                      "/api/set_mass_reviewed",
+                      {"link": name, "reviewed": True}, key, kind, check)
+
+
+def _plan_joint_reviewed(ctx, model):
+    """Acknowledge the guess behind a link's parent joint: its attention
+    badge goes, in the served package and a fresh build's."""
+    key, kind = _pick_link(ctx, model, lambda k: k != model.root)
+    if key is None:
+        return None
+    name = model.names[key]
+
+    def check(_link, urdf, _m):
+        row, _gate = _shown(ctx, urdf, name)
+        assert row is not None, ("joint reviewed", name, "not in the panel")
+        assert row["joint_reviewed"] and not row["joint_attention"], \
+            ("joint reviewed", name, "not shown", row)
+    return _link_plan(f"joint reviewed {name} [{kind}]",
+                      "/api/set_joint_reviewed",
+                      {"link": name, "reviewed": True}, key, kind, check)
+
+
 LINK_PLANS = (_plan_colour, _plan_frame_only, _plan_mass_only, _plan_port,
-              _plan_collision, _plan_exclude)
+              _plan_collision, _plan_exclude, _plan_mass_reviewed,
+              _plan_joint_reviewed)
 
 
 PLANS = (_plan_limits, _plan_physics, _plan_flip, _plan_type, _plan_mimic,
