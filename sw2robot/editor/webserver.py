@@ -689,6 +689,12 @@ def _um_set_physics(state, items):
     overlay (each null clears its field), mirroring _um_set_limits."""
     from . import core
     applied, missed = [], []
+    # every item first: a refused one must not leave the others half-set
+    for it in items:
+        j = _um_joint_by_child(state, it.get("child"))
+        if j:
+            core.check_joint_physics(
+                state, j, **{k: it.get(k) for k in _PHYS_KEYS})
     for it in items:
         child = it.get("child")
         j = _um_joint_by_child(state, child)

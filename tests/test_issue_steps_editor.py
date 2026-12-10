@@ -173,6 +173,67 @@ def test_issue_483_generated_joint_edit_is_refused_unsaved(quadruped, path,
                                                      1))) != 1
 
 
+# Regression: #484
+def test_issue_484_soft_limits_without_k_velocity_are_refused(quadruped):
+    """Soft limits with k_velocity blank make a <safety_controller> urdfdom
+    rejects: the editor refuses them with the reason and changes nothing;
+    with k_velocity they are saved."""
+    base, pkg = quadruped
+    yml, urdf = pkg / QYAML, pkg / "urdf" / "quadruped.urdf"
+    text, served = yml.read_bytes(), urdf.read_bytes()
+    soft = {"child": "front_right_thigh", "soft_lower_limit": -0.5,
+            "soft_upper_limit": 0.5, "k_position": None, "k_velocity": None}
+    code, resp = _post_json(base, "/api/set_physics", {"physics": [soft]})
+    assert code == 409, resp
+    assert "no k_velocity" in resp["error"]
+    assert (yml.read_bytes(), urdf.read_bytes()) == (text, served)
+
+    code, resp = _post_json(base, "/api/set_physics", {"physics": [
+        {**soft, "k_velocity": 5}]})
+    assert code == 200 and resp["applied"] == ["front_right_thigh"], resp
+    safety = next(j for j in ET.parse(urdf).getroot().findall("joint")
+                  if j.get("name") == "front_right_hip").find(
+                      "safety_controller")
+    assert float(safety.get("k_velocity")) == 5
+
+
+def test_issue_484_build_refuses_soft_limits_without_k_velocity(tmp_path):
+    """A hand-written row with soft limits and no k_velocity stops the build
+    with the row and the reason, instead of writing a URDF urdfdom
+    rejects."""
+    from sw2robot.exporter.export import build
+
+    pkg = tmp_path / "quadruped"
+    shutil.copytree(QUADRUPED, pkg, ignore=shutil.ignore_patterns("cad"))
+    yml = pkg / QYAML
+    text = yml.read_text(encoding="utf-8")
+    row = "    child:  thigh_2\n"
+    assert text.count(row) == 1
+    yml.write_text(text.replace(row, row + "    safety_controller: "
+                                "{soft_lower_limit: -0.5, "
+                                "soft_upper_limit: 0.5}\n"), encoding="utf-8")
+    with pytest.raises(ValueError, match="thigh_2: safety_controller has "
+                       "soft_lower_limit, soft_upper_limit but no "
+                       "k_velocity"):
+        build(str(pkg), config_path=str(yml), check_geometry=False)
+
+
+def test_issue_484_overlay_refuses_soft_limits_without_k_velocity():
+    """URDF-input packages keep physics in an overlay: the same refusal,
+    and nothing set."""
+    from sw2robot.editor import core
+
+    state = core.load_module(str(ROOT / "tests" / "e2e" / "fixtures"
+                                 / "boxbot" / "urdf" / "boxbot.urdf"))
+    joint = core.movable_names(state)[0]
+    with pytest.raises(ValueError, match="no k_velocity"):
+        core.set_joint_physics(state, joint, soft_lower_limit=-0.5)
+    assert getattr(state.edits.get(joint), "soft_lower_limit", None) is None
+    core.set_joint_physics(state, joint, soft_lower_limit=-0.5,
+                           k_velocity=5)
+    assert state.edits[joint].soft_lower_limit == -0.5
+
+
 # Regression: #284
 @pytest.mark.parametrize("before, kept", [
     ("exclude: [rear_left_shin, rear_right_shin]\n",

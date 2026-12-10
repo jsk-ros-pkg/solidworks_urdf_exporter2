@@ -487,14 +487,34 @@ _PHYSICS_FIELDS = (
 )
 
 
+def check_joint_physics(state: RobotCompilerState, joint: str,
+                        **fields) -> None:
+    """Raise ValueError when :func:`set_joint_physics` with ``fields`` would
+    leave ``joint`` a ``<safety_controller>`` without ``k_velocity``."""
+    from sw2robot.exporter.jointcfg import safety_problem
+
+    e = state.edits.get(joint)
+    keys = ("soft_lower_limit", "soft_upper_limit", "k_position",
+            "k_velocity")
+    safety = {k: (fields[k] if k in fields
+                  else getattr(e, k, None) if e is not None else None)
+              for k in keys}
+    message = safety_problem(safety)
+    if message is not None:
+        raise ValueError(f"joint '{joint}': {message}")
+
+
 def set_joint_physics(state: RobotCompilerState, joint: str, **fields) -> None:
     """Set optional URDF joint physics on the overlay -- ``<dynamics>`` (damping,
     friction), ``<safety_controller>`` (soft_lower_limit, soft_upper_limit,
     k_position, k_velocity) and ``<calibration>`` (cal_rising, cal_falling).
 
     Pass a field as ``None`` to clear it (drop that attribute); omit it to leave
-    it unchanged.  Unknown keys are ignored."""
+    it unchanged.  Unknown keys are ignored.  Raises ValueError, changing
+    nothing, when the result is a ``<safety_controller>`` without
+    ``k_velocity``, which URDF does not allow."""
     _require_joint(state, joint)
+    check_joint_physics(state, joint, **fields)
     e = state.edit_for(joint)
     for key, val in fields.items():
         if key not in _PHYSICS_FIELDS:
