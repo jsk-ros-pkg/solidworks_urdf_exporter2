@@ -17,6 +17,7 @@ back with the link's ``<visual>`` origin.
 
 from __future__ import annotations
 
+import itertools
 import os
 import re
 from dataclasses import dataclass, field
@@ -6465,44 +6466,39 @@ def _sw2urdf_merge_directed(sw2_directed, user_directed):
     return ordered + extra, replaced
 
 
-def _hidden_support_path(start, moving_side, hidden, neighbors, held):
-    """Hidden parts linking ``start`` to the part that holds it, or None.
+def _path_to_held(start, allowed, neighbors, held):
+    """The shortest mate chain from ``start`` to a held part, or None.
 
-    Walks breadth-first from ``start`` through hidden parts only, never
-    through ``moving_side``, until it reaches a fixed or grounded part or a
-    visible part other than ``moving_side``.
+    Walks breadth-first from ``start`` through ``allowed`` parts only.
 
     Parameters
     ----------
     start : str
-        The hidden part the joint hangs from.
-    moving_side : str
-        The visible part that moves on ``start``.
-    hidden : set of str
-        Hidden part names.
+        Where the walk starts.
+    allowed : set of str
+        Parts the chain may pass through.
     neighbors : dict
         Part name -> set of part names it shares a mate with.
     held : set of str
-        Fixed or grounded part names.
+        Fixed or grounded part names; the chain ends at an allowed one.
 
     Returns
     -------
     list of str or None
-        The hidden parts on the shortest such chain, ``start`` included, or
-        None when nothing holds ``start``.
+        The parts from ``start`` to the held part, both included, or None
+        when no such chain exists.
     """
     previous = {start: None}
     queue = [start]
     for node in queue:
-        if node in held or (node != start and node not in hidden):
+        if node in held:
             chain = []
             while node is not None:
-                if node in hidden:
-                    chain.append(node)
+                chain.append(node)
                 node = previous[node]
-            return chain
+            return chain[::-1]
         for other in sorted(neighbors.get(node, ())):
-            if other == moving_side or other in previous:
+            if other in previous or other not in allowed:
                 continue
             previous[other] = node
             queue.append(other)
@@ -6512,19 +6508,25 @@ def _hidden_support_path(start, moving_side, hidden, neighbors, held):
 def _hidden_anchors(graph, names, hidden, use_limit_joints, *, strict=False,
                     min_radius=None, hardware=None, fasteners=None,
                     turning=(), weld_fasteners=False):
-    """Hidden parts to keep as frame-only links because a joint hangs on them.
+    """Hidden parts to keep as frame-only links because visible parts hang on
+    them.
 
-    A hidden part H is kept when all of these hold:
+    A hidden part is still in the assembly: SolidWorks solves its mates and
+    only does not draw it.  Dropping it drops its mates, so a visible part
+    held through it -- turning on a hidden pin, sliding in a hidden slot,
+    bolted to a hidden bracket -- comes loose, and the build re-attaches it
+    with a guessed joint.  So every group of visible parts that no longer
+    reaches a fixed or grounded part through visible parts (and the hidden
+    parts already kept) keeps the hidden parts on its shortest mate chain to
+    one, as links without geometry.  Parts that only move on a hidden part do
+    not hold it.
 
-    - H has a moving mate to a visible part V: a limit mate, or a mate edge
-      that classifies as movable the way the build classifies it (strict
-      mode inside sub-assemblies, and fastener welding / bearing evidence);
-    - V is not fixed or grounded, and V has no moving mate (limit mate or
-      movable edge) to another visible part, so without H it would lose its
-      joint;
-    - H is held by the rest: it is fixed or grounded, or a chain of hidden
-      parts (not through V) reaches a fixed or grounded part or another
-      visible part.  The hidden parts on that chain are kept too.
+    One case needs nothing: when no visible part is fixed or grounded and the
+    visible parts form one group that the chain holds rigidly (every edge on
+    it classifies fixed, the way the build classifies it -- strict mode
+    inside sub-assemblies, fastener welding, bearing evidence), that group
+    simply becomes the root.  Every other hidden part is dropped, so
+    assemblies with many hidden parts do not gain empty links.
 
     Parameters
     ----------
@@ -6535,7 +6537,7 @@ def _hidden_anchors(graph, names, hidden, use_limit_joints, *, strict=False,
     hidden : set of str
         Hidden component names at this level.
     use_limit_joints : bool
-        Whether limit mates count as moving mates.
+        Whether limit mates count as mates (moving ones) between their parts.
     strict : bool
         Classify edges in strict mode (sub-assembly internals).
     min_radius : float or None
@@ -6552,7 +6554,8 @@ def _hidden_anchors(graph, names, hidden, use_limit_joints, *, strict=False,
     Returns
     -------
     set of str
-        Hidden part names to keep as frame-only links.
+        Hidden part names to keep as frame-only links.  At a level with no
+        fixed or grounded part nothing holds anything, and none is kept.
     """
     hidden = hidden & names
     if not hidden:
@@ -6577,35 +6580,62 @@ def _hidden_anchors(graph, names, hidden, use_limit_joints, *, strict=False,
         return classify_edge_auto(rec)[0] in _MOVABLE_TYPES
 
     neighbors = {}
+    edges = {}
     moving = set()
+
+    def link(a, b):
+        neighbors.setdefault(a, set()).add(b)
+        neighbors.setdefault(b, set()).add(a)
+
     if use_limit_joints:
         for limit in getattr(graph, "limit_joints", None) or []:
             if limit.a in names and limit.b in names and limit.a != limit.b:
-                moving.add((limit.a, limit.b))
-                moving.add((limit.b, limit.a))
+                link(limit.a, limit.b)
+                moving.add(frozenset((limit.a, limit.b)))
     for edge in graph.edges:
         if edge.a not in names or edge.b not in names or edge.a == edge.b:
             continue
-        neighbors.setdefault(edge.a, set()).add(edge.b)
-        neighbors.setdefault(edge.b, set()).add(edge.a)
-        if (edge.a, edge.b) in moving:
+        # a coupling mate (gear, rack) relates two motions, it holds nothing
+        if edge.types and all(t in _COUPLING_MATES for t in edge.types):
             continue
-        if edge.a in hidden and edge.b in hidden:
-            continue
-        if movable(edge):
-            moving.add((edge.a, edge.b))
-            moving.add((edge.b, edge.a))
+        link(edge.a, edge.b)
+        edges.setdefault(frozenset((edge.a, edge.b)), []).append(edge)
 
-    moves_visibly = {a for a, b in moving if a in visible and b in visible}
+    def rigid(chain):
+        for a, b in itertools.pairwise(chain):
+            key = frozenset((a, b))
+            if key in moving or any(movable(e) for e in edges.get(key, ())):
+                return False
+        return True
+
+    def group(v, shown):
+        seen, todo = {v}, [v]
+        for node in todo:
+            for other in neighbors.get(node, ()):
+                if other in shown and other not in seen:
+                    seen.add(other)
+                    todo.append(other)
+        return seen
+
     anchors = set()
-    for h, v in sorted(moving):
-        if h not in hidden or v not in visible:
-            continue
-        if v in held or v in moves_visibly:
-            continue
-        chain = _hidden_support_path(h, v, hidden, neighbors, held)
-        if chain:
-            anchors.update(chain)
+    changed = True
+    while changed:
+        changed = False
+        shown = visible | anchors
+        loose = [v for v in sorted(visible - held)
+                 if not _path_to_held(v, shown, neighbors, held)]
+        for v in loose:
+            chain = _path_to_held(v, names, neighbors, held)
+            if chain is None:
+                continue
+            if (not visible & held and group(v, shown) >= visible
+                    and rigid(chain)):
+                continue                  # the visible parts become the root
+            new = {n for n in chain if n in hidden} - anchors
+            if new:
+                anchors |= new
+                changed = True
+                break
     return anchors
 
 

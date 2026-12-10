@@ -188,3 +188,92 @@ def test_hidden_slot_held_through_a_hidden_fixed_rail_keeps_the_slider():
     assert j.jtype == "prismatic"
     for name in ("slot", "rail"):
         _assert_frame_only(next(c for c in model.components if c.name == name))
+
+
+def _hinge(a, b, p):
+    return _edge(a, b, dup(conc(p, Z), coinc_planes(p, Z)))
+
+
+def _slide_x(a, b, p):
+    # two face pairs leave only travel along x
+    return _edge(a, b, dup(coinc_planes(p, Z), coinc_planes(p, [0.0, 1.0, 0.0])))
+
+
+def _joint_of(model, child):
+    return next(j for j in model.joints if j.child == child)
+
+
+def test_hidden_axle_keeps_the_hinge_of_an_arm_that_carries_a_slider():
+    # the arm turns on a hidden axle bolted to the base and carries a cart;
+    # the cart moving on the arm does not hold the arm, so the axle stays
+    base = _xcomp("base", "base")
+    base.fixed = True
+    axle = _xcomp("axle", "axle", xyz=(0.05, 0, 0))
+    arm = _xcomp("arm", "arm", xyz=(0.05, 0, 0.02))
+    cart = _xcomp("cart", "cart", xyz=(0.1, 0, 0.03))
+    g = GraphState(robot_name="t", source_assembly="t.SLDASM",
+                   components=[base, axle, arm, cart],
+                   edges=[_bolted("base", "axle", 0.05),
+                          _hinge("axle", "arm", [0.05, 0, 0.02]),
+                          _slide_x("arm", "cart", [0.1, 0, 0.03])],
+                   ground=["base"], base="base", hidden=["axle"])
+    model = build_model(g)
+    assert _joint_of(model, "arm").jtype == "revolute"
+    assert _joint_of(model, "cart").jtype == "prismatic"
+    assert _joint_of(model, "cart").parent == "arm"
+    _assert_frame_only(next(c for c in model.components if c.name == "axle"))
+
+
+def test_a_part_hanging_on_the_hidden_part_does_not_hold_it():
+    # base -bolted- hidden rail -bolted- hidden axle; an arm turns and a cart
+    # slides on the axle.  Neither holds the axle, so the rail that does is
+    # kept too.  (The cart sits nearest the base: re-attached by a guess, it
+    # was welded there and the axle slid on it, carrying the arm.)
+    base = _xcomp("base", "base")
+    base.fixed = True
+    rail = _xcomp("rail", "rail", xyz=(0.05, 0, 0))
+    axle = _xcomp("axle", "axle", xyz=(0.05, 0, 0.01))
+    arm = _xcomp("arm", "arm", xyz=(0.05, 0, 0.02))
+    cart = _xcomp("cart", "cart", xyz=(0.001, 0, 0.0))
+    g = GraphState(robot_name="t", source_assembly="t.SLDASM",
+                   components=[base, rail, axle, arm, cart],
+                   edges=[_bolted("base", "rail", 0.05),
+                          _edge("rail", "axle", dup(
+                              conc([0.06, 0, 0.01], Z), conc([0.04, 0, 0.01], Z),
+                              coinc_planes([0.05, 0, 0.01], Z))),
+                          _hinge("axle", "arm", [0.05, 0, 0.02]),
+                          _slide_x("axle", "cart", [0.001, 0, 0.0])],
+                   ground=["base"], base="base", hidden=["rail", "axle"])
+    model = build_model(g)
+    rows = {(j.parent, j.child, j.jtype) for j in model.joints}
+    assert rows == {("base", "rail", "fixed"), ("rail", "axle", "fixed"),
+                    ("axle", "arm", "revolute"), ("axle", "cart", "prismatic")}
+    for name in ("rail", "axle"):
+        _assert_frame_only(next(c for c in model.components if c.name == name))
+
+
+def test_a_part_bolted_to_a_hidden_bracket_moves_with_it():
+    # a block bolted to a hidden bracket on a hinged arm: the bracket is all
+    # that holds the block, so it stays (frame-only) and the block turns with
+    # the arm instead of being welded to the base as a mate-less island
+    base = _xcomp("base", "base")
+    base.fixed = True
+    arm = _xcomp("arm", "arm", xyz=(0, 0, 0.02))
+    bracket = _xcomp("bracket", "bracket", xyz=(0.05, 0, 0.03))
+    block = _xcomp("block", "block", xyz=(0.05, 0, 0.04))
+    g = GraphState(robot_name="t", source_assembly="t.SLDASM",
+                   components=[base, arm, bracket, block],
+                   edges=[_hinge("base", "arm", [0, 0, 0.02]),
+                          _edge("arm", "bracket", dup(
+                              conc([0.06, 0, 0.03], Z), conc([0.04, 0, 0.03], Z),
+                              coinc_planes([0.05, 0, 0.03], Z))),
+                          _edge("bracket", "block", dup(
+                              conc([0.06, 0, 0.04], Z), conc([0.04, 0, 0.04], Z),
+                              coinc_planes([0.05, 0, 0.04], Z)))],
+                   ground=["base"], base="base", hidden=["bracket"])
+    model = build_model(g)
+    rows = {(j.parent, j.child, j.jtype) for j in model.joints}
+    assert rows == {("base", "arm", "revolute"), ("arm", "bracket", "fixed"),
+                    ("bracket", "block", "fixed")}
+    _assert_frame_only(next(c for c in model.components
+                            if c.name == "bracket"))
