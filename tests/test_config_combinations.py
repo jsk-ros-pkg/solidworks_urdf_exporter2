@@ -36,6 +36,10 @@ as well.  The checks hold for every combination:
   editor's ``f`` does -- only turns the sign: at ``-q`` every part is where
   it was at ``q`` (model._finalize_tree comment on flip_axis), and the
   limits become ``(-upper, -lower)``.
+* Another ``base:`` with the same rows (some rows now point the other
+  way) keeps every part where it was relative to the others -- in the world
+  frame, with a ``world_link:`` -- at the same joint motion, and keeps the
+  joints' names (#469) and the links' (but for the roots).
 * Every build passes urdfdom's ``check_urdf``, when installed.
 
 A failure prints the example, the seed, the smallest set of features that
@@ -498,6 +502,93 @@ def test_flip_turns_only_the_sign(example, seed):
 
     _check("flip_axis with its limits and mimic rewritten moved more than "
            "the joint's sign", example, seed, features, problems_of)
+
+
+def _pair(urdf, k):
+    return frozenset((urdf.joints[k].parent, k))
+
+
+def _reroot_values(a, b, q):
+    """``q`` of ``a`` as values of ``b``'s joints, joint by joint (a joint
+    is the pair of links it connects): the same motion, so the sign follows
+    the world axes, and turns once more for a joint now written the other
+    way round (the parent moves by ``-q`` about the line the child moved
+    about)."""
+    Ta, Tb = G.poses(a), G.poses(b)
+    by_pair = {_pair(b, k): k for k in b.joints}
+    out = {}
+    for k, v in q.items():
+        kb = by_pair.get(_pair(a, k))
+        if kb is None:
+            continue
+        wa = Ta[k][:3, :3] @ np.asarray(a.joints[k].axis, float)
+        wb = Tb[kb][:3, :3] @ np.asarray(b.joints[kb].axis, float)
+        sign = 1.0 if float(wa @ wb) > 0 else -1.0
+        if kb != k:                     # the row now points the other way
+            sign = -sign
+        out[kb] = sign * v
+    return out
+
+
+def test_another_base_keeps_the_robot(example, seed):
+    pkg = example.pkg
+    features, rng = _features(seed, ("rename", "mimic", "settings", "world"))
+
+    def problems_of(gen):
+        a, urdf_a = _build(pkg, gen.cfg, name="a")
+        candidates = sorted(k for k in a.links if k != a.root
+                            and not k.startswith("<"))
+        pick = np.random.default_rng([seed, 11])
+        new_base = candidates[int(pick.integers(len(candidates)))]
+        b_cfg = copy.deepcopy(gen.cfg)
+        b_cfg["base"] = new_base
+        b, urdf_b = _build(pkg, b_cfg, name="b")
+        out = _check_urdf(urdf_b)
+        ref = next(k for k in a.links if not k.startswith("<"))
+        # a top-assembly CAD coordinate system's frame link hangs off
+        # whichever link is the root, so those joints are left out
+        pairs_a = {_pair(a, k) for k in a.joints if not k.startswith("<")}
+        pairs_b = {_pair(b, k) for k in b.joints if not k.startswith("<")}
+        if pairs_a != pairs_b:
+            out.append(f"base {new_base!r} joins other pairs of links: "
+                       f"{sorted(map(sorted, pairs_a ^ pairs_b))[:4]}")
+            return out
+        # the joints keep their names (#469); the links theirs, but for the
+        # two roots (root_link_name names whichever link is the root)
+        roots = {a.root, b.root, gen.cfg.get("base"), new_base}
+        out += [f"link {k!r} is named {b.links[k].name!r} on base "
+                f"{new_base!r}, {a.links[k].name!r} before"
+                for k in a.links if k in b.links and k not in roots
+                and a.links[k].name != b.links[k].name]
+        by_pair = {_pair(b, k): b.joints[k] for k in b.joints}
+        out += [f"joint {j.name!r} is named {by_pair[_pair(a, k)].name!r} "
+                f"on base {new_base!r}"
+                for k, j in a.joints.items() if not k.startswith("<")
+                and by_pair[_pair(a, k)].name != j.name]
+        for trial in range(3):
+            q = G.random_q(a, pick) if trial else {}
+            qb = _reroot_values(a, b, q)
+            pa, pb = G.placements(a, q), G.placements(b, qb)
+            if gen.world is None:       # the robot as seen from one part
+                ra = np.linalg.inv(pa[ref]["visuals"][0] if pa[ref]["visuals"]
+                                   else G.poses(a, q)[ref])
+                rb = np.linalg.inv(pb[ref]["visuals"][0] if pb[ref]["visuals"]
+                                   else G.poses(b, qb)[ref])
+            else:                       # the world root stays at the CAD's
+                ra = rb = np.eye(4)
+            for k in pa:
+                for what in ("visuals", "collisions"):
+                    for i, (s, d) in enumerate(zip(pa[k][what],
+                                                   pb[k][what])):
+                        if not np.allclose(rb @ d, ra @ s, atol=ATOL):
+                            out.append(f"q={q}: on base {new_base!r}, "
+                                       f"{what}[{i}] of {k!r} moved")
+            if out:
+                break
+        return out
+
+    _check("another base: moved parts or renamed joints", example, seed,
+           features, problems_of)
 
 
 def _check_urdf(urdf):
