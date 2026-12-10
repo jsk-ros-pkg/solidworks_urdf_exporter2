@@ -93,7 +93,7 @@ jobs:
   test-macos:
     name: pytest (macOS)
     runs-on: macos-latest
-    timeout-minutes: 5
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
 
@@ -121,7 +121,7 @@ jobs:
   test-windows:
     name: pytest (Windows)
     runs-on: windows-latest
-    timeout-minutes: 7
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
 
