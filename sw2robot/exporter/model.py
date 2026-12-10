@@ -928,6 +928,10 @@ class Joint:
     # so the joint value keeps its motion without converting the row; see
     # JointsDoc.reverse_row
     axis_follows_child: bool = False
+    # a row the build read the other way round to reach the base
+    # (_rows_toward_base) with its axis kept: the joint value is the row's
+    # turned to -q, and its range and mimic were converted for that
+    sense_reversed: bool = False
     # the position in the config's joints: list of the row this joint was
     # built from; None for a joint no row made
     row: int | None = None
@@ -4183,6 +4187,101 @@ def _same_axis(a, b, jtype):
     return float(np.linalg.norm(np.cross(off, da))) < 1e-6
 
 
+def _rows_toward_base(directed, base):
+    """``directed`` with the rows from ``base`` up to their root turned
+    around, so the base is the root of the tree they make.
+
+    The rows define the tree from the root they were written for; a base
+    chosen otherwise (``base:`` edited by hand, ``build --base``) is the
+    child of a row.  Each row on the path from it up is read the other way
+    round -- what the editor's make-root writes into the file
+    (JointsDoc.reverse_row) -- instead of being dropped, which fixed the
+    part above the base to it and lost the joint.
+
+    Parameters
+    ----------
+    directed : list of dict
+        :func:`resolve_directed`'s rows (component names).
+    base : str
+        The base component's name.
+
+    Returns
+    -------
+    list of dict
+        The rows; a turned one is a copy with ``parent`` / ``child``
+        swapped and ``reversed: True``.
+    """
+    parent_row = {}
+    for i, d in enumerate(directed):
+        parent_row[d["child"]] = i          # the loop keeps the last row too
+    path, node, seen = [], base, {base}
+    while node in parent_row:
+        i = parent_row[node]
+        path.append(i)
+        node = directed[i]["parent"]
+        if node in seen:                    # a cycle: reported by the caller
+            break
+        seen.add(node)
+    if not path:
+        return directed
+    out = list(directed)
+    for i in path:
+        d = dict(directed[i])
+        d["parent"], d["child"] = d["child"], d["parent"]
+        d["reversed"] = True
+        out[i] = d
+    return out
+
+
+def _negated_mimic(mimic, follower):
+    """``mimic`` for a joint value turned to ``-q``, as
+    JointsDoc.reverse_sense rewrites it.
+
+    Parameters
+    ----------
+    mimic : dict or None
+        A row's ``mimic:`` (``multiplier`` / ``offset`` / ``poly``, highest
+        power first).
+    follower : bool
+        Whether the master's value turned (``q_f = f(-q_m)``: the
+        multiplier and the odd powers change sign) rather than the joint's
+        own (``-q_f = f(q_m)``: every term does).
+
+    Returns
+    -------
+    dict or None
+        A new dict; anything else is returned as given.
+    """
+    if not isinstance(mimic, dict):
+        return mimic
+    out = dict(mimic)
+    for k in ("multiplier", "offset"):
+        if out.get(k) is not None and (k == "multiplier" or not follower):
+            out[k] = -out[k]
+    poly = out.get("poly")
+    if isinstance(poly, list):
+        n = len(poly)
+        out["poly"] = [-c if not follower or (n - 1 - i) % 2 else c
+                       for i, c in enumerate(poly)]
+    return out
+
+
+def _resign_reversed_followers(joints):
+    """Convert each mimic of a joint whose value turned to ``-q`` (a row
+    :func:`_rows_toward_base` read the other way round) for that.
+
+    Parameters
+    ----------
+    joints : list of Joint
+        The model's joints, their ``mimic`` resolved to the master's id
+        (:func:`resolve_mimic_masters`); a converted ``mimic`` is replaced.
+    """
+    turned = {j.name for j in joints if j.sense_reversed}
+    for j in joints:
+        if j.mimic and str(j.mimic.get("joint")) in turned:
+            j.mimic = _negated_mimic(j.mimic, follower=True)
+
+
 def _config_parent_map(comps, adjacency, base, directed):
     """Build parent_of + edge_info from an explicit directed joint list.
 
@@ -4194,10 +4293,14 @@ def _config_parent_map(comps, adjacency, base, directed):
     by_name = {c.name: c for c in comps}
     parent_of = {}
     edge_info = {}
+    directed = _rows_toward_base(directed, base.name)
     for d in directed:
         child, parent = d["child"], d["parent"]
         if child not in names or parent not in names or child == base.name:
             continue
+        # a row turned around to reach the base (_rows_toward_base): its
+        # child as written, through whose origin a default axis runs
+        row_child = parent if d.get("reversed") else child
         if child in _parent_chain(parent_of, parent):
             # two entries that resolve to opposite directions between the
             # same components -- e.g. both ends of a sub-assembly kept whole
@@ -4213,7 +4316,7 @@ def _config_parent_map(comps, adjacency, base, directed):
         if d.get("axis_dir"):
             # explicit direction wins; a point is optional (default: child origin)
             pt = (np.asarray(d["axis_point"], float) if d.get("axis_point")
-                  else by_name[child].world[:3, 3].copy())
+                  else by_name[row_child].world[:3, 3].copy())
             ax = (pt, np.asarray(d["axis_dir"], float))
         else:
             ax = _row_axis(rec, jtype, by_name[child], by_name[parent])
@@ -4221,6 +4324,17 @@ def _config_parent_map(comps, adjacency, base, directed):
                              and jtype == lj["type"] and lj.get("ref"))
         parent_of[child] = parent
         lo = d.get("lower"); up = d.get("upper")
+        mimic = d.get("mimic")
+        # turned around with the axis kept, the same motion is at -q: the
+        # row's values are converted as the editor's make-root converts
+        # them in the file (JointsDoc.reverse_sense; the followers' mimic
+        # in _resign_reversed_followers), unless the axis turns with the
+        # ends (a limit mate's, oriented for the child)
+        sense_reversed = bool(d.get("reversed") and not follows_child)
+        if sense_reversed:
+            lo, up = (None if up is None else -up,
+                      None if lo is None else -lo)
+            mimic = _negated_mimic(mimic, follower=False)
         if lj and jtype == lj["type"]:        # oriented limit-mate travel
             _, olo, ohi = _oriented_limit(lj, by_name[child], by_name[parent])
             lo = olo if lo is None else lo
@@ -4240,8 +4354,16 @@ def _config_parent_map(comps, adjacency, base, directed):
             if inferred and inferred != jtype:
                 note = ((note + "; ") if note else "") + \
                     f"config sets {jtype} (inference said {inferred})"
+        name = d.get("name")
+        if not name and d.get("reversed"):
+            # the joint keeps the id its row spells, as when the editor
+            # turns a row around (JointsDoc.reverse_row pins it), so
+            # joint_names:, a mimic of it and the URDF name stay with it
+            # (turned around: the row's parent is this edge's child)
+            name = f"{by_name[child].link_name}__{by_name[parent].link_name}"
         edge_info[(child, parent)] = {
-            "name": d.get("name"),
+            "name": name,
+            "reversed": bool(d.get("reversed")),
             "type": jtype, "axis": ax, "note": note,
             "axis_follows_child": follows_child,
             "row": d.get("row"),
@@ -4252,7 +4374,8 @@ def _config_parent_map(comps, adjacency, base, directed):
                              or d.get("upper") is not None),
             "lower": -3.141592 if lo is None else lo,
             "upper": 3.141592 if up is None else up,
-            "mimic": d.get("mimic"),
+            "mimic": mimic,
+            "sense_reversed": sense_reversed,
             "effort": d.get("effort"), "velocity": d.get("velocity"),
             "dynamics": d.get("dynamics"), "safety": d.get("safety"),
             "calibration": d.get("calibration")}
@@ -4276,7 +4399,9 @@ def _config_parent_map(comps, adjacency, base, directed):
             cp = by_name[child].part_path
             if cp and cp in axed_parts:
                 continue                      # ambiguous mirror twin -- leave it
-            info["axis"] = (by_name[child].world[:3, 3].copy(),
+            # through the child the row names (turned around: the parent)
+            at = by_name[parent if info.get("reversed") else child]
+            info["axis"] = (at.world[:3, 3].copy(),
                             np.array([0.0, 0.0, 1.0]))
             print(f"      note: {parent}->{child} {info['type']}: no CAD axis, "
                   f"defaulting to world +Z (set axis_dir to change)")
@@ -4665,6 +4790,7 @@ def _finalize_tree(comps, adjacency, base, parent_of, edge_info, root_rpy=None,
             mate_types=rec.get("types", []), mimic=info.get("mimic"),
             sw_axis_point=sw_pt, sw_axis_dir=sw_dir,
             axis_follows_child=bool(info.get("axis_follows_child")),
+            sense_reversed=bool(info.get("sense_reversed")),
             row=info.get("row"),
             axis_for_config=axis_for_config,
             config_axis_point=([round(float(x), 9)
@@ -7313,4 +7439,5 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
     model.joint_names = jindex.resolve_map(joint_names, "joint_names",
                                            keep_unknown=True)
     resolve_mimic_masters(model.joints, joint_names, index=jindex)
+    _resign_reversed_followers(model.joints)
     return model
