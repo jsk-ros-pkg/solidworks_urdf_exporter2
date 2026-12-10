@@ -2550,6 +2550,10 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
                       PACKAGE_XML.format(name=pkg, email=email).encode("utf-8")))
         files.append((f"{pkg}/CMakeLists.txt",
                       CMAKELISTS.format(name=pkg).encode("utf-8")))
+    # nothing leaves as a package that ROS would refuse to load or that names
+    # a mesh the package does not ship
+    from .output_gate import require_valid_files
+    require_valid_files(files)
     return files
 
 

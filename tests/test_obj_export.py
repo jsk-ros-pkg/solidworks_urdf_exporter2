@@ -35,9 +35,13 @@ def _write_stl_pkg(tmp_path, robot, sources):
         links.append(
             f'  <link name="{link}"><visual><geometry>'
             f'<mesh filename="../{rel}"/></geometry></visual></link>\n')
+    names = list(sources)
+    joints = "".join(                   # one tree, as every exported URDF is
+        f'  <joint name="{child}_joint" type="fixed"><parent link="{names[0]}"/>'
+        f'<child link="{child}"/></joint>\n' for child in names[1:])
     (tmp_path / "urdf" / f"{robot}.urdf").write_text(
         f'<?xml version="1.0"?>\n<robot name="{robot}">\n{"".join(links)}'
-        '</robot>\n', encoding="utf-8")
+        f'{joints}</robot>\n', encoding="utf-8")
     return str(tmp_path)
 
 

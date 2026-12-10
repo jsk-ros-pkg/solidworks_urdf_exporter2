@@ -1,0 +1,88 @@
+"""The output gate: no URDF leaves a build, a variant or an export that ROS
+would refuse or that names a mesh the output does not contain."""
+import os
+import shutil
+
+import pytest
+
+from sw2robot.exporter import output_gate
+from sw2robot.exporter.output_gate import OutputInvalid
+
+EXAMPLES = os.path.join(os.path.dirname(os.path.dirname(
+    os.path.abspath(__file__))), "examples")
+
+_LINK = ('<link name="{name}"><visual><geometry>'
+         '<mesh filename="{ref}"/></geometry></visual></link>')
+
+
+def _urdf(ref, joint='<joint name="j" type="fixed"><parent link="a"/>'
+                     '<child link="b"/></joint>'):
+    return ('<robot name="r">' + _LINK.format(name="a", ref=ref)
+            + '<link name="b"/>' + joint + '</robot>')
+
+
+def test_a_package_member_resolves():
+    files = [("p/urdf/r.urdf", _urdf("package://p/meshes/a.dae").encode()),
+             ("p/meshes/a.dae", b"")]
+    output_gate.require_valid_files(files)
+
+
+def test_a_missing_package_member_is_named():
+    files = [("p/urdf/r.urdf", _urdf("package://p/meshes/a.dae").encode())]
+    with pytest.raises(OutputInvalid) as e:
+        output_gate.require_valid_files(files)
+    assert "Link 'a' mesh 'package://p/meshes/a.dae'" in str(e.value)
+
+
+def test_a_relative_reference_resolves_from_the_urdf_folder():
+    files = [("p/urdf/r.urdf", _urdf("../meshes/a.glb").encode()),
+             ("p/meshes/a.glb", b"")]
+    output_gate.require_valid_files(files)
+    with pytest.raises(OutputInvalid):
+        output_gate.require_valid_files(files[:1])
+
+
+def test_another_package_is_not_checked():
+    files = [("p/urdf/r.urdf", _urdf("package://other/meshes/a.dae").encode())]
+    output_gate.require_valid_files(files)
+
+
+def test_what_ros_refuses_is_named():
+    joint = ('<joint name="j" type="revolute"><parent link="a"/>'
+             '<child link="b"/><axis xyz="0 0 1"/></joint>')
+    files = [("p/urdf/r.urdf", _urdf("package://p/m.dae", joint).encode()),
+             ("p/m.dae", b"")]
+    with pytest.raises(OutputInvalid) as e:
+        output_gate.require_valid_files(files)
+    assert "is revolute but has no <limit>" in str(e.value)
+
+
+def test_a_mimic_of_a_missing_joint_is_named():
+    joint = ('<joint name="j" type="continuous"><parent link="a"/>'
+             '<child link="b"/><axis xyz="0 0 1"/><mimic joint="gone"/>'
+             '</joint>')
+    problems = output_gate.structure_problems(_urdf("x.dae", joint))
+    assert any("mimics non-existent joint 'gone'" in p for p in problems)
+
+
+def test_a_build_with_a_missing_mesh_stops(tmp_path):
+    """A part's mesh missing from the package used to give a URDF that names
+    it and a successful build."""
+    from sw2robot.exporter.export import build
+    pkg = tmp_path / "hook_robot"
+    shutil.copytree(os.path.join(EXAMPLES, "hook_robot"), pkg)
+    os.remove(pkg / "meshes" / "hook_1.3dxml")
+    with pytest.raises(OutputInvalid) as e:
+        build(str(pkg), config_path=str(pkg / "hook_robot.joints.yaml"),
+              check_geometry=False)
+    assert "mesh '../meshes/hook_1.3dxml' is not in the output" \
+        in str(e.value)
+
+
+def test_a_built_example_passes(tmp_path):
+    from sw2robot.exporter.export import build
+    pkg = tmp_path / "hook_robot"
+    shutil.copytree(os.path.join(EXAMPLES, "hook_robot"), pkg)
+    urdf = build(str(pkg), config_path=str(pkg / "hook_robot.joints.yaml"),
+                 check_geometry=False, ros_pkg=True, ros_version=2)
+    output_gate.require_valid_file(urdf)

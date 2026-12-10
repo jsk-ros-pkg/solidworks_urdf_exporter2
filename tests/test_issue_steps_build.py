@@ -270,10 +270,27 @@ def test_issue_413_horn_first_modules_keep_every_servo_joint(tmp_path, pin):
 
 
 # ---------------------------------------------------------------------- #400
+def _touch_meshes(pkg, node):
+    """Create an empty file for every ``mesh_file`` in the graph ``node``, so
+    a graph-only fixture builds a package whose mesh references resolve."""
+    if isinstance(node, dict):
+        for key, value in node.items():
+            if key == "mesh_file" and isinstance(value, str) and value:
+                path = pkg.joinpath(*re.split(r"[\\/]", value))
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.touch()
+            else:
+                _touch_meshes(pkg, value)
+    elif isinstance(node, list):
+        for value in node:
+            _touch_meshes(pkg, value)
+
+
 def test_issue_400_folded_leg_has_the_kept_legs_inertia(tmp_path, capsys):
     pkg = tmp_path / "sts"
     pkg.mkdir()
     shutil.copy(STS_GRAPH, pkg / "graph.json")
+    _touch_meshes(pkg, json.loads(STS_GRAPH.read_text(encoding="utf-8")))
     config = pkg / "sts.joints.yaml"
     config.write_text(
         "no_expand: [leg_left-1]\n"
