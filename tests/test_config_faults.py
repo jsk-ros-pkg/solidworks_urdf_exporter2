@@ -84,6 +84,13 @@ def _per_link(section):
     return apply
 
 
+def _sensor_link(cfg, rng):
+    cfg.setdefault("gazebo_sensors", []).append(
+        {"name": "zz_sensor", "type": str(rng.choice(["imu", "contact"])),
+         "link": BAD})
+    return BAD
+
+
 def _port_parent(cfg, rng):
     cfg.setdefault("ports", []).append({"parent": BAD, "xyz": [0, 0, 0.01]})
     return BAD
@@ -264,6 +271,7 @@ FAULTS = {
     "densities key": _per_link("densities"),
     "frame_only entry": _per_link("frame_only"),
     "port parent": _port_parent,
+    "sensor link": _sensor_link,
     "row child": _row_child,
     "row parent": _row_parent,
     "base": _base,
@@ -316,7 +324,8 @@ def _outcome(pkg, cfg, token):
 def test_a_bad_setting_stops_or_is_named(example, seed, fault):  # noqa: F811
     pkg = example.pkg
     rng = np.random.default_rng([seed, 31])
-    pool = ("rename", "mimic", "mirror", "settings", "frame", "ports")
+    pool = ("rename", "mimic", "mirror", "settings", "frame", "ports",
+            "sensors")
     features = [f for f in pool if rng.random() < 0.5]
 
     def attempt(fs):

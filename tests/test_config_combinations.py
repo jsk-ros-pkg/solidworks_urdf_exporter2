@@ -115,7 +115,12 @@ def _variant(cfg, rng):
 
 def _build(pkg, cfg, variant=None, name="gen"):
     urdf, _log = G.build(pkg, cfg, variant=variant, name=name)
-    return G.canonical(urdf), urdf
+    out = G.canonical(urdf)
+    if variant is None:
+        # only the normal build writes the sensors sidecar (export.build;
+        # a variant hands its sensors to the packages it writes)
+        out.sensors = G.read_sensors(pkg, out)
+    return out, urdf
 
 
 def _report(what, ex_name, seed, gen, problems, variant=None):
@@ -166,7 +171,7 @@ def _features(seed, pool, p=0.5):
 def test_renames_only_rename(example, seed):
     pkg, cfg = example.pkg, example.cfg
     features, rng = _features(seed, ("mimic", "mirror", "settings",
-                                     "frame", "ports"))
+                                     "frame", "ports", "sensors"))
     variant = _variant(cfg, rng)
 
     def problems_of(gen):
@@ -189,7 +194,7 @@ def test_renames_only_rename(example, seed):
 def test_order_does_not_matter(example, seed):
     pkg, cfg = example.pkg, example.cfg
     features, rng = _features(seed, ("rename", "mimic", "mirror", "settings", "frame",
-                                     "ports"))
+                                     "ports", "sensors"))
     variant = _variant(cfg, rng)
 
     def problems_of(gen):
@@ -205,7 +210,7 @@ def test_order_does_not_matter(example, seed):
 def test_aliases_resolve_alike(example, seed):
     pkg, cfg = example.pkg, example.cfg
     features, rng = _features(seed, ("mimic", "mirror", "settings", "frame",
-                                     "ports"))
+                                     "ports", "sensors"))
     features = ["rename", *features]
     variant = _variant(cfg, rng)
 
@@ -639,6 +644,48 @@ def _port_problems(gen, a):
     return out
 
 
+def _sensor_problems(gen, a):
+    """Each sensor is written to the sidecar on the URDF name of the link
+    asked for, whatever name it was asked by and however that link is
+    renamed, its pose kept; an IMU turned by its pose instead sits on a
+    frame-only link ``<name>_frame`` hanging from that link at the pose
+    (ros_export.place_sensor_frames docstring)."""
+    out = []
+    frames = G.frame_links(a)
+    for name, key, kind, pose in gen.sensors:
+        got = a.sensors.get(name)
+        if got is None:
+            out.append(f"sensor {name!r} is not in the sidecar")
+            continue
+        turned = kind == "imu" and pose is not None and any(pose[3:])
+        if not turned:
+            if got[0] != key:
+                out.append(f"sensor {name!r} is on {got[0]!r}, not {key!r}")
+            elif not G._close(got[4], tuple(pose) if pose else None, ATOL):
+                out.append(f"sensor {name!r} pose {got[4]} is not {pose}")
+            continue
+        frame = f"{name}{G.SENSOR_FRAME_SUFFIX}"
+        k = frames.get(frame)
+        if k is None or got[0] != k:
+            out.append(f"turned IMU {name!r} is on {got[0]!r}, not on a "
+                       f"frame link {frame!r}")
+        elif a.joints[k].parent != key:
+            out.append(f"frame link {frame!r} hangs from "
+                       f"{a.joints[k].parent!r}, not {key!r}")
+        elif not np.allclose(G.origin_matrix(*_split(a.joints[k].origin)),
+                             G.origin_matrix(pose[:3], pose[3:]), atol=ATOL):
+            out.append(f"frame link {frame!r} is at {a.joints[k].origin}, "
+                       f"not at the pose {pose}")
+        elif got[4] is not None:
+            out.append(f"turned IMU {name!r} keeps a pose {got[4]} on its "
+                       "frame link")
+    return out
+
+
+def _split(origin):
+    return origin[:3], origin[3:]
+
+
 def test_variant_keeps_frames_on_their_parts(example, seed):
     """A variant lumps parts into fewer links; each port and CAD coordinate
     system link stays where it was on its part (variant.variant_model
@@ -672,8 +719,9 @@ def _check_urdf(urdf):
 def test_each_feature_reaches_the_urdf(example, seed):
     pkg = example.pkg
     features, _rng = _features(seed, ("rename", "mimic", "mirror", "settings",
-                                      "frame", "ports"), p=0.6)
-    if not set(features) & {"mimic", "mirror", "settings", "frame", "ports"}:
+                                      "frame", "ports", "sensors"), p=0.6)
+    if not set(features) & {"mimic", "mirror", "settings", "frame", "ports",
+                            "sensors"}:
         pytest.skip(f"nothing to check with features {features}")
 
     def problems_of(gen):
@@ -686,6 +734,7 @@ def test_each_feature_reaches_the_urdf(example, seed):
             out += _mirror_problems(gen, a, np.random.default_rng(seed))
         out += _settings_problems(gen, a)
         out += _port_problems(gen, a)
+        out += _sensor_problems(gen, a)
         if gen.frame is not None:
             plain = {k: v for k, v in gen.cfg.items() if k not in _ROOT_KEYS}
             p, _ = _build(pkg, plain, name="plain")

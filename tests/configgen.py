@@ -43,7 +43,12 @@ EXAMPLES = sorted(p.parent for p in ROOT.glob("examples/*/*.joints.yaml")
                   if (p.parent / "graph.json").is_file())
 MOVABLE = ("revolute", "prismatic", "continuous")
 FEATURES = ("rename", "mimic", "mirror", "settings", "world", "frame",
-            "shuffle", "ports")
+            "shuffle", "ports", "sensors")
+# build() writes the config's `gazebo_sensors:` here, link names resolved
+# to URDF names (ros_export.GZ_SENSORS_SIDECAR)
+SENSORS_SIDECAR = "gazebo_sensors.yaml"
+# the frame link a rotated IMU moves onto (ros_export.SENSOR_FRAME_SUFFIX)
+SENSOR_FRAME_SUFFIX = "_frame"
 _KEY = re.compile(r'sw2robot key="([^"]*)"')
 
 
@@ -185,6 +190,9 @@ class Urdf:
     links: dict = field(default_factory=dict)
     joints: dict = field(default_factory=dict)
     root: str = ""
+    # the build's gazebo_sensors sidecar: sensor name -> (link key, type,
+    # topic, update_rate, pose, collisions); see read_sensors
+    sensors: dict = field(default_factory=dict)
 
     def link_name(self, key):
         return self.links[key].name
@@ -313,6 +321,10 @@ def differences(a, b, atol=1e-9, names=False):
         One line per difference; empty when they agree.
     """
     out = []
+    for name in sorted(set(a.sensors) | set(b.sensors)):
+        sa, sb = a.sensors.get(name), b.sensors.get(name)
+        if not _close(sa, sb, atol):
+            out.append(f"sensor {name!r}: {sa!r} != {sb!r}")
     for what, ma, mb in (("link", a.links, b.links),
                          ("joint", a.joints, b.joints)):
         for k in sorted(set(ma) - set(mb)):
@@ -345,6 +357,8 @@ class Generated:
     masses: dict = field(default_factory=dict)       # link name -> kg
     ports: list = field(default_factory=list)  # (name, parent key, 4x4)
     frame_only: list = field(default_factory=list)   # link names
+    # (sensor name, link key, type, pose or None)
+    sensors: list = field(default_factory=list)
     notes: list = field(default_factory=list)
 
     def describe(self):
@@ -609,6 +623,9 @@ def aliased(cfg, urdf):
     for port in out.get("ports") or []:
         if isinstance(port, dict) and port.get("parent") is not None:
             port["parent"] = other.get(str(port["parent"]), port["parent"])
+    for sensor in out.get("gazebo_sensors") or []:
+        if isinstance(sensor, dict) and sensor.get("link") is not None:
+            sensor["link"] = other.get(str(sensor["link"]), sensor["link"])
     by_id = {f"{j.parent}__{k}": j.name for k, j in urdf.joints.items()}
     for row in _rows(out):
         m = row.get("mimic")
@@ -716,7 +733,77 @@ def generate(cfg, base, seed, features=None, coordinate_systems=None,
                                   allowed=allowed_links)
             gen.notes.append("ports " + ", ".join(
                 f"{n} on {k}" for n, k, _T in gen.ports))
+        elif feature == "sensors":
+            gen.sensors = add_sensors(gen.cfg, base, rng, tag)
+            gen.notes.append(f"sensors {gen.cfg.get('gazebo_sensors')}")
     return gen
+
+
+def add_sensors(cfg, base, rng, tag):
+    """One or two ``gazebo_sensors:`` entries on distinct links of ``base``.
+
+    ``link`` names the link by its key or by the name it has in the build
+    so far (``link_names:`` already in ``cfg`` counted): either resolves
+    (ros_export.place_sensor_frames: "a URDF link name, else resolved
+    through LinkIndex").  ``type`` is ``imu`` or ``contact``; ``pose`` is
+    left out, a translation, or a turned pose ``[x, y, z, roll, pitch,
+    yaw]`` in the link's frame (jointcfg template, "Gazebo sensors").
+
+    Returns
+    -------
+    list of tuple
+        ``(sensor name, link key, type, pose or None)``.
+    """
+    pool = [k for k in base.links if not k.startswith("<")]
+    if not pool:
+        return []
+    names = cfg.get("link_names") or {}
+    sensors = cfg.setdefault("gazebo_sensors", []) or []
+    cfg["gazebo_sensors"] = sensors
+    out = []
+    n = int(rng.integers(1, min(2, len(pool)) + 1))
+    for k in rng.choice(pool, size=n, replace=False):
+        k = str(k)
+        name = f"{tag}_sensor{len(sensors)}"
+        kind = str(rng.choice(["imu", "contact"]))
+        shown = str(names.get(k) or base.links[k].name)
+        entry = {"name": name, "type": kind,
+                 "link": k if rng.random() < 0.5 else shown}
+        pose = None
+        how = rng.random()
+        if how < 1 / 3:
+            pose = [*(float(v) for v in rng.uniform(-0.05, 0.05, 3).round(4)),
+                    0.0, 0.0, 0.0]
+        elif how < 2 / 3:
+            pose = [*(float(v) for v in rng.uniform(-0.05, 0.05, 3).round(4)),
+                    *(float(v) for v in rng.uniform(-np.pi, np.pi, 3)
+                      .round(3))]
+        if pose is not None:
+            entry["pose"] = pose
+        sensors.append(entry)
+        out.append((name, k, kind, pose))
+    return out
+
+
+def read_sensors(pkg, urdf):
+    """The sensors the build of ``urdf`` (a :class:`Urdf`) wrote beside
+    ``pkg``: sensor name -> ``(link key, type, topic, update_rate, pose,
+    collisions)``, the link by its key in ``urdf`` (``<missing>NAME`` when
+    no link of ``urdf`` has that name)."""
+    side = Path(pkg) / SENSORS_SIDECAR
+    if not side.is_file():
+        return {}
+    key = {link.name: k for k, link in urdf.links.items()}
+    out = {}
+    for entry in yaml.safe_load(side.read_text(encoding="utf-8")) or []:
+        link = str(entry.get("link"))
+        pose = entry.get("pose")
+        out[str(entry.get("name"))] = (
+            key.get(link, f"<missing>{link}"), entry.get("type"),
+            entry.get("topic"), entry.get("update_rate"),
+            tuple(float(v) for v in pose) if pose is not None else None,
+            tuple(entry["collisions"]) if entry.get("collisions") else None)
+    return out
 
 
 def add_ports(cfg, base, rng, tag, allowed=None):
