@@ -3147,6 +3147,86 @@ def _model_parts(pkg_dir, txt):
             | {c.link_name for c in model.components})
 
 
+def _keep_mirror_planes(graph_path, before, doc):
+    """Keep each ``mirror_limbs:`` limb reflected through the same plane
+    after a re-root (``/api/set_base``).
+
+    A limb is reflected through a plane of the base link's frame
+    (``plane: xz | yz | xy``, :data:`sw2robot.exporter.limb_mirror.PLANES`).
+    A re-root gives the robot another base link, whose frame is that part's
+    own, so the same name would mean another plane and the copy would move.
+    Each entry gets the name of the new base link's plane that is the same
+    plane in the assembly.
+
+    Parameters
+    ----------
+    graph_path : str
+        The package's graph.json.
+    before : dict
+        The joint config before the re-root.
+    doc : sw2robot.exporter.jointsdoc.JointsDoc
+        The joints.yaml after the re-root; edited in place.
+
+    Returns
+    -------
+    list of str
+        ``<root>: <old> -> <new>`` for each renamed plane.
+
+    Raises
+    ------
+    ValueError
+        When no plane of the new base link is the limb's plane.
+    """
+    import io as _sio
+
+    import numpy as np
+
+    from sw2robot.exporter.limb_mirror import DEFAULT_PLANE, PLANES
+    from sw2robot.exporter.model import build_model
+    from sw2robot.exporter.state import GraphState
+    from sw2robot.exporter.variant import link_frames
+
+    after = doc.data or {}
+    specs = after.get("mirror_limbs") or []
+    if not any(isinstance(s, dict) for s in specs):
+        return []
+    gs = GraphState.load(graph_path)
+    with contextlib.redirect_stdout(_sio.StringIO()):  # model log
+        mb = build_model(gs, config=before)
+        ma = build_model(gs, config=after)
+    old = link_frames(mb)[mb.base_link]
+    new = link_frames(ma)[ma.base_link]
+
+    def reflection(frame, plane):
+        """The plane ``plane`` of ``frame`` as a reflection of the
+        assembly."""
+        S = np.diag([*PLANES[plane], 1.0])
+        return frame @ S @ np.linalg.inv(frame)
+
+    renamed = []
+    for i, spec in enumerate(specs):
+        if not isinstance(spec, dict):
+            continue
+        plane = str(spec.get("plane") or DEFAULT_PLANE).lower()
+        if plane not in PLANES:
+            continue       # the build reports it and skips the limb
+        want = reflection(old, plane)
+        same = [p for p in sorted(PLANES)
+                if np.allclose(reflection(new, p), want, atol=1e-6)]
+        if not same:
+            raise ValueError(
+                f"mirror_limbs: the limb from '{spec.get('root')}' is "
+                f"reflected through the base link's {plane} plane, and no "
+                f"plane of the new base link '{ma.base_link}' is that "
+                f"plane, so the copy would move.  Turn that mirrored limb "
+                f"off first, or keep the base")
+        if plane in same:
+            continue
+        doc.set_value(("mirror_limbs", i, "plane"), same[0])
+        renamed.append(f"{spec.get('root')}: {plane} -> {same[0]}")
+    return renamed
+
+
 def _reroot_rows(graph_path, doc, path):
     """Reverse the rows a re-root turns around, keeping each joint.
 
@@ -6291,6 +6371,14 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 # component's own frame (undo restores the whole yaml)
                 for key in ("root_rpy", "root_xyz", "root_z_offset"):
                     doc.remove_section(key)
+                planes = []
+                if graph_path:
+                    try:
+                        planes = _keep_mirror_planes(
+                            graph_path, _yaml_config(txt), doc)
+                    except ValueError as e:
+                        return self._send_json(
+                            {"error": f"{e}; joints.yaml not changed"}, 409)
                 dropped, frame_moved = [], []
                 if graph_path:
                     from sw2robot.exporter.state import GraphState
@@ -6325,11 +6413,15 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 if frame_moved:
                     print("[sw2robot.web] set_base: re-expressed in the new "
                           "link frames: " + ", ".join(frame_moved))
+                if planes:
+                    print("[sw2robot.web] set_base: mirror planes renamed "
+                          "for the new base link: " + ", ".join(planes))
                 return self._send_json({"base": new_root, "flipped": flips,
                                         "ranges_reversed": ranges_reversed,
                                         "variant_root_settings_dropped":
                                         dropped,
-                                        "frame_settings_moved": frame_moved})
+                                        "frame_settings_moved": frame_moved,
+                                        "mirror_planes_renamed": planes})
             if parsed.path == "/api/set_root_pose":
                 # click-to-align: origin at `xyz`, +Z along `zdir` (both in
                 # the CURRENT root frame).  Compose with the existing
