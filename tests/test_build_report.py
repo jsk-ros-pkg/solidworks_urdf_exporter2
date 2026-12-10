@@ -76,3 +76,21 @@ def test_a_clean_build_writes_an_empty_report(tmp_path):
                  check_geometry=False)
     assert os.path.isfile(report.report_path(pkg, urdf))
     assert report.read_report(pkg, urdf) == []
+
+
+def test_a_package_given_by_a_relative_path_gets_its_report(tmp_path,
+                                                            monkeypatch):
+    """``build("pkg")`` returns ``pkg/urdf/<robot>.urdf``, relative to the
+    working directory; the report went to ``pkg/pkg/urdf/...`` and the build
+    failed after writing the URDF."""
+    from sw2robot.exporter.export import build
+
+    _copy_example("hook_robot", tmp_path)
+    monkeypatch.chdir(tmp_path)
+    urdf = build("hook_robot",
+                 config_path=os.path.join("hook_robot",
+                                          "hook_robot.joints.yaml"),
+                 check_geometry=False)
+    assert os.path.isfile(os.path.join("hook_robot", "urdf",
+                                       "hook_robot.build_report.json"))
+    assert report.read_report("hook_robot", os.path.abspath(urdf)) == []

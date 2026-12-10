@@ -739,7 +739,9 @@ def _reporting(fn):
     def wrapper(pkg_dir, *args, **kwargs):
         with report.collecting() as notes:
             urdf_path = fn(pkg_dir, *args, **kwargs)
-        path = report.write_report(pkg_dir, urdf_path, notes)
+        # build() returns the URDF path as it joined it onto pkg_dir (relative
+        # to the working directory, not to pkg_dir)
+        path = report.write_report(pkg_dir, os.path.abspath(urdf_path), notes)
         if notes:
             print(f"  Report: {path}")
         return urdf_path
