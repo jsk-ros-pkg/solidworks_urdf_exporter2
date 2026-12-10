@@ -234,3 +234,29 @@ def test_package_and_model_names_reject_path_separators(tmp_path):
     for bad in ("a/b", "a\\b"):
         with pytest.raises(ValueError):
             mjcf_model_stem("robot", bad)
+
+
+@pytest.mark.parametrize("fixed_base", [False, True])
+def test_light_links_stay_stable_under_the_actuator_damping(tmp_path,
+                                                            fixed_base):
+    """The position actuators carry a velocity gain (``kv``), which MuJoCo
+    integrates implicitly only under ``implicit``/``implicitfast``; under its
+    default Euler integrator a light link (the arm's end effector here, a few
+    grams with ~5e-6 kg*m^2 about its joint) is thrown out of control within
+    a few dozen steps."""
+    pytest.importorskip("mujoco")
+    from sw2robot.exporter import sim_check
+    from sw2robot.exporter.export import build
+
+    src = os.path.join(os.path.dirname(__file__), "fixtures", "ros_examples",
+                       "3_DOF_ARM")
+    pkg = tmp_path / "3_DOF_ARM"
+    shutil.copytree(src, pkg, ignore=shutil.ignore_patterns("addin.urdf"))
+    build(str(pkg), mujoco=True, mujoco_fixed_base=fixed_base)
+    mjcf = tmp_path / "c_3_DOF_ARM_mjcf" / "mjcf" / "c_3_DOF_ARM.xml"
+    report = sim_check.simulate(str(mjcf), seconds=1.0)
+    unstable = [f for f in report["findings"]
+                if f["code"] in ("sim-unstable", "sim-diverged")]
+    assert not unstable, unstable
+    option = ET.parse(mjcf).getroot().find("option")
+    assert option is not None and option.get("integrator") == "implicitfast"
