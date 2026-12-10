@@ -60,7 +60,9 @@ N_EDITS = 8
 # the long search (-m slow)
 LONG_SEEDS = range(100, 140)
 LONG_EDITS = 16
-TOL = 1e-5
+# URDF numbers are written to 6 significant digits (urdf_writer.py: mass,
+# limits and physics use '.6g'), so a value comes back within 5e-6 of it
+REL = 1e-5
 
 
 # ------------------------------------------------------------------ package
@@ -163,7 +165,7 @@ def _elements(urdf):
 
 
 def _same_elements(a, b):
-    """Two :func:`_elements` dicts, numbers compared to ``TOL``; returns the
+    """Two :func:`_elements` dicts, numbers compared to ``REL``; returns the
     first difference or None."""
     if set(a) != set(b):
         return ("joints", sorted(map(sorted, set(a) ^ set(b))))
@@ -177,7 +179,8 @@ def _same_elements(a, b):
             for attr, va in ea[tag].items():
                 vb = eb[tag][attr]
                 try:
-                    same = abs(float(va) - float(vb)) <= TOL
+                    same = float(va) == pytest.approx(float(vb), rel=REL,
+                                                      abs=REL)
                 except ValueError:
                     same = va == vb
                 if not same:
@@ -344,7 +347,8 @@ def _plan_physics(ctx, model):
             want = item[key]
             got = _num(e.get(tag, {}).get(attr))
             if want is not None:
-                assert got == pytest.approx(want), ("physics", j.name, key,
+                assert got == pytest.approx(want, rel=REL), ("physics", j.name,
+                                                             key,
                                                     e)
             elif tag != "limit":
                 assert got is None, ("physics blank", j.name, key, e)
@@ -454,7 +458,7 @@ def _plan_mass(ctx, model):
     mass = _value(ctx, 0.05, 2.0)
 
     def check(_el, m):
-        assert m.inertials[key][0] == pytest.approx(mass, rel=1e-6), \
+        assert m.inertials[key][0] == pytest.approx(mass, rel=REL), \
             ("mass", key)
     return Plan(f"mass {model.names[key]} [{kind}] {mass}",
                 "/api/set_masses", {"link": model.names[key], "mass": mass},
