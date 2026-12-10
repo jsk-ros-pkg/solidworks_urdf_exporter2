@@ -175,19 +175,6 @@ def _point_line(c, p, d):
     return float(np.linalg.norm(v - np.dot(v, d) * d))
 
 
-# scikit-robot's urdf_to_mjcf (0.4.30, the latest release) writes a URDF
-# joint whose lower == upper as range="lo lo" with no `limited`; MuJoCo reads
-# that as an unlimited joint (and refuses limited="true" on a zero-width
-# range), so a joint the URDF locks turns freely in the MJCF.
-UPSTREAM_ZERO_WIDTH = "[upstream: zero-width range dropped by urdf_to_mjcf] "
-
-
-def _zero_width_lost(ref_joint, joint, name):
-    return (name.endswith(".xml") and ref_joint["limited"]
-            and not joint["limited"] and ref_joint["range"] is not None
-            and ref_joint["range"][0] == ref_joint["range"][1])
-
-
 def compare(ref_name, ref, name, other, with_drive=True):
     """Every difference between two summaries, as readable strings."""
     out = []
@@ -206,8 +193,6 @@ def compare(ref_name, ref, name, other, with_drive=True):
         for k in ("type", "limited"):
             if a[k] != b[k]:
                 out.append(f"{name}: joint {j} {k} {b[k]} != {a[k]}")
-                if k == "limited" and _zero_width_lost(a, b, name):
-                    out[-1] = UPSTREAM_ZERO_WIDTH + out[-1]
         if a["range"] and b["range"] and not np.allclose(
                 a["range"], b["range"], atol=1e-5):
             out.append(f"{name}: joint {j} range {b['range']} != {a['range']}")
@@ -292,12 +277,8 @@ def _check(models, what, reference=None):
             continue
         problems += compare(ref_name, ref, name, model,
                             with_drive="mjcf" not in name)
-    upstream = [p for p in problems if p.startswith(UPSTREAM_ZERO_WIDTH)]
-    problems = [p for p in problems if p not in upstream]
     assert not problems, (f"{what}: {len(problems)} disagreement(s) with "
                           f"{ref_name}:\n  " + "\n  ".join(problems))
-    if upstream:
-        pytest.xfail(upstream[0])
 
 
 @pytest.mark.parametrize(("target", "row"),
