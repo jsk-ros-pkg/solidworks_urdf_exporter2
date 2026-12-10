@@ -7524,7 +7524,9 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
     name2link = {c.name: c.link_name for c in comps}
     detected = []
     for key, rec in adjacency.items():
-        a, b = tuple(key)
+        # ``key`` is a frozenset: its iteration order follows the string
+        # hash, which differs between processes -- sort for a stable pair
+        a, b = sorted(key)
         if a in name2link and b in name2link:
             jt, ax = classify_edge(rec.get("types", []), rec.get("axis"))
             detected.append({"between": [name2link[a], name2link[b]],
