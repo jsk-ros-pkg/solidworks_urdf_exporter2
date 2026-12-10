@@ -29,11 +29,15 @@ try {
   // Hold a scalar pose request across the model reload. The old result must
   // be discarded and must release the single in-flight request slot.
   let heldRequest;
+  let newerRequests = 0;
   await page.setRequestInterception(true);
   page.on('request', request => {
-    if (!heldRequest && request.url().endsWith('/api/collision')) {
-      heldRequest = request;
-      return;
+    if (request.url().endsWith('/api/collision')) {
+      if (!heldRequest) {
+        heldRequest = request;
+        return;
+      }
+      newerRequests++;
     }
     void request.continue();
   });
@@ -94,24 +98,36 @@ try {
         status.textContent.includes('Collision preview unavailable');
     }, {timeout: 5000});
     if (screenshots) await page.screenshot({path: join(screenshots, 'review-' + type + '.png')});
-    if (type === 'planar') {
-      const stale = page.waitForResponse(response => response.request() === heldRequest);
-      await heldRequest.continue();
-      await stale;
-    }
   }
 
-  const recovered = page.waitForResponse(async response =>
-    response.url().endsWith('/api/collision') && (await response.json()).ready,
-  {timeout: 8000});
   await page.select('.jp-type', 'revolute');
-  await recovered;
   await page.waitForFunction(async name => {
     const {viewer} = await import('./dom.js');
     const {collisionState} = await import('./state.js');
     return viewer.robot?.joints[name]?.jointType === 'revolute' &&
-      collisionState.colReady && document.querySelector('#colstat').getClientRects().length === 0;
+      collisionState.colReady && collisionState.colQueued &&
+      document.querySelector('#colstat').getClientRects().length === 0;
   }, {}, name);
+  assert.equal(newerRequests, 0);
+
+  const stalePair = ['fingertip_back_1', 'review_stale_collision'];
+  await page.evaluate(staleLabel => {
+    const status = document.querySelector('#colstat');
+    window.staleCollisionSeen = false;
+    new MutationObserver(() => {
+      window.staleCollisionSeen ||= status.textContent.includes(staleLabel);
+    }).observe(status, {characterData: true, childList: true, subtree: true});
+  }, stalePair[1]);
+
+  const recovered = page.waitForResponse(async response =>
+    response.request() !== heldRequest && response.url().endsWith('/api/collision') &&
+      (await response.json()).ready, {timeout: 8000});
+  await heldRequest.respond({
+    contentType: 'application/json',
+    body: JSON.stringify({ready: true, pairs: [stalePair], links: [stalePair[0]]}),
+  });
+  await recovered;
+  assert.equal(await page.evaluate(() => window.staleCollisionSeen), false);
   assert.deepEqual(errors, []);
   console.log('PASS multi-DOF positions, rotations, collision warning, and scalar recovery');
 } finally {

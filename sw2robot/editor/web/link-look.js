@@ -195,7 +195,7 @@ async function collisionCheck() {
       showCollisionUnavailable();
     } else if (r.ready) {
       applyCollision(new Set(r.links), r.pairs);
-    } else {
+    } else if (r.ready === false) {
       initCollision();
     }
   } catch { /* transient; next angle change retries */ }
