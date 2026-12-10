@@ -761,6 +761,8 @@ def mate_violation(m, before, after):
     str | None
         Why the mate no longer holds, None when it does.
     """
+    if m.type not in ("CONCENTRIC", "COINCIDENT"):
+        return None                     # a coupling (GEAR, RACKPINION, ...)
     ents = []
     for owner, p, d in zip(m.owners, m.points, m.dirs):
         p, d = np.asarray(p, float), np.asarray(d, float)
