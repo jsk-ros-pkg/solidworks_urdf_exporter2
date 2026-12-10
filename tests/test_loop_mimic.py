@@ -459,22 +459,27 @@ def test_four_bar_coupling_ignores_the_reported_axis_signs():
 
     def coupling(flip):
         model = build_model(_four_bar(*pins, flip=flip))
+        revs = [j for j in model.joints if j.jtype == "revolute"]
+        # each joint's value about +Z is its value times this sign
+        sign = {j.name: 1.0 if j.axis[2] > 0 else -1.0 for j in revs}
         out = {}
-        for j in model.joints:
-            if j.jtype != "revolute":
-                continue
-            sign = 1.0 if j.axis[2] > 0 else -1.0      # value about +Z
-            lo, hi = sorted((sign * j.lower, sign * j.upper))
-            mult = sign * j.mimic["multiplier"] if j.mimic else None
+        for j in revs:
+            lo, hi = sorted((sign[j.name] * j.lower, sign[j.name] * j.upper))
+            mult = None
+            if j.mimic:
+                # q_f = m q_m  ->  (s_f q_f) = (s_f m s_m) (s_m q_m)
+                mult = round(sign[j.name] * j.mimic["multiplier"]
+                             * sign[j.mimic["joint"]], 4)
             out[j.name] = (round(lo, 4), round(hi, 4), mult)
         return out
 
     want = coupling(())
+    assert sum(v[2] is not None for v in want.values()) == 2, want
     for flip in ((0,), (1,), (0, 2), (3,)):
         got = coupling(flip)
         assert set(got) == set(want)
         for name in want:
-            assert got[name][:2] == want[name][:2], (flip, name, got, want)
+            assert got[name] == want[name], (flip, name, got, want)
 
 
 def test_four_bar_saved_next_to_a_toggle_is_still_coupled():
