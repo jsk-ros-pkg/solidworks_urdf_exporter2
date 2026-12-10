@@ -191,7 +191,8 @@ def place_sensor_frames(model, entries, link_overrides=None,
     Raises
     ------
     ValueError
-        When a frame link's or its joint's name is already taken.
+        When a sensor's ``link`` names no link of the model at all,
+        or a frame link's or its joint's name is already taken.
     """
     import numpy as np
 
@@ -218,7 +219,15 @@ def place_sensor_frames(model, entries, link_overrides=None,
                 if found.note:
                     print(f"note: gazebo_sensors: {found.note}")
                 entry = dict(entry, link=outputs[found.key])
-            elif found.how != "none":
+            elif found.how == "none":
+                # the sidecar would name a link the URDF does not have, and
+                # the ROS export refuses that later (_gz_sensor_elements);
+                # say so now, as for a turned sensor below
+                raise ValueError(
+                    f"gazebo_sensors: {entry.get('name')!r} is on link "
+                    f"{ref!r}, which the model does not have; its links "
+                    f"are {sorted(set(links.values()))}")
+            else:
                 print(f"      WARN: gazebo_sensors: {entry.get('name')!r}: "
                       f"{found.note}")
         if not needs_frame:
