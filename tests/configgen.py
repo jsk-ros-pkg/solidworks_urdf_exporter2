@@ -151,7 +151,7 @@ def _geometry(elem):
     if g is None or not len(g):
         return ("none",)
     shape = g[0]
-    return (shape.tag,) + tuple(sorted(shape.attrib.items()))
+    return (shape.tag, *tuple(sorted(shape.attrib.items())))
 
 
 def _attrs(elem, names):

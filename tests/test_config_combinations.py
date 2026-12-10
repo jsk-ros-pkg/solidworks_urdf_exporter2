@@ -62,10 +62,9 @@ import shutil
 import subprocess
 from types import SimpleNamespace
 
+import configgen as G
 import numpy as np
 import pytest
-
-import configgen as G
 
 CI_SEEDS = 3
 SLOW_SEEDS = 200
@@ -112,7 +111,7 @@ def example(request, tmp_path_factory):
 
 def _variant(cfg, rng):
     """A variant of ``cfg`` to build, or None for the normal build."""
-    names = sorted((cfg.get("variants") or {}))
+    names = sorted(cfg.get("variants") or {})
     if names and rng.random() < 0.5:
         return str(rng.choice(names))
     return None

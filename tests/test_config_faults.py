@@ -33,10 +33,9 @@ import copy
 import shutil
 import subprocess
 
+import configgen as G
 import numpy as np
 import pytest
-
-import configgen as G
 from test_config_combinations import example  # noqa: F401  (fixture)
 
 CI_SEEDS = 3
@@ -346,7 +345,7 @@ def _outcome(pkg, cfg, token):
             return []
         return [f"stopped with {type(e).__name__} not naming {token!r}: "
                 f"{str(e)[:600]}"]
-    except Exception as e:     # noqa: BLE001 -- the point of the check
+    except Exception as e:
         return [f"crashed with {type(e).__name__}: {str(e)[:600]}"]
     out = []
     if not _names(log, token):
