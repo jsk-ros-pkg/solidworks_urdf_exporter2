@@ -92,8 +92,43 @@ jobs:
         # the extras installed above must import: a broken wheel fails the
         # job instead of quietly skipping the MCP and simulation tests
         env:
-          SW2ROBOT_REQUIRE_EXTRAS: mcp,mujoco,build123d,fcl,check_urdf
-        run: pytest -q -n auto
+          SW2ROBOT_REQUIRE_EXTRAS: mcp,mujoco,build123d,fcl,check_urdf,catkin_pkg
+        # the export checks run in the export-consumers job below, with the
+        # ROS 2 consumers this runner cannot install: not twice
+        run: >-
+          pytest -q -n auto
+          --ignore=tests/test_export_consumers.py
+          --ignore=tests/test_export_consistency.py
+
+  # The export x consumer checks with the ROS 2 consumers too (xacro, the
+  # launch loader), which the Ubuntu 24.04 runner above cannot install: the
+  # fast cases, then the `slow` matrix (every example x variant x option row).
+  export-consumers:
+    name: export consumers (ROS 2 Humble)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    container: ros:humble-ros-base
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install xacro + urdf checker
+        run: bash .github/scripts/apt-install.sh ros-humble-xacro liburdfdom-tools
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v10.4.2
+        with:
+          cache-suffix: ${{ github.job }}
+
+      - name: Run the export checks
+        shell: bash
+        env:
+          SW2ROBOT_ROS_SETUP: /opt/ros/humble/setup.bash
+          SW2ROBOT_REQUIRE_EXTRAS: check_urdf,xacro,ros2launch,mujoco,catkin_pkg
+        run: |
+          set -e
+          run="uv run --python 3.12 --extra ui --extra test --extra sim --extra step --extra mcp pytest -q -n auto"
+          $run tests/test_export_consumers.py tests/test_export_consistency.py
+          $run -m slow tests/test_export_consumers.py tests/test_export_consistency.py
 
   # Separate (non-required) job so the cross-platform coacd/python-fcl wheels are
   # exercised on macOS without touching the required "pytest" check name above.
@@ -857,7 +892,7 @@ jobs:
   ci-summary:
     name: ci-summary
     if: always()
-    needs: [lint, test, test-macos, test-windows, build-check, e2e, e2e-focused, e2e-urdf, e2e-fuzz, ros-pkg-generate, ros1-build, ros2-build, ros2-gz-sim]
+    needs: [lint, test, export-consumers, test-macos, test-windows, build-check, e2e, e2e-focused, e2e-urdf, e2e-fuzz, ros-pkg-generate, ros1-build, ros2-build, ros2-gz-sim]
     runs-on: ubuntu-latest
     timeout-minutes: 3
     steps:
