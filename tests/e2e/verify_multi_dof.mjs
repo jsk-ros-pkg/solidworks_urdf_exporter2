@@ -1,4 +1,4 @@
-﻿// Run against a disposable built copy of examples/fingertip.
+// Run against a disposable built copy of examples/fingertip.
 import assert from 'node:assert/strict';
 import {join} from 'node:path';
 import puppeteer from 'puppeteer-core';
@@ -25,6 +25,24 @@ try {
     const {selectLink} = await import('./link-info.js');
     selectLink(rows.get(name).child);
   }, name);
+
+  // Hold a scalar pose request across the model reload. The old result must
+  // be discarded and must release the single in-flight request slot.
+  let heldRequest;
+  await page.setRequestInterception(true);
+  page.on('request', request => {
+    if (!heldRequest && request.url().endsWith('/api/collision')) {
+      heldRequest = request;
+      return;
+    }
+    void request.continue();
+  });
+  const held = page.waitForRequest(request => request === heldRequest);
+  await page.evaluate(async name => {
+    const {viewer} = await import('./dom.js');
+    viewer.setJointValue(name, 0.12);
+  }, name);
+  await held;
 
   for (const [type, values] of [
     ['planar', [0.01, 0.02, 0.4]],
@@ -76,9 +94,18 @@ try {
         status.textContent.includes('Collision preview unavailable');
     }, {timeout: 5000});
     if (screenshots) await page.screenshot({path: join(screenshots, 'review-' + type + '.png')});
+    if (type === 'planar') {
+      const stale = page.waitForResponse(response => response.request() === heldRequest);
+      await heldRequest.continue();
+      await stale;
+    }
   }
 
+  const recovered = page.waitForResponse(async response =>
+    response.url().endsWith('/api/collision') && (await response.json()).ready,
+  {timeout: 8000});
   await page.select('.jp-type', 'revolute');
+  await recovered;
   await page.waitForFunction(async name => {
     const {viewer} = await import('./dom.js');
     const {collisionState} = await import('./state.js');
