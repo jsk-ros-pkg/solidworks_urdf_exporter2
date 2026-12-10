@@ -83,9 +83,8 @@ jobs:
 
       - name: Install urdfdom (check_urdf)
         # the URDF parser ROS itself uses: the editor checks
-        # (tests/test_editor_oracle.py), the joints.yaml combination checks
-        # (tests/test_config_combinations.py) and the export checks
-        # (tests/test_export_consumers.py) run every URDF they make through it
+        # (tests/test_editor_oracle.py) and the joints.yaml combination checks
+        # (tests/test_config_combinations.py) run every URDF they make through it
         # (the runner is not root, unlike the ROS containers below)
         run: sudo bash .github/scripts/apt-install.sh liburdfdom-tools
 
@@ -94,7 +93,12 @@ jobs:
         # job instead of quietly skipping the MCP and simulation tests
         env:
           SW2ROBOT_REQUIRE_EXTRAS: mcp,mujoco,build123d,fcl,check_urdf,catkin_pkg
-        run: pytest -q -n auto
+        # the export checks run in the export-consumers job below, with the
+        # ROS 2 consumers this runner cannot install: not twice
+        run: >-
+          pytest -q -n auto
+          --ignore=tests/test_export_consumers.py
+          --ignore=tests/test_export_consistency.py
 
   # The export x consumer checks with the ROS 2 consumers too (xacro, the
   # launch loader), which the Ubuntu 24.04 runner above cannot install: the
