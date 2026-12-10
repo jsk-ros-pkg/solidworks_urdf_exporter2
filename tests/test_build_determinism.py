@@ -98,9 +98,6 @@ KINDS = ("tree", "racks", "gears", "limits", "contact", "declared", "hidden",
          "wrapped", "parallelogram", "fourbar")
 N_FAST = 2
 N_SLOW = 10
-# The joints.yaml template lists every mate-connected pair as a comment, in
-# set order (fixed by arch/fix-pair-order).  Every case hits it.
-PAIR_ORDER = "joints.yaml mate-pair comments follow set order"
 
 
 def _cases(seeds):
@@ -114,8 +111,7 @@ def _cases(seeds):
             out.append(pytest.param(kind, s, "robot",
                                     id=f"{kind}_seed_{s}_robot"))
             out.append(pytest.param(
-                kind, s, "joints.yaml", id=f"{kind}_seed_{s}_joints_yaml",
-                marks=pytest.mark.xfail(reason=PAIR_ORDER, strict=True)))
+                kind, s, "joints.yaml", id=f"{kind}_seed_{s}_joints_yaml"))
     return out
 
 

@@ -81,10 +81,7 @@ def _roundtrip(gen, urdf, pkg):
 # ------------------------------------------------------ rack and pinion
 # A rack bolted to a carriage, with a copy of the rack sliding elsewhere,
 # takes its twin's slide (the mirror-copy joint fallback).
-RACK_MIRROR = {
-    2, 12, 15, 26, 37, 39, 43, 52, 67, 71, 101, 113, 117, 119, 150, 152, 162,
-    184, 189, 194, 203, 218, 231, 237, 251, 253, 270, 279, 280, 289, 293, 294,
-}
+RACK_MIRROR = set()          # none left: fixed
 RACK_KNOWN = _known({"mirror fallback on a rigid copy": RACK_MIRROR})
 
 
@@ -122,16 +119,8 @@ def test_gear_mates_leave_each_gear_on_its_pin_slow(seed, tmp_path, capsys):
 # ------------------------------------------------------------ limit mates
 # Seeds the two known tree bugs (#485 snap, mirror fallback on a rigid copy)
 # reach; found by running each with only the other bug fixed.
-LIMIT_SNAP = {
-    18, 26, 59, 102, 113, 119, 149, 152, 153, 181, 215, 228, 242, 250, 268,
-    269, 278,
-}
-LIMIT_MIRROR = {
-    3, 6, 7, 8, 12, 13, 15, 16, 19, 24, 26, 32, 43, 45, 46, 52, 63, 71, 72, 73,
-    74, 78, 85, 87, 88, 89, 96, 106, 116, 119, 133, 136, 151, 159, 164, 167,
-    168, 169, 173, 179, 188, 194, 195, 196, 197, 198, 203, 205, 230, 236, 238,
-    240, 243, 244, 246, 249, 256, 263, 268, 269, 275, 278, 279,
-}
+LIMIT_SNAP = set()          # none left: fixed
+LIMIT_MIRROR = set()          # none left: fixed
 LIMIT_KNOWN = _known({"#485 unsolved-mate snap": LIMIT_SNAP,
                       "mirror fallback on a rigid copy": LIMIT_MIRROR})
 
@@ -152,16 +141,8 @@ def test_limit_mates_move_their_pair_over_their_range_slow(seed, tmp_path,
 
 
 # --------------------------------------------------------- contact planes
-CONTACT_SNAP = {
-    4, 18, 26, 54, 59, 78, 99, 102, 118, 119, 120, 127, 140, 165, 166, 181,
-    194, 204, 210, 237, 240, 278,
-}
-CONTACT_MIRROR = {
-    0, 8, 10, 15, 18, 26, 31, 40, 43, 53, 72, 73, 78, 87, 96, 98, 103, 110,
-    116, 119, 124, 127, 129, 134, 136, 140, 141, 144, 152, 161, 166, 168, 169,
-    170, 171, 175, 179, 184, 193, 194, 196, 197, 198, 205, 222, 226, 237, 242,
-    243, 253, 257, 262, 263, 266, 269, 275, 276, 278, 279, 289,
-}
+CONTACT_SNAP = set()          # none left: fixed
+CONTACT_MIRROR = set()          # none left: fixed
 CONTACT_KNOWN = _known({"#485 unsolved-mate snap": CONTACT_SNAP,
                         "mirror fallback on a rigid copy": CONTACT_MIRROR})
 
@@ -183,16 +164,8 @@ def test_hinge_frame_sits_where_its_parts_meet_slow(seed, tmp_path, capsys):
 # ------------------------------------------------------ declared joints
 # GraphState.joints: type, range, and the child moving along / about the
 # declared axis, whichever way round the tree holds the pair.
-DECLARED_SNAP = {
-    18, 20, 26, 40, 83, 102, 113, 154, 181, 204, 215, 250, 257, 269, 278,
-}
-DECLARED_MIRROR = {
-    5, 6, 7, 8, 10, 15, 19, 20, 24, 31, 45, 63, 66, 70, 74, 78, 80, 87, 88, 89,
-    96, 98, 106, 113, 116, 119, 124, 129, 131, 132, 133, 134, 139, 141, 149,
-    151, 152, 154, 167, 168, 169, 170, 171, 188, 193, 194, 195, 196, 197, 198,
-    205, 206, 218, 228, 238, 240, 242, 243, 244, 249, 253, 256, 263, 268, 269,
-    271, 275, 278, 279, 292, 295, 299,
-}
+DECLARED_SNAP = set()          # none left: fixed
+DECLARED_MIRROR = set()          # none left: fixed
 DECLARED_KNOWN = _known({"#485 unsolved-mate snap": DECLARED_SNAP,
                          "mirror fallback on a rigid copy": DECLARED_MIRROR})
 
@@ -213,17 +186,8 @@ def test_declared_joints_move_as_declared_slow(seed, tmp_path, capsys):
 
 # ----------------------------------------------- joints.yaml round trip
 # Building again from the joints.yaml a build wrote gives the same joints.
-ROUNDTRIP_SNAP = {
-    18, 40, 41, 54, 58, 59, 78, 91, 99, 102, 113, 118, 119, 127, 154, 159, 165,
-    166, 181, 193, 194, 210, 237, 242, 255, 278, 279,
-}
-ROUNDTRIP_MIRROR = {
-    0, 5, 7, 9, 15, 18, 19, 20, 22, 24, 32, 43, 44, 53, 58, 70, 72, 73, 78, 85,
-    87, 96, 103, 106, 116, 119, 124, 127, 129, 131, 134, 136, 139, 144, 149,
-    153, 154, 156, 159, 161, 166, 167, 168, 170, 175, 178, 179, 188, 189, 194,
-    196, 197, 198, 205, 218, 222, 226, 237, 240, 242, 243, 244, 249, 252, 253,
-    255, 257, 262, 263, 266, 269, 275, 278, 287, 289, 295,
-}
+ROUNDTRIP_SNAP = set()          # none left: fixed
+ROUNDTRIP_MIRROR = set()          # none left: fixed
 ROUNDTRIP_KNOWN = _known({"#485 unsolved-mate snap": ROUNDTRIP_SNAP,
                           "mirror fallback on a rigid copy": ROUNDTRIP_MIRROR})
 
@@ -244,22 +208,12 @@ def test_build_again_from_its_joints_yaml_slow(seed, tmp_path, capsys):
 
 # ----------------------------------------------------------- hidden parts
 # Leave-one-out: the seeds each bug breaks once every other fix is in.
-HIDDEN_SNAP = {
-    59, 156, 178, 186, 203, 211, 243, 269, 278,
-}
-HIDDEN_MIRROR = {
-    3, 7, 10, 19, 21, 25, 27, 32, 33, 34, 44, 45, 46, 55, 63, 67, 68, 74, 75,
-    76, 85, 86, 88, 93, 95, 99, 104, 105, 106, 121, 134, 140, 144, 148, 152,
-    159, 160, 169, 174, 175, 176, 182, 188, 197, 198, 199, 202, 206, 211, 213,
-    215, 220, 225, 230, 235, 240, 243, 246, 247, 252, 259, 262, 263, 265, 266,
-    267, 270, 275, 280, 282, 296, 297,
-}
+HIDDEN_SNAP = set()          # none left: fixed
+HIDDEN_MIRROR = set()          # none left: fixed
 # A visible part held only through a hidden part loses its joint: the
 # support walk stops at a part hanging on the hidden one, a moving mate to a
 # dependent part counts as holding, a rigid mount is never kept.
-HIDDEN_SUPPORT = {
-    17, 41, 44, 104, 141, 206, 263, 265, 267,
-}
+HIDDEN_SUPPORT = set()          # none left: fixed
 HIDDEN_KNOWN = _known({"#485 unsolved-mate snap": HIDDEN_SNAP,
                        "mirror fallback on a rigid copy": HIDDEN_MIRROR,
                        "hidden part dropped under a part it holds":
@@ -281,16 +235,8 @@ def test_hiding_a_rigid_part_keeps_the_motion_slow(seed, tmp_path, capsys):
 
 
 # --------------------------------------------------------- sub-assemblies
-WRAP_SNAP = {
-    5, 18, 43, 151, 223,
-}
-WRAP_MIRROR = {
-    4, 6, 9, 10, 14, 18, 22, 29, 36, 38, 39, 40, 50, 56, 57, 61, 64, 65, 66,
-    67, 68, 72, 73, 74, 81, 84, 86, 87, 92, 93, 94, 98, 101, 106, 114, 123,
-    130, 134, 142, 145, 149, 155, 167, 171, 175, 187, 189, 196, 206, 210, 212,
-    213, 215, 217, 219, 223, 225, 229, 231, 233, 234, 240, 242, 243, 252, 269,
-    274, 277, 281, 283, 289, 292,
-}
+WRAP_SNAP = set()          # none left: fixed
+WRAP_MIRROR = set()          # none left: fixed
 WRAP_KNOWN = _known({"#485 unsolved-mate snap": WRAP_SNAP,
                      "mirror fallback on a rigid copy": WRAP_MIRROR})
 
