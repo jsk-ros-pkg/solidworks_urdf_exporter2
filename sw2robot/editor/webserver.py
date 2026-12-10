@@ -3024,6 +3024,27 @@ def _flip_in_package_yaml(doc, urdf_txt, joint_name, pkg_dir=None,
                          f"'{child}'), so its flip could not be saved")
 
 
+def _model_parts(pkg_dir, txt):
+    """The names a ``base:`` can give: each part's component and link name
+    in the model built from ``pkg_dir``'s graph.json with the joints.yaml
+    text ``txt`` (the parts of an expanded sub-assembly included).
+
+    Returns
+    -------
+    set of str
+    """
+    import io as _sio
+
+    from sw2robot.exporter.model import build_model
+    from sw2robot.exporter.state import GraphState
+
+    gs = GraphState.load(os.path.join(pkg_dir, "graph.json"))
+    with contextlib.redirect_stdout(_sio.StringIO()):  # model log
+        model = build_model(gs, config=_yaml_config(txt) or {})
+    return ({c.name for c in model.components}
+            | {c.link_name for c in model.components})
+
+
 def _reroot_rows(graph_path, doc, path):
     """Reverse the rows a re-root turns around, keeping each joint.
 
@@ -6236,6 +6257,28 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                     txt = f.read()
                 linv = package_names(txt, cls.pkg_dir).link_keys    # renamed link -> component
                 names = [linv.get(x, x) for x in names]
+                if (_cad_mode(cls.pkg_dir) and body.get("on", True)
+                        and not body.get("clear")):
+                    from sw2robot.exporter.state import GraphState
+
+                    try:
+                        known = _model_parts(cls.pkg_dir, txt)
+                    except ValueError as e:
+                        return self._send_json({"error": str(e)}, 400)
+                    gs = GraphState.load(
+                        os.path.join(cls.pkg_dir, "graph.json"))
+                    known |= {c.name for c in gs.components}
+                    known |= {c.link_name for c in gs.components}
+                    unknown = [x for x in names if x not in known]
+                    if unknown:
+                        # a link the build makes without a part (a mirrored
+                        # copy, a port, a frame): `exclude:` names parts, so
+                        # the link would stay
+                        return self._send_json(
+                            {"error": f"not a part of the assembly (a "
+                                      f"generated link, a port or a "
+                                      f"frame), so it cannot be excluded: "
+                                      f"{', '.join(unknown)}"}, 400)
                 commit_label = (
                     "restore excluded" if body.get("clear")
                     else (f"exclude {names[0][:30]}"
