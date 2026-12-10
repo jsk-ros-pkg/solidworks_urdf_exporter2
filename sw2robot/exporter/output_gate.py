@@ -137,15 +137,19 @@ def file_exists_resolver(urdf_path: str,
     own = set(own_packages)
 
     def exists(ref: str) -> bool | None:
+        # normalised: `<urdf folder>/../meshes/x` resolves even before the
+        # URDF folder exists (a URDF checked before it is written)
         ref = ref.replace("\\", "/")
         if ref.startswith("package://"):
             name, _, rel = ref[len("package://"):].partition("/")
             if name not in own:
                 return None
-            return os.path.isfile(os.path.join(pkg_root, *rel.split("/")))
+            return os.path.isfile(os.path.normpath(
+                os.path.join(pkg_root, *rel.split("/"))))
         if _is_external(ref):
             return None
-        return os.path.isfile(os.path.join(urdf_dir, *ref.split("/")))
+        return os.path.isfile(os.path.normpath(
+            os.path.join(urdf_dir, *ref.split("/"))))
     return exists
 
 

@@ -821,9 +821,9 @@ def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
         "glb_up": glb_up,
     }
     if variant is not None:
-        return _build_variant(pkg_dir, graph, config, variant, urdf_kwargs,
-                              package_opts, base_hint=base_hint,
-                              exclude=exclude)
+        return _build_variant(pkg_dir, graph, config, variant, package_opts,
+                              base_hint=base_hint, exclude=exclude,
+                              density=density, world_link=world_link)
     print("[build] model from graph ...")
     model = build_model(graph, base_hint=base_hint, config=config,
                         exclude=exclude,
@@ -1021,56 +1021,37 @@ def _write_packages(pkg_dir, stem, config, closures, *, ros_pkg, ros_version,
     return desc_dir, isaac_dir, mjcf_dir
 
 
-def _build_variant(pkg_dir, graph, config, name, urdf_kwargs, package_opts,
-                   base_hint=None, exclude=None):
-    """Write variant ``name`` as ``urdf/<robot>_<name>.urdf`` (+ packages)."""
-    from .ros_export import gz_sensors_from_config, place_sensor_frames
-    from .variant import (
-        build_variant,
-        expanded_model,
-        quiet_normal_model,
-        variant_gz_sensors,
-        variant_robot_name,
-    )
+def _build_variant(pkg_dir, graph, config, name, package_opts,
+                   base_hint=None, exclude=None, density=None,
+                   world_link=None):
+    """Write variant ``name`` as ``urdf/<robot>_<name>.urdf`` (+ packages).
+
+    The variant is made by :func:`~.pipeline.variant_output`, the sequence the
+    editor's variant preview and export run as well."""
+    from .pipeline import variant_output
+    from .ros_export import _own_pkg_names
+    from .variant import variant_robot_name
 
     stem = variant_robot_name(graph.robot_name, name, config)
     print(f"[build] variant {name!r} from the expanded model ...")
-    expanded = expanded_model(graph, config, base_hint=base_hint,
-                              exclude=exclude,
-                              meshes_dir=os.path.join(pkg_dir, "meshes"))
-    built = []
-
-    def normal_model():
-        # the normal build, made once and only when something needs it
-        if not built:
-            built.append(quiet_normal_model(
-                graph, config, base_hint=base_hint, exclude=exclude,
-                meshes_dir=os.path.join(pkg_dir, "meshes")))
-        return built[0]
-
-    model, plan = build_variant(graph, config, name, model=expanded,
-                                normal_model=normal_model)
+    urdf_path = os.path.join(pkg_dir, "urdf", stem + ".urdf")
+    out = variant_output(graph, config, name, urdf_path=urdf_path,
+                         meshes_dir=os.path.join(pkg_dir, "meshes"),
+                         base_hint=base_hint, exclude=exclude,
+                         density=density, world_link=world_link,
+                         own_pkgs=_own_pkg_names(pkg_dir))
+    model, plan = out.model, out.plan
     for issue in plan.issues:
         print(f"      {issue['severity']}: {issue['message']}")
     print(f"      {len(model.components) - len(model.lumped_links)} links, "
           f"{len(model.joints) - len(model.lumped_links)} joints "
-          f"(expanded: {len(expanded.components)} links)")
-    urdf_path = os.path.join(pkg_dir, "urdf", stem + ".urdf")
-    cfg = config if isinstance(config, dict) else {}
-    sensors = cfg.get("gazebo_sensors") or []
-    gz_sensors_from_config(sensors)
-    if sensors:
-        sensors = variant_gz_sensors(sensors, normal_model(), expanded, plan,
-                                     model, cfg.get("link_names"))
-        sensors = place_sensor_frames(model, sensors, cfg.get("link_names"),
-                                      model.joint_names)
-    if isinstance(config, dict):
-        urdf_kwargs = dict(urdf_kwargs, joint_overrides=model.joint_names)
-    mass_only = _write_valid_urdf(pkg_dir, model, urdf_path, **urdf_kwargs)
-    closures = _loop_closures_cfg(model, model.joint_names) or {}
+          f"(expanded: {len(out.expanded.components)} links)")
+    os.makedirs(os.path.dirname(urdf_path), exist_ok=True)
+    with open(urdf_path, "w", encoding="utf-8") as f:
+        f.write(out.urdf)
     desc_dir, isaac_dir, mjcf_dir = _write_packages(
-        pkg_dir, stem, config, closures, mass_only=mass_only,
-        gazebo_sensors=sensors, **package_opts)
+        pkg_dir, stem, config, out.closures, mass_only=out.mass_only,
+        gazebo_sensors=out.sensors, **package_opts)
     print(f"\nDONE. Variant {name!r} of {pkg_dir}")
     print(f"  URDF:   {urdf_path}")
     for label, path in (("ROS pkg", desc_dir), ("Isaac Sim", isaac_dir),

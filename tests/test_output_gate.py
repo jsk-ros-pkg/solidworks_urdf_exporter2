@@ -110,3 +110,15 @@ def test_a_failed_build_keeps_the_last_good_urdf(tmp_path):
         build(str(pkg), config_path=cfg, check_geometry=False)
     assert open(urdf, encoding="utf-8").read() == good
     assert open(side, encoding="utf-8").read() == good_report
+
+
+def test_a_urdf_checked_before_its_folder_exists_resolves(tmp_path):
+    """A URDF rendered in memory is checked before ``urdf/`` is made (a
+    variant built first in a fresh package): ``urdf/../meshes/a.glb`` names
+    a file that is there."""
+    (tmp_path / "meshes").mkdir()
+    (tmp_path / "meshes" / "a.glb").write_bytes(b"")
+    exists = output_gate.file_exists_resolver(
+        str(tmp_path / "urdf" / "r.urdf"))
+    assert exists("../meshes/a.glb")
+    assert not exists("../meshes/b.glb")
