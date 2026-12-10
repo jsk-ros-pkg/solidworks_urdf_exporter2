@@ -60,15 +60,16 @@ def _decorate(pkg, rng):
     pkg : pathlib.Path
     rng : numpy.random.Generator
     """
-    from sw2robot.editor.webserver import _link_names_inverse, _parse_doc
+    from sw2robot.editor.webserver import _parse_doc
     from sw2robot.exporter.jointsdoc import Flow, format_number
+    from sw2robot.exporter.names import package_names
 
     def fmt(v):
         return Flow([format_number(float(x), ".6g") for x in v])
 
     model = _served(pkg)
     text = _yml(pkg).read_text(encoding="utf-8")
-    comp = _link_names_inverse(text, str(pkg))
+    comp = package_names(text, str(pkg)).link_keys
     doc = _parse_doc(text)
     collision = dict((doc.data or {}).get("collision") or {})
     for i, key in enumerate(_own_parts(model)):
