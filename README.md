@@ -590,8 +590,10 @@ joint that turns the horn becomes the module's joint and the horn moves with
 the module, as it does in the CAD. The other way round, when a module (a servo
 with its bracket) is mounted by its own servo's horn, that servo joint becomes
 the module's joint and the horn stays with the part it is screwed to; this
-needs the module's sub-assembly to have a fixed part on the bracket side, as
-an extract records it. Variants live in `joints.yaml` and never
+needs the module's sub-assembly to have a fixed part on the bracket side: a
+part Fixed in SolidWorks (the first part placed in it is, by default) or mated
+to the sub-assembly's own planes or origin, the same parts the normal build
+holds the expanded module by. Variants live in `joints.yaml` and never
 change the normal build:
 
 ```yaml
