@@ -884,9 +884,27 @@ def _mesh_to_dae_bytes(src, color=None, transform=None, mesh=None, pbr=None):
     m = mesh if mesh is not None else _load_mesh_metres(src)
     meshes = _collada_meshes(_apply_uniform_color(_baked(m, transform), color))
     if len(meshes) == 1:
-        return meshes[0].export(file_type="dae")
+        return _declare_z_up(meshes[0].export(file_type="dae"))
     from trimesh.exchange.dae import export_collada
-    return export_collada(meshes)
+    return _declare_z_up(export_collada(meshes))
+
+
+_Y_UP_TAG = b"<up_axis>Y_UP</up_axis>"
+_Z_UP_TAG = b"<up_axis>Z_UP</up_axis>"
+
+
+def _declare_z_up(dae):
+    """COLLADA bytes whose ``<up_axis>`` says what the vertices are: Z-up.
+
+    The vertices are in the URDF link frame, which is Z-up, but trimesh's
+    writer (pycollada) always declares ``Y_UP``, so a reader that honours the
+    tag turned the mesh 90 degrees.  RViz and MoveIt ignore the tag (they drop
+    the rotation assimp derives from it), so ``Z_UP`` changes nothing there.
+    """
+    if dae.count(_Y_UP_TAG) != 1:
+        raise RuntimeError("the COLLADA writer no longer declares exactly one "
+                           f"{_Y_UP_TAG.decode()}; cannot mark the mesh Z-up")
+    return dae.replace(_Y_UP_TAG, _Z_UP_TAG)
 
 
 def _mesh_to_stl_bytes(src, color=None, transform=None, mesh=None, pbr=None):
@@ -1104,7 +1122,8 @@ def _atomic_write(path, data):
 # -- v4: a part with textured faces keeps its other faces' colours
 # -- v5: a mesh with no colour gets the default grey in a dae, not black
 # -- v6: obj entries are an .obj + .mtl pair keyed by the output stem
-_MESH_CACHE_VERSION = 6
+# -- v7: a dae declares Z_UP, the frame its vertices are in
+_MESH_CACHE_VERSION = 7
 
 
 class _MeshCache:

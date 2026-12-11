@@ -5,7 +5,7 @@ import { refreshHistory } from './root-frame.js';
 import { op } from './session-log.js';
 import { packageState, selectionState } from './state.js';
 import {
-  ColladaLoader, GLTFLoader, OBJLoader, STLLoader, THREE, TransformControls,
+  ColladaLoader, GLTFLoader, OBJLoader, STLLoader, THREE, TransformControls, colladaLinkScene,
 } from './three-setup.js';
 // ===== per-link collision geometry (joints.yaml `collision:`) ===============
 // The link panel's "Collision" section: the link's collision SOURCE (mesh /
@@ -189,7 +189,7 @@ function addSourceMeshes(link, grp) {
     } else if (lower.endsWith('.3dxml')) {
       new GLTFLoader().load(url + '&glb=1', g => place(g.scene), null, fail);
     } else if (lower.endsWith('.dae')) {
-      new ColladaLoader().load(url, d => place(d.scene), null, fail);
+      new ColladaLoader().load(url, d => place(colladaLinkScene(d)), null, fail);
     } else if (lower.endsWith('.obj')) {
       new OBJLoader().load(url, place, null, fail);
     }

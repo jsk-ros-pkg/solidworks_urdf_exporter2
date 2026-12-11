@@ -301,6 +301,50 @@ def test_mesh_to_dae_scale_and_loadable():
     assert dae.visual is not None               # colour/material survived
 
 
+@pytest.mark.parametrize("colours", [1, 2])
+def test_dae_declares_the_z_up_frame_its_vertices_are_in(tmp_path, colours):
+    """The vertices of an exported .dae are in the Z-up link frame, so the file
+    says Z_UP; a Y_UP tag made readers that honour it turn the mesh 90 deg.
+    One colour goes through trimesh's single-mesh writer, two through
+    ``export_collada`` of one mesh per colour."""
+    import numpy as np
+    import trimesh
+
+    from sw2robot.exporter.ros_export import _mesh_to_dae_bytes
+
+    mesh = trimesh.creation.box(extents=(0.01, 0.02, 0.05))
+    rgba = np.tile([200, 30, 30, 255], (len(mesh.faces), 1)).astype(np.uint8)
+    if colours == 2:
+        rgba[::2] = [30, 30, 200, 255]
+    mesh.visual.face_colors = rgba
+    src = tmp_path / "tall.stl"
+    mesh.export(src, file_type="stl")
+
+    txt = _mesh_to_dae_bytes(str(src), mesh=mesh.copy()).decode("utf-8")
+    assert re.findall(r"<up_axis>([^<]*)</up_axis>", txt) == ["Z_UP"]
+    dae = trimesh.load(io.BytesIO(txt.encode("utf-8")), file_type="dae")
+    dae = dae.dump(concatenate=True) if isinstance(dae, trimesh.Scene) else dae
+    np.testing.assert_allclose(dae.bounds, mesh.bounds, atol=1e-9)
+
+
+def test_editor_places_a_dae_in_its_link_frame_whatever_its_up_axis():
+    """three's ColladaLoader turns a Z_UP scene -90 deg about X; the editor
+    undoes that (as RViz does) wherever it loads a .dae, so a Z_UP mesh is
+    drawn where its vertices are."""
+    web = os.path.join(os.path.dirname(__file__), os.pardir,
+                       "sw2robot", "editor", "web")
+    loads = []
+    for name in sorted(os.listdir(web)):
+        if not name.endswith(".js"):
+            continue
+        with open(os.path.join(web, name), encoding="utf-8") as f:
+            loads += [(name, line.strip()) for line in f
+                      if "new ColladaLoader(" in line]
+    assert loads
+    for name, line in loads:
+        assert "colladaLinkScene(" in line, (name, line)
+
+
 def test_build_ros_description_layout(tmp_path):
     import trimesh
 

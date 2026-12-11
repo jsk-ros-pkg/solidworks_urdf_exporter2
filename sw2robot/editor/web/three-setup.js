@@ -8,6 +8,15 @@
 // deliberately no CDN fallback: missing files are an install error to report.
 export let THREE, GLTFLoader, STLLoader, ColladaLoader, OBJLoader, MTLLoader, mergeGeometries,
     TransformControls;
+
+// A URDF mesh's vertices are in its link frame whatever its COLLADA
+// <up_axis> says, and RViz and MoveIt ignore the tag.  three's ColladaLoader
+// instead turns a Z_UP scene -90 deg about X, so undo that to place the mesh
+// the way RViz does.  The unit scale the loader set is kept.
+export function colladaLinkScene(dae) {
+  dae.scene.rotation.set(0, 0, 0);
+  return dae.scene;
+}
 try {
   THREE = await import('three');
   ({ GLTFLoader } = await import('three/examples/jsm/loaders/GLTFLoader.js'));
