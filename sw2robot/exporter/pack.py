@@ -187,7 +187,7 @@ def _referrer_folders(stored, referrers, fallback, aliases=()):
 
 
 def plan(document, references, out_dir, aliases=(), exists=os.path.exists,
-         same_file=None, join=ntpath.join, referrers=None):
+         same_file=None, join=ntpath.join, referrers=None, loaded=None):
     """Work out what to copy where, without touching anything.
 
     Parameters
@@ -209,6 +209,16 @@ def plan(document, references, out_dir, aliases=(), exists=os.path.exists,
         :func:`references`.  A reference whose stored path is on no path of
         this PC is looked for by name in its referrers' folders, or in the
         top document's folder when none is known.
+    loaded : sequence of str, optional
+        Where the open source loads its components from
+        (:func:`component_references`).  Given, different files sharing a
+        name are settled by it: SolidWorks holds one open document per
+        file name, so it loads one of them for every component of that
+        name, and the copy keeps that one.  The others are stood in for:
+        not copied, their stored forms mapped to the kept copy.  When none
+        of them is loaded, the first by normalised path is kept.  When the
+        open source loads more than one of them, or ``loaded`` is not
+        given, they clash.
 
     Returns
     -------
@@ -217,10 +227,15 @@ def plan(document, references, out_dir, aliases=(), exists=os.path.exists,
         the top document last; ``old``/``new``: the path map to hand to
         ``CopyDocument`` (every stored form of a reference -> its copy);
         ``missing``: stored references found nowhere; ``clashes``:
-        ``{name: [sources]}`` for different files sharing one name;
-        ``embedded``: references kept inside their parent (:data:`EMBEDDED`),
-        which need no copy; ``beside``: stored references found by name
-        beside their referrer rather than at any stored form.
+        ``{name: [sources]}`` for different files sharing one name that
+        one flat folder cannot settle; ``stood_in``: ``{source: kept
+        source}`` for namesakes left out in favour of the one kept;
+        ``unloaded_pick``: kept namesakes that no component loads;
+        ``below_stood_in``: stored references that only stood-in files
+        refer to, left out too; ``embedded``: references kept inside their
+        parent (:data:`EMBEDDED`), which need no copy; ``beside``: stored
+        references found by name beside their referrer rather than at any
+        stored form.
     """
     if same_file is None:
         def same_file(a, b):
@@ -257,18 +272,49 @@ def plan(document, references, out_dir, aliases=(), exists=os.path.exists,
                 old.append(form)
                 new.append(target)
         by_name.setdefault(name.lower(), []).append((source, target, stored))
+    loaded_at = None if loaded is None else {_norm(p) for p in loaded}
     clashes = {}
+    stood_in = {}
+    unloaded_pick = []
     copies = []
     for name, entries in by_name.items():
-        first = entries[0]
-        others = {}
-        for src, _, _ in entries[1:]:
-            if _norm(src) != _norm(first[0]):
-                others.setdefault(_norm(src), src)
-        differ = [s for s in others.values() if not same_file(first[0], s)]
-        if differ:
-            clashes[name] = [first[0], *differ]
-        copies.append(first)
+        distinct = {}
+        for src, _, _ in entries:
+            distinct.setdefault(_norm(src), src)
+        srcs = list(distinct.values())
+        differ = [s for s in srcs[1:] if not same_file(srcs[0], s)]
+        if not differ:
+            copies.append(entries[0])
+            continue
+        if loaded_at is None:
+            clashes[name] = [srcs[0], *differ]
+            copies.append(entries[0])
+            continue
+        # SolidWorks holds one open document per file name, so the open
+        # source loads ONE of them for every component of that name; the
+        # copy keeps that one, as the designer sees it
+        used = []
+        for s in srcs:
+            if _norm(s) in loaded_at and not any(same_file(u, s)
+                                                 for u in used):
+                used.append(s)
+        if len(used) > 1:
+            clashes[name] = used
+            copies.append(entries[0])
+            continue
+        if used:
+            keep = used[0]
+        else:
+            keep = min(srcs, key=_norm)
+            unloaded_pick.append(keep)
+        for s in srcs:
+            if _norm(s) != _norm(keep) and not same_file(keep, s):
+                stood_in[s] = keep
+        copies.append(next(e for e in entries
+                           if _norm(e[0]) == _norm(keep)))
+    below = _below_stood_in(by_name, copies, stood_in, referrers,
+                            loaded_at, aliases)
+    copies = [c for c in copies if c[2] not in below]
     top_name = ntpath.basename(document)
     # an assembly cannot reference itself, so a reference with its name is
     # another file that the copy of the top would overwrite
@@ -277,7 +323,41 @@ def plan(document, references, out_dir, aliases=(), exists=os.path.exists,
             s for s, _, _ in by_name[top_name.lower()]]
     copies.append((top, join(out_dir, top_name), document))
     return {"copies": copies, "old": old, "new": new, "missing": missing,
-            "clashes": clashes, "embedded": embedded, "beside": beside_found}
+            "clashes": clashes, "embedded": embedded, "beside": beside_found,
+            "stood_in": stood_in, "unloaded_pick": unloaded_pick,
+            "below_stood_in": below}
+
+
+def _below_stood_in(by_name, copies, stood_in, referrers, loaded_at,
+                    aliases=()):
+    """Stored references that only stood-in files refer to.
+
+    A sub-assembly that is stood in for is not copied, so a file that only
+    it refers to, and that no component of the open source loads, has no
+    referrer in the copy and is left out too (and so on down).
+    """
+    if not stood_in or loaded_at is None:
+        return []
+    gone = {_norm(s) for s in stood_in}
+    below = []
+    changed = True
+    while changed:
+        changed = False
+        for src, _target, stored in copies:
+            if stored in below or _norm(src) in gone:
+                continue
+            name = ntpath.basename(stored).lower()
+            entries = by_name.get(name, ())
+            if any(_norm(s) in loaded_at for s, _, _ in entries):
+                continue
+            by = [r for _s, _t, st in entries
+                  for f in path_variants(st, aliases)
+                  for r in referrers.get(_norm(f), ())]
+            if by and all(_norm(r) in gone for r in by):
+                gone.add(_norm(src))
+                below.append(stored)
+                changed = True
+    return below
 
 
 def _bstr_array(values):
@@ -591,7 +671,9 @@ def pack(app, document, out_dir, aliases=(), check=True,
     -------
     dict
         ``document`` (the copy), ``files``, ``references``, ``missing``
-        (the stored paths) and, with ``check``, the :func:`open_check`
+        (the stored paths), ``stood_in`` (``{namesake left out: the file
+        of its name that was copied}``, see :func:`plan`),
+        ``below_stood_in`` and, with ``check``, the :func:`open_check`
         result (its ``missing`` becomes ``missing_components``).
     """
     out_dir = os.path.abspath(out_dir)
@@ -614,9 +696,11 @@ def pack(app, document, out_dir, aliases=(), check=True,
     refs = references(app, source, aliases, referrers=referrers)
     progress(f"[pack] {os.path.basename(source)}: {len(refs)} references")
     extra = []
+    loaded = None
     if doc_type_for(source) == SW_DOC_ASSEMBLY:
         listed = {_norm(f) for r in refs for f in path_variants(r, aliases)}
-        extra = [c for c in component_references(app, source, referrers)
+        loaded = component_references(app, source, referrers)
+        extra = [c for c in loaded
                  if _norm(c) not in listed and not is_embedded(c)]
         if extra:
             progress(f"[pack] {len(extra)} more file(s) that the dependency "
@@ -634,7 +718,16 @@ def pack(app, document, out_dir, aliases=(), check=True,
         progress(f"[pack] {p_embedded} of them are kept inside their parent "
                  f"assembly (imported or virtual) and travel with it")
     p = plan(source, refs, out_dir, aliases, join=os.path.join,
-             referrers=referrers)
+             referrers=referrers, loaded=loaded)
+    for gone, kept in p["stood_in"].items():
+        why = ("no component loads either; kept the first by path"
+               if kept in p["unloaded_pick"] else
+               "the open source loads that one for every component of the "
+               "name")
+        progress(f"[pack] warning: {gone} is stood in for by {kept} ({why})")
+    if p["below_stood_in"]:
+        progress(f"[pack] {len(p['below_stood_in'])} file(s) only a stood-in "
+                 f"file refers to are left out: {p['below_stood_in'][:3]}")
     if p["beside"]:
         progress(f"[pack] {len(p['beside'])} reference(s) are not at their "
                  f"stored path but beside the document that references "
@@ -649,7 +742,8 @@ def pack(app, document, out_dir, aliases=(), check=True,
     if p["clashes"]:
         raise PackError(
             "different files share a name, and one flat folder cannot hold "
-            f"both: {dict(list(p['clashes'].items())[:5])}")
+            "both (the open source loads each of them, or one is named like "
+            f"the top): {dict(list(p['clashes'].items())[:5])}")
 
     for _src, dst, _stored in p["copies"]:
         if not _inside(dst, out_dir):
@@ -700,15 +794,22 @@ def pack(app, document, out_dir, aliases=(), check=True,
     # a reference CopyDocument left as stored still loads from the copy
     # when no form of it exists and its file sits beside the copy, where
     # SolidWorks looks next; the open check below confirms it
+    # a stood-in namesake is mapped to the kept copy; if a stored form of
+    # it survives, SolidWorks still loads the one file of that name it
+    # finds first, and the open check confirms that is the copy
+    left_out = list(p["stood_in"]) + p["below_stood_in"]
     outside = [r for r in now
                if not _inside(resolve(r, aliases, beside=[out_dir]) or r,
                               out_dir)
-               and not _known(r, p["missing"]) and not is_embedded(r)]
+               and not _known(r, p["missing"]) and not _known(r, left_out)
+               and not is_embedded(r)]
     if outside:
         raise PackError(f"the copy still references {len(outside)} file(s) "
                         f"outside {out_dir}: {outside[:5]}")
     report = {"document": copy, "files": len(p["copies"]),
-              "references": len(now), "missing": p["missing"]}
+              "references": len(now), "missing": p["missing"],
+              "stood_in": p["stood_in"],
+              "below_stood_in": p["below_stood_in"]}
     progress(f"[pack] {len(now)} reference(s): all inside {out_dir}"
              + (f", except the {len(p['missing'])} missing" if p["missing"]
                 else ""))

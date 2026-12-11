@@ -50,6 +50,10 @@ sw2urdf C:\work\robot\robot.SLDASM -o out -n robot
 ## 2. 何をしているか
 
 1. アセンブリが参照するすべてのファイルを、下の階層まで SolidWorks に問い合わせます。
+   さらにアセンブリを読み取り専用で開き、各コンポーネントがどこから読み込まれるかを読んでから、
+   保存せずに閉じます。この PC にないドライブに記録された参照は、参照の一覧に出てこないためです
+   （部品メーカーからダウンロードしたアセンブリは、メーカー側の `p:\temp\...` のパスを
+   記録していることがよくあります）。SolidWorks はその部品をアセンブリと同じフォルダから読み込みます。
 2. いちばん上のアセンブリに `CopyDocument` を 1 回だけ呼び、すべての古いパスと新しいパスを
    渡します。SolidWorks はすべてのファイルを書き出し、どの階層の参照も一度に書き換えます。
    そのあと、予定したファイルがすべて書かれたことを確かめます。
@@ -86,12 +90,41 @@ sw2urdf C:\work\robot\robot.SLDASM -o out -n robot
 | `is not empty` | 出力先のフォルダにファイルがある | 新しいフォルダを指定する |
 | `document(s) are open in this SolidWorks` | 使う SolidWorks でドキュメントが開いている | 閉じるか、SolidWorks を自分で起動させる |
 | `reference(s) are not on this PC` | 記録されたパスにも別名の場所にもないファイルを参照している | ファイルを探すか、`--alias OLD=NEW` か `--allow-missing`（どちらも下記）を指定する |
-| `different files share a name` | 別々のフォルダに、名前が同じで中身の違う部品がある。平らなフォルダには片方しか入らない | 先に SolidWorks でどちらかの名前を変える |
+| `different files share a name` | 開いたアセンブリが、名前が同じで中身の違うファイルを 2 つとも読み込んでいる。SolidWorks では起きないはずのこと（下の「名前が同じファイル」） | 先に SolidWorks でどちらかの名前を変え、報告する |
 | `CopyDocument did not write` | SolidWorks がコピーの一部のファイルを書かなかった | できればアセンブリを添えて報告する |
 | `opened view-only (Large Design Review)` | コピーを編集できる状態で開けなかった | SolidWorks のバージョンを添えて報告する |
 | `still references ... outside` / `did not load from` | コピーが元のファイルを指したままになった | できればアセンブリを添えて報告する |
 
+### 名前が同じファイル
+
 名前が同じでも中身まで同じなら問題ありません。フォルダには 1 つだけコピーします。
+
+別々のフォルダにある、名前が同じで中身の違うファイルは、平らなフォルダに両方は入りません。
+SolidWorks にも同じ制約があります。開いておけるドキュメントはファイル名ごとに 1 つなので、
+アセンブリが両方を参照していても、その名前のコンポーネントはすべて片方から読み込まれます。
+`sw2robot-pack` は、元のアセンブリが実際に読み込んでいるその 1 つをコピーし、どちらへの参照も
+そのコピーを指すようにします。まとめたロボットは、設計者が SolidWorks で見ているものと
+同じになります。もう片方はコピーせず、表示します。
+
+```text
+[pack] warning: G:\...\tail\unit\U.SLDASM is stood in for by G:\...\body\unit\U.SLDASM (the open source loads that one for every component of the name)
+```
+
+結果の `stood_in` に一覧が入り、代わりにされたアセンブリだけが参照するファイルは
+`below_stood_in` に入ります。どちらのファイルも読み込むコンポーネントがない
+（たとえば抑制されたコンポーネントの下にしかない）ときは、パスの順で先のものを残し、
+警告にそう書きます。開いたアセンブリが名前の同じ別々のファイルを本当に両方読み込んでいるときは、
+`different files share a name` で止まります。
+
+### アセンブリと同じフォルダにある参照
+
+SolidWorks は参照を、まず記録されたパスで探し、次に参照している側のドキュメントと
+同じフォルダで探します。`sw2robot-pack` も同じ順に探します。記録されたパスにない参照は、
+参照しているアセンブリと同じフォルダからコピーし、表示します。
+
+```text
+[pack] 1 reference(s) are not at their stored path but beside the document that references them, where SolidWorks looks next: [...]
+```
 
 ### 別のパスで記録された参照
 

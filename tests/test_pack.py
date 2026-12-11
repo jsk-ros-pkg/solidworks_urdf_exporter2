@@ -88,10 +88,19 @@ class FakeComp:
     def GetParent(self):
         return self.parent
 
+    def Name2(self):
+        return os.path.basename(self.path) + "-1"
+
+    def GetSuppression(self):
+        # 2 fully resolved when its file is there, else 0 (not loaded)
+        return 2 if os.path.exists(self.path) else 0
+
 
 class FakeDoc:
     """An open document; its components load as :meth:`FakeApp.locate`
-    finds them, every level down."""
+    finds them, every level down.  SolidWorks holds one open document per
+    file name, so with ``app.one_per_name`` every component of a name
+    loads the first file of that name it opened."""
 
     def __init__(self, app, path):
         self.app = app
@@ -103,12 +112,23 @@ class FakeDoc:
     def GetTitle(self):
         return os.path.basename(self.path)
 
+    def IsOpenedViewOnly(self):
+        return False
+
+    def ResolveAllLightWeightComponents(self, warn):
+        return True
+
     def GetComponents(self, top_level_only):
         out = []
+        first = {}
 
         def walk(asm, parent):
             for ref in self.app.refs.get(asm, ()):
-                comp = FakeComp(FakeApp.locate(ref, asm), parent)
+                path = FakeApp.locate(ref, asm)
+                name = os.path.basename(path).lower()
+                if self.app.one_per_name and os.path.exists(path):
+                    path = first.setdefault(name, path)
+                comp = FakeComp(path, parent)
                 out.append(comp)
                 walk(comp.path, comp)
 
@@ -119,8 +139,10 @@ class FakeDoc:
 class FakeApp:
     """Stored references per document; CopyDocument rewrites them."""
 
-    def __init__(self, refs, open_docs=(), unlisted=lambda ref: False):
+    def __init__(self, refs, open_docs=(), unlisted=lambda ref: False,
+                 one_per_name=True):
         self.refs = {k: list(v) for k, v in refs.items()}
+        self.one_per_name = one_per_name
         self.open_docs = list(open_docs)
         self.copied = []
         # references the dependency listing leaves out (a drive that does
@@ -133,6 +155,15 @@ class FakeApp:
 
     def GetOpenDocSpec(self, path):
         return FakeSpec(path)
+
+    search_folders = "C:\\projects"
+
+    def GetSearchFolders(self, kind):
+        return self.search_folders
+
+    def SetSearchFolders(self, kind, value):
+        self.search_folders = value
+        return True
 
     def OpenDoc7(self, spec):
         doc = FakeDoc(self, spec.FileName)
@@ -191,9 +222,11 @@ class FakeApp:
         done = set()
         while todo:
             a, b = todo.pop(0)
-            if a in done:
+            # one document per name: a second file mapped to the same
+            # target is the one already open, not written again
+            if a in done or b in done:
                 continue
-            done.add(a)
+            done.update((a, b))
             with open(a, "rb") as f, open(b, "wb") as g:
                 g.write(f.read())
             kids = self.refs.get(a, ())
@@ -371,14 +404,95 @@ def test_pack_copies_the_namesake_that_exists(namesakes):
     assert open(out / "x.SLDPRT").read() == "x.SLDPRT"
 
 
-def test_two_existing_namesakes_that_differ_are_refused(namesakes):
+def test_namesakes_the_open_source_loads_both_of_are_refused(namesakes):
     tmp_path, paths, refs = namesakes
     with open(paths["x1"], "w") as f:
         f.write("another part")
+    # SolidWorks holds one document per name, so this should not happen;
+    # if the components still show two different files, refuse
     with pytest.raises(P.PackError, match="different files share a name"):
-        P.pack(FakeApp(refs), paths["top"], str(tmp_path / "out"),
-               check=False, progress=lambda line: None)
+        P.pack(FakeApp(refs, one_per_name=False), paths["top"],
+               str(tmp_path / "out"), check=False,
+               progress=lambda line: None)
     assert not (tmp_path / "out").exists()
+
+
+def test_plan_without_the_open_source_still_refuses_namesakes():
+    refs = ["C:\\a\\plate.SLDPRT", "C:\\b\\plate.SLDPRT"]
+    p = P.plan("C:\\top.SLDASM", refs, "C:\\out", exists=lambda path: True,
+               same_file=lambda a, b: False)
+    assert p["clashes"] == {"plate.sldprt": refs} and p["stood_in"] == {}
+
+
+@pytest.fixture
+def two_units(tmp_path, monkeypatch):
+    """top -> a/unit/U.SLDASM -> U_3.SLDPRT and top -> b/unit/U.SLDASM ->
+    U_3.SLDPRT + only_b.SLDPRT: two different sub-assemblies of one name,
+    each with its own part of one name."""
+    monkeypatch.setattr(P, "_bstr_array", list)
+    monkeypatch.setattr(P, "resolve_lightweight_components", lambda doc: 0)
+    src = tmp_path / "src"
+    da, db = src / "a" / "unit", src / "b" / "unit"
+    da.mkdir(parents=True)
+    db.mkdir(parents=True)
+    paths = {"top": src / "top.SLDASM",
+             "ua": da / "U.SLDASM", "pa": da / "U_3.SLDPRT",
+             "ub": db / "U.SLDASM", "pb": db / "U_3.SLDPRT",
+             "only_b": db / "only_b.SLDPRT"}
+    for key, f in paths.items():
+        f.write_text(f"{key} {f.name}")
+    paths = {k: str(v) for k, v in paths.items()}
+    refs = {paths["top"]: [paths["ua"], paths["ub"]],
+            paths["ua"]: [paths["pa"]],
+            paths["ub"]: [paths["pb"], paths["only_b"]]}
+    return tmp_path, paths, refs
+
+
+def test_namesakes_follow_the_file_the_open_source_loads(two_units):
+    tmp_path, paths, refs = two_units
+    app = FakeApp(refs)
+    out = tmp_path / "out"
+    lines = []
+    report = P.pack(app, paths["top"], str(out), progress=lines.append)
+    # one copy per name: the files SolidWorks loads for every component
+    assert sorted(os.listdir(out)) == ["U.SLDASM", "U_3.SLDPRT",
+                                       "top.SLDASM"]
+    assert open(out / "U.SLDASM").read() == "ua U.SLDASM"
+    assert open(out / "U_3.SLDPRT").read() == "pa U_3.SLDPRT"
+    assert report["stood_in"] == {paths["ub"]: paths["ua"],
+                                  paths["pb"]: paths["pa"]}
+    assert report["below_stood_in"] == [paths["only_b"]]
+    assert report["missing"] == []
+    # every referrer points into the folder, and the copy opens clean
+    assert app.refs[str(out / "top.SLDASM")] == [str(out / "U.SLDASM")] * 2
+    assert report["unresolved"] == [] and report["missing_components"] == 0
+    assert any(f"{paths['ub']} is stood in for by {paths['ua']}" in line
+               for line in lines)
+    assert open(paths["ub"]).read() == "ub U.SLDASM"
+
+
+def test_namesakes_no_component_loads_keep_the_first_by_path(tmp_path):
+    p = P.plan("C:\\r\\top.SLDASM",
+               ["C:\\r\\z\\plate.SLDPRT", "C:\\r\\a\\plate.SLDPRT"],
+               "C:\\out", exists=lambda path: True,
+               same_file=lambda a, b: False,
+               loaded=["C:\\r\\other.SLDPRT"])
+    assert p["clashes"] == {}
+    assert p["stood_in"] == {"C:\\r\\z\\plate.SLDPRT": "C:\\r\\a\\plate.SLDPRT"}
+    assert p["unloaded_pick"] == ["C:\\r\\a\\plate.SLDPRT"]
+    assert [c[0] for c in p["copies"]] == ["C:\\r\\a\\plate.SLDPRT",
+                                           "C:\\r\\top.SLDASM"]
+    # both stored forms are mapped to the one copy
+    assert dict(zip(p["old"], p["new"]))["C:\\r\\z\\plate.SLDPRT"] == \
+        "C:\\out\\plate.SLDPRT"
+
+
+def test_identical_namesakes_are_one_copy_with_nothing_stood_in():
+    refs = ["C:\\a\\plate.SLDPRT", "C:\\b\\plate.SLDPRT"]
+    p = P.plan("C:\\top.SLDASM", refs, "C:\\out", exists=lambda path: True,
+               same_file=lambda a, b: True, loaded=refs[1:])
+    assert p["clashes"] == {} and p["stood_in"] == {}
+    assert len(p["copies"]) == 2
 
 
 @pytest.fixture
@@ -439,14 +553,22 @@ def test_a_reference_found_neither_stored_nor_beside_stays_missing(supplier):
     assert os.listdir(tmp_path / "out") == ["top.SLDASM"]
 
 
-def test_a_reference_beside_its_referrer_still_clashes_by_name(supplier):
+def test_a_reference_beside_its_referrer_follows_the_namesake_rules(
+        supplier):
     tmp_path, top, part, stored = supplier
     other = tmp_path / "elsewhere" / "x_b.sldprt"
     other.parent.mkdir()
     other.write_text("another part")
+    refs = {top: [stored, str(other)]}
+    # the open source loads the one beside the assembly for both
+    report = P.pack(FakeApp(refs), top, str(tmp_path / "out"), check=False,
+                    progress=lambda line: None)
+    assert report["stood_in"] == {str(other): part}
+    assert open(tmp_path / "out" / "x_b.sldprt").read() == "x_b.sldprt"
+    # and if it loaded both, the two clash
     with pytest.raises(P.PackError, match="different files share a name"):
-        P.pack(FakeApp({top: [stored, str(other)]}), top,
-               str(tmp_path / "out"), check=False,
+        P.pack(FakeApp(refs, one_per_name=False), top,
+               str(tmp_path / "out2"), check=False,
                progress=lambda line: None)
 
 
