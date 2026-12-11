@@ -187,7 +187,8 @@ def _referrer_folders(stored, referrers, fallback, aliases=()):
 
 
 def plan(document, references, out_dir, aliases=(), exists=os.path.exists,
-         same_file=None, join=ntpath.join, referrers=None, loaded=None):
+         same_file=None, join=ntpath.join, referrers=None, loaded=None,
+         held=None):
     """Work out what to copy where, without touching anything.
 
     Parameters
@@ -221,6 +222,12 @@ def plan(document, references, out_dir, aliases=(), exists=os.path.exists,
         of them is loaded, the first by normalised path is kept.  When the
         open source loads more than one of them, or ``loaded`` is not
         given, they clash.
+    held : dict, optional
+        ``{file name (lower case): path}`` of the documents SolidWorks held
+        open while the source was open (:func:`component_references`).  It
+        holds one per name, so for different files sharing a name the one
+        held is kept, whatever the components report; ``loaded`` decides
+        only when no document of that name was held.
 
     Returns
     -------
@@ -304,7 +311,16 @@ def plan(document, references, out_dir, aliases=(), exists=os.path.exists,
             continue
         # SolidWorks holds one open document per file name, so the open
         # source loads ONE of them for every component of that name; the
-        # copy keeps that one, as the designer sees it
+        # copy keeps that one, as the designer sees it.  Components report
+        # the file they refer to, so the document held open decides first.
+        keep = _held_source(srcs, (held or {}).get(name), aliases)
+        if keep is not None:
+            for s in srcs:
+                if _norm(s) != _norm(keep) and not same_file(keep, s):
+                    stood_in[s] = keep
+            copies.append(next(e for e in entries
+                               if _norm(e[0]) == _norm(keep)))
+            continue
         used = []
         for s in srcs:
             if _norm(s) in loaded_at and not any(same_file(u, s)
@@ -361,6 +377,16 @@ def plan(document, references, out_dir, aliases=(), exists=os.path.exists,
             "clashes": clashes, "embedded": embedded, "beside": beside_found,
             "stood_in": stood_in, "unloaded_pick": unloaded_pick,
             "stood_in_stored": stood_in_stored, "below_stood_in": below}
+
+
+def _held_source(srcs, held_path, aliases=()):
+    """The one of ``srcs`` that ``held_path`` names in any form, or None."""
+    if not held_path:
+        return None
+    forms = {_norm(f) for f in path_variants(held_path, aliases)}
+    hits = [s for s in srcs
+            if forms & {_norm(f) for f in path_variants(s, aliases)}]
+    return hits[0] if len(hits) == 1 else None
 
 
 def _drive_letters(paths):
@@ -555,7 +581,7 @@ def _open_editable(app, document):
     return doc
 
 
-def component_references(app, document, referrers=None):
+def component_references(app, document, referrers=None, held=None):
     """The files the open ``document`` loads its components from.
 
     ``GetDocumentDependencies2`` leaves out a reference stored on a drive
@@ -573,15 +599,26 @@ def component_references(app, document, referrers=None):
     referrers : dict, optional
         Filled like :func:`references` fills it: each component's path ->
         the path of its parent assembly, or ``document`` at the top.
+    held : dict, optional
+        Filled with ``{file name (lower case): path}`` of the documents
+        SolidWorks holds open while the source is open.  It holds one
+        document per file name, but a component's ``GetPathName`` names
+        the file it refers to: components of one robot reported
+        ``G:\\共有ドライブ\\...`` paths, which do not exist on that PC, so
+        no file was loaded from them, and two components of one name
+        reported two different files (SolidWorks 2024, 2026-12-11).  The
+        open document of that name is the one in memory.
 
     Returns
     -------
     list of str
-        Distinct component paths, where SolidWorks loaded each from (its
-        stored path when it did not load).
+        Distinct component paths: the file each refers to (its stored
+        path when it did not load).
     """
     if referrers is None:
         referrers = {}
+    if held is None:
+        held = {}
     before = {_norm(d) for d in _open_documents(app) if d}
     spec = app.GetOpenDocSpec(document)
     spec.Silent = True
@@ -605,6 +642,7 @@ def component_references(app, document, referrers=None):
                 by.append(referrer)
             if path not in out:
                 out.append(path)
+        _held_documents(app, out, held)
     finally:
         safe_call(app, "CloseDoc", safe_prop(doc, "GetTitle"))
         for left in safe_call(app, "GetDocuments") or ():
@@ -612,6 +650,38 @@ def component_references(app, document, referrers=None):
             if path and _norm(path) not in before:
                 safe_call(app, "CloseDoc", safe_prop(left, "GetTitle"))
     return out
+
+
+def _held_documents(app, paths, held):
+    """Fill ``held`` with the open document of each name in ``paths``.
+
+    ``GetDocuments`` lists every open document; a name it does not list
+    but that ``paths`` gives under more than one path is asked for with
+    ``GetOpenDocumentByName``.  A name with two open documents is left
+    out: it cannot say which file the components load.  A name with no open document (a part only
+    ever suppressed or lightweight) stays out of ``held``.
+    """
+    open_by_name = {}
+    for doc in safe_call(app, "GetDocuments") or ():
+        path = safe_prop(doc, "GetPathName") or ""
+        if path:
+            open_by_name.setdefault(ntpath.basename(path).lower(),
+                                    {})[_norm(path)] = path
+    # two open documents of one name would leave it undecided
+    for name, by in open_by_name.items():
+        if len(by) == 1:
+            held[name] = next(iter(by.values()))
+    forms = {}
+    for path in paths:
+        forms.setdefault(ntpath.basename(path).lower(), set()).add(
+            _norm(path))
+    for name, seen in forms.items():
+        if len(seen) < 2 or name in open_by_name:
+            continue
+        doc = safe_call(app, "GetOpenDocumentByName", name)
+        path = safe_prop(doc, "GetPathName") if doc is not None else None
+        if path:
+            held[name] = path
 
 
 def open_check(app, document, folder, missing=()):
@@ -764,9 +834,11 @@ def pack(app, document, out_dir, aliases=(), check=True,
     progress(f"[pack] {os.path.basename(source)}: {len(refs)} references")
     extra = []
     loaded = None
+    held = None
     if doc_type_for(source) == SW_DOC_ASSEMBLY:
         listed = {_norm(f) for r in refs for f in path_variants(r, aliases)}
-        loaded = component_references(app, source, referrers)
+        held = {}
+        loaded = component_references(app, source, referrers, held)
         extra = [c for c in loaded
                  if _norm(c) not in listed and not is_embedded(c)]
         if extra:
@@ -785,7 +857,7 @@ def pack(app, document, out_dir, aliases=(), check=True,
         progress(f"[pack] {p_embedded} of them are kept inside their parent "
                  f"assembly (imported or virtual) and travel with it")
     p = plan(source, refs, out_dir, aliases, join=os.path.join,
-             referrers=referrers, loaded=loaded)
+             referrers=referrers, loaded=loaded, held=held)
     for gone, kept in p["stood_in"].items():
         why = ("no component loads either; kept the first by path"
                if kept in p["unloaded_pick"] else
@@ -809,8 +881,9 @@ def pack(app, document, out_dir, aliases=(), check=True,
     if p["clashes"]:
         raise PackError(
             "different files share a name, and one flat folder cannot hold "
-            "both (the open source loads each of them, or one is named like "
-            f"the top): {dict(list(p['clashes'].items())[:5])}")
+            "both (components of the open source refer to each and no open "
+            "document of that name tells which one SolidWorks holds, or one "
+            f"is named like the top): {dict(list(p['clashes'].items())[:5])}")
 
     for _src, dst, _stored in p["copies"]:
         if not _inside(dst, out_dir):

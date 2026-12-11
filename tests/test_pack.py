@@ -128,9 +128,14 @@ class FakeDoc:
                 if self.app.report_stored and os.path.exists(path):
                     path = ref if not os.path.exists(ref) else path
                 name = os.path.basename(path).lower()
+                referred = path
                 if self.app.one_per_name and os.path.exists(path):
                     path = first.setdefault(name, path)
-                comp = FakeComp(self.app.report(path), parent)
+                # the component names the file it refers to, or the one
+                # held in memory
+                shown = referred if self.app.report_referred else path
+                comp = FakeComp(self.app.report(shown), parent)
+                comp.held = path
                 out.append(comp)
                 walk(path, comp)
 
@@ -143,7 +148,7 @@ class FakeApp:
 
     def __init__(self, refs, open_docs=(), unlisted=lambda ref: False,
                  one_per_name=True, match="either", report_stored=False,
-                 report=lambda path: path):
+                 report=lambda path: path, report_referred=False):
         self.refs = {k: list(v) for k, v in refs.items()}
         # how CopyDocument finds a child in the map: by its stored path,
         # by the path it opened it from, or either
@@ -152,6 +157,8 @@ class FakeApp:
         self.report_stored = report_stored
         # the form a component reports a loaded file under
         self.report = report
+        # components name the file they refer to, not the one held open
+        self.report_referred = report_referred
         self.one_per_name = one_per_name
         self.open_docs = list(open_docs)
         self.copied = []
@@ -179,10 +186,23 @@ class FakeApp:
         doc = FakeDoc(self, spec.FileName)
         self.opened.append((spec.FileName, spec.ReadOnly))
         self.open_docs.append(doc)
-        # opening a part-carrying assembly brings its parts in too
-        self.open_docs += [FakeDoc(self, c.GetPathName())
-                           for c in doc.GetComponents(False)]
+        # opening a part-carrying assembly brings its parts in too, one
+        # document per file name
+        names = set()
+        for c in doc.GetComponents(False):
+            name = os.path.basename(c.held).lower()
+            if not self.one_per_name:
+                name = c.held
+            if name not in names:
+                names.add(name)
+                self.open_docs.append(FakeDoc(self, c.held))
         return doc
+
+    def GetOpenDocumentByName(self, name):
+        for d in self.open_docs:
+            if d.GetTitle().lower() == name.lower():
+                return d
+        return None
 
     def CloseDoc(self, title):
         self.open_docs = [d for d in self.open_docs
@@ -844,7 +864,7 @@ def test_a_document_referring_to_a_stood_in_path_is_rewritten(two_units,
     which exists on this PC and would load the original."""
     tmp_path, paths, refs = two_units
     monkeypatch.setattr(P, "component_references",
-                        lambda app, doc, referrers=None: [])
+                        lambda app, doc, referrers=None, held=None: [])
     app = FakeApp(refs, match="stored")
     out = tmp_path / "out"
     report = P.pack(app, paths["top"], str(out), check=False,
@@ -890,3 +910,65 @@ def test_every_form_is_mapped_on_each_drive_letter_in_use():
         assert m[form] == "C:\\out\\x.SLDPRT"
     # a real stored path keeps its own target over a guessed form
     assert m["E:\\other\\y.SLDPRT"] == "C:\\out\\y.SLDPRT"
+
+
+def test_namesakes_follow_the_document_held_open(namesakes):
+    """Two components of one name report two different files, but
+    SolidWorks holds one document of that name; that one is kept."""
+    tmp_path, paths, refs = namesakes
+    with open(paths["x1"], "w") as f:
+        f.write("x1 part")
+    app = FakeApp(refs, report_referred=True)
+    comps = P.component_references(app, paths["top"])
+    assert paths["x1"] in comps and paths["x2"] in comps
+    lines = []
+    report = P.pack(app, paths["top"], str(tmp_path / "out"), check=False,
+                    progress=lines.append)
+    assert report["stood_in"] == {paths["x2"]: paths["x1"]}
+    assert open(tmp_path / "out" / "x.SLDPRT").read() == "x1 part"
+
+
+def test_namesakes_with_no_document_held_still_clash(namesakes,
+                                                     monkeypatch):
+    tmp_path, paths, refs = namesakes
+    with open(paths["x1"], "w") as f:
+        f.write("x1 part")
+    app = FakeApp(refs, report_referred=True)
+    # nothing of that name is open, so which one is loaded is unknown
+    monkeypatch.setattr(P, "_held_documents",
+                        lambda app, paths, held: None)
+    with pytest.raises(P.PackError, match="different files share a name"):
+        P.pack(app, paths["top"], str(tmp_path / "out"), check=False,
+               progress=lambda line: None)
+
+
+def test_a_held_document_is_matched_in_any_drive_folder_form():
+    srcs = ["G:\\Shared drives\\D\\a\\x.SLDPRT",
+            "G:\\Shared drives\\D\\z\\x.SLDPRT"]
+    p = P.plan("G:\\Shared drives\\D\\top.SLDASM", srcs, "C:\\out",
+               exists=lambda path: True, same_file=lambda a, b: False,
+               loaded=srcs, held={"x.sldprt": "G:\\共有ドライブ\\D\\z\\x.SLDPRT"})
+    assert p["clashes"] == {}
+    assert p["stood_in"] == {srcs[0]: srcs[1]}
+
+
+def test_held_documents_asks_by_name_when_the_list_leaves_one_out():
+    class Doc:
+        def __init__(self, path):
+            self.path = path
+
+        def GetPathName(self):
+            return self.path
+
+    class App:
+        def GetDocuments(self):
+            return [Doc("C:\\r\\top.SLDASM")]
+
+        def GetOpenDocumentByName(self, name):
+            return Doc("C:\\r\\b\\x.SLDPRT") if name == "x.sldprt" else None
+
+    held = {}
+    P._held_documents(App(), ["C:\\r\\a\\x.SLDPRT", "C:\\r\\b\\x.SLDPRT",
+                              "C:\\r\\y.SLDPRT"], held)
+    assert held == {"top.sldasm": "C:\\r\\top.SLDASM",
+                    "x.sldprt": "C:\\r\\b\\x.SLDPRT"}

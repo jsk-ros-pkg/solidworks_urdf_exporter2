@@ -111,7 +111,10 @@ Two *different* files with the same name in different folders cannot both go
 into one flat folder. SolidWorks has the same limit: it holds one open document
 per file name, so when an assembly refers to both, every component of that
 name loads the same one of them. `sw2robot-pack` copies that one, the file the
-open source actually loads. Every path of the other file is mapped to that
+open source actually loads. It tells which one by the document SolidWorks holds
+open under that name while the source is open, not by the components: a
+component reports the file it refers to, so two components of one name can
+report two different files. Every path of the other file is mapped to that
 copy too, so a document that refers to it is rewritten into the folder. Given
 both paths for one target, `CopyDocument` writes whichever it meets (the
 left-out file, for 2 of 4 parts of a robot), so after the copy a kept part that
@@ -130,8 +133,9 @@ refers to are listed under `below_stood_in` and copied all the same: a kept
 assembly may refer to a file of the same name under a path the listing never
 showed, and SolidWorks then finds it by name in the folder. When no component loads either file
 (both only under suppressed components, say), the first by path is kept, and
-the warning says so. When the open assembly does load two different files of
-one name, `sw2robot-pack` stops with `different files share a name`.
+the warning says so. When no single open document tells which file is loaded
+and components refer to more than one, `sw2robot-pack` stops with
+`different files share a name`.
 
 ### References beside the assembly
 
