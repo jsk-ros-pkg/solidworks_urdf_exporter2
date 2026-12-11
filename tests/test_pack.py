@@ -528,7 +528,7 @@ def test_an_unnamed_document_left_by_the_source_is_closed(project,
     _leaves_an_unnamed_document(app, monkeypatch)
     out = tmp_path / "out"
     report = P.pack(app, paths["top"], str(out), progress=lambda line: None)
-    assert sorted(os.listdir(out)) == ["foot.SLDPRT", "leg.SLDPRT",
+    assert _documents(out) == ["foot.SLDPRT", "leg.SLDPRT",
                                        "sub.SLDASM", "top.SLDASM"]
     assert report["unresolved"] == []
     # the open check's own unnamed leftover is closed too
