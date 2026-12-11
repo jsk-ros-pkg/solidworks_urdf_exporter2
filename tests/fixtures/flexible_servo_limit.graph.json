@@ -1,0 +1,845 @@
+{
+ "schema_version": 3,
+ "source": null,
+ "robot_name": "flexservo",
+ "source_assembly": "flexservo.SLDASM",
+ "components": [
+  {
+   "name": "base-1",
+   "link_name": "base_1",
+   "part_path": "base.SLDPRT",
+   "is_subassembly": false,
+   "world": [
+    1.0,
+    -0.0,
+    0.0,
+    0.0,
+    0.0,
+    1.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    1.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    1.0
+   ],
+   "fixed": true,
+   "is_fastener": false,
+   "dof": null,
+   "mesh_file": "meshes/base.stl",
+   "material": null,
+   "density": null,
+   "appearance": null,
+   "color": null,
+   "sw_mass": 0.2,
+   "sw_com": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "sw_inertia": [
+    1e-05,
+    0.0,
+    0.0,
+    1e-05,
+    0.0,
+    1e-05
+   ],
+   "sw_mass_overridden": false,
+   "mass_inherited_from": null,
+   "mass_target": null,
+   "mass_only": false,
+   "configuration": null
+  },
+  {
+   "name": "servo-1",
+   "link_name": "servo_1",
+   "part_path": "servo.SLDASM",
+   "is_subassembly": true,
+   "world": [
+    1.0,
+    -0.0,
+    0.0,
+    0.0,
+    0.0,
+    1.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    1.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    1.0
+   ],
+   "fixed": false,
+   "is_fastener": false,
+   "dof": null,
+   "mesh_file": null,
+   "material": null,
+   "density": null,
+   "appearance": null,
+   "color": null,
+   "sw_mass": 0.052,
+   "sw_com": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "sw_inertia": [
+    1e-05,
+    0.0,
+    0.0,
+    1e-05,
+    0.0,
+    1e-05
+   ],
+   "sw_mass_overridden": false,
+   "mass_inherited_from": null,
+   "mass_target": null,
+   "mass_only": false,
+   "configuration": null
+  }
+ ],
+ "edges": [
+  {
+   "a": "base-1",
+   "b": "servo-1",
+   "types": [
+    "COINCIDENT",
+    "COINCIDENT",
+    "COINCIDENT",
+    "COINCIDENT",
+    "COINCIDENT",
+    "COINCIDENT"
+   ],
+   "axis_point": null,
+   "axis_dir": null,
+   "mates": [
+    {
+     "type": "COINCIDENT",
+     "etypes": [
+      3,
+      3
+     ],
+     "points": [
+      [
+       0.0,
+       0.0,
+       0.0
+      ],
+      [
+       0.0,
+       0.0,
+       0.0
+      ]
+     ],
+     "dirs": [
+      [
+       0.0,
+       0.0,
+       1.0
+      ],
+      [
+       0.0,
+       0.0,
+       -1.0
+      ]
+     ],
+     "radii": [
+      0.0,
+      0.0
+     ],
+     "owners": [
+      "base-1",
+      "servo-1/case-1"
+     ]
+    },
+    {
+     "type": "COINCIDENT",
+     "etypes": [
+      3,
+      3
+     ],
+     "points": [
+      [
+       0.0,
+       0.0,
+       0.0
+      ],
+      [
+       0.0,
+       0.0,
+       0.0
+      ]
+     ],
+     "dirs": [
+      [
+       1.0,
+       0.0,
+       0.0
+      ],
+      [
+       -1.0,
+       0.0,
+       0.0
+      ]
+     ],
+     "radii": [
+      0.0,
+      0.0
+     ],
+     "owners": [
+      "base-1",
+      "servo-1/case-1"
+     ]
+    },
+    {
+     "type": "COINCIDENT",
+     "etypes": [
+      3,
+      3
+     ],
+     "points": [
+      [
+       0.0,
+       0.0,
+       0.0
+      ],
+      [
+       0.0,
+       0.0,
+       0.0
+      ]
+     ],
+     "dirs": [
+      [
+       0.0,
+       1.0,
+       0.0
+      ],
+      [
+       0.0,
+       -1.0,
+       0.0
+      ]
+     ],
+     "radii": [
+      0.0,
+      0.0
+     ],
+     "owners": [
+      "base-1",
+      "servo-1/case-1"
+     ]
+    },
+    {
+     "type": "COINCIDENT",
+     "etypes": [
+      3,
+      3
+     ],
+     "points": [
+      [
+       0.0,
+       0.0,
+       0.0
+      ],
+      [
+       0.0,
+       0.0,
+       0.0
+      ]
+     ],
+     "dirs": [
+      [
+       0.0,
+       0.0,
+       1.0
+      ],
+      [
+       0.0,
+       0.0,
+       -1.0
+      ]
+     ],
+     "radii": [
+      0.0,
+      0.0
+     ],
+     "owners": [
+      "base-1",
+      "servo-1/case-1"
+     ]
+    },
+    {
+     "type": "COINCIDENT",
+     "etypes": [
+      3,
+      3
+     ],
+     "points": [
+      [
+       0.0,
+       0.0,
+       0.0
+      ],
+      [
+       0.0,
+       0.0,
+       0.0
+      ]
+     ],
+     "dirs": [
+      [
+       1.0,
+       0.0,
+       0.0
+      ],
+      [
+       -1.0,
+       0.0,
+       0.0
+      ]
+     ],
+     "radii": [
+      0.0,
+      0.0
+     ],
+     "owners": [
+      "base-1",
+      "servo-1/case-1"
+     ]
+    },
+    {
+     "type": "COINCIDENT",
+     "etypes": [
+      3,
+      3
+     ],
+     "points": [
+      [
+       0.0,
+       0.0,
+       0.0
+      ],
+      [
+       0.0,
+       0.0,
+       0.0
+      ]
+     ],
+     "dirs": [
+      [
+       0.0,
+       1.0,
+       0.0
+      ],
+      [
+       0.0,
+       -1.0,
+       0.0
+      ]
+     ],
+     "radii": [
+      0.0,
+      0.0
+     ],
+     "owners": [
+      "base-1",
+      "servo-1/case-1"
+     ]
+    }
+   ],
+   "force_fixed": false
+  }
+ ],
+ "ground": [
+  "base-1"
+ ],
+ "base": null,
+ "assembly_mesh": null,
+ "coordinate_systems": [],
+ "part_coordinate_systems": {},
+ "reference_axes": [],
+ "sw2urdf_marker": null,
+ "sw2urdf_config_xml": null,
+ "sw2urdf_pid_names": {},
+ "subassemblies": {
+  "servo.SLDASM": {
+   "components": [
+    {
+     "name": "case-1",
+     "link_name": "case_1",
+     "part_path": "case.SLDPRT",
+     "is_subassembly": false,
+     "world": [
+      1.0,
+      -0.0,
+      0.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      1.0
+     ],
+     "fixed": true,
+     "is_fastener": false,
+     "dof": null,
+     "mesh_file": "meshes/case.stl",
+     "material": null,
+     "density": null,
+     "appearance": null,
+     "color": null,
+     "sw_mass": 0.05,
+     "sw_com": [
+      0.0,
+      0.0,
+      0.0
+     ],
+     "sw_inertia": [
+      1e-05,
+      0.0,
+      0.0,
+      1e-05,
+      0.0,
+      1e-05
+     ],
+     "sw_mass_overridden": false,
+     "mass_inherited_from": null,
+     "mass_target": null,
+     "mass_only": false,
+     "configuration": null
+    },
+    {
+     "name": "horn-1",
+     "link_name": "horn_1",
+     "part_path": "horn.SLDPRT",
+     "is_subassembly": false,
+     "world": [
+      1.0,
+      -0.0,
+      0.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      1.0,
+      0.03,
+      0.0,
+      0.0,
+      0.0,
+      1.0
+     ],
+     "fixed": false,
+     "is_fastener": false,
+     "dof": null,
+     "mesh_file": "meshes/horn.stl",
+     "material": null,
+     "density": null,
+     "appearance": null,
+     "color": null,
+     "sw_mass": 0.002,
+     "sw_com": [
+      0.0,
+      0.0,
+      0.0
+     ],
+     "sw_inertia": [
+      1e-05,
+      0.0,
+      0.0,
+      1e-05,
+      0.0,
+      1e-05
+     ],
+     "sw_mass_overridden": false,
+     "mass_inherited_from": null,
+     "mass_target": null,
+     "mass_only": false,
+     "configuration": null
+    }
+   ],
+   "edges": [
+    {
+     "a": "case-1",
+     "b": "horn-1",
+     "types": [
+      "CONCENTRIC",
+      "COINCIDENT",
+      "ANGLE",
+      "CONCENTRIC",
+      "COINCIDENT",
+      "ANGLE"
+     ],
+     "axis_point": [
+      0.0,
+      0.0,
+      0.03
+     ],
+     "axis_dir": [
+      0.0,
+      0.0,
+      1.0
+     ],
+     "mates": [
+      {
+       "type": "CONCENTRIC",
+       "etypes": [
+        4,
+        4
+       ],
+       "points": [
+        [
+         0.0,
+         0.0,
+         0.03
+        ],
+        [
+         0.0,
+         0.0,
+         0.03
+        ]
+       ],
+       "dirs": [
+        [
+         0.0,
+         0.0,
+         1.0
+        ],
+        [
+         0.0,
+         0.0,
+         1.0
+        ]
+       ],
+       "radii": [
+        0.003,
+        0.003
+       ],
+       "owners": [
+        "case-1",
+        "horn-1"
+       ]
+      },
+      {
+       "type": "COINCIDENT",
+       "etypes": [
+        3,
+        3
+       ],
+       "points": [
+        [
+         0.0,
+         0.0,
+         0.03
+        ],
+        [
+         0.0,
+         0.0,
+         0.03
+        ]
+       ],
+       "dirs": [
+        [
+         0.0,
+         0.0,
+         1.0
+        ],
+        [
+         0.0,
+         0.0,
+         -1.0
+        ]
+       ],
+       "radii": [
+        0.0,
+        0.0
+       ],
+       "owners": [
+        "case-1",
+        "horn-1"
+       ]
+      },
+      {
+       "type": "ANGLE",
+       "etypes": [
+        3,
+        3
+       ],
+       "points": [
+        [
+         0.0,
+         0.01,
+         0.015
+        ],
+        [
+         0.015,
+         0.003,
+         0.0315
+        ]
+       ],
+       "dirs": [
+        [
+         0.0,
+         1.0,
+         0.0
+        ],
+        [
+         -0.0,
+         1.0,
+         0.0
+        ]
+       ],
+       "radii": [
+        0.0,
+        0.0
+       ],
+       "owners": [
+        "case-1",
+        "horn-1"
+       ]
+      },
+      {
+       "type": "CONCENTRIC",
+       "etypes": [
+        4,
+        4
+       ],
+       "points": [
+        [
+         0.0,
+         0.0,
+         0.03
+        ],
+        [
+         0.0,
+         0.0,
+         0.03
+        ]
+       ],
+       "dirs": [
+        [
+         0.0,
+         0.0,
+         1.0
+        ],
+        [
+         0.0,
+         0.0,
+         1.0
+        ]
+       ],
+       "radii": [
+        0.003,
+        0.003
+       ],
+       "owners": [
+        "case-1",
+        "horn-1"
+       ]
+      },
+      {
+       "type": "COINCIDENT",
+       "etypes": [
+        3,
+        3
+       ],
+       "points": [
+        [
+         0.0,
+         0.0,
+         0.03
+        ],
+        [
+         0.0,
+         0.0,
+         0.03
+        ]
+       ],
+       "dirs": [
+        [
+         0.0,
+         0.0,
+         1.0
+        ],
+        [
+         0.0,
+         0.0,
+         -1.0
+        ]
+       ],
+       "radii": [
+        0.0,
+        0.0
+       ],
+       "owners": [
+        "case-1",
+        "horn-1"
+       ]
+      },
+      {
+       "type": "ANGLE",
+       "etypes": [
+        3,
+        3
+       ],
+       "points": [
+        [
+         0.0,
+         0.01,
+         0.015
+        ],
+        [
+         0.015,
+         0.003,
+         0.0315
+        ]
+       ],
+       "dirs": [
+        [
+         0.0,
+         1.0,
+         0.0
+        ],
+        [
+         -0.0,
+         1.0,
+         0.0
+        ]
+       ],
+       "radii": [
+        0.0,
+        0.0
+       ],
+       "owners": [
+        "case-1",
+        "horn-1"
+       ]
+      }
+     ],
+     "force_fixed": false
+    }
+   ],
+   "ground": [],
+   "coordinate_systems": [],
+   "limit_joints": [
+    {
+     "a": "horn-1",
+     "b": "case-1",
+     "type": "revolute",
+     "axis_point": [
+      0.0,
+      0.0,
+      0.03
+     ],
+     "axis_dir": [
+      0.0,
+      0.0,
+      1.0
+     ],
+     "lower": -1.5707963267948966,
+     "upper": 1.5707963267948966,
+     "a_owner": "horn-1",
+     "b_owner": "case-1"
+    }
+   ]
+  }
+ },
+ "deep_worlds": {
+  "base-1": [
+   1.0,
+   -0.0,
+   0.0,
+   0.0,
+   0.0,
+   1.0,
+   0.0,
+   0.0,
+   0.0,
+   0.0,
+   1.0,
+   0.0,
+   0.0,
+   0.0,
+   0.0,
+   1.0
+  ],
+  "servo-1": [
+   1.0,
+   -0.0,
+   0.0,
+   0.0,
+   0.0,
+   1.0,
+   0.0,
+   0.0,
+   0.0,
+   0.0,
+   1.0,
+   0.0,
+   0.0,
+   0.0,
+   0.0,
+   1.0
+  ],
+  "servo-1/case-1": [
+   1.0,
+   -0.0,
+   0.0,
+   0.0,
+   0.0,
+   1.0,
+   0.0,
+   0.0,
+   0.0,
+   0.0,
+   1.0,
+   0.0,
+   0.0,
+   0.0,
+   0.0,
+   1.0
+  ],
+  "servo-1/horn-1": [
+   0.8660254037844387,
+   -0.49999999999999994,
+   0.0,
+   0.0,
+   0.49999999999999994,
+   0.8660254037844387,
+   0.0,
+   0.0,
+   0.0,
+   0.0,
+   1.0,
+   0.03,
+   0.0,
+   0.0,
+   0.0,
+   1.0
+  ]
+ },
+ "hidden": [],
+ "limit_joints": [],
+ "joints": [],
+ "configuration": null,
+ "configurations": []
+}
