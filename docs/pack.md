@@ -50,6 +50,11 @@ closed, and closing a document throws away its unsaved edits, so
 ## 2. What it does
 
 1. It asks SolidWorks for every file the assembly references, at every level.
+   It also opens the assembly read-only and reads where each component loads
+   from, then closes it without saving: the dependency listing leaves out a
+   reference stored on a drive this PC does not have (an assembly downloaded
+   from a parts supplier often stores the supplier's `p:\temp\...` paths),
+   while SolidWorks loads the part from beside the assembly.
 2. It copies the whole tree with one `CopyDocument` call on the top
    assembly, given every old path and its new one, so SolidWorks writes every
    file and rewrites the references at every level in one pass. It then
@@ -57,8 +62,26 @@ closed, and closing a document throws away its unsaved edits, so
 3. (Copying assembly by assembly instead recopies each sub-tree again for
    every level above it: 9 s against about 90 s for the quadruped below, and
    over two hours for a 272-file leg.)
-4. It reads the copy's references back and requires every one to be inside
-   the folder.
+4. It reads the copy's references back and requires every one to load from
+   the folder, judged as SolidWorks does: from its stored path if that
+   exists, else from the folder of the document that refers to it. A part's
+   own external reference (a derived or inserted part) is no component, and a
+   reference stored under a path this PC does not have is left out of the
+   listing before the copy. When the copy names such a file and another
+   spelling of its path exists here (`共有ドライブ` / `Shared drives`, an
+   alias), that file is copied into the folder too, until nothing new turns
+   up, and each copy that refers to it is pointed at it with
+   `ReplaceReferencedDocument` (it stops if that does not take). Finally no
+   stored path of the copy may name a file outside the folder in any form:
+   the other Drive folder name, an alias, or another drive letter in use. A
+   path that does not exist on this PC may exist on another, which would
+   open the original first. Only references SolidWorks loads to open the
+   referrer are fetched, rewritten and checked: an assembly's parts and
+   sub-assemblies, and a part's parent part (base, derived, mirrored). A
+   part's in-context assembly and an import source (`.par`, `.step`, ...)
+   are not loaded on open. They still point at the original location, and
+   are listed under `external_unloaded` and in one progress line. Toolbox parts (`SOLIDWORKS Data <year>\browser\`)
+   stay in the library.
 5. It opens the copy and requires every component to load from the folder.
    For this check it empties the *Referenced Documents* search folders
    (Tools > Options > File Locations) and puts them back afterwards: SolidWorks
@@ -92,13 +115,61 @@ it, so a flat folder still opens after you move or zip it.
 | `is not empty` | the target folder has files in it | pick a new folder |
 | `document(s) are open in this SolidWorks` | the SolidWorks it uses has documents open | close them, or let it start its own SolidWorks |
 | `reference(s) are not on this PC` | the assembly refers to a file that is not at its stored path or at any alias | find the file, pass `--alias OLD=NEW`, or `--allow-missing` (both below) |
-| `different files share a name` | two folders hold different parts with the same file name, and one flat folder can hold only one of them | rename one of them in SolidWorks first |
+| `different files share a name` | the open assembly loads two different files with the same name, which SolidWorks should not do (see *Files with the same name* below) | rename one of them in SolidWorks first, and report it |
 | `CopyDocument did not write` | SolidWorks skipped files of the copy | report it, with the assembly if you can |
 | `opened view-only (Large Design Review)` | the copy could not be opened for editing | report it, with the SolidWorks version |
 | `still references ... outside` / `did not load from` | the copy came out pointing at the originals | report it, with the assembly if you can |
 
+### Files with the same name
+
 Two references with the same name *and the same contents* are fine: the folder
 gets one copy.
+
+Two *different* files with the same name in different folders cannot both go
+into one flat folder. SolidWorks has the same limit: it holds one open document
+per file name, so when an assembly refers to both, every component of that
+name loads the same one of them. `sw2robot-pack` copies that one, the file the
+open source actually loads. It tells which one by the document SolidWorks holds
+open under that name while the source is open, not by the components: a
+component reports the file it refers to, so two components of one name can
+report two different files. Every path of the other file is mapped to that
+copy too, so a document that refers to it is rewritten into the folder. Given
+both paths for one target, `CopyDocument` writes whichever it meets (the
+left-out file, for 2 of 4 parts of a robot), so after the copy a kept part that
+matches the left-out file byte for byte is replaced by the kept one. A kept
+assembly whose own references match the left-out one's is copied again on its
+own from the kept file; if that still does not match, `sw2robot-pack` stops.
+The packed robot is then what the designer sees in SolidWorks. The other file
+is reported, not copied:
+
+```text
+[pack] warning: G:\...\tail\unit\U.SLDASM is stood in for by G:\...\body\unit\U.SLDASM (the open source loads that one for every component of the name)
+```
+
+The result lists them under `stood_in`. Files that only a stood-in assembly
+refers to are listed under `below_stood_in` and copied all the same: a kept
+assembly may refer to a file of the same name under a path the listing never
+showed, and SolidWorks then finds it by name in the folder. When no component loads either file
+(both only under suppressed components, say), any of them is as good as the
+other: the first by path is chosen, and if `CopyDocument` writes another one,
+that one is kept instead. The warning names the file kept. When no single open document tells which file is loaded
+and components refer to more than one, `sw2robot-pack` stops with
+`different files share a name`.
+
+### References beside the assembly
+
+SolidWorks looks for a reference at its stored path, then in the folder of the
+document that refers to it. `sw2robot-pack` does the same: a reference whose
+stored path does not exist is copied from beside the assembly that refers to
+it, and reported. The copy map names such a file by where it is now as well as
+by its stored path, since the referencing assembly may store it under another
+drive letter or Drive folder name. An assembly that `CopyDocument` still leaves
+out is copied with a `CopyDocument` call of its own, which rewrites its
+references; a byte copy would keep paths to the originals.
+
+```text
+[pack] 1 reference(s) are not at their stored path but beside the document that references them, where SolidWorks looks next: [...]
+```
 
 ### References stored under another path
 

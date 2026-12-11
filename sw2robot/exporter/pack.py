@@ -28,7 +28,14 @@ desktop names its top folders in the user's language, so an assembly
 saved on a Japanese desktop stores ``G:\\共有ドライブ\\...`` and the same
 file is ``G:\\Shared drives\\...`` on an English one (both forms seen on
 one lab PC, 2026-12-05).  ``pack`` tries those swaps, and any ``aliases``
-given, before it calls a reference missing.
+given, before it calls a reference missing.  Then, as SolidWorks does, it
+looks for the file's name in the referencing document's own folder:
+assemblies downloaded from a parts supplier store paths on the supplier's
+build machine (``p:/temp/worker_.../format_0\\x.sldprt``) and ship the
+parts beside the assembly, which opens fine in SolidWorks.  The
+dependency listing leaves such references out altogether, so ``pack``
+also opens the source read-only and reads where its components load from
+(:func:`component_references`).
 
 ``pack`` refuses rather than guesses: a missing reference (unless
 ``allow_missing``: assemblies often point at another user's temp folder,
@@ -44,6 +51,7 @@ import filecmp
 import ntpath
 import os
 import re
+import shutil
 import sys
 
 from .swcom import (
@@ -132,16 +140,55 @@ def path_variants(path, aliases=()):
     return out
 
 
-def resolve(path, aliases=(), exists=os.path.exists):
-    """The first form of ``path`` that exists, or None."""
+def resolve(path, aliases=(), exists=os.path.exists, beside=(),
+            join=os.path.join):
+    """Where ``path`` is on this PC, or None.
+
+    Parameters
+    ----------
+    path : str
+        A reference as the assembly stores it.
+    aliases : sequence of (str, str)
+        See :func:`path_variants`.
+    exists, join : callable
+        File check and the join for ``beside`` candidates.
+    beside : sequence of str
+        Folders of the documents that reference ``path``.  When no form of
+        the stored path exists, its file name is looked for in each, as
+        SolidWorks does after the stored path.
+
+    Returns
+    -------
+    str or None
+        The first form of ``path`` that exists, else the first file of its
+        name in ``beside``.
+    """
     for cand in path_variants(path, aliases):
+        if exists(cand):
+            return cand
+    name = ntpath.basename(path)
+    for folder in beside:
+        cand = join(folder, name)
         if exists(cand):
             return cand
     return None
 
 
+def _referrer_folders(stored, referrers, fallback, aliases=()):
+    """Folders of the documents that reference ``stored``; ``fallback``
+    (the top document's folder) when none is known."""
+    folders = []
+    for form in path_variants(stored, aliases):
+        for doc in referrers.get(_norm(form), ()):
+            folder = ntpath.dirname(doc)
+            if folder not in folders:
+                folders.append(folder)
+    return folders or [fallback]
+
+
 def plan(document, references, out_dir, aliases=(), exists=os.path.exists,
-         same_file=None, join=ntpath.join):
+         same_file=None, join=ntpath.join, referrers=None, loaded=None,
+         held=None):
     """Work out what to copy where, without touching anything.
 
     Parameters
@@ -155,8 +202,32 @@ def plan(document, references, out_dir, aliases=(), exists=os.path.exists,
     aliases : sequence of (str, str)
         See :func:`path_variants`.
     exists, same_file, join : callable
-        File checks and the join for target paths, replaceable in tests.
-        ``same_file(a, b)`` is True when two sources hold the same bytes.
+        File checks and the join for target and candidate paths,
+        replaceable in tests.  ``same_file(a, b)`` is True when two
+        sources hold the same bytes.
+    referrers : dict, optional
+        ``{_norm(stored): [documents referencing it]}`` from
+        :func:`references`.  A reference whose stored path is on no path of
+        this PC is looked for by name in its referrers' folders, or in the
+        top document's folder when none is known.
+    loaded : sequence of str, optional
+        Where the open source loads its components from
+        (:func:`component_references`).  Given, different files sharing a
+        name are settled by it: SolidWorks holds one open document per
+        file name, so it loads one of them for every component of that
+        name, and the copy keeps that one.  The others are stood in for:
+        not copied, and every form of them is mapped to the kept file's
+        target, so their referrers are rewritten into the folder
+        (``stood_in_stored`` lists those paths).  When none
+        of them is loaded, the first by normalised path is kept.  When the
+        open source loads more than one of them, or ``loaded`` is not
+        given, they clash.
+    held : dict, optional
+        ``{file name (lower case): path}`` of the documents SolidWorks held
+        open while the source was open (:func:`component_references`).  It
+        holds one per name, so for different files sharing a name the one
+        held is kept, whatever the components report; ``loaded`` decides
+        only when no document of that name was held.
 
     Returns
     -------
@@ -165,47 +236,136 @@ def plan(document, references, out_dir, aliases=(), exists=os.path.exists,
         the top document last; ``old``/``new``: the path map to hand to
         ``CopyDocument`` (every stored form of a reference -> its copy);
         ``missing``: stored references found nowhere; ``clashes``:
-        ``{name: [sources]}`` for different files sharing one name;
-        ``embedded``: references kept inside their parent (:data:`EMBEDDED`),
-        which need no copy.
+        ``{name: [sources]}`` for different files sharing one name that
+        one flat folder cannot settle; ``stood_in``: ``{source: kept
+        source}`` for namesakes left out in favour of the one kept;
+        ``unloaded_pick``: kept namesakes that no component loads;
+        ``below_stood_in``: stored references that only stood-in files
+        refer to, copied all the same; ``embedded``: references kept inside their
+        parent (:data:`EMBEDDED`), which need no copy; ``beside``: stored
+        references found by name beside their referrer rather than at any
+        stored form.
     """
     if same_file is None:
         def same_file(a, b):
             return filecmp.cmp(a, b, shallow=False)
+    if referrers is None:
+        referrers = {}
     by_name = {}
     missing = []
     old, new = [], []
     embedded = []
+    beside_found = []
+    mapped = []
+    top = resolve(document, aliases, exists) or document
+    top_folder = ntpath.dirname(top)
     for stored in references:
         if is_embedded(stored):
             embedded.append(stored)
             continue
         name = ntpath.basename(stored)
         target = join(out_dir, name)
-        source = resolve(stored, aliases, exists)
+        beside = _referrer_folders(stored, referrers, top_folder, aliases)
+        source = resolve(stored, aliases, exists, beside, join)
         if source is None:
             # left as stored: mapping it would point the copy at a file
             # that is not there either
             missing.append(stored)
             continue
-        for form in path_variants(stored, aliases):
+        forms = path_variants(stored, aliases)
+        if source not in forms:
+            beside_found.append(stored)
+        # where the file is now, in its forms too: a reference learnt from
+        # a component, or found beside its referrer, may be stored in the
+        # referencing document under a form we never see (another drive
+        # letter, the other Drive folder name), and CopyDocument may know
+        # the child by the path it opened it from
+        forms += [f for f in path_variants(source, aliases)
+                  if f not in forms]
+        # a supplier's path may mix / and \; map the plain form too
+        forms += [ntpath.normpath(f) for f in forms]
+        mapped.append((source, stored, forms, target))
+        by_name.setdefault(name.lower(), []).append((source, target, stored))
+    # components may report a file under another form than the one it was
+    # resolved to (``G:\\共有ドライブ\\...`` for ``G:\\Shared drives\\...``
+    # on a 2,000-component assembly, SolidWorks 2024, 2026-12-11), so a
+    # loaded file is matched in every form
+    loaded_at = None if loaded is None else {
+        _norm(f) for p in loaded for f in path_variants(p, aliases)}
+    clashes = {}
+    stood_in = {}
+    unloaded_pick = []
+    copies = []
+    for name, entries in by_name.items():
+        distinct = {}
+        for src, _, _ in entries:
+            distinct.setdefault(_norm(src), src)
+        srcs = list(distinct.values())
+        differ = [s for s in srcs[1:] if not same_file(srcs[0], s)]
+        if not differ:
+            copies.append(entries[0])
+            continue
+        if loaded_at is None:
+            clashes[name] = [srcs[0], *differ]
+            copies.append(entries[0])
+            continue
+        # SolidWorks holds one open document per file name, so the open
+        # source loads ONE of them for every component of that name; the
+        # copy keeps that one, as the designer sees it.  Components report
+        # the file they refer to, so the document held open decides first.
+        keep = _held_source(srcs, (held or {}).get(name), aliases)
+        if keep is not None:
+            for s in srcs:
+                if _norm(s) != _norm(keep) and not same_file(keep, s):
+                    stood_in[s] = keep
+            copies.append(next(e for e in entries
+                               if _norm(e[0]) == _norm(keep)))
+            continue
+        used = []
+        for s in srcs:
+            if _norm(s) in loaded_at and not any(same_file(u, s)
+                                                 for u in used):
+                used.append(s)
+        if len(used) > 1:
+            clashes[name] = used
+            copies.append(entries[0])
+            continue
+        if used:
+            keep = used[0]
+        else:
+            keep = min(srcs, key=_norm)
+            unloaded_pick.append(keep)
+        for s in srcs:
+            if _norm(s) != _norm(keep) and not same_file(keep, s):
+                stood_in[s] = keep
+        copies.append(next(e for e in entries
+                           if _norm(e[0]) == _norm(keep)))
+    below = _below_stood_in(by_name, copies, stood_in, referrers,
+                            loaded_at, aliases)
+    # every form of every file goes in the map, stood-in ones too, to the
+    # one target of their name: left out, a copied document that refers
+    # to a stood-in path kept it, and the copy pointed outside the folder
+    # (11 references of a robot, SolidWorks 2024, 2026-12-11).  Which of
+    # the namesakes CopyDocument then writes is not up to us (it wrote the
+    # stood-in one for 2 of 4 parts), so pack puts the kept one back
+    # afterwards (:func:`_keep_the_loaded_namesakes`).
+    gone = {_norm(s) for s in stood_in}
+    stood_in_stored = []
+    for source, stored, forms, target in mapped:
+        if _norm(source) in gone:
+            stood_in_stored.append(stored)
+        for form in forms:
             if form not in old:
                 old.append(form)
                 new.append(target)
-        by_name.setdefault(name.lower(), []).append((source, target, stored))
-    clashes = {}
-    copies = []
-    for name, entries in by_name.items():
-        first = entries[0]
-        others = {}
-        for src, _, _ in entries[1:]:
-            if _norm(src) != _norm(first[0]):
-                others.setdefault(_norm(src), src)
-        differ = [s for s in others.values() if not same_file(first[0], s)]
-        if differ:
-            clashes[name] = [first[0], *differ]
-        copies.append(first)
-    top = resolve(document, aliases, exists) or document
+    # then the same forms on the other drive letters in use, after every
+    # real form, so a guess never takes the place of a stored path
+    drives = _drive_letters([document, *references])
+    for _source, _stored, forms, target in mapped:
+        for form in _on_each_drive(forms, drives):
+            if form not in old:
+                old.append(form)
+                new.append(target)
     top_name = ntpath.basename(document)
     # an assembly cannot reference itself, so a reference with its name is
     # another file that the copy of the top would overwrite
@@ -214,7 +374,83 @@ def plan(document, references, out_dir, aliases=(), exists=os.path.exists,
             s for s, _, _ in by_name[top_name.lower()]]
     copies.append((top, join(out_dir, top_name), document))
     return {"copies": copies, "old": old, "new": new, "missing": missing,
-            "clashes": clashes, "embedded": embedded}
+            "clashes": clashes, "embedded": embedded, "beside": beside_found,
+            "stood_in": stood_in, "unloaded_pick": unloaded_pick,
+            "stood_in_stored": stood_in_stored, "below_stood_in": below}
+
+
+def _held_source(srcs, held_path, aliases=()):
+    """The one of ``srcs`` that ``held_path`` names in any form, or None."""
+    if not held_path:
+        return None
+    forms = {_norm(f) for f in path_variants(held_path, aliases)}
+    hits = [s for s in srcs
+            if forms & {_norm(f) for f in path_variants(s, aliases)}]
+    return hits[0] if len(hits) == 1 else None
+
+
+def _drive_letters(paths):
+    """The drive letters (``"E:"``) the paths are stored on."""
+    out = []
+    for path in paths:
+        drive = ntpath.splitdrive(path)[0]
+        if len(drive) == 2 and drive[1] == ":" and drive.upper() not in out:
+            out.append(drive.upper())
+    return out
+
+
+def _on_each_drive(forms, drives):
+    """``forms`` and each of them on every drive in ``drives``.
+
+    A shared drive is mounted under different letters on different PCs, so
+    one assembly stores ``E:\\共有ドライブ\\...`` and another
+    ``G:\\共有ドライブ\\...`` for the same file (both on one robot,
+    2026-12-11); only letters the references already use are added.
+    """
+    out = list(forms)
+    for form in forms:
+        drive = ntpath.splitdrive(form)[0]
+        if len(drive) != 2 or drive[1] != ":":
+            continue
+        for other in drives:
+            cand = other + form[2:]
+            if other != drive.upper() and cand not in out:
+                out.append(cand)
+    return out
+
+
+def _below_stood_in(by_name, copies, stood_in, referrers, loaded_at,
+                    aliases=()):
+    """Stored references that only stood-in files refer to.
+
+    No document the open source loads refers to these.  They are still
+    copied: a kept document may refer to a file of the same name under a
+    form the listing never showed, which SolidWorks then finds by name in
+    the flat folder.  CopyDocument may not write them (nothing it copies
+    refers to them), so :func:`pack` copies them itself.
+    """
+    if not stood_in or loaded_at is None:
+        return []
+    gone = {_norm(s) for s in stood_in}
+    below = []
+    changed = True
+    while changed:
+        changed = False
+        for src, _target, stored in copies:
+            if stored in below or _norm(src) in gone:
+                continue
+            name = ntpath.basename(stored).lower()
+            entries = by_name.get(name, ())
+            if any(_norm(s) in loaded_at for s, _, _ in entries):
+                continue
+            by = [r for _s, _t, st in entries
+                  for f in path_variants(st, aliases)
+                  for r in referrers.get(_norm(f), ())]
+            if by and all(_norm(r) in gone for r in by):
+                gone.add(_norm(src))
+                below.append(stored)
+                changed = True
+    return below
 
 
 def _bstr_array(values):
@@ -229,7 +465,8 @@ def _dependencies(app, document, traverse):
     return [str(flat[i]) for i in range(1, len(flat), 2)]
 
 
-def references(app, document, aliases=(), exists=os.path.exists):
+def references(app, document, aliases=(), exists=os.path.exists,
+               referrers=None):
     """Every file ``document`` references, deepest levels too.
 
     The search flag is on: a reference stored under a path this PC does not
@@ -247,7 +484,15 @@ def references(app, document, aliases=(), exists=os.path.exists):
     one entry per file (a stored path and its :func:`path_variants` are one
     file).  Parts are not walked: a mirrored part lists the assembly it was
     made in, which would come back as a reference of its own parent.
+
+    A sub-assembly whose stored path is on no path of this PC is walked
+    from the file of its name beside the assembly that references it, where
+    SolidWorks looks next (:func:`resolve`).  ``referrers``, when given, is
+    filled with ``{_norm(stored): [assemblies referencing it]}`` for
+    :func:`plan`.
     """
+    if referrers is None:
+        referrers = {}
     out = []
     seen = set()
 
@@ -267,9 +512,13 @@ def references(app, document, aliases=(), exists=os.path.exists):
         asm = todo.pop(0)
         for path in _dependencies(app, asm, False):
             add(path)
+            by = referrers.setdefault(_norm(path), [])
+            if asm not in by:
+                by.append(asm)
             if doc_type_for(path) != SW_DOC_ASSEMBLY or is_embedded(path):
                 continue
-            found = resolve(path, aliases, exists)
+            found = resolve(path, aliases, exists,
+                            beside=[ntpath.dirname(asm)])
             if found is None or _norm(found) in seen_asm:
                 continue
             seen_asm.add(_norm(found))
@@ -330,6 +579,139 @@ def _open_editable(app, document):
                         f"Design Review), where its components cannot be "
                         f"checked")
     return doc
+
+
+def component_references(app, document, referrers=None, held=None,
+                         loaded=None):
+    """The files the open ``document`` loads its components from.
+
+    ``GetDocumentDependencies2`` leaves out a reference stored on a drive
+    that does not exist on this PC, search flag or not: two supplier
+    assemblies storing ``p:/temp/...`` paths listed 0 references, though
+    SolidWorks opened them with every part loaded from beside the
+    assembly (SolidWorks 2024, 2026-12-11).  The open assembly's
+    components do name those files, so the source is opened read-only,
+    every component's path is read, and the documents it brought in are
+    closed without saving.  Toolbox parts load from the library and are
+    left out, as in :func:`open_check`.
+
+    Parameters
+    ----------
+    referrers : dict, optional
+        Filled like :func:`references` fills it: each component's path ->
+        the path of its parent assembly, or ``document`` at the top.
+    held : dict, optional
+        Filled with ``{file name (lower case): path}`` of the documents
+        SolidWorks holds open while the source is open.  It holds one
+        document per file name, but a component's ``GetPathName`` names
+        the file it refers to: components of one robot reported
+        ``G:\\共有ドライブ\\...`` paths, which do not exist on that PC, so
+        no file was loaded from them, and two components of one name
+        reported two different files (SolidWorks 2024, 2026-12-11).  The
+        open document of that name is the one in memory.
+    loaded : list, optional
+        Filled with the paths of the components that load their file: not
+        suppressed (``GetSuppression2`` lightweight or resolved), or with
+        a model.  A suppressed component reports its stored path and loads
+        nothing; every component of three names on one assembly was
+        suppressed, ``GetModelDoc2`` None, and no document of those names
+        was open (SolidWorks 2024, 2026-12-11).  Its path is still listed
+        in the result, since the file is still referenced and copied.
+
+    Returns
+    -------
+    list of str
+        Distinct component paths: the file each refers to (its stored
+        path when it did not load).
+    """
+    if referrers is None:
+        referrers = {}
+    if held is None:
+        held = {}
+    if loaded is None:
+        loaded = []
+    before = {_norm(d) for d in _open_documents(app) if d}
+    spec = app.GetOpenDocSpec(document)
+    spec.Silent = True
+    spec.ReadOnly = True
+    spec.ViewOnly = False
+    doc = app.OpenDoc7(spec)
+    if doc is None:
+        raise PackError(f"the source {document} would not open read-only "
+                        f"to list its components (error {spec.Error})")
+    out = []
+    try:
+        for comp in safe_call(doc, "GetComponents", False) or ():
+            path = safe_prop(comp, "GetPathName") or ""
+            if not path or TOOLBOX.search(path):
+                continue
+            parent = safe_prop(comp, "GetParent")
+            referrer = (safe_prop(parent, "GetPathName")
+                        if parent is not None else None) or document
+            by = referrers.setdefault(_norm(path), [])
+            if referrer not in by:
+                by.append(referrer)
+            if path not in out:
+                out.append(path)
+            if _loads_its_file(comp) and path not in loaded:
+                loaded.append(path)
+        _held_documents(app, out, held)
+    finally:
+        safe_call(app, "CloseDoc", safe_prop(doc, "GetTitle"))
+        for left in safe_call(app, "GetDocuments") or ():
+            path = safe_prop(left, "GetPathName") or ""
+            if path and _norm(path) not in before:
+                safe_call(app, "CloseDoc", safe_prop(left, "GetTitle"))
+    return out
+
+
+def _loads_its_file(comp):
+    """True for a component that loads its file: not suppressed.
+
+    ``swComponentSuppressionState_e``: 0 suppressed, 1 lightweight, 2 fully
+    resolved, 3 resolved, 4 fully lightweight.  A component whose state
+    cannot be read counts as loading when it has a model.
+    """
+    state = safe_call(comp, "GetSuppression2")
+    if state is None:
+        state = safe_call(comp, "GetSuppression")
+    if state in (1, 2, 3, 4):
+        return True
+    if state == 0:
+        return False
+    return safe_call(comp, "GetModelDoc2") is not None
+
+
+def _held_documents(app, paths, held):
+    """Fill ``held`` with the open document of each name in ``paths``.
+
+    ``GetDocuments`` lists every open document; a name it does not list
+    but that ``paths`` gives under more than one path is asked for with
+    ``GetOpenDocumentByName``.  A name with two open documents is left
+    out: it cannot say which file the components load.  A name with no open document (a part only
+    ever suppressed or lightweight) stays out of ``held``.
+    """
+    open_by_name = {}
+    for doc in safe_call(app, "GetDocuments") or ():
+        path = safe_prop(doc, "GetPathName") or ""
+        if path:
+            open_by_name.setdefault(ntpath.basename(path).lower(),
+                                    {})[_norm(path)] = path
+    # two open documents of one name would leave it undecided
+    for name, by in open_by_name.items():
+        if len(by) == 1:
+            held[name] = next(iter(by.values()))
+    forms = {}
+    for path in paths:
+        forms.setdefault(ntpath.basename(path).lower(), set()).add(
+            _norm(path))
+    for name, seen in forms.items():
+        if len(seen) < 2 or name in open_by_name:
+            continue
+        doc = safe_call(app, "GetOpenDocumentByName", name)
+        path = safe_prop(doc, "GetPathName") if doc is not None else None
+        if path:
+            held[name] = path
 
 
 def open_check(app, document, folder, missing=()):
@@ -456,7 +838,9 @@ def pack(app, document, out_dir, aliases=(), check=True,
     -------
     dict
         ``document`` (the copy), ``files``, ``references``, ``missing``
-        (the stored paths) and, with ``check``, the :func:`open_check`
+        (the stored paths), ``stood_in`` (``{namesake left out: the file
+        of its name that was copied}``, see :func:`plan`),
+        ``below_stood_in`` and, with ``check``, the :func:`open_check`
         result (its ``missing`` becomes ``missing_components``).
     """
     out_dir = os.path.abspath(out_dir)
@@ -475,13 +859,45 @@ def pack(app, document, out_dir, aliases=(), check=True,
             f"({opened[:3]}); CopyDocument needs them closed, and pack "
             f"will not close them for you")
 
-    refs = references(app, source, aliases)
+    referrers = {}
+    refs = references(app, source, aliases, referrers=referrers)
     progress(f"[pack] {os.path.basename(source)}: {len(refs)} references")
+    extra = []
+    loaded = None
+    held = None
+    if doc_type_for(source) == SW_DOC_ASSEMBLY:
+        listed = {_norm(f) for r in refs for f in path_variants(r, aliases)}
+        held = {}
+        loaded = []
+        components = component_references(app, source, referrers, held,
+                                           loaded)
+        extra = [c for c in components
+                 if _norm(c) not in listed and not is_embedded(c)]
+        if extra:
+            progress(f"[pack] {len(extra)} more file(s) that the dependency "
+                     f"listing left out are loaded by the open source's "
+                     f"components: {extra[:3]}")
+        left = [d for d in _open_documents(app) if d]
+        if left:
+            raise PackError(
+                f"listing the source's components left {len(left)} "
+                f"document(s) open ({left[:3]}); CopyDocument needs them "
+                f"closed")
+        refs = refs + extra
     p_embedded = sum(1 for r in refs if is_embedded(r))
     if p_embedded:
         progress(f"[pack] {p_embedded} of them are kept inside their parent "
                  f"assembly (imported or virtual) and travel with it")
-    p = plan(source, refs, out_dir, aliases, join=os.path.join)
+    p = plan(source, refs, out_dir, aliases, join=os.path.join,
+             referrers=referrers, loaded=loaded, held=held)
+    if p["below_stood_in"]:
+        progress(f"[pack] {len(p['below_stood_in'])} file(s) only a stood-in "
+                 f"file refers to are copied all the same: "
+                 f"{p['below_stood_in'][:3]}")
+    if p["beside"]:
+        progress(f"[pack] {len(p['beside'])} reference(s) are not at their "
+                 f"stored path but beside the document that references "
+                 f"them, where SolidWorks looks next: {p['beside'][:3]}")
     if p["missing"] and not allow_missing:
         raise PackError(
             f"{len(p['missing'])} reference(s) are not on this PC, so the "
@@ -492,7 +908,9 @@ def pack(app, document, out_dir, aliases=(), check=True,
     if p["clashes"]:
         raise PackError(
             "different files share a name, and one flat folder cannot hold "
-            f"both: {dict(list(p['clashes'].items())[:5])}")
+            "both (components of the open source refer to each and no open "
+            "document of that name tells which one SolidWorks holds, or one "
+            f"is named like the top): {dict(list(p['clashes'].items())[:5])}")
 
     for _src, dst, _stored in p["copies"]:
         if not _inside(dst, out_dir):
@@ -515,21 +933,103 @@ def pack(app, document, out_dir, aliases=(), check=True,
                             _bstr_array(p["new"]), COPY_PLAIN)
     if code not in (0, 1):
         raise PackError(f"CopyDocument returned {code!r} for {top_src}")
-    unwritten = [dst for _src, dst, _stored in p["copies"]
-                 if not os.path.exists(dst)]
+    swapped = _keep_the_loaded_namesakes(app, p["stood_in"], out_dir,
+                                         p["old"], p["new"], progress,
+                                         arbitrary=p["unloaded_pick"])
+    p["stood_in"] = _restand(p["stood_in"], swapped)
+    p["unloaded_pick"] = [swapped.get(k, k) for k in p["unloaded_pick"]]
+    for gone, kept in p["stood_in"].items():
+        if kept in swapped.values():
+            why = ("no component loads any file of that name; kept the one "
+                   "CopyDocument wrote")
+        elif kept in p["unloaded_pick"]:
+            why = ("no component loads any file of that name; kept the "
+                   "first by path")
+        else:
+            why = ("the open source loads or holds that one for every "
+                   "component of the name")
+        progress(f"[pack] warning: {gone} is stood in for by {kept} ({why})")
+    # a file found only beside its referrer is not under any path the
+    # source stores, so the map may not name it in the form CopyDocument
+    # looks for; copied by pack, its reference keeps the stored path, which
+    # exists nowhere, and SolidWorks finds the file beside the copy (the
+    # open check confirms it).  A file only stood-in files refer to may
+    # not be reached by CopyDocument at all.  Every other file must come
+    # from the copy.
+    by_beside = {ntpath.basename(s).lower()
+                 for s in extra + p["beside"] + p["below_stood_in"]}
+    unwritten = []
+    by_hand = []
+    for src, dst, _stored in p["copies"]:
+        if os.path.exists(dst):
+            continue
+        if ntpath.basename(dst).lower() not in by_beside:
+            unwritten.append(dst)
+        elif doc_type_for(src) == SW_DOC_ASSEMBLY:
+            # an assembly copied byte for byte would keep its own stored
+            # references, which point at the originals; CopyDocument on
+            # it alone, with the same map, rewrites them
+            code = app.CopyDocument(src, dst, _bstr_array(p["old"]),
+                                    _bstr_array(p["new"]), COPY_PLAIN)
+            if code not in (0, 1) or not os.path.exists(dst):
+                unwritten.append(dst)
+            else:
+                by_hand.append(dst)
+        else:
+            shutil.copy2(src, dst)
+            by_hand.append(dst)
+    if by_hand:
+        progress(f"[pack] copied {len(by_hand)} file(s) found beside their "
+                 f"referrer, or only under a stood-in file, that "
+                 f"CopyDocument left out: "
+                 f"{[os.path.basename(d) for d in by_hand[:3]]}")
     if unwritten:
         raise PackError(f"CopyDocument did not write {len(unwritten)} of "
                         f"{len(p['copies'])} file(s): {unwritten[:5]}")
 
-    now = references(app, copy, aliases)
+    now, fetched_pairs = _fetch_unplanned(app, copy, out_dir, p, aliases)
+    fetched = [src for src, _dst, _ref in fetched_pairs]
+    if fetched:
+        progress(f"[pack] copied {len(fetched)} more file(s) the copy "
+                 f"refers to under a path that does not exist here, found "
+                 f"in another form of it: {fetched[:3]}")
+        _rewrite_fetched(app, out_dir, fetched_pairs, aliases, progress)
+        now = references(app, copy, aliases)
+    # SolidWorks loads a reference from its stored path, else from the
+    # referencing document's folder: the flat folder.  A reference
+    # CopyDocument left as stored loads from the copy when its stored path
+    # does not exist and its file sits in the folder; the open check below
+    # confirms it.  Toolbox parts load from the library on every PC.
     outside = [r for r in now
-               if not _inside(r, out_dir) and not _known(r, p["missing"])
-               and not is_embedded(r)]
+               if not _inside(_where_the_copy_loads(r, out_dir) or r,
+                              out_dir)
+               and not _known(r, p["missing"])
+               and not is_embedded(r) and not TOOLBOX.search(r)]
     if outside:
         raise PackError(f"the copy still references {len(outside)} file(s) "
                         f"outside {out_dir}: {outside[:5]}")
-    report = {"document": copy, "files": len(p["copies"]),
-              "references": len(now), "missing": p["missing"]}
+    # and no stored path may name a file outside the folder in any of its
+    # forms: one that does not exist here may exist on another PC, which
+    # would open the original before the folder copy
+    leaks, unloaded = _stored_leaks(app, out_dir, p["missing"],
+                                    _drive_letters([source, *refs]), aliases)
+    if unloaded:
+        shown = [f"{os.path.basename(d)} -> {r}" for d, r in unloaded[:5]]
+        progress(f"[pack] {len(unloaded)} stored reference(s) of the copy "
+                 f"are not loaded when it opens (import sources, a part's "
+                 f"in-context assembly) and still point at the original "
+                 f"location: {shown}")
+    if leaks:
+        raise PackError(
+            f"{len(leaks)} stored reference(s) of the copy name a file "
+            f"outside {out_dir} in some form of their path, which a PC "
+            f"with that path would open instead of the copy: {leaks[:5]}")
+    report = {"document": copy, "files": len(p["copies"]) + len(fetched),
+              "references": len(now), "missing": p["missing"],
+              "fetched": fetched,
+              "external_unloaded": unloaded,
+              "stood_in": p["stood_in"],
+              "below_stood_in": p["below_stood_in"]}
     progress(f"[pack] {len(now)} reference(s): all inside {out_dir}"
              + (f", except the {len(p['missing'])} missing" if p["missing"]
                 else ""))
@@ -554,6 +1054,296 @@ def pack(app, document, out_dir, aliases=(), check=True,
                      f"that opens the copy needs Toolbox: "
                      f"{report['toolbox'][:3]}")
     return report
+
+
+#: Rounds of :func:`_fetch_unplanned`: a fetched file may refer to more.
+FETCH_ROUNDS = 10
+
+
+def _where_the_copy_loads(ref, out_dir, exists=os.path.exists):
+    """Where SolidWorks opens ``ref`` from in the flat copy, or None.
+
+    Its stored path when that exists, else the file of its name in the
+    referencing document's folder, which for every copy is ``out_dir``.
+    The Drive folder names and aliases of :func:`path_variants` are pack's
+    own: SolidWorks does not try them.
+    """
+    if exists(ref):
+        return ref
+    here = os.path.join(out_dir, ntpath.basename(ref))
+    return here if exists(here) else None
+
+
+def _fetch_unplanned(app, copy, out_dir, p, aliases=()):
+    """Copy the files the copy refers to that the plan never saw.
+
+    A part's own external reference (a derived or inserted part) is not a
+    component, and the dependency listing leaves out a reference stored at
+    a path that does not exist on this PC (``G:\\共有ドライブ\\...`` where
+    the drive is ``G:\\Shared drives\\...``): two copied parts of a robot
+    still referred to two such key parts, which were in no list before the
+    copy (SolidWorks 2024, 2026-12-11).  Listed from the copy, such a
+    reference has no file at its stored path nor in the folder, but one of
+    its :func:`path_variants` exists: that file is copied into the folder,
+    where SolidWorks looks after the stored path.  An assembly is copied
+    with CopyDocument and the plan's map, so its own references are
+    rewritten.  Repeated until a listing finds nothing new.
+
+    Returns
+    -------
+    tuple
+        The copy's references as last listed, and the files copied.
+    """
+    fetched = []
+    referrers = {}
+
+    def loaded(ref):
+        # a part reference loads from any referrer; an assembly only from
+        # an assembly.  A reference only the traversed listing gave has no
+        # recorded referrer: an assembly's components are all walked, so
+        # it is a part's
+        by = [asm for f in path_variants(ref, aliases)
+              for asm in referrers.get(_norm(f), ())]
+        if not by:
+            return ntpath.splitext(ref)[1].lower() == ".sldprt"
+        return any(_loaded_on_open(asm, ref) for asm in by)
+
+    now = references(app, copy, aliases, referrers=referrers)
+    for _round in range(FETCH_ROUNDS):
+        todo = {}
+        for ref in now:
+            if (is_embedded(ref) or TOOLBOX.search(ref) or not loaded(ref)
+                    or _known(ref, p["missing"])
+                    or _where_the_copy_loads(ref, out_dir) is not None):
+                continue
+            src = resolve(ref, aliases)
+            if src is None:
+                continue
+            todo.setdefault(ntpath.basename(ref).lower(),
+                            (src, os.path.join(out_dir,
+                                               ntpath.basename(ref)), ref))
+        if not todo:
+            break
+        for src, dst, ref in todo.values():
+            if doc_type_for(src) == SW_DOC_ASSEMBLY:
+                code = app.CopyDocument(src, dst, _bstr_array(p["old"]),
+                                        _bstr_array(p["new"]), COPY_PLAIN)
+                if code not in (0, 1) or not os.path.exists(dst):
+                    raise PackError(f"CopyDocument did not write {dst} "
+                                    f"from {src}")
+            else:
+                shutil.copy2(src, dst)
+            fetched.append((src, dst, ref))
+        referrers.clear()
+        now = references(app, copy, aliases, referrers=referrers)
+    return now, fetched
+
+
+def _stored_references(app, out_dir):
+    """``{document: [references as stored]}`` for every document in the
+    folder, one level each, with the search off: with it on, a reference
+    whose stored path does not exist is reported where SolidWorks finds it
+    (the folder), which hides the stored path a PC with that path would
+    open."""
+    out = {}
+    for name in sorted(os.listdir(out_dir)):
+        if name.startswith("~$") or not name.lower().endswith(
+                (".sldprt", ".sldasm")):
+            continue
+        doc = os.path.join(out_dir, name)
+        out[doc] = _stored_references_of(app, doc)
+    return out
+
+
+def _rewrite_fetched(app, out_dir, fetched, aliases, progress):
+    """Point every copy that refers to a fetched file at its folder copy.
+
+    A fetched file was not in the map, so its referrer keeps the stored
+    path.  That path does not exist here, so SolidWorks finds the file in
+    the folder; but ``G:\\共有ドライブ\\...`` exists on a PC whose Drive
+    shows Japanese folder names, and there the copy would open the
+    original.  ``ReplaceReferencedDocument`` rewrites the reference in the
+    closed copy; the referrer is listed again to see that it took.
+    https://help.solidworks.com/2025/english/api/sldworksapi/SolidWorks.Interop.sldworks~SolidWorks.Interop.sldworks.ISldWorks~ReplaceReferencedDocument.html
+    """
+    if not fetched:
+        return
+    listing = _stored_references(app, out_dir)
+    for _src, dst, ref in fetched:
+        forms = {_norm(f) for f in path_variants(ref, aliases)}
+        by = []
+        for doc, stored in listing.items():
+            for old in stored:
+                if (_norm(old) not in forms or _inside(old, out_dir)
+                        or not _loaded_on_open(doc, old)):
+                    continue
+                safe_call(app, "ReplaceReferencedDocument", doc, old, dst)
+                after = _stored_references_of(app, doc)
+                if any(_norm(a) == _norm(old) for a in after) or not any(
+                        _norm(a) == _norm(dst) for a in after):
+                    raise PackError(
+                        f"could not point {doc} at {dst}: it still refers "
+                        f"to {old}, which a PC with that path would open")
+                by.append(doc)
+        if not by:
+            raise PackError(
+                f"fetched {dst}, but no copied document refers to it by "
+                f"{ref} as stored, so its referrer could not be rewritten")
+        kinds = []
+        for d in by:
+            kind = ("assembly" if doc_type_for(d) == SW_DOC_ASSEMBLY
+                    else "part")
+            kinds.append(f"{os.path.basename(d)} ({kind})")
+        progress(f"[pack] {os.path.basename(dst)} is referred to by "
+                 f"{', '.join(kinds)}; pointed at the folder copy")
+
+
+def _stored_references_of(app, doc):
+    flat = safe_call(app, "GetDocumentDependencies2", doc, False, False,
+                     False) or ()
+    return [str(flat[i]) for i in range(1, len(flat), 2)]
+
+
+def _loaded_on_open(referrer, ref):
+    """True if SolidWorks loads ``ref`` to open ``referrer``.
+
+    An assembly loads its components (parts and sub-assemblies); a part
+    loads the part it is derived from, mirrors or inserts.  A part's
+    reference to an assembly is in-context (made while editing the part in
+    that assembly) and an import source (``.par``, ``.step``, ...) only
+    gave the geometry stored in the part: neither is opened with it
+    (SolidWorks 2024, 2026-12-11).  The referrer's type is told by its
+    file extension.
+    """
+    ext = ntpath.splitext(ref)[1].lower()
+    if ext == ".sldprt":
+        return True
+    if ext == ".sldasm":
+        return doc_type_for(referrer) == SW_DOC_ASSEMBLY
+    return False
+
+
+def _stored_leaks(app, out_dir, missing, drives, aliases=()):
+    """Stored paths of the copy that would open a file outside the folder
+    on some PC, and those that point outside but are not loaded.
+
+    A stored path that exists is opened before the folder.  Here, or on a
+    PC where another form of it exists: the other Drive folder name, an
+    alias, or the same path on another drive letter in use.  Embedded,
+    Toolbox and known-missing references are left alone; references not
+    loaded on open (:func:`_loaded_on_open`) are not leaks but are listed.
+
+    Returns
+    -------
+    tuple of list
+        ``[(document, stored path)]`` leaks, and ``[(document, stored
+        path)]`` outside the folder that opening the copy does not load.
+    """
+    leaks = []
+    unloaded = []
+    for doc, stored in _stored_references(app, out_dir).items():
+        for ref in stored:
+            if (is_embedded(ref) or TOOLBOX.search(ref)
+                    or _known(ref, missing) or _inside(ref, out_dir)):
+                continue
+            if not _loaded_on_open(doc, ref):
+                unloaded.append((doc, ref))
+                continue
+            for form in _on_each_drive(path_variants(ref, aliases), drives):
+                if os.path.exists(form) and not _inside(form, out_dir):
+                    leaks.append((doc, ref))
+                    break
+    return leaks, unloaded
+
+
+def _keep_the_loaded_namesakes(app, stood_in, out_dir, old, new, progress,
+                               arbitrary=()):
+    """Make sure each kept namesake is the file in ``out_dir``.
+
+    Every namesake is mapped to one target, and CopyDocument writes
+    whichever it meets (the stood-in one for 2 of 4 parts of a robot,
+    SolidWorks 2024, 2026-12-11).  A part is copied byte for byte, so which
+    file it wrote shows in its bytes.  An assembly's copy has its
+    references rewritten, so its bytes say nothing; its own references
+    (one level, by name) are compared instead.
+
+    A group the open source decided (a loaded component, or the document
+    held open) must keep that file: a part written from a stood-in file is
+    replaced by the kept one, and an assembly is deleted and written again
+    by CopyDocument on the kept one with the same map, which also writes
+    and rewrites its children.  If the copy still does not match, pack
+    stops.  A group in ``arbitrary`` (kept first by path because nothing
+    loads any of them) has no right answer, so whichever file CopyDocument
+    wrote is taken as the kept one.
+
+    Returns
+    -------
+    dict
+        ``{kept before: kept now}`` for arbitrary groups where
+        CopyDocument wrote another member.
+    """
+    def names(doc):
+        return sorted(ntpath.basename(r).lower()
+                      for r in _dependencies(app, doc, False))
+
+    arbitrary = {_norm(a) for a in arbitrary}
+    by_kept = {}
+    for gone, kept in stood_in.items():
+        by_kept.setdefault(kept, []).append(gone)
+    swapped = {}
+    for kept, gone in by_kept.items():
+        dst = os.path.join(out_dir, ntpath.basename(kept))
+        if not os.path.exists(dst):
+            continue
+        part = doc_type_for(kept) != SW_DOC_ASSEMBLY
+        if part:
+            if filecmp.cmp(dst, kept, shallow=False):
+                continue
+            wrong = [g for g in gone if filecmp.cmp(dst, g, shallow=False)]
+        else:
+            mine = names(dst)
+            if mine == names(kept):
+                continue
+            wrong = [g for g in gone if names(g) == mine]
+        if not wrong:
+            continue
+        if _norm(kept) in arbitrary:
+            swapped[kept] = wrong[0]
+            progress(f"[pack] CopyDocument wrote {wrong[0]} as "
+                     f"{os.path.basename(dst)}; no component loads any file "
+                     f"of that name, so that one is kept")
+            continue
+        if part:
+            shutil.copy2(kept, dst)
+            progress(f"[pack] CopyDocument wrote a stood-in file as "
+                     f"{os.path.basename(dst)}; copied {kept}, the one the "
+                     f"open source loads, over it")
+            continue
+        os.remove(dst)
+        code = app.CopyDocument(kept, dst, _bstr_array(old),
+                                _bstr_array(new), COPY_PLAIN)
+        if code not in (0, 1) or not os.path.exists(dst) \
+                or names(dst) != names(kept):
+            raise PackError(
+                f"CopyDocument wrote {wrong[0]} as {dst}, not {kept}, the "
+                f"one the open source loads, and copying {kept} on its own "
+                f"did not put it right")
+        progress(f"[pack] CopyDocument wrote a stood-in assembly as "
+                 f"{os.path.basename(dst)}; copied {kept}, the one the open "
+                 f"source loads, in its place")
+    return swapped
+
+
+def _restand(stood_in, swapped):
+    """``stood_in`` with each swapped group pointing at its new kept file."""
+    out = {}
+    for gone, kept in stood_in.items():
+        now = swapped.get(kept, kept)
+        if gone != now:
+            out[gone] = now
+    for before, now in swapped.items():
+        out[before] = now
+    return out
 
 
 def _alias(text):
