@@ -1121,11 +1121,21 @@ def _exclude_list(s):
 
 def _add_ros_mesh_format_args(parser):
     parser.add_argument("--visual-format", choices=("dae", "stl", "glb", "obj"),
-                        default="dae", help="ROS visual mesh format (default: dae); "
+                        help="ROS visual mesh format (default: dae); "
                         "obj includes a companion MTL with mesh colours")
     parser.add_argument("--collision-format", choices=("stl", "glb", "obj"),
-                        default="stl", help="ROS collision mesh format (default: stl); "
+                        help="ROS collision mesh format (default: stl); "
                         "generated convex hull and CoACD pieces use STL")
+
+
+
+def _ros_mesh_formats(parser, args):
+    if not (args.ros_pkg or args.ros2):
+        if args.visual_format is not None:
+            parser.error("--visual-format requires --ros-pkg or --ros2")
+        if args.collision_format is not None:
+            parser.error("--collision-format requires --ros-pkg or --ros2")
+    return args.visual_format or "dae", args.collision_format or "stl"
 
 
 def main():
@@ -1283,6 +1293,7 @@ def main():
                          "urdf/<name>_<NAME>.urdf, and the requested "
                          "packages from it")
     args = ap.parse_args()
+    visual_format, collision_format = _ros_mesh_formats(ap, args)
     export(args.assembly, args.out, args.name, args.visible,
            configuration=args.configuration, attach=args.attach,
            config_path=args.config, base_hint=args.base,
@@ -1301,7 +1312,7 @@ def main():
            mujoco_armature=args.mujoco_armature,
            mujoco_self_collision=args.mujoco_self_collision,
            mujoco_backemf_damping=not args.mujoco_no_backemf_damping,
-           visual_format=args.visual_format, collision_format=args.collision_format,
+           visual_format=visual_format, collision_format=collision_format,
            isaac=args.isaac,
            isaac_pkg_name=args.isaac_pkg_name, world_link=args.world_link,
            glb_up=args.glb_up, variant=args.variant)
