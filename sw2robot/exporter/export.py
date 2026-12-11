@@ -59,7 +59,7 @@ from .swcom import (
     safe_prop,
     solidworks_job_lock,
 )
-from .urdf_writer import write_ros_package
+from .urdf_writer import replace_text, write_ros_package
 
 GRAPH_FILE = "graph.json"
 
@@ -822,9 +822,7 @@ def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
     # The working URDF KEEPS each mass-only link (geometry stripped) so it stays
     # selectable in the editor tree; only the exported package folds it away.
     _check_contact_sensors(out.urdf, out.sensors)
-    os.makedirs(os.path.dirname(urdf_path), exist_ok=True)
-    with open(urdf_path, "w", encoding="utf-8") as f:
-        f.write(out.urdf)
+    replace_text(urdf_path, out.urdf)
     # (an SW2URDF config's member components, lumped into their configured
     # link, are folded by write_urdf itself)
     # Surface parts that resolved + got a mesh but whose geometry never makes it
@@ -1064,9 +1062,7 @@ def _build_variant(pkg_dir, graph, config, name, package_opts,
     print(f"      {len(model.components) - len(model.lumped_links)} links, "
           f"{len(model.joints) - len(model.lumped_links)} joints "
           f"(expanded: {len(out.expanded.components)} links)")
-    os.makedirs(os.path.dirname(urdf_path), exist_ok=True)
-    with open(urdf_path, "w", encoding="utf-8") as f:
-        f.write(out.urdf)
+    replace_text(urdf_path, out.urdf)
     desc_dir, isaac_dir, mjcf_dir = _write_packages(
         pkg_dir, stem, config, out.closures, mass_only=out.mass_only,
         gazebo_sensors=out.sensors, **package_opts)
