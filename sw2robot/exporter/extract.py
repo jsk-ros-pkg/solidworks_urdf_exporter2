@@ -13,11 +13,18 @@ Fast debug iteration:
 from __future__ import annotations
 
 import argparse
+import sys
 
 from .export import extract, refresh_frames
+from .swcom import SolidWorksUnavailable
 
 
 def main():
+    """Run the CLI; returns the process exit status.
+
+    A SolidWorks that cannot be reached -- or that died part-way through
+    (:class:`~sw2robot.exporter.swcom.SolidWorksDied`) -- ends the run with its
+    message and status 1, never with a package that only looks extracted."""
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("assembly",
                     help="path to a .SLDASM/.SLDPRT -- or, with --refresh, "
@@ -50,13 +57,18 @@ def main():
         ap.error(f"{args.assembly!r} is a directory -- a package dir is only "
                  f"accepted with '--refresh frames'; a full extract needs the "
                  f".SLDASM/.SLDPRT path itself")
-    if args.refresh == "frames":
-        refresh_frames(args.assembly, args.out, args.name, args.visible,
-                       attach=args.attach)
-    else:
-        extract(args.assembly, args.out, args.name, args.visible,
-                configuration=args.configuration, attach=args.attach)
+    try:
+        if args.refresh == "frames":
+            refresh_frames(args.assembly, args.out, args.name, args.visible,
+                           attach=args.attach)
+        else:
+            extract(args.assembly, args.out, args.name, args.visible,
+                    configuration=args.configuration, attach=args.attach)
+    except SolidWorksUnavailable as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 1
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

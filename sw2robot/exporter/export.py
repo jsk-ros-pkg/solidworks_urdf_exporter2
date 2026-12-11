@@ -53,8 +53,11 @@ from .state import CoordinateSystemState, GraphState
 from .swcom import (
     SW_DOC_PART,
     SolidWorks,
+    SolidWorksUnavailable,
     as_iface,
     doc_type_for,
+    ensure_alive,
+    raise_if_dead,
     safe_call,
     safe_prop,
     solidworks_job_lock,
@@ -324,8 +327,13 @@ def _extract_into(sw, assembly_path, pkg_dir, meshes_dir, robot_name, _say,
     # a movable sub-assembly is expanded at build time and ITS children become
     # the links, while a rigid one keeps a document total that SolidWorks summed
     # from the wrong child density -- both need the fix, from the same plans.
+    # Most per-part reads above turn ANY COM failure into "no value", so a
+    # SolidWorks that died during one of them leaves only empty-looking parts
+    # behind.  Check at each stage that it is still there (see ensure_alive).
+    ensure_alive(sw, "reading components, mates and sub-assemblies")
     print_mirror_report(
         apply_mirror_mass_inheritance(sw.app, comps, subgraphs))
+    ensure_alive(sw, "the mirror mass check")
 
     deep_worlds, hidden = capture_deep_worlds(doc)
 
@@ -339,6 +347,7 @@ def _extract_into(sw, assembly_path, pkg_dir, meshes_dir, robot_name, _say,
         _say("exporting sub-assembly internal meshes ...")
         n += export_subgraph_meshes(sw.app, subgraphs, meshes_dir,
                                     by_path=by_path)
+    ensure_alive(sw, "mesh export")
     _say("exporting full assembly mesh ...")
     whole_rel = None
     # absolute: SolidWorks resolves a relative SaveAs path against its OWN cwd,
@@ -360,6 +369,7 @@ def _extract_into(sw, assembly_path, pkg_dir, meshes_dir, robot_name, _say,
                      f"variant(s) sharing a part name")
             whole_rel = os.path.basename(whole)
     except Exception as e:
+        raise_if_dead(e, "the full-assembly mesh export", assembly_path)
         print(f"      assembly 3dxml raised {e!r}")
 
     # Read every mesh back and compare it with what the file says it holds.
@@ -1318,6 +1328,17 @@ def main():
                          "packages from it")
     args = ap.parse_args()
     visual_format, collision_format = _ros_mesh_formats(args)
+    try:
+        _export_from_args(args, visual_format, collision_format)
+    except SolidWorksUnavailable as e:
+        # a SolidWorks that could not be reached or died mid-extract: say so
+        # and fail, instead of building from a package that is not real
+        print(f"error: {e}", file=sys.stderr)
+        return 1
+    return 0
+
+
+def _export_from_args(args, visual_format, collision_format):
     export(args.assembly, args.out, args.name, args.visible,
            configuration=args.configuration, attach=args.attach,
            config_path=args.config, base_hint=args.base,
@@ -1343,4 +1364,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
