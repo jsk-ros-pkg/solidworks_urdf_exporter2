@@ -890,15 +890,10 @@ def pack(app, document, out_dir, aliases=(), check=True,
                  f"assembly (imported or virtual) and travel with it")
     p = plan(source, refs, out_dir, aliases, join=os.path.join,
              referrers=referrers, loaded=loaded, held=held)
-    for gone, kept in p["stood_in"].items():
-        why = ("no component loads either; kept the first by path"
-               if kept in p["unloaded_pick"] else
-               "the open source loads that one for every component of the "
-               "name")
-        progress(f"[pack] warning: {gone} is stood in for by {kept} ({why})")
     if p["below_stood_in"]:
         progress(f"[pack] {len(p['below_stood_in'])} file(s) only a stood-in "
-                 f"file refers to are left out: {p['below_stood_in'][:3]}")
+                 f"file refers to are copied all the same: "
+                 f"{p['below_stood_in'][:3]}")
     if p["beside"]:
         progress(f"[pack] {len(p['beside'])} reference(s) are not at their "
                  f"stored path but beside the document that references "
@@ -938,8 +933,22 @@ def pack(app, document, out_dir, aliases=(), check=True,
                             _bstr_array(p["new"]), COPY_PLAIN)
     if code not in (0, 1):
         raise PackError(f"CopyDocument returned {code!r} for {top_src}")
-    _keep_the_loaded_namesakes(app, p["stood_in"], out_dir, p["old"],
-                               p["new"], progress)
+    swapped = _keep_the_loaded_namesakes(app, p["stood_in"], out_dir,
+                                         p["old"], p["new"], progress,
+                                         arbitrary=p["unloaded_pick"])
+    p["stood_in"] = _restand(p["stood_in"], swapped)
+    p["unloaded_pick"] = [swapped.get(k, k) for k in p["unloaded_pick"]]
+    for gone, kept in p["stood_in"].items():
+        if kept in swapped.values():
+            why = ("no component loads any file of that name; kept the one "
+                   "CopyDocument wrote")
+        elif kept in p["unloaded_pick"]:
+            why = ("no component loads any file of that name; kept the "
+                   "first by path")
+        else:
+            why = ("the open source loads or holds that one for every "
+                   "component of the name")
+        progress(f"[pack] warning: {gone} is stood in for by {kept} ({why})")
     # a file found only beside its referrer is not under any path the
     # source stores, so the map may not name it in the form CopyDocument
     # looks for; copied by pack, its reference keeps the stored path, which
@@ -1029,61 +1038,94 @@ def pack(app, document, out_dir, aliases=(), check=True,
     return report
 
 
-def _keep_the_loaded_namesakes(app, stood_in, out_dir, old, new, progress):
+def _keep_the_loaded_namesakes(app, stood_in, out_dir, old, new, progress,
+                               arbitrary=()):
     """Make sure each kept namesake is the file in ``out_dir``.
 
     Every namesake is mapped to one target, and CopyDocument writes
     whichever it meets (the stood-in one for 2 of 4 parts of a robot,
-    SolidWorks 2024, 2026-12-11).  A part is copied byte for byte, so a
-    part that matches a stood-in file and not the kept one is replaced by
-    the kept one.  An assembly's copy has its references rewritten, so its
-    bytes say nothing; its own references (one level, by name) are compared
-    instead.  One that names a stood-in file's children rather than the
-    kept one's is deleted and written again by CopyDocument on the kept
-    assembly with the same map, which also writes and rewrites the kept
-    one's children: that is the assembly the open source loads for every
-    component of that name.  If the copy still does not match, pack stops.
+    SolidWorks 2024, 2026-12-11).  A part is copied byte for byte, so which
+    file it wrote shows in its bytes.  An assembly's copy has its
+    references rewritten, so its bytes say nothing; its own references
+    (one level, by name) are compared instead.
+
+    A group the open source decided (a loaded component, or the document
+    held open) must keep that file: a part written from a stood-in file is
+    replaced by the kept one, and an assembly is deleted and written again
+    by CopyDocument on the kept one with the same map, which also writes
+    and rewrites its children.  If the copy still does not match, pack
+    stops.  A group in ``arbitrary`` (kept first by path because nothing
+    loads any of them) has no right answer, so whichever file CopyDocument
+    wrote is taken as the kept one.
+
+    Returns
+    -------
+    dict
+        ``{kept before: kept now}`` for arbitrary groups where
+        CopyDocument wrote another member.
     """
     def names(doc):
         return sorted(ntpath.basename(r).lower()
                       for r in _dependencies(app, doc, False))
 
+    arbitrary = {_norm(a) for a in arbitrary}
     by_kept = {}
     for gone, kept in stood_in.items():
         by_kept.setdefault(kept, []).append(gone)
+    swapped = {}
     for kept, gone in by_kept.items():
         dst = os.path.join(out_dir, ntpath.basename(kept))
         if not os.path.exists(dst):
             continue
-        if doc_type_for(kept) != SW_DOC_ASSEMBLY:
+        part = doc_type_for(kept) != SW_DOC_ASSEMBLY
+        if part:
             if filecmp.cmp(dst, kept, shallow=False):
                 continue
-            if any(filecmp.cmp(dst, g, shallow=False) for g in gone):
-                shutil.copy2(kept, dst)
-                progress(f"[pack] CopyDocument wrote a stood-in file as "
-                         f"{os.path.basename(dst)}; copied the loaded one, "
-                         f"{kept}, over it")
-            continue
-
-        mine = names(dst)
-        want = names(kept)
-        if mine == want:
-            continue
-        wrong = [g for g in gone if names(g) == mine]
+            wrong = [g for g in gone if filecmp.cmp(dst, g, shallow=False)]
+        else:
+            mine = names(dst)
+            if mine == names(kept):
+                continue
+            wrong = [g for g in gone if names(g) == mine]
         if not wrong:
+            continue
+        if _norm(kept) in arbitrary:
+            swapped[kept] = wrong[0]
+            progress(f"[pack] CopyDocument wrote {wrong[0]} as "
+                     f"{os.path.basename(dst)}; no component loads any file "
+                     f"of that name, so that one is kept")
+            continue
+        if part:
+            shutil.copy2(kept, dst)
+            progress(f"[pack] CopyDocument wrote a stood-in file as "
+                     f"{os.path.basename(dst)}; copied {kept}, the one the "
+                     f"open source loads, over it")
             continue
         os.remove(dst)
         code = app.CopyDocument(kept, dst, _bstr_array(old),
                                 _bstr_array(new), COPY_PLAIN)
         if code not in (0, 1) or not os.path.exists(dst) \
-                or names(dst) != want:
+                or names(dst) != names(kept):
             raise PackError(
                 f"CopyDocument wrote {wrong[0]} as {dst}, not {kept}, the "
                 f"one the open source loads, and copying {kept} on its own "
                 f"did not put it right")
         progress(f"[pack] CopyDocument wrote a stood-in assembly as "
-                 f"{os.path.basename(dst)}; copied the loaded one, {kept}, "
-                 f"in its place")
+                 f"{os.path.basename(dst)}; copied {kept}, the one the open "
+                 f"source loads, in its place")
+    return swapped
+
+
+def _restand(stood_in, swapped):
+    """``stood_in`` with each swapped group pointing at its new kept file."""
+    out = {}
+    for gone, kept in stood_in.items():
+        now = swapped.get(kept, kept)
+        if gone != now:
+            out[gone] = now
+    for before, now in swapped.items():
+        out[before] = now
+    return out
 
 
 def _alias(text):

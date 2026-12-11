@@ -1009,7 +1009,8 @@ def test_suppressed_namesakes_do_not_count_as_loaded(two_units):
                     progress=lines.append)
     assert report["stood_in"] == {paths["ub"]: paths["ua"],
                                   paths["pb"]: paths["pa"]}
-    assert any("no component loads either" in line for line in lines)
+    assert any("no component loads any file of that name" in line
+               for line in lines)
 
 
 def test_suppressed_components_are_listed_but_load_nothing(two_units):
@@ -1023,3 +1024,39 @@ def test_suppressed_components_are_listed_but_load_nothing(two_units):
     # still referenced, so still listed and copied
     assert {paths["ua"], paths["ub"]} <= set(comps)
     assert not suppressed & set(loaded) and "u.sldasm" not in held
+
+
+def test_an_unloaded_namesake_assembly_keeps_what_copydocument_wrote(
+        two_units, monkeypatch):
+    """Nothing loads either U.SLDASM, so the first by path is only a guess;
+    when CopyDocument writes the other one, that one is kept and named in
+    the report, and the copy still refers only to itself."""
+    tmp_path, paths, refs = two_units
+    monkeypatch.setattr(P, "component_references",
+                        lambda app, doc, referrers=None, held=None,
+                        loaded=None: [])
+    app = FakeApp(refs)
+    real = app.CopyDocument
+    calls = []
+
+    def writes_the_other(src, dst, old, new, option):
+        calls.append(os.path.basename(src))
+        code = real(src, dst, old, new, option)
+        out = os.path.dirname(dst)
+        # as if it had written b/unit/U.SLDASM, references rewritten
+        app.refs[os.path.join(out, "U.SLDASM")] = [
+            os.path.join(out, "U_3.SLDPRT"), os.path.join(out, "only_b.SLDPRT")]
+        return code
+
+    monkeypatch.setattr(app, "CopyDocument", writes_the_other)
+    lines = []
+    out = tmp_path / "out"
+    report = P.pack(app, paths["top"], str(out), check=False,
+                    progress=lines.append)
+    assert calls == ["top.SLDASM"]          # no second copy forced
+    assert report["stood_in"][paths["ua"]] == paths["ub"]
+    assert paths["ub"] not in report["stood_in"]
+    assert any(f"{paths['ua']} is stood in for by {paths['ub']} (no "
+               f"component loads any file of that name; kept the one "
+               f"CopyDocument wrote)" in line for line in lines)
+    assert not any("the one the open source loads" in line for line in lines)

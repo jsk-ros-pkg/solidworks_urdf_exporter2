@@ -132,8 +132,9 @@ The result lists them under `stood_in`. Files that only a stood-in assembly
 refers to are listed under `below_stood_in` and copied all the same: a kept
 assembly may refer to a file of the same name under a path the listing never
 showed, and SolidWorks then finds it by name in the folder. When no component loads either file
-(both only under suppressed components, say), the first by path is kept, and
-the warning says so. When no single open document tells which file is loaded
+(both only under suppressed components, say), any of them is as good as the
+other: the first by path is chosen, and if `CopyDocument` writes another one,
+that one is kept instead. The warning names the file kept. When no single open document tells which file is loaded
 and components refer to more than one, `sw2robot-pack` stops with
 `different files share a name`.
 
