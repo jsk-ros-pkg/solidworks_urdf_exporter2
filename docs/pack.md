@@ -70,8 +70,13 @@ closed, and closing a document throws away its unsaved edits, so
    listing before the copy. When the copy names such a file and another
    spelling of its path exists here (`共有ドライブ` / `Shared drives`, an
    alias), that file is copied into the folder too, until nothing new turns
-   up. Toolbox parts (`SOLIDWORKS Data <year>\browser\`) stay in the
-   library.
+   up, and each copy that refers to it is pointed at it with
+   `ReplaceReferencedDocument` (it stops if that does not take). Finally no
+   stored path of the copy may name a file outside the folder in any form:
+   the other Drive folder name, an alias, or another drive letter in use. A
+   path that does not exist on this PC may exist on another, which would
+   open the original first. Toolbox parts (`SOLIDWORKS Data <year>\browser\`)
+   stay in the library.
 5. It opens the copy and requires every component to load from the folder.
    For this check it empties the *Referenced Documents* search folders
    (Tools > Options > File Locations) and puts them back afterwards: SolidWorks

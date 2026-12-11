@@ -987,33 +987,37 @@ def pack(app, document, out_dir, aliases=(), check=True,
         raise PackError(f"CopyDocument did not write {len(unwritten)} of "
                         f"{len(p['copies'])} file(s): {unwritten[:5]}")
 
-    now, fetched = _fetch_unplanned(app, copy, out_dir, p, aliases)
+    now, fetched_pairs = _fetch_unplanned(app, copy, out_dir, p, aliases)
+    fetched = [src for src, _dst, _ref in fetched_pairs]
     if fetched:
         progress(f"[pack] copied {len(fetched)} more file(s) the copy "
                  f"refers to under a path that does not exist here, found "
                  f"in another form of it: {fetched[:3]}")
+        _rewrite_fetched(app, out_dir, fetched_pairs, aliases, progress)
+        now = references(app, copy, aliases)
     # SolidWorks loads a reference from its stored path, else from the
     # referencing document's folder: the flat folder.  A reference
     # CopyDocument left as stored loads from the copy when its stored path
     # does not exist and its file sits in the folder; the open check below
-    # confirms it.  So does a stood-in namesake's stored path, by the kept
-    # file of its name (SolidWorks holds one document per name, as in the
-    # source).  Toolbox parts load from the library on every PC.
-    left_out = (list(p["stood_in"]) + p["stood_in_stored"]
-                + p["below_stood_in"])
-
-    def stood_in_here(r):
-        return _known(r, left_out) and os.path.exists(
-            os.path.join(out_dir, ntpath.basename(r)))
-
+    # confirms it.  Toolbox parts load from the library on every PC.
     outside = [r for r in now
                if not _inside(_where_the_copy_loads(r, out_dir) or r,
                               out_dir)
-               and not _known(r, p["missing"]) and not stood_in_here(r)
+               and not _known(r, p["missing"])
                and not is_embedded(r) and not TOOLBOX.search(r)]
     if outside:
         raise PackError(f"the copy still references {len(outside)} file(s) "
                         f"outside {out_dir}: {outside[:5]}")
+    # and no stored path may name a file outside the folder in any of its
+    # forms: one that does not exist here may exist on another PC, which
+    # would open the original before the folder copy
+    leaks = _stored_leaks(app, out_dir, p["missing"],
+                          _drive_letters([source, *refs]), aliases)
+    if leaks:
+        raise PackError(
+            f"{len(leaks)} stored reference(s) of the copy name a file "
+            f"outside {out_dir} in some form of their path, which a PC "
+            f"with that path would open instead of the copy: {leaks[:5]}")
     report = {"document": copy, "files": len(p["copies"]) + len(fetched),
               "references": len(now), "missing": p["missing"],
               "fetched": fetched,
@@ -1097,10 +1101,10 @@ def _fetch_unplanned(app, copy, out_dir, p, aliases=()):
                 continue
             todo.setdefault(ntpath.basename(ref).lower(),
                             (src, os.path.join(out_dir,
-                                               ntpath.basename(ref))))
+                                               ntpath.basename(ref)), ref))
         if not todo:
             break
-        for src, dst in todo.values():
+        for src, dst, ref in todo.values():
             if doc_type_for(src) == SW_DOC_ASSEMBLY:
                 code = app.CopyDocument(src, dst, _bstr_array(p["old"]),
                                         _bstr_array(p["new"]), COPY_PLAIN)
@@ -1109,9 +1113,95 @@ def _fetch_unplanned(app, copy, out_dir, p, aliases=()):
                                     f"from {src}")
             else:
                 shutil.copy2(src, dst)
-            fetched.append(src)
+            fetched.append((src, dst, ref))
         now = references(app, copy, aliases)
     return now, fetched
+
+
+def _stored_references(app, out_dir):
+    """``{document: [references as stored]}`` for every document in the
+    folder, one level each, with the search off: with it on, a reference
+    whose stored path does not exist is reported where SolidWorks finds it
+    (the folder), which hides the stored path a PC with that path would
+    open."""
+    out = {}
+    for name in sorted(os.listdir(out_dir)):
+        if name.startswith("~$") or not name.lower().endswith(
+                (".sldprt", ".sldasm")):
+            continue
+        doc = os.path.join(out_dir, name)
+        out[doc] = _stored_references_of(app, doc)
+    return out
+
+
+def _rewrite_fetched(app, out_dir, fetched, aliases, progress):
+    """Point every copy that refers to a fetched file at its folder copy.
+
+    A fetched file was not in the map, so its referrer keeps the stored
+    path.  That path does not exist here, so SolidWorks finds the file in
+    the folder; but ``G:\\共有ドライブ\\...`` exists on a PC whose Drive
+    shows Japanese folder names, and there the copy would open the
+    original.  ``ReplaceReferencedDocument`` rewrites the reference in the
+    closed copy; the referrer is listed again to see that it took.
+    https://help.solidworks.com/2025/english/api/sldworksapi/SolidWorks.Interop.sldworks~SolidWorks.Interop.sldworks.ISldWorks~ReplaceReferencedDocument.html
+    """
+    if not fetched:
+        return
+    listing = _stored_references(app, out_dir)
+    for _src, dst, ref in fetched:
+        forms = {_norm(f) for f in path_variants(ref, aliases)}
+        by = []
+        for doc, stored in listing.items():
+            for old in stored:
+                if _norm(old) not in forms or _inside(old, out_dir):
+                    continue
+                safe_call(app, "ReplaceReferencedDocument", doc, old, dst)
+                after = _stored_references_of(app, doc)
+                if any(_norm(a) == _norm(old) for a in after) or not any(
+                        _norm(a) == _norm(dst) for a in after):
+                    raise PackError(
+                        f"could not point {doc} at {dst}: it still refers "
+                        f"to {old}, which a PC with that path would open")
+                by.append(doc)
+        if not by:
+            raise PackError(
+                f"fetched {dst}, but no copied document refers to it by "
+                f"{ref} as stored, so its referrer could not be rewritten")
+        kinds = []
+        for d in by:
+            kind = ("assembly" if doc_type_for(d) == SW_DOC_ASSEMBLY
+                    else "part")
+            kinds.append(f"{os.path.basename(d)} ({kind})")
+        progress(f"[pack] {os.path.basename(dst)} is referred to by "
+                 f"{', '.join(kinds)}; pointed at the folder copy")
+
+
+def _stored_references_of(app, doc):
+    flat = safe_call(app, "GetDocumentDependencies2", doc, False, False,
+                     False) or ()
+    return [str(flat[i]) for i in range(1, len(flat), 2)]
+
+
+def _stored_leaks(app, out_dir, missing, drives, aliases=()):
+    """``[(document, stored path)]`` that would open a file outside the
+    folder on some PC.
+
+    A stored path that exists is opened before the folder.  Here, or on a
+    PC where another form of it exists: the other Drive folder name, an
+    alias, or the same path on another drive letter in use.  Embedded,
+    Toolbox and known-missing references are left alone.
+    """
+    leaks = []
+    for doc, stored in _stored_references(app, out_dir).items():
+        for ref in stored:
+            if (is_embedded(ref) or TOOLBOX.search(ref)
+                    or _known(ref, missing) or _inside(ref, out_dir)):
+                continue
+            for form in _on_each_drive(path_variants(ref, aliases), drives):
+                if os.path.exists(form) and not _inside(form, out_dir):
+                    leaks.append((doc, ref))
+                    break
+    return leaks
 
 
 def _keep_the_loaded_namesakes(app, stood_in, out_dir, old, new, progress,

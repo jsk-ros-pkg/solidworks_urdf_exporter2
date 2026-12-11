@@ -191,6 +191,16 @@ class FakeApp:
     def GetOpenDocSpec(self, path):
         return FakeSpec(path)
 
+    replace_works = True
+
+    def ReplaceReferencedDocument(self, referencing, old, new):
+        """Rewrite one stored reference of the closed ``referencing``."""
+        if not self.replace_works:
+            return False
+        self.refs[referencing] = [new if r == old else r
+                                  for r in self.kids(referencing)]
+        return True
+
     search_folders = "C:\\projects"
 
     def GetSearchFolders(self, kind):
@@ -1101,9 +1111,42 @@ def test_a_part_reference_in_the_other_spelling_is_fetched(derived_part):
     assert report["fetched"] == [paths["key"]]
     assert report["unresolved"] == []
     assert any("copied 1 more file(s)" in line for line in lines)
-    # the copied part still stores the path, which exists nowhere here, and
-    # SolidWorks finds the file in the folder
-    assert app.refs[str(out / "K1.sldprt")] == [key_stored]
+    # the copied part is pointed at the folder copy, so a PC where the
+    # stored spelling exists does not open the original
+    assert app.refs[str(out / "K1.sldprt")] == [str(out / "KEG2-15.sldprt")]
+    assert any("KEG2-15.sldprt is referred to by K1.sldprt (part)" in line
+               for line in lines)
+
+
+def test_a_fetched_file_whose_referrer_will_not_change_is_refused(
+        derived_part):
+    tmp_path, paths, app, key_stored = derived_part
+    app.replace_works = False
+    with pytest.raises(P.PackError, match=r"could not point .*K1\.sldprt"):
+        P.pack(app, paths["top"], str(tmp_path / "out"),
+               progress=lambda line: None)
+
+
+def test_a_stored_path_in_another_spelling_of_an_outside_file_is_refused(
+        derived_part, monkeypatch):
+    """The copy loads KEG2-15 from the folder here, since its stored
+    spelling does not exist; a PC whose Drive has that spelling would open
+    the original, so pack refuses."""
+    tmp_path, paths, app, key_stored = derived_part
+    refs = app.refs
+    refs[paths["top"]] = [paths["k1"], paths["key"]]
+    real = app.CopyDocument
+
+    def keeps_the_part_reference(src, dst, old, new, option):
+        code = real(src, dst, old, new, option)
+        out = os.path.dirname(dst)
+        app.refs[os.path.join(out, "K1.sldprt")] = [key_stored]
+        return code
+
+    monkeypatch.setattr(app, "CopyDocument", keeps_the_part_reference)
+    with pytest.raises(P.PackError, match="name a file outside"):
+        P.pack(app, paths["top"], str(tmp_path / "out"), check=False,
+               progress=lambda line: None)
 
 
 def test_a_toolbox_part_with_a_year_in_its_folder_stays_in_the_library(
