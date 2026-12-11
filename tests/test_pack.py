@@ -66,16 +66,96 @@ def test_one_name_for_two_identical_files_is_one_copy():
                                            "C:\\out\\top.SLDASM"]
 
 
+class FakeSpec:
+    """``IDocumentSpecification``: what OpenDoc7 reads."""
+
+    def __init__(self, path):
+        self.FileName = path
+        self.Silent = False
+        self.ReadOnly = False
+        self.ViewOnly = False
+        self.Error = 0
+
+
+class FakeComp:
+    def __init__(self, path, parent):
+        self.path = path
+        self.parent = parent
+
+    def GetPathName(self):
+        return self.path
+
+    def GetParent(self):
+        return self.parent
+
+
+class FakeDoc:
+    """An open document; its components load as :meth:`FakeApp.locate`
+    finds them, every level down."""
+
+    def __init__(self, app, path):
+        self.app = app
+        self.path = path
+
+    def GetPathName(self):
+        return self.path
+
+    def GetTitle(self):
+        return os.path.basename(self.path)
+
+    def GetComponents(self, top_level_only):
+        out = []
+
+        def walk(asm, parent):
+            for ref in self.app.refs.get(asm, ()):
+                comp = FakeComp(FakeApp.locate(ref, asm), parent)
+                out.append(comp)
+                walk(comp.path, comp)
+
+        walk(self.path, None)
+        return out
+
+
 class FakeApp:
     """Stored references per document; CopyDocument rewrites them."""
 
-    def __init__(self, refs, open_docs=()):
+    def __init__(self, refs, open_docs=(), unlisted=lambda ref: False):
         self.refs = {k: list(v) for k, v in refs.items()}
         self.open_docs = list(open_docs)
         self.copied = []
+        # references the dependency listing leaves out (a drive that does
+        # not exist); the open document's components still show them
+        self.unlisted = unlisted
+        self.opened = []
 
     def GetDocuments(self):
         return self.open_docs
+
+    def GetOpenDocSpec(self, path):
+        return FakeSpec(path)
+
+    def OpenDoc7(self, spec):
+        doc = FakeDoc(self, spec.FileName)
+        self.opened.append((spec.FileName, spec.ReadOnly))
+        self.open_docs.append(doc)
+        # opening a part-carrying assembly brings its parts in too
+        self.open_docs += [FakeDoc(self, c.GetPathName())
+                           for c in doc.GetComponents(False)]
+        return doc
+
+    def CloseDoc(self, title):
+        self.open_docs = [d for d in self.open_docs
+                          if d.GetTitle() != title]
+
+    @staticmethod
+    def locate(ref, parent):
+        """Where SolidWorks loads ``ref`` from: its stored path, else
+        beside ``parent``, else nowhere (the stored path is reported)."""
+        if os.path.exists(ref):
+            return ref
+        cand = os.path.join(os.path.dirname(parent),
+                            os.path.basename(ref.replace("\\", "/")))
+        return cand if os.path.exists(cand) else ref
 
     def GetDocumentDependencies2(self, doc, traverse, search, readonly):
         """As SolidWorks lists them: one level, or the whole tree depth
@@ -83,7 +163,8 @@ class FakeApp:
         if not traverse:
             out = []
             for ref in self.refs.get(doc, ()):
-                out += [os.path.basename(ref), ref]
+                if not self.unlisted(ref):
+                    out += [os.path.basename(ref), ref]
             return out
         out = []
         names = set()
@@ -91,7 +172,7 @@ class FakeApp:
         def walk(parent):
             for ref in self.refs.get(parent, ()):
                 name = os.path.basename(ref).lower()
-                if name in names:
+                if name in names or self.unlisted(ref):
                     continue
                 names.add(name)
                 out.extend([os.path.basename(ref), ref])
@@ -105,13 +186,7 @@ class FakeApp:
         one call on the top writes the whole tree.  A child is read from
         its stored path or, failing that, beside its parent."""
         mapping = dict(zip(old, new))
-
-        def locate(ref, parent):
-            if os.path.exists(ref):
-                return ref
-            return os.path.join(os.path.dirname(parent),
-                                os.path.basename(ref.replace("\\", "/")))
-
+        locate = self.locate
         todo = [(src, dst)]
         done = set()
         while todo:
@@ -401,3 +476,50 @@ def test_a_stored_path_left_unrewritten_loads_from_beside_the_copy(
     # the copy
     assert app.refs[str(out / "top.SLDASM")] == [stored]
     assert report["missing"] == []
+
+
+def _on_missing_drive(ref):
+    return ref.lower().startswith("p:")
+
+
+def test_a_reference_the_listing_leaves_out_is_found_by_the_components(
+        supplier):
+    """The dependency listing omits a reference stored on a drive that does
+    not exist; the open source's components still load it from beside."""
+    tmp_path, top, part, stored = supplier
+    app = FakeApp({top: [stored]}, unlisted=_on_missing_drive)
+    assert P.references(app, top) == []
+    out = tmp_path / "out"
+    lines = []
+    report = P.pack(app, top, str(out), check=False, progress=lines.append)
+    assert report["missing"] == []
+    assert sorted(os.listdir(out)) == ["top.SLDASM", "x_b.sldprt"]
+    assert open(out / "x_b.sldprt").read() == "x_b.sldprt"
+    # the source was opened read-only, left as it was, and closed
+    assert app.opened == [(top, True)]
+    assert app.open_docs == []
+    assert open(top).read() == "top.SLDASM"
+    assert open(part).read() == "x_b.sldprt"
+    assert any("dependency listing left out" in line for line in lines)
+
+
+def test_a_part_the_listing_leaves_out_below_a_sub_assembly(tmp_path,
+                                                            monkeypatch):
+    monkeypatch.setattr(P, "_bstr_array", list)
+    vendor = tmp_path / "src" / "vendor"
+    vendor.mkdir(parents=True)
+    top = tmp_path / "src" / "top.SLDASM"
+    sub = vendor / "sub.SLDASM"
+    part = vendor / "x_b.sldprt"
+    for f in (top, sub, part):
+        f.write_text(f.name)
+    app = FakeApp({str(top): [str(sub)],
+                   str(sub): ["p:/vendor/tmp/format_0\\x_b.sldprt"]},
+                  unlisted=_on_missing_drive)
+    out = tmp_path / "out"
+    report = P.pack(app, str(top), str(out), check=False,
+                    progress=lambda line: None)
+    assert report["missing"] == []
+    assert sorted(os.listdir(out)) == ["sub.SLDASM", "top.SLDASM",
+                                       "x_b.sldprt"]
+    assert app.refs[str(out / "top.SLDASM")] == [str(out / "sub.SLDASM")]

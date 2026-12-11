@@ -32,7 +32,10 @@ given, before it calls a reference missing.  Then, as SolidWorks does, it
 looks for the file's name in the referencing document's own folder:
 assemblies downloaded from a parts supplier store paths on the supplier's
 build machine (``p:/temp/worker_.../format_0\\x.sldprt``) and ship the
-parts beside the assembly, which opens fine in SolidWorks.
+parts beside the assembly, which opens fine in SolidWorks.  The
+dependency listing leaves such references out altogether, so ``pack``
+also opens the source read-only and reads where its components load from
+(:func:`component_references`).
 
 ``pack`` refuses rather than guesses: a missing reference (unless
 ``allow_missing``: assemblies often point at another user's temp folder,
@@ -48,6 +51,7 @@ import filecmp
 import ntpath
 import os
 import re
+import shutil
 import sys
 
 from .swcom import (
@@ -404,6 +408,65 @@ def _open_editable(app, document):
     return doc
 
 
+def component_references(app, document, referrers=None):
+    """The files the open ``document`` loads its components from.
+
+    ``GetDocumentDependencies2`` leaves out a reference stored on a drive
+    that does not exist on this PC, search flag or not: two supplier
+    assemblies storing ``p:/temp/...`` paths listed 0 references, though
+    SolidWorks opened them with every part loaded from beside the
+    assembly (SolidWorks 2024, 2026-12-11).  The open assembly's
+    components do name those files, so the source is opened read-only,
+    every component's path is read, and the documents it brought in are
+    closed without saving.  Toolbox parts load from the library and are
+    left out, as in :func:`open_check`.
+
+    Parameters
+    ----------
+    referrers : dict, optional
+        Filled like :func:`references` fills it: each component's path ->
+        the path of its parent assembly, or ``document`` at the top.
+
+    Returns
+    -------
+    list of str
+        Distinct component paths, where SolidWorks loaded each from (its
+        stored path when it did not load).
+    """
+    if referrers is None:
+        referrers = {}
+    before = {_norm(d) for d in _open_documents(app) if d}
+    spec = app.GetOpenDocSpec(document)
+    spec.Silent = True
+    spec.ReadOnly = True
+    spec.ViewOnly = False
+    doc = app.OpenDoc7(spec)
+    if doc is None:
+        raise PackError(f"the source {document} would not open read-only "
+                        f"to list its components (error {spec.Error})")
+    out = []
+    try:
+        for comp in safe_call(doc, "GetComponents", False) or ():
+            path = safe_prop(comp, "GetPathName") or ""
+            if not path or TOOLBOX.search(path):
+                continue
+            parent = safe_prop(comp, "GetParent")
+            referrer = (safe_prop(parent, "GetPathName")
+                        if parent is not None else None) or document
+            by = referrers.setdefault(_norm(path), [])
+            if referrer not in by:
+                by.append(referrer)
+            if path not in out:
+                out.append(path)
+    finally:
+        safe_call(app, "CloseDoc", safe_prop(doc, "GetTitle"))
+        for left in safe_call(app, "GetDocuments") or ():
+            path = safe_prop(left, "GetPathName") or ""
+            if path and _norm(path) not in before:
+                safe_call(app, "CloseDoc", safe_prop(left, "GetTitle"))
+    return out
+
+
 def open_check(app, document, folder, missing=()):
     """Open the copy and require each component to load from ``folder``.
 
@@ -550,6 +613,22 @@ def pack(app, document, out_dir, aliases=(), check=True,
     referrers = {}
     refs = references(app, source, aliases, referrers=referrers)
     progress(f"[pack] {os.path.basename(source)}: {len(refs)} references")
+    extra = []
+    if doc_type_for(source) == SW_DOC_ASSEMBLY:
+        listed = {_norm(f) for r in refs for f in path_variants(r, aliases)}
+        extra = [c for c in component_references(app, source, referrers)
+                 if _norm(c) not in listed and not is_embedded(c)]
+        if extra:
+            progress(f"[pack] {len(extra)} more file(s) that the dependency "
+                     f"listing left out are loaded by the open source's "
+                     f"components: {extra[:3]}")
+        left = [d for d in _open_documents(app) if d]
+        if left:
+            raise PackError(
+                f"listing the source's components left {len(left)} "
+                f"document(s) open ({left[:3]}); CopyDocument needs them "
+                f"closed")
+        refs = refs + extra
     p_embedded = sum(1 for r in refs if is_embedded(r))
     if p_embedded:
         progress(f"[pack] {p_embedded} of them are kept inside their parent "
@@ -593,8 +672,26 @@ def pack(app, document, out_dir, aliases=(), check=True,
                             _bstr_array(p["new"]), COPY_PLAIN)
     if code not in (0, 1):
         raise PackError(f"CopyDocument returned {code!r} for {top_src}")
-    unwritten = [dst for _src, dst, _stored in p["copies"]
-                 if not os.path.exists(dst)]
+    # a file found only beside its referrer is not under any path the
+    # source stores, so the map may not name it in the form CopyDocument
+    # looks for; copied by hand, its reference keeps the stored path, which
+    # exists nowhere, and SolidWorks finds the file beside the copy (the
+    # open check confirms it).  Every other file must come from the copy.
+    by_beside = {ntpath.basename(s).lower() for s in extra + p["beside"]}
+    unwritten = []
+    by_hand = []
+    for src, dst, _stored in p["copies"]:
+        if os.path.exists(dst):
+            continue
+        if ntpath.basename(dst).lower() in by_beside:
+            shutil.copy2(src, dst)
+            by_hand.append(dst)
+        else:
+            unwritten.append(dst)
+    if by_hand:
+        progress(f"[pack] copied {len(by_hand)} file(s) found beside their "
+                 f"referrer that CopyDocument left out: "
+                 f"{[os.path.basename(d) for d in by_hand[:3]]}")
     if unwritten:
         raise PackError(f"CopyDocument did not write {len(unwritten)} of "
                         f"{len(p['copies'])} file(s): {unwritten[:5]}")
