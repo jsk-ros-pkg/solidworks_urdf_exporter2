@@ -125,8 +125,8 @@ def test_obj_source_is_rewritten_with_its_own_mtl(tmp_path):
     assert "r_description/meshes/part.mtl" in files
 
 
-@pytest.mark.parametrize("named", [False, True])
-def test_obj_visual_bakes_urdf_colour_into_mtl(tmp_path, named):
+@pytest.mark.parametrize("definition", ["inline", "global", "shared_inline"])
+def test_obj_visual_bakes_urdf_colour_into_mtl(tmp_path, definition):
     from xml.etree import ElementTree as ET
 
     from sw2robot.exporter.ros_export import OBJ_CTX_FMT, build_ros_description
@@ -136,15 +136,22 @@ def test_obj_visual_bakes_urdf_colour_into_mtl(tmp_path, named):
     tree = ET.parse(urdf_path)
     visual = tree.find("link/visual")
     material = ET.SubElement(visual, "material", name="green")
-    if named:
+    if definition == "global":
         material = ET.SubElement(tree.getroot(), "material", name="green")
     ET.SubElement(material, "color", rgba="0 1 0 0.6")
+    if definition == "shared_inline":
+        primitive = ET.SubElement(tree.find("link"), "visual")
+        ET.SubElement(ET.SubElement(primitive, "geometry"), "box", size="1 1 1")
+        ET.SubElement(primitive, "material", name="green")
     tree.write(urdf_path)
 
     files = dict(build_ros_description(pkg_dir, "r", ctx_fmt=OBJ_CTX_FMT))
 
-    assert "Kd 0 1 0" in files[
-        "r_description/meshes/part.mtl"
-    ].decode()
+    mtl = files["r_description/meshes/part.mtl"].decode().splitlines()
+    assert "Kd 0 1 0" in mtl
+    assert "d 0.6" in mtl
     exported = ET.fromstring(files["r_description/urdf/r_description.urdf"])
-    assert exported.find("link/visual/material") is None
+    assert exported.find("link/visual[1]/material") is None
+    if definition == "shared_inline":
+        assert exported.find("material[@name='green']/color").get("rgba") == "0 1 0 0.6"
+        assert exported.find("link/visual[2]/material").get("name") == "green"
