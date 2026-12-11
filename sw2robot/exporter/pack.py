@@ -47,7 +47,9 @@ them, and closing discards unsaved edits).
 from __future__ import annotations
 
 import argparse
+import datetime
 import filecmp
+import json
 import ntpath
 import os
 import re
@@ -55,6 +57,7 @@ import shutil
 import sys
 
 from .swcom import (
+    PACK_MARKER,
     SW_DOC_ASSEMBLY,
     doc_type_for,
     resolve_lightweight_components,
@@ -870,8 +873,10 @@ def pack(app, document, out_dir, aliases=(), check=True,
         ``document`` (the copy), ``files``, ``references``, ``missing``
         (the stored paths), ``stood_in`` (``{namesake left out: the file
         of its name that was copied}``, see :func:`plan`),
-        ``below_stood_in`` and, with ``check``, the :func:`open_check`
-        result (its ``missing`` becomes ``missing_components``).
+        ``below_stood_in``, ``marker`` (the path of :data:`PACK_MARKER`,
+        written last: :func:`write_marker`) and, with ``check``, the
+        :func:`open_check` result (its ``missing`` becomes
+        ``missing_components``).
     """
     out_dir = os.path.abspath(out_dir)
     source = resolve(document, aliases)
@@ -1087,7 +1092,55 @@ def pack(app, document, out_dir, aliases=(), check=True,
                      f"from the SolidWorks library, as in the source; a PC "
                      f"that opens the copy needs Toolbox: "
                      f"{report['toolbox'][:3]}")
+    report["marker"] = write_marker(out_dir, source, report, check)
     return report
+
+
+def write_marker(out_dir, source, report, checked):
+    """Write :data:`PACK_MARKER` into ``out_dir`` and return its path.
+
+    Written last, once the copy passed every check, so a refused pack has
+    none.  An extract of a document in a folder with the marker searches
+    that folder alone for references (``swcom.has_pack_marker``); the
+    marker moves with the folder, where the stored paths do not.  It holds
+    a summary of the pack report, for people: its presence is the signal.
+
+    Parameters
+    ----------
+    out_dir : str
+        The packed folder.
+    source : str
+        The document that was packed.
+    report : dict
+        :func:`pack`'s report so far.
+    checked : bool
+        Whether the copy was opened and checked (:func:`open_check`).
+
+    Returns
+    -------
+    str
+        The marker's path.
+    """
+    summary = {
+        "tool": "sw2robot-pack",
+        "source": source,
+        "document": os.path.basename(report["document"]),
+        "packed_at": datetime.datetime.now(
+            datetime.UTC).isoformat(timespec="seconds"),
+        "files": report["files"],
+        "references": report["references"],
+        "missing": len(report["missing"]),
+        "fetched": len(report["fetched"]),
+        "stood_in": len(report["stood_in"]),
+        "checked": bool(checked),
+    }
+    if checked:
+        summary["components"] = report["components"]
+    path = os.path.join(out_dir, PACK_MARKER)
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(summary, f, ensure_ascii=False, indent=2)
+        f.write("\n")
+    return path
 
 
 #: Rounds of :func:`_fetch_unplanned`: a fetched file may refer to more.

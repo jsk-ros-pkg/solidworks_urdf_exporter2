@@ -13,7 +13,12 @@ import types
 
 import pytest
 
-from sw2robot.exporter.swcom import SolidWorks, is_packed_folder
+from sw2robot.exporter.swcom import (
+    PACK_MARKER,
+    SolidWorks,
+    has_pack_marker,
+    is_packed_folder,
+)
 
 _DOCUMENT_TYPE = 0
 _FOLDER_RULES = 7
@@ -65,9 +70,9 @@ def _touch(path):
     return str(path)
 
 
-def _registered(top, dependencies):
+def _registered(top, dependencies, app=None):
     sw = SolidWorks.__new__(SolidWorks)      # skip __init__ (needs live COM)
-    sw.app = _App(dependencies)
+    sw.app = app if app is not None else _App(dependencies)
     sw._register_search_folders(top)
     assert len(sw.app.set_calls) == 1
     folders = sw.app.set_calls[0].split(";")
@@ -112,3 +117,52 @@ def test_is_packed_folder(tmp_path):
     # nothing stored beside it (a moved tree, or no records at all)
     assert not is_packed_folder(str(folder), [elsewhere])
     assert not is_packed_folder(str(folder), [])
+
+
+def test_marked_pack_with_no_dependency_records_gets_itself_alone(tmp_path):
+    packed = tmp_path / "packed"
+    top = _touch(packed / "job_a" / "top.SLDASM")
+    _touch(packed / "job_a" / "link.SLDPRT")
+    _touch(packed / "job_a" / PACK_MARKER)
+    _touch(packed / "job_b" / "absent.SLDPRT")
+    folders = _registered(top, [])
+    assert folders == [os.path.dirname(top), *_USER_FOLDERS]
+
+
+def test_marked_pack_does_not_need_the_dependency_records(tmp_path):
+    top = _touch(tmp_path / "packed" / "job_a" / "top.SLDASM")
+    _touch(tmp_path / "packed" / "job_a" / PACK_MARKER)
+
+    class NoRecords(_App):
+        def GetDocumentDependencies2(self, *args):
+            raise AssertionError("records read for a marked pack")
+
+    folders = _registered(top, [], app=NoRecords([]))
+    assert folders == [os.path.dirname(top), *_USER_FOLDERS]
+
+
+def test_moved_pack_is_recognised_by_its_marker(tmp_path):
+    # packed at one place, then moved: every stored path names the old
+    # folder, so the layout alone does not tell it is a pack
+    old = tmp_path / "old_place" / "job_a"
+    top = _touch(tmp_path / "packs" / "job_a" / "top.SLDASM")
+    _touch(tmp_path / "packs" / "job_a" / "link.SLDPRT")
+    _touch(tmp_path / "packs" / "job_b" / "other.SLDPRT")
+    stale = [str(old / "link.SLDPRT"), str(old / "absent.SLDPRT")]
+    assert not is_packed_folder(os.path.dirname(top), stale)
+    assert len(_registered(top, stale)) > 1 + len(_USER_FOLDERS)
+    _touch(tmp_path / "packs" / "job_a" / PACK_MARKER)
+    assert _registered(top, stale) == [os.path.dirname(top),
+                                       *_USER_FOLDERS]
+
+
+def test_has_pack_marker(tmp_path):
+    folder = tmp_path / "job"
+    _touch(folder / "top.SLDASM")
+    assert not has_pack_marker(str(folder))
+    # a folder of the marker's name is not the marker
+    (folder / PACK_MARKER).mkdir()
+    assert not has_pack_marker(str(folder))
+    other = tmp_path / "other"
+    _touch(other / PACK_MARKER)
+    assert has_pack_marker(str(other))

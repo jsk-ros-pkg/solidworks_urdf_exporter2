@@ -5,11 +5,18 @@ stands in: it reports each document's stored references, and its
 CopyDocument writes the copy and records the old -> new map, which is all
 that pack relies on.
 """
+import json
 import os
 
 import pytest
 
 from sw2robot.exporter import pack as P
+from sw2robot.exporter.swcom import PACK_MARKER, has_pack_marker
+
+
+def _documents(folder):
+    """The files pack copied into ``folder``: all but its marker."""
+    return sorted(n for n in os.listdir(folder) if n != PACK_MARKER)
 
 
 def drive_folder(tmp_path, windows_path):
@@ -366,7 +373,7 @@ def test_pack_writes_a_folder_that_refers_only_to_itself(project):
     out = tmp_path / "out"
     report = P.pack(app, paths["top"], str(out), check=False,
                     progress=lambda line: None)
-    assert sorted(os.listdir(out)) == ["foot.SLDPRT", "leg.SLDPRT",
+    assert _documents(out) == ["foot.SLDPRT", "leg.SLDPRT",
                                        "sub.SLDASM", "top.SLDASM"]
     assert report["references"] == 3
     # each assembly went through CopyDocument, the top one last
@@ -374,6 +381,45 @@ def test_pack_writes_a_folder_that_refers_only_to_itself(project):
     assert app.copied == ["top.SLDASM"]
     # and the sources are untouched
     assert open(paths["leg"]).read() == "leg.SLDPRT"
+
+
+def test_pack_writes_its_marker_last(project):
+    tmp_path, paths, refs = project
+    out = tmp_path / "out"
+    report = P.pack(FakeApp(refs), paths["top"], str(out), check=False,
+                    progress=lambda line: None)
+    assert report["marker"] == str(out / PACK_MARKER)
+    assert has_pack_marker(str(out))
+    assert sorted(os.listdir(out)) == sorted(
+        [PACK_MARKER, *_documents(out)])
+    with open(report["marker"], encoding="utf-8") as f:
+        summary = json.load(f)
+    assert summary["tool"] == "sw2robot-pack"
+    assert summary["source"] == paths["top"]
+    assert summary["document"] == "top.SLDASM"
+    assert summary["files"] == 4
+    assert summary["references"] == 3
+    assert summary["missing"] == 0
+    assert summary["checked"] is False
+    assert summary["packed_at"]
+
+
+def test_a_refused_pack_leaves_no_marker(project, monkeypatch):
+    tmp_path, paths, refs = project
+    app = FakeApp(refs)
+    real = app.CopyDocument
+
+    def forgetful(src, dst, old, new, option):
+        return real(src, dst, old, new, option, rewrite=False)
+
+    monkeypatch.setattr(app, "CopyDocument", forgetful)
+    out = tmp_path / "out"
+    with pytest.raises(P.PackError, match="still references"):
+        P.pack(app, paths["top"], str(out), check=False,
+               progress=lambda line: None)
+    # the files were written, but the copy is not a pack
+    assert _documents(out)
+    assert not has_pack_marker(str(out))
 
 
 def test_pack_refuses_a_folder_that_is_not_empty(project):
@@ -430,7 +476,7 @@ def test_allow_missing_copies_the_rest_and_lists_what_is_gone(project):
     report = P.pack(FakeApp(refs), paths["top"], str(tmp_path / "out"),
                     check=False, allow_missing=True, progress=lines.append)
     assert report["missing"] == [gone]
-    assert "motor.SLDPRT" not in os.listdir(tmp_path / "out")
+    assert "motor.SLDPRT" not in _documents(tmp_path / "out")
     assert any("missing (left as stored)" in line for line in lines)
 
 
@@ -482,7 +528,7 @@ def test_an_unnamed_document_left_by_the_source_is_closed(project,
     _leaves_an_unnamed_document(app, monkeypatch)
     out = tmp_path / "out"
     report = P.pack(app, paths["top"], str(out), progress=lambda line: None)
-    assert sorted(os.listdir(out)) == ["foot.SLDPRT", "leg.SLDPRT",
+    assert _documents(out) == ["foot.SLDPRT", "leg.SLDPRT",
                                        "sub.SLDASM", "top.SLDASM"]
     assert report["unresolved"] == []
     # the open check's own unnamed leftover is closed too
@@ -558,7 +604,7 @@ def test_pack_copies_the_namesake_that_exists(namesakes):
     out = tmp_path / "out"
     report = P.pack(app, paths["top"], str(out), check=False,
                     allow_missing=True, progress=lambda line: None)
-    assert sorted(os.listdir(out)) == ["a.SLDASM", "b.SLDASM", "top.SLDASM",
+    assert _documents(out) == ["a.SLDASM", "b.SLDASM", "top.SLDASM",
                                        "x.SLDPRT"]
     assert report["missing"] == [paths["x1"]]
     assert app.refs[str(out / "b.SLDASM")] == [str(out / "x.SLDPRT")]
@@ -617,7 +663,7 @@ def test_namesakes_follow_the_file_the_open_source_loads(two_units):
     report = P.pack(app, paths["top"], str(out), progress=lines.append)
     # one copy per name: the files SolidWorks loads for every component;
     # the part only the stood-in assembly uses comes along all the same
-    assert sorted(os.listdir(out)) == ["U.SLDASM", "U_3.SLDPRT",
+    assert _documents(out) == ["U.SLDASM", "U_3.SLDPRT",
                                        "only_b.SLDPRT", "top.SLDASM"]
     assert open(out / "U.SLDASM").read() == "ua U.SLDASM"
     assert open(out / "U_3.SLDPRT").read() == "pa U_3.SLDPRT"
@@ -685,7 +731,7 @@ def test_a_reference_beside_its_referrer_is_copied(supplier):
     report = P.pack(app, top, str(out), check=False, allow_missing=True,
                     progress=lines.append)
     assert report["missing"] == []
-    assert sorted(os.listdir(out)) == ["top.SLDASM", "x_b.sldprt"]
+    assert _documents(out) == ["top.SLDASM", "x_b.sldprt"]
     assert open(out / "x_b.sldprt").read() == "x_b.sldprt"
     # the copy refers to its own part, not the supplier's path
     assert app.refs[str(out / "top.SLDASM")] == [str(out / "x_b.sldprt")]
@@ -718,7 +764,7 @@ def test_a_reference_found_neither_stored_nor_beside_stays_missing(supplier):
                     check=False, allow_missing=True,
                     progress=lambda line: None)
     assert report["missing"] == [stored]
-    assert os.listdir(tmp_path / "out") == ["top.SLDASM"]
+    assert _documents(tmp_path / "out") == ["top.SLDASM"]
 
 
 def test_a_reference_beside_its_referrer_follows_the_namesake_rules(
@@ -783,7 +829,7 @@ def test_a_reference_the_listing_leaves_out_is_found_by_the_components(
     lines = []
     report = P.pack(app, top, str(out), check=False, progress=lines.append)
     assert report["missing"] == []
-    assert sorted(os.listdir(out)) == ["top.SLDASM", "x_b.sldprt"]
+    assert _documents(out) == ["top.SLDASM", "x_b.sldprt"]
     assert open(out / "x_b.sldprt").read() == "x_b.sldprt"
     # the source was opened read-only, left as it was, and closed
     assert app.opened == [(top, True)]
@@ -810,7 +856,7 @@ def test_a_part_the_listing_leaves_out_below_a_sub_assembly(tmp_path,
     report = P.pack(app, str(top), str(out), check=False,
                     progress=lambda line: None)
     assert report["missing"] == []
-    assert sorted(os.listdir(out)) == ["sub.SLDASM", "top.SLDASM",
+    assert _documents(out) == ["sub.SLDASM", "top.SLDASM",
                                        "x_b.sldprt"]
     assert app.refs[str(out / "top.SLDASM")] == [str(out / "sub.SLDASM")]
 
@@ -894,7 +940,7 @@ def test_a_sub_assembly_on_another_drive_is_rewritten(other_drive, match):
     app = FakeApp(refs, match=match, report_stored=True)
     out = tmp_path / "out"
     report = P.pack(app, paths["top"], str(out), progress=lambda line: None)
-    assert sorted(os.listdir(out)) == ["key.sldprt", "link0.SLDASM",
+    assert _documents(out) == ["key.sldprt", "link0.SLDASM",
                                        "top.SLDASM"]
     assert app.refs[str(out / "top.SLDASM")] == [
         str(out / "link0.SLDASM"), str(out / "key.sldprt")]
