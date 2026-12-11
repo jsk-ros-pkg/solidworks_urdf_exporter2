@@ -626,6 +626,29 @@ def test_ros2_package_runs_in_gz_sim(tmp_path):
     assert gz_plugin_findings(text) == []
 
 
+def test_gz_sim_all_fixed_has_no_control_system(tmp_path):
+    from xml.etree import ElementTree as ET
+
+    from sw2robot.exporter.ros_export import build_ros_description
+
+    pkg_dir = _make_joint_kinds_pkg(tmp_path)
+    path = tmp_path / "urdf" / "jk.urdf"
+    robot = ET.parse(path)
+    for joint in robot.findall("joint"):
+        joint.set("type", "fixed")
+        for element in list(joint):
+            if element.tag not in {"parent", "child", "origin"}:
+                joint.remove(element)
+    robot.write(path, encoding="utf-8")
+
+    files = dict(build_ros_description(pkg_dir, "jk", ros_version=2))
+    launch = files["jk_description/launch/gz_sim.launch.py"].decode()
+    assert "CONTROLLERS = []" in launch
+    control = ET.fromstring(files["jk_description/urdf/jk_description.ros2_control.xacro"])
+    assert control.find(".//ros2_control") is None
+    assert control.find(".//gazebo/plugin") is None
+
+
 def test_gz_sensors_from_the_joint_config_reach_gazebo_and_ros(tmp_path):
     """``gazebo_sensors:`` (as build() leaves it beside the package) puts each
     sensor in the Gazebo half of the ros2_control xacro, ``${prefix}``-ed
