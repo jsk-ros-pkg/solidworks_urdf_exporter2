@@ -77,8 +77,8 @@ def test_template_round_trips_joint_limits(tmp_path):
     out = tmp_path / "j.joints.yaml"
     jointcfg.write_template(model, str(out))
     txt = out.read_text(encoding="utf-8")
-    assert "lower: -0.05000" in txt
-    assert "upper: 0.15000" in txt
+    assert "    lower: -0.05\n" in txt
+    assert "    upper: 0.15\n" in txt
 
 
 def test_limit_joint_axis_flips_for_the_other_side():

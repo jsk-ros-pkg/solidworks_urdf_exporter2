@@ -721,6 +721,13 @@ def _set_xyz(elem, vec):
     elem.set("xyz", fmt_urdf_vec(vec))
 
 
+def _fmt_num(value):
+    """One joint scalar -> URDF attribute text, as the exporter writes it."""
+    from sw2robot.exporter.geometry import fmt_urdf_num
+
+    return fmt_urdf_num(value)
+
+
 def _hex_to_rgba(hex_color: str) -> str:
     """``#RRGGBB`` -> a URDF ``rgba`` string with opaque alpha."""
     h = hex_color.lstrip("#")
@@ -824,7 +831,7 @@ def _apply_joint_physics(je, edit) -> None:
         else:
             el.attrib.clear()
         for attr, val in attrs.items():
-            el.set(attr, f"{float(val):.6g}")
+            el.set(attr, _fmt_num(val))
 
 
 def build_urdf(state: RobotCompilerState, sanitize: bool = True,
@@ -890,20 +897,20 @@ def build_urdf(state: RobotCompilerState, sanitize: bool = True,
             # continuous joints carry no lower/upper, only effort/velocity
             if je.get("type") != "continuous":
                 if e.lower is not None:
-                    lim.set("lower", f"{e.lower:.6g}")
+                    lim.set("lower", _fmt_num(e.lower))
                 if e.upper is not None:
-                    lim.set("upper", f"{e.upper:.6g}")
+                    lim.set("upper", _fmt_num(e.upper))
             if e.effort is not None:
-                lim.set("effort", f"{e.effort:.6g}")
+                lim.set("effort", _fmt_num(e.effort))
             if e.velocity is not None:
-                lim.set("velocity", f"{e.velocity:.6g}")
+                lim.set("velocity", _fmt_num(e.velocity))
         if e.mimic_joint and je.get("type") != "fixed":
             mim = je.find("mimic")
             if mim is None:
                 mim = ET.SubElement(je, "mimic")
             mim.set("joint", e.mimic_joint)
-            mim.set("multiplier", f"{e.mimic_multiplier:g}")
-            mim.set("offset", f"{e.mimic_offset:g}")
+            mim.set("multiplier", _fmt_num(e.mimic_multiplier))
+            mim.set("offset", _fmt_num(e.mimic_offset))
         # a joint made movable (e.g. fixed -> revolute) must satisfy URDF's
         # requirement of a <limit> for revolute/prismatic; add a placeholder when
         # the type edit didn't supply one (the <axis> was backfilled above), so

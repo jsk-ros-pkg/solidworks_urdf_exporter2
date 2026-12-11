@@ -63,6 +63,31 @@ def test_urdf_writer_continuous_effort_only():
     assert lim.get("lower") is None            # continuous carries no endpoints
 
 
+def test_urdf_writer_keeps_every_digit_of_the_joint_scalars():
+    """Limits, actuator values, physics and the mimic coupling print with the
+    digits the origins get, not rounded to 6 significant digits."""
+    from sw2robot.exporter import urdf_writer as uw
+    j = _rev_joint(lower=-12.345678, upper=12.345678, effort=1.23456789,
+                   velocity=2.34567891,
+                   dynamics={"damping": 0.123456789, "friction": 0.0123456789},
+                   safety={"soft_lower_limit": -12.3456, "k_position": 123.456789},
+                   calibration={"rising": 0.987654321},
+                   mimic={"joint": "m", "multiplier": 1.23456789,
+                          "offset": -0.123456789})
+    frag = ET.fromstring("<robot>" + uw._joint_xml(j) + "</robot>")[0]
+    assert frag.find("limit").attrib == {
+        "lower": "-12.345678", "upper": "12.345678",
+        "effort": "1.23456789", "velocity": "2.34567891"}
+    assert frag.find("dynamics").attrib == {
+        "damping": "0.123456789", "friction": "0.0123456789"}
+    assert frag.find("safety_controller").attrib == {
+        "soft_lower_limit": "-12.3456", "k_position": "123.456789"}
+    assert frag.find("calibration").get("rising") == "0.987654321"
+    mimic = frag.find("mimic")
+    assert mimic.get("multiplier") == "1.23456789"
+    assert mimic.get("offset") == "-0.123456789"
+
+
 # ------------------------------------------------- exporter: config parsing
 def test_physics_from_cfg_reads_and_drops_none():
     from sw2robot.exporter.model import physics_from_cfg
@@ -152,6 +177,19 @@ def test_overlay_applies_and_clears_physics(tmp_path):
     assert j2.find("dynamics") is None
     assert j2.find("safety_controller") is not None
     assert j2.find("calibration") is not None
+
+
+def test_overlay_keeps_every_digit_of_the_joint_scalars(tmp_path):
+    from sw2robot.editor import core
+    st = _state(tmp_path, _URDF)
+    core.set_limits(st, "j1", -12.345678, 12.345678)
+    core.set_actuator(st, "j1", effort=1.23456789, velocity=2.34567891)
+    core.set_joint_physics(st, "j1", damping=0.123456789)
+    j = ET.fromstring(core.build_urdf(st, sanitize=False)).find("joint")
+    assert j.find("limit").attrib == {
+        "lower": "-12.345678", "upper": "12.345678",
+        "effort": "1.23456789", "velocity": "2.34567891"}
+    assert j.find("dynamics").get("damping") == "0.123456789"
 
 
 def test_overlay_physics_skipped_on_fixed(tmp_path):
