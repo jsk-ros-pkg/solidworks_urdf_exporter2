@@ -37,8 +37,11 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 // local runs keep their default launch flags untouched.
 const EXTRA_ARGS = (process.env.CHROME_ARGS ?? '')
   .split(',').map(s => s.trim()).filter(Boolean);
+// A cold Chrome on a busy Windows runner has missed puppeteer's default 30 s
+// launch timeout; E2E_LAUNCH_TIMEOUT_MS lets CI give it longer.
+const LAUNCH_TIMEOUT = Number(process.env.E2E_LAUNCH_TIMEOUT_MS ?? 30000);
 const browser = await puppeteer.launch({
-  executablePath: CHROME, headless: 'new',
+  executablePath: CHROME, headless: 'new', timeout: LAUNCH_TIMEOUT,
   args: ['--disable-gpu', ...EXTRA_ARGS] });
 const page = await browser.newPage();
 const pageErrors = [];
