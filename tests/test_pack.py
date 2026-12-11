@@ -102,8 +102,16 @@ class FakeApp:
 
     def CopyDocument(self, src, dst, old, new, option, rewrite=True):
         """Copy ``src`` and every child the map names, as SolidWorks does:
-        one call on the top writes the whole tree."""
+        one call on the top writes the whole tree.  A child is read from
+        its stored path or, failing that, beside its parent."""
         mapping = dict(zip(old, new))
+
+        def locate(ref, parent):
+            if os.path.exists(ref):
+                return ref
+            return os.path.join(os.path.dirname(parent),
+                                os.path.basename(ref.replace("\\", "/")))
+
         todo = [(src, dst)]
         done = set()
         while todo:
@@ -115,7 +123,8 @@ class FakeApp:
                 g.write(f.read())
             kids = self.refs.get(a, ())
             self.refs[b] = [mapping.get(r, r) if rewrite else r for r in kids]
-            todo += [(r, mapping[r]) for r in kids if r in mapping]
+            todo += [(locate(r, a), mapping[r]) for r in kids
+                     if r in mapping]
         self.copied.append(os.path.basename(src))
         return 0
 
@@ -295,3 +304,100 @@ def test_two_existing_namesakes_that_differ_are_refused(namesakes):
         P.pack(FakeApp(refs), paths["top"], str(tmp_path / "out"),
                check=False, progress=lambda line: None)
     assert not (tmp_path / "out").exists()
+
+
+@pytest.fixture
+def supplier(tmp_path, monkeypatch):
+    """An assembly from a parts supplier: it stores paths on the supplier's
+    build machine, mixed separators and all, and its part sits beside it."""
+    monkeypatch.setattr(P, "_bstr_array", list)
+    src = tmp_path / "src"
+    src.mkdir()
+    top = src / "top.SLDASM"
+    part = src / "x_b.sldprt"
+    for f in (top, part):
+        f.write_text(f.name)
+    stored = "p:/vendor/tmp/format_0\\x_b.sldprt"
+    return tmp_path, str(top), str(part), stored
+
+
+def test_a_reference_beside_its_referrer_is_copied(supplier):
+    tmp_path, top, part, stored = supplier
+    app = FakeApp({top: [stored]})
+    out = tmp_path / "out"
+    lines = []
+    report = P.pack(app, top, str(out), check=False, allow_missing=True,
+                    progress=lines.append)
+    assert report["missing"] == []
+    assert sorted(os.listdir(out)) == ["top.SLDASM", "x_b.sldprt"]
+    assert open(out / "x_b.sldprt").read() == "x_b.sldprt"
+    # the copy refers to its own part, not the supplier's path
+    assert app.refs[str(out / "top.SLDASM")] == [str(out / "x_b.sldprt")]
+    assert any("beside the document" in line for line in lines)
+
+
+def test_a_reference_beside_a_sub_assembly_is_found_there(tmp_path):
+    sub_dir = tmp_path / "src" / "vendor"
+    sub_dir.mkdir(parents=True)
+    top = tmp_path / "src" / "top.SLDASM"
+    sub = sub_dir / "sub.SLDASM"
+    for f in (top, sub, sub_dir / "x_b.sldprt"):
+        f.write_text(f.name)
+    stored = "p:/vendor/tmp/format_0\\x_b.sldprt"
+    referrers = {}
+    refs = P.references(FakeApp({str(top): [str(sub)], str(sub): [stored]}),
+                        str(top), referrers=referrers)
+    p = P.plan(str(top), refs, "/out", exists=os.path.exists,
+               join=os.path.join, referrers=referrers)
+    assert p["missing"] == []
+    assert (str(sub_dir / "x_b.sldprt"), "/out/x_b.sldprt",
+            stored) in p["copies"]
+
+
+def test_a_reference_found_neither_stored_nor_beside_stays_missing(supplier):
+    tmp_path, top, part, stored = supplier
+    os.remove(part)
+    report = P.pack(FakeApp({top: [stored]}), top, str(tmp_path / "out"),
+                    check=False, allow_missing=True,
+                    progress=lambda line: None)
+    assert report["missing"] == [stored]
+    assert os.listdir(tmp_path / "out") == ["top.SLDASM"]
+
+
+def test_a_reference_beside_its_referrer_still_clashes_by_name(supplier):
+    tmp_path, top, part, stored = supplier
+    other = tmp_path / "elsewhere" / "x_b.sldprt"
+    other.parent.mkdir()
+    other.write_text("another part")
+    with pytest.raises(P.PackError, match="different files share a name"):
+        P.pack(FakeApp({top: [stored, str(other)]}), top,
+               str(tmp_path / "out"), check=False,
+               progress=lambda line: None)
+
+
+def test_known_matches_mixed_separators_and_case():
+    stored = "p:/temp/worker_6/tmp_5660/format_0\\HBX6_b.sldprt"
+    assert P._known("P:\\Temp\\worker_6\\tmp_5660\\format_0\\hbx6_b.SLDPRT",
+                    [stored])
+    assert P._known("p:/temp/worker_6/tmp_5660/format_0/HBX6_b.sldprt",
+                    [stored])
+    assert not P._known("p:/temp/worker_6/other/HBX6_b.sldprt", [stored])
+
+
+def test_a_stored_path_left_unrewritten_loads_from_beside_the_copy(
+        supplier, monkeypatch):
+    tmp_path, top, part, stored = supplier
+    app = FakeApp({top: [stored]})
+    real = app.CopyDocument
+
+    def keep_stored(src, dst, old, new, option):
+        return real(src, dst, old, new, option, rewrite=False)
+
+    monkeypatch.setattr(app, "CopyDocument", keep_stored)
+    out = tmp_path / "out"
+    report = P.pack(app, top, str(out), check=False,
+                    progress=lambda line: None)
+    # the supplier's path is on no PC, so SolidWorks finds the part beside
+    # the copy
+    assert app.refs[str(out / "top.SLDASM")] == [stored]
+    assert report["missing"] == []

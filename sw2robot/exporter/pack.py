@@ -28,7 +28,11 @@ desktop names its top folders in the user's language, so an assembly
 saved on a Japanese desktop stores ``G:\\共有ドライブ\\...`` and the same
 file is ``G:\\Shared drives\\...`` on an English one (both forms seen on
 one lab PC, 2026-12-05).  ``pack`` tries those swaps, and any ``aliases``
-given, before it calls a reference missing.
+given, before it calls a reference missing.  Then, as SolidWorks does, it
+looks for the file's name in the referencing document's own folder:
+assemblies downloaded from a parts supplier store paths on the supplier's
+build machine (``p:/temp/worker_.../format_0\\x.sldprt``) and ship the
+parts beside the assembly, which opens fine in SolidWorks.
 
 ``pack`` refuses rather than guesses: a missing reference (unless
 ``allow_missing``: assemblies often point at another user's temp folder,
@@ -132,16 +136,54 @@ def path_variants(path, aliases=()):
     return out
 
 
-def resolve(path, aliases=(), exists=os.path.exists):
-    """The first form of ``path`` that exists, or None."""
+def resolve(path, aliases=(), exists=os.path.exists, beside=(),
+            join=os.path.join):
+    """Where ``path`` is on this PC, or None.
+
+    Parameters
+    ----------
+    path : str
+        A reference as the assembly stores it.
+    aliases : sequence of (str, str)
+        See :func:`path_variants`.
+    exists, join : callable
+        File check and the join for ``beside`` candidates.
+    beside : sequence of str
+        Folders of the documents that reference ``path``.  When no form of
+        the stored path exists, its file name is looked for in each, as
+        SolidWorks does after the stored path.
+
+    Returns
+    -------
+    str or None
+        The first form of ``path`` that exists, else the first file of its
+        name in ``beside``.
+    """
     for cand in path_variants(path, aliases):
+        if exists(cand):
+            return cand
+    name = ntpath.basename(path)
+    for folder in beside:
+        cand = join(folder, name)
         if exists(cand):
             return cand
     return None
 
 
+def _referrer_folders(stored, referrers, fallback, aliases=()):
+    """Folders of the documents that reference ``stored``; ``fallback``
+    (the top document's folder) when none is known."""
+    folders = []
+    for form in path_variants(stored, aliases):
+        for doc in referrers.get(_norm(form), ()):
+            folder = ntpath.dirname(doc)
+            if folder not in folders:
+                folders.append(folder)
+    return folders or [fallback]
+
+
 def plan(document, references, out_dir, aliases=(), exists=os.path.exists,
-         same_file=None, join=ntpath.join):
+         same_file=None, join=ntpath.join, referrers=None):
     """Work out what to copy where, without touching anything.
 
     Parameters
@@ -155,8 +197,14 @@ def plan(document, references, out_dir, aliases=(), exists=os.path.exists,
     aliases : sequence of (str, str)
         See :func:`path_variants`.
     exists, same_file, join : callable
-        File checks and the join for target paths, replaceable in tests.
-        ``same_file(a, b)`` is True when two sources hold the same bytes.
+        File checks and the join for target and candidate paths,
+        replaceable in tests.  ``same_file(a, b)`` is True when two
+        sources hold the same bytes.
+    referrers : dict, optional
+        ``{_norm(stored): [documents referencing it]}`` from
+        :func:`references`.  A reference whose stored path is on no path of
+        this PC is looked for by name in its referrers' folders, or in the
+        top document's folder when none is known.
 
     Returns
     -------
@@ -167,28 +215,40 @@ def plan(document, references, out_dir, aliases=(), exists=os.path.exists,
         ``missing``: stored references found nowhere; ``clashes``:
         ``{name: [sources]}`` for different files sharing one name;
         ``embedded``: references kept inside their parent (:data:`EMBEDDED`),
-        which need no copy.
+        which need no copy; ``beside``: stored references found by name
+        beside their referrer rather than at any stored form.
     """
     if same_file is None:
         def same_file(a, b):
             return filecmp.cmp(a, b, shallow=False)
+    if referrers is None:
+        referrers = {}
     by_name = {}
     missing = []
     old, new = [], []
     embedded = []
+    beside_found = []
+    top = resolve(document, aliases, exists) or document
+    top_folder = ntpath.dirname(top)
     for stored in references:
         if is_embedded(stored):
             embedded.append(stored)
             continue
         name = ntpath.basename(stored)
         target = join(out_dir, name)
-        source = resolve(stored, aliases, exists)
+        beside = _referrer_folders(stored, referrers, top_folder, aliases)
+        source = resolve(stored, aliases, exists, beside, join)
         if source is None:
             # left as stored: mapping it would point the copy at a file
             # that is not there either
             missing.append(stored)
             continue
-        for form in path_variants(stored, aliases):
+        forms = path_variants(stored, aliases)
+        if source not in forms:
+            beside_found.append(stored)
+        # a supplier's path may mix / and \; map the plain form too
+        forms += [ntpath.normpath(f) for f in forms]
+        for form in forms:
             if form not in old:
                 old.append(form)
                 new.append(target)
@@ -205,7 +265,6 @@ def plan(document, references, out_dir, aliases=(), exists=os.path.exists,
         if differ:
             clashes[name] = [first[0], *differ]
         copies.append(first)
-    top = resolve(document, aliases, exists) or document
     top_name = ntpath.basename(document)
     # an assembly cannot reference itself, so a reference with its name is
     # another file that the copy of the top would overwrite
@@ -214,7 +273,7 @@ def plan(document, references, out_dir, aliases=(), exists=os.path.exists,
             s for s, _, _ in by_name[top_name.lower()]]
     copies.append((top, join(out_dir, top_name), document))
     return {"copies": copies, "old": old, "new": new, "missing": missing,
-            "clashes": clashes, "embedded": embedded}
+            "clashes": clashes, "embedded": embedded, "beside": beside_found}
 
 
 def _bstr_array(values):
@@ -229,7 +288,8 @@ def _dependencies(app, document, traverse):
     return [str(flat[i]) for i in range(1, len(flat), 2)]
 
 
-def references(app, document, aliases=(), exists=os.path.exists):
+def references(app, document, aliases=(), exists=os.path.exists,
+               referrers=None):
     """Every file ``document`` references, deepest levels too.
 
     The search flag is on: a reference stored under a path this PC does not
@@ -247,7 +307,15 @@ def references(app, document, aliases=(), exists=os.path.exists):
     one entry per file (a stored path and its :func:`path_variants` are one
     file).  Parts are not walked: a mirrored part lists the assembly it was
     made in, which would come back as a reference of its own parent.
+
+    A sub-assembly whose stored path is on no path of this PC is walked
+    from the file of its name beside the assembly that references it, where
+    SolidWorks looks next (:func:`resolve`).  ``referrers``, when given, is
+    filled with ``{_norm(stored): [assemblies referencing it]}`` for
+    :func:`plan`.
     """
+    if referrers is None:
+        referrers = {}
     out = []
     seen = set()
 
@@ -267,9 +335,13 @@ def references(app, document, aliases=(), exists=os.path.exists):
         asm = todo.pop(0)
         for path in _dependencies(app, asm, False):
             add(path)
+            by = referrers.setdefault(_norm(path), [])
+            if asm not in by:
+                by.append(asm)
             if doc_type_for(path) != SW_DOC_ASSEMBLY or is_embedded(path):
                 continue
-            found = resolve(path, aliases, exists)
+            found = resolve(path, aliases, exists,
+                            beside=[ntpath.dirname(asm)])
             if found is None or _norm(found) in seen_asm:
                 continue
             seen_asm.add(_norm(found))
@@ -475,13 +547,19 @@ def pack(app, document, out_dir, aliases=(), check=True,
             f"({opened[:3]}); CopyDocument needs them closed, and pack "
             f"will not close them for you")
 
-    refs = references(app, source, aliases)
+    referrers = {}
+    refs = references(app, source, aliases, referrers=referrers)
     progress(f"[pack] {os.path.basename(source)}: {len(refs)} references")
     p_embedded = sum(1 for r in refs if is_embedded(r))
     if p_embedded:
         progress(f"[pack] {p_embedded} of them are kept inside their parent "
                  f"assembly (imported or virtual) and travel with it")
-    p = plan(source, refs, out_dir, aliases, join=os.path.join)
+    p = plan(source, refs, out_dir, aliases, join=os.path.join,
+             referrers=referrers)
+    if p["beside"]:
+        progress(f"[pack] {len(p['beside'])} reference(s) are not at their "
+                 f"stored path but beside the document that references "
+                 f"them, where SolidWorks looks next: {p['beside'][:3]}")
     if p["missing"] and not allow_missing:
         raise PackError(
             f"{len(p['missing'])} reference(s) are not on this PC, so the "
@@ -522,9 +600,13 @@ def pack(app, document, out_dir, aliases=(), check=True,
                         f"{len(p['copies'])} file(s): {unwritten[:5]}")
 
     now = references(app, copy, aliases)
+    # a reference CopyDocument left as stored still loads from the copy
+    # when no form of it exists and its file sits beside the copy, where
+    # SolidWorks looks next; the open check below confirms it
     outside = [r for r in now
-               if not _inside(r, out_dir) and not _known(r, p["missing"])
-               and not is_embedded(r)]
+               if not _inside(resolve(r, aliases, beside=[out_dir]) or r,
+                              out_dir)
+               and not _known(r, p["missing"]) and not is_embedded(r)]
     if outside:
         raise PackError(f"the copy still references {len(outside)} file(s) "
                         f"outside {out_dir}: {outside[:5]}")
