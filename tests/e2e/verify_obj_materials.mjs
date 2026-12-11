@@ -33,6 +33,12 @@ const urdf = `<robot name="obj_palette">
       <geometry><mesh filename="missing.obj"/></geometry>
     </visual>
   </link>
+  <link name="shared">
+    <visual name="shared-palette"><geometry><mesh filename="palette.obj"/></geometry></visual>
+  </link>
+  <joint name="shared-joint" type="fixed">
+    <parent link="body"/><child link="shared"/><origin xyz="0 0.15 0"/>
+  </joint>
 </robot>`;
 const files = new Map([
   ['/obj-test/robot.urdf', urdf],
@@ -84,9 +90,10 @@ try {
   const edited = await page.evaluate(async () => {
     const viewer = document.querySelector('urdf-manipulator');
     const { _tintLink } = await import('/frames.js');
-    const palette = () => {
+    const { applyLinkColor, resetLinkColor } = await import('/link-look.js');
+    const palette = (linkName = "body", visualName = "palette") => {
       const values = [];
-      const visual = viewer.robot.links.body.children.find(node => node.name === 'palette');
+      const visual = viewer.robot.links[linkName].children.find(node => node.name === visualName);
       visual.traverse(node => {
         if (!node.isMesh) return;
         values.push(...[node.material].flat().map(material => material.color.getHexString()));
@@ -97,17 +104,23 @@ try {
     const selected = palette();
     _tintLink('body', null);
     const restored = palette();
+    applyLinkColor('body', '#00ff00');
+    const recoloured = palette();
+    const shared = palette('shared', 'shared-palette');
+    resetLinkColor('body');
     await new Promise(resolve => {
       viewer.addEventListener('geometry-loaded', resolve, { once: true });
       viewer.urdf = '/obj-test/robot.urdf?reload=1';
     });
-    return { selected, restored, reloaded: palette() };
+    return { selected, restored, recoloured, shared, reloaded: palette() };
   });
   assert.equal(edited.selected.length, 2);
   assert.notDeepEqual(edited.selected, colours.palette);
   assert.deepEqual(edited.restored, colours.palette);
+  assert.deepEqual(edited.recoloured, ['00ff00', '00ff00']);
+  assert.deepEqual(edited.shared, colours.palette);
   assert.deepEqual(edited.reloaded, colours.palette);
-  console.log('Verified MTL colours, URDF override, fallback, selection and cache reload.');
+  console.log('Verified MTL colours, URDF override, fallback, selection, independent link colours and cache reload.');
 } finally {
   await browser.close();
 }
