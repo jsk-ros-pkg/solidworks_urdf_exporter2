@@ -29,7 +29,14 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from sw2robot.exporter.state import ComponentState, GraphState, MateEdge, MateGeo
+from sw2robot.exporter.state import (
+    ComponentState,
+    GraphState,
+    LimitJoint,
+    MateEdge,
+    MateGeo,
+    SubGraph,
+)
 
 # swMateEntityType_e
 CYLINDER = 4
@@ -133,6 +140,8 @@ class Generated:
     types: dict
     attachments: list
     seed: int | None = None
+    # lines :meth:`describe` adds (what :func:`add_subassembly` put in)
+    notes: list = field(default_factory=list)
 
     def write(self, pkg_dir):
         """Write ``graph.json`` and the part meshes into ``pkg_dir``."""
@@ -146,14 +155,16 @@ class Generated:
         """Compact text of the assembly, for a failure message."""
         lines = [f"seed={self.seed}"]
         for c in self.graph.components:
-            t = self.types[c.name.rsplit("-", 1)[0]]
             xyz = np.round(np.array(c.world).reshape(4, 4)[:3, 3], 4)
-            lines.append(f"  {c.name}: origin at box {np.round(t.origin, 4)}"
-                         f", world xyz {xyz.tolist()}")
+            t = self.types.get(c.name.rsplit("-", 1)[0])
+            where = (f"origin at box {np.round(t.origin, 4)}, "
+                     if t is not None and not c.is_subassembly else "")
+            lines.append(f"  {c.name}: {where}world xyz {xyz.tolist()}")
         for a in self.attachments:
             lines.append(f"  {a.parent} -> {a.child}: {a.kind} "
                          f"point {np.round(a.point, 4).tolist()} "
                          f"axis {np.round(a.axis, 4).tolist()}")
+        lines += [f"  {n}" for n in self.notes]
         return "\n".join(lines)
 
 
@@ -397,6 +408,156 @@ def generate(seed, n_parts=None, kinds=("revolute", "revolute", "prismatic",
                        components=comps, edges=edges, ground=[base_name],
                        base=base_name)
     return Generated(graph, types, attachments, seed)
+
+
+# ------------------------------------------------- sub-assembly instances
+SUBASSEMBLY = "Servo"
+SUBASSEMBLY_PATH = f"C:/cad/{SUBASSEMBLY}.SLDASM"
+# what :func:`add_subassembly` can vary, each on or off
+SUBASSEMBLY_FEATURES = ("override", "flexible")
+
+
+def _part_mass(t):
+    """``(mass, com, inertia about the com)`` of a box part, in its frame."""
+    mass, inertia = t.inertia()
+    box = np.linalg.inv(t.frame)
+    return placed(box, (mass, np.zeros(3), inertia))
+
+
+def _sw_inertia(tensor):
+    """A 3x3 tensor as ``sw_inertia`` stores it (ixx ixy ixz iyy iyz izz)."""
+    return [float(tensor[0, 0]), float(tensor[0, 1]), float(tensor[0, 2]),
+            float(tensor[1, 1]), float(tensor[1, 2]), float(tensor[2, 2])]
+
+
+def add_subassembly(gen, rng, kind="revolute", override=False,
+                    flexible=False):
+    """``gen`` with a sub-assembly instance bolted onto one of its parts.
+
+    The sub-assembly (``Servo.SLDASM``) is a case, Fixed in its document,
+    and a horn on a hinge (``kind="revolute"``) or a slide
+    (``kind="prismatic"``) with a limit mate (LimitAngle / LimitDistance):
+    the stops lie on either side of the horn's pose, and are stored the way
+    the extract reads them, counted from the horn's pose in the document.
+    The case is bolted (two CONCENTRIC + COINCIDENT) to a random part of
+    ``gen``.  The instance carries the mass properties SolidWorks reports
+    for it: the union of its parts as posed in the robot.
+
+    Parameters
+    ----------
+    gen : Generated
+        The assembly to add to (not changed).
+    rng : numpy.random.Generator
+        For the parts, the mount, the poses and the stops.
+    kind : str
+        ``"revolute"`` or ``"prismatic"``: the horn's joint.
+    override : bool
+        The instance's mass is typed into SolidWorks' Override Mass
+        Properties (``sw_mass`` with ``sw_mass_overridden``): a value
+        between half and three times what its parts weigh, the inertia
+        scaled with it and the centre of mass the parts' own.
+    flexible : bool
+        The instance is flexible: the horn is posed in the robot at another
+        angle (or travel) than in the sub-assembly document, recorded in
+        ``deep_worlds``.  Both poses lie inside the stops.
+
+    Returns
+    -------
+    Generated
+        A copy with the instance ``Servo-1`` (component names, edges and
+        ``deep_worlds`` as an extract writes them); its :meth:`describe`
+        names the choices.
+    """
+    import copy
+
+    graph = copy.deepcopy(gen.graph)
+    types = dict(gen.types)
+    case_t = random_part_type(rng, "Case")
+    horn_t = random_part_type(rng, "Horn")
+    types["Case"], types["Horn"] = case_t, horn_t
+    inst = f"{SUBASSEMBLY}-1"
+
+    if kind == "revolute":
+        values = rng.uniform(-1.2, 1.2, size=2)
+        margins = rng.uniform(0.1, 1.0, size=2)
+    else:
+        values = rng.uniform(-0.02, 0.02, size=2)
+        margins = rng.uniform(0.005, 0.03, size=2)
+    v_doc = float(values[0])
+    v_robot = float(values[1]) if flexible else v_doc
+    lower = min(v_doc, v_robot) - float(margins[0])
+    upper = max(v_doc, v_robot) + float(margins[1])
+
+    # the document: the case somewhere, the horn on it at v_doc
+    case_local = trans(rng.uniform(-0.02, 0.02, size=3)) @ random_rotation(rng)
+    fc = int(rng.integers(0, len(case_t.features)))
+    fh = int(rng.integers(0, len(horn_t.features)))
+    horn_local, sub_edge, joint = attach(
+        rng, kind, "Case-1", case_local, case_t.features[fc], "Horn-1",
+        horn_t.features[fh], v_doc)
+    limit = LimitJoint(
+        a="Horn-1", b="Case-1", type=kind,
+        axis_point=[float(x) for x in joint.point],
+        axis_dir=[float(x) for x in joint.axis],
+        lower=lower - v_doc, upper=upper - v_doc,
+        a_owner="Horn-1", b_owner="Case-1")
+
+    # the robot: the case bolted to a part, the horn at v_robot
+    parents = [c for c in graph.components if not c.is_subassembly]
+    parent = parents[int(rng.integers(0, len(parents)))]
+    ptype = types[parent.name.rsplit("-", 1)[0]]
+    mount = [k for k in range(len(case_t.features)) if k != fc] or [fc]
+    case_world, edge, _ = attach(
+        rng, "fixed", parent.name, np.array(parent.world).reshape(4, 4),
+        ptype.features[int(rng.integers(0, len(ptype.features)))],
+        f"{inst}/Case-1", case_t.features[int(rng.choice(mount))])
+    edge.b = inst
+    inst_world = case_world @ np.linalg.inv(case_local)
+    horn_world = attach(rng, kind, "Case-1", case_world,
+                        case_t.features[fc], "Horn-1", horn_t.features[fh],
+                        v_robot)[0]
+
+    bodies = {"Case-1": _part_mass(case_t), "Horn-1": _part_mass(horn_t)}
+    robot = {"Case-1": case_world, "Horn-1": horn_world}
+    mass, com, inertia = combine(
+        placed(np.linalg.inv(inst_world) @ robot[n], b)
+        for n, b in bodies.items())
+    factor = float(rng.uniform(0.5, 3.0)) if override else 1.0
+
+    def part(name, t, world, fixed=False):
+        m, c, i = bodies[name]
+        comp = _component(name, t, world, fixed=fixed)
+        comp.sw_mass, comp.sw_com = float(m), [float(x) for x in c]
+        comp.sw_inertia = _sw_inertia(i)
+        return comp
+
+    graph.subassemblies[SUBASSEMBLY_PATH] = SubGraph(
+        components=[part("Case-1", case_t, case_local, fixed=True),
+                    part("Horn-1", horn_t, horn_local)],
+        edges=[sub_edge], limit_joints=[limit])
+    graph.components.append(ComponentState(
+        name=inst, link_name=inst.replace("-", "_"),
+        part_path=SUBASSEMBLY_PATH, is_subassembly=True,
+        world=[float(x) for x in inst_world.flatten()],
+        mesh_file=case_t.mesh_file, sw_mass=mass * factor,
+        sw_com=[float(x) for x in com],
+        sw_inertia=_sw_inertia(inertia * factor),
+        sw_mass_overridden=override))
+    graph.edges.append(edge)
+    graph.deep_worlds[inst] = [float(x) for x in inst_world.flatten()]
+    for name, world in robot.items():
+        graph.deep_worlds[f"{inst}/{name}"] = [float(x)
+                                               for x in world.flatten()]
+    unit, scale = ("deg", np.degrees(1.0)) if kind == "revolute" \
+        else ("mm", 1000.0)
+    note = (f"{inst} on {parent.name}: horn {kind} at {v_doc * scale:.4g} "
+            f"{unit} in the document, {v_robot * scale:.4g} {unit} in the "
+            f"robot, stops [{lower * scale:.4g}, {upper * scale:.4g}] {unit}")
+    if override:
+        note += (f", mass overridden to {mass * factor:.6g} kg (parts "
+                 f"{mass:.6g} kg)")
+    notes = [*gen.notes, note]
+    return Generated(graph, types, list(gen.attachments), gen.seed, notes)
 
 
 def levers():
