@@ -130,9 +130,9 @@ class FakeDoc:
                 name = os.path.basename(path).lower()
                 if self.app.one_per_name and os.path.exists(path):
                     path = first.setdefault(name, path)
-                comp = FakeComp(path, parent)
+                comp = FakeComp(self.app.report(path), parent)
                 out.append(comp)
-                walk(comp.path, comp)
+                walk(path, comp)
 
         walk(self.path, None)
         return out
@@ -142,13 +142,16 @@ class FakeApp:
     """Stored references per document; CopyDocument rewrites them."""
 
     def __init__(self, refs, open_docs=(), unlisted=lambda ref: False,
-                 one_per_name=True, match="either", report_stored=False):
+                 one_per_name=True, match="either", report_stored=False,
+                 report=lambda path: path):
         self.refs = {k: list(v) for k, v in refs.items()}
         # how CopyDocument finds a child in the map: by its stored path,
         # by the path it opened it from, or either
         self.match = match
         # components report the stored path rather than the found one
         self.report_stored = report_stored
+        # the form a component reports a loaded file under
+        self.report = report
         self.one_per_name = one_per_name
         self.open_docs = list(open_docs)
         self.copied = []
@@ -493,9 +496,10 @@ def test_namesakes_follow_the_file_the_open_source_loads(two_units):
     out = tmp_path / "out"
     lines = []
     report = P.pack(app, paths["top"], str(out), progress=lines.append)
-    # one copy per name: the files SolidWorks loads for every component
+    # one copy per name: the files SolidWorks loads for every component;
+    # the part only the stood-in assembly uses comes along all the same
     assert sorted(os.listdir(out)) == ["U.SLDASM", "U_3.SLDPRT",
-                                       "top.SLDASM"]
+                                       "only_b.SLDPRT", "top.SLDASM"]
     assert open(out / "U.SLDASM").read() == "ua U.SLDASM"
     assert open(out / "U_3.SLDPRT").read() == "pa U_3.SLDPRT"
     assert report["stood_in"] == {paths["ub"]: paths["ua"],
@@ -503,10 +507,8 @@ def test_namesakes_follow_the_file_the_open_source_loads(two_units):
     assert report["below_stood_in"] == [paths["only_b"]]
     assert report["missing"] == []
     # every referrer points into the folder, and the copy opens clean
-    # the referrer of the stood-in keeps its stored path, which SolidWorks
-    # meets after it holds the kept U.SLDASM, as in the source
-    assert app.refs[str(out / "top.SLDASM")] == [str(out / "U.SLDASM"),
-                                                 paths["ub"]]
+    # the referrer of the stood-in is rewritten to the kept copy too
+    assert app.refs[str(out / "top.SLDASM")] == [str(out / "U.SLDASM")] * 2
     assert report["unresolved"] == [] and report["missing_components"] == 0
     assert any(f"{paths['ub']} is stood in for by {paths['ua']}" in line
                for line in lines)
@@ -524,9 +526,10 @@ def test_namesakes_no_component_loads_keep_the_first_by_path(tmp_path):
     assert p["unloaded_pick"] == ["C:\\r\\a\\plate.SLDPRT"]
     assert [c[0] for c in p["copies"]] == ["C:\\r\\a\\plate.SLDPRT",
                                            "C:\\r\\top.SLDASM"]
-    # the stood-in file stays out of the map, so CopyDocument cannot
-    # write it under the shared name
-    assert "C:\\r\\z\\plate.SLDPRT" not in p["old"]
+    # the stood-in path is mapped to the one copy, so its referrers are
+    # rewritten into the folder
+    assert dict(zip(p["old"], p["new"]))["C:\\r\\z\\plate.SLDPRT"] == \
+        "C:\\out\\plate.SLDPRT"
     assert p["stood_in_stored"] == ["C:\\r\\z\\plate.SLDPRT"]
     assert dict(zip(p["old"], p["new"]))["C:\\r\\a\\plate.SLDPRT"] == \
         "C:\\out\\plate.SLDPRT"
@@ -730,7 +733,8 @@ def test_a_stood_in_assembly_written_by_copydocument_is_refused(
         return code
 
     monkeypatch.setattr(app, "CopyDocument", later_wins)
-    with pytest.raises(P.PackError, match="the one the open source loads"):
+    # it writes the stood-in one even when asked for the kept one alone
+    with pytest.raises(P.PackError, match="did not put it right"):
         P.pack(app, paths["top"], str(tmp_path / "out"),
                progress=lambda line: None)
 
@@ -804,3 +808,85 @@ def test_a_sub_assembly_the_copy_left_out_gets_its_own_copy(other_drive,
     assert app.refs[str(out / "thumb_link0.SLDASM")] == [
         str(out / "KEG2-15.sldprt")]
     assert report["unresolved"] == []
+
+
+def test_a_stood_in_assembly_written_by_copydocument_is_put_right(
+        two_units, monkeypatch):
+    tmp_path, paths, refs = two_units
+    app = FakeApp(refs)
+    real = app.CopyDocument
+    calls = []
+
+    def later_wins_once(src, dst, old, new, option):
+        calls.append(os.path.basename(src))
+        code = real(src, dst, old, new, option)
+        if len(calls) == 1:
+            target = os.path.join(os.path.dirname(dst), "U.SLDASM")
+            app.refs[target] = list(refs[paths["ub"]])
+        return code
+
+    monkeypatch.setattr(app, "CopyDocument", later_wins_once)
+    lines = []
+    out = tmp_path / "out"
+    report = P.pack(app, paths["top"], str(out), progress=lines.append)
+    # the kept assembly copied on its own, references rewritten
+    assert calls == ["top.SLDASM", "U.SLDASM"]
+    assert app.refs[str(out / "U.SLDASM")] == [str(out / "U_3.SLDPRT")]
+    assert report["unresolved"] == []
+    assert any("wrote a stood-in assembly as U.SLDASM" in line
+               for line in lines)
+
+
+def test_a_document_referring_to_a_stood_in_path_is_rewritten(two_units,
+                                                             monkeypatch):
+    """No component loads either namesake, so the first by path is kept; a
+    copied document that refers to the other one must not keep its path,
+    which exists on this PC and would load the original."""
+    tmp_path, paths, refs = two_units
+    monkeypatch.setattr(P, "component_references",
+                        lambda app, doc, referrers=None: [])
+    app = FakeApp(refs, match="stored")
+    out = tmp_path / "out"
+    report = P.pack(app, paths["top"], str(out), check=False,
+                    progress=lambda line: None)
+    assert report["stood_in"] == {paths["ub"]: paths["ua"],
+                                  paths["pb"]: paths["pa"]}
+    for doc, kids in app.refs.items():
+        if doc.startswith(str(out)):
+            assert all(k.startswith(str(out)) for k in kids), (doc, kids)
+    assert open(out / "U_3.SLDPRT").read() == "pa U_3.SLDPRT"
+
+
+def test_a_loaded_namesake_is_matched_in_any_drive_folder_form(tmp_path,
+                                                               monkeypatch):
+    """Components report ``G:\\共有ドライブ\\...`` for a file found under
+    ``G:\\Shared drives\\...``; the one they load is still the one kept,
+    not the first by path."""
+    monkeypatch.setattr(P, "_bstr_array", list)
+    root = tmp_path / "G:\\Shared drives\\D"
+    for d in ("a", "z"):
+        (root / d).mkdir(parents=True)
+    top = root / "top.SLDASM"
+    za, aa = root / "z" / "x.SLDPRT", root / "a" / "x.SLDPRT"
+    for f, text in ((top, "top"), (za, "z part"), (aa, "a part")):
+        f.write_text(text)
+    app = FakeApp({str(top): [str(za), str(aa)]},
+                  report=lambda p: p.replace("\\Shared drives\\",
+                                             "\\共有ドライブ\\"))
+    out = tmp_path / "out"
+    report = P.pack(app, str(top), str(out), check=False,
+                    progress=lambda line: None)
+    assert report["stood_in"] == {str(aa): str(za)}
+    assert open(out / "x.SLDPRT").read() == "z part"
+
+
+def test_every_form_is_mapped_on_each_drive_letter_in_use():
+    refs = ["G:\\Shared drives\\D\\x.SLDPRT", "E:\\other\\y.SLDPRT"]
+    p = P.plan("G:\\Shared drives\\D\\top.SLDASM", refs, "C:\\out",
+               exists=lambda path: path in refs or path.endswith("top.SLDASM"))
+    m = dict(zip(p["old"], p["new"]))
+    for form in ("E:\\共有ドライブ\\D\\x.SLDPRT", "E:\\Shared drives\\D\\x.SLDPRT",
+                 "G:\\共有ドライブ\\D\\x.SLDPRT"):
+        assert m[form] == "C:\\out\\x.SLDPRT"
+    # a real stored path keeps its own target over a guessed form
+    assert m["E:\\other\\y.SLDPRT"] == "C:\\out\\y.SLDPRT"

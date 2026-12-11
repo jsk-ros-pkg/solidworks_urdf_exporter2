@@ -111,21 +111,24 @@ Two *different* files with the same name in different folders cannot both go
 into one flat folder. SolidWorks has the same limit: it holds one open document
 per file name, so when an assembly refers to both, every component of that
 name loads the same one of them. `sw2robot-pack` copies that one, the file the
-open source actually loads. The other file is left out of the copy map, so a
-reference to it keeps its stored path, and SolidWorks finds the kept file of
-that name in the folder, as it does in the source. (Given both paths for one
-target, `CopyDocument` wrote the left-out file for 2 of 4 parts of a robot.)
-After the copy, a kept part that matches the left-out file byte for byte is
-replaced by the kept one, and a kept assembly whose own references match the
-left-out one's instead is refused. The packed robot is then what the designer
-sees in SolidWorks. The other file is reported, not copied:
+open source actually loads. Every path of the other file is mapped to that
+copy too, so a document that refers to it is rewritten into the folder. Given
+both paths for one target, `CopyDocument` writes whichever it meets (the
+left-out file, for 2 of 4 parts of a robot), so after the copy a kept part that
+matches the left-out file byte for byte is replaced by the kept one. A kept
+assembly whose own references match the left-out one's is copied again on its
+own from the kept file; if that still does not match, `sw2robot-pack` stops.
+The packed robot is then what the designer sees in SolidWorks. The other file
+is reported, not copied:
 
 ```text
 [pack] warning: G:\...\tail\unit\U.SLDASM is stood in for by G:\...\body\unit\U.SLDASM (the open source loads that one for every component of the name)
 ```
 
-The result lists them under `stood_in`, and files that only a stood-in
-assembly refers to under `below_stood_in`. When no component loads either file
+The result lists them under `stood_in`. Files that only a stood-in assembly
+refers to are listed under `below_stood_in` and copied all the same: a kept
+assembly may refer to a file of the same name under a path the listing never
+showed, and SolidWorks then finds it by name in the folder. When no component loads either file
 (both only under suppressed components, say), the first by path is kept, and
 the warning says so. When the open assembly does load two different files of
 one name, `sw2robot-pack` stops with `different files share a name`.
