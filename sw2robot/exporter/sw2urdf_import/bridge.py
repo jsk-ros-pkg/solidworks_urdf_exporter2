@@ -452,6 +452,10 @@ def reconstruct_sw2urdf_config_from_payload(payload, components,
                       f"{axis_name!r} is missing; falling back to payload axis "
                       "(joint-frame values)")
 
+        # The payload axis is written in the joint frame (the child link's
+        # authored frame), not the document frame: it is rotated into the
+        # document frame once that frame is known below.
+        axis_in_joint_frame = False
         if axis_direction is None:
             axis_xyz = joint.get("axis_xyz")
             if axis_xyz is not None:
@@ -459,6 +463,7 @@ def reconstruct_sw2urdf_config_from_payload(payload, components,
                     axis_direction = _unit(axis_xyz)
                 except Exception:
                     axis_direction = None
+                axis_in_joint_frame = axis_direction is not None
             if axis_direction is None:
                 if joint_type in ("revolute", "continuous", "prismatic"):
                     _warn("payload step 3 failed: movable joint "
@@ -494,6 +499,9 @@ def reconstruct_sw2urdf_config_from_payload(payload, components,
                 "inertial": rec.get("inertial") if compat else None,
             }
 
+        if axis_in_joint_frame:
+            axis_direction = _unit(
+                np.asarray(origin, float)[:3, :3] @ axis_direction)
         if axis_direction is not None and axis_point is None:
             axis_point = np.asarray(origin[:3, 3], float)
 

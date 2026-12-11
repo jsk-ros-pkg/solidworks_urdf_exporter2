@@ -120,6 +120,22 @@ def test_payload_route_reproduces_the_addin_urdf(tmp_path, capsys, name):
     _assert_same_robot(ours, addin)
 
 
+def test_payload_axis_without_a_reference_axis_is_read_in_the_joint_frame(tmp_path, capsys):
+    """Two joints of this example name a reference axis the extract does not hold, so the
+    payload route falls back to the payload's axis.  That axis is written in the joint frame, as
+    in the add-in's URDF; read as a document-frame vector it tilted the joints by 90 and 7.9 deg.
+    """
+    log, ours, addin = _build(_package(tmp_path, "ORIGINAL_3_DOF_ARM"), capsys)
+    assert "SW2URDF config: applied (payload route)" in log
+    assert "falling back to payload axis" in log
+    assert "payload axis and reference axis disagree" not in log
+    joints = _joints(ours)
+    for joint in addin.findall("joint"):
+        mine = joints[joint.get("name")]
+        assert _numbers(mine.find("axis"), "xyz") == pytest.approx(
+            _numbers(joint.find("axis"), "xyz"), abs=1e-6), joint.get("name")
+
+
 # --- #2: naming route --------------------------------------------------------------------------
 
 # Per example: the fixed component (the add-in's base_link) and, per joint, its
