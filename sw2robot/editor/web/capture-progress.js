@@ -402,7 +402,11 @@ function useObjSidecar(flat, sidecar, manager) {
       || [...visual.urdfNode.children].some(child => child.localName === 'material')) return;
   const apply = shaded => {
     flat.removeFromParent();
-    visual.add(shaded.clone(true));
+    const instance = shaded.clone(true);
+    instance.traverse(node => {
+      if (node.isMesh) node.material = node.material.clone();
+    });
+    visual.add(instance);
   };
   if (sidecar.shaded) {
     apply(sidecar.shaded);
