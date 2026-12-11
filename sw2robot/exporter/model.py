@@ -833,6 +833,11 @@ class Component:
     # per-body materials / mass override -- see exporter.mirror.  Provenance
     # only: the values themselves are already in sw_mass/sw_com/sw_inertia.
     mass_inherited_from: str | None = None
+    # name of the EXPANDED sub-assembly instance whose SolidWorks "Override
+    # Mass Properties" value this part's sw_mass/sw_inertia were scaled to
+    # keep -- see _keep_overridden_mass.  Provenance only, like
+    # mass_inherited_from: the scaled values are already in sw_mass/sw_inertia.
+    mass_scaled_to: str | None = None
     # link_name this component was generated from by reflecting a whole limb
     # through the robot's sagittal plane (config `mirror_limbs:`, see
     # exporter.limb_mirror).  Set only on GENERATED links -- they have no CAD
@@ -7171,6 +7176,85 @@ def _subgraph_is_movable(sub, subs, _seen=None, min_radius=None,
     return False
 
 
+def _keep_overridden_mass(inst, children):
+    """Scale an expanded sub-assembly's parts to its overridden mass.
+
+    A sub-assembly whose parts carry no real material (a bought servo) is
+    weighed by typing its catalogue mass into SolidWorks' "Override Mass
+    Properties" on the sub-assembly, and the extract records that as the
+    instance's ``sw_mass`` with ``sw_mass_overridden``.  Expanding the
+    instance replaces it with its parts, each with its own SolidWorks mass,
+    so the typed value would be lost.  Instead every part that carries an
+    inertial is scaled by one factor so they sum to the override: the mass
+    and the inertia tensor about the centre of mass scale together, the
+    centre of mass stays.  The proportions between the parts are SolidWorks'
+    own.
+
+    * A part with zero mass stays zero; the others carry the override.
+    * A frame-only joint anchor (a hidden part kept for its frame) has no
+      inertial, so it takes no share.
+    * A nested sub-assembly is scaled like a part and marked overridden, so
+      when it is expanded in turn its parts share the scaled value: an
+      override on the outer instance wins, and one inside it keeps its
+      proportion of the outer total.  Only the outer instance gets a note.
+    * The solid's volume is taken before scaling, so a ``densities:``
+      override on a scaled part still uses the real solid.  A ``masses:`` or
+      ``densities:`` override in the joint config is applied later and
+      replaces the scaled value of that part, as it replaces any SolidWorks
+      mass.
+    * When a part has no SolidWorks mass at all, or the parts weigh nothing,
+      no factor reproduces the override: the parts are left as they are and
+      the build report says the override is not kept.
+
+    Parameters
+    ----------
+    inst : Component
+        The sub-assembly instance being expanded.
+    children : list of Component
+        The parts that replace it; changed in place.
+    """
+    if not inst.sw_mass_overridden or inst.sw_mass is None:
+        return
+    override = float(inst.sw_mass)
+    carrying = [c for c in children if not c.frame_only]
+    if not carrying:
+        return
+    unknown = [c.name for c in carrying if c.sw_mass is None]
+    total = sum(float(c.sw_mass) for c in carrying if c.sw_mass is not None)
+    if unknown or not total > 0:
+        why = (f"{len(unknown)} of its parts have no SolidWorks mass "
+               f"({', '.join(repr(n) for n in unknown)})" if unknown
+               else "its parts weigh nothing in SolidWorks")
+        _report.note(
+            "cad",
+            f"sub-assembly '{inst.name}' is set to {override:.6g} kg in "
+            f"SolidWorks (Override Mass Properties), but {why}, so its "
+            f"expanded parts cannot keep that mass -- set the parts' "
+            f"`masses:` in the joint config, or keep it whole with "
+            f"`no_expand:`",
+            subject=inst.link_name)
+        return
+    factor = override / total
+    origin = inst.mass_scaled_to or inst.name
+    for c in carrying:
+        if c.sw_volume is None:
+            c.sw_volume = solidworks_solid_volume(c)
+        c.sw_mass = float(c.sw_mass) * factor
+        if c.sw_inertia is not None:
+            c.sw_inertia = [float(v) * factor for v in c.sw_inertia]
+        c.sw_mass_overridden = True
+        c.mass_scaled_to = origin
+    if inst.mass_scaled_to is None and abs(factor - 1.0) > 1e-9:
+        _report.note(
+            "corrected",
+            f"sub-assembly '{inst.name}' is set to {override:.6g} kg in "
+            f"SolidWorks (Override Mass Properties); its "
+            f"{len(carrying)} expanded parts weigh {total:.6g} kg, so each "
+            f"part's mass and inertia are scaled by {factor:.6g} to keep "
+            f"the override",
+            subject=inst.link_name)
+
+
 def _expand_one(inst, sub, comps, adjacency, ground, deep=None, hidden=None,
                 min_radius=None, use_limit_joints=True, limit_specs=None,
                 turning=None, fasteners=None, weld_fasteners=True):
@@ -7233,6 +7317,7 @@ def _expand_one(inst, sub, comps, adjacency, ground, deep=None, hidden=None,
     if flexible:
         print(f"        ({flexible} children re-posed from the live "
               f"instance state -- flexible sub-assembly)")
+    _keep_overridden_mass(inst, children)
     child_names = set(name_map.values())
 
     # internal edges -> world frame, instance-global names; classified in
