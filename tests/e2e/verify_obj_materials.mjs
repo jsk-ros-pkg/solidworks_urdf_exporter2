@@ -91,17 +91,17 @@ try {
     const viewer = document.querySelector('urdf-manipulator');
     const { _tintLink } = await import('/frames.js');
     const { applyLinkColor, resetLinkColor } = await import('/link-look.js');
-    const palette = (linkName = "body", visualName = "palette") => {
+    const palette = (linkName = 'body', visualName = 'palette', property = 'color') => {
       const values = [];
       const visual = viewer.robot.links[linkName].children.find(node => node.name === visualName);
       visual.traverse(node => {
         if (!node.isMesh) return;
-        values.push(...[node.material].flat().map(material => material.color.getHexString()));
+        values.push(...[node.material].flat().map(material => material[property].getHexString()));
       });
       return values.sort();
     };
     _tintLink('body', 'sel');
-    const selected = palette();
+    const selected = palette('body', 'palette', 'emissive');
     _tintLink('body', null);
     const restored = palette();
     applyLinkColor('body', '#00ff00');
@@ -114,8 +114,7 @@ try {
     });
     return { selected, restored, recoloured, shared, reloaded: palette() };
   });
-  assert.equal(edited.selected.length, 2);
-  assert.notDeepEqual(edited.selected, colours.palette);
+  assert.deepEqual(edited.selected, ['0e5d80', '0e5d80']);
   assert.deepEqual(edited.restored, colours.palette);
   assert.deepEqual(edited.recoloured, ['00ff00', '00ff00']);
   assert.deepEqual(edited.shared, colours.palette);
