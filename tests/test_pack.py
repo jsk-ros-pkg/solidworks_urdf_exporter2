@@ -91,9 +91,20 @@ class FakeComp:
     def Name2(self):
         return os.path.basename(self.path) + "-1"
 
+    #: swComponentSuppressionState_e: 2 fully resolved, 0 suppressed
+    state = None
+
     def GetSuppression(self):
+        if self.state is not None:
+            return self.state
         # 2 fully resolved when its file is there, else 0 (not loaded)
         return 2 if os.path.exists(self.path) else 0
+
+    def GetSuppression2(self):
+        return self.GetSuppression()
+
+    def GetModelDoc2(self):
+        return None if self.GetSuppression() == 0 else object()
 
 
 class FakeDoc:
@@ -136,6 +147,10 @@ class FakeDoc:
                 shown = referred if self.app.report_referred else path
                 comp = FakeComp(self.app.report(shown), parent)
                 comp.held = path
+                # suppression follows the file actually loaded, whatever
+                # form the component reports it under
+                comp.state = 0 if (self.app.suppress(path)
+                                   or not os.path.exists(path)) else 2
                 out.append(comp)
                 walk(path, comp)
 
@@ -148,7 +163,8 @@ class FakeApp:
 
     def __init__(self, refs, open_docs=(), unlisted=lambda ref: False,
                  one_per_name=True, match="either", report_stored=False,
-                 report=lambda path: path, report_referred=False):
+                 report=lambda path: path, report_referred=False,
+                 suppress=lambda path: False):
         self.refs = {k: list(v) for k, v in refs.items()}
         # how CopyDocument finds a child in the map: by its stored path,
         # by the path it opened it from, or either
@@ -159,6 +175,8 @@ class FakeApp:
         self.report = report
         # components name the file they refer to, not the one held open
         self.report_referred = report_referred
+        # components suppressed in the source: they load nothing
+        self.suppress = suppress
         self.one_per_name = one_per_name
         self.open_docs = list(open_docs)
         self.copied = []
@@ -190,6 +208,8 @@ class FakeApp:
         # document per file name
         names = set()
         for c in doc.GetComponents(False):
+            if c.GetSuppression() == 0:
+                continue        # a suppressed component loads nothing
             name = os.path.basename(c.held).lower()
             if not self.one_per_name:
                 name = c.held
@@ -864,7 +884,8 @@ def test_a_document_referring_to_a_stood_in_path_is_rewritten(two_units,
     which exists on this PC and would load the original."""
     tmp_path, paths, refs = two_units
     monkeypatch.setattr(P, "component_references",
-                        lambda app, doc, referrers=None, held=None: [])
+                        lambda app, doc, referrers=None, held=None,
+                        loaded=None: [])
     app = FakeApp(refs, match="stored")
     out = tmp_path / "out"
     report = P.pack(app, paths["top"], str(out), check=False,
@@ -972,3 +993,33 @@ def test_held_documents_asks_by_name_when_the_list_leaves_one_out():
                               "C:\\r\\y.SLDPRT"], held)
     assert held == {"top.sldasm": "C:\\r\\top.SLDASM",
                     "x.sldprt": "C:\\r\\b\\x.SLDPRT"}
+
+
+def test_suppressed_namesakes_do_not_count_as_loaded(two_units):
+    """Every component of both names is suppressed: SolidWorks loads
+    neither file, no document of those names is open, and the components
+    report their stored paths.  Pack keeps the first by path rather than
+    refusing."""
+    tmp_path, paths, refs = two_units
+    suppressed = {paths["ua"], paths["ub"], paths["pa"], paths["pb"]}
+    app = FakeApp(refs, report_referred=True,
+                  suppress=lambda path: path in suppressed)
+    lines = []
+    report = P.pack(app, paths["top"], str(tmp_path / "out"), check=False,
+                    progress=lines.append)
+    assert report["stood_in"] == {paths["ub"]: paths["ua"],
+                                  paths["pb"]: paths["pa"]}
+    assert any("no component loads either" in line for line in lines)
+
+
+def test_suppressed_components_are_listed_but_load_nothing(two_units):
+    tmp_path, paths, refs = two_units
+    suppressed = {paths["ua"], paths["ub"], paths["pa"], paths["pb"]}
+    app = FakeApp(refs, report_referred=True,
+                  suppress=lambda path: path in suppressed)
+    held, loaded = {}, []
+    comps = P.component_references(app, paths["top"], held=held,
+                                   loaded=loaded)
+    # still referenced, so still listed and copied
+    assert {paths["ua"], paths["ub"]} <= set(comps)
+    assert not suppressed & set(loaded) and "u.sldasm" not in held

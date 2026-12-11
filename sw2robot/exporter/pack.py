@@ -581,7 +581,8 @@ def _open_editable(app, document):
     return doc
 
 
-def component_references(app, document, referrers=None, held=None):
+def component_references(app, document, referrers=None, held=None,
+                         loaded=None):
     """The files the open ``document`` loads its components from.
 
     ``GetDocumentDependencies2`` leaves out a reference stored on a drive
@@ -608,6 +609,14 @@ def component_references(app, document, referrers=None, held=None):
         no file was loaded from them, and two components of one name
         reported two different files (SolidWorks 2024, 2026-12-11).  The
         open document of that name is the one in memory.
+    loaded : list, optional
+        Filled with the paths of the components that load their file: not
+        suppressed (``GetSuppression2`` lightweight or resolved), or with
+        a model.  A suppressed component reports its stored path and loads
+        nothing; every component of three names on one assembly was
+        suppressed, ``GetModelDoc2`` None, and no document of those names
+        was open (SolidWorks 2024, 2026-12-11).  Its path is still listed
+        in the result, since the file is still referenced and copied.
 
     Returns
     -------
@@ -619,6 +628,8 @@ def component_references(app, document, referrers=None, held=None):
         referrers = {}
     if held is None:
         held = {}
+    if loaded is None:
+        loaded = []
     before = {_norm(d) for d in _open_documents(app) if d}
     spec = app.GetOpenDocSpec(document)
     spec.Silent = True
@@ -642,6 +653,8 @@ def component_references(app, document, referrers=None, held=None):
                 by.append(referrer)
             if path not in out:
                 out.append(path)
+            if _loads_its_file(comp) and path not in loaded:
+                loaded.append(path)
         _held_documents(app, out, held)
     finally:
         safe_call(app, "CloseDoc", safe_prop(doc, "GetTitle"))
@@ -650,6 +663,23 @@ def component_references(app, document, referrers=None, held=None):
             if path and _norm(path) not in before:
                 safe_call(app, "CloseDoc", safe_prop(left, "GetTitle"))
     return out
+
+
+def _loads_its_file(comp):
+    """True for a component that loads its file: not suppressed.
+
+    ``swComponentSuppressionState_e``: 0 suppressed, 1 lightweight, 2 fully
+    resolved, 3 resolved, 4 fully lightweight.  A component whose state
+    cannot be read counts as loading when it has a model.
+    """
+    state = safe_call(comp, "GetSuppression2")
+    if state is None:
+        state = safe_call(comp, "GetSuppression")
+    if state in (1, 2, 3, 4):
+        return True
+    if state == 0:
+        return False
+    return safe_call(comp, "GetModelDoc2") is not None
 
 
 def _held_documents(app, paths, held):
@@ -838,8 +868,10 @@ def pack(app, document, out_dir, aliases=(), check=True,
     if doc_type_for(source) == SW_DOC_ASSEMBLY:
         listed = {_norm(f) for r in refs for f in path_variants(r, aliases)}
         held = {}
-        loaded = component_references(app, source, referrers, held)
-        extra = [c for c in loaded
+        loaded = []
+        components = component_references(app, source, referrers, held,
+                                           loaded)
+        extra = [c for c in components
                  if _norm(c) not in listed and not is_embedded(c)]
         if extra:
             progress(f"[pack] {len(extra)} more file(s) that the dependency "
