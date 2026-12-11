@@ -6487,7 +6487,7 @@ def _sw2urdf_rigid_members(comps, sw2cfg, sw2_directed, bound):
     return rows
 
 
-def _sw2urdf_claim_rows(sw2cfg, sw2_raw, sw2_directed, rows):
+def _sw2urdf_claim_rows(sw2cfg, sw2_raw, sw2_directed, rows, row_index=None):
     """Split joints.yaml rows into those restating a SW2URDF joint and the rest.
 
     Parameters
@@ -6500,12 +6500,18 @@ def _sw2urdf_claim_rows(sw2cfg, sw2_raw, sw2_directed, rows):
         The same rows after :func:`_sw2urdf_rebind_expanded`.
     rows : list of dict
         The config's ``joints:`` rows.
+    row_index : dict, optional
+        ``{id(row): position in the config's joints: list}``, as for
+        :func:`resolve_directed`: each claimed row is tagged with its
+        position (``"row"``), so the joint it makes is traced back to it
+        like any other row's.
 
     Returns
     -------
     claimed : list of dict
         Rows naming both ends of a SW2URDF joint -- by component or by the
-        SW2URDF link name -- with the ends that joint was bound to.
+        SW2URDF link name -- with the ends that joint was bound to and the
+        row's position.
     rest : list of dict
         Every other row, unchanged.
     """
@@ -6529,7 +6535,8 @@ def _sw2urdf_claim_rows(sw2cfg, sw2_raw, sw2_directed, rows):
             rest.append(row)
         else:
             claimed.append(dict(row, parent=new["parent"],
-                                child=new["child"]))
+                                child=new["child"],
+                                row=(row_index or {}).get(id(row))))
     return claimed, rest
 
 
@@ -7897,7 +7904,7 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
         # names its links) takes the parts that joint was bound to; resolved
         # on its own it could land on another part of an expanded link
         claimed, user_rows = _sw2urdf_claim_rows(
-            sw2cfg, sw2_raw, sw2_directed, user_rows)
+            sw2cfg, sw2_raw, sw2_directed, user_rows, row_index)
         sw2_directed = sw2_directed + _sw2urdf_rigid_members(
             comps, sw2cfg, sw2_directed, sw2_bound)
         if config:
