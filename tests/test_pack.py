@@ -12,6 +12,20 @@ import pytest
 from sw2robot.exporter import pack as P
 
 
+def drive_folder(tmp_path, windows_path):
+    """A stand-in under ``tmp_path`` for a folder on a Windows drive.
+
+    Off Windows the backslashes stay inside one folder name, which ntpath
+    still reads as ``G:\\Shared drives\\...``.  On Windows ``tmp_path /
+    "G:\\..."`` would be the real drive ``G:``, so the drive becomes a
+    plain folder ``G_`` and the rest real subfolders: the ``\\Shared
+    drives\\`` and ``\\共有ドライブ\\`` parts that pack swaps are the same.
+    """
+    if os.name == "nt":
+        return tmp_path / windows_path.replace(":", "_", 1)
+    return tmp_path / windows_path
+
+
 def test_drive_folder_names_swap_both_ways():
     ja = "G:\\共有ドライブ\\Designs\\leg.SLDPRT"
     en = "G:\\Shared drives\\Designs\\leg.SLDPRT"
@@ -635,10 +649,11 @@ def test_a_reference_beside_a_sub_assembly_is_found_there(tmp_path):
     referrers = {}
     refs = P.references(FakeApp({str(top): [str(sub)], str(sub): [stored]}),
                         str(top), referrers=referrers)
-    p = P.plan(str(top), refs, "/out", exists=os.path.exists,
+    out = str(tmp_path / "out")
+    p = P.plan(str(top), refs, out, exists=os.path.exists,
                join=os.path.join, referrers=referrers)
     assert p["missing"] == []
-    assert (str(sub_dir / "x_b.sldprt"), "/out/x_b.sldprt",
+    assert (str(sub_dir / "x_b.sldprt"), os.path.join(out, "x_b.sldprt"),
             stored) in p["copies"]
 
 
@@ -800,16 +815,16 @@ def other_drive(tmp_path, monkeypatch):
     Windows paths on any OS."""
     monkeypatch.setattr(P, "_bstr_array", list)
     monkeypatch.setattr(P, "resolve_lightweight_components", lambda doc: 0)
-    here = tmp_path / "G:\\Shared drives\\D"
-    here.mkdir()
+    here = drive_folder(tmp_path, "G:\\Shared drives\\D")
+    here.mkdir(parents=True)
     paths = {"top": here / "top.SLDASM", "link": here / "link0.SLDASM",
              "key": here / "key.sldprt"}
     for key, f in paths.items():
         f.write_text(f"{key} {f.name}")
     paths = {k: str(v) for k, v in paths.items()}
     link_stored = "E:\\共有ドライブ\\D\\link0.SLDASM"
-    key_stored = str(tmp_path / "G:\\共有ドライブ\\D") \
-        + "/key.sldprt"
+    key_stored = os.path.join(drive_folder(tmp_path, "G:\\共有ドライブ\\D"),
+                              "key.sldprt")
     # the top uses the key too, so the copy writes it either way
     refs = {paths["top"]: [link_stored, key_stored],
             paths["link"]: [key_stored]}
@@ -915,7 +930,7 @@ def test_a_loaded_namesake_is_matched_in_any_drive_folder_form(tmp_path,
     ``G:\\Shared drives\\...``; the one they load is still the one kept,
     not the first by path."""
     monkeypatch.setattr(P, "_bstr_array", list)
-    root = tmp_path / "G:\\Shared drives\\D"
+    root = drive_folder(tmp_path, "G:\\Shared drives\\D")
     for d in ("a", "z"):
         (root / d).mkdir(parents=True)
     top = root / "top.SLDASM"
@@ -1081,14 +1096,15 @@ def derived_part(tmp_path, monkeypatch):
     references, and it is no component, but the copy's listing names it."""
     monkeypatch.setattr(P, "_bstr_array", list)
     monkeypatch.setattr(P, "resolve_lightweight_components", lambda doc: 0)
-    here = tmp_path / "G:\\Shared drives\\D"
-    here.mkdir()
+    here = drive_folder(tmp_path, "G:\\Shared drives\\D")
+    here.mkdir(parents=True)
     paths = {"top": here / "top.SLDASM", "k1": here / "K1.sldprt",
              "key": here / "key.sldprt"}
     for key, f in paths.items():
         f.write_text(f"{key} {f.name}")
     paths = {k: str(v) for k, v in paths.items()}
-    key_stored = str(tmp_path / "G:\\共有ドライブ\\D") + "/key.sldprt"
+    key_stored = os.path.join(drive_folder(tmp_path, "G:\\共有ドライブ\\D"),
+                              "key.sldprt")
     app = FakeApp({paths["top"]: [paths["k1"]], paths["k1"]: [key_stored]})
     # a part's reference is not a component; before the copy the listing
     # drops the path that does not exist
@@ -1127,9 +1143,9 @@ def test_a_reference_not_loaded_on_open_is_listed_not_refused(
     stored in the other spelling of a file that exists: opening the part
     does not load it, so pack lists it and goes on."""
     tmp_path, paths, app, key_stored = derived_part
-    outside = tmp_path / "G:\\Shared drives\\D" / name
+    outside = drive_folder(tmp_path, "G:\\Shared drives\\D") / name
     outside.write_text(name)
-    stored = str(tmp_path / "G:\\共有ドライブ\\D") + "/" + name
+    stored = os.path.join(drive_folder(tmp_path, "G:\\共有ドライブ\\D"), name)
     app.refs[paths["k1"]] = [key_stored, stored]
     fetched_only = app.unlisted
     app.unlisted = lambda ref: ref == stored or fetched_only(ref)
