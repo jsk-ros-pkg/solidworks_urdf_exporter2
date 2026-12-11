@@ -1011,8 +1011,14 @@ def pack(app, document, out_dir, aliases=(), check=True,
     # and no stored path may name a file outside the folder in any of its
     # forms: one that does not exist here may exist on another PC, which
     # would open the original before the folder copy
-    leaks = _stored_leaks(app, out_dir, p["missing"],
-                          _drive_letters([source, *refs]), aliases)
+    leaks, unloaded = _stored_leaks(app, out_dir, p["missing"],
+                                    _drive_letters([source, *refs]), aliases)
+    if unloaded:
+        shown = [f"{os.path.basename(d)} -> {r}" for d, r in unloaded[:5]]
+        progress(f"[pack] {len(unloaded)} stored reference(s) of the copy "
+                 f"are not loaded when it opens (import sources, a part's "
+                 f"in-context assembly) and still point at the original "
+                 f"location: {shown}")
     if leaks:
         raise PackError(
             f"{len(leaks)} stored reference(s) of the copy name a file "
@@ -1021,6 +1027,7 @@ def pack(app, document, out_dir, aliases=(), check=True,
     report = {"document": copy, "files": len(p["copies"]) + len(fetched),
               "references": len(now), "missing": p["missing"],
               "fetched": fetched,
+              "external_unloaded": unloaded,
               "stood_in": p["stood_in"],
               "below_stood_in": p["below_stood_in"]}
     progress(f"[pack] {len(now)} reference(s): all inside {out_dir}"
@@ -1088,11 +1095,24 @@ def _fetch_unplanned(app, copy, out_dir, p, aliases=()):
         The copy's references as last listed, and the files copied.
     """
     fetched = []
-    now = references(app, copy, aliases)
+    referrers = {}
+
+    def loaded(ref):
+        # a part reference loads from any referrer; an assembly only from
+        # an assembly.  A reference only the traversed listing gave has no
+        # recorded referrer: an assembly's components are all walked, so
+        # it is a part's
+        by = [asm for f in path_variants(ref, aliases)
+              for asm in referrers.get(_norm(f), ())]
+        if not by:
+            return ntpath.splitext(ref)[1].lower() == ".sldprt"
+        return any(_loaded_on_open(asm, ref) for asm in by)
+
+    now = references(app, copy, aliases, referrers=referrers)
     for _round in range(FETCH_ROUNDS):
         todo = {}
         for ref in now:
-            if (is_embedded(ref) or TOOLBOX.search(ref)
+            if (is_embedded(ref) or TOOLBOX.search(ref) or not loaded(ref)
                     or _known(ref, p["missing"])
                     or _where_the_copy_loads(ref, out_dir) is not None):
                 continue
@@ -1114,7 +1134,8 @@ def _fetch_unplanned(app, copy, out_dir, p, aliases=()):
             else:
                 shutil.copy2(src, dst)
             fetched.append((src, dst, ref))
-        now = references(app, copy, aliases)
+        referrers.clear()
+        now = references(app, copy, aliases, referrers=referrers)
     return now, fetched
 
 
@@ -1153,7 +1174,8 @@ def _rewrite_fetched(app, out_dir, fetched, aliases, progress):
         by = []
         for doc, stored in listing.items():
             for old in stored:
-                if _norm(old) not in forms or _inside(old, out_dir):
+                if (_norm(old) not in forms or _inside(old, out_dir)
+                        or not _loaded_on_open(doc, old)):
                     continue
                 safe_call(app, "ReplaceReferencedDocument", doc, old, dst)
                 after = _stored_references_of(app, doc)
@@ -1182,26 +1204,56 @@ def _stored_references_of(app, doc):
     return [str(flat[i]) for i in range(1, len(flat), 2)]
 
 
+def _loaded_on_open(referrer, ref):
+    """True if SolidWorks loads ``ref`` to open ``referrer``.
+
+    An assembly loads its components (parts and sub-assemblies); a part
+    loads the part it is derived from, mirrors or inserts.  A part's
+    reference to an assembly is in-context (made while editing the part in
+    that assembly) and an import source (``.par``, ``.step``, ...) only
+    gave the geometry stored in the part: neither is opened with it
+    (SolidWorks 2024, 2026-12-11).  The referrer's type is told by its
+    file extension.
+    """
+    ext = ntpath.splitext(ref)[1].lower()
+    if ext == ".sldprt":
+        return True
+    if ext == ".sldasm":
+        return doc_type_for(referrer) == SW_DOC_ASSEMBLY
+    return False
+
+
 def _stored_leaks(app, out_dir, missing, drives, aliases=()):
-    """``[(document, stored path)]`` that would open a file outside the
-    folder on some PC.
+    """Stored paths of the copy that would open a file outside the folder
+    on some PC, and those that point outside but are not loaded.
 
     A stored path that exists is opened before the folder.  Here, or on a
     PC where another form of it exists: the other Drive folder name, an
     alias, or the same path on another drive letter in use.  Embedded,
-    Toolbox and known-missing references are left alone.
+    Toolbox and known-missing references are left alone; references not
+    loaded on open (:func:`_loaded_on_open`) are not leaks but are listed.
+
+    Returns
+    -------
+    tuple of list
+        ``[(document, stored path)]`` leaks, and ``[(document, stored
+        path)]`` outside the folder that opening the copy does not load.
     """
     leaks = []
+    unloaded = []
     for doc, stored in _stored_references(app, out_dir).items():
         for ref in stored:
             if (is_embedded(ref) or TOOLBOX.search(ref)
                     or _known(ref, missing) or _inside(ref, out_dir)):
                 continue
+            if not _loaded_on_open(doc, ref):
+                unloaded.append((doc, ref))
+                continue
             for form in _on_each_drive(path_variants(ref, aliases), drives):
                 if os.path.exists(form) and not _inside(form, out_dir):
                     leaks.append((doc, ref))
                     break
-    return leaks
+    return leaks, unloaded
 
 
 def _keep_the_loaded_namesakes(app, stood_in, out_dir, old, new, progress,

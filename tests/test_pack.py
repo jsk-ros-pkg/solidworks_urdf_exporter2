@@ -250,11 +250,12 @@ class FakeApp:
 
     def GetDocumentDependencies2(self, doc, traverse, search, readonly):
         """As SolidWorks lists them: one level, or the whole tree depth
-        first keeping only the first file of each NAME."""
+        first keeping only the first file of each NAME.  With the search
+        off, one level lists every reference as stored."""
         if not traverse:
             out = []
             for ref in self.kids(doc):
-                if not self.unlisted(ref):
+                if not search or not self.unlisted(ref):
                     out += [os.path.basename(ref), ref]
             return out
         out = []
@@ -1116,6 +1117,34 @@ def test_a_part_reference_in_the_other_spelling_is_fetched(derived_part):
     assert app.refs[str(out / "K1.sldprt")] == [str(out / "KEG2-15.sldprt")]
     assert any("KEG2-15.sldprt is referred to by K1.sldprt (part)" in line
                for line in lines)
+
+
+@pytest.mark.parametrize("name", ["sm_assem.SLDASM", "frame-cap.par",
+                                  "camera.STEP"])
+def test_a_reference_not_loaded_on_open_is_listed_not_refused(
+        derived_part, monkeypatch, name):
+    """A part's in-context assembly, or the file it was imported from, is
+    stored in the other spelling of a file that exists: opening the part
+    does not load it, so pack lists it and goes on."""
+    tmp_path, paths, app, key_stored = derived_part
+    outside = tmp_path / "G:\\Shared drives\\D" / name
+    outside.write_text(name)
+    stored = str(tmp_path / "G:\\共有ドライブ\\D") + "/" + name
+    app.refs[paths["k1"]] = [key_stored, stored]
+    fetched_only = app.unlisted
+    app.unlisted = lambda ref: ref == stored or fetched_only(ref)
+    real = FakeDoc.GetComponents
+    monkeypatch.setattr(FakeDoc, "GetComponents", lambda doc, top: [
+        c for c in real(doc, top) if not c.GetPathName().endswith(
+            ("KEG2-15.sldprt", name))])
+    out = tmp_path / "out"
+    lines = []
+    report = P.pack(app, paths["top"], str(out), progress=lines.append)
+    assert report["external_unloaded"] == [(str(out / "K1.sldprt"), stored)]
+    assert report["fetched"] == [paths["key"]]
+    assert not (out / name).exists()
+    assert any("1 stored reference(s) of the copy are not loaded" in line
+               and "still point at the original" in line for line in lines)
 
 
 def test_a_fetched_file_whose_referrer_will_not_change_is_refused(

@@ -75,7 +75,12 @@ closed, and closing a document throws away its unsaved edits, so
    stored path of the copy may name a file outside the folder in any form:
    the other Drive folder name, an alias, or another drive letter in use. A
    path that does not exist on this PC may exist on another, which would
-   open the original first. Toolbox parts (`SOLIDWORKS Data <year>\browser\`)
+   open the original first. Only references SolidWorks loads to open the
+   referrer are fetched, rewritten and checked: an assembly's parts and
+   sub-assemblies, and a part's parent part (base, derived, mirrored). A
+   part's in-context assembly and an import source (`.par`, `.step`, ...)
+   are not loaded on open. They still point at the original location, and
+   are listed under `external_unloaded` and in one progress line. Toolbox parts (`SOLIDWORKS Data <year>\browser\`)
    stay in the library.
 5. It opens the copy and requires every component to load from the folder.
    For this check it empties the *Referenced Documents* search folders
