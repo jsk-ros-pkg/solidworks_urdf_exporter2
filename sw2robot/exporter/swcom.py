@@ -129,14 +129,44 @@ def is_packed_folder(folder, references, exists=os.path.exists):
     A project tree that was moved or copied as a whole stores every path
     at its old location, so none is stored in ``folder`` and the tree is
     not taken for a pack.  A project whose references stored beside the
-    document are gone (moved into ``../parts``) is not one either.  Pack
-    writes no marker file, so a pack moved after packing (its stored paths
-    then name the old folder) is not recognised.
+    document are gone (moved into ``../parts``) is not one either.  A pack
+    moved after packing stores the old folder, so this test misses it;
+    :func:`has_pack_marker` is the signal that travels with the folder.
     """
     key = _win_path_key(folder)
     beside = [r for r in references
               if _win_path_key(ntpath.dirname(r)) == key]
     return bool(beside) and all(exists(r) for r in beside)
+
+
+#: The file ``sw2robot.exporter.pack`` writes into every folder it packs,
+#: last, after the copy passed its checks.  A dot-file with a .json
+#: extension: no CAD tool or pack's own listings (which keep .sldprt and
+#: .sldasm) take it for a document.
+PACK_MARKER = ".sw2robot-pack.json"
+
+
+def has_pack_marker(folder, isfile=os.path.isfile):
+    """True if ``folder`` holds :data:`PACK_MARKER`: pack made it.
+
+    Parameters
+    ----------
+    folder : str
+        The folder of the document.
+    isfile : callable
+        ``os.path.isfile`` (injectable for tests).
+
+    Returns
+    -------
+    bool
+        The marker is there.  Its content (the pack report summary) is
+        not read: the folder was packed whatever it says, and the marker
+        moves with the folder, so a pack moved or copied after packing is
+        still recognised.  Packs made before the marker existed have none;
+        :func:`is_packed_folder` still recognises those that sit where
+        they were packed.
+    """
+    return bool(isfile(os.path.join(folder, PACK_MARKER)))
 
 
 def sldworks_pids():
@@ -1198,8 +1228,9 @@ class SolidWorks:
         """Add the source assembly's folder, its parent, the parent's sub-folders
         (parts/, commercial/, ...) AND every folder that actually holds a
         referenced part (from the assembly's dependency records) to the reference
-        search paths of this SolidWorks session.  A self-contained folder
-        (:func:`is_packed_folder`) gets its own folder alone.
+        search paths of this SolidWorks session.  A packed folder (one with
+        :data:`PACK_MARKER`, or one laid out like a pack:
+        :func:`is_packed_folder`) gets its own folder alone.
 
         The previous user settings are captured ONCE and restored in
         shutdown() -- SolidWorks persists these preferences to the registry
@@ -1227,8 +1258,14 @@ class SolidWorks:
                     return
                 self._saved_search_prefs = saved
             src_dir = os.path.dirname(src_path)
-            ref_paths = self._reference_paths(src_path)
-            if is_packed_folder(src_dir, ref_paths):
+            # The marker first: pack wrote it, and it holds when the
+            # dependency records give nothing usable (none listed, or a
+            # pack moved after packing, whose stored paths name the old
+            # folder).  The layout test second, for packs made before the
+            # marker existed; it needs the records, the marker does not.
+            marked = has_pack_marker(src_dir)
+            ref_paths = [] if marked else self._reference_paths(src_path)
+            if marked or is_packed_folder(src_dir, ref_paths):
                 # A folder made by ``sw2robot.exporter.pack`` (or laid out
                 # like one) already holds every reference SolidWorks can
                 # load: pack's open check loads it with NO search folders.
@@ -1240,8 +1277,10 @@ class SolidWorks:
                 # A part not in the pack stays missing, as in the source.
                 cand = [src_dir]
                 ref_dirs = []
-                print("      self-contained folder: no parent, sibling or "
-                      "reference folders added to the search folders")
+                why = (f"{PACK_MARKER} found" if marked
+                       else "references stored beside it")
+                print(f"      packed folder ({why}): no parent, sibling or "
+                      f"reference folders added to the search folders")
             else:
                 parent = os.path.dirname(src_dir)
                 cand = [src_dir, parent]

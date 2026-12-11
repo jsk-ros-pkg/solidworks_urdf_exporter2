@@ -111,9 +111,18 @@ adds only that folder to the *Referenced Documents* search folders: not its
 parent, not the parent's other folders (other packs, in a sweep), and not
 the original folders of references the copy does not load. A part the pack
 lacks stays missing, as in the source, instead of loading a same-named file
-of another pack. The folder is recognised by its references: at least one is stored in
-it and every one stored in it exists. A pack moved after packing stores the
-old folder, so it is extracted like any project folder.
+of another pack.
+
+The last thing `sw2robot-pack` writes, once the copy has passed every check,
+is a small marker file `.sw2robot-pack.json` in the folder: the source path,
+the time and the counts of the report. An extract treats a folder with that
+file as a pack. The marker moves with the folder, so a pack that is moved,
+copied or unzipped elsewhere is still recognised; a refused pack has none.
+A folder without the marker (packed before the marker existed, or laid out
+by hand) is still recognised by its references when at least one is stored
+in it and every one stored in it exists. Such a folder moved after packing
+stores the old folder, so it is extracted like any project folder; pack it
+again to give it the marker.
 
 ## 3. When it refuses
 
