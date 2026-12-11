@@ -2976,6 +2976,65 @@ def _limit_spec(lj, prefix="", T=None):
             "b_owner": prefix + b_owner if b_owner else None}
 
 
+def _posed_limit_offset(lj, saved_a, saved_b, posed_a, posed_b):
+    """How far a limit mate's sides moved between the sub-assembly document
+    and a flexible instance of it, in the mate's own travel.
+
+    A limit mate inside a sub-assembly is read in that sub-assembly's
+    document: its ``lower``/``upper`` count from the angle or distance there.
+    A flexible instance poses the parts differently, and URDF position 0 is
+    the pose in the robot, so the range must count from that pose instead:
+    subtract this offset from both stops.
+
+    Parameters
+    ----------
+    lj : LimitJoint
+        The limit mate, its axis in the sub-assembly document's frame; side
+        ``a`` moving +axis relative to side ``b`` grows the travel.
+    saved_a, saved_b : numpy.ndarray
+        4x4 poses of sides ``a`` and ``b`` in the sub-assembly document.
+    posed_a, posed_b : numpy.ndarray
+        4x4 poses of sides ``a`` and ``b`` in the robot.
+
+    Returns
+    -------
+    offset : float
+        The turn of ``a`` about the axis (radians, revolute) or its shift
+        along it (metres, prismatic), relative to ``b``.  A turn is taken
+        modulo a full turn as the one nearest the stops.
+    off_axis : float
+        How much of the relative motion the joint cannot make: the tilt of
+        the axis (radians) for a revolute, the shift across the axis
+        (metres) for a prismatic.  Zero when the instance only moved the
+        joint.
+    """
+    rel_saved = np.linalg.inv(saved_b) @ saved_a
+    rel_posed = np.linalg.inv(posed_b) @ posed_a
+    inv_b = np.linalg.inv(saved_b)
+    d = inv_b[:3, :3] @ np.asarray(lj.axis_dir, float)
+    d = d / np.linalg.norm(d)
+    if lj.type == "prismatic":
+        p = inv_b[:3, :3] @ np.asarray(lj.axis_point, float) + inv_b[:3, 3]
+        p_on_a = np.linalg.inv(rel_saved) @ np.append(p, 1.0)
+        shift = (rel_posed @ p_on_a)[:3] - p
+        along = float(shift @ d)
+        return along, float(np.linalg.norm(shift - along * d))
+    rot = (rel_posed @ np.linalg.inv(rel_saved))[:3, :3]
+    sin = 0.5 * float(np.array([rot[2, 1] - rot[1, 2],
+                                rot[0, 2] - rot[2, 0],
+                                rot[1, 0] - rot[0, 1]]) @ d)
+    cos = 0.5 * (float(np.trace(rot)) - 1.0)
+    turn = float(np.arctan2(sin, cos))
+    tilt = float(np.arccos(np.clip(float((rot @ d) @ d), -1.0, 1.0)))
+    full = 2.0 * np.pi
+
+    def miss(t):
+        return max(lj.lower - t, t - lj.upper, 0.0)
+    turn = min((turn + k * full for k in range(-2, 3)),
+               key=lambda t: (miss(t), abs(t - turn)))
+    return turn, tilt
+
+
 def _axis_translation_is_free(rel, d, tol=1e-4):
     """True if the relative-twist nullspace ``rel`` (6 x k: rows wx,wy,wz,
     vx,vy,vz) can realise a PURE translation along unit ``d`` (zero rotation).
@@ -7204,9 +7263,35 @@ def _expand_one(inst, sub, comps, adjacency, ground, deep=None, hidden=None,
     for lj in (sub_limits if use_limit_joints else []):
         if lj.a not in name_map or lj.b not in name_map:
             continue
+        spec = _limit_spec(lj, inst.name + "/", sub_to_world(lj.a, lj.b))
+        # the stops count from the sub-assembly document's pose; URDF
+        # position 0 is this instance's pose (#504)
+        offset, off_axis = _posed_limit_offset(
+            lj, local_of[lj.a], local_of[lj.b], world_of[lj.a],
+            world_of[lj.b])
+        unit, scale = ("deg", np.degrees(1.0)) if lj.type == "revolute" \
+            else ("mm", 1000.0)
+        label = f"limit mate {spec['a']!r} <-> {spec['b']!r}"
+        if off_axis > 1e-4:
+            _report.note("cad", f"{label}: this flexible instance moves the "
+                         "pair off the joint axis by "
+                         f"{off_axis * scale:.3g} "
+                         f"{unit}; its range counts from the motion along "
+                         "the axis only", subject=spec["a"])
+        if abs(offset) > 1e-6:
+            spec["lower"] = lj.lower - offset
+            spec["upper"] = lj.upper - offset
+            print(f"        {label}: range measured from the pose in the "
+                  f"robot ({offset * scale:+.4g} {unit} from the "
+                  "sub-assembly document)")
+            if not spec["lower"] - 1e-6 <= 0.0 <= spec["upper"] + 1e-6:
+                _report.note("cad", f"{label}: the pose in the robot is "
+                             "outside the mate's stops "
+                             f"[{spec['lower'] * scale:.4g}, "
+                             f"{spec['upper'] * scale:.4g}] {unit}; "
+                             "range kept as measured", subject=spec["a"])
         if limit_specs is not None:
-            limit_specs.append(_limit_spec(lj, inst.name + "/",
-                                           sub_to_world(lj.a, lj.b)))
+            limit_specs.append(spec)
         n_lim += 1
     if n_lim:
         print(f"        {n_lim} limit-mate joint(s) inside "
