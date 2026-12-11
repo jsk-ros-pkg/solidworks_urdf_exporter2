@@ -672,12 +672,12 @@ def test_a_reference_beside_its_referrer_follows_the_namesake_rules(
 
 
 def test_known_matches_mixed_separators_and_case():
-    stored = "p:/temp/worker_6/tmp_5660/format_0\\HBX6_b.sldprt"
-    assert P._known("P:\\Temp\\worker_6\\tmp_5660\\format_0\\hbx6_b.SLDPRT",
+    stored = "p:/temp/worker_6/tmp_5660/format_0\\part_b.sldprt"
+    assert P._known("P:\\Temp\\worker_6\\tmp_5660\\format_0\\part_b.SLDPRT",
                     [stored])
-    assert P._known("p:/temp/worker_6/tmp_5660/format_0/HBX6_b.sldprt",
+    assert P._known("p:/temp/worker_6/tmp_5660/format_0/part_b.sldprt",
                     [stored])
-    assert not P._known("p:/temp/worker_6/other/HBX6_b.sldprt", [stored])
+    assert not P._known("p:/temp/worker_6/other/part_b.sldprt", [stored])
 
 
 def test_a_stored_path_left_unrewritten_loads_from_beside_the_copy(
@@ -800,19 +800,19 @@ def other_drive(tmp_path, monkeypatch):
     Windows paths on any OS."""
     monkeypatch.setattr(P, "_bstr_array", list)
     monkeypatch.setattr(P, "resolve_lightweight_components", lambda doc: 0)
-    here = tmp_path / "G:\\Shared drives\\Designs"
+    here = tmp_path / "G:\\Shared drives\\D"
     here.mkdir()
-    paths = {"top": here / "top.SLDASM", "thumb": here / "thumb_link0.SLDASM",
-             "key": here / "KEG2-15.sldprt"}
+    paths = {"top": here / "top.SLDASM", "link": here / "link0.SLDASM",
+             "key": here / "key.sldprt"}
     for key, f in paths.items():
         f.write_text(f"{key} {f.name}")
     paths = {k: str(v) for k, v in paths.items()}
-    thumb_stored = "E:\\共有ドライブ\\Designs\\thumb_link0.SLDASM"
-    key_stored = str(tmp_path / "G:\\共有ドライブ\\Designs") \
-        + "/KEG2-15.sldprt"
+    link_stored = "E:\\共有ドライブ\\D\\link0.SLDASM"
+    key_stored = str(tmp_path / "G:\\共有ドライブ\\D") \
+        + "/key.sldprt"
     # the top uses the key too, so the copy writes it either way
-    refs = {paths["top"]: [thumb_stored, key_stored],
-            paths["thumb"]: [key_stored]}
+    refs = {paths["top"]: [link_stored, key_stored],
+            paths["link"]: [key_stored]}
     return tmp_path, paths, refs, key_stored
 
 
@@ -825,12 +825,12 @@ def test_a_sub_assembly_on_another_drive_is_rewritten(other_drive, match):
     app = FakeApp(refs, match=match, report_stored=True)
     out = tmp_path / "out"
     report = P.pack(app, paths["top"], str(out), progress=lambda line: None)
-    assert sorted(os.listdir(out)) == ["KEG2-15.sldprt", "thumb_link0.SLDASM",
+    assert sorted(os.listdir(out)) == ["key.sldprt", "link0.SLDASM",
                                        "top.SLDASM"]
     assert app.refs[str(out / "top.SLDASM")] == [
-        str(out / "thumb_link0.SLDASM"), str(out / "KEG2-15.sldprt")]
-    assert app.refs[str(out / "thumb_link0.SLDASM")] == [
-        str(out / "KEG2-15.sldprt")]
+        str(out / "link0.SLDASM"), str(out / "key.sldprt")]
+    assert app.refs[str(out / "link0.SLDASM")] == [
+        str(out / "key.sldprt")]
     assert report["missing"] == [] and report["unresolved"] == []
 
 
@@ -848,16 +848,16 @@ def test_a_sub_assembly_the_copy_left_out_gets_its_own_copy(other_drive,
         calls.append(os.path.basename(src))
         if len(calls) == 1:
             keep = [(o, n) for o, n in zip(old, new)
-                    if not n.endswith("thumb_link0.SLDASM")]
+                    if not n.endswith("link0.SLDASM")]
             old, new = [o for o, _ in keep], [n for _, n in keep]
         return real(src, dst, old, new, option)
 
     monkeypatch.setattr(app, "CopyDocument", skips_the_sub_assembly)
     out = tmp_path / "out"
     report = P.pack(app, paths["top"], str(out), progress=lambda line: None)
-    assert calls == ["top.SLDASM", "thumb_link0.SLDASM"]
-    assert app.refs[str(out / "thumb_link0.SLDASM")] == [
-        str(out / "KEG2-15.sldprt")]
+    assert calls == ["top.SLDASM", "link0.SLDASM"]
+    assert app.refs[str(out / "link0.SLDASM")] == [
+        str(out / "key.sldprt")]
     assert report["unresolved"] == []
 
 
@@ -1075,7 +1075,7 @@ def test_an_unloaded_namesake_assembly_keeps_what_copydocument_wrote(
 
 @pytest.fixture
 def derived_part(tmp_path, monkeypatch):
-    """The top uses a part K1 that is derived from KEG2-15 and stores it as
+    """The top uses a part K1 that is derived from key and stores it as
     ``G:\\共有ドライブ\\...``; the file is ``G:\\Shared drives\\...`` here.
     Like SolidWorks, the listing leaves that path out of the source's
     references, and it is no component, but the copy's listing names it."""
@@ -1084,11 +1084,11 @@ def derived_part(tmp_path, monkeypatch):
     here = tmp_path / "G:\\Shared drives\\D"
     here.mkdir()
     paths = {"top": here / "top.SLDASM", "k1": here / "K1.sldprt",
-             "key": here / "KEG2-15.sldprt"}
+             "key": here / "key.sldprt"}
     for key, f in paths.items():
         f.write_text(f"{key} {f.name}")
     paths = {k: str(v) for k, v in paths.items()}
-    key_stored = str(tmp_path / "G:\\共有ドライブ\\D") + "/KEG2-15.sldprt"
+    key_stored = str(tmp_path / "G:\\共有ドライブ\\D") + "/key.sldprt"
     app = FakeApp({paths["top"]: [paths["k1"]], paths["k1"]: [key_stored]})
     # a part's reference is not a component; before the copy the listing
     # drops the path that does not exist
@@ -1096,7 +1096,7 @@ def derived_part(tmp_path, monkeypatch):
 
     def no_part_refs(doc, top_level_only):
         return [c for c in real(doc, top_level_only)
-                if not c.GetPathName().endswith("KEG2-15.sldprt")]
+                if not c.GetPathName().endswith("key.sldprt")]
 
     monkeypatch.setattr(FakeDoc, "GetComponents", no_part_refs)
     app.unlisted = lambda ref: ref == key_stored and not app.copied
@@ -1108,18 +1108,18 @@ def test_a_part_reference_in_the_other_spelling_is_fetched(derived_part):
     out = tmp_path / "out"
     lines = []
     report = P.pack(app, paths["top"], str(out), progress=lines.append)
-    assert open(out / "KEG2-15.sldprt").read() == "key KEG2-15.sldprt"
+    assert open(out / "key.sldprt").read() == "key key.sldprt"
     assert report["fetched"] == [paths["key"]]
     assert report["unresolved"] == []
     assert any("copied 1 more file(s)" in line for line in lines)
     # the copied part is pointed at the folder copy, so a PC where the
     # stored spelling exists does not open the original
-    assert app.refs[str(out / "K1.sldprt")] == [str(out / "KEG2-15.sldprt")]
-    assert any("KEG2-15.sldprt is referred to by K1.sldprt (part)" in line
+    assert app.refs[str(out / "K1.sldprt")] == [str(out / "key.sldprt")]
+    assert any("key.sldprt is referred to by K1.sldprt (part)" in line
                for line in lines)
 
 
-@pytest.mark.parametrize("name", ["sm_assem.SLDASM", "frame-cap.par",
+@pytest.mark.parametrize("name", ["ctx_assem.SLDASM", "cap.par",
                                   "camera.STEP"])
 def test_a_reference_not_loaded_on_open_is_listed_not_refused(
         derived_part, monkeypatch, name):
@@ -1136,7 +1136,7 @@ def test_a_reference_not_loaded_on_open_is_listed_not_refused(
     real = FakeDoc.GetComponents
     monkeypatch.setattr(FakeDoc, "GetComponents", lambda doc, top: [
         c for c in real(doc, top) if not c.GetPathName().endswith(
-            ("KEG2-15.sldprt", name))])
+            ("key.sldprt", name))])
     out = tmp_path / "out"
     lines = []
     report = P.pack(app, paths["top"], str(out), progress=lines.append)
@@ -1158,7 +1158,7 @@ def test_a_fetched_file_whose_referrer_will_not_change_is_refused(
 
 def test_a_stored_path_in_another_spelling_of_an_outside_file_is_refused(
         derived_part, monkeypatch):
-    """The copy loads KEG2-15 from the folder here, since its stored
+    """The copy loads key from the folder here, since its stored
     spelling does not exist; a PC whose Drive has that spelling would open
     the original, so pack refuses."""
     tmp_path, paths, app, key_stored = derived_part
