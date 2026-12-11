@@ -526,10 +526,35 @@ def references(app, document, aliases=(), exists=os.path.exists,
     return out
 
 
+#: How :func:`_open_documents` names an open document that has neither a
+#: path nor a title (see :func:`_close_unnamed`).
+UNNAMED = "(unnamed document)"
+
+
 def _open_documents(app):
     docs = safe_call(app, "GetDocuments") or ()
     return [safe_prop(d, "GetPathName") or safe_prop(d, "GetTitle")
-            for d in docs]
+            or UNNAMED for d in docs]
+
+
+def _close_unnamed(app, before):
+    """Close the open documents with no path, unless one was open before.
+
+    Opening a supplier assembly from Google Drive, one of its parts
+    suppressed under the supplier's ``p:/temp/...`` path, left a hidden
+    part document with an empty path and an empty title open after the
+    assembly was closed.  ``CloseAllDocuments`` did not close it, and while
+    it stayed open every ``CopyDocument`` of that SolidWorks returned 2
+    (``swMoveCopyErrorFail``), local sources too; ``CloseDoc("")`` closed
+    it and the next ``CopyDocument`` returned 0 (SolidWorks 2024,
+    2026-12-12).  Such a document cannot be told from another one, so
+    none is closed when one was already open in ``before``.
+    """
+    if _norm(UNNAMED) in before:
+        return
+    for doc in safe_call(app, "GetDocuments") or ():
+        if not (safe_prop(doc, "GetPathName") or ""):
+            safe_call(app, "CloseDoc", safe_prop(doc, "GetTitle") or "")
 
 
 def _close_left_open(app, folder, before):
@@ -538,12 +563,14 @@ def _close_left_open(app, folder, before):
     Closing the copied assembly does not close every document it brought
     in: after dynleg's check two parts of the copy stayed open, and the
     next ``pack`` in that SolidWorks refused to run (sw-asus, 2026-12-05).
-    Only documents of the copy that were not open before are closed.
+    Only documents of the copy that were not open before are closed, and
+    the unnamed ones it left (:func:`_close_unnamed`).
     """
     for doc in safe_call(app, "GetDocuments") or ():
         path = safe_prop(doc, "GetPathName") or ""
         if path and _inside(path, folder) and _norm(path) not in before:
             safe_call(app, "CloseDoc", safe_prop(doc, "GetTitle"))
+    _close_unnamed(app, before)
 
 
 def _search_folders(app):
@@ -662,6 +689,9 @@ def component_references(app, document, referrers=None, held=None,
             path = safe_prop(left, "GetPathName") or ""
             if path and _norm(path) not in before:
                 safe_call(app, "CloseDoc", safe_prop(left, "GetTitle"))
+        # without a path the loop above cannot tell it was ours, and left
+        # open it makes the copy fail
+        _close_unnamed(app, before)
     return out
 
 
@@ -932,7 +962,11 @@ def pack(app, document, out_dir, aliases=(), check=True,
     code = app.CopyDocument(top_src, copy, _bstr_array(p["old"]),
                             _bstr_array(p["new"]), COPY_PLAIN)
     if code not in (0, 1):
-        raise PackError(f"CopyDocument returned {code!r} for {top_src}")
+        # it fails while any document is open (:func:`_close_unnamed`)
+        still = _open_documents(app)
+        raise PackError(f"CopyDocument returned {code!r} for {top_src}"
+                        + (f" with {len(still)} document(s) open: "
+                           f"{still[:3]}" if still else ""))
     swapped = _keep_the_loaded_namesakes(app, p["stood_in"], out_dir,
                                          p["old"], p["new"], progress,
                                          arbitrary=p["unloaded_pick"])

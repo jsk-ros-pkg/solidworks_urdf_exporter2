@@ -443,6 +443,60 @@ def test_a_failed_copy_is_refused(project, monkeypatch):
                progress=lambda line: None)
 
 
+class UnnamedDoc:
+    """A hidden document with no path and no title, as SolidWorks leaves
+    one behind after closing a source whose part is suppressed under a
+    path that does not exist."""
+
+    def GetPathName(self):
+        return ""
+
+    def GetTitle(self):
+        return ""
+
+
+def _leaves_an_unnamed_document(app, monkeypatch):
+    """Opening the source leaves an unnamed document that closing it and
+    ``CloseAllDocuments`` do not close; CopyDocument fails while any
+    document is open."""
+    real_open, real_copy = app.OpenDoc7, app.CopyDocument
+
+    def open_doc(spec):
+        doc = real_open(spec)
+        app.open_docs.append(UnnamedDoc())
+        return doc
+
+    def copy(src, dst, old, new, option):
+        if app.open_docs:
+            return 2
+        return real_copy(src, dst, old, new, option)
+
+    monkeypatch.setattr(app, "OpenDoc7", open_doc)
+    monkeypatch.setattr(app, "CopyDocument", copy)
+
+
+def test_an_unnamed_document_left_by_the_source_is_closed(project,
+                                                          monkeypatch):
+    tmp_path, paths, refs = project
+    app = FakeApp(refs)
+    _leaves_an_unnamed_document(app, monkeypatch)
+    out = tmp_path / "out"
+    report = P.pack(app, paths["top"], str(out), progress=lambda line: None)
+    assert sorted(os.listdir(out)) == ["foot.SLDPRT", "leg.SLDPRT",
+                                       "sub.SLDASM", "top.SLDASM"]
+    assert report["unresolved"] == []
+    # the open check's own unnamed leftover is closed too
+    assert app.open_docs == []
+
+
+def test_an_unnamed_document_open_before_is_refused(project):
+    tmp_path, paths, refs = project
+    with pytest.raises(P.PackError, match=r"\(unnamed document\)"):
+        P.pack(FakeApp(refs, open_docs=[UnnamedDoc()]), paths["top"],
+               str(tmp_path / "out"), check=False)
+    assert not (tmp_path / "out").exists()
+
+
 def test_a_component_kept_inside_its_parent_needs_no_copy():
     stored = ("C:\\Users\\someone\\AppData\\Local\\Temp\\swx8964\\IC~~\\"
               "camera.stp.SLDASM")
