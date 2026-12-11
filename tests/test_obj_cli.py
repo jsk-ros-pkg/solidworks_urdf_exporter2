@@ -21,3 +21,14 @@ def test_ros_mesh_formats(monkeypatch, command, positional, options, formats):
 
     assert len(calls) == 1
     assert (calls[0]["visual_format"], calls[0]["collision_format"]) == formats
+
+@pytest.mark.parametrize("command, positional", [("build", "pkg"), ("export", "robot.sldasm")])
+@pytest.mark.parametrize("format_option", ["--visual-format", "--collision-format"])
+def test_ros_mesh_format_requires_package(monkeypatch, capsys, command, positional, format_option):
+    cli = import_module(f"sw2robot.exporter.{command}")
+    monkeypatch.setattr(sys, "argv", [command, positional, format_option, "obj"])
+
+    with pytest.raises(SystemExit, match="2"):
+        cli.main()
+
+    assert f"{format_option} requires --ros-pkg or --ros2" in capsys.readouterr().err
