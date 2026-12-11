@@ -78,16 +78,26 @@ class FakeApp:
         return self.open_docs
 
     def GetDocumentDependencies2(self, doc, traverse, search, readonly):
+        """As SolidWorks lists them: one level, or the whole tree depth
+        first keeping only the first file of each NAME."""
+        if not traverse:
+            out = []
+            for ref in self.refs.get(doc, ()):
+                out += [os.path.basename(ref), ref]
+            return out
         out = []
-        seen = []
-        stack = list(self.refs.get(doc, ()))
-        while stack:
-            ref = stack.pop(0)
-            if ref in seen:
-                continue
-            seen.append(ref)
-            out += [os.path.basename(ref), ref]
-            stack += self.refs.get(ref, ())
+        names = set()
+
+        def walk(parent):
+            for ref in self.refs.get(parent, ()):
+                name = os.path.basename(ref).lower()
+                if name in names:
+                    continue
+                names.add(name)
+                out.extend([os.path.basename(ref), ref])
+                walk(ref)
+
+        walk(doc)
         return out
 
     def CopyDocument(self, src, dst, old, new, option, rewrite=True):
@@ -236,3 +246,52 @@ def test_a_file_the_copy_did_not_write_is_refused(project, monkeypatch):
     with pytest.raises(P.PackError, match="did not write 3 of 4"):
         P.pack(app, paths["top"], str(tmp_path / "out"), check=False,
                progress=lambda line: None)
+
+
+@pytest.fixture
+def namesakes(tmp_path, monkeypatch):
+    """top -> a.SLDASM -> d1/x.SLDPRT and top -> b.SLDASM -> d2/x.SLDPRT:
+    two files of one name, which the traversed listing reports as one."""
+    monkeypatch.setattr(P, "_bstr_array", list)
+    src = tmp_path / "src"
+    for d in ("d1", "d2"):
+        (src / d).mkdir(parents=True)
+    paths = {"top": src / "top.SLDASM", "a": src / "a.SLDASM",
+             "b": src / "b.SLDASM", "x1": src / "d1" / "x.SLDPRT",
+             "x2": src / "d2" / "x.SLDPRT"}
+    for key in ("top", "a", "b", "x2"):
+        paths[key].write_text(paths[key].name)
+    paths = {k: str(v) for k, v in paths.items()}
+    refs = {paths["top"]: [paths["a"], paths["b"]],
+            paths["a"]: [paths["x1"]], paths["b"]: [paths["x2"]]}
+    return tmp_path, paths, refs
+
+
+def test_references_lists_both_files_of_one_name(namesakes):
+    _tmp_path, paths, refs = namesakes
+    got = P.references(FakeApp(refs), paths["top"])
+    assert paths["x1"] in got and paths["x2"] in got
+    assert len(got) == len(set(got)) == 4
+
+
+def test_pack_copies_the_namesake_that_exists(namesakes):
+    tmp_path, paths, refs = namesakes
+    app = FakeApp(refs)
+    out = tmp_path / "out"
+    report = P.pack(app, paths["top"], str(out), check=False,
+                    allow_missing=True, progress=lambda line: None)
+    assert sorted(os.listdir(out)) == ["a.SLDASM", "b.SLDASM", "top.SLDASM",
+                                       "x.SLDPRT"]
+    assert report["missing"] == [paths["x1"]]
+    assert app.refs[str(out / "b.SLDASM")] == [str(out / "x.SLDPRT")]
+    assert open(out / "x.SLDPRT").read() == "x.SLDPRT"
+
+
+def test_two_existing_namesakes_that_differ_are_refused(namesakes):
+    tmp_path, paths, refs = namesakes
+    with open(paths["x1"], "w") as f:
+        f.write("another part")
+    with pytest.raises(P.PackError, match="different files share a name"):
+        P.pack(FakeApp(refs), paths["top"], str(tmp_path / "out"),
+               check=False, progress=lambda line: None)
+    assert not (tmp_path / "out").exists()
