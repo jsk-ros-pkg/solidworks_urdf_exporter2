@@ -223,7 +223,13 @@ def _bstr_array(values):
     return VARIANT(pythoncom.VT_ARRAY | pythoncom.VT_BSTR, list(values))
 
 
-def references(app, document):
+def _dependencies(app, document, traverse):
+    flat = safe_call(app, "GetDocumentDependencies2", document, traverse,
+                     True, False) or ()
+    return [str(flat[i]) for i in range(1, len(flat), 2)]
+
+
+def references(app, document, aliases=(), exists=os.path.exists):
     """Every file ``document`` references, deepest levels too.
 
     The search flag is on: a reference stored under a path this PC does not
@@ -231,10 +237,44 @@ def references(app, document):
     finds it, and the files below it are listed too.  With it off, MEVIUS
     listed 14 of its 56 files, the sub-assemblies' own parts left out
     (sw-asus, 2026-12-05).  A reference found nowhere comes back as stored.
+
+    The traversed listing keeps one entry per file NAME: a part referenced
+    as ``a\\x.SLDPRT`` from one sub-assembly and ``b\\x.SLDPRT`` from
+    another came back as the first alone, though the second was the only
+    one on the PC; a non-traversed listing of the second sub-assembly
+    did name it (2026-12-11).  So each assembly of the tree is also listed
+    on its own level, one call per assembly, and the union is returned,
+    one entry per file (a stored path and its :func:`path_variants` are one
+    file).  Parts are not walked: a mirrored part lists the assembly it was
+    made in, which would come back as a reference of its own parent.
     """
-    flat = safe_call(app, "GetDocumentDependencies2", document, True, True,
-                     False) or ()
-    return [str(flat[i]) for i in range(1, len(flat), 2)]
+    out = []
+    seen = set()
+
+    def add(path):
+        forms = {_norm(f) for f in path_variants(path, aliases)}
+        if not forms & seen:
+            seen.update(forms)
+            out.append(path)
+
+    for path in _dependencies(app, document, True):
+        add(path)
+    # walk from the top, not from the listing above, which may have
+    # dropped a sub-assembly that shares its name with another
+    seen_asm = {_norm(document)}
+    todo = [document]
+    while todo:
+        asm = todo.pop(0)
+        for path in _dependencies(app, asm, False):
+            add(path)
+            if doc_type_for(path) != SW_DOC_ASSEMBLY or is_embedded(path):
+                continue
+            found = resolve(path, aliases, exists)
+            if found is None or _norm(found) in seen_asm:
+                continue
+            seen_asm.add(_norm(found))
+            todo.append(found)
+    return out
 
 
 def _open_documents(app):
@@ -435,7 +475,7 @@ def pack(app, document, out_dir, aliases=(), check=True,
             f"({opened[:3]}); CopyDocument needs them closed, and pack "
             f"will not close them for you")
 
-    refs = references(app, source)
+    refs = references(app, source, aliases)
     progress(f"[pack] {os.path.basename(source)}: {len(refs)} references")
     p_embedded = sum(1 for r in refs if is_embedded(r))
     if p_embedded:
@@ -481,7 +521,7 @@ def pack(app, document, out_dir, aliases=(), check=True,
         raise PackError(f"CopyDocument did not write {len(unwritten)} of "
                         f"{len(p['copies'])} file(s): {unwritten[:5]}")
 
-    now = references(app, copy)
+    now = references(app, copy, aliases)
     outside = [r for r in now
                if not _inside(r, out_dir) and not _known(r, p["missing"])
                and not is_embedded(r)]
