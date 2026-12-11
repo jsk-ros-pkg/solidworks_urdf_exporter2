@@ -125,7 +125,8 @@ def test_obj_source_is_rewritten_with_its_own_mtl(tmp_path):
     assert "r_description/meshes/part.mtl" in files
 
 
-def test_obj_visual_bakes_urdf_colour_into_mtl(tmp_path):
+@pytest.mark.parametrize("named", [False, True])
+def test_obj_visual_bakes_urdf_colour_into_mtl(tmp_path, named):
     from xml.etree import ElementTree as ET
 
     from sw2robot.exporter.ros_export import OBJ_CTX_FMT, build_ros_description
@@ -135,7 +136,9 @@ def test_obj_visual_bakes_urdf_colour_into_mtl(tmp_path):
     tree = ET.parse(urdf_path)
     visual = tree.find("link/visual")
     material = ET.SubElement(visual, "material", name="green")
-    ET.SubElement(material, "color", rgba="0 1 0 1")
+    if named:
+        material = ET.SubElement(tree.getroot(), "material", name="green")
+    ET.SubElement(material, "color", rgba="0 1 0 0.6")
     tree.write(urdf_path)
 
     files = dict(build_ros_description(pkg_dir, "r", ctx_fmt=OBJ_CTX_FMT))

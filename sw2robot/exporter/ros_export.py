@@ -799,11 +799,19 @@ def _first_entry(entries, keys):
     return None
 
 
-def _material_hex(block):
+def _material_hex(block, named_materials=None):
     """The ``<material><color rgba>`` of a URDF ``<visual>`` as ``'#RRGGBBAA'``,
-    or ``None`` when the block has none.  graph.json's per-part ``color`` reaches
+    or ``None`` when the block has none. Resolve named colours when a material
+    lookup is provided. graph.json's per-part ``color`` reaches
     the export this way: the build writes it as that material."""
-    color = block.find("material/color")
+    material = block.find("material")
+    if material is None:
+        return None
+    color = material.find("color")
+    if color is None and named_materials:
+        definition = named_materials.get(material.get("name"))
+        if definition is not None:
+            color = definition.find("color")
     if color is None or not color.get("rgba"):
         return None
     try:
@@ -2135,6 +2143,7 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
     if mass_only is None:
         mass_only = _read_mass_only(pkg_dir)
     mass_only = set(mass_only)
+    named_materials = {mat.get("name"): mat for mat in root.findall("material") if mat.get("name")}
     # `colors:` / `materials:` name a link by its canonical key, or by
     # another name of it (see exporter.linkref); resolve them once, against
     # the links as built, before any fold moves blocks between them
@@ -2393,7 +2402,10 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
             _expand_collision_primitive(link)
         for ctx, fmt in ctx_fmt:
             for block in link.findall(ctx):
-                material_color = _material_hex(block) if ctx == "visual" else None
+                material_color = (
+                    _material_hex(block, named_materials if fmt == "obj" else None)
+                    if ctx == "visual" else None
+                )
                 if (ctx == "collision" and collision != "copy"
                         and not is_configured_collision(block)):
                     continue               # handled by the collision expanders
@@ -2445,7 +2457,7 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
                     # in RViz.  Emit a URDF <material> instead: the per-link colour
                     # override if set, else a default colour.  dae/glb keep their
                     # colour in the mesh and get no <material>.
-                    if ctx == "visual" and fmt == "obj":
+                    if ctx == "visual" and fmt == "obj" and _hex_to_rgba(color) is not None:
                         material = block.find("material")
                         if material is not None:
                             block.remove(material)
