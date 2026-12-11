@@ -277,3 +277,27 @@ def test_a_part_bolted_to_a_hidden_bracket_moves_with_it():
                     ("bracket", "block", "fixed")}
     _assert_frame_only(next(c for c in model.components
                             if c.name == "bracket"))
+
+
+def test_a_hidden_bracket_bolted_to_the_base_leaves_no_empty_link():
+    # a block bolted to a hidden bracket that is bolted to the base: the block
+    # sits rigidly on the base either way, so it is locked there at its own
+    # pose and the bracket is dropped instead of kept as an empty link
+    base = _xcomp("base", "base")
+    base.fixed = True
+    bracket = _xcomp("bracket", "bracket", xyz=(0.05, 0, 0.01))
+    block = _xcomp("block", "block", xyz=(0.05, 0, 0.02))
+    g = GraphState(robot_name="t", source_assembly="t.SLDASM",
+                   components=[base, bracket, block],
+                   edges=[_edge("base", "bracket", dup(
+                              conc([0.06, 0, 0.01], Z), conc([0.04, 0, 0.01], Z),
+                              coinc_planes([0.05, 0, 0.01], Z))),
+                          _edge("bracket", "block", dup(
+                              conc([0.06, 0, 0.02], Z), conc([0.04, 0, 0.02], Z),
+                              coinc_planes([0.05, 0, 0.02], Z)))],
+                   ground=["base"], base="base", hidden=["bracket"])
+    model = build_model(g)
+    assert {c.name for c in model.components} == {"base", "block"}
+    assert _joint_rows(model) == [("base", "block", "fixed")]
+    np.testing.assert_allclose(_joint_of(model, "block").xyz, [0.05, 0, 0.02],
+                               atol=1e-9)

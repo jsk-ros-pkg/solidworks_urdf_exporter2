@@ -3105,12 +3105,18 @@ def _flip_joint_in_yaml(doc, child, joint_names, live=None):
     return True
 
 
+class _UnsavedJointEdit(ValueError):
+    """A joint edit joints.yaml has no row to keep (a joint ``mirror_limbs:``
+    generates); the editor refuses it with HTTP 409, as it refuses such a
+    limit, physics or mimic edit (:func:`_unsaved_joint_edits`)."""
+
+
 def _flip_in_package_yaml(doc, urdf_txt, joint_name, pkg_dir=None,
                           live=None):
     """Record a flip of the served URDF's movable joint ``joint_name`` in
     ``doc`` (see :func:`_flip_joint_in_yaml`); nothing for a fixed joint or
-    one the URDF does not have.  Raises ValueError for a movable joint that
-    has no row to record the flip in."""
+    one the URDF does not have.  Raises :class:`_UnsavedJointEdit` for a
+    movable joint that has no row to record the flip in."""
     m = re.search(r'<joint\b[^>]*\bname="' + re.escape(joint_name)
                   + r'"[^>]*>(.*?)</joint>', urdf_txt, re.DOTALL)
     if not m:
@@ -3126,8 +3132,9 @@ def _flip_in_package_yaml(doc, urdf_txt, joint_name, pkg_dir=None,
     key = package_names(doc.text).joint_keys.get(joint_name, joint_name)
     if not _flip_joint_in_yaml(doc, child, {joint_name, key}, live):
         # flipping only the URDF would be undone by the next rebuild
-        raise ValueError(f"'{joint_name}' has no joints.yaml entry (child "
-                         f"'{child}'), so its flip could not be saved")
+        raise _UnsavedJointEdit(f"'{joint_name}' has no joints.yaml entry "
+                                f"(child '{child}'), so its flip could not "
+                                f"be saved")
 
 
 def _model_parts(pkg_dir, txt):
@@ -6118,15 +6125,25 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                     utxt = f.read()
                 by_name, _ = _rebuilt_joints(cls.pkg_dir, cls.urdf_rel)
                 before = {jn: _axis_of(by_name.get(jn)) for jn in names}
+                unsaved = []
                 try:
                     ydoc = _parse_doc(ytxt)
                     live = _live_rows(cls.pkg_dir, ytxt)
                     for jn in names:
-                        _flip_in_package_yaml(ydoc, utxt, jn, cls.pkg_dir,
-                                              live)
+                        try:
+                            _flip_in_package_yaml(ydoc, utxt, jn,
+                                                  cls.pkg_dir, live)
+                        except _UnsavedJointEdit as e:
+                            unsaved.append(str(e))
                 except Exception as e:
                     return self._send_json(
                         {"error": f"flip failed: {e}"}, 500)
+                if unsaved:
+                    # refused, as a limit edit on such a joint is: nothing
+                    # is written, so the joints with a row are not flipped
+                    # either
+                    return self._send_json({"error": "; ".join(unsaved)},
+                                           409)
                 if ydoc.text != ytxt:
                     err = _commit_and_build(
                         cls.pkg_dir, yml, ydoc.text,
