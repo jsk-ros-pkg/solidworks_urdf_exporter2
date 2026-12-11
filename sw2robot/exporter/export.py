@@ -7,7 +7,7 @@
 
   export   = extract + build (one shot).
 
-    uv run python -m sw2robot.exporter.export  <assembly.sldasm> [-o OUT] [-n NAME]
+    uv run python -m sw2robot.exporter.export  <assembly.sldasm> [-o OUT] [-n NAME] [--ros-pkg|--ros2 [--visual-format F] [--collision-format F]]
     uv run python -m sw2robot.exporter.extract <assembly.sldasm> [-o OUT] [-n NAME]
     uv run python -m sw2robot.exporter.build   <pkg_dir> [--config c.yaml] [--base ..] [--exclude ..]
 
@@ -1121,20 +1121,48 @@ def _exclude_list(s):
 
 def _add_ros_mesh_format_args(parser):
     parser.add_argument("--visual-format", choices=("dae", "stl", "glb", "obj"),
-                        help="ROS visual mesh format (default: dae); "
-                        "obj includes a companion MTL with mesh colours")
+                        help="<visual> mesh format of the --ros-pkg/--ros2 "
+                             "package: 'dae' (default, RViz-loadable, colours) "
+                             "/ 'stl' (colourless; a <material> is emitted "
+                             "instead) / 'glb' (glTF with a PBR material per "
+                             "link -- metallic/roughness from the part's "
+                             "SolidWorks appearance or material, or a "
+                             "joints.yaml 'materials:' override; for Isaac "
+                             "Sim, three.js) / 'obj' (Wavefront OBJ with a "
+                             "companion MTL holding the colours)")
     parser.add_argument("--collision-format", choices=("stl", "glb", "obj"),
-                        help="ROS collision mesh format (default: stl); "
-                        "generated convex hull and CoACD pieces use STL")
+                        help="<collision> mesh format of the --ros-pkg/--ros2 "
+                             "package for the copied part meshes: 'stl' "
+                             "(default) / 'glb' / 'obj' (with a companion "
+                             "MTL); the convex hull and CoACD pieces of "
+                             "--collision hull/coacd are always STL")
 
 
+def _ros_mesh_formats(args):
+    """The ``(visual, collision)`` mesh formats of the ROS package.
 
-def _ros_mesh_formats(parser, args):
+    The two flags only shape the --ros-pkg/--ros2 package, so without one a
+    warning on stderr says they are ignored, and the run goes on.
+
+    Parameters
+    ----------
+    args : argparse.Namespace
+        Parsed arguments with ``ros_pkg``, ``ros2``, ``visual_format`` and
+        ``collision_format``.
+
+    Returns
+    -------
+    tuple of str
+        The visual format (default ``'dae'``) and the collision format
+        (default ``'stl'``).
+    """
     if not (args.ros_pkg or args.ros2):
-        if args.visual_format is not None:
-            parser.error("--visual-format requires --ros-pkg or --ros2")
-        if args.collision_format is not None:
-            parser.error("--collision-format requires --ros-pkg or --ros2")
+        for flag, value in (("--visual-format", args.visual_format),
+                            ("--collision-format", args.collision_format)):
+            if value is not None:
+                print(f"warning: {flag} only affects the ROS package "
+                      "(--ros-pkg/--ros2), which is not being written; "
+                      "ignoring it", file=sys.stderr)
     return args.visual_format or "dae", args.collision_format or "stl"
 
 
@@ -1293,7 +1321,7 @@ def main():
                          "urdf/<name>_<NAME>.urdf, and the requested "
                          "packages from it")
     args = ap.parse_args()
-    visual_format, collision_format = _ros_mesh_formats(ap, args)
+    visual_format, collision_format = _ros_mesh_formats(args)
     export(args.assembly, args.out, args.name, args.visible,
            configuration=args.configuration, attach=args.attach,
            config_path=args.config, base_hint=args.base,
