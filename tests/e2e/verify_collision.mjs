@@ -181,9 +181,19 @@ try {
   await shot('02_fit_spheres');
 
   // --- add to a hull instead of replacing the mesh -------------------------
-  await page.select('#li_coll .cl-combine', 'add');
-  await page.waitForFunction(() => !document.querySelector('#li_coll .cl-mode').disabled);
-  await page.select('#li_coll .cl-mode', 'hull');
+  // setValue, not page.select: page.select finds the <select> and fires its
+  // `change` in two round trips, and when the previous save lands in between
+  // the panel is drawn anew -- the change then reaches the detached old
+  // <select>, edits a draft that is no longer the panel's, and is never saved.
+  // Setting the value and firing `change` in one page-side step cannot miss.
+  await setValue('#li_coll .cl-combine', 'add');
+  // the source selector is enabled as soon as the panel redraws; wait for the
+  // server to hold `combine: add` as well, so the source edit builds on it
+  check('combine add saved, source selector enabled', await waitFor(async () =>
+    (await entry())?.combine === 'add'
+    && await page.$eval('#li_coll .cl-mode', e => !e.disabled)),
+  JSON.stringify(await entry()));
+  await setValue('#li_coll .cl-mode', 'hull');
   check('combine add + hull source saved', await waitFor(async () => {
     const e = await entry();
     return e?.mode === 'hull' && e?.combine === 'add';

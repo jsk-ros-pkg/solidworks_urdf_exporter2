@@ -166,29 +166,67 @@ class _Cdp:
         return r["result"].get("value")
 
 
+# How long Chrome may take to open its DevTools endpoint.  It is a deadline,
+# not a pause: a healthy start takes about a second, but under `pytest -n auto`
+# every worker starts its own Chrome next to the rest of the suite.
+STARTUP_S = 60
+
+
+def _devtools_page(proc, profile, log):
+    """Wait for the DevTools target of Chrome's first page.
+
+    Chrome is started with ``--remote-debugging-port=0``: it binds a free port
+    itself and writes it to ``DevToolsActivePort`` in its profile, so no port
+    is picked here and released before Chrome can take it.
+
+    Parameters
+    ----------
+    proc : subprocess.Popen
+        The Chrome process.
+    profile : str
+        Its ``--user-data-dir``.
+    log : file object
+        The file Chrome's stderr goes to.
+
+    Returns
+    -------
+    dict
+        The ``/json`` entry of the page, with its ``webSocketDebuggerUrl``.
+    """
+    active = Path(profile) / "DevToolsActivePort"
+    start = time.monotonic()
+    while time.monotonic() - start < STARTUP_S and proc.poll() is None:
+        try:
+            port = int(active.read_text().split()[0])
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/json", timeout=5) as r:
+                return next(t for t in json.load(r) if t["type"] == "page")
+        except (OSError, ValueError, IndexError, StopIteration):
+            # no port file yet, a half-written one, the endpoint not
+            # answering yet, or no page target yet
+            time.sleep(0.2)
+    log.seek(0)
+    stderr = log.read().decode("utf-8", "replace").strip()[-2000:]
+    raise AssertionError(
+        f"browser did not start: no DevTools page after"
+        f" {time.monotonic() - start:.0f} s (limit {STARTUP_S} s,"
+        f" exit code {proc.poll()}); its stderr:\n{stderr}")
+
+
 async def _render(base, browser):
     import websockets
 
-    port = _free_port()
     profile = tempfile.mkdtemp(prefix="sw2robot-colour-")
-    args = [browser, "--headless=new", f"--remote-debugging-port={port}",
+    args = [browser, "--headless=new", "--remote-debugging-port=0",
             f"--user-data-dir={profile}", "--remote-allow-origins=*",
             "--no-first-run", "--window-size=1000,700", "--disable-gpu",
             "--enable-unsafe-swiftshader", "--use-gl=angle",
             "--use-angle=swiftshader", "about:blank"]
     if os.name != "nt":
         args[1:1] = ["--no-sandbox", "--disable-setuid-sandbox"]
-    proc = subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    log = tempfile.TemporaryFile()
+    proc = subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=log)
     try:
-        page = None
-        for _ in range(100):
-            try:
-                with urllib.request.urlopen(f"http://127.0.0.1:{port}/json") as r:
-                    page = next(t for t in json.load(r) if t["type"] == "page")
-                break
-            except Exception:
-                time.sleep(0.2)
-        assert page, "browser did not start"
+        page = _devtools_page(proc, profile, log)
         async with websockets.connect(page["webSocketDebuggerUrl"], max_size=2**26) as ws:
             cdp = _Cdp(ws)
             await cdp.call("Page.enable")
@@ -214,6 +252,7 @@ async def _render(base, browser):
             proc.wait(timeout=10)
         except subprocess.TimeoutExpired:
             proc.kill()
+        log.close()
         shutil.rmtree(profile, ignore_errors=True)
 
 
