@@ -215,7 +215,9 @@ def plan(document, references, out_dir, aliases=(), exists=os.path.exists,
         name are settled by it: SolidWorks holds one open document per
         file name, so it loads one of them for every component of that
         name, and the copy keeps that one.  The others are stood in for:
-        not copied, their stored forms mapped to the kept copy.  When none
+        not copied and left out of the map, so their referrers keep the
+        stored path and SolidWorks finds the kept file of that name in the
+        flat folder (``stood_in_stored`` lists those paths).  When none
         of them is loaded, the first by normalised path is kept.  When the
         open source loads more than one of them, or ``loaded`` is not
         given, they clash.
@@ -247,6 +249,7 @@ def plan(document, references, out_dir, aliases=(), exists=os.path.exists,
     old, new = [], []
     embedded = []
     beside_found = []
+    mapped = []
     top = resolve(document, aliases, exists) or document
     top_folder = ntpath.dirname(top)
     for stored in references:
@@ -265,12 +268,16 @@ def plan(document, references, out_dir, aliases=(), exists=os.path.exists,
         forms = path_variants(stored, aliases)
         if source not in forms:
             beside_found.append(stored)
+        # where the file is now, in its forms too: a reference learnt from
+        # a component, or found beside its referrer, may be stored in the
+        # referencing document under a form we never see (another drive
+        # letter, the other Drive folder name), and CopyDocument may know
+        # the child by the path it opened it from
+        forms += [f for f in path_variants(source, aliases)
+                  if f not in forms]
         # a supplier's path may mix / and \; map the plain form too
         forms += [ntpath.normpath(f) for f in forms]
-        for form in forms:
-            if form not in old:
-                old.append(form)
-                new.append(target)
+        mapped.append((source, stored, forms, target))
         by_name.setdefault(name.lower(), []).append((source, target, stored))
     loaded_at = None if loaded is None else {_norm(p) for p in loaded}
     clashes = {}
@@ -315,6 +322,21 @@ def plan(document, references, out_dir, aliases=(), exists=os.path.exists,
     below = _below_stood_in(by_name, copies, stood_in, referrers,
                             loaded_at, aliases)
     copies = [c for c in copies if c[2] not in below]
+    # a stood-in file stays out of the map: given two sources for one
+    # target, CopyDocument wrote the stood-in one for 2 of 4 parts of a
+    # robot (SolidWorks 2024, 2026-12-11).  Its referrers keep the stored
+    # path, and SolidWorks finds the kept file of that name in the folder.
+    gone = {_norm(s) for s in stood_in}
+    stood_in_stored = []
+    for source, stored, forms, target in mapped:
+        if _norm(source) in gone or stored in below:
+            if _norm(source) in gone:
+                stood_in_stored.append(stored)
+            continue
+        for form in forms:
+            if form not in old:
+                old.append(form)
+                new.append(target)
     top_name = ntpath.basename(document)
     # an assembly cannot reference itself, so a reference with its name is
     # another file that the copy of the top would overwrite
@@ -325,7 +347,7 @@ def plan(document, references, out_dir, aliases=(), exists=os.path.exists,
     return {"copies": copies, "old": old, "new": new, "missing": missing,
             "clashes": clashes, "embedded": embedded, "beside": beside_found,
             "stood_in": stood_in, "unloaded_pick": unloaded_pick,
-            "below_stood_in": below}
+            "stood_in_stored": stood_in_stored, "below_stood_in": below}
 
 
 def _below_stood_in(by_name, copies, stood_in, referrers, loaded_at,
@@ -777,11 +799,21 @@ def pack(app, document, out_dir, aliases=(), check=True,
     for src, dst, _stored in p["copies"]:
         if os.path.exists(dst):
             continue
-        if ntpath.basename(dst).lower() in by_beside:
+        if ntpath.basename(dst).lower() not in by_beside:
+            unwritten.append(dst)
+        elif doc_type_for(src) == SW_DOC_ASSEMBLY:
+            # an assembly copied byte for byte would keep its own stored
+            # references, which point at the originals; CopyDocument on
+            # it alone, with the same map, rewrites them
+            code = app.CopyDocument(src, dst, _bstr_array(p["old"]),
+                                    _bstr_array(p["new"]), COPY_PLAIN)
+            if code not in (0, 1) or not os.path.exists(dst):
+                unwritten.append(dst)
+            else:
+                by_hand.append(dst)
+        else:
             shutil.copy2(src, dst)
             by_hand.append(dst)
-        else:
-            unwritten.append(dst)
     if by_hand:
         progress(f"[pack] copied {len(by_hand)} file(s) found beside their "
                  f"referrer that CopyDocument left out: "
@@ -789,19 +821,27 @@ def pack(app, document, out_dir, aliases=(), check=True,
     if unwritten:
         raise PackError(f"CopyDocument did not write {len(unwritten)} of "
                         f"{len(p['copies'])} file(s): {unwritten[:5]}")
+    _keep_the_loaded_namesakes(app, p["stood_in"], out_dir, progress)
 
     now = references(app, copy, aliases)
     # a reference CopyDocument left as stored still loads from the copy
     # when no form of it exists and its file sits beside the copy, where
-    # SolidWorks looks next; the open check below confirms it
-    # a stood-in namesake is mapped to the kept copy; if a stored form of
-    # it survives, SolidWorks still loads the one file of that name it
-    # finds first, and the open check confirms that is the copy
-    left_out = list(p["stood_in"]) + p["below_stood_in"]
+    # SolidWorks looks next; the open check below confirms it.  So does a
+    # stood-in namesake's stored path, by the kept file of its name in the
+    # folder (SolidWorks holds one document per name, as in the source).
+    left_out = list(p["stood_in"]) + p["stood_in_stored"]
+
+    def stood_in_here(r):
+        # files only a stood-in file refers to come up when the listing
+        # walks into that file; nothing the copy loads refers to them
+        return _known(r, p["below_stood_in"]) or (
+            _known(r, left_out) and os.path.exists(
+                os.path.join(out_dir, ntpath.basename(r))))
+
     outside = [r for r in now
                if not _inside(resolve(r, aliases, beside=[out_dir]) or r,
                               out_dir)
-               and not _known(r, p["missing"]) and not _known(r, left_out)
+               and not _known(r, p["missing"]) and not stood_in_here(r)
                and not is_embedded(r)]
     if outside:
         raise PackError(f"the copy still references {len(outside)} file(s) "
@@ -834,6 +874,48 @@ def pack(app, document, out_dir, aliases=(), check=True,
                      f"that opens the copy needs Toolbox: "
                      f"{report['toolbox'][:3]}")
     return report
+
+
+def _keep_the_loaded_namesakes(app, stood_in, out_dir, progress):
+    """Make sure each kept namesake is the file in ``out_dir``.
+
+    Stood-in files are left out of the map, but CopyDocument may still
+    reach one through a referrer and write it under the shared name.  A
+    part is copied byte for byte, so a part that matches a stood-in file
+    and not the kept one is replaced by the kept one.  An assembly's copy
+    has its references rewritten, so its bytes say nothing; its own
+    references (one level, by name) are compared instead, and a copy that
+    names a stood-in file's children rather than the kept one's is refused.
+    """
+    def names(doc):
+        return sorted(ntpath.basename(r).lower()
+                      for r in _dependencies(app, doc, False))
+
+    by_kept = {}
+    for gone, kept in stood_in.items():
+        by_kept.setdefault(kept, []).append(gone)
+    for kept, gone in by_kept.items():
+        dst = os.path.join(out_dir, ntpath.basename(kept))
+        if not os.path.exists(dst):
+            continue
+        if doc_type_for(kept) != SW_DOC_ASSEMBLY:
+            if filecmp.cmp(dst, kept, shallow=False):
+                continue
+            if any(filecmp.cmp(dst, g, shallow=False) for g in gone):
+                shutil.copy2(kept, dst)
+                progress(f"[pack] CopyDocument wrote a stood-in file as "
+                         f"{os.path.basename(dst)}; copied the loaded one, "
+                         f"{kept}, over it")
+            continue
+
+        mine = names(dst)
+        if mine == names(kept):
+            continue
+        wrong = [g for g in gone if names(g) == mine]
+        if wrong:
+            raise PackError(
+                f"CopyDocument wrote {wrong[0]} as {dst}, not {kept}, the "
+                f"one the open source loads")
 
 
 def _alias(text):

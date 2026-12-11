@@ -123,8 +123,10 @@ class FakeDoc:
         first = {}
 
         def walk(asm, parent):
-            for ref in self.app.refs.get(asm, ()):
+            for ref in self.app.kids(asm):
                 path = FakeApp.locate(ref, asm)
+                if self.app.report_stored and os.path.exists(path):
+                    path = ref if not os.path.exists(ref) else path
                 name = os.path.basename(path).lower()
                 if self.app.one_per_name and os.path.exists(path):
                     path = first.setdefault(name, path)
@@ -140,8 +142,13 @@ class FakeApp:
     """Stored references per document; CopyDocument rewrites them."""
 
     def __init__(self, refs, open_docs=(), unlisted=lambda ref: False,
-                 one_per_name=True):
+                 one_per_name=True, match="either", report_stored=False):
         self.refs = {k: list(v) for k, v in refs.items()}
+        # how CopyDocument finds a child in the map: by its stored path,
+        # by the path it opened it from, or either
+        self.match = match
+        # components report the stored path rather than the found one
+        self.report_stored = report_stored
         self.one_per_name = one_per_name
         self.open_docs = list(open_docs)
         self.copied = []
@@ -193,7 +200,7 @@ class FakeApp:
         first keeping only the first file of each NAME."""
         if not traverse:
             out = []
-            for ref in self.refs.get(doc, ()):
+            for ref in self.kids(doc):
                 if not self.unlisted(ref):
                     out += [os.path.basename(ref), ref]
             return out
@@ -201,7 +208,7 @@ class FakeApp:
         names = set()
 
         def walk(parent):
-            for ref in self.refs.get(parent, ()):
+            for ref in self.kids(parent):
                 name = os.path.basename(ref).lower()
                 if name in names or self.unlisted(ref):
                     continue
@@ -212,12 +219,42 @@ class FakeApp:
         walk(doc)
         return out
 
+    def kids(self, doc):
+        """``doc``'s stored references.  They live in the file, so a file
+        copied byte for byte carries its source's (file contents are
+        unique in these tests)."""
+        if doc in self.refs:
+            return self.refs[doc]
+        try:
+            with open(doc, "rb") as f:
+                data = f.read()
+        except OSError:
+            return ()
+        for path, kids in list(self.refs.items()):
+            try:
+                with open(path, "rb") as f:
+                    if f.read() == data:
+                        return kids
+            except OSError:
+                continue
+        return ()
+
     def CopyDocument(self, src, dst, old, new, option, rewrite=True):
         """Copy ``src`` and every child the map names, as SolidWorks does:
         one call on the top writes the whole tree.  A child is read from
-        its stored path or, failing that, beside its parent."""
+        its stored path or, failing that, beside its parent; ``match``
+        says whether the map names it by its stored path, by the path it
+        was read from, or either."""
         mapping = dict(zip(old, new))
         locate = self.locate
+
+        def key(ref, parent):
+            if self.match != "found" and ref in mapping:
+                return ref
+            at = locate(ref, parent)
+            if self.match != "stored" and at in mapping:
+                return at
+            return None
         todo = [(src, dst)]
         done = set()
         while todo:
@@ -229,10 +266,12 @@ class FakeApp:
             done.update((a, b))
             with open(a, "rb") as f, open(b, "wb") as g:
                 g.write(f.read())
-            kids = self.refs.get(a, ())
-            self.refs[b] = [mapping.get(r, r) if rewrite else r for r in kids]
-            todo += [(locate(r, a), mapping[r]) for r in kids
-                     if r in mapping]
+            kids = list(self.kids(a))
+            keys = [key(r, a) for r in kids]
+            self.refs[b] = [mapping[k] if rewrite and k else r
+                            for r, k in zip(kids, keys)]
+            todo += [(locate(r, a), mapping[k]) for r, k in zip(kids, keys)
+                     if k]
         self.copied.append(os.path.basename(src))
         return 0
 
@@ -464,7 +503,10 @@ def test_namesakes_follow_the_file_the_open_source_loads(two_units):
     assert report["below_stood_in"] == [paths["only_b"]]
     assert report["missing"] == []
     # every referrer points into the folder, and the copy opens clean
-    assert app.refs[str(out / "top.SLDASM")] == [str(out / "U.SLDASM")] * 2
+    # the referrer of the stood-in keeps its stored path, which SolidWorks
+    # meets after it holds the kept U.SLDASM, as in the source
+    assert app.refs[str(out / "top.SLDASM")] == [str(out / "U.SLDASM"),
+                                                 paths["ub"]]
     assert report["unresolved"] == [] and report["missing_components"] == 0
     assert any(f"{paths['ub']} is stood in for by {paths['ua']}" in line
                for line in lines)
@@ -482,8 +524,11 @@ def test_namesakes_no_component_loads_keep_the_first_by_path(tmp_path):
     assert p["unloaded_pick"] == ["C:\\r\\a\\plate.SLDPRT"]
     assert [c[0] for c in p["copies"]] == ["C:\\r\\a\\plate.SLDPRT",
                                            "C:\\r\\top.SLDASM"]
-    # both stored forms are mapped to the one copy
-    assert dict(zip(p["old"], p["new"]))["C:\\r\\z\\plate.SLDPRT"] == \
+    # the stood-in file stays out of the map, so CopyDocument cannot
+    # write it under the shared name
+    assert "C:\\r\\z\\plate.SLDPRT" not in p["old"]
+    assert p["stood_in_stored"] == ["C:\\r\\z\\plate.SLDPRT"]
+    assert dict(zip(p["old"], p["new"]))["C:\\r\\a\\plate.SLDPRT"] == \
         "C:\\out\\plate.SLDPRT"
 
 
@@ -645,3 +690,117 @@ def test_a_part_the_listing_leaves_out_below_a_sub_assembly(tmp_path,
     assert sorted(os.listdir(out)) == ["sub.SLDASM", "top.SLDASM",
                                        "x_b.sldprt"]
     assert app.refs[str(out / "top.SLDASM")] == [str(out / "sub.SLDASM")]
+
+
+def test_a_stood_in_part_written_by_copydocument_is_replaced(two_units,
+                                                             monkeypatch):
+    """CopyDocument wrote the stood-in part under the shared name (seen on
+    SolidWorks 2024 when the map named both); pack puts the kept one back."""
+    tmp_path, paths, refs = two_units
+    app = FakeApp(refs)
+    real = app.CopyDocument
+
+    def later_wins(src, dst, old, new, option):
+        code = real(src, dst, old, new, option)
+        target = os.path.join(os.path.dirname(dst), "U_3.SLDPRT")
+        with open(paths["pb"], "rb") as f, open(target, "wb") as g:
+            g.write(f.read())
+        return code
+
+    monkeypatch.setattr(app, "CopyDocument", later_wins)
+    lines = []
+    report = P.pack(app, paths["top"], str(tmp_path / "out"),
+                    progress=lines.append)
+    assert open(tmp_path / "out" / "U_3.SLDPRT").read() == "pa U_3.SLDPRT"
+    assert report["unresolved"] == []
+    assert any("wrote a stood-in file as U_3.SLDPRT" in line
+               for line in lines)
+
+
+def test_a_stood_in_assembly_written_by_copydocument_is_refused(
+        two_units, monkeypatch):
+    tmp_path, paths, refs = two_units
+    app = FakeApp(refs)
+    real = app.CopyDocument
+
+    def later_wins(src, dst, old, new, option):
+        code = real(src, dst, old, new, option)
+        target = os.path.join(os.path.dirname(dst), "U.SLDASM")
+        app.refs[target] = list(refs[paths["ub"]])
+        return code
+
+    monkeypatch.setattr(app, "CopyDocument", later_wins)
+    with pytest.raises(P.PackError, match="the one the open source loads"):
+        P.pack(app, paths["top"], str(tmp_path / "out"),
+               progress=lambda line: None)
+
+
+@pytest.fixture
+def other_drive(tmp_path, monkeypatch):
+    """The top sits under ``G:\\Shared drives``; it stores a sub-assembly
+    as ``E:\\共有ドライブ\\...`` (another PC's drive letter and folder name),
+    found beside it, and that sub-assembly stores a part as
+    ``G:\\共有ドライブ\\...``, found as ``G:\\Shared drives\\...``.  The
+    folder names carry literal backslashes, so ntpath reads them as
+    Windows paths on any OS."""
+    monkeypatch.setattr(P, "_bstr_array", list)
+    monkeypatch.setattr(P, "resolve_lightweight_components", lambda doc: 0)
+    here = tmp_path / "G:\\Shared drives\\Designs"
+    here.mkdir()
+    paths = {"top": here / "top.SLDASM", "thumb": here / "thumb_link0.SLDASM",
+             "key": here / "KEG2-15.sldprt"}
+    for key, f in paths.items():
+        f.write_text(f"{key} {f.name}")
+    paths = {k: str(v) for k, v in paths.items()}
+    thumb_stored = "E:\\共有ドライブ\\Designs\\thumb_link0.SLDASM"
+    key_stored = str(tmp_path / "G:\\共有ドライブ\\Designs") \
+        + "/KEG2-15.sldprt"
+    # the top uses the key too, so the copy writes it either way
+    refs = {paths["top"]: [thumb_stored, key_stored],
+            paths["thumb"]: [key_stored]}
+    return tmp_path, paths, refs, key_stored
+
+
+@pytest.mark.parametrize("match", ["stored", "found"])
+def test_a_sub_assembly_on_another_drive_is_rewritten(other_drive, match):
+    """Whether CopyDocument knows the sub-assembly by its stored path or
+    by the path it opened it from, the copy's references end up in the
+    folder."""
+    tmp_path, paths, refs, key_stored = other_drive
+    app = FakeApp(refs, match=match, report_stored=True)
+    out = tmp_path / "out"
+    report = P.pack(app, paths["top"], str(out), progress=lambda line: None)
+    assert sorted(os.listdir(out)) == ["KEG2-15.sldprt", "thumb_link0.SLDASM",
+                                       "top.SLDASM"]
+    assert app.refs[str(out / "top.SLDASM")] == [
+        str(out / "thumb_link0.SLDASM"), str(out / "KEG2-15.sldprt")]
+    assert app.refs[str(out / "thumb_link0.SLDASM")] == [
+        str(out / "KEG2-15.sldprt")]
+    assert report["missing"] == [] and report["unresolved"] == []
+
+
+def test_a_sub_assembly_the_copy_left_out_gets_its_own_copy(other_drive,
+                                                            monkeypatch):
+    """A byte copy of an assembly would keep ``G:\\共有ドライブ\\...``,
+    which loads the original through its ``Shared drives`` form; it is
+    copied with CopyDocument on its own instead, which rewrites it."""
+    tmp_path, paths, refs, key_stored = other_drive
+    app = FakeApp(refs)
+    real = app.CopyDocument
+    calls = []
+
+    def skips_the_sub_assembly(src, dst, old, new, option):
+        calls.append(os.path.basename(src))
+        if len(calls) == 1:
+            keep = [(o, n) for o, n in zip(old, new)
+                    if not n.endswith("thumb_link0.SLDASM")]
+            old, new = [o for o, _ in keep], [n for _, n in keep]
+        return real(src, dst, old, new, option)
+
+    monkeypatch.setattr(app, "CopyDocument", skips_the_sub_assembly)
+    out = tmp_path / "out"
+    report = P.pack(app, paths["top"], str(out), progress=lambda line: None)
+    assert calls == ["top.SLDASM", "thumb_link0.SLDASM"]
+    assert app.refs[str(out / "thumb_link0.SLDASM")] == [
+        str(out / "KEG2-15.sldprt")]
+    assert report["unresolved"] == []

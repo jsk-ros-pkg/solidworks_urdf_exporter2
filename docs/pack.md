@@ -111,9 +111,14 @@ Two *different* files with the same name in different folders cannot both go
 into one flat folder. SolidWorks has the same limit: it holds one open document
 per file name, so when an assembly refers to both, every component of that
 name loads the same one of them. `sw2robot-pack` copies that one, the file the
-open source actually loads, and points every reference to either file at the
-copy. The packed robot is then what the designer sees in SolidWorks. The other
-file is reported, not copied:
+open source actually loads. The other file is left out of the copy map, so a
+reference to it keeps its stored path, and SolidWorks finds the kept file of
+that name in the folder, as it does in the source. (Given both paths for one
+target, `CopyDocument` wrote the left-out file for 2 of 4 parts of a robot.)
+After the copy, a kept part that matches the left-out file byte for byte is
+replaced by the kept one, and a kept assembly whose own references match the
+left-out one's instead is refused. The packed robot is then what the designer
+sees in SolidWorks. The other file is reported, not copied:
 
 ```text
 [pack] warning: G:\...\tail\unit\U.SLDASM is stood in for by G:\...\body\unit\U.SLDASM (the open source loads that one for every component of the name)
@@ -130,7 +135,11 @@ one name, `sw2robot-pack` stops with `different files share a name`.
 SolidWorks looks for a reference at its stored path, then in the folder of the
 document that refers to it. `sw2robot-pack` does the same: a reference whose
 stored path does not exist is copied from beside the assembly that refers to
-it, and reported:
+it, and reported. The copy map names such a file by where it is now as well as
+by its stored path, since the referencing assembly may store it under another
+drive letter or Drive folder name. An assembly that `CopyDocument` still leaves
+out is copied with a `CopyDocument` call of its own, which rewrites its
+references; a byte copy would keep paths to the originals.
 
 ```text
 [pack] 1 reference(s) are not at their stored path but beside the document that references them, where SolidWorks looks next: [...]
