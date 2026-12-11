@@ -1,16 +1,15 @@
-// Usage: node verify_obj_export.mjs <editor-url> [before|after]
-// 'before' captures the defaults before asserting that OBJ is available.
-// 'after' (default) captures the OBJ selection. SHOT_DIR overrides the temp directory.
+// Usage: node verify_obj_export.mjs <editor-url>
+// Checks the export panel's DAE/STL defaults, its OBJ choices, and that an
+// OBJ/OBJ ROS 2 export downloads a ZIP.  Set SHOT_DIR to also save a
+// screenshot of the export panel there; without it nothing is written.
 import assert from 'node:assert/strict';
 import { mkdir } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import puppeteer from 'puppeteer-core';
 
 const base = process.argv[2];
-const phase = process.argv[3] ?? 'after';
-const shotDir = process.env.SHOT_DIR || tmpdir();
-await mkdir(shotDir, { recursive: true });
+const shotDir = process.env.SHOT_DIR;
+if (shotDir) await mkdir(shotDir, { recursive: true });
 const browser = await puppeteer.launch({
   executablePath: process.env.CHROME_PATH,
   headless: true,
@@ -28,13 +27,12 @@ try {
     return { current: select.value, choices: [...select.options].map(option => option.value) };
   }));
   assert.deepEqual(formats.map(f => f.current), ['dae', 'stl']);
-  if (phase === 'before') {
-    await (await page.$('#exportbox')).screenshot({ path: join(shotDir, 'obj-options-before.png') });
-  }
   assert.ok(formats.every(f => f.choices.includes('obj')), 'Both menus must offer OBJ');
   await page.select('#expvisfmt', 'obj');
   await page.select('#expcolfmt', 'obj');
-  await (await page.$('#exportbox')).screenshot({ path: join(shotDir, 'obj-options-after.png') });
+  if (shotDir) {
+    await (await page.$('#exportbox')).screenshot({ path: join(shotDir, 'obj-export-options.png') });
+  }
 
   const start = page.waitForRequest(request => {
     const url = new URL(request.url());

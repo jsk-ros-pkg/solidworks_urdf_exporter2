@@ -24,6 +24,7 @@
         "examples/jsm/controls/TransformControls.js",
         "examples/jsm/loaders/ColladaLoader.js",
         "examples/jsm/loaders/GLTFLoader.js",
+        "examples/jsm/loaders/MTLLoader.js",
         "examples/jsm/loaders/OBJLoader.js",
         "examples/jsm/loaders/STLLoader.js",
         "examples/jsm/loaders/TGALoader.js",

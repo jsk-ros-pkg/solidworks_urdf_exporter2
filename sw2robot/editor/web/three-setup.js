@@ -6,7 +6,7 @@
 // The packages resolve through index.html's importmap to ./vendor/, which the
 // package build fills from the npm tarballs pinned in vendor.json.  There is
 // deliberately no CDN fallback: missing files are an install error to report.
-export let THREE, GLTFLoader, STLLoader, ColladaLoader, OBJLoader, mergeGeometries,
+export let THREE, GLTFLoader, STLLoader, ColladaLoader, OBJLoader, MTLLoader, mergeGeometries,
     TransformControls;
 try {
   THREE = await import('three');
@@ -15,6 +15,7 @@ try {
   ({ ColladaLoader } =
       await import('three/examples/jsm/loaders/ColladaLoader.js'));
   ({ OBJLoader } = await import('three/examples/jsm/loaders/OBJLoader.js'));
+  ({ MTLLoader } = await import('three/examples/jsm/loaders/MTLLoader.js'));
   ({ mergeGeometries } =
       await import('three/examples/jsm/utils/BufferGeometryUtils.js'));
   ({ TransformControls } =

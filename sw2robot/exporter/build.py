@@ -1,6 +1,6 @@
 """CLI: build URDF from a cached graph.json (fast, no SolidWorks).
 
-    uv run python -m sw2robot.exporter.build <pkg_dir> [--config c.yaml] [--base S] [--exclude a,b] [--ros-pkg] [--ros2] [--mujoco] [--variant NAME]
+    uv run python -m sw2robot.exporter.build <pkg_dir> [--config c.yaml] [--base S] [--exclude a,b] [--ros-pkg] [--ros2] [--visual-format F] [--collision-format F] [--mujoco] [--variant NAME]
 """
 from __future__ import annotations
 
@@ -73,7 +73,7 @@ def main():
                          "links): writes urdf/<robot>_<NAME>.urdf, and the "
                          "requested packages from it")
     args = ap.parse_args()
-    visual_format, collision_format = _ros_mesh_formats(ap, args)
+    visual_format, collision_format = _ros_mesh_formats(args)
     exclude = [x.strip() for x in args.exclude.split(",")] if args.exclude else None
     build(args.pkg_dir, config_path=args.config, base_hint=args.base,
           exclude=exclude, ros_pkg=args.ros_pkg or args.ros2,

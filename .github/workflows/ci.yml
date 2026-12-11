@@ -476,6 +476,7 @@ jobs:
           node verify_shiftclick.mjs http://localhost:8090
           node verify_bulk_types.mjs http://localhost:8090
           node verify_obj_export.mjs http://localhost:8090
+          node verify_obj_materials.mjs http://localhost:8090
           # LAST on purpose: proving the bare 'f' shortcut still works POSTs
           # /api/set_axis, which edits the served URDF.  The script flips back
           # when the count is odd, but keeping it after the others means no
