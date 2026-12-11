@@ -884,6 +884,9 @@ class Component:
     # part is not real, so there is no honest mass to keep.
     # (config `frame_only:` / the editor's per-link checkbox)
     frame_only: bool = False
+    # a hidden part kept (frame-only) only because visible parts hang on it
+    # -- see _hidden_anchors; a config row never asked for it
+    hidden_support: bool = False
     # a ``name`` for this link's <collision> elements: set on the parts of a
     # build variant's link, so each folded collision still says which part it
     # came from (a Gazebo contact sensor on that part selects them by it)
@@ -5166,6 +5169,11 @@ def _unlisted_riders(comps, adjacency, base, parent_of, edge_info):
     the shaft's axis too and must not turn with it, and the parts of a servo
     modelled as a sub-assembly carry the chain through their own mates.
 
+    A hidden part kept only to hold visible parts (see
+    :func:`_hidden_anchors`) that nothing above reaches rides the parts it
+    is mated to, bearings included, when every one of them rides a
+    configured movable joint (see :func:`_supports_ride_their_parts`).
+
     Parameters
     ----------
     comps : list of Component
@@ -5215,19 +5223,89 @@ def _unlisted_riders(comps, adjacency, base, parent_of, edge_info):
                 queue.append(m)
 
     walk([base.name])
+    # a hidden support no row names waits until the rest is placed
+    supports = {c.name for c in comps
+                if c.hidden_support and c.name != base.name
+                and c.name not in parent_of and c.name not in kids}
+
+    def from_roots(roots):
+        for root in sorted(roots):
+            if root not in seen:
+                seen.add(root)
+                rides[root] = False
+                walk([root])
+
     # a configured joint whose parent the base does not reach still carries
     # what its child holds
-    for root in sorted(n for n in names
-                       if n != base.name and n not in parent_of):
-        if root not in seen:
-            seen.add(root)
-            rides[root] = False
-            walk([root])
+    from_roots(n for n in names if n != base.name and n not in parent_of
+               and n not in supports)
+    _supports_ride_their_parts(comps, adjacency, supports, seen, rides,
+                               found, walk)
+    from_roots(supports)
     # a pin rides its hinge's parent side
     for n, parent in sorted(pins.items()):
         if rides.get(parent):
             found[n] = parent
     return found
+
+
+def _supports_ride_their_parts(comps, adjacency, supports, seen, rides,
+                               found, walk):
+    """Hang hidden supports on the moving parts they hold.
+
+    A hidden part is kept as a frame only because visible parts hang on it
+    (:func:`_hidden_anchors`), so a config written before it was kept has
+    no row for it, and the parts it holds often turn on it -- a bearing on
+    a hidden axle -- so no rigid bond reaches it.  Fixed to the base, a
+    support of parts deep in a moving chain turns their mates into loop
+    closures across the whole chain, and becomes the part of its
+    sub-assembly closest to the base, which a frame drawn in the
+    sub-assembly then lands on.  It has no geometry of its own to stay
+    put with, so it rides the part it is mated to (the nearest one, by
+    origin), but only when every part it is mated to rides a configured
+    movable joint: one part on the base side keeps it on the base.  A
+    support whose parts are other supports waits for them.
+
+    Parameters
+    ----------
+    comps : list of Component
+        All components.
+    adjacency : dict
+        ``frozenset((a, b))`` -> adjacency record.
+    supports : set of str
+        Hidden supports no row names.
+    seen, rides, found : set, dict, dict
+        :func:`_unlisted_riders`' walk state: placed parts, whether each
+        rides a movable joint, and unlisted part -> new parent (updated).
+    walk : callable
+        :func:`_unlisted_riders`' walk, to carry what a support holds.
+    """
+    by_name = {c.name: c for c in comps}
+    mated = {}
+    for key, rec in adjacency.items():
+        if len(key) != 2 or not key & supports or not key <= by_name.keys():
+            continue
+        if not rec.get("fastener") and all(
+                t in _ORIENTATION_ONLY_MATES or t in _COUPLING_MATES
+                for t in rec.get("types") or []):
+            continue
+        a, b = sorted(key)
+        mated.setdefault(a, set()).add(b)
+        mated.setdefault(b, set()).add(a)
+    changed = True
+    while changed:
+        changed = False
+        for n in sorted(supports - seen):
+            others = mated.get(n)
+            if not others or not all(rides.get(m) for m in others):
+                continue
+            at = by_name[n].world[:3, 3]
+            found[n] = min(others, key=lambda m: (float(np.linalg.norm(
+                by_name[m].world[:3, 3] - at)), m))
+            seen.add(n)
+            rides[n] = True
+            walk([n])
+            changed = True
 
 
 _VALID_UP_AXES = ("y", "z")
@@ -6916,6 +6994,7 @@ def from_graph(graph, exclude=None, expand=None, no_expand=None,
             mass_target=getattr(cs, "mass_target", None),
             mass_only=getattr(cs, "mass_only", False),
             frame_only=cs.name in anchors,
+            hidden_support=cs.name in anchors,
             configuration=getattr(cs, "configuration", None)))
     names = {c.name for c in comps}
     adjacency = {}
@@ -7361,6 +7440,7 @@ def _expand_one(inst, sub, comps, adjacency, ground, deep=None, hidden=None,
             mass_inherited_from=getattr(cs, "mass_inherited_from", None),
             mass_target=getattr(cs, "mass_target", None),
             frame_only=cs.name in anchors,
+            hidden_support=cs.name in anchors,
             sub_anchor=bool(cs.fixed) or cs.name in sub.ground))
         if children[-1].sub_anchor:
             children[-1].frame_anchor_of = (inst.name,) + (
