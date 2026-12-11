@@ -629,7 +629,9 @@ def test_ros2_package_runs_in_gz_sim(tmp_path):
 def test_gz_sim_all_fixed_has_no_control_system(tmp_path):
     from xml.etree import ElementTree as ET
 
-    from sw2robot.exporter.ros_export import build_ros_description
+    import yaml
+
+    from sw2robot.exporter.ros_export import GZ_SENSORS_SIDECAR, build_ros_description
 
     pkg_dir = _make_joint_kinds_pkg(tmp_path)
     path = tmp_path / "urdf" / "jk.urdf"
@@ -640,13 +642,29 @@ def test_gz_sim_all_fixed_has_no_control_system(tmp_path):
             if element.tag not in {"parent", "child", "origin"}:
                 joint.remove(element)
     robot.write(path, encoding="utf-8")
+    (tmp_path / GZ_SENSORS_SIDECAR).write_text(yaml.safe_dump([
+        {"name": "base_imu", "type": "imu", "link": "base_link"},
+    ]), encoding="utf-8")
 
     files = dict(build_ros_description(pkg_dir, "jk", ros_version=2))
     launch = files["jk_description/launch/gz_sim.launch.py"].decode()
     assert "CONTROLLERS = []" in launch
     control = ET.fromstring(files["jk_description/urdf/jk_description.ros2_control.xacro"])
-    assert control.find(".//ros2_control") is None
-    assert control.find(".//gazebo/plugin") is None
+    ns = {"xacro": "http://ros.org/wiki/xacro"}
+    macro = control.find("xacro:macro", ns)
+    gazebo = macro.find("xacro:if", ns)
+    hardware = macro.find("xacro:unless", ns)
+    assert macro.find("ros2_control") is None
+    assert [plugin.get("filename") for plugin in gazebo.findall("gazebo/plugin")] == [
+        "gz-sim-imu-system",
+    ]
+    sensor = gazebo.find("gazebo/sensor")
+    assert sensor.get("name") == "base_imu"
+    assert sensor.findtext("gz_frame_id") == "${prefix}base_link"
+    assert hardware.get("value") == gazebo.get("value")
+    assert hardware.find("ros2_control") is not None
+    bridge = yaml.safe_load(files["jk_description/config/ros_gz_bridge.yaml"])
+    assert [entry["ros_topic_name"] for entry in bridge] == ["/clock", "/base_imu"]
 
 
 def test_gz_sensors_from_the_joint_config_reach_gazebo_and_ros(tmp_path):

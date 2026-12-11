@@ -422,8 +422,11 @@ def _ros2_control_files(urdf_text, root, pkg, urdf_stem, looped=False,
     ET.indent(ros2_control, space="  ", level=2)
     gazebo = gz_ros2_control_xacro_conditional(gazebo)
     if not has_movable_joints:
-        # There are no hardware interfaces for Gazebo's controller manager.
-        # Keep the conditional itself for Gazebo sensors.
+        # Keep the existing mock and real hardware entry points. Gazebo needs
+        # no controller manager for a fixed model, but may still have sensors.
+        hardware_only = ET.Element("xacro:unless", value=gazebo.attrib["value"])
+        hardware_only.append(ros2_control)
+        ros2_control = hardware_only
         del gazebo[:]
     # sensors only exist in Gazebo, so they sit in the same conditional
     gazebo.extend(_gz_sensor_elements(urdf_text, gz_sensors, gz_placements)
@@ -461,8 +464,7 @@ def _ros2_control_files(urdf_text, root, pkg, urdf_stem, looped=False,
         (f"{pkg}/urdf/{urdf_stem}.ros2_control.xacro",
          ROS2_CONTROL_XACRO.format(
              macro=macro,
-             ros2_control=ET.tostring(ros2_control, encoding="unicode")
-             if has_movable_joints else "",
+             ros2_control=ET.tostring(ros2_control, encoding="unicode"),
              gazebo=ET.tostring(gazebo, encoding="unicode"))
          .encode("utf-8")),
         (f"{pkg}/urdf/{urdf_stem}_control.urdf.xacro",

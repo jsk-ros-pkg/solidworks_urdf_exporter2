@@ -9,11 +9,12 @@ import yaml
 
 
 def main(workspace):
+    workspace.mkdir(parents=True)
     example = Path(__file__).resolve().parents[2] / "examples" / "hook_robot"
     for variant in ("fixed", "movable"):
         name = f"hook_{variant}"
         source = workspace / "fixtures" / name
-        shutil.copytree(example, source, dirs_exist_ok=True)
+        shutil.copytree(example, source)
         config = source / "hook_robot.joints.yaml"
         if variant == "fixed":
             data = yaml.safe_load(config.read_text(encoding="utf-8"))

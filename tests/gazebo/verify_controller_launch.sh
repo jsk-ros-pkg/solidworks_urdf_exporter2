@@ -12,6 +12,12 @@ export ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
 export RCUTILS_COLORIZED_OUTPUT=0
 export ROS_LOG_DIR="$PWD/evidence/ros"
 
+fixed_share=$(ros2 pkg prefix --share hook_fixed_description)
+fixed_xacro="$fixed_share/urdf/hook_fixed_description_control.urdf.xacro"
+xacro "$fixed_xacro" > evidence/fixed-mock.urdf
+xacro "$fixed_xacro" plugin:=gz_ros2_control/GazeboSimSystem > evidence/fixed-gazebo.urdf
+grep -q '<ros2_control ' evidence/fixed-mock.urdf
+
 verify_launch() (
     set -e
     variant=$1
@@ -29,6 +35,12 @@ verify_launch() (
     }
     trap stop_launch EXIT
 
+    for attempt in {1..30}; do
+        grep -Fq "$pkg spawned in Gazebo" "$log" && break
+        kill -0 "$launch_pid"
+        sleep 1
+    done
+    grep -Fq "$pkg spawned in Gazebo" "$log"
     for attempt in {1..20}; do
         timeout 3s gz model --list > "evidence/$variant-models.txt" 2>&1 || true
         if grep -Fq "$pkg" "evidence/$variant-models.txt"; then
@@ -75,4 +87,8 @@ verify_launch() (
 )
 
 verify_launch fixed 95
+if grep -Eq '<ros2_control |gz_ros2_control' evidence/fixed-gazebo.urdf; then
+    echo "Control stack found in the all-fixed Gazebo URDF" >&2
+    exit 1
+fi
 verify_launch movable 96
