@@ -173,6 +173,35 @@ def test_issue_483_generated_joint_edit_is_refused_unsaved(quadruped, path,
                                                      1))) != 1
 
 
+def test_issue_483_generated_joint_flip_is_refused_unsaved(quadruped):
+    """A flip of a joint ``mirror_limbs:`` generates is refused with the
+    same 409 and reason as its range edit, not answered as a server error,
+    and nothing is written -- not even the flip of a joint with a row sent
+    alongside it."""
+    from sw2robot.exporter.export import build
+
+    base, pkg = quadruped
+    yml = pkg / QYAML
+    yml.write_text(yml.read_text(encoding="utf-8") + MIRRORED,
+                   encoding="utf-8")
+    build(str(pkg), config_path=str(yml), check_geometry=False)
+    query = urllib.parse.quote(str(pkg))
+    with urllib.request.urlopen(f"{base}/api/open?path={query}") as r:
+        assert json.loads(r.read())["mode"] == "cad"
+    urdf = pkg / "urdf" / "quadruped.urdf"
+    text, served = yml.read_bytes(), urdf.read_bytes()
+
+    for joints in (["left_thigh_2__shin_2"],
+                   ["front_right_knee", "left_thigh_2__shin_2"]):
+        code, resp = _post_json(base, "/api/set_axis", {"joints": joints})
+        assert code == 409, resp
+        assert resp["error"] == (
+            "'left_thigh_2__shin_2' has no joints.yaml entry (child "
+            "'left_shin_2'), so its flip could not be saved")
+        assert yml.read_bytes() == text
+        assert urdf.read_bytes() == served
+
+
 # Regression: #484
 def test_issue_484_soft_limits_without_k_velocity_are_refused(quadruped):
     """Soft limits with k_velocity blank make a <safety_controller> urdfdom

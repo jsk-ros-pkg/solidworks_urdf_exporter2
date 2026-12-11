@@ -6272,6 +6272,15 @@ def _edge_rec(e):
             "force_fixed": bool(getattr(e, "force_fixed", False))}
 
 
+def _lock_record():
+    """Adjacency record of a synthetic LOCK between two parts.  It carries a
+    mate record, not just a type string, so the global twist solve sees its
+    rows."""
+    return {"types": ["LOCK"], "axis": None,
+            "mates": [{"type": "LOCK", "etypes": [], "points": [],
+                       "dirs": [], "radii": [], "owners": []}]}
+
+
 def _excluded(name, link_name, exclude):
     """True if an ``exclude`` entry matches a component's SolidWorks ``name`` OR
     its (sanitised) URDF ``link_name``.  The editor's Delete may send either form
@@ -6703,12 +6712,16 @@ def _hidden_anchors(graph, names, hidden, use_limit_joints, *, strict=False,
     one, as links without geometry.  Parts that only move on a hidden part do
     not hold it.
 
-    One case needs nothing: when no visible part is fixed or grounded and the
-    visible parts form one group that the chain holds rigidly (every edge on
-    it classifies fixed, the way the build classifies it -- strict mode
-    inside sub-assemblies, fastener welding, bearing evidence), that group
-    simply becomes the root.  Every other hidden part is dropped, so
-    assemblies with many hidden parts do not gain empty links.
+    A chain that holds the group rigidly (every edge on it, from the last
+    visible part of the group on, classifies fixed, the way the build
+    classifies it -- strict mode inside sub-assemblies, fastener welding,
+    bearing evidence) carries nothing the group's own part could not: that
+    part is locked to the fixed part at the chain's end instead, so it keeps
+    its pose and frame without the empty links in between.  Only the fixed
+    part itself is kept when it is hidden.  And when no visible part is fixed
+    or grounded and the visible parts form one group that the chain holds
+    rigidly, that group simply becomes the root.  Every other hidden part is
+    dropped, so assemblies with many hidden parts do not gain empty links.
 
     Parameters
     ----------
@@ -6735,13 +6748,17 @@ def _hidden_anchors(graph, names, hidden, use_limit_joints, *, strict=False,
 
     Returns
     -------
-    set of str
+    anchors : set of str
         Hidden part names to keep as frame-only links.  At a level with no
         fixed or grounded part nothing holds anything, and none is kept.
+    locks : set of frozenset
+        Pairs ``{visible part, fixed part}`` a rigid hidden chain held
+        together; the caller adds a LOCK edge for each (see
+        :func:`_lock_record`).
     """
     hidden = hidden & names
     if not hidden:
-        return set()
+        return set(), set()
 
     visible = names - hidden
     held = (set(graph.ground)
@@ -6800,6 +6817,7 @@ def _hidden_anchors(graph, names, hidden, use_limit_joints, *, strict=False,
         return seen
 
     anchors = set()
+    locks = set()
     changed = True
     while changed:
         changed = False
@@ -6810,15 +6828,27 @@ def _hidden_anchors(graph, names, hidden, use_limit_joints, *, strict=False,
             chain = _path_to_held(v, names, neighbors, held)
             if chain is None:
                 continue
-            if (not visible & held and group(v, shown) >= visible
+            members = group(v, shown)
+            if (not visible & held and members >= visible
                     and rigid(chain)):
                 continue                  # the visible parts become the root
+            entry = max(i for i, n in enumerate(chain) if n in members)
+            if rigid(chain[entry:]):
+                # the group sits rigidly on the fixed part: lock it there
+                # rather than keep the empty links in between
+                end = chain[-1]
+                locks.add(frozenset((chain[entry], end)))
+                link(chain[entry], end)
+                if end in hidden:
+                    anchors.add(end)
+                changed = True
+                break
             new = {n for n in chain if n in hidden} - anchors
             if new:
                 anchors |= new
                 changed = True
                 break
-    return anchors
+    return anchors, locks
 
 
 def from_graph(graph, exclude=None, expand=None, no_expand=None,
@@ -6841,9 +6871,9 @@ def from_graph(graph, exclude=None, expand=None, no_expand=None,
                 if not _excluded(cs.name, cs.link_name, exclude)]
     names = {cs.name for cs in included}
     hidden = names.intersection(getattr(graph, "hidden", None) or [])
-    anchors = _hidden_anchors(graph, names, hidden, use_limit_joints,
-                              fasteners=fasteners,
-                              weld_fasteners=weld_fasteners)
+    anchors, locks = _hidden_anchors(graph, names, hidden, use_limit_joints,
+                                     fasteners=fasteners,
+                                     weld_fasteners=weld_fasteners)
     if hidden:
         print(f"      excluding {len(hidden - anchors)} hidden top-level components, "
               f"keeping {len(anchors)} as frame-only joint anchors")
@@ -6871,6 +6901,8 @@ def from_graph(graph, exclude=None, expand=None, no_expand=None,
         if e.a not in names or e.b not in names:
             continue
         adjacency[frozenset((e.a, e.b))] = _edge_rec(e)
+    for pair in locks:
+        adjacency.setdefault(pair, _lock_record())
     ground = {g for g in graph.ground if g in names}
     _snap_unsolved_mates(comps, adjacency, pkg_dir=pkg_dir)
     limit_specs = []
@@ -7265,7 +7297,7 @@ def _expand_one(inst, sub, comps, adjacency, ground, deep=None, hidden=None,
     hidden = hidden or set()
     names = {cs.name for cs in sub.components}
     local_hidden = {name for name in names if f"{inst.name}/{name}" in hidden}
-    anchors = _hidden_anchors(
+    anchors, locks = _hidden_anchors(
         sub, names, local_hidden, use_limit_joints, strict=True,
         min_radius=min_radius, hardware=hardware, fasteners=fasteners,
         turning=turning, weld_fasteners=weld_fasteners)
@@ -7396,10 +7428,11 @@ def _expand_one(inst, sub, comps, adjacency, ground, deep=None, hidden=None,
     grounded = [name_map[g] for g in sub.ground if g in name_map]
     for i in range(1, len(grounded)):
         key = frozenset((grounded[0], grounded[i]))
-        adjacency.setdefault(key, {
-            "types": ["LOCK"], "axis": None,
-            "mates": [{"type": "LOCK", "etypes": [], "points": [],
-                       "dirs": [], "radii": [], "owners": []}]})
+        adjacency.setdefault(key, _lock_record())
+    # a part a rigid hidden chain held on a fixed part (see _hidden_anchors)
+    for pair in locks:
+        adjacency.setdefault(frozenset(name_map[n] for n in pair),
+                             _lock_record())
 
     def child_of_owner(owner):
         # inst.name itself may contain '/' once expansion nests, so match
