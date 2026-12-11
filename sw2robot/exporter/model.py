@@ -53,7 +53,7 @@ from .sw2urdf_import import (
     reconstruct_sw2urdf_config_geometric,
 )
 from .sw2urdf_import._common import _axis_line
-from .swcom import as_iface, safe_call, safe_prop
+from .swcom import as_iface, raise_if_dead, safe_call, safe_prop
 
 MATE_TYPES = {0: "COINCIDENT", 1: "CONCENTRIC", 2: "PERPENDICULAR",
               3: "PARALLEL", 4: "TANGENT", 5: "DISTANCE", 6: "ANGLE",
@@ -1787,8 +1787,8 @@ def extract_components(doc, exclude=None, progress=None,
                 # the shared doc happens to show
                 _show_config(md, config)
                 props = _read_part_props(md, is_assembly=is_asm)
-        except Exception:
-            pass
+        except Exception as e:
+            raise_if_dead(e, "reading mass properties", path)
         # Walking a part's feature tree is by far the most expensive thing in an
         # extraction: measured 121 s of a 410 s run on a 62-part assembly (4514
         # features, ~1.25 s per FeatureManager.GetFeatures plus ~10 ms per
@@ -1807,6 +1807,7 @@ def extract_components(doc, exclude=None, progress=None,
                 try:
                     frames = extract_coordinate_systems(md)
                 except Exception as e:
+                    raise_if_dead(e, "reading coordinate systems", path)
                     print(f"      WARN: coordinate systems of "
                           f"{os.path.basename(path)} could not be read: {e!r}")
                     frames = []
@@ -6315,6 +6316,7 @@ def extract_subgraphs(doc, comps, sw=None, progress=None,
                 md = sw.open_copy(path)
                 opened_docs.append(md)
             except Exception as e:
+                raise_if_dead(e, "opening a sub-assembly", path)
                 print(f"      WARN: cannot open sub-assembly "
                       f"{os.path.basename(path)}: {e!r}")
                 continue
@@ -6332,6 +6334,7 @@ def extract_subgraphs(doc, comps, sw=None, progress=None,
                 as_iface(md, "IModelDoc2").ShowConfiguration2(cfg)
                 out_cfg[path] = cfg
             except Exception as e:
+                raise_if_dead(e, f"switching to configuration {cfg!r}", path)
                 print(f"      WARN: could not switch "
                       f"{os.path.basename(path)} to configuration "
                       f"{cfg!r}: {e!r}")

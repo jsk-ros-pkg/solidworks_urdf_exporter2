@@ -564,6 +564,106 @@ class SolidWorksUnavailable(RuntimeError):
     restored."""
 
 
+# HRESULTs a COM call returns once the SolidWorks process behind the proxy is
+# gone (crashed, killed, or exited).  None of them is something one part did:
+# after any of them EVERY later call fails the same way, so a per-part
+# "log it and carry on" turns a dead SolidWorks into an extract that writes an
+# empty package and exits 0.
+RPC_E_DISCONNECTED = -2147417848          # 0x80010108 object disconnected
+RPC_E_SERVERFAULT = -2147417851           # 0x80010105 server threw
+RPC_S_SERVER_UNAVAILABLE = -2147023174    # 0x800706BA RPC server unavailable
+RPC_S_CALL_FAILED = -2147023170           # 0x800706BE remote procedure call failed
+DEAD_COM_HRESULTS = frozenset((RPC_E_DISCONNECTED, RPC_E_SERVERFAULT,
+                               RPC_S_SERVER_UNAVAILABLE, RPC_S_CALL_FAILED))
+
+
+def com_hresult(exc):
+    """The HRESULT a ``pywintypes.com_error`` carries, or None.
+
+    pywin32 exposes it as ``exc.hresult`` and as ``exc.args[0]``; either is
+    read, so a stand-in exception with the same shape works on any OS."""
+    hr = getattr(exc, "hresult", None)
+    if hr is None:
+        args = getattr(exc, "args", ())
+        hr = args[0] if args else None
+    return hr if isinstance(hr, int) else None
+
+
+def is_dead_com_error(exc):
+    """Whether ``exc`` means the SolidWorks process is gone, not that one call
+    on one document failed (see :data:`DEAD_COM_HRESULTS`)."""
+    if isinstance(exc, SolidWorksDied):
+        return True
+    return com_hresult(exc) in DEAD_COM_HRESULTS
+
+
+class SolidWorksDied(SolidWorksUnavailable):
+    """SolidWorks stopped answering in the middle of a job: its process exited
+    or COM reports it disconnected.  Nothing read after that point is real, so
+    the job stops instead of writing what it has."""
+
+    def __init__(self, step, part=None, cause=None):
+        self.step = step
+        self.part = part
+        where = f"{step} of {part}" if part else step
+        msg = (f"SolidWorks stopped responding during {where}"
+               + (f" ({cause!r})" if cause is not None else "")
+               + "; the extract was stopped because nothing read after this "
+               "point would be real.  Restart SolidWorks and run the extract "
+               "again.")
+        super().__init__(msg)
+
+
+def raise_if_dead(exc, step, part=None):
+    """Re-raise ``exc`` as :class:`SolidWorksDied` when it means SolidWorks is
+    gone; return quietly otherwise, so the caller's ordinary per-part handling
+    (log and skip) goes on.
+
+    Parameters
+    ----------
+    exc : BaseException
+        The exception a per-item ``except`` caught.
+    step : str
+        What was being done, for the message (``"mirror check"``).
+    part : str or None
+        The part or file it was being done to.
+    """
+    if isinstance(exc, SolidWorksDied):
+        raise exc
+    if is_dead_com_error(exc):
+        name = os.path.basename(str(part)) if part else None
+        raise SolidWorksDied(step, name, exc) from exc
+
+
+def ensure_alive(sw, step):
+    """Raise :class:`SolidWorksDied` if the SolidWorks behind ``sw`` is gone.
+
+    A checkpoint between extract stages.  Most per-part reads go through
+    :func:`safe_call` / :func:`safe_prop`, which turn ANY failure into None, so
+    a SolidWorks that died inside one of them leaves no exception behind --
+    only parts that look empty.  This asks two things directly: whether the
+    process ``sw`` was started or pinned to is still listed, and whether the
+    application answers ``Visible``.
+
+    Parameters
+    ----------
+    sw : SolidWorks
+        The session the extract runs in.
+    step : str
+        The stage just finished, for the message.
+    """
+    pid = getattr(sw, "_dedicated_pid", None) or getattr(sw, "_pid", None)
+    if pid is not None:
+        running = sldworks_pids()
+        if running is not None and pid not in running:
+            raise SolidWorksDied(step, cause=RuntimeError(
+                f"SLDWORKS.exe pid {pid} is no longer running"))
+    try:
+        _ = sw.app.Visible      # the COM round trip is the probe
+    except Exception as e:
+        raise_if_dead(e, step)
+
+
 class NamesakeOpenError(RuntimeError):
     """The session already holds a file NAMED like one this assembly uses, but
     from another folder.  SolidWorks keeps one document per file name and
@@ -754,6 +854,7 @@ class SolidWorks:
                       "could not generate the typelib wrapper (frozen build "
                       "with no writable gen_py?)")
         pid = _com_pid(self.app)
+        self._pid = pid
         self._shared = not _owns_new_process(pid, before)
         if self._shared:
             # someone else's SolidWorks: work in it like an attached session --

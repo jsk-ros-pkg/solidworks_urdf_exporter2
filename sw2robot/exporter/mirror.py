@@ -49,6 +49,7 @@ from .swcom import (
     as_iface,
     doc_type_for,
     open_doc6,
+    raise_if_dead,
     safe_call,
     safe_prop,
 )
@@ -162,7 +163,9 @@ def unit_density_props(part_doc):
     pd = as_iface(part_doc, "IPartDoc")
     try:
         bodies = list(safe_call(pd, "GetBodies2", 0, False) or [])
-    except Exception:
+    except Exception as e:
+        raise_if_dead(e, "mirror check (reading bodies)",
+                      safe_prop(part_doc, "GetPathName"))
         return None
     arrays = []
     for body in bodies:
@@ -298,7 +301,8 @@ def mirror_source_path(app, part_path):
         return None
     try:
         dep = app.GetDocumentDependencies2(part_path, False, False, False)
-    except Exception:
+    except Exception as e:
+        raise_if_dead(e, "mirror check (reading references)", part_path)
         return None
     if not dep:
         return None
@@ -325,7 +329,9 @@ def has_mirror_feature(part_doc):
         for feature in _document_features(part_doc):
             if safe_call(feature, "GetTypeName2") == MIRROR_FEATURE_TYPE:
                 return True
-    except Exception:
+    except Exception as e:
+        raise_if_dead(e, "mirror check (reading features)",
+                      safe_prop(part_doc, "GetPathName"))
         return False
     return False
 
@@ -593,6 +599,9 @@ def apply_mirror_mass_inheritance(app, comps, subassemblies=None):
             try:
                 plans[key] = _plan_for_part(app, path, doc_of_path)
             except Exception as e:
+                # a SolidWorks that died fails every later part the same way:
+                # stop here rather than extract a package with no meshes
+                raise_if_dead(e, "mirror check", path)
                 print(f"      WARN: mirror check of "
                       f"{os.path.basename(path or '?')} failed: {e!r}")
                 plans[key] = None
