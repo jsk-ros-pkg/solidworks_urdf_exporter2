@@ -699,7 +699,7 @@
   'ui.expvisfmt': '外观模型',
   't.expvisfmt': '外观模型网格格式。dae = 带颜色的 COLLADA（RViz/Gazebo）。stl = 普通 STL；颜色以 URDF <material> 输出（优先使用覆盖颜色，否则使用网格自身颜色）。glb = 颜色保留在网格中（three.js / 原生网格；RViz 无法加载）。obj = 带 MTL 颜色的 Wavefront OBJ。',
   'ui.expcolfmt': '碰撞体',
-  't.expcolfmt': '碰撞体网格格式（独立于外观模型）。stl 是 ROS 惯例；glb 用于原生网格使用方。（CoACD 始终输出 stl 部件。）obj 包含配套的 MTL 文件。',
+  't.expcolfmt': '碰撞体网格格式（独立于外观模型）。stl 是 ROS 惯例；glb 用于原生网格使用方；obj 包含配套的 MTL 文件。（凸包和 CoACD 始终输出 stl 部件。）',
   't.expdae': '可移植的 ROS 1 (catkin) 功能包（<name>_description）：package:// URL，网格采用所选格式（可在 RViz/Gazebo 中加载）',
   'ui.expdae': '⬇ ROS1 功能包',
   't.expros2': '可移植的 ROS 2 (ament_cmake) 功能包（<name>_description）：package:// URL，网格采用所选格式，另附 launch/display.launch.py + rviz 配置（运行：ros2 launch <name>_description display.launch.py）',

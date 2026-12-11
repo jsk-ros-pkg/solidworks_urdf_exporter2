@@ -226,6 +226,15 @@ The editor opens in URDF-input mode when you point it at a `.urdf` file: re-root
 retype joints, set mimic/limits/materials, add end-coord ports, and re-export a
 ROS package — then closing the tab leaves your original `.urdf` untouched.
 
+An `.obj` visual with no `<material>` in the URDF is drawn with the colours of
+the `.mtl` its `mtllib` line names (next to the `.obj`); before, such a visual
+was drawn flat grey. A visual that has a `<material>` keeps that colour, as in
+RViz. When the `.mtl` is missing or cannot be read, the visual stays grey and
+the browser console names the file. Texture maps in the `.mtl` load only from
+paths relative to it; a map with an absolute URL (`http://`, `https://`, `//`)
+is left out with a console warning, so the editor never fetches from another
+host.
+
 ## Editor — features & keyboard shortcuts
 
 Everything below edits the package server-side and rebuilds the URDF in place
