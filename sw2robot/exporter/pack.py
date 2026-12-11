@@ -987,12 +987,18 @@ def pack(app, document, out_dir, aliases=(), check=True,
         raise PackError(f"CopyDocument did not write {len(unwritten)} of "
                         f"{len(p['copies'])} file(s): {unwritten[:5]}")
 
-    now = references(app, copy, aliases)
-    # a reference CopyDocument left as stored still loads from the copy
-    # when no form of it exists and its file sits beside the copy, where
-    # SolidWorks looks next; the open check below confirms it.  So does a
-    # stood-in namesake's stored path, by the kept file of its name in the
-    # folder (SolidWorks holds one document per name, as in the source).
+    now, fetched = _fetch_unplanned(app, copy, out_dir, p, aliases)
+    if fetched:
+        progress(f"[pack] copied {len(fetched)} more file(s) the copy "
+                 f"refers to under a path that does not exist here, found "
+                 f"in another form of it: {fetched[:3]}")
+    # SolidWorks loads a reference from its stored path, else from the
+    # referencing document's folder: the flat folder.  A reference
+    # CopyDocument left as stored loads from the copy when its stored path
+    # does not exist and its file sits in the folder; the open check below
+    # confirms it.  So does a stood-in namesake's stored path, by the kept
+    # file of its name (SolidWorks holds one document per name, as in the
+    # source).  Toolbox parts load from the library on every PC.
     left_out = (list(p["stood_in"]) + p["stood_in_stored"]
                 + p["below_stood_in"])
 
@@ -1001,15 +1007,16 @@ def pack(app, document, out_dir, aliases=(), check=True,
             os.path.join(out_dir, ntpath.basename(r)))
 
     outside = [r for r in now
-               if not _inside(resolve(r, aliases, beside=[out_dir]) or r,
+               if not _inside(_where_the_copy_loads(r, out_dir) or r,
                               out_dir)
                and not _known(r, p["missing"]) and not stood_in_here(r)
-               and not is_embedded(r)]
+               and not is_embedded(r) and not TOOLBOX.search(r)]
     if outside:
         raise PackError(f"the copy still references {len(outside)} file(s) "
                         f"outside {out_dir}: {outside[:5]}")
-    report = {"document": copy, "files": len(p["copies"]),
+    report = {"document": copy, "files": len(p["copies"]) + len(fetched),
               "references": len(now), "missing": p["missing"],
+              "fetched": fetched,
               "stood_in": p["stood_in"],
               "below_stood_in": p["below_stood_in"]}
     progress(f"[pack] {len(now)} reference(s): all inside {out_dir}"
@@ -1036,6 +1043,75 @@ def pack(app, document, out_dir, aliases=(), check=True,
                      f"that opens the copy needs Toolbox: "
                      f"{report['toolbox'][:3]}")
     return report
+
+
+#: Rounds of :func:`_fetch_unplanned`: a fetched file may refer to more.
+FETCH_ROUNDS = 10
+
+
+def _where_the_copy_loads(ref, out_dir, exists=os.path.exists):
+    """Where SolidWorks opens ``ref`` from in the flat copy, or None.
+
+    Its stored path when that exists, else the file of its name in the
+    referencing document's folder, which for every copy is ``out_dir``.
+    The Drive folder names and aliases of :func:`path_variants` are pack's
+    own: SolidWorks does not try them.
+    """
+    if exists(ref):
+        return ref
+    here = os.path.join(out_dir, ntpath.basename(ref))
+    return here if exists(here) else None
+
+
+def _fetch_unplanned(app, copy, out_dir, p, aliases=()):
+    """Copy the files the copy refers to that the plan never saw.
+
+    A part's own external reference (a derived or inserted part) is not a
+    component, and the dependency listing leaves out a reference stored at
+    a path that does not exist on this PC (``G:\\共有ドライブ\\...`` where
+    the drive is ``G:\\Shared drives\\...``): two copied parts of a robot
+    still referred to two such key parts, which were in no list before the
+    copy (SolidWorks 2024, 2026-12-11).  Listed from the copy, such a
+    reference has no file at its stored path nor in the folder, but one of
+    its :func:`path_variants` exists: that file is copied into the folder,
+    where SolidWorks looks after the stored path.  An assembly is copied
+    with CopyDocument and the plan's map, so its own references are
+    rewritten.  Repeated until a listing finds nothing new.
+
+    Returns
+    -------
+    tuple
+        The copy's references as last listed, and the files copied.
+    """
+    fetched = []
+    now = references(app, copy, aliases)
+    for _round in range(FETCH_ROUNDS):
+        todo = {}
+        for ref in now:
+            if (is_embedded(ref) or TOOLBOX.search(ref)
+                    or _known(ref, p["missing"])
+                    or _where_the_copy_loads(ref, out_dir) is not None):
+                continue
+            src = resolve(ref, aliases)
+            if src is None:
+                continue
+            todo.setdefault(ntpath.basename(ref).lower(),
+                            (src, os.path.join(out_dir,
+                                               ntpath.basename(ref))))
+        if not todo:
+            break
+        for src, dst in todo.values():
+            if doc_type_for(src) == SW_DOC_ASSEMBLY:
+                code = app.CopyDocument(src, dst, _bstr_array(p["old"]),
+                                        _bstr_array(p["new"]), COPY_PLAIN)
+                if code not in (0, 1) or not os.path.exists(dst):
+                    raise PackError(f"CopyDocument did not write {dst} "
+                                    f"from {src}")
+            else:
+                shutil.copy2(src, dst)
+            fetched.append(src)
+        now = references(app, copy, aliases)
+    return now, fetched
 
 
 def _keep_the_loaded_namesakes(app, stood_in, out_dir, old, new, progress,

@@ -1060,3 +1060,64 @@ def test_an_unloaded_namesake_assembly_keeps_what_copydocument_wrote(
                f"component loads any file of that name; kept the one "
                f"CopyDocument wrote)" in line for line in lines)
     assert not any("the one the open source loads" in line for line in lines)
+
+
+@pytest.fixture
+def derived_part(tmp_path, monkeypatch):
+    """The top uses a part K1 that is derived from KEG2-15 and stores it as
+    ``G:\\共有ドライブ\\...``; the file is ``G:\\Shared drives\\...`` here.
+    Like SolidWorks, the listing leaves that path out of the source's
+    references, and it is no component, but the copy's listing names it."""
+    monkeypatch.setattr(P, "_bstr_array", list)
+    monkeypatch.setattr(P, "resolve_lightweight_components", lambda doc: 0)
+    here = tmp_path / "G:\\Shared drives\\D"
+    here.mkdir()
+    paths = {"top": here / "top.SLDASM", "k1": here / "K1.sldprt",
+             "key": here / "KEG2-15.sldprt"}
+    for key, f in paths.items():
+        f.write_text(f"{key} {f.name}")
+    paths = {k: str(v) for k, v in paths.items()}
+    key_stored = str(tmp_path / "G:\\共有ドライブ\\D") + "/KEG2-15.sldprt"
+    app = FakeApp({paths["top"]: [paths["k1"]], paths["k1"]: [key_stored]})
+    # a part's reference is not a component; before the copy the listing
+    # drops the path that does not exist
+    real = FakeDoc.GetComponents
+
+    def no_part_refs(doc, top_level_only):
+        return [c for c in real(doc, top_level_only)
+                if not c.GetPathName().endswith("KEG2-15.sldprt")]
+
+    monkeypatch.setattr(FakeDoc, "GetComponents", no_part_refs)
+    app.unlisted = lambda ref: ref == key_stored and not app.copied
+    return tmp_path, paths, app, key_stored
+
+
+def test_a_part_reference_in_the_other_spelling_is_fetched(derived_part):
+    tmp_path, paths, app, key_stored = derived_part
+    out = tmp_path / "out"
+    lines = []
+    report = P.pack(app, paths["top"], str(out), progress=lines.append)
+    assert open(out / "KEG2-15.sldprt").read() == "key KEG2-15.sldprt"
+    assert report["fetched"] == [paths["key"]]
+    assert report["unresolved"] == []
+    assert any("copied 1 more file(s)" in line for line in lines)
+    # the copied part still stores the path, which exists nowhere here, and
+    # SolidWorks finds the file in the folder
+    assert app.refs[str(out / "K1.sldprt")] == [key_stored]
+
+
+def test_a_toolbox_part_with_a_year_in_its_folder_stays_in_the_library(
+        project):
+    tmp_path, paths, refs = project
+    toolbox = ("C:\\SOLIDWORKS Data 2024\\browser\\JIS\\bolts and screws\\"
+               "hexagon socket head screws\\hexagon socket head cap "
+               "screw_jis.sldprt")
+    assert P.TOOLBOX.search(toolbox)
+    refs[paths["leg"]] = [toolbox]
+    app = FakeApp(refs)
+    # SolidWorks does not list a Toolbox part as a reference of the source,
+    # but the copy's listing names it
+    app.unlisted = lambda ref: ref == toolbox and not app.copied
+    report = P.pack(app, paths["top"], str(tmp_path / "out"), check=False,
+                    progress=lambda line: None)
+    assert report["fetched"] == []

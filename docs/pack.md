@@ -62,8 +62,16 @@ closed, and closing a document throws away its unsaved edits, so
 3. (Copying assembly by assembly instead recopies each sub-tree again for
    every level above it: 9 s against about 90 s for the quadruped below, and
    over two hours for a 272-file leg.)
-4. It reads the copy's references back and requires every one to be inside
-   the folder.
+4. It reads the copy's references back and requires every one to load from
+   the folder, judged as SolidWorks does: from its stored path if that
+   exists, else from the folder of the document that refers to it. A part's
+   own external reference (a derived or inserted part) is no component, and a
+   reference stored under a path this PC does not have is left out of the
+   listing before the copy. When the copy names such a file and another
+   spelling of its path exists here (`共有ドライブ` / `Shared drives`, an
+   alias), that file is copied into the folder too, until nothing new turns
+   up. Toolbox parts (`SOLIDWORKS Data <year>\browser\`) stay in the
+   library.
 5. It opens the copy and requires every component to load from the folder.
    For this check it empties the *Referenced Documents* search folders
    (Tools > Options > File Locations) and puts them back afterwards: SolidWorks
