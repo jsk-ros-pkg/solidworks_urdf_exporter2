@@ -246,6 +246,7 @@ jobs:
           CHROME_ARGS: '--no-sandbox,--enable-unsafe-swiftshader,--use-gl=angle,--use-angle=swiftshader,--host-resolver-rules=MAP unpkg.com ~NOTFOUND,--proxy-server=127.0.0.1:9'
           E2E_SMOKE: '1'
           E2E_DIAG_DIR: ${{ runner.temp }}/e2e-diag
+          E2E_LAUNCH_TIMEOUT_MS: '120000'
         run: |
           # the .exe's own HTTP goes to a dead proxy
           $env:HTTP_PROXY = 'http://127.0.0.1:9'
