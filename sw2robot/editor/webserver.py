@@ -1039,8 +1039,9 @@ def _export_zip(pkg_dir, robot_name, visual_fmt="dae", collision_fmt="stl",
     given, else the package name, and its ``<robot name>`` is ``robot_tag`` if
     given, else the URDF stem.
 
-    ``visual_fmt`` (``dae`` default / ``stl`` / ``glb``) and ``collision_fmt``
-    (``stl`` default / ``glb``) pick the mesh format per context, independently.
+    ``visual_fmt`` (``dae`` default / ``stl`` / ``glb`` / ``obj``) and
+    ``collision_fmt`` (``stl`` default / ``glb`` / ``obj``) pick the mesh format
+    per context, independently.
     ``dae`` visual keeps colour as COLLADA; ``stl`` visual is colourless, so the
     per-link colour is emitted as a URDF ``<material>`` instead (RViz-friendly);
     ``glb`` keeps colour in the mesh (three.js / native-mesh consumers; not
@@ -1054,9 +1055,9 @@ def _export_zip(pkg_dir, robot_name, visual_fmt="dae", collision_fmt="stl",
     visuals), as the CLI's ``--ros-pkg`` passes it.
     Returns ``(pkg, bytes)`` so the caller can name the download after the
     actual package."""
-    if visual_fmt not in ("dae", "stl", "glb"):
+    if visual_fmt not in ("dae", "stl", "glb", "obj"):
         raise ValueError(f"unsupported visual mesh format: {visual_fmt}")
-    if collision_fmt not in ("stl", "glb"):
+    if collision_fmt not in ("stl", "glb", "obj"):
         raise ValueError(f"unsupported collision mesh format: {collision_fmt}")
 
     # The per-edit rebuilds skip the dropped-geometry check (it re-decodes every
@@ -1149,10 +1150,10 @@ def _parse_export_query(cls, query):
     if target not in ("ros", "mujoco"):
         return None, (f"unsupported export target: {target}", 400)
     visual_fmt = (query.get("meshes") or ["dae"])[0]
-    if visual_fmt not in ("dae", "stl", "glb"):
+    if visual_fmt not in ("dae", "stl", "glb", "obj"):
         return None, (f"unsupported visual mesh format: {visual_fmt}", 400)
     collision_fmt = (query.get("colfmt") or ["stl"])[0]
-    if collision_fmt not in ("stl", "glb"):
+    if collision_fmt not in ("stl", "glb", "obj"):
         return None, (f"unsupported collision mesh format: {collision_fmt}", 400)
     ros = (query.get("ros") or ["1"])[0]
     if ros not in ("1", "2"):
