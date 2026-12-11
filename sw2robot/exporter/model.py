@@ -4562,13 +4562,35 @@ def _config_parent_map(comps, adjacency, base, directed):
 def cad_part_names(graph):
     """Every name a joint config may use for a part of ``graph``: the
     component names at every depth and their URDF link-name forms,
-    lower-cased."""
+    lower-cased.
+
+    A part inside a sub-assembly is also named as an expanded build names
+    it, through every instance it sits in: ``<instance>/<part>`` and the
+    link name ``<instance link>__<part link>``.  A joint config written by a
+    build that expanded the sub-assembly uses those names, and a build that
+    keeps it whole must still know them as parts of the assembly.
+    """
     names = set()
+    subs = getattr(graph, "subassemblies", None) or {}
     for c in graph.components or []:
         names.update((c.name, getattr(c, "link_name", "") or ""))
-    for sub in (getattr(graph, "subassemblies", None) or {}).values():
+    for sub in subs.values():
         for c in sub.components or []:
             names.update((c.name, getattr(c, "link_name", "") or ""))
+
+    def inside(comp, name, link, seen):
+        path = getattr(comp, "part_path", None) or ""
+        sub = subs.get(path)
+        if sub is None or path in seen:
+            return
+        for c in sub.components or []:
+            n = f"{name}/{c.name}"
+            ln = safe_name(f"{link}__{getattr(c, 'link_name', '') or c.name}")
+            names.update((n, ln))
+            inside(c, n, ln, seen | {path})
+
+    for c in graph.components or []:
+        inside(c, c.name, getattr(c, "link_name", "") or c.name, frozenset())
     names.update(getattr(graph, "deep_worlds", None) or {})
     names.update(getattr(graph, "hidden", None) or [])
     out = set()
