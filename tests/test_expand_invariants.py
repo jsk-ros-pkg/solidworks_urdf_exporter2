@@ -282,11 +282,6 @@ def test_servo_modules_as_variant_links(tmp_path):
     assert diffs == []
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    "#506: a module whose bracket is held by SolidWorks' Fixed, with an "
-    "empty ground, loses its servo joint in a build variant (the variant "
-    "puts the first horn 50 mm off and holds the last two modules rigidly "
-    "together)"))
 def test_servo_modules_held_by_fixed_as_variant_links(tmp_path):
     """The same chain with each module's bracket Fixed, not in ``ground``."""
     _, diffs = _variant(_chain(ground=False), tmp_path, CHAIN_VARIANT,
