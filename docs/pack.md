@@ -106,6 +106,15 @@ Everything goes into **one flat folder**. SolidWorks looks for a reference at
 its stored path first and then in the folder of the document that refers to
 it, so a flat folder still opens after you move or zip it.
 
+Extracting an assembly in a packed folder (`sw2urdf`, `sw2urdf-extract`)
+adds only that folder to the *Referenced Documents* search folders: not its
+parent, not the parent's other folders (other packs, in a sweep), and not
+the original folders of references the copy does not load. A part the pack
+lacks stays missing, as in the source, instead of loading a same-named file
+of another pack. The folder is recognised by its references: at least one is stored in
+it and every one stored in it exists. A pack moved after packing stores the
+old folder, so it is extracted like any project folder.
+
 ## 3. When it refuses
 
 `sw2robot-pack` stops instead of making a copy that only looks complete.

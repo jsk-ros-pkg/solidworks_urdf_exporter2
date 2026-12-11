@@ -101,6 +101,44 @@ def _local_file(folder, name):
     return None
 
 
+def is_packed_folder(folder, references, exists=os.path.exists):
+    """True if ``folder`` holds its document's references the way a pack
+    does (``sw2robot.exporter.pack``): flat, beside the document.
+
+    Parameters
+    ----------
+    folder : str
+        The folder of the document.
+    references : sequence of str
+        The document's STORED reference paths (dependency records).
+    exists : callable
+        ``os.path.exists`` (injectable for tests).
+
+    Returns
+    -------
+    bool
+        At least one reference is stored directly in ``folder`` and every
+        reference stored there exists.  A reference stored elsewhere may be
+        anything: pack keeps a reference that was missing in the source as
+        stored, and leaves Toolbox parts, components kept inside their
+        parent and references the copy does not load (a mirrored part's
+        source assembly) pointing at the original location.
+
+    Notes
+    -----
+    A project tree that was moved or copied as a whole stores every path
+    at its old location, so none is stored in ``folder`` and the tree is
+    not taken for a pack.  A project whose references stored beside the
+    document are gone (moved into ``../parts``) is not one either.  Pack
+    writes no marker file, so a pack moved after packing (its stored paths
+    then name the old folder) is not recognised.
+    """
+    key = _win_path_key(folder)
+    beside = [r for r in references
+              if _win_path_key(ntpath.dirname(r)) == key]
+    return bool(beside) and all(exists(r) for r in beside)
+
+
 def sldworks_pids():
     """PIDs of every running SLDWORKS.exe, or None when they cannot be listed
     (non-Windows, tasklist failure) -- unknown, which is not the same as none."""
@@ -1113,10 +1151,26 @@ class SolidWorks:
               f"{t4 - t3:.1f}s")
         return doc
 
-    def _reference_dirs(self, src_path):
-        """Every folder that actually holds a file this assembly references,
-        read from SolidWorks' own dependency records (``GetDocumentDependencies2``
-        -- from the file, no open required).
+    def _reference_paths(self, src_path):
+        """The stored path of every file this assembly references, read from
+        SolidWorks' own dependency records (``GetDocumentDependencies2`` --
+        from the file, no open required, search folders not consulted).
+        Empty when the records cannot be read."""
+        try:
+            # (document, Traverseflag=whole tree, SearchSubfolders=off, AddReadOnlyInfo=off)
+            deps = self.app.GetDocumentDependencies2(src_path, True, False, False)
+        except Exception as e:
+            print(f"      WARN: GetDocumentDependencies2 failed ({e!r}); "
+                  f"distant part references may not resolve")
+            return []
+        if not deps:
+            return []
+        # returns a flat [name, path, name, path, ...] sequence
+        return [str(p) for p in list(deps)[1::2]]
+
+    def _reference_dirs(self, src_path, paths=None):
+        """Every folder that actually holds a file this assembly references
+        (``paths``: :meth:`_reference_paths`, read when not given).
 
         The parent + parent's-subfolders scan below only reaches parts that sit
         near the .SLDASM.  Assemblies that reference a SHARED library in a distant
@@ -1125,20 +1179,11 @@ class SolidWorks:
         unresolved -- the "no usable components" / widespread "FAILED mesh"
         failures on the hand and aerial trees.  Feeding those real folders into
         the search paths lets SolidWorks resolve them by name."""
+        if paths is None:
+            paths = self._reference_paths(src_path)
         dirs = []
-        try:
-            # (document, Traverseflag=whole tree, SearchSubfolders=off, AddReadOnlyInfo=off)
-            deps = self.app.GetDocumentDependencies2(src_path, True, False, False)
-        except Exception as e:
-            print(f"      WARN: GetDocumentDependencies2 failed ({e!r}); "
-                  f"distant part references may not resolve")
-            return dirs
-        if not deps:
-            return dirs
-        # returns a flat [name, path, name, path, ...] sequence
-        seq = list(deps)
         seen = set()
-        for p in seq[1::2]:
+        for p in paths:
             try:
                 d = os.path.dirname(os.path.abspath(str(p)))
             except Exception:
@@ -1153,7 +1198,8 @@ class SolidWorks:
         """Add the source assembly's folder, its parent, the parent's sub-folders
         (parts/, commercial/, ...) AND every folder that actually holds a
         referenced part (from the assembly's dependency records) to the reference
-        search paths of this SolidWorks session.
+        search paths of this SolidWorks session.  A self-contained folder
+        (:func:`is_packed_folder`) gets its own folder alone.
 
         The previous user settings are captured ONCE and restored in
         shutdown() -- SolidWorks persists these preferences to the registry
@@ -1181,22 +1227,39 @@ class SolidWorks:
                     return
                 self._saved_search_prefs = saved
             src_dir = os.path.dirname(src_path)
-            parent = os.path.dirname(src_dir)
-            cand = [src_dir, parent]
-            try:
-                for d in sorted(os.listdir(parent)):
-                    p = os.path.join(parent, d)
-                    if os.path.isdir(p) and p != src_dir:
-                        cand.append(p)
-            except Exception:
-                pass
-            # the real folders of every referenced part, wherever they live --
-            # this is what lets a DISTANT shared library resolve (parent-subfolder
-            # scan above only reaches parts near the .SLDASM)
-            ref_dirs = self._reference_dirs(src_path)
-            for d in ref_dirs:
-                if d not in cand:
-                    cand.append(d)
+            ref_paths = self._reference_paths(src_path)
+            if is_packed_folder(src_dir, ref_paths):
+                # A folder made by ``sw2robot.exporter.pack`` (or laid out
+                # like one) already holds every reference SolidWorks can
+                # load: pack's open check loads it with NO search folders.
+                # Its parent is then typically a container of independent
+                # packs (a sweep: thousands of them), and every sibling or
+                # original-project folder added here would let a part the
+                # pack lacks resolve to an unrelated same-named file --
+                # and, after a crash, be written to the user's registry.
+                # A part not in the pack stays missing, as in the source.
+                cand = [src_dir]
+                ref_dirs = []
+                print("      self-contained folder: no parent, sibling or "
+                      "reference folders added to the search folders")
+            else:
+                parent = os.path.dirname(src_dir)
+                cand = [src_dir, parent]
+                try:
+                    for d in sorted(os.listdir(parent)):
+                        p = os.path.join(parent, d)
+                        if os.path.isdir(p) and p != src_dir:
+                            cand.append(p)
+                except Exception:
+                    pass
+                # the real folders of every referenced part, wherever they
+                # live -- this is what lets a DISTANT shared library resolve
+                # (parent-subfolder scan above only reaches parts near the
+                # .SLDASM)
+                ref_dirs = self._reference_dirs(src_path, ref_paths)
+                for d in ref_dirs:
+                    if d not in cand:
+                        cand.append(d)
             # KEEP the user's existing referenced-document search paths and only
             # ADD ours -- SolidWorks resolves this assembly's parts through those
             # configured paths interactively, so replacing them (the old
