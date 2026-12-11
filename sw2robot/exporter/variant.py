@@ -1411,6 +1411,15 @@ def plan_variant(model, graph, spec, config=None, normal_model=None):
 def _ground_links(model, graph, name):
     """Links of the parts CAD sub-assembly ``name`` holds fixed.
 
+    A part is held fixed when it is mated to the sub-assembly itself (its
+    ``ground``) or Fixed in SolidWorks (``fixed`` on the component; SolidWorks
+    fixes the first part placed in an assembly, so most modules record their
+    bracket this way and leave ``ground`` empty).  Both count alike and every
+    such part is taken, as the expansion takes them as the sub-assembly's
+    anchors (``sub_anchor`` in ``model._expand_one``), so the normal build and
+    a variant agree on what the module is held by.  Whether several of them
+    point at one joint is for the caller to decide.
+
     Parameters
     ----------
     model : RobotModel
@@ -1423,14 +1432,17 @@ def _ground_links(model, graph, name):
     Returns
     -------
     set of str
-        The links of the parts listed as the sub-assembly's ground (a
-        grounded part that is itself a sub-assembly gives all its parts);
-        empty when the graph records none.
+        The links of the parts listed as the sub-assembly's ground or Fixed
+        in it (such a part that is itself a sub-assembly gives all its
+        parts); empty when the graph records none.
     """
     inst = _instance(graph, name)
     sub = (getattr(graph, "subassemblies", None) or {}).get(
         getattr(inst, "part_path", None))
-    ground = list(getattr(sub, "ground", None) or [])
+    ground = list(dict.fromkeys(
+        list(getattr(sub, "ground", None) or [])
+        + [cs.name for cs in getattr(sub, "components", None) or []
+           if getattr(cs, "fixed", False)]))
     out = set()
     for c in model.components:
         if getattr(c, "mirrored_from", None) is not None:
