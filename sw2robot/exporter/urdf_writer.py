@@ -17,6 +17,8 @@ locally with no ROS environment.  ROS users can switch these to
 from __future__ import annotations
 
 import os
+import tempfile
+import time
 from xml.sax.saxutils import quoteattr
 
 import numpy as np
@@ -436,13 +438,63 @@ def _port_xml(port, rn=lambda n: n, link_name=None, joint_name=None):
     ])
 
 
+# How often, and how long apart, replace_text retries a replace that Windows
+# refuses because a reader has the file open (os.replace raises
+# PermissionError there; POSIX never does).
+REPLACE_ATTEMPTS = 40
+REPLACE_WAIT_S = 0.05
+
+
+def replace_text(path, text):
+    """Write ``text`` to ``path`` so a concurrent reader sees the old file or
+    the new one, never a truncated one.
+
+    Opening the target with ``"w"`` empties it before the new text lands; a
+    reader in that window (the editor's collision fit or auto-limits reading
+    the URDF while a save rebuilds it) parses an empty file.  The text goes
+    to a temporary file in the same directory instead, then ``os.replace``
+    swaps it in.  The temporary name starts with ``.`` and ends in ``.tmp``,
+    so nothing that looks for ``*.urdf`` picks it up.
+
+    Parameters
+    ----------
+    path : str
+        The file to write.
+    text : str
+        Its new content.
+
+    Raises
+    ------
+    PermissionError
+        Windows still refused the replace after :data:`REPLACE_ATTEMPTS`
+        tries, because a reader kept the file open; the target is unchanged.
+    """
+    directory = os.path.dirname(path) or "."
+    os.makedirs(directory, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(
+        dir=directory, prefix=f".{os.path.basename(path)}.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+        for attempt in range(REPLACE_ATTEMPTS):
+            try:
+                os.replace(tmp, path)
+                return
+            except PermissionError:
+                if attempt == REPLACE_ATTEMPTS - 1:
+                    raise
+                time.sleep(REPLACE_WAIT_S)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+
+
 def write_urdf(model, urdf_path, **kwargs):
-    """Write :func:`render_urdf`'s URDF to ``urdf_path``; return the set of
-    emitted mass-only link names (see :func:`render_urdf`)."""
-    os.makedirs(os.path.dirname(urdf_path), exist_ok=True)
+    """Write :func:`render_urdf`'s URDF to ``urdf_path`` (atomically, see
+    :func:`replace_text`); return the set of emitted mass-only link names
+    (see :func:`render_urdf`)."""
     text, mass_only_links = render_urdf(model, urdf_path, **kwargs)
-    with open(urdf_path, "w", encoding="utf-8") as f:
-        f.write(text)
+    replace_text(urdf_path, text)
     return mass_only_links
 
 
