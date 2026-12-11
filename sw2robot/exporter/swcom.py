@@ -122,13 +122,18 @@ def sldworks_pids():
     return pids
 
 
-# One SolidWorks job at a time per login session, across every process.
-# ``Dispatch`` hands every client the SAME SLDWORKS.exe (see the module
-# docstring), so two concurrent jobs -- two editors, an editor and the CLI, a
-# gallery batch -- would share one process: both could decide they spawned it
-# (and quit it under the other), and the search folders / CommandInProgress
-# each saves and restores would interleave.  "Local\" scopes the mutex to the
-# login session, which is exactly the scope Dispatch shares a process in.
+# One SolidWorks job at a time PER SOLIDWORKS PROCESS -- not per PC.
+# Without ``$SOLIDWORKS_PID`` (:data:`SW_PID_ENV`), ``Dispatch`` hands every
+# client the SAME SLDWORKS.exe (see the module docstring), so two concurrent
+# jobs -- two editors, an editor and the CLI, a gallery batch -- would share
+# one process: both could decide they spawned it (and quit it under the
+# other), and the search folders / CommandInProgress each saves and restores
+# would interleave.  Those jobs take this one mutex and queue; "Local\"
+# scopes it to the login session, which is exactly the scope Dispatch shares
+# a process in.  A job pinned to its own SolidWorks with ``$SOLIDWORKS_PID``
+# takes a mutex named after that pid instead (:func:`solidworks_job_lock`),
+# so jobs in different SolidWorks processes run in parallel; only starting
+# them is serialised (:data:`SW_STARTUP_MUTEX_NAME`).
 SW_JOB_MUTEX_NAME = r"Local\sw2robot-solidworks-job"
 
 # Only one SLDWORKS.exe may be STARTING at a time.  Measured on SolidWorks
