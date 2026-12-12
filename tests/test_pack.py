@@ -513,8 +513,43 @@ def test_a_missing_reference_found_by_name_elsewhere_stays_missing(
     # the copy stores the missing path, as the source does
     assert gone in app.refs[str(out / "sub.SLDASM")]
     assert "motor.SLDPRT" not in _documents(out)
-    assert any("1 missing reference(s) of the copy are found by name" in line
-               for line in lines)
+    assert any("1 file(s) the copy's listing names outside the folder"
+               in line for line in lines)
+
+
+def test_a_file_below_a_found_missing_reference_is_not_fetched(
+        project, monkeypatch):
+    """The listing goes on below a missing sub-assembly found by name
+    elsewhere and names its part, which no copied document names: it is
+    neither fetched nor refused."""
+    tmp_path, paths, refs = project
+    gone = str(tmp_path / "gone" / "motor.SLDASM")
+    refs[paths["sub"]].append(gone)
+    (tmp_path / "other").mkdir()
+    elsewhere = str(tmp_path / "other" / "motor.SLDASM")
+    below = str(tmp_path / "other" / "rotor.SLDPRT")
+    for f in (elsewhere, below):
+        open(f, "w").write(os.path.basename(f))
+    app = FakeApp(refs)
+    _search_finds(app, monkeypatch, gone, elsewhere)
+    found = app.GetDocumentDependencies2
+
+    def and_below(doc, traverse, search, readonly):
+        flat = list(found(doc, traverse, search, readonly))
+        if elsewhere in flat and traverse:
+            flat += ["rotor", below]
+        return flat
+
+    monkeypatch.setattr(app, "GetDocumentDependencies2", and_below)
+    lines = []
+    out = tmp_path / "out"
+    report = P.pack(app, paths["top"], str(out), check=False,
+                    allow_missing=True, progress=lines.append)
+    assert report["missing"] == [gone]
+    assert report["fetched"] == []
+    assert "rotor.SLDPRT" not in _documents(out)
+    assert any("2 file(s) the copy's listing names outside the folder"
+               in line for line in lines)
 
 
 def test_a_found_file_the_copy_stores_is_still_refused(project, monkeypatch):

@@ -1048,11 +1048,12 @@ def pack(app, document, out_dir, aliases=(), check=True,
         found = _found_for_missing(outside, _stored_references(app, out_dir),
                                    p["missing"], aliases)
         if found:
-            progress(f"[pack] {len(found)} missing reference(s) of the copy "
-                     f"are found by name in a folder this SolidWorks opened "
-                     f"the source from; the copy stores them as the source "
-                     f"does, and the source does not load them either: "
-                     f"{found[:3]}")
+            progress(f"[pack] {len(found)} file(s) the copy's listing "
+                     f"names outside the folder are missing references "
+                     f"found by name in a folder this SolidWorks opened the "
+                     f"source from, or files below them that no copied "
+                     f"document names; the copy stores the missing paths as "
+                     f"the source does: {found[:3]}")
         outside = [r for r in outside if r not in found]
     if outside:
         raise PackError(f"the copy still references {len(outside)} file(s) "
@@ -1208,8 +1209,12 @@ def _fetch_unplanned(app, copy, out_dir, p, aliases=()):
     now = references(app, copy, aliases, referrers=referrers)
     for _round in range(FETCH_ROUNDS):
         todo = {}
+        # a file no copied document names is not loaded by the copy: it is
+        # listed below a file outside the folder (:func:`_found_for_missing`)
+        named = _stored_names(_stored_references(app, out_dir))
         for ref in now:
             if (is_embedded(ref) or TOOLBOX.search(ref) or not loaded(ref)
+                    or ntpath.basename(ref).lower() not in named
                     or _known(ref, p["missing"])
                     or _where_the_copy_loads(ref, out_dir) is not None):
                 continue
@@ -1250,6 +1255,13 @@ def _found_for_missing(refs, stored, missing, aliases=()):
     not load it (it is suppressed), and the copy stores the missing path
     as the source does, as ``allow_missing`` promises.
 
+    The listing goes on below such a found file: the parts of a found
+    sub-assembly came back too, named by no copied document (2026-12-12).
+    SolidWorks looks for a reference by its stored path and then by its
+    name, so the copy cannot load a file whose name it does not store; such
+    a file is reached only through another file outside the folder, which
+    is either excused here or refused.
+
     Parameters
     ----------
     refs : sequence of str
@@ -1264,7 +1276,8 @@ def _found_for_missing(refs, stored, missing, aliases=()):
     -------
     list of str
         The ones of ``refs`` that no copied document stores in any form,
-        named like a missing reference that a copied document stores.
+        named like a missing reference that a copied document stores, or
+        named by no copied document at all.
     """
     held = set()
     names = set()
@@ -1273,8 +1286,18 @@ def _found_for_missing(refs, stored, missing, aliases=()):
             held.update(_norm(f) for f in path_variants(ref, aliases))
             if _known(ref, missing):
                 names.add(ntpath.basename(ref).lower())
+    named = _stored_names(stored)
     return [r for r in refs
-            if _norm(r) not in held and ntpath.basename(r).lower() in names]
+            if _norm(r) not in held
+            and (ntpath.basename(r).lower() in names
+                 or ntpath.basename(r).lower() not in named)]
+
+
+def _stored_names(stored):
+    """The file names, lower case, that the documents of ``stored``
+    (``{document: [references as stored]}``) refer to."""
+    return {ntpath.basename(ref).lower()
+            for doc_refs in stored.values() for ref in doc_refs}
 
 
 def _stored_references(app, out_dir):
