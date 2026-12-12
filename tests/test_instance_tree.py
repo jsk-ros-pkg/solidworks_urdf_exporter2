@@ -2,8 +2,8 @@
 
 import numpy as np
 
-from sw2robot.exporter.instance_tree import InstanceTree
-from sw2robot.exporter.model import from_graph
+from sw2robot.exporter.instance_tree import InstanceTree, level_anchors
+from sw2robot.exporter.model import from_graph, make_component
 from sw2robot.exporter.state import ComponentState, GraphState, SubGraph
 
 
@@ -150,3 +150,85 @@ def test_a_plain_dict_graph_reads_the_same():
         assert (a.path, a.link_name, a.effective_hidden) \
             == (b.path, b.link_name, b.effective_hidden)
         np.testing.assert_array_equal(a.world, b.world)
+
+
+def _held_unit():
+    """``unit-1`` holds a bracket mated to its origin, a plate Fixed in it,
+    a hidden screw and a free arm."""
+    unit = SubGraph(
+        components=[
+            _comp("arm-1", "arm", _at(z=0.1), "arm.SLDPRT"),
+            _comp("plate-1", "plate", _at(y=0.1), "plate.SLDPRT",
+                  fixed=True),
+            _comp("bracket-1", "bracket", _at(), "bracket.SLDPRT"),
+            _comp("screw-1", "screw", _at(x=0.1), "screw.SLDPRT")],
+        ground=["bracket-1"])
+    comps = [_comp("base-1", "base", _at(), "base.SLDPRT", fixed=True),
+             _comp("unit-1", "unit", _at(x=1.0), "unit.SLDASM", sub=True)]
+    return _graph(comps, {"unit.SLDASM": unit}, ground=["base-1"],
+                  hidden=["unit-1/screw-1"],
+                  deep_worlds={"unit-1/arm-1": list(_at(x=3.0).ravel())})
+
+
+def test_level_anchors_are_ground_and_fixed_parts_in_order():
+    graph = _held_unit()
+    assert level_anchors(graph) == ("base-1",)
+    assert level_anchors(graph.subassemblies["unit.SLDASM"]) \
+        == ("plate-1", "bracket-1")
+    assert level_anchors(graph.model_dump(mode="json")) == ("base-1",)
+
+
+def test_instance_view_reads_hidden_anchors_and_poses():
+    tree = InstanceTree(_held_unit())
+    view = tree.view("unit-1")
+    assert view.path == "unit-1"
+    assert view.hidden == frozenset({"screw-1"})
+    assert view.anchors == ("plate-1", "bracket-1")
+    assert view.is_anchor("bracket-1") and not view.is_anchor("arm-1")
+    np.testing.assert_allclose(view.world, _at(x=1.0))
+    # a posed child keeps its as-posed world, the others compose
+    np.testing.assert_allclose(
+        view.child_world("arm-1", _at(z=0.1), _at(x=5.0)), _at(x=3.0))
+    np.testing.assert_allclose(
+        view.child_world("plate-1", _at(y=0.1), _at(x=5.0)),
+        _at(x=5.0) @ _at(y=0.1))
+    assert tree.view("base-1") is None
+    assert tree.view("nothing-1") is None
+
+
+def test_expanded_children_are_held_by_the_view_anchors():
+    comps, _adj, ground = from_graph(_held_unit(), expand=["unit"])
+    by_name = {c.name: c for c in comps}
+    assert "unit-1/screw-1" not in by_name
+    held = {n for n, c in by_name.items() if c.sub_anchor}
+    assert held == {"unit-1/plate-1", "unit-1/bracket-1"}
+    assert by_name["unit-1/bracket-1"].frame_anchor_of == ("unit-1",)
+    # a child Fixed in its sub-assembly is not fixed in the robot
+    assert not by_name["unit-1/plate-1"].fixed
+    assert ground == {"base-1"}
+
+
+def test_make_component_keeps_top_level_fields_only_at_the_top():
+    record = _comp("plate-1", "plate", _at(), "plate.SLDPRT", fixed=True,
+                   dof=0, sw_mass=0.5)
+    top = make_component(record, name="plate-1", link_name="plate",
+                         world=_at())
+    assert top.fixed and top.dof == 0 and top.sw_mass == 0.5
+    assert not top.frame_only and not top.sub_anchor
+    child = make_component(record, name="unit-1/plate-1",
+                           link_name="unit__plate", world=_at(), nested=True,
+                           sub_anchor=True, hidden_support=True)
+    assert not child.fixed and child.dof is None
+    assert child.sub_anchor and child.frame_only and child.hidden_support
+    assert child.sw_mass == 0.5
+
+
+def test_expanded_child_keeps_mass_only_and_configuration():
+    graph = _held_unit()
+    unit = graph.subassemblies["unit.SLDASM"]
+    unit.components[1].mass_only = True
+    unit.components[1].configuration = "Short"
+    comps, _adj, _ground = from_graph(graph, expand=["unit"])
+    plate = next(c for c in comps if c.name == "unit-1/plate-1")
+    assert plate.mass_only
+    assert plate.configuration == "Short"

@@ -52,6 +52,35 @@ def _matrix(values):
     return np.array(values, float).reshape(4, 4)
 
 
+def level_anchors(level):
+    """The parts that hold one assembly level in place.
+
+    A part holds its assembly when it is mated to the assembly itself (the
+    level's ``ground``) or Fixed in SolidWorks (``fixed`` on its record;
+    SolidWorks fixes the first part placed in an assembly, so many
+    sub-assemblies record their bracket this way and leave ``ground``
+    empty).  Both count alike.  For a sub-assembly these are the parts the
+    rest of the unit moves relative to: an expanded instance hangs from
+    them, and a build that keeps it whole gives its link their frame.
+
+    Parameters
+    ----------
+    level : GraphState or SubGraph or dict
+        The top-level graph or one sub-assembly's sub-graph.
+
+    Returns
+    -------
+    tuple of str
+        The holding components' names, in the level's component order.
+    """
+    ground = set(_field(level, "ground", ()))
+    return tuple(
+        _field(record, "name", "")
+        for record in _field(level, "components", ())
+        if _field(record, "name", "") in ground
+        or _field(record, "fixed", False))
+
+
 @dataclass(eq=False)
 class InstanceNode:
     """One component of the instance tree, at any depth.
@@ -159,6 +188,91 @@ class InstanceNode:
     def is_instance(self):
         """bool : The tree walked this node's internals."""
         return self.subgraph is not None
+
+
+@dataclass(eq=False)
+class InstanceView:
+    """One sub-assembly instance, as a build that expands it sees it.
+
+    Built once per instance by :meth:`InstanceTree.view`, so the hidden
+    parts, the per-child poses and the parts holding the unit are read the
+    same way by every caller.
+
+    Attributes
+    ----------
+    node : InstanceNode
+        The instance in the tree.
+    subgraph : SubGraph or dict
+        The internals of the file it instances.
+    hidden : frozenset of str
+        Names (within ``subgraph``) of the children listed hidden.
+    anchors : tuple of str
+        Names of the children that hold the unit (see
+        :func:`level_anchors`), in the sub-graph's component order.
+    deep : dict
+        Child name -> the 16 ``deep_worlds`` values posing it, for the
+        children the graph has an as-posed world for.
+    """
+
+    node: InstanceNode
+    subgraph: object
+    hidden: frozenset
+    anchors: tuple
+    deep: dict
+
+    @property
+    def path(self):
+        """str : The instance's full nested path."""
+        return self.node.path
+
+    @property
+    def world(self):
+        """numpy.ndarray : The instance's posed world (see
+        :attr:`InstanceNode.world`)."""
+        return self.node.world
+
+    @property
+    def components(self):
+        """list : The child records, in the sub-graph's order."""
+        return list(_field(self.subgraph, "components", ()))
+
+    def is_anchor(self, name):
+        """Whether child ``name`` holds the unit.
+
+        Parameters
+        ----------
+        name : str
+            A child's name within the sub-graph.
+
+        Returns
+        -------
+        bool
+            The child is in :attr:`anchors`.
+        """
+        return name in self.anchors
+
+    def child_world(self, name, local, instance_world):
+        """The world pose of child ``name``.
+
+        Parameters
+        ----------
+        name : str
+            A child's name within the sub-graph.
+        local : numpy.ndarray
+            4x4 pose of the child in the sub-assembly's frame.
+        instance_world : numpy.ndarray
+            4x4 pose the build has for the instance itself.
+
+        Returns
+        -------
+        numpy.ndarray
+            The extract's as-posed world for the child when the graph has
+            one (a flexible sub-assembly poses its children per instance),
+            else ``instance_world @ local``.
+        """
+        if name in self.deep:
+            return _matrix(self.deep[name])
+        return instance_world @ local
 
 
 class InstanceTree:
@@ -299,6 +413,38 @@ class InstanceTree:
                 return None
             level = node.children
         return node
+
+    def view(self, path):
+        """The :class:`InstanceView` of the sub-assembly instance at ``path``.
+
+        Parameters
+        ----------
+        path : str
+            The instance's full nested path.
+
+        Returns
+        -------
+        InstanceView or None
+            None when ``path`` names no node, or a node whose file has no
+            sub-graph in the graph.  A ``cyclic`` instance is viewed too:
+            its own children are read, only the tree does not walk them.
+        """
+        node = self.find(path)
+        if node is None:
+            return None
+        sub = node.subgraph
+        if sub is None and node.part_path:
+            sub = self._subs.get(node.part_path)
+        if sub is None:
+            return None
+        names = [_field(cs, "name", "") for cs in _field(sub, "components", ())]
+        return InstanceView(
+            node=node, subgraph=sub,
+            hidden=frozenset(n for n in names
+                             if f"{path}/{n}" in self._hidden),
+            anchors=level_anchors(sub),
+            deep={n: self._deep[f"{path}/{n}"] for n in names
+                  if f"{path}/{n}" in self._deep})
 
     def visible(self):
         """Every node neither hidden nor under a hidden instance.
