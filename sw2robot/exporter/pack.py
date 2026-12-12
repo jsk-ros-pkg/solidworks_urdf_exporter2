@@ -767,8 +767,10 @@ def open_check(app, document, folder, missing=()):
     Returns
     -------
     dict
-        ``components``, ``suppressed``, ``missing``, ``embedded`` and
-        ``lightweight`` (counts), ``toolbox`` (the Toolbox files used) and
+        ``components``, ``suppressed``, ``missing``, ``embedded``,
+        ``lightweight`` and ``unknown_state`` (counts: a component whose
+        state SolidWorks does not report but whose document was loaded
+        from ``folder``), ``toolbox`` (the Toolbox files used) and
         ``unresolved`` (a list of ``{"name", "path", "suppression"}``).
     """
     saved = _search_folders(app)
@@ -792,6 +794,7 @@ def open_check(app, document, folder, missing=()):
             absent = 0
             embedded = 0
             lightweight = 0
+            unknown = 0
             toolbox = []
             for comp in comps:
                 path = safe_prop(comp, "GetPathName") or ""
@@ -825,11 +828,21 @@ def open_check(app, document, folder, missing=()):
                     # tnasu_v7 part stayed lightweight however resolved
                     lightweight += 1
                     continue
+                elif state not in (0, 1, 2, 3, 4) \
+                        and _model_in(comp, folder):
+                    # GetSuppression -1, GetParent None: 51 components of
+                    # one assembly read so in the source as in its copy,
+                    # resolved or not, each with its document loaded
+                    # (SolidWorks 2024, 2026-12-12); what counts is where
+                    # that document came from
+                    unknown += 1
+                    continue
                 unresolved.append({"name": safe_prop(comp, "Name2"),
                                    "path": path, "suppression": state})
             return {"components": len(comps), "suppressed": suppressed,
                     "missing": absent, "embedded": embedded,
                     "lightweight": lightweight,
+                    "unknown_state": unknown,
                     "toolbox": sorted(set(toolbox)),
                     "unresolved": unresolved}
         finally:
@@ -840,6 +853,14 @@ def open_check(app, document, folder, missing=()):
         if (_search_folders(app) or "") != (saved or ""):
             raise PackError("could not restore the referenced-document "
                             f"search folders; they were: {saved!r}")
+
+
+def _model_in(comp, folder):
+    """True if ``comp``'s loaded document is a file in ``folder``."""
+    model = safe_call(comp, "GetModelDoc2")
+    path = (safe_prop(model, "GetPathName") if model is not None else None) \
+        or ""
+    return bool(path) and _inside(path, folder) and os.path.exists(path)
 
 
 def pack(app, document, out_dir, aliases=(), check=True,
@@ -1086,7 +1107,8 @@ def pack(app, document, out_dir, aliases=(), check=True,
                  f"({report['suppressed']} suppressed, {report['embedded']} "
                  f"inside their parent, {report['missing_components']} "
                  f"missing as in the source, {report['lightweight']} "
-                 f"lightweight)")
+                 f"lightweight, {report['unknown_state']} of no reported "
+                 f"state)")
         if report["toolbox"]:
             progress(f"[pack] {len(report['toolbox'])} Toolbox part(s) load "
                      f"from the SolidWorks library, as in the source; a PC "
