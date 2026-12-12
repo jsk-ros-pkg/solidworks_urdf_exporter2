@@ -26,6 +26,7 @@ import numpy as np
 from anyascii import anyascii
 from skrobot.coordinates.math import (
     matrix_relative,
+    rotation_matrix,
     rotation_translation2matrix,
     rpy2homogeneous,
 )
@@ -2542,16 +2543,49 @@ def _axis_entity(ents):
     return None
 
 
+def _con_trans(u, p):
+    """Translation along ``u`` blocked at ``p``: (row, finite form)."""
+    return _row_trans(u, p), ("t", np.asarray(u, float), np.asarray(p, float))
+
+
+def _con_rot(u, d):
+    """Rotation about ``u`` blocked by keeping ``d`` aligned, ``u`` normal to
+    ``d``: (row, finite form)."""
+    return _row_rot(u), ("r", np.cross(u, d), np.asarray(d, float))
+
+
+def _con_dirs(row_u, e, f):
+    """Rotation about ``row_u`` blocked by keeping the angle between
+    direction ``e`` of one part and ``f`` of the other: (row, finite form)."""
+    return _row_rot(row_u), ("r", np.asarray(e, float), np.asarray(f, float))
+
+
 def _mate_rows(m, axes_out, flags):
     """Constraint rows (list of 6-vectors) for one deduped mate record."""
+    return [row for row, _ in _mate_constraints(m, axes_out, flags)]
+
+
+def _mate_constraints(m, axes_out, flags):
+    """Constraint rows of one deduped mate record, each with the finite form
+    it linearises.
+
+    A row is a 6-vector on the relative twist (see :func:`_row_trans`).  Its
+    finite form says what the mate keeps at any pose, not only at the saved
+    one: ``("t", u, p)`` -- the point at ``p`` of the second part stays on the
+    plane through it normal to ``u`` of the first part; ``("r", e, f)`` --
+    direction ``e`` of the first part keeps its angle to direction ``f`` of
+    the second.  :func:`_lock_moves_beyond_first_order` uses it to move the
+    assembly a finite step.
+    """
     t = m["type"]
     ents = _mate_entities(m)
     if t in _COUPLING_MATES:
         flags.add("coupling")
         return []
     if t == "LOCK":
-        return [_row_rot(e) for e in np.eye(3)] + \
-               [_row_trans(e, np.zeros(3)) for e in np.eye(3)]
+        eye = np.eye(3)
+        return [_con_rot(eye[i], eye[(i + 1) % 3]) for i in range(3)] + \
+               [_con_trans(e, np.zeros(3)) for e in eye]
 
     ax = _axis_entity(ents)
     if ax is None:
@@ -2562,15 +2596,15 @@ def _mate_rows(m, axes_out, flags):
     if t in ("CONCENTRIC", "HINGE"):
         axes_out.append((p, d))
         u1, u2 = _perp_basis(d)
-        rows = [_row_trans(u1, p), _row_trans(u2, p),
-                _row_rot(u1), _row_rot(u2)]
+        rows = [_con_trans(u1, p), _con_trans(u2, p),
+                _con_rot(u1, d), _con_rot(u2, d)]
         if t == "HINGE":                      # hinge also blocks axial slide
-            rows.append(_row_trans(d, p))
+            rows.append(_con_trans(d, p))
         return rows
 
     if t == "PARALLEL":
         u1, u2 = _perp_basis(d)
-        return [_row_rot(u1), _row_rot(u2)]
+        return [_con_rot(u1, d), _con_rot(u2, d)]
 
     if t in ("PERPENDICULAR", "ANGLE"):
         dirs = [dd for _, _, dd in ents if dd is not None]
@@ -2578,7 +2612,7 @@ def _mate_rows(m, axes_out, flags):
             w = np.cross(dirs[0], dirs[1])
             n = np.linalg.norm(w)
             if n > 1e-9:
-                return [_row_rot(w / n)]
+                return [_con_dirs(w / n, dirs[0], dirs[1])]
         flags.add("partial")
         return []
 
@@ -2592,31 +2626,31 @@ def _mate_rows(m, axes_out, flags):
         if len(planes) >= 1 and not lines and (_ET_POINT not in etypes):
             n, pp = planes[0][1], planes[0][0]
             if t == "TANGENT":
-                return [_row_trans(n, pp)]
+                return [_con_trans(n, pp)]
             u1, u2 = _perp_basis(n)
-            return [_row_trans(n, pp), _row_rot(u1), _row_rot(u2)]
+            return [_con_trans(n, pp), _con_rot(u1, n), _con_rot(u2, n)]
         if planes and lines:                  # line constrained into a plane
             n = planes[0][1]
             lp, ld = lines[0]
             w = np.cross(ld, n)
-            rows = [_row_trans(n, lp)]
+            rows = [_con_trans(n, lp)]
             if np.linalg.norm(w) > 1e-9:
-                rows.append(_row_rot(w / np.linalg.norm(w)))
+                rows.append(_con_dirs(w / np.linalg.norm(w), n, ld))
             return rows
         if planes and _ET_POINT in etypes:    # point held on a plane
-            return [_row_trans(planes[0][1], planes[0][0])]
+            return [_con_trans(planes[0][1], planes[0][0])]
         if len(lines) >= 2 and t == "COINCIDENT":   # edge-on-edge = axis
             lp, ld = lines[0]
             axes_out.append((lp, ld))
             u1, u2 = _perp_basis(ld)
-            return [_row_trans(u1, lp), _row_trans(u2, lp),
-                    _row_rot(u1), _row_rot(u2)]
+            return [_con_trans(u1, lp), _con_trans(u2, lp),
+                    _con_rot(u1, ld), _con_rot(u2, ld)]
         if len(points) >= 2 and t == "COINCIDENT":  # point-on-point
-            return [_row_trans(e, points[0]) for e in np.eye(3)]
+            return [_con_trans(e, points[0]) for e in np.eye(3)]
         # unknown entity combination: fall back to plane-like if any dir
         if t != "TANGENT":
             u1, u2 = _perp_basis(d)
-            return [_row_trans(d, p), _row_rot(u1), _row_rot(u2)]
+            return [_con_trans(d, p), _con_rot(u1, d), _con_rot(u2, d)]
         flags.add("partial")
         return []
 
@@ -3065,6 +3099,225 @@ def _axis_translation_is_free(rel, d, tol=1e-4):
     return float(np.linalg.norm(resid)) < tol
 
 
+# A pair the linearised assembly cannot move may still move: at a stationary
+# pose of a closed loop (a slider-crank with its crank square to the slide, a
+# four-bar with its crank along the frame) its relative motion is second
+# order.  _lock_moves_beyond_first_order steps the assembly a finite amount
+# along each first-order motion, puts the mates back together, and looks.
+# The step: the largest turn of any part (rad), or its largest shift as a
+# fraction of the mechanism's size.
+_LOCK_PROBE_STEP = 0.05
+# A pair that turned or shifted (same units) more than this times step**2
+# moves; one that moved less than _LOCK_PROBE_STILL under every step is locked.
+# In between, the probe cannot tell.
+_LOCK_PROBE_MOVES = 1e-2
+_LOCK_PROBE_STILL = 1e-7
+# Largest mate residual (rad, or fraction of the size) of a re-solved pose,
+# and the Gauss-Newton iterations allowed to reach it.
+_LOCK_PROBE_RESIDUAL = 1e-10
+_LOCK_PROBE_ITERS = 30
+# More first-order motions than this and the probe is not run (cost bound).
+_LOCK_PROBE_MAX_MODES = 48
+# Random combinations of the motions stepped along besides each motion alone,
+# so a pair moved only by a cross term of two motions is still seen.
+_LOCK_PROBE_MIXES = 4
+
+
+def _lock_probe_residual(cons, rots, trans, scale):
+    """Residuals and Jacobian of the finite mate forms at the given poses.
+
+    Parameters
+    ----------
+    cons : list of tuple
+        ``(ia, ib, form)`` with ``form`` from :func:`_mate_constraints`
+        (``("r", e, f, c0)`` for a direction pair, its saved value ``c0``).
+    rots, trans : numpy.ndarray
+        ``(n, 3, 3)`` rotations and ``(n, 3)`` translations of each part,
+        relative to its saved pose.
+    scale : float
+        Length that makes translation residuals dimensionless.
+
+    Returns
+    -------
+    g : numpy.ndarray
+        ``(m,)`` residuals, zero at the saved pose.
+    jac : numpy.ndarray
+        ``(m, 6n)`` derivative of ``g`` with respect to a world twist
+        ``(omega, v)`` applied to each part.
+    """
+    n = len(rots)
+    g = np.zeros(len(cons))
+    jac = np.zeros((len(cons), 6 * n))
+    for i, (ia, ib, form) in enumerate(cons):
+        sa, sb = slice(6 * ia, 6 * ia + 6), slice(6 * ib, 6 * ib + 6)
+        if form[0] == "t":
+            _, u, p = form
+            ua = rots[ia] @ u
+            xa = rots[ia] @ p + trans[ia]
+            xb = rots[ib] @ p + trans[ib]
+            g[i] = float(ua @ (xb - xa)) / scale
+            jac[i, sa] = np.concatenate([np.cross(ua, xb), -ua]) / scale
+            jac[i, sb] = np.concatenate([np.cross(xb, ua), ua]) / scale
+        else:
+            _, e, f, c0 = form
+            ea = rots[ia] @ e
+            fb = rots[ib] @ f
+            g[i] = float(ea @ fb) - c0
+            jac[i, sa] = np.concatenate([np.cross(ea, fb), np.zeros(3)])
+            jac[i, sb] = np.concatenate([np.cross(fb, ea), np.zeros(3)])
+    return g, jac
+
+
+def _lock_probe_apply(rots, trans, step):
+    """Move each part by the world twist in ``step`` (6n,), in place."""
+    for i in range(len(rots)):
+        w = step[6 * i:6 * i + 3]
+        th = float(np.linalg.norm(w))
+        rot = rotation_matrix(th, w) if th > 0.0 else np.eye(3)
+        rots[i] = rot @ rots[i]
+        trans[i] = rot @ trans[i] + step[6 * i + 3:6 * i + 6]
+
+
+def _lock_moves_beyond_first_order(n, cons, pairs):
+    """Tell a pair locked by the assembly from one that only stops at the
+    saved pose.
+
+    Each pair in ``pairs`` has no relative motion in the nullspace of the
+    linearised mates.  That holds both for a pair the assembly locks and for
+    a pair at a stationary pose of a closed loop, which moves on both sides
+    of it.  Step the parts a finite amount along each first-order motion of
+    the assembly (and a few mixes of them), restore the mates by
+    Gauss-Newton, and measure how far each pair moved relative to itself.
+
+    Parameters
+    ----------
+    n : int
+        Number of parts; ``cons`` index them.
+    cons : list of tuple
+        ``(ia, ib, form)``: every finite mate form of the assembly-wide
+        system (see :func:`_mate_constraints`), the form's first part ``ia``.
+    pairs : dict
+        ``key -> (ia, ib)`` for the pairs to judge.
+
+    Returns
+    -------
+    dict
+        ``key -> (moves, why)``: ``moves`` is True when a step moves the
+        pair, False when no step does, None when the probe cannot tell;
+        ``why`` says why for None, else is empty.
+    """
+    # Only the parts tied by mates to a pair matter.
+    root = list(range(n))
+
+    def find(i):
+        while root[i] != i:
+            root[i] = root[root[i]]
+            i = root[i]
+        return i
+    for ia, ib, _ in cons:
+        root[find(ia)] = find(ib)
+    groups = {find(ia) for ia, _ in pairs.values()} | \
+        {find(ib) for _, ib in pairs.values()}
+    keep = [i for i in range(n) if find(i) in groups]
+    sub = {i: j for j, i in enumerate(keep)}
+    m = len(keep)
+    pts = [form[2] for ia, _, form in cons if form[0] == "t" and ia in sub]
+    centre = np.mean(pts, axis=0) if pts else np.zeros(3)
+    size = max((float(np.linalg.norm(p - centre)) for p in pts), default=0.0)
+    size = size if size > 1e-9 else 1.0
+    local = []
+    for ia, ib, form in cons:
+        if ia not in sub:
+            continue
+        if form[0] == "t":
+            local.append((sub[ia], sub[ib], ("t", form[1], form[2] - centre)))
+        else:
+            local.append((sub[ia], sub[ib],
+                          ("r", form[1], form[2], float(form[1] @ form[2]))))
+    pair_pt = {}
+    for key, (ia, ib) in pairs.items():
+        own = [f[2] for a, b, f in local if f[0] == "t"
+               and {a, b} == {sub[ia], sub[ib]}]
+        pair_pt[key] = np.mean(own, axis=0) if own else np.zeros(3)
+
+    eye = [np.eye(3) for _ in range(m)]
+    zero = [np.zeros(3) for _ in range(m)]
+    _, jac0 = _lock_probe_residual(local, eye, zero, size)
+    _, s, vt = np.linalg.svd(jac0, full_matrices=True)
+    tol = max(s[0] * 1e-8, 1e-12) if len(s) else 1e-12
+    null = vt[int((s > tol).sum()):].T
+    # drop the motions of the whole group as one body
+    rigid = np.zeros((6 * m, 6))
+    for i in range(m):
+        rigid[6 * i:6 * i + 6, :] = np.eye(6) / np.sqrt(m)
+    inner = null - rigid @ (rigid.T @ null)
+    if inner.size:
+        u_in, s_in, _ = np.linalg.svd(inner, full_matrices=False)
+        modes = u_in[:, s_in > 1e-6]
+    else:
+        modes = np.zeros((6 * m, 0))
+    k = modes.shape[1]
+    if k == 0:
+        return dict.fromkeys(pairs, (False, ""))
+    if k > _LOCK_PROBE_MAX_MODES:
+        why = (f"{k} first-order motions, more than the "
+               f"{_LOCK_PROBE_MAX_MODES} the probe steps along")
+        return dict.fromkeys(pairs, (None, why))
+    dirs = [modes[:, j] for j in range(k)]
+    if k > 1:
+        rng = np.random.default_rng(0)
+        dirs += [modes @ rng.standard_normal(k)
+                 for _ in range(_LOCK_PROBE_MIXES)]
+    moved = dict.fromkeys(pairs, 0.0)
+    unsolved = 0
+    for d in dirs:
+        for sign in (1.0, -1.0):
+            mag = max(max(float(np.linalg.norm(d[6 * i:6 * i + 3])),
+                          float(np.linalg.norm(d[6 * i + 3:6 * i + 6])) / size)
+                      for i in range(m))
+            step = sign * _LOCK_PROBE_STEP * d / mag
+            rots, trans = list(eye), list(zero)
+            _lock_probe_apply(rots, trans, step)
+            solved = False
+            for _ in range(_LOCK_PROBE_ITERS):
+                g, jac = _lock_probe_residual(local, rots, trans, size)
+                if float(np.max(np.abs(g))) < _LOCK_PROBE_RESIDUAL:
+                    solved = True
+                    break
+                dx = np.linalg.lstsq(jac, -g, rcond=None)[0]
+                _lock_probe_apply(rots, trans, dx)
+            if not solved:
+                unsolved += 1
+                continue
+            for key, (ia, ib) in pairs.items():
+                ja, jb = sub[ia], sub[ib]
+                rel = rots[ja].T @ rots[jb]
+                turn = 0.5 * float(np.linalg.norm(
+                    [rel[2, 1] - rel[1, 2], rel[0, 2] - rel[2, 0],
+                     rel[1, 0] - rel[0, 1]]))
+                if float(np.trace(rel)) < 1.0:       # past a quarter turn
+                    turn = 1.0
+                p = pair_pt[key]
+                shift = float(np.linalg.norm(
+                    (rots[jb] @ p + trans[jb]) - (rots[ja] @ p + trans[ja])))
+                moved[key] = max(moved[key], turn, shift / size)
+    out = {}
+    moves_at = _LOCK_PROBE_MOVES * _LOCK_PROBE_STEP ** 2
+    for key in pairs:
+        if moved[key] > moves_at:
+            out[key] = (True, "")
+        elif unsolved:
+            out[key] = (None, f"the mates could not be put back together "
+                              f"after {unsolved} of {2 * len(dirs)} steps")
+        elif moved[key] < _LOCK_PROBE_STILL:
+            out[key] = (False, "")
+        else:
+            out[key] = (None, f"a step of {_LOCK_PROBE_STEP:g} moved the pair "
+                              f"by {moved[key]:.2e}, too little to call it "
+                              f"free and too much to call it locked")
+    return out
+
+
 def _demote_globally_locked(comps, adjacency, edge):
     """Replicate SolidWorks' GLOBAL drag solve.
 
@@ -3081,6 +3334,7 @@ def _demote_globally_locked(comps, adjacency, edge):
     idx = {n: i for i, n in enumerate(names)}
     path_of = {c.name: c.part_path for c in comps}
     rows = []
+    cons = []                                # finite forms of the rows
     for key, rec in adjacency.items():
         a, b = tuple(key)
         if a not in idx or b not in idx:
@@ -3123,11 +3377,12 @@ def _demote_globally_locked(comps, adjacency, edge):
             continue
         axes, flags = [], set()
         for m in recs:
-            for r6 in _mate_rows(m, axes, flags):
+            for r6, form in _mate_constraints(m, axes, flags):
                 row = np.zeros(6 * len(names))
                 row[6 * idx[a]:6 * idx[a] + 6] = -r6
                 row[6 * idx[b]:6 * idx[b] + 6] = r6
                 rows.append(row)
+                cons.append((idx[a], idx[b], form))
     if not rows:
         return
     A = np.asarray(rows)
@@ -3137,6 +3392,7 @@ def _demote_globally_locked(comps, adjacency, edge):
     N = vt[rank:].T                          # (6n) x k, includes 6 rigid modes
     demoted = 0
     rigid = set()
+    candidates = {}
     for key in list(edge.keys()):
         a, b = tuple(key)
         arec = adjacency.get(key, {})
@@ -3145,17 +3401,40 @@ def _demote_globally_locked(comps, adjacency, edge):
                                     # author-drawn reference axis
         rel = N[6 * idx[b]:6 * idx[b] + 6, :] - N[6 * idx[a]:6 * idx[a] + 6, :]
         if np.linalg.norm(rel) < 1e-6:
-            rigid.add(key)
-            jt, ax, note = edge[key]
-            if jt in _MOVABLE_TYPES:
-                edge[key] = ("fixed", None,
-                             (note or "geo:") + "; globally locked (pairwise "
-                             "free, but no assembly-wide motion moves this "
-                             "pair -- matches the SolidWorks drag solve)")
-                demoted += 1
+            if edge[key][0] in _MOVABLE_TYPES:
+                candidates[key] = (idx[a], idx[b])
+            else:
+                rigid.add(key)
+    # The nullspace above is first order: a pair at a stationary pose of a
+    # closed loop has no first-order motion either, yet moves on both sides
+    # of it.  Only a pair that a finite step of the assembly leaves still is
+    # locked.
+    verdict = _lock_moves_beyond_first_order(len(names), cons, candidates) \
+        if candidates else {}
+    stationary = 0
+    for key in candidates:
+        moves, why = verdict[key]
+        if moves:
+            stationary += 1
+            continue
+        if moves is None:
+            print(f"      global solve: cannot tell whether "
+                  f"{' -- '.join(sorted(key))} is locked or only stops at "
+                  f"the saved pose ({why}); treating it as locked")
+        rigid.add(key)
+        jt, ax, note = edge[key]
+        edge[key] = ("fixed", None,
+                     (note or "geo:") + "; globally locked (pairwise "
+                     "free, but no assembly-wide motion moves this "
+                     "pair -- matches the SolidWorks drag solve)")
+        demoted += 1
     if demoted:
         print(f"      global solve: {demoted} pairwise-movable edge(s) "
               f"are locked by the rest of the assembly")
+    if stationary:
+        print(f"      global solve: {stationary} pairwise-movable edge(s) "
+              f"only stop at the saved pose and move on either side of it "
+              f"-> kept movable")
     # The reverse of demotion: classify_edge_geo welds a lone concentric-axis
     # slide to fixed because, edge-on-its-own, it cannot tell a linear guide
     # from a bolt's unmodelled face contact.  The assembly-wide solve CAN -- if
