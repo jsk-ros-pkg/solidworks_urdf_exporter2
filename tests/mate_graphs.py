@@ -590,6 +590,26 @@ def levers():
     return Generated(graph, {"Plate": base, "Lever": lever}, atts, None)
 
 
+
+def ring_of_copies():
+    """Six mate-less copies of one part on a hexagon, symmetric about a plane.
+
+    Nothing is mated, so the build hangs each copy from the nearest part it
+    has placed.  The hexagon gives every copy two placed neighbours exactly
+    as far away, mirror images of each other through the hexagon's plane of
+    symmetry: which one the copy is hung from must not follow set order.
+    """
+    tab = PartType("Tab", np.array([0.004, 0.003, 0.003]), [])
+    c, d = 0.005, 0.005 * np.sqrt(3.0)
+    corners = [(c, -d), (-c, -d), (-2 * c, 0.0), (-c, d), (c, d), (2 * c, 0.0)]
+    comps = []
+    for k, (y, z) in enumerate(corners, start=1):
+        world = trans([0.004, y, z])
+        comps.append(_component(f"Tab-{k}", tab, world, fixed=True))
+    graph = GraphState(robot_name="ring", source_assembly="ring.SLDASM",
+                       components=comps, edges=[], ground=[], base="Tab-1")
+    return Generated(graph, {"Tab": tab}, [], None)
+
 def bar_type(name, spacing, rng, thick=0.005, width=0.012):
     """A flat bar with a hole at each end through both faces.
 

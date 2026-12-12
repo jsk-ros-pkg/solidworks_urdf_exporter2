@@ -3933,7 +3933,10 @@ def _auto_parent_map(comps, adjacency, base):
                                            dist2(r)))
             if _twin_depth(root) < (1 << 30):
                 rpos = by_name[root].world[:3, 3]
-                host = min(visited,
+                # Mirrored copies often sit at the same distance from several
+                # placed parts; among those, take the one listed first in the
+                # graph, so the choice does not follow set order.
+                host = min((c.name for c in comps if c.name in visited),
                            key=lambda n: float(np.sum(
                                (by_name[n].world[:3, 3] - rpos) ** 2)))
                 print(f"      note: '{root}' has no usable mates; anchoring "
@@ -4293,7 +4296,10 @@ def _auto_loop_mimic(comps, adjacency, parent_of, edge_info, base):
         jt, ax, _note = classify_edge_auto(rec)
         if jt not in _MOVABLE_TYPES or ax is None:
             continue                          # only a movable loop closure
-        a, b = tuple(key)
+        # The ends in name order: which end comes first sets the way round
+        # the ring is walked, so the first hinge's axis sign and the plane
+        # basis, and with them the last digits of the fitted coupling.
+        a, b = sorted(key)
         if a not in parent_of or b not in parent_of:
             continue
         # fundamental cycle: tree paths to the root, cut at their LCA
