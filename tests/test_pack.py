@@ -896,21 +896,55 @@ def test_a_stood_in_part_written_by_copydocument_is_replaced(two_units,
                for line in lines)
 
 
-def test_a_stood_in_assembly_written_by_copydocument_is_refused(
-        two_units, monkeypatch):
-    tmp_path, paths, refs = two_units
-    app = FakeApp(refs)
+def _later_wins(app, refs, paths, monkeypatch):
+    """CopyDocument writes the stood-in U.SLDASM every time, also when
+    asked for the kept one alone, as SolidWorks does when it holds the
+    other file of that name in memory.  A byte copy carries the
+    references of the file it copies."""
     real = app.CopyDocument
+    calls = []
 
     def later_wins(src, dst, old, new, option):
+        calls.append(os.path.basename(src))
         code = real(src, dst, old, new, option)
         target = os.path.join(os.path.dirname(dst), "U.SLDASM")
         app.refs[target] = list(refs[paths["ub"]])
         return code
 
     monkeypatch.setattr(app, "CopyDocument", later_wins)
-    # it writes the stood-in one even when asked for the kept one alone
-    with pytest.raises(P.PackError, match="did not put it right"):
+    real_copy = P.shutil.copy2
+
+    def byte_copy(src, dst):
+        real_copy(src, dst)
+        app.refs.pop(str(dst), None)
+
+    monkeypatch.setattr(P.shutil, "copy2", byte_copy)
+    return calls
+
+
+def test_a_stood_in_assembly_copydocument_keeps_writing_is_byte_copied(
+        two_units, monkeypatch):
+    tmp_path, paths, refs = two_units
+    app = FakeApp(refs)
+    calls = _later_wins(app, refs, paths, monkeypatch)
+    lines = []
+    out = tmp_path / "out"
+    report = P.pack(app, paths["top"], str(out), progress=lines.append)
+    assert calls == ["top.SLDASM", "U.SLDASM"]
+    assert open(out / "U.SLDASM").read() == "ua U.SLDASM"
+    # the byte copy's own reference is pointed into the folder
+    assert app.refs[str(out / "U.SLDASM")] == [str(out / "U_3.SLDPRT")]
+    assert report["unresolved"] == []
+    assert any("copied that file byte for byte" in line for line in lines)
+
+
+def test_a_byte_copied_assembly_that_will_not_change_is_refused(
+        two_units, monkeypatch):
+    tmp_path, paths, refs = two_units
+    app = FakeApp(refs)
+    _later_wins(app, refs, paths, monkeypatch)
+    app.replace_works = False
+    with pytest.raises(P.PackError, match=r"could not point .*U\.SLDASM"):
         P.pack(app, paths["top"], str(tmp_path / "out"),
                progress=lambda line: None)
 
