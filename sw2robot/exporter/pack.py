@@ -1409,16 +1409,53 @@ def _keep_the_loaded_namesakes(app, stood_in, out_dir, old, new, progress,
         os.remove(dst)
         code = app.CopyDocument(kept, dst, _bstr_array(old),
                                 _bstr_array(new), COPY_PLAIN)
-        if code not in (0, 1) or not os.path.exists(dst) \
-                or names(dst) != names(kept):
+        if code in (0, 1) and os.path.exists(dst) \
+                and names(dst) == names(kept):
+            progress(f"[pack] CopyDocument wrote a stood-in assembly as "
+                     f"{os.path.basename(dst)}; copied {kept}, the one the "
+                     f"open source loads, in its place")
+            continue
+        # CopyDocument on the kept assembly alone wrote the stood-in one
+        # again, its references not even rewritten: SolidWorks reads a
+        # document of that name from memory, whichever file it came from
+        # (SolidWorks 2024, 2026-12-12).  A byte copy of the kept file
+        # carries its own references, which are then pointed into the
+        # folder one by one.
+        if os.path.exists(dst):
+            os.remove(dst)
+        shutil.copy2(kept, dst)
+        _point_into_folder(app, dst, old, new)
+        if names(dst) != names(kept):
             raise PackError(
                 f"CopyDocument wrote {wrong[0]} as {dst}, not {kept}, the "
-                f"one the open source loads, and copying {kept} on its own "
-                f"did not put it right")
+                f"one the open source loads, and neither copying {kept} on "
+                f"its own nor a byte copy of it put it right")
         progress(f"[pack] CopyDocument wrote a stood-in assembly as "
-                 f"{os.path.basename(dst)}; copied {kept}, the one the open "
-                 f"source loads, in its place")
+                 f"{os.path.basename(dst)}, also when asked for {kept} "
+                 f"alone; copied that file byte for byte and pointed its "
+                 f"references into the folder")
     return swapped
+
+
+def _point_into_folder(app, doc, old, new):
+    """Rewrite each stored reference of the closed ``doc`` that the map
+    names to its target, and check that each took.
+
+    Raises
+    ------
+    PackError
+        A reference the map names is still stored after the rewrite.
+    """
+    target = {_norm(o): n for o, n in zip(old, new)}
+    for ref in _stored_references_of(app, doc):
+        to = target.get(_norm(ref))
+        if to is not None and _norm(to) != _norm(ref):
+            safe_call(app, "ReplaceReferencedDocument", doc, ref, to)
+    left = [r for r in _stored_references_of(app, doc)
+            if _norm(r) in target and _norm(target[_norm(r)]) != _norm(r)]
+    if left:
+        raise PackError(f"could not point {doc} into its folder: it still "
+                        f"refers to {left[:3]}")
 
 
 def _restand(stood_in, swapped):
