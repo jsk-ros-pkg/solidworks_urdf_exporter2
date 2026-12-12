@@ -34,7 +34,7 @@ from skrobot.coordinates.math import (
 from . import report as _report
 from .geometry import matrix_to_xyz_rpy, transform_to_matrix
 from .inertia import solidworks_solid_volume
-from .instance_tree import InstanceTree
+from .instance_tree import InstanceTree, level_anchors
 from .jointcfg import ConfigError as _ConfigError
 from .state import (
     ComponentState,
@@ -899,6 +899,66 @@ class Component:
     collision: object | None = None
 
 
+def make_component(record, *, name, link_name, world, nested=False,
+                   sub_anchor=False, hidden_support=False):
+    """The :class:`Component` a graph record becomes in a build.
+
+    Every place that turns an extracted ``ComponentState`` into a build
+    component goes through here, so a field the graph gains reaches every
+    level alike.
+
+    Parameters
+    ----------
+    record : ComponentState
+        The component's graph record, top-level or inside a sub-assembly.
+    name : str
+        The component's name in the build: its Name2 at the top level, the
+        full nested path (``"leg-1/servo-2"``) for a child of an expanded
+        sub-assembly.
+    link_name : str
+        The link name the build gives it.
+    world : numpy.ndarray
+        4x4 pose in the root frame.
+    nested : bool
+        The record is a child of an expanded sub-assembly instance.  Its
+        ``fixed`` and ``dof`` then describe how it sits in that
+        sub-assembly, not in the robot, so neither is kept: being fixed to
+        the sub-assembly's frame is ``sub_anchor`` instead.
+    sub_anchor : bool
+        The child holds its expanded sub-assembly (see
+        :attr:`InstanceView.anchors`).  Only for ``nested``.
+    hidden_support : bool
+        A hidden part kept, without geometry, because visible parts hang on
+        it (see :func:`_hidden_anchors`): it becomes ``frame_only``.
+
+    Returns
+    -------
+    Component
+        A new component.  ``mass_only`` and ``configuration`` are taken
+        from the record at the top level only.
+    """
+    return Component(
+        name=name, link_name=link_name, part_path=record.part_path,
+        is_subassembly=record.is_subassembly, world=world,
+        fixed=False if nested else record.fixed,
+        dof=None if nested else record.dof,
+        mesh_file=record.mesh_file,
+        material=record.material, density=record.density,
+        appearance=getattr(record, "appearance", None),
+        color=getattr(record, "color", None),
+        sw_mass=record.sw_mass, sw_com=record.sw_com,
+        sw_inertia=record.sw_inertia,
+        sw_mass_overridden=getattr(record, "sw_mass_overridden", False),
+        mass_inherited_from=getattr(record, "mass_inherited_from", None),
+        mass_target=getattr(record, "mass_target", None),
+        mass_only=False if nested else getattr(record, "mass_only", False),
+        frame_only=hidden_support,
+        hidden_support=hidden_support,
+        sub_anchor=sub_anchor,
+        configuration=(None if nested
+                       else getattr(record, "configuration", None)))
+
+
 @dataclass
 class Joint:
     name: str
@@ -1171,11 +1231,40 @@ def _expanded_anchor(comps, ref):
     if inst is None:
         return None
     member_set = set(members)
-    anchors = [c for c in comps
-               if c.name in member_set and inst in c.frame_anchor_of]
+    anchors = [c for c in _frame_anchors(comps).get(inst, ())
+               if c.name in member_set]
     if not anchors:
         return None
     return min(anchors, key=lambda c: (bool(c.is_fastener), c.name))
+
+
+def _frame_anchors(comps):
+    """The components holding each expanded sub-assembly, per instance.
+
+    ``_expand_one`` marks the children :func:`~.instance_tree.level_anchors`
+    names, and carries the mark up through enclosing instances whose own
+    anchor was the expanded one (``frame_anchor_of``).  Callers choose among
+    an instance's anchors in their own way: :func:`_expanded_anchor` takes
+    standard hardware last, then by name; :func:`_lock_mate_less_children`
+    the first in component order outside the island it fixes; the ground
+    handover in ``_expand_one`` takes all of them.
+
+    Parameters
+    ----------
+    comps : list of Component
+        The model's components.
+
+    Returns
+    -------
+    dict
+        Instance path -> list of the Components fixed to its frame, in
+        ``comps`` order.
+    """
+    out = {}
+    for c in comps:
+        for inst in c.frame_anchor_of:
+            out.setdefault(inst, []).append(c)
+    return out
 
 
 def _edge_has_axis(rec):
@@ -7127,8 +7216,7 @@ def _hidden_anchors(graph, names, hidden, use_limit_joints, *, strict=False,
         return set(), set()
 
     visible = names - hidden
-    held = (set(graph.ground)
-            | {cs.name for cs in graph.components if cs.fixed}) & names
+    held = set(level_anchors(graph)) & names
     welded = set()
     if weld_fasteners and fasteners is not None:
         welded = _hardware_names(graph, fasteners) & names
@@ -7247,21 +7335,9 @@ def from_graph(graph, exclude=None, expand=None, no_expand=None,
     for cs in included:
         if cs.name in hidden and cs.name not in anchors:
             continue
-        comps.append(Component(
-            name=cs.name, link_name=cs.link_name, part_path=cs.part_path,
-            is_subassembly=cs.is_subassembly, world=cs.world_matrix(),
-            fixed=cs.fixed, dof=cs.dof, mesh_file=cs.mesh_file,
-            material=cs.material, density=cs.density,
-            appearance=getattr(cs, "appearance", None),
-            color=getattr(cs, "color", None),
-            sw_mass=cs.sw_mass, sw_com=cs.sw_com, sw_inertia=cs.sw_inertia,
-            sw_mass_overridden=getattr(cs, "sw_mass_overridden", False),
-            mass_inherited_from=getattr(cs, "mass_inherited_from", None),
-            mass_target=getattr(cs, "mass_target", None),
-            mass_only=getattr(cs, "mass_only", False),
-            frame_only=cs.name in anchors,
-            hidden_support=cs.name in anchors,
-            configuration=getattr(cs, "configuration", None)))
+        comps.append(make_component(
+            cs, name=cs.name, link_name=cs.link_name,
+            world=cs.world_matrix(), hidden_support=cs.name in anchors))
     names = {c.name for c in comps}
     adjacency = {}
     for e in graph.edges:
@@ -7325,10 +7401,8 @@ def _lock_mate_less_children(comps, adjacency, ground):
             a, b = tuple(key)
             nbrs[a].add(b)
             nbrs[b].add(a)
-    anchor_of = {}
-    for n in names:
-        for prefix in by_name[n].frame_anchor_of:
-            anchor_of.setdefault(prefix, []).append(n)
+    anchor_of = {inst: [c.name for c in held]
+                 for inst, held in _frame_anchors(comps).items()}
     islands, island_of = [], {}
     for n in names:
         if n in island_of:
@@ -7654,18 +7728,36 @@ def _keep_overridden_mass(inst, children):
             subject=inst.link_name)
 
 
-def _expand_one(inst, sub, comps, adjacency, ground, deep=None, hidden=None,
-                min_radius=None, use_limit_joints=True, limit_specs=None,
-                turning=None, fasteners=None, weld_fasteners=True):
+def _expand_one(inst, view, comps, adjacency, ground, min_radius=None,
+                use_limit_joints=True, limit_specs=None, turning=None,
+                fasteners=None, weld_fasteners=True):
+    """Splice the internals of sub-assembly instance ``inst`` into the build.
+
+    Parameters
+    ----------
+    inst : Component
+        The instance, a component of ``comps``.
+    view : InstanceView
+        The same instance in the graph's instance tree: its sub-graph,
+        hidden children, as-posed child worlds and the children holding it.
+    comps, adjacency, ground
+        The build so far.
+    min_radius, use_limit_joints, limit_specs, turning, fasteners, \
+weld_fasteners
+        As for :func:`_expand_subassemblies`.
+
+    Returns
+    -------
+    tuple
+        The new ``(comps, adjacency, ground)``.
+    """
+    sub = view.subgraph
     T = inst.world
     turning = turning or set()
     hardware = _hardware_names(sub, fasteners)
-    deep = deep or {}
-    hidden = hidden or set()
     names = {cs.name for cs in sub.components}
-    local_hidden = {name for name in names if f"{inst.name}/{name}" in hidden}
-    anchors, locks = _hidden_anchors(
-        sub, names, local_hidden, use_limit_joints, strict=True,
+    supports, locks = _hidden_anchors(
+        sub, names, set(view.hidden), use_limit_joints, strict=True,
         min_radius=min_radius, hardware=hardware, fasteners=fasteners,
         turning=turning, weld_fasteners=weld_fasteners)
     print(f"      expanding sub-assembly '{inst.name}' "
@@ -7675,7 +7767,7 @@ def _expand_one(inst, sub, comps, adjacency, ground, deep=None, hidden=None,
     flexible = 0
     for cs in sub.components:
         gname = f"{inst.name}/{cs.name}"
-        if gname in hidden and cs.name not in anchors:
+        if cs.name in view.hidden and cs.name not in supports:
             continue
         ln = safe_name(f"{inst.link_name}__{cs.link_name}")
         base, i = ln, 1
@@ -7684,30 +7776,16 @@ def _expand_one(inst, sub, comps, adjacency, ground, deep=None, hidden=None,
             ln = f"{base}_{i}"
         used_links.add(ln)
         local = cs.world_matrix()
-        composed = T @ local
         # a FLEXIBLE sub-assembly poses its internals differently per
         # instance: prefer the actual as-posed world captured from the root
-        if gname in deep:
-            actual = np.array(deep[gname], float).reshape(4, 4)
-            if not np.allclose(actual, composed, atol=1e-6):
-                flexible += 1
-            world = actual
-        else:
-            world = composed
-        children.append(Component(
-            name=gname, link_name=ln, part_path=cs.part_path,
-            is_subassembly=cs.is_subassembly, world=world,
-            fixed=False, dof=None, mesh_file=cs.mesh_file,
-            material=cs.material, density=cs.density,
-            appearance=getattr(cs, "appearance", None),
-            color=getattr(cs, "color", None),
-            sw_mass=cs.sw_mass, sw_com=cs.sw_com, sw_inertia=cs.sw_inertia,
-            sw_mass_overridden=getattr(cs, "sw_mass_overridden", False),
-            mass_inherited_from=getattr(cs, "mass_inherited_from", None),
-            mass_target=getattr(cs, "mass_target", None),
-            frame_only=cs.name in anchors,
-            hidden_support=cs.name in anchors,
-            sub_anchor=bool(cs.fixed) or cs.name in sub.ground))
+        world = view.child_world(cs.name, local, T)
+        if cs.name in view.deep and not np.allclose(world, T @ local,
+                                                    atol=1e-6):
+            flexible += 1
+        children.append(make_component(
+            cs, name=gname, link_name=ln, world=world, nested=True,
+            sub_anchor=view.is_anchor(cs.name),
+            hidden_support=cs.name in supports))
         if children[-1].sub_anchor:
             children[-1].frame_anchor_of = (inst.name,) + (
                 tuple(inst.frame_anchor_of) if inst.sub_anchor else ())
@@ -7859,8 +7937,8 @@ def _expand_one(inst, sub, comps, adjacency, ground, deep=None, hidden=None,
         # the instance was grounded as a whole; what stays put inside it is
         # the child fixed to its frame, which need not be the nearest one
         ground.discard(inst.name)
-        anchors = [c.name for c in children if c.sub_anchor]
-        ground.update(anchors or [nearest_child(inst.world[:3, 3])])
+        held = [name_map[n] for n in view.anchors if n in name_map]
+        ground.update(held or [nearest_child(inst.world[:3, 3])])
     return comps, adjacency, ground
 
 
@@ -7914,14 +7992,18 @@ def _expand_subassemblies(graph, comps, adjacency, ground,
                 part_path=inst.part_path, fasteners=fasteners)
         return movable[inst.part_path]
 
-    deep = getattr(graph, "deep_worlds", None) or {}
+    tree = InstanceTree(graph)
     while True:
         inst = next((c for c in comps if c.is_subassembly and want(c)), None)
         if inst is None:
             return comps, adjacency, ground
+        view = tree.view(inst.name)
+        if view is None or view.node.part_path != inst.part_path:
+            raise RuntimeError(
+                f"sub-assembly instance {inst.name!r} is not in the graph's "
+                "instance tree")
         comps, adjacency, ground = _expand_one(
-            inst, subs[inst.part_path], comps, adjacency, ground,
-            deep=deep, hidden=hidden, min_radius=min_radius,
+            inst, view, comps, adjacency, ground, min_radius=min_radius,
             use_limit_joints=use_limit_joints, limit_specs=limit_specs,
             turning=turning.get(inst.part_path), fasteners=fasteners,
             weld_fasteners=weld_fasteners)

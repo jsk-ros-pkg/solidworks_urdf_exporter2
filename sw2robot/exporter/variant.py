@@ -58,6 +58,7 @@ from skrobot.coordinates.math import (
 )
 
 from .geometry import matrix_to_xyz_rpy
+from .instance_tree import level_anchors
 from .jointcfg import JOINT_TYPES, LEGACY_VARIANT_KEYS
 from .model import UNDRIVEN
 
@@ -1415,10 +1416,10 @@ def _ground_links(model, graph, name):
     ``ground``) or Fixed in SolidWorks (``fixed`` on the component; SolidWorks
     fixes the first part placed in an assembly, so most modules record their
     bracket this way and leave ``ground`` empty).  Both count alike and every
-    such part is taken, as the expansion takes them as the sub-assembly's
-    anchors (``sub_anchor`` in ``model._expand_one``), so the normal build and
-    a variant agree on what the module is held by.  Whether several of them
-    point at one joint is for the caller to decide.
+    such part is taken: the rule is :func:`~.instance_tree.level_anchors`,
+    the one the expansion takes the sub-assembly's anchors by, so the normal
+    build and a variant agree on what the module is held by.  Whether
+    several of them point at one joint is for the caller to decide.
 
     Parameters
     ----------
@@ -1439,10 +1440,7 @@ def _ground_links(model, graph, name):
     inst = _instance(graph, name)
     sub = (getattr(graph, "subassemblies", None) or {}).get(
         getattr(inst, "part_path", None))
-    ground = list(dict.fromkeys(
-        list(getattr(sub, "ground", None) or [])
-        + [cs.name for cs in getattr(sub, "components", None) or []
-           if getattr(cs, "fixed", False)]))
+    ground = level_anchors(sub) if sub is not None else ()
     out = set()
     for c in model.components:
         if getattr(c, "mirrored_from", None) is not None:
