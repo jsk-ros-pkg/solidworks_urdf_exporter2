@@ -7,6 +7,12 @@ placeholder), the rescale to a ``masses:`` target, and the rigid-body maths
 that moves an inertial into another frame, scales it, or lumps several into
 one.
 
+:class:`MassModel` adds the parts of the sub-assembly instance tree, hidden
+ones included: SolidWorks' mass properties of a sub-assembly count its hidden
+parts, so a build that expands the sub-assembly counts them too, carried by
+the parts it keeps (see ``model._carry_hidden_mass``).  Their geometry stays
+out of the visuals and collisions.
+
 An inertial is a dict ``{'mass', 'com', 'inertia'}`` (``'method'`` too once
 :func:`link_inertial` has chosen its source): kg, the centre of mass in some
 frame, and the six components ``(ixx, ixy, ixz, iyy, iyz, izz)`` of the
@@ -19,6 +25,7 @@ from __future__ import annotations
 import numpy as np
 from skrobot.utils.inertia import (
     DEFAULT_DENSITY,
+    combine_inertials,
     rescale_inertial_to_mass,
     transform_inertial,
 )
@@ -32,6 +39,62 @@ PLACEHOLDER_INERTIAL = {
     "mass": 0.1, "com": [0.0, 0.0, 0.0],
     "inertia": (1e-4, 0.0, 0.0, 1e-4, 0.0, 1e-4), "method": "placeholder",
 }
+
+
+def record_inertial(record, method="solidworks"):
+    """A record's SolidWorks mass properties, in its own frame.
+
+    Parameters
+    ----------
+    record : object
+        A component or graph record with ``sw_mass``, ``sw_com`` and
+        ``sw_inertia``.
+    method : str
+        The provenance tag of the result.
+
+    Returns
+    -------
+    dict or None
+        The inertial in the frame the record's mesh is exported in; None
+        when the mass is missing, or the mass is positive and the centre of
+        mass or the tensor is missing.  A part that weighs nothing is a
+        zero inertial.
+    """
+    mass = _field(record, "sw_mass")
+    if mass is None or not np.isfinite(float(mass)) or float(mass) < 0.0:
+        return None
+    if float(mass) == 0.0:
+        return {"mass": 0.0, "com": [0.0, 0.0, 0.0],
+                "inertia": (0.0,) * 6, "method": method}
+    com, inertia = _field(record, "sw_com"), _field(record, "sw_inertia")
+    if com is None or inertia is None:
+        return None
+    return {"mass": float(mass), "com": [float(v) for v in com],
+            "inertia": tuple(float(v) for v in inertia), "method": method}
+
+
+def _field(record, key):
+    if isinstance(record, dict):
+        return record.get(key)
+    return getattr(record, key, None)
+
+
+def combine(*infos):
+    """Several inertials in one frame lumped into one rigid body.
+
+    Parameters
+    ----------
+    *infos : dict or None
+        Inertials in the same frame.  None and massless entries are skipped.
+
+    Returns
+    -------
+    dict or None
+        The sum, with its tensor about the combined centre of mass and the
+        inputs' ``method`` tags joined with ``'+'``; None when nothing that
+        weighs anything was given.
+    """
+    return combine_inertials(*infos)
 
 
 def in_frame(info, transform):
@@ -97,6 +160,54 @@ def scale_mass(mass, inertia, factor):
             None if inertia is None else [float(v) * factor for v in inertia])
 
 
+class MassModel:
+    """Mass properties of the parts of an instance tree, hidden ones included.
+
+    Parameters
+    ----------
+    tree : InstanceTree
+        The graph's sub-assembly instance tree.
+
+    Notes
+    -----
+    A node weighs what its record's SolidWorks mass properties say.  A
+    sub-assembly instance whose record has none weighs its parts, every
+    one of them, hidden or not, as SolidWorks' mass properties of the
+    sub-assembly would.
+    """
+
+    def __init__(self, tree):
+        self.tree = tree
+
+    def inertial(self, node):
+        """Everything ``node`` stands for, in the node's own frame.
+
+        Parameters
+        ----------
+        node : InstanceNode
+            A part or a sub-assembly instance of :attr:`tree`.
+
+        Returns
+        -------
+        dict or None
+            The inertial; None when the node's record has no mass and it
+            is not an instance whose every part has one.
+        """
+        own = record_inertial(node.record)
+        if own is not None or not node.children:
+            return own
+        to_node = np.linalg.inv(node.world)
+        parts = []
+        for child in node.children:
+            info = self.inertial(child)
+            if info is None:
+                return None
+            parts.append(in_frame(info, to_node @ child.world))
+        return combine(*parts) or {
+            "mass": 0.0, "com": [0.0, 0.0, 0.0], "inertia": (0.0,) * 6,
+            "method": "solidworks"}
+
+
 def link_inertial(comp, mesh_dir, density):
     """The inertial a component's link gets, in the link frame.
 
@@ -118,6 +229,10 @@ def link_inertial(comp, mesh_dir, density):
        density via trimesh), with the part's SolidWorks material density
        winning over the global default.
     4. A small placeholder if none of these is usable.
+
+    The weight the link carries for parts the build keeps no geometry of
+    (``comp.carried_mass``, the hidden parts of an expanded sub-assembly) is
+    added to that, its tag ``+hidden``.
 
     Finally, if the link carries a per-link target mass (``comp.mass_target``,
     the ``masses:`` override), whatever inertial the above produced is
@@ -181,6 +296,13 @@ def link_inertial(comp, mesh_dir, density):
             comp.visual_xyz, comp.visual_rpy, density=d)
     if info is None:
         info = PLACEHOLDER_INERTIAL
+    # the weight of the parts this link carries without their geometry (the
+    # hidden parts of an expanded sub-assembly), in the part's own frame
+    carried = getattr(comp, "carried_mass", None)
+    if carried:
+        info = combine(info, transform_inertial(
+            carried["mass"], carried["com"], carried["inertia"],
+            comp.visual_xyz, comp.visual_rpy, method="hidden"))
     # 5. per-link target mass: rescale whatever inertial we derived (SW-native,
     # mesh, or placeholder) to the exact requested weight -- see the `masses:`
     # override applied in model.build.  Mass and the full tensor scale together;

@@ -387,6 +387,12 @@ def _mirrored_component(comp, source_link, new_name, signs, mesh_file):
         _mass, com, inertia = reflect_inertial(
             comp.sw_mass or 0.0, comp.sw_com, comp.sw_inertia, signs)
         out.sw_com, out.sw_inertia = com, list(inertia)
+    carried = getattr(comp, "carried_mass", None)
+    if carried:
+        _mass, com, inertia = reflect_inertial(
+            carried["mass"], carried["com"], carried["inertia"], signs)
+        out.carried_mass = {"mass": carried["mass"], "com": com,
+                            "inertia": inertia}
     if isinstance(getattr(comp, "inertial_override", None), dict):
         ov = comp.inertial_override
         _mass, com, inertia = reflect_inertial(
@@ -579,6 +585,8 @@ def mirror_limbs(model, specs, meshes_dir=None, link_overrides=None):
             model.components.append(new)
             by_link[new.link_name] = new
             added_mass += float(comp.sw_mass or 0.0)
+            if getattr(comp, "carried_mass", None):
+                added_mass += float(comp.carried_mass["mass"])
 
         for link in links:
             joint = parent_of[link]
