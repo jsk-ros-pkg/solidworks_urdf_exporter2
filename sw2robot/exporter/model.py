@@ -8098,6 +8098,45 @@ weld_fasteners
     return comps, adjacency, ground
 
 
+def _weigh_whole_instances(comps, tree, mass):
+    """Weigh a sub-assembly kept whole whose record has no mass by its parts.
+
+    The extract reads a sub-assembly's mass properties from its document;
+    when that failed the record has no ``sw_mass`` and the link would fall
+    back to a mesh estimate or a placeholder, while the same instance
+    expanded weighs its parts.  SolidWorks' mass properties of a
+    sub-assembly are its parts' (hidden ones included), so when every part
+    has a SolidWorks mass the instance takes their total, centre of mass
+    and inertia, at the parts' poses in it (see
+    :class:`~.mass_model.MassModel`).
+
+    Parameters
+    ----------
+    comps : list of Component
+        The build's components; a kept-whole instance's ``sw_mass``,
+        ``sw_com`` and ``sw_inertia`` change in place.
+    tree : InstanceTree
+        The graph's instance tree.
+    mass : MassModel
+        Mass properties of that tree.
+    """
+    for c in comps:
+        if (not c.is_subassembly or c.sw_mass is not None or c.frame_only
+                or c.inertial_override):
+            continue
+        node = tree.find(c.name)
+        if node is None or not node.children:
+            continue
+        info = mass.inertial(node)
+        if info is None or not info["mass"] > 0:
+            continue
+        info = in_frame(info, np.linalg.inv(c.world) @ node.world)
+        c.sw_mass, c.sw_com = info["mass"], list(info["com"])
+        c.sw_inertia = list(info["inertia"])
+        print(f"      sub-assembly '{c.name}' has no SolidWorks mass; kept "
+              f"whole, it weighs its parts: {c.sw_mass:.6g} kg")
+
+
 def _expand_subassemblies(graph, comps, adjacency, ground,
                           expand=None, no_expand=None,
                           force_no_expand=None, min_radius=None,
@@ -8152,10 +8191,11 @@ def _expand_subassemblies(graph, comps, adjacency, ground,
         return movable[inst.part_path]
 
     tree = InstanceTree(graph)
-    mass = MassModel(tree) if hidden_mass else None
+    mass = MassModel(tree)
     while True:
         inst = next((c for c in comps if c.is_subassembly and want(c)), None)
         if inst is None:
+            _weigh_whole_instances(comps, tree, mass)
             return comps, adjacency, ground
         view = tree.view(inst.name)
         if view is None or view.node.part_path != inst.part_path:
@@ -8166,7 +8206,8 @@ def _expand_subassemblies(graph, comps, adjacency, ground,
             inst, view, comps, adjacency, ground, min_radius=min_radius,
             use_limit_joints=use_limit_joints, limit_specs=limit_specs,
             turning=turning.get(inst.part_path), fasteners=fasteners,
-            weld_fasteners=weld_fasteners, mass=mass)
+            weld_fasteners=weld_fasteners,
+            mass=mass if hidden_mass else None)
 
 
 # ====================================================================

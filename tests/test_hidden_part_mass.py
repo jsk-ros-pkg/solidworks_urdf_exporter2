@@ -217,3 +217,16 @@ def test_an_instance_without_a_record_mass_weighs_its_parts():
     np.testing.assert_allclose(
         info["com"], (0.04 * servo_com + COVER_MASS * cover_com)
         / (0.04 + COVER_MASS), atol=1e-12)
+
+
+@pytest.mark.parametrize("hidden", [False, True])
+def test_a_whole_instance_without_a_record_mass_weighs_its_parts(
+        hidden, tmp_path):
+    """The extract read no mass for the servo: kept whole, it weighs its
+    parts (the hidden cover too), as the expanded build does."""
+    graph = _servo_with_hidden_cover() if hidden else _flex()
+    servo = next(c for c in graph["components"]
+                 if c["name"] == FLEX_INSTANCE)
+    servo["sw_mass"] = servo["sw_com"] = servo["sw_inertia"] = None
+    assert _expanded_or_whole(graph, tmp_path, FLEX_SERVO,
+                              FLEX_INSTANCE) == []
