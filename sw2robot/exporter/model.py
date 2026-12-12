@@ -36,6 +36,7 @@ from .geometry import matrix_to_xyz_rpy, transform_to_matrix
 from .inertia import solidworks_solid_volume
 from .instance_tree import InstanceTree, level_anchors
 from .jointcfg import ConfigError as _ConfigError
+from .mass_model import scale_mass
 from .state import (
     ComponentState,
     CoordinateSystemState,
@@ -7716,9 +7717,7 @@ def _keep_overridden_mass(inst, children):
     for c in carrying:
         if c.sw_volume is None:
             c.sw_volume = solidworks_solid_volume(c)
-        c.sw_mass = float(c.sw_mass) * factor
-        if c.sw_inertia is not None:
-            c.sw_inertia = [float(v) * factor for v in c.sw_inertia]
+        c.sw_mass, c.sw_inertia = scale_mass(c.sw_mass, c.sw_inertia, factor)
         c.sw_mass_overridden = True
         c.mass_scaled_to = origin
     if inst.mass_scaled_to is None and abs(factor - 1.0) > 1e-9:
