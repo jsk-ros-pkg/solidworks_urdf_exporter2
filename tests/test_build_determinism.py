@@ -42,6 +42,7 @@ gen = {
     "wrapped": lambda s: mf.wrapped(s)[1],
     "parallelogram": lambda s: mg.fourbar(s, True),
     "fourbar": lambda s: mg.fourbar(s, False),
+    "ring": lambda s: mg.ring_of_copies(),
 }[kind](seed)
 with contextlib.redirect_stdout(io.StringIO()):
     mg.build(gen, out)
@@ -53,10 +54,10 @@ def _files(d):
                   for r, _, fs in os.walk(d) for f in fs)
 
 
-def build_differences(kind, seed, tmp_path):
-    """Output files that differ between builds under ``HASH_SEEDS``."""
+def build_differences(kind, seed, tmp_path, hash_seeds=HASH_SEEDS):
+    """Output files that differ between builds under ``hash_seeds``."""
     outs = []
-    for h in HASH_SEEDS:
+    for h in hash_seeds:
         out = str(tmp_path / f"h{h}")
         env = dict(os.environ, PYTHONHASHSEED=h)
         r = subprocess.run([sys.executable, "-c", _BUILD, TESTS, kind,
@@ -131,3 +132,23 @@ def test_build_does_not_depend_on_the_hash_seed(kind, seed, part,
 def test_build_does_not_depend_on_the_hash_seed_slow(kind, seed, part,
                                                      tmp_path_factory):
     check_same(kind, seed, part, tmp_path_factory)
+
+
+# Hash seeds under which the two cases below came out differently before
+# their choices were put in a fixed order: which one differs depends on the
+# names involved, and neither differs among HASH_SEEDS alone.
+TIE_HASH_SEEDS = ("0", "2", "3")
+
+
+@pytest.mark.parametrize(("kind", "seed"), [
+    # mate-less copies, each as far from two placed parts mirrored about a
+    # plane: the copy must hang from the same one whatever the set order
+    pytest.param("ring", 0, id="mirrored_nearest_parent"),
+    # a four-bar whose hinge axes are reported with mixed signs: the way
+    # round the loop sets the plane basis the coupling is fitted in
+    pytest.param("fourbar", 12, id="fourbar_mixed_axis_signs"),
+])
+def test_tie_breaks_do_not_depend_on_the_hash_seed(kind, seed, tmp_path):
+    differ = build_differences(kind, seed, tmp_path, TIE_HASH_SEEDS)
+    assert not differ, (f"{kind} seed {seed}: these files change with "
+                        f"PYTHONHASHSEED {'/'.join(TIE_HASH_SEEDS)}: {differ}")
