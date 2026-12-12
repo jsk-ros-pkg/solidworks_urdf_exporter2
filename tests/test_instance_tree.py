@@ -221,3 +221,14 @@ def test_make_component_keeps_top_level_fields_only_at_the_top():
     assert not child.fixed and child.dof is None
     assert child.sub_anchor and child.frame_only and child.hidden_support
     assert child.sw_mass == 0.5
+
+
+def test_expanded_child_keeps_mass_only_and_configuration():
+    graph = _held_unit()
+    unit = graph.subassemblies["unit.SLDASM"]
+    unit.components[1].mass_only = True
+    unit.components[1].configuration = "Short"
+    comps, _adj, _ground = from_graph(graph, expand=["unit"])
+    plate = next(c for c in comps if c.name == "unit-1/plate-1")
+    assert plate.mass_only
+    assert plate.configuration == "Short"

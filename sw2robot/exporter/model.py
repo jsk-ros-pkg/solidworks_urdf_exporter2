@@ -934,8 +934,7 @@ def make_component(record, *, name, link_name, world, nested=False,
     Returns
     -------
     Component
-        A new component.  ``mass_only`` and ``configuration`` are taken
-        from the record at the top level only.
+        A new component.
     """
     return Component(
         name=name, link_name=link_name, part_path=record.part_path,
@@ -951,12 +950,11 @@ def make_component(record, *, name, link_name, world, nested=False,
         sw_mass_overridden=getattr(record, "sw_mass_overridden", False),
         mass_inherited_from=getattr(record, "mass_inherited_from", None),
         mass_target=getattr(record, "mass_target", None),
-        mass_only=False if nested else getattr(record, "mass_only", False),
+        mass_only=getattr(record, "mass_only", False),
         frame_only=hidden_support,
         hidden_support=hidden_support,
         sub_anchor=sub_anchor,
-        configuration=(None if nested
-                       else getattr(record, "configuration", None)))
+        configuration=getattr(record, "configuration", None))
 
 
 @dataclass
