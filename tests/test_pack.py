@@ -480,6 +480,69 @@ def test_allow_missing_copies_the_rest_and_lists_what_is_gone(project):
     assert any("missing (left as stored)" in line for line in lines)
 
 
+def _search_finds(app, monkeypatch, gone, elsewhere):
+    """After the copy, the search-on listing reports ``gone`` where
+    SolidWorks finds a file of its name: in a folder it opened the source
+    from, as it does for every folder used in the session."""
+    real = app.GetDocumentDependencies2
+
+    def listing(doc, traverse, search, readonly):
+        flat = list(real(doc, traverse, search, readonly))
+        if search and app.copied:
+            flat = [elsewhere if f == gone else f for f in flat]
+        return flat
+
+    monkeypatch.setattr(app, "GetDocumentDependencies2", listing)
+
+
+def test_a_missing_reference_found_by_name_elsewhere_stays_missing(
+        project, monkeypatch):
+    tmp_path, paths, refs = project
+    gone = str(tmp_path / "gone" / "motor.SLDPRT")
+    refs[paths["sub"]].append(gone)
+    (tmp_path / "other").mkdir()
+    elsewhere = str(tmp_path / "other" / "motor.SLDPRT")
+    open(elsewhere, "w").write("motor")
+    app = FakeApp(refs)
+    _search_finds(app, monkeypatch, gone, elsewhere)
+    lines = []
+    out = tmp_path / "out"
+    report = P.pack(app, paths["top"], str(out), check=False,
+                    allow_missing=True, progress=lines.append)
+    assert report["missing"] == [gone]
+    # the copy stores the missing path, as the source does
+    assert gone in app.refs[str(out / "sub.SLDASM")]
+    assert "motor.SLDPRT" not in _documents(out)
+    assert any("1 missing reference(s) of the copy are found by name" in line
+               for line in lines)
+
+
+def test_a_found_file_the_copy_stores_is_still_refused(project, monkeypatch):
+    """Found by name is excused only for a missing reference: a copied
+    document that stores the outside file itself is refused."""
+    tmp_path, paths, refs = project
+    gone = str(tmp_path / "gone" / "motor.SLDPRT")
+    refs[paths["sub"]].append(gone)
+    (tmp_path / "other").mkdir()
+    elsewhere = str(tmp_path / "other" / "motor.SLDPRT")
+    open(elsewhere, "w").write("motor")
+    app = FakeApp(refs)
+    _search_finds(app, monkeypatch, gone, elsewhere)
+    real = app.CopyDocument
+
+    def stores_the_outside_file(src, dst, old, new, option):
+        code = real(src, dst, old, new, option)
+        sub = os.path.join(os.path.dirname(dst), "sub.SLDASM")
+        app.refs[sub] = [elsewhere if r == gone else r
+                         for r in app.refs[sub]]
+        return code
+
+    monkeypatch.setattr(app, "CopyDocument", stores_the_outside_file)
+    with pytest.raises(P.PackError, match="still references 1 file"):
+        P.pack(app, paths["top"], str(tmp_path / "out"), check=False,
+               allow_missing=True, progress=lambda line: None)
+
+
 def test_a_failed_copy_is_refused(project, monkeypatch):
     tmp_path, paths, refs = project
     app = FakeApp(refs)

@@ -1045,6 +1045,16 @@ def pack(app, document, out_dir, aliases=(), check=True,
                and not _known(r, p["missing"])
                and not is_embedded(r) and not TOOLBOX.search(r)]
     if outside:
+        found = _found_for_missing(outside, _stored_references(app, out_dir),
+                                   p["missing"], aliases)
+        if found:
+            progress(f"[pack] {len(found)} missing reference(s) of the copy "
+                     f"are found by name in a folder this SolidWorks opened "
+                     f"the source from; the copy stores them as the source "
+                     f"does, and the source does not load them either: "
+                     f"{found[:3]}")
+        outside = [r for r in outside if r not in found]
+    if outside:
         raise PackError(f"the copy still references {len(outside)} file(s) "
                         f"outside {out_dir}: {outside[:5]}")
     # and no stored path may name a file outside the folder in any of its
@@ -1224,6 +1234,47 @@ def _fetch_unplanned(app, copy, out_dir, p, aliases=()):
         referrers.clear()
         now = references(app, copy, aliases, referrers=referrers)
     return now, fetched
+
+
+def _found_for_missing(refs, stored, missing, aliases=()):
+    """The ones of ``refs`` that are a missing reference found by name.
+
+    With the search on, SolidWorks reports a reference whose stored path
+    exists nowhere where it finds a file of its name, and it looks in every
+    folder it has opened a document from in this session.  Packing opens
+    the source, so the copy's listing then names files in the source's
+    folders for references :func:`plan` found nowhere: a suppressed part
+    stored under the other Drive folder name, or under another user's
+    Desktop or a network share, came back as the file of its name in a
+    folder of the source (SolidWorks 2024, 2026-12-12).  The source does
+    not load it (it is suppressed), and the copy stores the missing path
+    as the source does, as ``allow_missing`` promises.
+
+    Parameters
+    ----------
+    refs : sequence of str
+        References of the copy as listed with the search on.
+    stored : dict
+        ``{document: [references as stored]}`` for the copy
+        (:func:`_stored_references`).
+    missing : sequence of str
+        The references :func:`plan` found nowhere.
+
+    Returns
+    -------
+    list of str
+        The ones of ``refs`` that no copied document stores in any form,
+        named like a missing reference that a copied document stores.
+    """
+    held = set()
+    names = set()
+    for doc_refs in stored.values():
+        for ref in doc_refs:
+            held.update(_norm(f) for f in path_variants(ref, aliases))
+            if _known(ref, missing):
+                names.add(ntpath.basename(ref).lower())
+    return [r for r in refs
+            if _norm(r) not in held and ntpath.basename(r).lower() in names]
 
 
 def _stored_references(app, out_dir):
