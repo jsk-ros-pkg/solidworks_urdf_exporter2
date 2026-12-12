@@ -16,6 +16,7 @@ import xml.etree.ElementTree as ET
 import numpy as np
 
 from .inertia import mesh_scale_to_metres
+from .instance_tree import InstanceTree
 from .state import package_path
 
 # Below this many meshes a pool costs more to start than it saves, and past
@@ -193,18 +194,15 @@ def warn_dropped_geometry(pkg_dir, urdf_path, graph, tol_mm=0.1, min_frac=0.15,
     # (the same part name can recur in two sub-assemblies).
     subassemblies = graph.get("subassemblies") or {}
 
+    # one part name can recur in two sub-assemblies, on two different files,
+    # so an instance's component is found by walking down its path
+    tree = InstanceTree(graph, descend_unflagged=True)
+
     def _component(key):
         """The graph component of the instance at ``key``, walked down its
-        path (None when the path does not resolve): one part name can recur
-        in two sub-assemblies, on two different files."""
-        comps, comp = graph.get("components", []), None
-        for name in key.split("/"):
-            comp = next((c for c in comps if c.get("name") == name), None)
-            if comp is None:
-                return None
-            comps = (subassemblies.get(comp.get("part_path")) or {}).get(
-                "components", [])
-        return comp
+        path (None when the path does not resolve)."""
+        node = tree.find(key)
+        return node.record if node is not None else None
 
     def _mesh_file(key):
         """Mesh file of the instance at ``key`` (see :func:`_component`)."""

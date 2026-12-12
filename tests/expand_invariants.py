@@ -49,6 +49,7 @@ from pathlib import Path
 import numpy as np
 from mate_graphs import Urdf
 
+from sw2robot.exporter.instance_tree import InstanceTree
 from sw2robot.exporter.model import safe_name
 
 POSE_TOL = 1e-6
@@ -121,35 +122,20 @@ def cad_parts(graph):
         Link key -> :class:`CadPart`.  Suppressed (``hidden``) components
         are left out.
     """
-    subs = graph.get("subassemblies") or {}
-    deep = graph.get("deep_worlds") or {}
-    hidden = set(graph.get("hidden") or [])
     out = {}
-
-    def visit(rec, key, path, world, local, parent=None, anchored=False):
-        if path in hidden:
-            return
-        part = CadPart(key=key, path=path, world=world, local=local,
-                       is_subassembly=bool(rec.get("is_subassembly")),
-                       part_path=rec.get("part_path"),
-                       link_name=rec["link_name"],
-                       has_mesh=bool(rec.get("mesh_file")), parent=parent,
-                       anchored=anchored)
-        out[key] = part
-        sub = subs.get(rec.get("part_path")) if part.is_subassembly else None
-        ground = set((sub or {}).get("ground") or [])
-        for cs in (sub or {}).get("components", []):
-            child_path = f"{path}/{cs['name']}"
-            child_local = _matrix(cs["world"])
-            child_world = (_matrix(deep[child_path]) if child_path in deep
-                           else world @ child_local)
-            visit(cs, safe_name(f"{key}__{cs['link_name']}"), child_path,
-                  child_world, child_local, parent=key,
-                  anchored=bool(cs.get("fixed")) or cs["name"] in ground)
-
-    for rec in graph["components"]:
-        world = _matrix(rec["world"])
-        visit(rec, rec["link_name"], rec["name"], world, world)
+    # the top level is taken as saved; deep_worlds poses what is under it
+    for node in InstanceTree(graph, pose_roots=False).visible():
+        rec, parent = node.record, node.parent
+        ground = set((parent.subgraph or {}).get("ground") or []) \
+            if parent is not None else set()
+        out[node.link_stem] = CadPart(
+            key=node.link_stem, path=node.path, world=node.world,
+            local=node.local, is_subassembly=bool(rec.get("is_subassembly")),
+            part_path=rec.get("part_path"), link_name=rec["link_name"],
+            has_mesh=bool(rec.get("mesh_file")),
+            parent=parent.link_stem if parent is not None else None,
+            anchored=parent is not None and (bool(rec.get("fixed"))
+                                             or rec["name"] in ground))
     return out
 
 

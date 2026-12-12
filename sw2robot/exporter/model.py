@@ -34,6 +34,7 @@ from skrobot.coordinates.math import (
 from . import report as _report
 from .geometry import matrix_to_xyz_rpy, transform_to_matrix
 from .inertia import solidworks_solid_volume
+from .instance_tree import InstanceTree
 from .jointcfg import ConfigError as _ConfigError
 from .state import (
     ComponentState,
@@ -1526,31 +1527,16 @@ def _subassembly_instances(graph):
 def _instances(graph):
     """``(sub-assemblies, nested parts)``: both ``{path: [(name, world)]}``,
     the second the parts INSIDE sub-assemblies at every depth
-    (``a-1/b-1/c-1``), posed the same way."""
+    (``a-1/b-1/c-1``), posed the same way.  Hidden components are listed
+    too: a frame authored in one still has a place."""
     out, parts = {}, {}
-    deep = getattr(graph, "deep_worlds", None) or {}
-    subs = getattr(graph, "subassemblies", None) or {}
-
-    def walk(prefix, components, parent_world, branch):
-        for cs in components:
-            name = f"{prefix}/{cs.name}" if prefix else cs.name
-            if name in deep:
-                world = np.array(deep[name], float).reshape(4, 4)
-            else:
-                world = parent_world @ cs.world_matrix()
-            if not (cs.is_subassembly and cs.part_path):
-                if prefix and cs.part_path:
-                    parts.setdefault(cs.part_path, []).append((name, world))
-                continue
-            out.setdefault(cs.part_path, []).append((name, world))
-            sub = subs.get(cs.part_path)
-            # a sub-assembly cannot contain itself; guard anyway so a corrupt
-            # graph cannot spin here
-            if sub is not None and cs.part_path not in branch:
-                walk(name, sub.components, world,
-                     branch | {cs.part_path})
-
-    walk("", graph.components, np.eye(4), frozenset())
+    for node in InstanceTree(graph):
+        if not (node.is_subassembly and node.part_path):
+            if node.parent is not None and node.part_path:
+                parts.setdefault(node.part_path, []).append(
+                    (node.path, node.world))
+            continue
+        out.setdefault(node.part_path, []).append((node.path, node.world))
     return out, parts
 
 
@@ -4861,19 +4847,17 @@ def cad_part_names(graph):
         for c in sub.components or []:
             names.update((c.name, getattr(c, "link_name", "") or ""))
 
-    def inside(comp, name, link, seen):
-        path = getattr(comp, "part_path", None) or ""
-        sub = subs.get(path)
-        if sub is None or path in seen:
-            return
-        for c in sub.components or []:
-            n = f"{name}/{c.name}"
-            ln = safe_name(f"{link}__{getattr(c, 'link_name', '') or c.name}")
-            names.update((n, ln))
-            inside(c, n, ln, seen | {path})
-
-    for c in graph.components or []:
-        inside(c, c.name, getattr(c, "link_name", "") or c.name, frozenset())
+    # every path the build could expand, hidden ones too: a row may name
+    # a part the build keeps as a hidden anchor.  The link form falls back
+    # to Name2 where a record has no link name.
+    link_of = {}
+    for node in InstanceTree(graph, descend_unflagged=True):
+        own = getattr(node.record, "link_name", "") or node.name
+        if node.parent is None:
+            link_of[node] = own
+            continue
+        link_of[node] = safe_name(f"{link_of[node.parent]}__{own}")
+        names.update((node.path, link_of[node]))
     names.update(getattr(graph, "deep_worlds", None) or {})
     names.update(getattr(graph, "hidden", None) or [])
     out = set()

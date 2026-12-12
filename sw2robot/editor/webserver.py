@@ -1591,6 +1591,7 @@ def _default_mass_links(pkg_dir, urdf_rel):
     gj = os.path.join(pkg_dir, "graph.json")
     if not os.path.exists(gj):
         return set()
+    from sw2robot.exporter.instance_tree import InstanceTree
     from sw2robot.exporter.state import GraphState
     try:
         gs = GraphState.load(gj)
@@ -1623,30 +1624,30 @@ def _default_mass_links(pkg_dir, urdf_rel):
     # never be flagged -- but say so explicitly rather than leaving it to the
     # fact that the loop below only walks gs.components
 
-    def _default_mass(c, seen=frozenset()):
+    def _default_mass(node):
+        c = node.record
         if c.is_subassembly:
             # default only if one of its parts is (config overrides name URDF
             # links, so inside a collapsed sub-assembly only the SolidWorks-side
             # resolutions apply).  Internals that were not extracted -- or a
             # cyclic reference -- cannot be judged, so they stay flagged.
-            sub = gs.subassemblies.get(c.part_path)
-            if sub is None or not sub.components or c.part_path in seen:
+            if node.subgraph is None or not node.children:
                 return True
-            inner = seen | {c.part_path}
             return any(
-                _default_mass(p, inner) for p in sub.components
-                if not (getattr(p, "mass_inherited_from", None)
-                        or getattr(p, "sw_mass_overridden", False)))
+                _default_mass(p) for p in node.children
+                if not (getattr(p.record, "mass_inherited_from", None)
+                        or getattr(p.record, "sw_mass_overridden", False)))
         material_unset = not c.material
         density_default = (c.density is not None
                            and abs(c.density - _DEFAULT_SW_DENSITY) < 1.0)
         return material_unset or density_default
 
     flagged = set()
-    for c in gs.components:
+    for node in InstanceTree(gs).roots:
+        c = node.record
         if _resolved(c):
             continue
-        if _default_mass(c):
+        if _default_mass(node):
             flagged.add(c.link_name)
     return flagged
 
