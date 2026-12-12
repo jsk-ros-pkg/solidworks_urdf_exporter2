@@ -487,6 +487,137 @@ def test_allow_missing_copies_the_rest_and_lists_what_is_gone(project):
     assert any("missing (left as stored)" in line for line in lines)
 
 
+def _search_finds(app, monkeypatch, gone, elsewhere):
+    """After the copy, the search-on listing reports ``gone`` where
+    SolidWorks finds a file of its name: in a folder it opened the source
+    from, as it does for every folder used in the session."""
+    real = app.GetDocumentDependencies2
+
+    def listing(doc, traverse, search, readonly):
+        flat = list(real(doc, traverse, search, readonly))
+        if search and app.copied:
+            flat = [elsewhere if f == gone else f for f in flat]
+        return flat
+
+    monkeypatch.setattr(app, "GetDocumentDependencies2", listing)
+
+
+def test_a_missing_reference_found_by_name_elsewhere_stays_missing(
+        project, monkeypatch):
+    tmp_path, paths, refs = project
+    gone = str(tmp_path / "gone" / "motor.SLDPRT")
+    refs[paths["sub"]].append(gone)
+    (tmp_path / "other").mkdir()
+    elsewhere = str(tmp_path / "other" / "motor.SLDPRT")
+    open(elsewhere, "w").write("motor")
+    app = FakeApp(refs)
+    _search_finds(app, monkeypatch, gone, elsewhere)
+    lines = []
+    out = tmp_path / "out"
+    report = P.pack(app, paths["top"], str(out), check=False,
+                    allow_missing=True, progress=lines.append)
+    assert report["missing"] == [gone]
+    # the copy stores the missing path, as the source does
+    assert gone in app.refs[str(out / "sub.SLDASM")]
+    assert "motor.SLDPRT" not in _documents(out)
+    assert any("1 file(s) the copy's listing names outside the folder"
+               in line for line in lines)
+
+
+def test_a_file_below_a_found_missing_reference_is_not_fetched(
+        project, monkeypatch):
+    """The listing goes on below a missing sub-assembly found by name
+    elsewhere and names its part, which no copied document names: it is
+    neither fetched nor refused."""
+    tmp_path, paths, refs = project
+    gone = str(tmp_path / "gone" / "motor.SLDASM")
+    refs[paths["sub"]].append(gone)
+    (tmp_path / "other").mkdir()
+    elsewhere = str(tmp_path / "other" / "motor.SLDASM")
+    below = str(tmp_path / "other" / "rotor.SLDPRT")
+    for f in (elsewhere, below):
+        open(f, "w").write(os.path.basename(f))
+    app = FakeApp(refs)
+    _search_finds(app, monkeypatch, gone, elsewhere)
+    found = app.GetDocumentDependencies2
+
+    def and_below(doc, traverse, search, readonly):
+        flat = list(found(doc, traverse, search, readonly))
+        if elsewhere in flat and traverse:
+            flat += ["rotor", below]
+        return flat
+
+    monkeypatch.setattr(app, "GetDocumentDependencies2", and_below)
+    lines = []
+    out = tmp_path / "out"
+    report = P.pack(app, paths["top"], str(out), check=False,
+                    allow_missing=True, progress=lines.append)
+    assert report["missing"] == [gone]
+    assert report["fetched"] == []
+    assert "rotor.SLDPRT" not in _documents(out)
+    assert any("2 file(s) the copy's listing names outside the folder"
+               in line for line in lines)
+
+
+def test_a_namesake_of_a_copied_file_below_a_found_reference_passes(
+        project, monkeypatch):
+    """Below the found sub-assembly the listing names another file of a
+    copied part's name; the copy loads that name from its folder."""
+    tmp_path, paths, refs = project
+    gone = str(tmp_path / "gone" / "motor.SLDASM")
+    refs[paths["sub"]].append(gone)
+    (tmp_path / "other").mkdir()
+    elsewhere = str(tmp_path / "other" / "motor.SLDASM")
+    below = str(tmp_path / "other" / "foot.SLDPRT")
+    for f in (elsewhere, below):
+        open(f, "w").write(os.path.basename(f))
+    app = FakeApp(refs)
+    _search_finds(app, monkeypatch, gone, elsewhere)
+    found = app.GetDocumentDependencies2
+
+    def and_below(doc, traverse, search, readonly):
+        flat = list(found(doc, traverse, search, readonly))
+        if elsewhere in flat and traverse:
+            flat += ["foot", below]
+        return flat
+
+    monkeypatch.setattr(app, "GetDocumentDependencies2", and_below)
+    lines = []
+    out = tmp_path / "out"
+    report = P.pack(app, paths["top"], str(out), check=False,
+                    allow_missing=True, progress=lines.append)
+    assert report["fetched"] == []
+    assert open(out / "foot.SLDPRT").read() == "foot.SLDPRT"
+    assert any("2 file(s) the copy's listing names outside the folder"
+               in line for line in lines)
+
+
+def test_a_found_file_the_copy_stores_is_still_refused(project, monkeypatch):
+    """Found by name is excused only for a missing reference: a copied
+    document that stores the outside file itself is refused."""
+    tmp_path, paths, refs = project
+    gone = str(tmp_path / "gone" / "motor.SLDPRT")
+    refs[paths["sub"]].append(gone)
+    (tmp_path / "other").mkdir()
+    elsewhere = str(tmp_path / "other" / "motor.SLDPRT")
+    open(elsewhere, "w").write("motor")
+    app = FakeApp(refs)
+    _search_finds(app, monkeypatch, gone, elsewhere)
+    real = app.CopyDocument
+
+    def stores_the_outside_file(src, dst, old, new, option):
+        code = real(src, dst, old, new, option)
+        sub = os.path.join(os.path.dirname(dst), "sub.SLDASM")
+        app.refs[sub] = [elsewhere if r == gone else r
+                         for r in app.refs[sub]]
+        return code
+
+    monkeypatch.setattr(app, "CopyDocument", stores_the_outside_file)
+    with pytest.raises(P.PackError, match="still references 1 file"):
+        P.pack(app, paths["top"], str(tmp_path / "out"), check=False,
+               allow_missing=True, progress=lambda line: None)
+
+
 def test_a_failed_copy_is_refused(project, monkeypatch):
     tmp_path, paths, refs = project
     app = FakeApp(refs)
@@ -1405,6 +1536,42 @@ def test_a_component_of_no_state_loaded_from_elsewhere_is_refused(
     with pytest.raises(P.PackError, match="1 component"):
         P.pack(FakeApp(refs), paths["top"], str(tmp_path / "out"),
                progress=lambda line: None)
+
+
+def test_documents_titled_alike_are_all_closed(project, monkeypatch):
+    """A title hides the extension, so a part and an assembly of one name
+    share it, and ``CloseDoc`` by that title closes one of them only: the
+    source assembly stayed open with what it brought in."""
+    tmp_path, paths, refs = project
+    unit_part = os.path.join(os.path.dirname(paths["top"]), "top.SLDPRT")
+    open(unit_part, "w").write("top part")
+    refs[paths["sub"]].append(unit_part)
+    monkeypatch.setattr(FakeDoc, "GetTitle", lambda doc: os.path.splitext(
+        os.path.basename(doc.path))[0])
+    app = FakeApp(refs)
+
+    def close_the_first(title):
+        for i, d in enumerate(app.open_docs):
+            if d.GetTitle() == title:
+                del app.open_docs[i]
+                return
+
+    monkeypatch.setattr(app, "CloseDoc", close_the_first)
+    out = tmp_path / "out"
+    P.pack(app, paths["top"], str(out), progress=lambda line: None)
+    assert app.open_docs == []
+    assert "top.SLDPRT" in _documents(out)
+
+
+def test_documents_open_before_are_closed_one_by_one(project):
+    """With a document open before, only the ones it opened are closed,
+    by title, and the one open before stays."""
+    tmp_path, paths, refs = project
+    app = FakeApp(refs)
+    mine = FakeDoc(app, str(tmp_path / "mine.SLDPRT"))
+    app.open_docs.append(mine)
+    P.component_references(app, paths["top"])
+    assert app.open_docs == [mine]
 
 
 class FakeEquations:
