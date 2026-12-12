@@ -150,6 +150,9 @@ class FakeDoc:
     def ResolveAllLightWeightComponents(self, warn):
         return True
 
+    def GetEquationMgr(self):
+        return None
+
     def GetComponents(self, top_level_only):
         out = []
         first = {}
@@ -258,6 +261,10 @@ class FakeApp:
     def CloseDoc(self, title):
         self.open_docs = [d for d in self.open_docs
                           if d.GetTitle() != title]
+
+    def CloseAllDocuments(self, include_unsaved):
+        self.open_docs = []
+        return True
 
     @staticmethod
     def locate(ref, parent):
@@ -831,8 +838,11 @@ def test_a_reference_the_listing_leaves_out_is_found_by_the_components(
     assert report["missing"] == []
     assert _documents(out) == ["top.SLDASM", "x_b.sldprt"]
     assert open(out / "x_b.sldprt").read() == "x_b.sldprt"
-    # the source was opened read-only, left as it was, and closed
-    assert app.opened == [(top, True)]
+    # the source was opened read-only, left as it was, and closed; the
+    # copies were opened read-only too, to read their equation links
+    assert app.opened[0] == (top, True)
+    assert all(read_only and os.path.dirname(path) == str(out)
+               for path, read_only in app.opened[1:])
     assert app.open_docs == []
     assert open(top).read() == "top.SLDASM"
     assert open(part).read() == "x_b.sldprt"
@@ -1309,3 +1319,59 @@ def test_a_toolbox_part_with_a_year_in_its_folder_stays_in_the_library(
     report = P.pack(app, paths["top"], str(tmp_path / "out"), check=False,
                     progress=lambda line: None)
     assert report["fetched"] == []
+
+
+class FakeEquations:
+    def __init__(self, link):
+        self.LinkToFile = bool(link)
+        self.FilePath = link or ""
+
+
+def _link_equations(monkeypatch, links):
+    """Documents named in ``links`` (by file name) have their equations
+    linked to the file given."""
+    monkeypatch.setattr(FakeDoc, "GetEquationMgr", lambda doc: FakeEquations(
+        links.get(os.path.basename(doc.path))))
+
+
+def test_a_linked_equation_file_is_copied_into_the_folder(project,
+                                                         monkeypatch):
+    tmp_path, paths, refs = project
+    here = drive_folder(tmp_path, "G:\\Shared drives\\D")
+    here.mkdir(parents=True)
+    (here / "params.txt").write_text("width = 10")
+    stored = os.path.join(drive_folder(tmp_path, "G:\\共有ドライブ\\D"),
+                          "params.txt")
+    _link_equations(monkeypatch, {"leg.SLDPRT": stored, "sub.SLDASM": stored})
+    lines = []
+    out = tmp_path / "out"
+    report = P.pack(FakeApp(refs), paths["top"], str(out), check=False,
+                    progress=lines.append)
+    assert (out / "params.txt").read_text() == "width = 10"
+    assert report["linked"] == [str(here / "params.txt")]
+    assert any("copied 1 file(s) the equations of 2 document(s) are linked"
+               in line for line in lines)
+
+
+def test_a_linked_equation_file_beside_its_source_is_copied(project,
+                                                           monkeypatch):
+    tmp_path, paths, refs = project
+    beside = os.path.join(os.path.dirname(paths["leg"]), "params.txt")
+    open(beside, "w").write("width = 10")
+    _link_equations(monkeypatch, {
+        "leg.SLDPRT": str(tmp_path / "gone" / "params.txt")})
+    out = tmp_path / "out"
+    report = P.pack(FakeApp(refs), paths["top"], str(out), check=False,
+                    progress=lambda line: None)
+    assert report["linked"] == [beside]
+    assert (out / "params.txt").exists()
+
+
+def test_a_linked_equation_file_found_nowhere_is_refused(project,
+                                                        monkeypatch):
+    tmp_path, paths, refs = project
+    _link_equations(monkeypatch, {
+        "leg.SLDPRT": str(tmp_path / "gone" / "params.txt")})
+    with pytest.raises(P.PackError, match="would stop at a file dialog"):
+        P.pack(FakeApp(refs), paths["top"], str(tmp_path / "out"),
+               check=False, allow_missing=True, progress=lambda line: None)
