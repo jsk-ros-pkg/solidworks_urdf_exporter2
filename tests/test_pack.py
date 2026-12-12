@@ -259,6 +259,10 @@ class FakeApp:
         self.open_docs = [d for d in self.open_docs
                           if d.GetTitle() != title]
 
+    def CloseAllDocuments(self, include_unsaved):
+        self.open_docs = []
+        return True
+
     @staticmethod
     def locate(ref, parent):
         """Where SolidWorks loads ``ref`` from: its stored path, else
@@ -1309,3 +1313,39 @@ def test_a_toolbox_part_with_a_year_in_its_folder_stays_in_the_library(
     report = P.pack(app, paths["top"], str(tmp_path / "out"), check=False,
                     progress=lambda line: None)
     assert report["fetched"] == []
+
+
+def test_documents_titled_alike_are_all_closed(project, monkeypatch):
+    """A title hides the extension, so a part and an assembly of one name
+    share it, and ``CloseDoc`` by that title closes one of them only: the
+    source assembly stayed open with what it brought in."""
+    tmp_path, paths, refs = project
+    unit_part = os.path.join(os.path.dirname(paths["top"]), "top.SLDPRT")
+    open(unit_part, "w").write("top part")
+    refs[paths["sub"]].append(unit_part)
+    monkeypatch.setattr(FakeDoc, "GetTitle", lambda doc: os.path.splitext(
+        os.path.basename(doc.path))[0])
+    app = FakeApp(refs)
+
+    def close_the_first(title):
+        for i, d in enumerate(app.open_docs):
+            if d.GetTitle() == title:
+                del app.open_docs[i]
+                return
+
+    monkeypatch.setattr(app, "CloseDoc", close_the_first)
+    out = tmp_path / "out"
+    P.pack(app, paths["top"], str(out), progress=lambda line: None)
+    assert app.open_docs == []
+    assert "top.SLDPRT" in _documents(out)
+
+
+def test_documents_open_before_are_closed_one_by_one(project):
+    """With a document open before, only the ones it opened are closed,
+    by title, and the one open before stays."""
+    tmp_path, paths, refs = project
+    app = FakeApp(refs)
+    mine = FakeDoc(app, str(tmp_path / "mine.SLDPRT"))
+    app.open_docs.append(mine)
+    P.component_references(app, paths["top"])
+    assert app.open_docs == [mine]
