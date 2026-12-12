@@ -1486,6 +1486,58 @@ def test_a_toolbox_part_with_a_year_in_its_folder_stays_in_the_library(
     assert report["fetched"] == []
 
 
+class _Loaded:
+    def __init__(self, path):
+        self.path = path
+
+    def GetPathName(self):
+        return self.path
+
+
+def _no_state_for(monkeypatch, name, model):
+    """Components of ``name`` report no suppression state (-1), and
+    ``model(comp)`` as their loaded document."""
+    real_state = FakeComp.GetSuppression
+    real_model = FakeComp.GetModelDoc2
+
+    def state(comp):
+        if os.path.basename(comp.path) == name:
+            return -1
+        return real_state(comp)
+
+    def loaded(comp):
+        if os.path.basename(comp.path) == name:
+            return model(comp)
+        return real_model(comp)
+
+    monkeypatch.setattr(FakeComp, "GetSuppression", state)
+    monkeypatch.setattr(FakeComp, "GetModelDoc2", loaded)
+
+
+def test_a_component_of_no_state_loaded_from_the_folder_passes(
+        project, monkeypatch):
+    tmp_path, paths, refs = project
+    monkeypatch.setattr(P, "resolve_lightweight_components", lambda doc: 0)
+    _no_state_for(monkeypatch, "leg.SLDPRT", lambda comp: _Loaded(comp.path))
+    lines = []
+    report = P.pack(FakeApp(refs), paths["top"], str(tmp_path / "out"),
+                    progress=lines.append)
+    assert report["unresolved"] == []
+    assert report["unknown_state"] == 1
+    assert any("1 of no reported state" in line for line in lines)
+
+
+def test_a_component_of_no_state_loaded_from_elsewhere_is_refused(
+        project, monkeypatch):
+    tmp_path, paths, refs = project
+    monkeypatch.setattr(P, "resolve_lightweight_components", lambda doc: 0)
+    _no_state_for(monkeypatch, "leg.SLDPRT",
+                  lambda comp: _Loaded(paths["leg"]))
+    with pytest.raises(P.PackError, match="1 component"):
+        P.pack(FakeApp(refs), paths["top"], str(tmp_path / "out"),
+               progress=lambda line: None)
+
+
 def test_documents_titled_alike_are_all_closed(project, monkeypatch):
     """A title hides the extension, so a part and an assembly of one name
     share it, and ``CloseDoc`` by that title closes one of them only: the
