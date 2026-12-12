@@ -1091,9 +1091,14 @@ def pack(app, document, out_dir, aliases=(), check=True,
             f"{len(leaks)} stored reference(s) of the copy name a file "
             f"outside {out_dir} in some form of their path, which a PC "
             f"with that path would open instead of the copy: {leaks[:5]}")
-    report = {"document": copy, "files": len(p["copies"]) + len(fetched),
+    beside = {_norm(dst): ntpath.dirname(src) for src, dst, _ in p["copies"]}
+    beside.update({_norm(dst): ntpath.dirname(src)
+                   for src, dst, _ in fetched_pairs})
+    linked = _copy_linked_files(app, out_dir, beside, aliases, progress)
+    report = {"document": copy,
+              "files": len(p["copies"]) + len(fetched) + len(linked),
               "references": len(now), "missing": p["missing"],
-              "fetched": fetched,
+              "fetched": fetched, "linked": linked,
               "external_unloaded": unloaded,
               "stood_in": p["stood_in"],
               "below_stood_in": p["below_stood_in"]}
@@ -1252,6 +1257,119 @@ def _fetch_unplanned(app, copy, out_dir, p, aliases=()):
         referrers.clear()
         now = references(app, copy, aliases, referrers=referrers)
     return now, fetched
+
+
+def _equation_link(doc):
+    """The file ``doc``'s equations are linked to, as stored, or None."""
+    eq = safe_call(doc, "GetEquationMgr")
+    if eq is None or not safe_prop(eq, "LinkToFile"):
+        return None
+    return safe_prop(eq, "FilePath") or None
+
+
+def _equation_links(app, out_dir):
+    """``{document: linked file as stored}`` for the documents in
+    ``out_dir`` whose equations are linked to an external file.
+
+    The dependency listing does not name such a file.  Each document is
+    opened read-only on its own, except those an assembly opened before
+    already brought in as open documents, and closed again.
+    """
+    links = {}
+    seen = set()
+    before = {_norm(d) for d in _open_documents(app) if d}
+    names = sorted(n for n in os.listdir(out_dir)
+                   if not n.startswith("~$")
+                   and n.lower().endswith((".sldprt", ".sldasm")))
+    # assemblies first: their sub-assemblies come in with them
+    names.sort(key=lambda n: not n.lower().endswith(".sldasm"))
+    for name in names:
+        path = os.path.join(out_dir, name)
+        if _norm(path) in seen:
+            continue
+        spec = app.GetOpenDocSpec(path)
+        spec.Silent = True
+        spec.ReadOnly = True
+        spec.LightWeight = True
+        if app.OpenDoc7(spec) is None:
+            continue
+        try:
+            for doc in safe_call(app, "GetDocuments") or ():
+                at = safe_prop(doc, "GetPathName") or ""
+                if not at or not _inside(at, out_dir) or _norm(at) in seen:
+                    continue
+                seen.add(_norm(at))
+                link = _equation_link(doc)
+                if link:
+                    links[at] = link
+        finally:
+            if before:
+                for doc in safe_call(app, "GetDocuments") or ():
+                    at = safe_prop(doc, "GetPathName") or ""
+                    if at and _norm(at) not in before:
+                        safe_call(app, "CloseDoc", safe_prop(doc, "GetTitle"))
+            else:
+                safe_call(app, "CloseAllDocuments", True)
+    return links
+
+
+def _copy_linked_files(app, out_dir, beside, aliases, progress):
+    """Copy the files the copy's equations are linked to into ``out_dir``.
+
+    Parts of one robot linked their equations to
+    ``G:\\共有ドライブ\\...\\params.txt``, a path that does not
+    exist on a PC whose Drive says ``Shared drives``.  Resolving such a part
+    in the copy (``ResolveAllLightWeightComponents``, or ``SetSuppression2``
+    per component) opened a modal *Open* dialog for ``*.txt`` that nobody
+    answers: the open check, and the export after it, waited for hours.
+    With the file in the folder of the opened assembly, SolidWorks found it
+    there and resolved every component (SolidWorks 2024, 2026-12-12).  The
+    stored link is left as it is; the folder copy is where SolidWorks finds
+    the file when that path does not exist.
+
+    Parameters
+    ----------
+    beside : dict
+        ``{_norm(copied document): folder of its source}``: a linked file
+        found nowhere under its stored path is looked for there, as for a
+        reference (:func:`resolve`).
+
+    Returns
+    -------
+    list of str
+        The source files copied.
+
+    Raises
+    ------
+    PackError
+        A linked file is on no path of this PC, or two different files of
+        one name are linked: resolving would stop at the dialog.
+    """
+    links = _equation_links(app, out_dir)
+    copied = []
+    for doc, link in sorted(links.items()):
+        folders = [beside[_norm(doc)]] if _norm(doc) in beside else []
+        src = resolve(link, aliases, beside=folders)
+        if src is None:
+            raise PackError(
+                f"the equations of {os.path.basename(doc)} are linked to "
+                f"{link}, which is on no path of this PC; resolving it in "
+                f"the copy would stop at a file dialog asking for it")
+        dst = os.path.join(out_dir, ntpath.basename(link))
+        if os.path.exists(dst):
+            if filecmp.cmp(src, dst, shallow=False):
+                continue
+            raise PackError(
+                f"the equations of {os.path.basename(doc)} are linked to "
+                f"{src}, and another file of that name is already in "
+                f"{out_dir}; one flat folder cannot hold both")
+        shutil.copy2(src, dst)
+        copied.append(src)
+    if copied:
+        progress(f"[pack] copied {len(copied)} file(s) the equations of "
+                 f"{len(links)} document(s) are linked to: "
+                 f"{[os.path.basename(c) for c in copied[:3]]}")
+    return copied
 
 
 def _stored_references(app, out_dir):
@@ -1437,16 +1555,53 @@ def _keep_the_loaded_namesakes(app, stood_in, out_dir, old, new, progress,
         os.remove(dst)
         code = app.CopyDocument(kept, dst, _bstr_array(old),
                                 _bstr_array(new), COPY_PLAIN)
-        if code not in (0, 1) or not os.path.exists(dst) \
-                or names(dst) != names(kept):
+        if code in (0, 1) and os.path.exists(dst) \
+                and names(dst) == names(kept):
+            progress(f"[pack] CopyDocument wrote a stood-in assembly as "
+                     f"{os.path.basename(dst)}; copied {kept}, the one the "
+                     f"open source loads, in its place")
+            continue
+        # CopyDocument on the kept assembly alone wrote the stood-in one
+        # again, its references not even rewritten: SolidWorks reads a
+        # document of that name from memory, whichever file it came from
+        # (SolidWorks 2024, 2026-12-12).  A byte copy of the kept file
+        # carries its own references, which are then pointed into the
+        # folder one by one.
+        if os.path.exists(dst):
+            os.remove(dst)
+        shutil.copy2(kept, dst)
+        _point_into_folder(app, dst, old, new)
+        if names(dst) != names(kept):
             raise PackError(
                 f"CopyDocument wrote {wrong[0]} as {dst}, not {kept}, the "
-                f"one the open source loads, and copying {kept} on its own "
-                f"did not put it right")
+                f"one the open source loads, and neither copying {kept} on "
+                f"its own nor a byte copy of it put it right")
         progress(f"[pack] CopyDocument wrote a stood-in assembly as "
-                 f"{os.path.basename(dst)}; copied {kept}, the one the open "
-                 f"source loads, in its place")
+                 f"{os.path.basename(dst)}, also when asked for {kept} "
+                 f"alone; copied that file byte for byte and pointed its "
+                 f"references into the folder")
     return swapped
+
+
+def _point_into_folder(app, doc, old, new):
+    """Rewrite each stored reference of the closed ``doc`` that the map
+    names to its target, and check that each took.
+
+    Raises
+    ------
+    PackError
+        A reference the map names is still stored after the rewrite.
+    """
+    target = {_norm(o): n for o, n in zip(old, new)}
+    for ref in _stored_references_of(app, doc):
+        to = target.get(_norm(ref))
+        if to is not None and _norm(to) != _norm(ref):
+            safe_call(app, "ReplaceReferencedDocument", doc, ref, to)
+    left = [r for r in _stored_references_of(app, doc)
+            if _norm(r) in target and _norm(target[_norm(r)]) != _norm(r)]
+    if left:
+        raise PackError(f"could not point {doc} into its folder: it still "
+                        f"refers to {left[:3]}")
 
 
 def _restand(stood_in, swapped):
