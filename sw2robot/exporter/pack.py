@@ -560,6 +560,29 @@ def _close_unnamed(app, before):
             safe_call(app, "CloseDoc", safe_prop(doc, "GetTitle") or "")
 
 
+def _close_all_if_ours(app, before):
+    """Close every open document when none was open ``before``.
+
+    ``CloseDoc`` takes a title, and a title hides the extension: an
+    assembly and a part of one name are both ``unit``.  Closing
+    by that title left the assembly open, and with it 43 documents it had
+    brought in, so ``pack`` refused to copy; ``CloseAllDocuments`` closed
+    them all (two sources, SolidWorks 2024, 2026-12-12).  With nothing open
+    before, every open document is one this call opened read-only or the
+    copy it checks, so closing all of them, unsaved changes included,
+    loses nothing.
+
+    Returns
+    -------
+    bool
+        True if it closed them, False if documents were open before.
+    """
+    if before:
+        return False
+    safe_call(app, "CloseAllDocuments", True)
+    return True
+
+
 def _close_left_open(app, folder, before):
     """Close documents in ``folder`` that the open check left open.
 
@@ -567,8 +590,12 @@ def _close_left_open(app, folder, before):
     in: after dynleg's check two parts of the copy stayed open, and the
     next ``pack`` in that SolidWorks refused to run (sw-asus, 2026-12-05).
     Only documents of the copy that were not open before are closed, and
-    the unnamed ones it left (:func:`_close_unnamed`).
+    the unnamed ones it left (:func:`_close_unnamed`); all of them when
+    none was open before (:func:`_close_all_if_ours`).
     """
+    if _close_all_if_ours(app, before):
+        _close_unnamed(app, before)
+        return
     for doc in safe_call(app, "GetDocuments") or ():
         path = safe_prop(doc, "GetPathName") or ""
         if path and _inside(path, folder) and _norm(path) not in before:
@@ -687,11 +714,12 @@ def component_references(app, document, referrers=None, held=None,
                 loaded.append(path)
         _held_documents(app, out, held)
     finally:
-        safe_call(app, "CloseDoc", safe_prop(doc, "GetTitle"))
-        for left in safe_call(app, "GetDocuments") or ():
-            path = safe_prop(left, "GetPathName") or ""
-            if path and _norm(path) not in before:
-                safe_call(app, "CloseDoc", safe_prop(left, "GetTitle"))
+        if not _close_all_if_ours(app, before):
+            safe_call(app, "CloseDoc", safe_prop(doc, "GetTitle"))
+            for left in safe_call(app, "GetDocuments") or ():
+                path = safe_prop(left, "GetPathName") or ""
+                if path and _norm(path) not in before:
+                    safe_call(app, "CloseDoc", safe_prop(left, "GetTitle"))
         # without a path the loop above cannot tell it was ours, and left
         # open it makes the copy fail
         _close_unnamed(app, before)
