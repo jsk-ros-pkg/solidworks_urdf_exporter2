@@ -181,6 +181,14 @@ jobs:
         run: |
           uv pip install --system ".[ui,test,coacd]"
 
+      # pywin32 writes its gen_py cache index (dicts.dat) the first time
+      # win32com.client is imported.  Under -n auto every worker imports it
+      # at once, and one that reads the index while another is writing it
+      # fails collection with "EOFError: Ran out of input".  Writing it once
+      # here leaves the workers only reading it.
+      - name: Write the pywin32 gen_py cache before the workers start
+        run: python -c "import win32com.client"
+
       - name: Run tests
         run: pytest -q -m "not slow and not generated" -rs -n auto --durations=25
 

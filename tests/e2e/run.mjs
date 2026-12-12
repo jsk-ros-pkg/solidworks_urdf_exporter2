@@ -259,7 +259,12 @@ check('root X+90 undo: rpy restored',
 
 // ---- 6. 📁 server-side file browser ---------------------------------------
 await page.click('#fsbrowse');
-await sleep(1200);
+// the listing comes from the server: wait for it rather than a fixed time,
+// which a slow runner (the frozen .exe on Windows) overran
+// (the path stays empty at the root view, which lists the drives)
+await page.waitForFunction(
+  () => document.querySelectorAll('#fslist div').length > 0,
+  { timeout: 15000 }).catch(() => {});
 const fs1 = await page.evaluate(() => ({
   modal: document.getElementById('fsmodal').style.display,
   rows: document.querySelectorAll('#fslist div').length,
@@ -267,14 +272,23 @@ const fs1 = await page.evaluate(() => ({
 }));
 check('fs: modal opens with entries', fs1.modal === 'flex' && fs1.rows > 0,
       `rows=${fs1.rows} at "${fs1.path}"`);
-const descended = await page.evaluate(async () => {
+const clicked = await page.evaluate(() => {
   const dir = [...document.querySelectorAll('#fslist div')]
     .find(d => d.textContent.startsWith('📁'));
-  if (!dir) { return null; }
+  if (!dir) { return false; }
   dir.click();
-  await new Promise(r => setTimeout(r, 1000));
-  return document.getElementById('fspath').value;
+  return true;
 });
+let descended = null;
+if (clicked) {
+  // a folder's listing takes a while on a slow runner (the root view's
+  // drives, on Windows); wait for its path rather than a fixed time
+  await page.waitForFunction(before => {
+    const p = document.getElementById('fspath').value;
+    return p !== '' && p !== before;
+  }, { timeout: 15000 }, fs1.path).catch(() => {});
+  descended = await page.evaluate(() => document.getElementById('fspath').value);
+}
 if (descended === null) {
   console.log('SKIP  fs: descend into a folder (no sub-folder under the browse root)');
 } else {
