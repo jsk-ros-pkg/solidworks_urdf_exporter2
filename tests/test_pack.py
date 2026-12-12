@@ -552,6 +552,39 @@ def test_a_file_below_a_found_missing_reference_is_not_fetched(
                in line for line in lines)
 
 
+def test_a_namesake_of_a_copied_file_below_a_found_reference_passes(
+        project, monkeypatch):
+    """Below the found sub-assembly the listing names another file of a
+    copied part's name; the copy loads that name from its folder."""
+    tmp_path, paths, refs = project
+    gone = str(tmp_path / "gone" / "motor.SLDASM")
+    refs[paths["sub"]].append(gone)
+    (tmp_path / "other").mkdir()
+    elsewhere = str(tmp_path / "other" / "motor.SLDASM")
+    below = str(tmp_path / "other" / "foot.SLDPRT")
+    for f in (elsewhere, below):
+        open(f, "w").write(os.path.basename(f))
+    app = FakeApp(refs)
+    _search_finds(app, monkeypatch, gone, elsewhere)
+    found = app.GetDocumentDependencies2
+
+    def and_below(doc, traverse, search, readonly):
+        flat = list(found(doc, traverse, search, readonly))
+        if elsewhere in flat and traverse:
+            flat += ["foot", below]
+        return flat
+
+    monkeypatch.setattr(app, "GetDocumentDependencies2", and_below)
+    lines = []
+    out = tmp_path / "out"
+    report = P.pack(app, paths["top"], str(out), check=False,
+                    allow_missing=True, progress=lines.append)
+    assert report["fetched"] == []
+    assert open(out / "foot.SLDPRT").read() == "foot.SLDPRT"
+    assert any("2 file(s) the copy's listing names outside the folder"
+               in line for line in lines)
+
+
 def test_a_found_file_the_copy_stores_is_still_refused(project, monkeypatch):
     """Found by name is excused only for a missing reference: a copied
     document that stores the outside file itself is refused."""
