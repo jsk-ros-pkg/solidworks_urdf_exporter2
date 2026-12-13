@@ -884,6 +884,11 @@ class Component:
     # sub-assembly, and each enclosing one whose frame-fixed child was the
     # sub-assembly this child came from -- see _lock_mate_less_children
     frame_anchor_of: tuple = ()
+    # the expanded instances this part sits in (path -> the link name the
+    # instance had while it was kept whole), set by _expand_one: a joints:
+    # row naming one of them keeps the id it has when the instance is kept
+    # whole (resolve_directed)
+    instance_links: dict = field(default_factory=dict)
     # mass-only: emit <inertial> but no <visual>/<collision>, and lump the
     # inertial into the fixed parent on export (config `mass_only:` / the editor)
     mass_only: bool = False
@@ -1022,6 +1027,12 @@ class Joint:
     # the position in the config's joints: list of the row this joint was
     # built from; None for a joint no row made
     row: int | None = None
+    # who the joint is (jointref.JointIdentity): its row's name, or the
+    # ends its id is spelt from, in the row's direction -- for a row into an
+    # expanded sub-assembly, that sub-assembly's link, not the part the
+    # joint binds to; ``name`` is its key.  None for a joint built without
+    # build_tree
+    identity: JointIdentity | None = None
 
 
 @dataclass
@@ -1355,6 +1366,34 @@ def _bind_expanded(members, others, adjacency, movable, ref, other_ref):
     return hits[0]
 
 
+def _instance_link(comp, ref):
+    """The link name of the expanded sub-assembly ``ref`` names, kept whole.
+
+    Parameters
+    ----------
+    comp : Component or None
+        The part of that sub-assembly a row end was bound to
+        (:func:`_bind_expanded`).
+    ref : str
+        The row end: the sub-assembly's instance path or its link name.
+
+    Returns
+    -------
+    str or None
+        The link name the instance had before it was expanded
+        (``Component.instance_links``); None when ``comp`` is None or sits
+        in no expanded instance ``ref`` names.
+    """
+    if comp is None:
+        return None
+    raw = str(ref)
+    safe = safe_name(raw)
+    for path, link in comp.instance_links.items():
+        if raw in (path, link) or safe == link:
+            return link
+    return None
+
+
 def _resolve_row_end(comps, ref, aliases):
     """``(Name2 candidates, expanded)`` for one end of a joint row."""
     members = _expanded_members(comps, ref)
@@ -1441,10 +1480,13 @@ def resolve_directed(comps, joints_cfg, adjacency=None, row_index=None,
 
     Each edge carries the row's joint identity (``"id"``, a
     :class:`~.jointref.JointIdentity`): the row's ``name:``, else its ends
-    as the links they resolve to, in the row's direction."""
+    as the links they resolve to, in the row's direction.  An end naming
+    an expanded sub-assembly counts as the link that sub-assembly has when
+    it is kept whole (:func:`_instance_link`), not as the part it binds
+    to: the joint has one id whether the build expands it or not."""
     out = []
     aliases = legacy_link_aliases(comps) if joints_cfg else {}
-    link_of = {c.name: c.link_name for c in comps}
+    by_name = {c.name: c for c in comps}
     for j in joints_cfg or []:
         if "parent" in j and "child" in j:
             pa, ca = j["parent"], j["child"]
@@ -1454,6 +1496,9 @@ def resolve_directed(comps, joints_cfg, adjacency=None, row_index=None,
             continue
         np_ = _match_component(comps, pa, aliases) or _collapsed_anchor_for(comps, pa)
         nc = _match_component(comps, ca, aliases) or _collapsed_anchor_for(comps, ca)
+        # an end bound to a part of an expanded sub-assembly keeps the link
+        # name the sub-assembly has kept whole, so the joint keeps its id
+        p_link = c_link = None
         if adjacency is not None:
             # a row that states its own axis needs only a mate, not one
             # with an axis
@@ -1462,12 +1507,16 @@ def resolve_directed(comps, joints_cfg, adjacency=None, row_index=None,
             p_cands, p_exp = _resolve_row_end(comps, pa, aliases)
             c_cands, c_exp = _resolve_row_end(comps, ca, aliases)
             if p_exp:
-                np_ = _bind_expanded(p_cands, c_cands, adjacency, movable,
-                                     pa, ca) or np_
+                bound = _bind_expanded(p_cands, c_cands, adjacency, movable,
+                                       pa, ca)
+                np_ = bound or np_
+                p_link = _instance_link(by_name.get(bound), pa)
                 p_cands = [np_] if np_ else p_cands
             if c_exp:
-                nc = _bind_expanded(c_cands, p_cands, adjacency, movable,
-                                    ca, pa) or nc
+                bound = _bind_expanded(c_cands, p_cands, adjacency, movable,
+                                       ca, pa)
+                nc = bound or nc
+                c_link = _instance_link(by_name.get(bound), ca)
         if np_ and nc and np_ == nc:
             continue
         if not (np_ and nc):
@@ -1484,7 +1533,8 @@ def resolve_directed(comps, joints_cfg, adjacency=None, row_index=None,
                   "not in this model; skipped")
             continue
         out.append({"name": j.get("name"),
-                    "id": JointIdentity(link_of[np_], link_of[nc],
+                    "id": JointIdentity(p_link or by_name[np_].link_name,
+                                        c_link or by_name[nc].link_name,
                                         j.get("name") or None),
                     "row": (row_index or {}).get(id(j)),
                     "parent": np_, "child": nc,
@@ -5253,10 +5303,11 @@ def _config_tree(comps, adjacency, base, directed, chain, say=print,
         parent_of[lower] = upper
         # the id the normal tree gives it (where ``lower`` holds ``upper``),
         # as a row turned around keeps its own: joint_names: keys it so
+        identity = JointIdentity(by_name[lower].link_name,
+                                 by_name[upper].link_name)
         edge_info[(lower, upper)] = {
             "type": "fixed", "axis": None, "lower": None, "upper": None,
-            "name": JointIdentity(by_name[lower].link_name,
-                                  by_name[upper].link_name).key}
+            "name": identity.key, "identity": identity}
     directed = _rows_toward_base(directed, top)
     for d in directed:
         child, parent = d["child"], d["parent"]
@@ -5333,9 +5384,11 @@ def _config_tree(comps, adjacency, base, directed, chain, say=print,
         # the joint keeps the id its row spells, also when the row is turned
         # around (as the editor's JointsDoc.reverse_row pins it), so
         # joint_names:, a mimic of it and the URDF name stay with it
-        name = d.get("name") or _directed_identity(d, by_name).key
+        identity = _directed_identity(d, by_name)
+        name = d.get("name") or identity.key
         edge_info[(child, parent)] = {
             "name": name,
+            "identity": identity,
             "reversed": bool(d.get("reversed")),
             "type": jtype, "axis": ax, "note": note,
             "axis_follows_child": follows_child,
@@ -5876,6 +5929,9 @@ def _finalize_tree(comps, adjacency, base, parent_of, edge_info, root_rpy=None,
             axis_follows_child=bool(info.get("axis_follows_child")),
             sense_reversed=bool(info.get("sense_reversed")),
             row=info.get("row"),
+            identity=(info.get("identity")
+                      or JointIdentity(pa.link_name, ch.link_name,
+                                       info.get("name") or None)),
             axis_for_config=axis_for_config,
             config_axis_point=([round(float(x), 9)
                                 for x in anchor[child][:3, 3]]
@@ -7975,6 +8031,8 @@ weld_fasteners
             cs, name=gname, link_name=ln, world=world, nested=True,
             sub_anchor=view.is_anchor(cs.name),
             hidden_support=cs.name in supports))
+        children[-1].instance_links = {**inst.instance_links,
+                                       inst.name: inst.link_name}
         if children[-1].sub_anchor:
             children[-1].frame_anchor_of = (inst.name,) + (
                 tuple(inst.frame_anchor_of) if inst.sub_anchor else ())
