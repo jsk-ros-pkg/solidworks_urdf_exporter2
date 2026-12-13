@@ -61,6 +61,7 @@ from .mate_relation import classify_edge_auto as classify_edge_auto
 from .mate_relation import classify_edge_geo as classify_edge_geo
 from .mate_relation import mate_motion_basis as mate_motion_basis
 from .mate_relation import strict_min_radius as strict_min_radius
+from .representation import NO_LOADED_PARTS, RepresentationPolicy
 from .state import (
     ComponentState,
     CoordinateSystemState,
@@ -7012,7 +7013,7 @@ def from_graph(graph, exclude=None, expand=None, no_expand=None,
                strict_min_radius_cfg=None,
                force_no_expand=None, use_limit_joints=True,
                fasteners=(None, None), weld_fasteners=True, pkg_dir=None,
-               hidden_mass=True):
+               hidden_mass=True, policy=None):
     """GraphState -> (comps, adjacency, ground), applying ``exclude`` and
     expanding sub-assemblies whose internals move (see
     :func:`_expand_subassemblies`).  ``use_limit_joints`` turns the
@@ -7026,7 +7027,11 @@ def from_graph(graph, exclude=None, expand=None, no_expand=None,
     one whose mate is not solved (see :func:`_warn_unsolved_mates`).
     ``hidden_mass`` counts the weight of an expanded sub-assembly's hidden
     parts, as its SolidWorks mass properties do (see
-    :func:`_carry_hidden_mass`)."""
+    :func:`_carry_hidden_mass`).  ``policy`` is the
+    :class:`~.representation.RepresentationPolicy` that keeps each
+    sub-assembly instance whole or expands it; when it is given,
+    ``expand``, ``no_expand``, ``strict_min_radius_cfg`` and
+    ``force_no_expand`` are not read."""
     exclude = [e.lower() for e in (exclude or [])]
     included = [cs for cs in graph.components
                 if not _excluded(cs.name, cs.link_name, exclude)]
@@ -7061,7 +7066,7 @@ def from_graph(graph, exclude=None, expand=None, no_expand=None,
         force_no_expand=force_no_expand, min_radius=strict_min_radius_cfg,
         use_limit_joints=use_limit_joints, limit_specs=limit_specs,
         fasteners=fasteners, weld_fasteners=weld_fasteners,
-        hidden_mass=hidden_mass)
+        hidden_mass=hidden_mass, policy=policy)
     if exclude:
         # Apply `exclude` AGAIN after expansion: the filter at the top of this
         # function only sees top-level graph.components, so a part excluded from
@@ -7831,55 +7836,45 @@ def _expand_subassemblies(graph, comps, adjacency, ground,
                           force_no_expand=None, min_radius=None,
                           use_limit_joints=True, limit_specs=None,
                           fasteners=(None, None), weld_fasteners=True,
-                          hidden_mass=True):
-    """Expand instances whose internals move.  The limit mates inside them
+                          hidden_mass=True, policy=None):
+    """Expand the instances ``policy`` expands.  The limit mates inside them
     are appended to ``limit_specs`` for :func:`from_graph` to attach.
     ``hidden_mass`` keeps the weight of an expanded instance's hidden parts
     (see :func:`_carry_hidden_mass`).
 
-    ``expand``/``no_expand`` are case-insensitive substring overrides from the
-    joint config. ``force_no_expand`` is an exact-name hold list used by
-    auto-applied SW2URDF link components; explicit ``expand`` still wins.
+    ``policy`` is the :class:`~.representation.RepresentationPolicy` that
+    keeps each instance whole or expands it.  Without one, it is made from
+    ``expand``/``no_expand`` (case-insensitive substrings from the joint
+    config), ``force_no_expand`` (an exact-name hold list used by
+    auto-applied SW2URDF link components; explicit ``expand`` still wins),
+    ``min_radius``, ``use_limit_joints`` and ``fasteners``.  The expansion
+    itself reads ``min_radius``, ``use_limit_joints`` and ``fasteners`` from
+    the policy.
     """
     subs = getattr(graph, "subassemblies", None) or {}
     if not subs:
         return comps, adjacency, ground
-    expand = [s.lower() for s in (expand or [])]
-    no_expand = [s.lower() for s in (no_expand or [])]
-    force_no_expand = {s.lower() for s in (force_no_expand or [])}
-    movable = {}
-    turning = observed_turning_pairs(graph, fasteners)
-    hidden = set(getattr(graph, "hidden", None) or [])
+    if policy is None:
+        policy = RepresentationPolicy(
+            graph, expand=expand or (), no_expand=no_expand or (),
+            hold=force_no_expand or (), min_radius=min_radius,
+            use_limit_joints=use_limit_joints, fasteners=fasteners)
+    min_radius = policy.min_radius
+    use_limit_joints = policy.use_limit_joints
+    fasteners = policy.fasteners
+    turning = policy.turning
     empty_noted = set()
 
     def want(inst):
-        if inst.frame_only:
-            return False
-        nm = inst.name.lower()
-        if any(s in nm for s in no_expand):
-            return False
-        if nm in force_no_expand and not any(s in nm for s in expand):
-            return False
-        sub = subs.get(inst.part_path)
-        if sub is None:
-            return False
-        # every part suppressed, or its file missing: nothing to expand into
-        if all(f"{inst.name}/{cs.name}" in hidden for cs in sub.components):
-            if inst.name not in empty_noted:
-                empty_noted.add(inst.name)
-                print(f"      sub-assembly '{inst.name}' has no loaded parts "
-                      "(suppressed or missing in the CAD); kept whole")
-            return False
-        if any(s in nm for s in expand):
-            return True
-        if inst.part_path not in movable:
-            movable[inst.part_path] = _subgraph_is_movable(
-                sub, subs, min_radius=min_radius,
-                use_limit_joints=use_limit_joints, turning=turning,
-                part_path=inst.part_path, fasteners=fasteners)
-        return movable[inst.part_path]
+        rep = policy.decide(inst.name, frame_only=inst.frame_only)
+        if rep.reason == NO_LOADED_PARTS and inst.name not in empty_noted:
+            # every part suppressed, or its file missing
+            empty_noted.add(inst.name)
+            print(f"      sub-assembly '{inst.name}' has no loaded parts "
+                  "(suppressed or missing in the CAD); kept whole")
+        return rep.expand
 
-    tree = InstanceTree(graph)
+    tree = policy.tree
     mass = MassModel(tree)
     while True:
         inst = next((c for c in comps if c.is_subassembly and want(c)), None)
@@ -8303,37 +8298,33 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
                 for rec in sw2cfg["links"].values():
                     sw2_force_no_expand.update(
                         rec.get("extra_components") or [])
-                exp = [s.lower() for s in
-                       ((config.get("expand") if config else None) or [])]
-                if exp:
-                    overridden = sorted(
-                        name for name in sw2_force_no_expand
-                        if any(s in name.lower() for s in exp))
-                    if overridden:
-                        print("      SW2URDF config: user `expand:` override "
-                              "keeps expansion for: "
-                              + ", ".join(repr(x) for x in overridden))
+
+    # Which sub-assemblies are kept whole: the config's `expand:` /
+    # `no_expand:`, the SW2URDF links held above, and otherwise whether
+    # anything inside moves.  `strict_min_radius:` (metres) moves the
+    # fastener/bearing cut-off that welds a small free axis inside a
+    # sub-assembly.  A robot built from hobby servos needs it: the default
+    # 3 mm reads their 2.4 mm horn boss as a screw.
+    policy = RepresentationPolicy.from_config(graph, config,
+                                              hold=sw2_force_no_expand)
+    overridden = sorted(name for name in sw2_force_no_expand or ()
+                        if policy.names_expand(name))
+    if overridden:
+        print("      SW2URDF config: user `expand:` override "
+              "keeps expansion for: "
+              + ", ".join(repr(x) for x in overridden))
 
     # SolidWorks LimitDistance/LimitAngle mates ARE the assembly's real DOFs
     # (see from_graph).  On by default; `use_limit_joints: false` falls back to
     # pure geometry, for the mates inside sub-assemblies too.
-    use_limit_joints = config is None or config.get("use_limit_joints", True)
+    use_limit_joints = policy.use_limit_joints
     weld = True if config is None else config.get("weld_fasteners", True)
     # which parts are fasteners also decides which small bosses may be
     # bearings, whether or not the fasteners are welded afterwards
-    fastener_rule = (config.get("fastener") if config else None,
-                     config.get("not_fastener") if config else None)
+    fastener_rule = policy.fasteners
 
-    # `strict_min_radius:` (metres) moves the fastener/bearing cut-off that
-    # welds a small free axis inside a sub-assembly.  A robot built from hobby
-    # servos needs it: the default 3 mm reads their 2.4 mm horn boss as a screw.
     comps, adjacency, ground = from_graph(
-        graph, exclude=exclude,
-        expand=config.get("expand") if config else None,
-        no_expand=config.get("no_expand") if config else None,
-        strict_min_radius_cfg=(config.get("strict_min_radius")
-                               if config else None),
-        force_no_expand=sw2_force_no_expand,
+        graph, exclude=exclude, policy=policy,
         use_limit_joints=use_limit_joints, fasteners=fastener_rule,
         weld_fasteners=weld,
         pkg_dir=os.path.dirname(meshes_dir) if meshes_dir else None,
