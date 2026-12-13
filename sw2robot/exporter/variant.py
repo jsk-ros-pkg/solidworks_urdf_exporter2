@@ -64,6 +64,7 @@ from .jointcfg import JOINT_TYPES, LEGACY_VARIANT_KEYS
 from .mass_model import in_frame
 from .model import UNDRIVEN
 from .representation import RepresentationPolicy
+from .rigid_groups import lumped_links, variant_group
 
 VARIANTS_KEY = "variants"
 # the variant the deprecated top-level sub-assembly keys are read as
@@ -1751,7 +1752,9 @@ def variant_model(model, plan, name=None, joint_names=None):
     W = plan.link_world
     comp_by_link = {c.link_name: c for c in model.components}
     carrier = {g: _carrier(plan, model, g, comp_by_link) for g in plan.groups}
-    comps, joints, lumped = [], [], []
+    groups = [variant_group(g, info["members"], carrier[g])
+              for g, info in plan.groups.items()]
+    comps, joints = [], []
     for c in model.components:
         g = plan.group_of[c.link_name]
         F = plan.frames[g]
@@ -1781,15 +1784,12 @@ def variant_model(model, plan, name=None, joint_names=None):
                 nc.inertial_override = {k: info[k] for k in
                                         ("mass", "com", "inertia")}
         comps.append(nc)
-    names = {}
-    for g, info in plan.groups.items():
-        names[carrier[g]] = g
-        for m in info["members"]:
-            if m == carrier[g]:
-                continue
+    for group in groups:
+        g = group.link
+        for m in group.riders:
             xyz, rpy = matrix_to_xyz_rpy(np.linalg.inv(plan.frames[g]) @ W[m])
             joints.append(_fixed_joint(f"{g}__lump__{m}", g, m, xyz, rpy))
-            lumped.append(m)
+    lumped = lumped_links(groups, {m: m for m in comp_by_link})
     movable = {plan.boundary[g] for g, j in plan.joints.items()
                if j["type"] in MOVABLE}
     internal = {str(v): str(k) for k, v in (joint_names or {}).items()}

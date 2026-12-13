@@ -62,6 +62,13 @@ from .mate_relation import classify_edge_geo as classify_edge_geo
 from .mate_relation import mate_motion_basis as mate_motion_basis
 from .mate_relation import strict_min_radius as strict_min_radius
 from .representation import NO_LOADED_PARTS, RepresentationPolicy
+from .rigid_groups import (
+    expanded_sw2urdf_group,
+    fixed_rows,
+    lumped_links,
+    sw2urdf_groups,
+    whole_instance_inertial,
+)
 from .state import (
     ComponentState,
     CoordinateSystemState,
@@ -6516,6 +6523,7 @@ def _apply_sw2urdf_inertials(comps, swcfg):
         Mapping from the payload route, whose link records carry ``inertial``.
     """
     by_name = {c.name: c for c in comps}
+    riders = {g.link: g.riders for g in sw2urdf_groups(swcfg)}
     applied = 0
     skipped = []
     for comp_name, rec in sorted(swcfg["links"].items()):
@@ -6527,7 +6535,7 @@ def _apply_sw2urdf_inertials(comps, swcfg):
         if not inertial:
             skipped.append(f"{label} (no inertial in the payload)")
             continue
-        members = rec.get("extra_components") or []
+        members = riders[comp_name]
         if members:
             skipped.append(
                 f"{label} (bundles {len(members)} extra component(s) that stay "
@@ -6616,15 +6624,8 @@ def _sw2urdf_directed_joints(swcfg):
         })
     # SW2URDF links may bundle several loose components; the main one carries
     # the joint tree and the rest ride along as rigid FIXED children.
-    for main_comp, rec in sorted(swcfg["links"].items()):
-        for member in rec.get("extra_components") or []:
-            out.append({
-                "name": None, "parent": main_comp, "child": member,
-                "type": "fixed", "lower": None, "upper": None,
-                "axis_point": None, "axis_dir": None,
-                "mimic": None, "effort": None, "velocity": None,
-                "dynamics": None, "safety": None, "calibration": None,
-            })
+    for group in sorted(sw2urdf_groups(swcfg), key=lambda g: g.link):
+        out.extend(fixed_rows(group))
     return out
 
 
@@ -6699,23 +6700,15 @@ def _sw2urdf_rigid_members(comps, sw2cfg, sw2_directed, bound):
         One fixed row per member part, from the part the link's joint
         enters (the root link: the part its children hang from).
     """
-    names = {c.name for c in comps}
+    order = [c.name for c in comps]
+    names = set(order)
     children = {d["child"] for d in sw2_directed}
     rows = []
     for comp in sorted(sw2cfg["links"]):
         if comp in names or comp not in bound:
             continue
-        anchor = bound[comp]
-        for c in comps:
-            if (not c.name.startswith(comp + "/") or c.name == anchor
-                    or c.name in children):
-                continue
-            rows.append({
-                "name": None, "parent": anchor, "child": c.name,
-                "type": "fixed", "lower": None, "upper": None,
-                "axis_point": None, "axis_dir": None, "mimic": None,
-                "effort": None, "velocity": None, "dynamics": None,
-                "safety": None, "calibration": None})
+        rows.extend(fixed_rows(expanded_sw2urdf_group(
+            comp, bound[comp], order, exclude=children)))
     return rows
 
 
@@ -7821,10 +7814,9 @@ def _weigh_whole_instances(comps, tree, mass):
         node = tree.find(c.name)
         if node is None or not node.children:
             continue
-        info = mass.inertial(node)
+        info = whole_instance_inertial(node, mass, c.world)
         if info is None or not info["mass"] > 0:
             continue
-        info = in_frame(info, np.linalg.inv(c.world) @ node.world)
         c.sw_mass, c.sw_com = info["mass"], list(info["com"])
         c.sw_inertia = list(info["inertia"])
         print(f"      sub-assembly '{c.name}' has no SolidWorks mass; kept "
@@ -8294,10 +8286,9 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
                 sw2_link_names = None
             if sw2cfg is not None:
                 _sw2urdf_print_mapping(sw2cfg, route=sw2_route or "name")
-                sw2_force_no_expand = set(sw2cfg["links"])
-                for rec in sw2cfg["links"].values():
-                    sw2_force_no_expand.update(
-                        rec.get("extra_components") or [])
+                sw2_force_no_expand = set()
+                for group in sw2urdf_groups(sw2cfg):
+                    sw2_force_no_expand.update(group.members)
 
     # Which sub-assemblies are kept whole: the config's `expand:` /
     # `no_expand:`, the SW2URDF links held above, and otherwise whether
@@ -8611,12 +8602,8 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
         print(f"      output ports: {n_ports}")
     lumped = []
     if sw2cfg is not None:
-        by_comp = {c.name: c.link_name for c in comps}
-        for rec in sw2cfg["links"].values():
-            for member in rec.get("extra_components") or []:
-                ln = by_comp.get(member)
-                if ln:
-                    lumped.append(ln)
+        lumped = lumped_links(sw2urdf_groups(sw2cfg),
+                              {c.name: c.link_name for c in comps})
     model = RobotModel(name=robot_name, components=comps, joints=joints,
                        detected_edges=detected, base_link=base.link_name,
                        ports=ports,
