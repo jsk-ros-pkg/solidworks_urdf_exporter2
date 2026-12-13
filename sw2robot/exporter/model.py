@@ -36,6 +36,7 @@ from .geometry import matrix_to_xyz_rpy, transform_to_matrix
 from .inertia import solidworks_solid_volume
 from .instance_tree import InstanceTree, level_anchors
 from .jointcfg import ConfigError as _ConfigError
+from .jointref import JointIdentity, pair_key
 from .mass_model import (
     MassModel,
     combine,
@@ -1436,9 +1437,14 @@ def resolve_directed(comps, joints_cfg, adjacency=None, row_index=None,
     CAD graph at all (a misspelt or stale name) a ``ConfigError``.  A row
     naming a part of the graph that this model does not hold (excluded,
     dropped by a variant) is skipped either way: that part's joints are
-    what removing it removes."""
+    what removing it removes.
+
+    Each edge carries the row's joint identity (``"id"``, a
+    :class:`~.jointref.JointIdentity`): the row's ``name:``, else its ends
+    as the links they resolve to, in the row's direction."""
     out = []
     aliases = legacy_link_aliases(comps) if joints_cfg else {}
+    link_of = {c.name: c.link_name for c in comps}
     for j in joints_cfg or []:
         if "parent" in j and "child" in j:
             pa, ca = j["parent"], j["child"]
@@ -1478,6 +1484,8 @@ def resolve_directed(comps, joints_cfg, adjacency=None, row_index=None,
                   "not in this model; skipped")
             continue
         out.append({"name": j.get("name"),
+                    "id": JointIdentity(link_of[np_], link_of[nc],
+                                        j.get("name") or None),
                     "row": (row_index or {}).get(id(j)),
                     "parent": np_, "child": nc,
                     "type": j.get("type", "fixed"),
@@ -4216,7 +4224,7 @@ def _auto_mimic(comps, adjacency, parent_of, edge_info):
         fi = edge_info[follower]
         if fi.get("mimic"):
             continue
-        mname = f"{link_of[master[1]]}__{link_of[master[0]]}"
+        mname = pair_key(link_of[master[1]], link_of[master[0]])
         fi["mimic"] = {"joint": mname, "multiplier": round(mult, 6),
                        "offset": 0.0}
         # the follower must be able to reach multiplier x the master's whole
@@ -4673,7 +4681,7 @@ def _collect_loop_closures(comps, adjacency, parent_of, edge_info, base):
 
     def jname(te):                            # model joint name = parent__child
         c, p = te
-        return f"{link_of[p]}__{link_of[c]}"
+        return pair_key(link_of[p], link_of[c])
 
     def lname(comp):
         return "base_link" if comp == base.name else safe_name(link_of[comp])
@@ -5200,6 +5208,35 @@ def _bond_chain(comps, adjacency, start, named, parent_of, edge_info):
     return None
 
 
+def _directed_identity(d, by_name):
+    """The :class:`~.jointref.JointIdentity` of one directed edge.
+
+    Parameters
+    ----------
+    d : dict
+        A directed edge: a :func:`resolve_directed` row, which carries the
+        identity its row decided (``"id"``), or an edge no ``joints:`` row
+        made (a SW2URDF joint, a tie of a SW2URDF link's members).
+    by_name : dict
+        Component name -> Component.
+
+    Returns
+    -------
+    JointIdentity
+        The row's identity; for an edge without one, its ``name`` and its
+        ends as links in the direction it was given (an edge turned toward
+        the base, ``reversed``, is read back the other way round).
+    """
+    identity = d.get("id")
+    if identity is not None:
+        return identity
+    parent, child = d["parent"], d["child"]
+    if d.get("reversed"):
+        parent, child = child, parent
+    return JointIdentity(by_name[parent].link_name, by_name[child].link_name,
+                         d.get("name") or None)
+
+
 def _config_tree(comps, adjacency, base, directed, chain, say=print,
                  riders=True):
     """:func:`_config_parent_map` for a base held by ``chain`` (``[base,
@@ -5218,7 +5255,8 @@ def _config_tree(comps, adjacency, base, directed, chain, say=print,
         # as a row turned around keeps its own: joint_names: keys it so
         edge_info[(lower, upper)] = {
             "type": "fixed", "axis": None, "lower": None, "upper": None,
-            "name": f"{by_name[lower].link_name}__{by_name[upper].link_name}"}
+            "name": JointIdentity(by_name[lower].link_name,
+                                  by_name[upper].link_name).key}
     directed = _rows_toward_base(directed, top)
     for d in directed:
         child, parent = d["child"], d["parent"]
@@ -5292,13 +5330,10 @@ def _config_tree(comps, adjacency, base, directed, chain, say=print,
             if inferred and inferred != jtype:
                 note = ((note + "; ") if note else "") + \
                     f"config sets {jtype} (inference said {inferred})"
-        name = d.get("name")
-        if not name and d.get("reversed"):
-            # the joint keeps the id its row spells, as when the editor
-            # turns a row around (JointsDoc.reverse_row pins it), so
-            # joint_names:, a mimic of it and the URDF name stay with it
-            # (turned around: the row's parent is this edge's child)
-            name = f"{by_name[child].link_name}__{by_name[parent].link_name}"
+        # the joint keeps the id its row spells, also when the row is turned
+        # around (as the editor's JointsDoc.reverse_row pins it), so
+        # joint_names:, a mimic of it and the URDF name stay with it
+        name = d.get("name") or _directed_identity(d, by_name).key
         edge_info[(child, parent)] = {
             "name": name,
             "reversed": bool(d.get("reversed")),
@@ -5823,7 +5858,10 @@ def _finalize_tree(comps, adjacency, base, parent_of, edge_info, root_rpy=None,
         # physics sub-elements are meaningful only on movable joints; a joint
         # the config pinned to fixed drops them (URDF ignores them there anyway)
         movable = jtype in ("revolute", "continuous", "prismatic")
-        joint_name = info.get("name") or f"{pa.link_name}__{ch.link_name}"
+        # a joint no row names (an unlisted part, an inferred joint) is
+        # the pair of links it joins
+        joint_name = (info.get("name")
+                      or JointIdentity(pa.link_name, ch.link_name).key)
         joints.append(Joint(
             name=joint_name,
             parent=pa.link_name, child=ch.link_name, jtype=jtype,

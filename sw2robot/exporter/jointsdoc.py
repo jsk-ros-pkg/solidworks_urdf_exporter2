@@ -40,6 +40,7 @@ from dataclasses import dataclass, field
 import yaml
 
 from sw2robot.exporter.jointcfg import ConfigError, loads
+from sw2robot.exporter.jointref import pair_key
 
 #: The key of the row list in a joint config.
 JOINTS_KEY = "joints"
@@ -1188,7 +1189,7 @@ class JointsDoc:
             else:
                 pa = ch = None
             name = j.get("name")
-            key = name if name else (f"{pa}__{ch}" if pa is not None
+            key = name if name else (pair_key(pa, ch) if pa is not None
                                      and ch is not None else None)
             out.append(Row(index=i, parent=pa, child=ch, name=name, key=key,
                            data=j))
@@ -1594,8 +1595,6 @@ class JointsDoc:
             For a row without both ends, or a value to convert that is not
             a plain number.
         """
-        from sw2robot.exporter.jointref import pair_key
-
         key_of = key_of or pair_key
         i = self._ri(row)[1]
         r = self.rows()[i]
