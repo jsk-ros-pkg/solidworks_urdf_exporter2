@@ -300,9 +300,10 @@ class InstanceTree:
     """
 
     def __init__(self, graph, descend_unflagged=False, pose_roots=True):
-        from .model import safe_name
+        from .name_index import expanded_link_name, unique_link
 
-        self._safe_name = safe_name
+        self._expanded_link_name = expanded_link_name
+        self._unique_link = unique_link
         self.descend_unflagged = descend_unflagged
         self.pose_roots = pose_roots
         self._subs = _field(graph, "subassemblies", {})
@@ -322,7 +323,7 @@ class InstanceTree:
         if parent is None:
             stem = link
         else:
-            stem = self._safe_name(f"{parent.link_stem}__{link}")
+            stem = self._expanded_link_name(parent.link_stem, link)
         node = InstanceNode(
             path=path, name=name, parent=parent,
             depth=0 if parent is None else parent.depth + 1,
@@ -373,14 +374,10 @@ class InstanceTree:
                 continue
             used = {name for name, count in current.items() if count > 0}
             for child in visible:
-                base = self._safe_name(
-                    f"{inst.link_name}__{_field(child.record, 'link_name', '')}")
-                name, i = base, 1
-                while name in used:
-                    i += 1
-                    name = f"{base}_{i}"
-                used.add(name)
-                child.link_name = name
+                child.link_name = self._unique_link(
+                    self._expanded_link_name(
+                        inst.link_name, _field(child.record, 'link_name', '')),
+                    used)
             current[inst.link_name] -= 1
             for child in visible:
                 current[child.link_name] += 1

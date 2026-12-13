@@ -1,0 +1,618 @@
+"""The names a part or a sub-assembly instance goes by, and how a config
+reference finds them.
+
+A part of the assembly is named three ways:
+
+* its **instance path**, the full nested Name2 (``"leg-1/foot-1"``), the
+  same whichever sub-assemblies a build expands
+  (:attr:`~.instance_tree.InstanceNode.path`);
+* the **component name** of the build (``Component.name``): the instance
+  path of the part, or of the sub-assembly instance the build keeps whole
+  and the part sits in;
+* the **link name** (``Component.link_name``): a top-level component's
+  record ``link_name``; a part of an expanded instance
+  :func:`expanded_link_name` of the instance's link and its own, with a
+  ``_N`` suffix (:func:`unique_link`) while it clashes with a link already
+  in the build.  A non-ASCII part also answers to its old ASCII-only key
+  (:func:`~.model.legacy_link_aliases`).
+
+A config reference written against one representation (every sub-assembly
+expanded, or some kept whole) must find the same part in the other: a part
+inside a sub-assembly this build keeps whole is found as the kept-whole
+component (:meth:`NameIndex.collapsed_candidates`), and a sub-assembly this
+build expands is found as its parts (:meth:`NameIndex.expanded_members`).
+
+Each config key matches by its own rule, listed in :data:`RULES`:
+
+- ``expand:`` / ``no_expand:``: a substring, in any case, of the full
+  instance path;
+- the SW2URDF hold list (the links of an embedded SW2URDF configuration):
+  the full instance path, exactly, in any case;
+- ``exclude:``: a substring, in any case, of the component name or link
+  name;
+- ``joints:`` row ends: :data:`ROW_END`; ``base:``: :data:`BASE`;
+- ``force_fixed:`` and ``axis_joints:``: the component name or link name,
+  exactly;
+- the per-link sections and their references (``colors:``, ports, ...): a
+  built link, through :class:`~.linkref.LinkIndex` (ports keep the old
+  substring rule with a note);
+- the check that a reference names a part of the CAD at all: a substring,
+  in any case, of any name of :func:`cad_part_names`;
+- a build variant's ``subassemblies:`` and the deprecated
+  ``subassembly_*:`` maps: the top-level instance name, exactly; the
+  deprecated top-level ``expand:`` / ``no_expand:`` read into a variant: a
+  substring, in any case, of the top-level instance name.
+
+Nothing here changes a name; it only reads the components and the graph.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+from .instance_tree import InstanceTree
+
+# how a pattern is compared with a name (Rule.how)
+EXACT = "exact"
+EXACT_NOCASE = "exact, any case"
+SUBSTRING_NOCASE = "substring, any case"
+# a joint row's end: the component's name or link name exactly, an old
+# ASCII-only key, a substring of a name or link name (first component in
+# build order), else the kept-whole instance the name sits in; with the
+# mates at hand, a sub-assembly the build expands names its parts
+ROW_END = "row end"
+# the base: name or link name exactly in any case, an old key, the part an
+# expanded sub-assembly is fixed by, a substring in any case (first
+# component in build order), else the kept-whole instance the name sits in
+BASE = "base"
+# the per-link reference of linkref.LinkIndex: key, SolidWorks name, old
+# key, emitted URDF name, the mesh only one link uses; no substring
+LINK_KEY = "link key"
+# LINK_KEY, else a substring of a link or SolidWorks name, with a note
+LINK_KEY_OR_SUBSTRING = "link key, else substring"
+
+
+@dataclass(frozen=True)
+class Rule:
+    """How one config key finds what it names.
+
+    Attributes
+    ----------
+    against : str
+        The names the reference is compared with.
+    how : str
+        :data:`EXACT`, :data:`EXACT_NOCASE`, :data:`SUBSTRING_NOCASE`,
+        :data:`ROW_END`, :data:`BASE`, :data:`LINK_KEY` or
+        :data:`LINK_KEY_OR_SUBSTRING`.
+    """
+
+    against: str
+    how: str
+
+
+INSTANCE_PATH = "full instance path"
+TOP_LEVEL = "top-level instance name"
+COMPONENT = "component name or link name"
+LINK = "built link"
+CAD_NAME = "every name of cad_part_names"
+
+# config key -> its rule
+RULES = {
+    "expand": Rule(INSTANCE_PATH, SUBSTRING_NOCASE),
+    "no_expand": Rule(INSTANCE_PATH, SUBSTRING_NOCASE),
+    "sw2urdf_hold": Rule(INSTANCE_PATH, EXACT_NOCASE),
+    "exclude": Rule(COMPONENT, SUBSTRING_NOCASE),
+    "joints": Rule(COMPONENT, ROW_END),
+    "base": Rule(COMPONENT, BASE),
+    "force_fixed": Rule(COMPONENT, EXACT),
+    "axis_joints": Rule(COMPONENT, EXACT),
+    "link_sections": Rule(LINK, LINK_KEY),
+    "ports": Rule(LINK, LINK_KEY_OR_SUBSTRING),
+    "cad_part": Rule(CAD_NAME, SUBSTRING_NOCASE),
+    "variant_subassemblies": Rule(TOP_LEVEL, EXACT),
+    "legacy_expand": Rule(TOP_LEVEL, SUBSTRING_NOCASE),
+    "legacy_no_expand": Rule(TOP_LEVEL, SUBSTRING_NOCASE),
+    "legacy_subassembly_keys": Rule(TOP_LEVEL, EXACT),
+}
+
+
+def _safe_name(raw):
+    from .model import safe_name
+
+    return safe_name(raw)
+
+
+def matches(how, patterns, name):
+    """Whether any of ``patterns`` names ``name`` by rule ``how``.
+
+    Parameters
+    ----------
+    how : str
+        :data:`EXACT`, :data:`EXACT_NOCASE` or :data:`SUBSTRING_NOCASE`.
+    patterns : iterable of str
+        The config's entries.
+    name : str
+        The name compared with them.
+
+    Returns
+    -------
+    bool
+        An empty pattern names every name by :data:`SUBSTRING_NOCASE`.
+    """
+    name = str(name)
+    if how == EXACT:
+        return any(str(p) == name for p in patterns)
+    low = name.lower()
+    if how == EXACT_NOCASE:
+        return any(str(p).lower() == low for p in patterns)
+    if how == SUBSTRING_NOCASE:
+        return any(str(p).lower() in low for p in patterns)
+    raise ValueError(f"{how!r} is no pattern rule")
+
+
+def rule_matches(key, patterns, name):
+    """:func:`matches` with the rule of config key ``key`` (:data:`RULES`).
+
+    Parameters
+    ----------
+    key : str
+        A key of :data:`RULES` whose rule is a pattern rule.
+    patterns : iterable of str
+    name : str
+
+    Returns
+    -------
+    bool
+    """
+    return matches(RULES[key].how, patterns, name)
+
+
+def within(name, path):
+    """Whether instance path ``name`` is ``path`` or lies below it.
+
+    Parameters
+    ----------
+    name, path : str
+        Full instance paths.
+
+    Returns
+    -------
+    bool
+    """
+    return name == path or name.startswith(path + "/")
+
+
+def below(name, path):
+    """Whether instance path ``name`` lies below ``path``.
+
+    Parameters
+    ----------
+    name, path : str
+        Full instance paths.
+
+    Returns
+    -------
+    bool
+    """
+    return name.startswith(path + "/")
+
+
+def expanded_link_name(instance_link, child_link):
+    """The link name a part of an expanded instance is given, before the
+    ``_N`` suffix of :func:`unique_link`.
+
+    Parameters
+    ----------
+    instance_link : str
+        The link name of the instance being expanded.
+    child_link : str
+        The part's own link name within the sub-assembly.
+
+    Returns
+    -------
+    str
+    """
+    return _safe_name(f"{instance_link}__{child_link}")
+
+
+def unique_link(base, used):
+    """``base``, else ``base_2``, ``base_3`` ...: the first not in ``used``.
+
+    Parameters
+    ----------
+    base : str
+    used : set of str
+        The link names taken; the returned one is added.
+
+    Returns
+    -------
+    str
+    """
+    name, i = base, 1
+    while name in used:
+        i += 1
+        name = f"{base}_{i}"
+    used.add(name)
+    return name
+
+
+def cad_part_names(graph):
+    """Every name a joint config may use for a part of ``graph``: the
+    component names at every depth and their URDF link-name forms,
+    lower-cased.
+
+    A part inside a sub-assembly is also named as an expanded build names
+    it, through every instance it sits in: ``<instance>/<part>`` and the
+    link name ``<instance link>__<part link>``.  A joint config written by a
+    build that expanded the sub-assembly uses those names, and a build that
+    keeps it whole must still know them as parts of the assembly.
+    """
+    names = set()
+    subs = getattr(graph, "subassemblies", None) or {}
+    for c in graph.components or []:
+        names.update((c.name, getattr(c, "link_name", "") or ""))
+    for sub in subs.values():
+        for c in sub.components or []:
+            names.update((c.name, getattr(c, "link_name", "") or ""))
+
+    # every path the build could expand, hidden ones too: a row may name
+    # a part the build keeps as a hidden anchor.  The link form falls back
+    # to Name2 where a record has no link name.
+    link_of = {}
+    for node in InstanceTree(graph, descend_unflagged=True):
+        own = getattr(node.record, "link_name", "") or node.name
+        if node.parent is None:
+            link_of[node] = own
+            continue
+        link_of[node] = expanded_link_name(link_of[node.parent], own)
+        names.update((node.path, link_of[node]))
+    names.update(getattr(graph, "deep_worlds", None) or {})
+    names.update(getattr(graph, "hidden", None) or [])
+    out = set()
+    for n in names:
+        if n:
+            out.update((str(n).lower(), _safe_name(n).lower()))
+    return out
+
+
+def names_cad_part(ref, cad_names):
+    """Whether config reference ``ref`` names a part in ``cad_names``
+    (:data:`RULES` ``cad_part``: a substring of any of them, any case, as
+    written or in its link-name form).
+
+    Parameters
+    ----------
+    ref : str
+    cad_names : set of str
+        :func:`cad_part_names` of the graph.
+
+    Returns
+    -------
+    bool
+    """
+    r = str(ref).lower()
+    rs = _safe_name(ref).lower()
+    return any(r in n or rs in n for n in cad_names)
+
+
+def names_expanded(ref, keys):
+    """Whether ``ref`` is the key of a sub-assembly a build expands: the
+    ``__``-joined prefix of its parts' link keys.
+
+    Parameters
+    ----------
+    ref : str
+    keys : iterable of str
+        The built links' keys.
+
+    Returns
+    -------
+    bool
+    """
+    prefixes = {str(ref) + "__", _safe_name(ref) + "__"}
+    return any(key.startswith(p) for key in keys for p in prefixes)
+
+
+def instance_link(comp, ref):
+    """The link name of the expanded sub-assembly ``ref`` names, kept whole.
+
+    Parameters
+    ----------
+    comp : Component or None
+        The part of that sub-assembly a row end was bound to.
+    ref : str
+        The row end: the sub-assembly's instance path or its link name.
+
+    Returns
+    -------
+    str or None
+        The link name the instance had before it was expanded
+        (``Component.instance_links``); None when ``comp`` is None or sits
+        in no expanded instance ``ref`` names.
+    """
+    if comp is None:
+        return None
+    raw = str(ref)
+    safe = _safe_name(raw)
+    for path, link in comp.instance_links.items():
+        if raw in (path, link) or safe == link:
+            return link
+    return None
+
+
+class NameIndex:
+    """The components of one build, and the names a config may use for them.
+
+    Parameters
+    ----------
+    comps : list of Component
+        The build's components, in build order (the order the first-hit
+        rules take them in).
+    aliases : dict, optional
+        ``{old key: Component}`` (:func:`~.model.legacy_link_aliases`),
+        when the caller already has it; read on first use otherwise.
+    """
+
+    def __init__(self, comps, aliases=None):
+        self.components = list(comps)
+        self._aliases = aliases
+        self._pair_ends = None
+
+    @property
+    def aliases(self):
+        """dict : ``{old key: Component}`` of the components."""
+        if self._aliases is None:
+            from .model import legacy_link_aliases
+
+            self._aliases = legacy_link_aliases(self.components)
+        return self._aliases
+
+    @property
+    def names(self):
+        """set of str : The component names."""
+        return {c.name for c in self.components}
+
+    def exact(self, ref):
+        """The first component whose link name or name is ``ref``.
+
+        Returns
+        -------
+        Component or None
+        """
+        for c in self.components:
+            if c.link_name == ref or c.name == ref:
+                return c
+        return None
+
+    def pair_end(self, ref):
+        """The component name an end of a ``force_fixed:`` pair or an
+        ``axis_joints:`` entry names (:data:`EXACT`): a name or link name,
+        the later component winning where one's link name is another's
+        name.
+
+        Returns
+        -------
+        str or None
+        """
+        if self._pair_ends is None:
+            self._pair_ends = {}
+            for c in self.components:
+                self._pair_ends[c.name] = c.name
+                self._pair_ends[c.link_name] = c.name
+        return self._pair_ends.get(ref)
+
+    def match_part(self, ref):
+        """Resolve a joint row end to a component name: exact, an old key,
+        then a substring of a link name or name (the first component).
+
+        Returns
+        -------
+        str or None
+        """
+        from .model import _note_legacy_link
+
+        c = self.exact(ref)
+        if c is not None:
+            return c.name
+        if ref in self.aliases:
+            _note_legacy_link(self.aliases[ref], ref)
+            return self.aliases[ref].name
+        for c in self.components:
+            if ref in c.link_name or ref in c.name:
+                return c.name
+        return None
+
+    def substring_links(self, ref):
+        """The link names of the components whose link name or SolidWorks
+        name contains ``ref`` (the old port-parent rule).
+
+        Returns
+        -------
+        list of str
+        """
+        return [c.link_name for c in self.components
+                if ref in c.link_name or ref in str(c.name)]
+
+    def collapsed_candidates(self, ref):
+        """Kept-whole sub-assemblies whose expanded child name is referenced.
+
+        ``joints.yaml`` is intentionally authored against the fully-expanded
+        tree.  When a later build keeps a CAD sub-assembly collapsed with
+        ``no_expand``, entries such as ``arm-1/plate-1`` or
+        ``arm_1__plate_1`` should still point at the preserved ``arm-1``
+        component instead of being treated as missing.
+
+        Returns
+        -------
+        list of str
+            Names of the components ``ref`` is a member of.
+        """
+        from .model import _note_legacy_link, legacy_link_aliases
+
+        raw = str(ref)
+        safe = _safe_name(raw)
+        out = []
+        for c in self.components:
+            prefs = (
+                c.name + "/",
+                _safe_name(c.name) + "/",
+                c.link_name + "__",
+            )
+            if raw.startswith(prefs) or safe.startswith(c.link_name + "__"):
+                out.append(c.name)
+        if not out:
+            for old, comp in legacy_link_aliases(self.components).items():
+                if raw.startswith(old + "__"):
+                    _note_legacy_link(comp, old)
+                    out.append(comp.name)
+        return out
+
+    def collapsed_anchor(self, ref):
+        """The deepest of :meth:`collapsed_candidates`, or None."""
+        cands = self.collapsed_candidates(ref)
+        return sorted(cands, key=lambda c: (-len(c), c))[0] if cands else None
+
+    def expanded_members(self, ref):
+        """Components inside the expanded sub-assembly ``ref`` names.
+
+        A joints.yaml written by a build that kept a sub-assembly whole
+        names it by its link name (``leg_1__foot_1``) or instance path
+        (``leg-1/foot-1``).  Once a later build expands that sub-assembly,
+        no component carries the name; its parts are named below it
+        (``leg_1__foot_1__horn_1``).
+
+        Returns
+        -------
+        list of str
+            Name2 of every component below ``ref``, in build order; empty
+            when a component matches ``ref`` exactly or nothing sits below
+            it.
+        """
+        raw = str(ref)
+        if any(c.link_name == raw or c.name == raw for c in self.components):
+            return []
+        link_prefix = _safe_name(raw) + "__"
+        return [c.name for c in self.components
+                if c.link_name.startswith(link_prefix) or below(c.name, raw)]
+
+    def frame_anchors(self):
+        """The components holding each expanded sub-assembly, per instance
+        (``Component.frame_anchor_of``).
+
+        Returns
+        -------
+        dict
+            Instance path -> list of the Components fixed to its frame, in
+            build order.
+        """
+        out = {}
+        for c in self.components:
+            for inst in c.frame_anchor_of:
+                out.setdefault(inst, []).append(c)
+        return out
+
+    def expanded_anchor(self, ref):
+        """The part an expanded sub-assembly ``ref`` names is fixed by.
+
+        A build that keeps a sub-assembly whole gives its link the
+        sub-assembly's own frame, which is the frame of the child fixed to
+        it (Fix, or mated to its origin).  Once the sub-assembly is
+        expanded, that child is the part the same reference means.
+
+        Returns
+        -------
+        Component or None
+            The member fixed to the sub-assembly's frame (standard hardware
+            last, then by name); None when ``ref`` names no expanded
+            sub-assembly or none of its members is fixed to its frame.
+        """
+        members = self.expanded_members(ref)
+        if not members:
+            return None
+        parts = members[0].split("/")
+        inst = None
+        for k in range(len(parts) - 1, 0, -1):
+            prefix = "/".join(parts[:k])
+            if all(below(m, prefix) for m in members):
+                inst = prefix
+                break
+        if inst is None:
+            return None
+        member_set = set(members)
+        anchors = [c for c in self.frame_anchors().get(inst, ())
+                   if c.name in member_set]
+        if not anchors:
+            return None
+        return min(anchors, key=lambda c: (bool(c.is_fastener), c.name))
+
+    def row_end(self, ref):
+        """``(Name2 candidates, expanded)`` for one end of a joint row."""
+        members = self.expanded_members(ref)
+        if members:
+            return members, True
+        name = self.match_part(ref) or self.collapsed_anchor(ref)
+        return ([name] if name else []), False
+
+    def base(self, hint):
+        """The component ``base:`` names (:data:`BASE`), or None.
+
+        Parameters
+        ----------
+        hint : str
+            The config's ``base:`` (or ``--base``).
+
+        Returns
+        -------
+        Component or None
+        """
+        from .model import _note_legacy_link, legacy_link_aliases
+
+        h = hint.lower()
+        for c in self.components:   # exact match wins (UI sends full link names)
+            if h == c.name.lower() or h == c.link_name.lower():
+                return c
+        # an old ASCII-only key of a non-ASCII part, before any substring match
+        aliases = legacy_link_aliases(self.components)
+        if hint in aliases:
+            _note_legacy_link(aliases[hint], hint)
+            return aliases[hint]
+        # a sub-assembly the normal build keeps whole, expanded here (a build
+        # variant's source model): root at the part it is fixed by, so the
+        # root frame is the normal build's -- not its first part by name
+        anchor = self.expanded_anchor(hint)
+        if anchor is not None:
+            return anchor
+        for c in self.components:
+            if h in c.name.lower() or h in c.link_name.lower():
+                return c
+        collapsed = self.collapsed_anchor(hint)
+        if collapsed:
+            for c in self.components:
+                if c.name == collapsed:
+                    return c
+        return None
+
+    def holder(self, path, top=None):
+        """The component a part at instance path ``path`` lands on.
+
+        Parameters
+        ----------
+        path : str or None
+            A full instance path (a mate side's owner).
+        top : str, optional
+            The component name the path was first given as; it wins while
+            the build still has it.
+
+        Returns
+        -------
+        str or None
+            ``top`` while it is a component; else ``path`` itself or the
+            deepest component it lies below; None when there is none.
+        """
+        names = self.names
+        if top is not None and top in names:
+            return top
+        if not path:
+            return None
+        hits = [n for n in names if within(path, n)]
+        return max(hits, key=len) if hits else None
