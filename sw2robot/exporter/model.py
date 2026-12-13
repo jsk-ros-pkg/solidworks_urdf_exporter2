@@ -4692,6 +4692,26 @@ def _auto_loop_mimic(comps, adjacency, parent_of, edge_info, base):
                   f", {n_set} mimic follower(s)")
 
 
+def _edge_joint_id(info, parent_link, child_link):
+    """The id of the joint a tree edge becomes.
+
+    Parameters
+    ----------
+    info : dict
+        The edge's ``edge_info`` entry; its ``name`` is the id a row (or a
+        declared joint) decided.
+    parent_link, child_link : str
+        The link names the edge joins.
+
+    Returns
+    -------
+    str
+        ``name``; for a joint no row names (an unlisted part, an inferred
+        joint), the pair of links it joins.
+    """
+    return info.get("name") or JointIdentity(parent_link, child_link).key
+
+
 def _collect_loop_closures(comps, adjacency, parent_of, edge_info, base):
     """General closed-loop data for the runtime-IK relay.
 
@@ -4729,9 +4749,9 @@ def _collect_loop_closures(comps, adjacency, parent_of, edge_info, base):
     def root_path(n):
         return [n, *_parent_chain(parent_of, n)]
 
-    def jname(te):                            # model joint name = parent__child
+    def jname(te):                            # the joint's id in the model
         c, p = te
-        return pair_key(link_of[p], link_of[c])
+        return _edge_joint_id(edge_info[te], link_of[p], link_of[c])
 
     def lname(comp):
         return "base_link" if comp == base.name else safe_name(link_of[comp])
@@ -5911,10 +5931,7 @@ def _finalize_tree(comps, adjacency, base, parent_of, edge_info, root_rpy=None,
         # physics sub-elements are meaningful only on movable joints; a joint
         # the config pinned to fixed drops them (URDF ignores them there anyway)
         movable = jtype in ("revolute", "continuous", "prismatic")
-        # a joint no row names (an unlisted part, an inferred joint) is
-        # the pair of links it joins
-        joint_name = (info.get("name")
-                      or JointIdentity(pa.link_name, ch.link_name).key)
+        joint_name = _edge_joint_id(info, pa.link_name, ch.link_name)
         joints.append(Joint(
             name=joint_name,
             parent=pa.link_name, child=ch.link_name, jtype=jtype,
