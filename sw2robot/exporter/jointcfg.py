@@ -369,6 +369,7 @@ TOP_LEVEL_KEYS = {
     "strict_min_radius": "fastener size limit",
     "use_limit_joints": "limit mates as joints",
     "weld_fasteners": "fasteners welded to what they hold",
+    "hidden_mass": "hidden parts' mass counted in expanded sub-assemblies",
     "fastener": "parts to treat as fasteners",
     "not_fastener": "parts never treated as fasteners",
     "use_declared_joints": "joints declared in the CAD",

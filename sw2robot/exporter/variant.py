@@ -60,6 +60,7 @@ from skrobot.coordinates.math import (
 from .geometry import matrix_to_xyz_rpy
 from .instance_tree import level_anchors
 from .jointcfg import JOINT_TYPES, LEGACY_VARIANT_KEYS
+from .mass_model import in_frame
 from .model import UNDRIVEN
 
 VARIANTS_KEY = "variants"
@@ -1763,12 +1764,7 @@ def variant_model(model, plan, name=None, joint_names=None):
                 # collision primitives are in the link frame, which moves
                 nc.collision = c.collision.moved(T)
             if c.inertial_override:
-                from skrobot.utils.inertia import transform_inertial
-
-                xyz, rpy = matrix_to_xyz_rpy(T)
-                info = transform_inertial(
-                    c.inertial_override["mass"], c.inertial_override["com"],
-                    c.inertial_override["inertia"], xyz, rpy)
+                info = in_frame(c.inertial_override, T)
                 nc.inertial_override = {k: info[k] for k in
                                         ("mass", "com", "inertia")}
         comps.append(nc)

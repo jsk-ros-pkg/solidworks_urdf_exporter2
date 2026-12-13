@@ -36,6 +36,13 @@ from .geometry import matrix_to_xyz_rpy, transform_to_matrix
 from .inertia import solidworks_solid_volume
 from .instance_tree import InstanceTree, level_anchors
 from .jointcfg import ConfigError as _ConfigError
+from .mass_model import (
+    MassModel,
+    combine,
+    in_frame,
+    record_inertial,
+    scale_mass,
+)
 from .state import (
     ComponentState,
     CoordinateSystemState,
@@ -889,6 +896,11 @@ class Component:
     # a hidden part kept (frame-only) only because visible parts hang on it
     # -- see _hidden_anchors; a config row never asked for it
     hidden_support: bool = False
+    # the weight this link carries for parts the build keeps no geometry of:
+    # the hidden parts of an expanded sub-assembly (see _carry_hidden_mass),
+    # one inertial {'mass', 'com', 'inertia'} in this component's own (mesh)
+    # frame, added to its own by mass_model.link_inertial
+    carried_mass: dict | None = None
     # a ``name`` for this link's <collision> elements: set on the parts of a
     # build variant's link, so each folded collision still says which part it
     # came from (a Gazebo contact sensor on that part selects them by it)
@@ -7312,7 +7324,8 @@ def _hidden_anchors(graph, names, hidden, use_limit_joints, *, strict=False,
 def from_graph(graph, exclude=None, expand=None, no_expand=None,
                strict_min_radius_cfg=None,
                force_no_expand=None, use_limit_joints=True,
-               fasteners=(None, None), weld_fasteners=True, pkg_dir=None):
+               fasteners=(None, None), weld_fasteners=True, pkg_dir=None,
+               hidden_mass=True):
     """GraphState -> (comps, adjacency, ground), applying ``exclude`` and
     expanding sub-assemblies whose internals move (see
     :func:`_expand_subassemblies`).  ``use_limit_joints`` turns the
@@ -7323,7 +7336,10 @@ def from_graph(graph, exclude=None, expand=None, no_expand=None,
     hidden fastener can anchor a joint (see :func:`_hidden_anchors`).
     ``pkg_dir`` is the package the meshes are in: the unsolved-mate repair
     reads a part's mesh to tell a copy mated through another feature from
-    one whose mate is not solved (see :func:`_warn_unsolved_mates`)."""
+    one whose mate is not solved (see :func:`_warn_unsolved_mates`).
+    ``hidden_mass`` counts the weight of an expanded sub-assembly's hidden
+    parts, as its SolidWorks mass properties do (see
+    :func:`_carry_hidden_mass`)."""
     exclude = [e.lower() for e in (exclude or [])]
     included = [cs for cs in graph.components
                 if not _excluded(cs.name, cs.link_name, exclude)]
@@ -7357,7 +7373,8 @@ def from_graph(graph, exclude=None, expand=None, no_expand=None,
         graph, comps, adjacency, ground, expand=expand, no_expand=no_expand,
         force_no_expand=force_no_expand, min_radius=strict_min_radius_cfg,
         use_limit_joints=use_limit_joints, limit_specs=limit_specs,
-        fasteners=fasteners, weld_fasteners=weld_fasteners)
+        fasteners=fasteners, weld_fasteners=weld_fasteners,
+        hidden_mass=hidden_mass)
     if exclude:
         # Apply `exclude` AGAIN after expansion: the filter at the top of this
         # function only sees top-level graph.components, so a part excluded from
@@ -7669,7 +7686,9 @@ def _keep_overridden_mass(inst, children):
 
     * A part with zero mass stays zero; the others carry the override.
     * A frame-only joint anchor (a hidden part kept for its frame) has no
-      inertial, so it takes no share.
+      inertial, so it takes no share.  Hidden parts weigh on the parts that
+      carry them (see :func:`_carry_hidden_mass`), and that carried weight
+      is counted and scaled with its carrier's own.
     * A nested sub-assembly is scaled like a part and marked overridden, so
       when it is expanded in turn its parts share the scaled value: an
       override on the outer instance wins, and one inside it keeps its
@@ -7698,6 +7717,8 @@ def _keep_overridden_mass(inst, children):
         return
     unknown = [c.name for c in carrying if c.sw_mass is None]
     total = sum(float(c.sw_mass) for c in carrying if c.sw_mass is not None)
+    total += sum(float(c.carried_mass["mass"]) for c in carrying
+                 if c.carried_mass)
     if unknown or not total > 0:
         why = (f"{len(unknown)} of its parts have no SolidWorks mass "
                f"({', '.join(repr(n) for n in unknown)})" if unknown
@@ -7716,9 +7737,12 @@ def _keep_overridden_mass(inst, children):
     for c in carrying:
         if c.sw_volume is None:
             c.sw_volume = solidworks_solid_volume(c)
-        c.sw_mass = float(c.sw_mass) * factor
-        if c.sw_inertia is not None:
-            c.sw_inertia = [float(v) * factor for v in c.sw_inertia]
+        c.sw_mass, c.sw_inertia = scale_mass(c.sw_mass, c.sw_inertia, factor)
+        if c.carried_mass:
+            mass, inertia = scale_mass(c.carried_mass["mass"],
+                                       c.carried_mass["inertia"], factor)
+            c.carried_mass = dict(c.carried_mass, mass=mass,
+                                  inertia=tuple(inertia))
         c.sw_mass_overridden = True
         c.mass_scaled_to = origin
     if inst.mass_scaled_to is None and abs(factor - 1.0) > 1e-9:
@@ -7732,9 +7756,126 @@ def _keep_overridden_mass(inst, children):
             subject=inst.link_name)
 
 
+def _weight_carriers(view, child_of):
+    """The kept children of an expanded instance that can carry weight.
+
+    Parameters
+    ----------
+    view : InstanceView
+        The instance in the graph's instance tree.
+    child_of : dict
+        Child name within the sub-graph -> the component replacing it.
+
+    Returns
+    -------
+    tuple
+        ``(names, held)``: the names of the kept children that are not
+        frame-only, in the sub-graph's order, and the first of them holding
+        the unit (else the first of them; None when there is none).
+    """
+    names = [cs.name for cs in view.components
+             if cs.name in child_of and not child_of[cs.name].frame_only]
+    held = next((n for n in names if child_of[n].sub_anchor),
+                names[0] if names else None)
+    return names, held
+
+
+def _pass_carried_mass(inst, view, child_of):
+    """Hand the weight an expanded instance carried on to one of its parts.
+
+    A kept sub-assembly can carry hidden parts of the sub-assembly around it
+    (see :func:`_carry_hidden_mass`); expanding it in turn passes that
+    weight, unchanged and at the same place, to the part holding it.
+
+    Parameters
+    ----------
+    inst : Component
+        The sub-assembly instance being expanded, with ``carried_mass``.
+    view : InstanceView
+        The instance in the graph's instance tree.
+    child_of : dict
+        Child name within the sub-graph -> the component replacing it.
+    """
+    _names, held = _weight_carriers(view, child_of)
+    if held is None:
+        print(f"        {inst.carried_mass['mass']:.6g} kg of hidden parts "
+              f"carried by '{inst.name}' left without weight: no part of it "
+              "is kept to carry it")
+        return
+    carrier = child_of[held]
+    carrier.carried_mass = combine(carrier.carried_mass, in_frame(
+        inst.carried_mass, np.linalg.inv(carrier.world) @ inst.world))
+
+
+def _carry_hidden_mass(inst, view, mass, child_of, dropped):
+    """Put the weight of an expanded sub-assembly's hidden parts on its parts.
+
+    SolidWorks' mass properties of a sub-assembly count its hidden parts, so
+    the instance kept whole weighs them.  Expanded, a hidden part is left
+    out, or kept as a frame without geometry or weight when visible parts
+    hang on it (see :func:`_hidden_anchors`); either way its weight would be
+    lost.  Each hidden part's weight is carried instead by one part the
+    expansion keeps, at the hidden part's own pose: the total mass and the
+    centre of mass stay those of the whole sub-assembly, and nothing hidden
+    is drawn or collides.
+
+    The carrier is the first kept part (in the sub-assembly's edge order)
+    the hidden part is mated to, else the part holding the unit, else the
+    first kept part.  A hidden sub-assembly weighs what its record says, or
+    its parts' total (see :class:`~.mass_model.MassModel`).  A hidden part
+    with no SolidWorks mass is not counted, as it is not in the kept-whole
+    mass either.
+
+    Parameters
+    ----------
+    inst : Component
+        The sub-assembly instance being expanded.
+    view : InstanceView
+        The instance in the graph's instance tree.
+    mass : MassModel
+        Mass properties of that tree.
+    child_of : dict
+        Child name within the sub-graph -> the component replacing it; a
+        carrier's ``carried_mass`` changes in place.
+    dropped : list of ComponentState
+        The hidden children the expansion leaves out.
+    """
+    hidden = [(cs, view.child_world(cs.name, cs.world_matrix(), inst.world))
+              for cs in dropped]
+    hidden += [(cs, child_of[cs.name].world) for cs in view.components
+               if cs.name in child_of and child_of[cs.name].hidden_support]
+    if not hidden:
+        return
+    carriers, held = _weight_carriers(view, child_of)
+    if held is None:
+        print(f"        {len(hidden)} hidden part(s) left without weight: "
+              "no part of the sub-assembly is kept to carry it")
+        return
+    nodes = {node.name: node for node in view.node.children}
+    edges = list(getattr(view.subgraph, "edges", None) or [])
+    total, count = 0.0, 0
+    for cs, world in hidden:
+        node = nodes.get(cs.name)
+        info = (mass.inertial(node) if node is not None
+                else record_inertial(cs))
+        if info is None or not info["mass"] > 0:
+            continue
+        mated = [e.b if e.a == cs.name else e.a for e in edges
+                 if cs.name in (e.a, e.b)]
+        carrier = child_of[next((n for n in mated if n in carriers), held)]
+        moved = in_frame(dict(info, method="hidden"),
+                         np.linalg.inv(carrier.world) @ world)
+        carrier.carried_mass = combine(carrier.carried_mass, moved)
+        total += info["mass"]
+        count += 1
+    if count:
+        print(f"        {count} hidden part(s), {total:.6g} kg, weigh on the "
+              "parts they are mated to")
+
+
 def _expand_one(inst, view, comps, adjacency, ground, min_radius=None,
                 use_limit_joints=True, limit_specs=None, turning=None,
-                fasteners=None, weld_fasteners=True):
+                fasteners=None, weld_fasteners=True, mass=None):
     """Splice the internals of sub-assembly instance ``inst`` into the build.
 
     Parameters
@@ -7749,6 +7890,10 @@ def _expand_one(inst, view, comps, adjacency, ground, min_radius=None,
     min_radius, use_limit_joints, limit_specs, turning, fasteners, \
 weld_fasteners
         As for :func:`_expand_subassemblies`.
+    mass : MassModel, optional
+        Mass properties of the instance tree: the hidden children's weight
+        is carried by the parts kept (see :func:`_carry_hidden_mass`).
+        None leaves it out.
 
     Returns
     -------
@@ -7768,10 +7913,12 @@ weld_fasteners
           f"({len(sub.components)} children)")
     used_links = {c.link_name for c in comps}
     children, name_map, local_of, world_of = [], {}, {}, {}
+    child_of, dropped = {}, []
     flexible = 0
     for cs in sub.components:
         gname = f"{inst.name}/{cs.name}"
         if cs.name in view.hidden and cs.name not in supports:
+            dropped.append(cs)
             continue
         ln = safe_name(f"{inst.link_name}__{cs.link_name}")
         base, i = ln, 1
@@ -7796,10 +7943,15 @@ weld_fasteners
         name_map[cs.name] = gname
         local_of[cs.name] = local
         world_of[cs.name] = world
+        child_of[cs.name] = children[-1]
     if flexible:
         print(f"        ({flexible} children re-posed from the live "
               f"instance state -- flexible sub-assembly)")
+    if mass is not None:
+        _carry_hidden_mass(inst, view, mass, child_of, dropped)
     _keep_overridden_mass(inst, children)
+    if inst.carried_mass:
+        _pass_carried_mass(inst, view, child_of)
     child_names = set(name_map.values())
 
     # internal edges -> world frame, instance-global names; classified in
@@ -7946,13 +8098,55 @@ weld_fasteners
     return comps, adjacency, ground
 
 
+def _weigh_whole_instances(comps, tree, mass):
+    """Weigh a sub-assembly kept whole whose record has no mass by its parts.
+
+    The extract reads a sub-assembly's mass properties from its document;
+    when that failed the record has no ``sw_mass`` and the link would fall
+    back to a mesh estimate or a placeholder, while the same instance
+    expanded weighs its parts.  SolidWorks' mass properties of a
+    sub-assembly are its parts' (hidden ones included), so when every part
+    has a SolidWorks mass the instance takes their total, centre of mass
+    and inertia, at the parts' poses in it (see
+    :class:`~.mass_model.MassModel`).
+
+    Parameters
+    ----------
+    comps : list of Component
+        The build's components; a kept-whole instance's ``sw_mass``,
+        ``sw_com`` and ``sw_inertia`` change in place.
+    tree : InstanceTree
+        The graph's instance tree.
+    mass : MassModel
+        Mass properties of that tree.
+    """
+    for c in comps:
+        if (not c.is_subassembly or c.sw_mass is not None or c.frame_only
+                or c.inertial_override):
+            continue
+        node = tree.find(c.name)
+        if node is None or not node.children:
+            continue
+        info = mass.inertial(node)
+        if info is None or not info["mass"] > 0:
+            continue
+        info = in_frame(info, np.linalg.inv(c.world) @ node.world)
+        c.sw_mass, c.sw_com = info["mass"], list(info["com"])
+        c.sw_inertia = list(info["inertia"])
+        print(f"      sub-assembly '{c.name}' has no SolidWorks mass; kept "
+              f"whole, it weighs its parts: {c.sw_mass:.6g} kg")
+
+
 def _expand_subassemblies(graph, comps, adjacency, ground,
                           expand=None, no_expand=None,
                           force_no_expand=None, min_radius=None,
                           use_limit_joints=True, limit_specs=None,
-                          fasteners=(None, None), weld_fasteners=True):
+                          fasteners=(None, None), weld_fasteners=True,
+                          hidden_mass=True):
     """Expand instances whose internals move.  The limit mates inside them
     are appended to ``limit_specs`` for :func:`from_graph` to attach.
+    ``hidden_mass`` keeps the weight of an expanded instance's hidden parts
+    (see :func:`_carry_hidden_mass`).
 
     ``expand``/``no_expand`` are case-insensitive substring overrides from the
     joint config. ``force_no_expand`` is an exact-name hold list used by
@@ -7997,9 +8191,11 @@ def _expand_subassemblies(graph, comps, adjacency, ground,
         return movable[inst.part_path]
 
     tree = InstanceTree(graph)
+    mass = MassModel(tree)
     while True:
         inst = next((c for c in comps if c.is_subassembly and want(c)), None)
         if inst is None:
+            _weigh_whole_instances(comps, tree, mass)
             return comps, adjacency, ground
         view = tree.view(inst.name)
         if view is None or view.node.part_path != inst.part_path:
@@ -8010,7 +8206,8 @@ def _expand_subassemblies(graph, comps, adjacency, ground,
             inst, view, comps, adjacency, ground, min_radius=min_radius,
             use_limit_joints=use_limit_joints, limit_specs=limit_specs,
             turning=turning.get(inst.part_path), fasteners=fasteners,
-            weld_fasteners=weld_fasteners)
+            weld_fasteners=weld_fasteners,
+            mass=mass if hidden_mass else None)
 
 
 # ====================================================================
@@ -8450,7 +8647,8 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
         force_no_expand=sw2_force_no_expand,
         use_limit_joints=use_limit_joints, fasteners=fastener_rule,
         weld_fasteners=weld,
-        pkg_dir=os.path.dirname(meshes_dir) if meshes_dir else None)
+        pkg_dir=os.path.dirname(meshes_dir) if meshes_dir else None,
+        hidden_mass=config is None or config.get("hidden_mass", True))
 
     if sw2cfg is not None and sw2_link_names is not None:
         for c in comps:
