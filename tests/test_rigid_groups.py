@@ -79,3 +79,32 @@ def test_a_kept_whole_instance_weighs_what_its_parts_lumped_weigh():
         lambda m: by_path[m].world)
     assert lumped["mass"] == pytest.approx(whole["mass"])
     np.testing.assert_allclose(lumped["com"], whole["com"], atol=1e-12)
+
+
+def _link_inertial_world(built, link):
+    """A link's mass and centre of mass in the root frame (zero pose)."""
+    mass, com, _inertia = built.urdf.inertials[link]
+    pose = built.urdf.link_poses()[link]
+    return mass, (pose @ np.append(com, 1.0))[:3]
+
+
+def test_a_variant_link_weighs_what_the_kept_whole_link_weighs(tmp_path):
+    """A sub-assembly kept whole and the same sub-assembly folded into one
+    link by a build variant are the same rigid body: same mass, same centre
+    of mass, its hidden part included."""
+    import expand_invariants as ei
+
+    graph = _servo_with_hidden_cover()
+    whole = ei.build(graph, tmp_path / "whole",
+                     config=f"no_expand: [{FLEX_INSTANCE}]\n")
+    folded = ei.build(graph, tmp_path / "folded",
+                      config="variants:\n  folded:\n    default: no_expand\n",
+                      variant="folded")
+    # the parts are keyed by their link names: the instance's link kept
+    # whole, the case's link folded
+    w_link = whole.parts["servo_1"][0]
+    f_link = folded.parts["servo_1__case_1"][0]
+    (mw, cw), (mf, cf) = (_link_inertial_world(whole, w_link),
+                          _link_inertial_world(folded, f_link))
+    assert mf == pytest.approx(mw, rel=1e-5)
+    np.testing.assert_allclose(cf, cw, atol=1e-6)
