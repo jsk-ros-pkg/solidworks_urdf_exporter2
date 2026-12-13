@@ -4797,7 +4797,8 @@ def _bond_chain(comps, adjacency, start, named, parent_of, edge_info):
         ``[start, ..., part a row names]`` through parts no row names
         (breadth first, names sorted), or None when the bonds reach none.
     """
-    bonds, _pins = _mate_bonds(comps, adjacency, start, parent_of, edge_info)
+    bonds, _pins, _keyed = _mate_bonds(comps, adjacency, start, parent_of,
+                                       edge_info)
     came = {start: None}
     queue = [start]
     while queue:
@@ -5029,7 +5030,10 @@ def _mate_bonds(comps, adjacency, base_name, parent_of, edge_info):
     A bond is a mate pair that is no configured joint, with a mate that
     pins a position (no orientation-only or coupling mate alone) and not
     only a configured hinge's bearing -- or any pair a fastener joins.  A
-    pin (see :func:`_unlisted_riders`) has no bond.
+    pin (see :func:`_unlisted_riders`) has no bond.  A pair on a hinge's
+    axis whose mates lock the turn (a keyed pulley, see
+    :meth:`~.mate_relation.MateRelation.locks_turn`) is no bearing but a
+    keyed bond, which the walk takes only for parts no bond placed.
 
     Parameters
     ----------
@@ -5045,8 +5049,9 @@ def _mate_bonds(comps, adjacency, base_name, parent_of, edge_info):
 
     Returns
     -------
-    tuple of (dict, dict)
-        ``{name: [bonded names]}`` and ``{pin name: its hinge's parent}``.
+    tuple of (dict, dict, dict)
+        ``{name: [bonded names]}``, ``{pin name: its hinge's parent}`` and
+        ``{name: [keyed names]}``.
     """
     names = {c.name for c in comps}
     axes = [info["axis"] for info in edge_info.values()
@@ -5082,7 +5087,7 @@ def _mate_bonds(comps, adjacency, base_name, parent_of, edge_info):
         lock = set(rec.get("types") or []) == {"LOCK"}
         for n in key:
             holds.setdefault(n, []).append(lock)
-    pins = {}
+    pins, keyed = {}, {}
     for n, kinds in holds.items():
         if kinds == [True]:
             parent = hinge_of(n)
@@ -5094,14 +5099,19 @@ def _mate_bonds(comps, adjacency, base_name, parent_of, edge_info):
             continue
         if key & pins.keys():
             continue
+        a, b = sorted(key)
         if not rec.get("fastener"):
             relation = mate_relation(rec)
-            if not relation.positional or relation.is_bearing_of(axes):
+            if not relation.positional:
                 continue
-        a, b = sorted(key)
+            if relation.is_bearing_of(axes):
+                if relation.locks_turn():
+                    keyed.setdefault(a, []).append(b)
+                    keyed.setdefault(b, []).append(a)
+                continue
         bonds.setdefault(a, []).append(b)
         bonds.setdefault(b, []).append(a)
-    return bonds, pins
+    return bonds, pins, keyed
 
 
 def _unlisted_riders(comps, adjacency, base, parent_of, edge_info):
@@ -5151,14 +5161,14 @@ def _unlisted_riders(comps, adjacency, base, parent_of, edge_info):
     kids = {}
     for child, parent in parent_of.items():
         kids.setdefault(parent, []).append(child)
-    bonds, pins = _mate_bonds(comps, adjacency, base.name, parent_of,
-                              edge_info)
+    bonds, pins, keyed = _mate_bonds(comps, adjacency, base.name, parent_of,
+                                     edge_info)
 
     seen = {base.name, *pins}
     rides = {base.name: False}
     found = {}
 
-    def walk(queue):
+    def walk(queue, links=bonds):
         while queue:
             u = queue.pop(0)
             for c in sorted(kids.get(u, ())):
@@ -5168,7 +5178,7 @@ def _unlisted_riders(comps, adjacency, base, parent_of, edge_info):
                 info = edge_info.get((c, u)) or {}
                 rides[c] = rides[u] or info.get("type") in _MOVABLE_TYPES
                 queue.append(c)
-            for m in sorted(bonds.get(u, ())):
+            for m in sorted(links.get(u, ())):
                 if m in seen or m in parent_of or m == base.name:
                     continue
                 seen.add(m)
@@ -5178,6 +5188,15 @@ def _unlisted_riders(comps, adjacency, base, parent_of, edge_info):
                 queue.append(m)
 
     walk([base.name])
+    if keyed:
+        # a part keyed onto a configured hinge's axis (its bore on the axis,
+        # its turn locked by a key or a flat) rides what it is keyed to, when
+        # no other bond placed it: a CAD that locks a hinge at its saved
+        # angle keys the hinge's own bearings too, and those must not carry
+        # the turning side onto the fixed one
+        links = {n: sorted({*bonds.get(n, ()), *keyed.get(n, ())})
+                 for n in {*bonds, *keyed}}
+        walk(sorted(n for n in seen if n in rides), links)
     # a hidden support no row names waits until the rest is placed
     supports = {c.name for c in comps
                 if c.hidden_support and c.name != base.name

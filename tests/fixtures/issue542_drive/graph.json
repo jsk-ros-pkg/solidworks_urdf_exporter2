@@ -1,0 +1,678 @@
+{
+  "schema_version": 3,
+  "source": null,
+  "robot_name": "drive",
+  "source_assembly": "drive.SLDASM",
+  "components": [
+    {
+      "name": "Housing-1",
+      "link_name": "Housing_1",
+      "part_path": "C:/cad/Housing.SLDPRT",
+      "is_subassembly": false,
+      "world": [
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "fixed": true,
+      "is_fastener": false,
+      "dof": null,
+      "mesh_file": null,
+      "material": null,
+      "density": null,
+      "appearance": null,
+      "color": null,
+      "sw_mass": 0.2,
+      "sw_com": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "sw_inertia": [
+        0.001,
+        0.0,
+        0.0,
+        0.001,
+        0.0,
+        0.001
+      ],
+      "sw_mass_overridden": false,
+      "mass_inherited_from": null,
+      "mass_target": null,
+      "mass_only": false,
+      "configuration": null
+    },
+    {
+      "name": "PulleyUnit-1",
+      "link_name": "PulleyUnit_1",
+      "part_path": "C:/cad/PulleyUnit.SLDASM",
+      "is_subassembly": true,
+      "world": [
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "fixed": false,
+      "is_fastener": false,
+      "dof": null,
+      "mesh_file": null,
+      "material": null,
+      "density": null,
+      "appearance": null,
+      "color": null,
+      "sw_mass": 0.2,
+      "sw_com": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "sw_inertia": [
+        0.001,
+        0.0,
+        0.0,
+        0.001,
+        0.0,
+        0.001
+      ],
+      "sw_mass_overridden": false,
+      "mass_inherited_from": null,
+      "mass_target": null,
+      "mass_only": false,
+      "configuration": null
+    }
+  ],
+  "edges": [
+    {
+      "a": "Housing-1",
+      "b": "PulleyUnit-1",
+      "types": [
+        "CONCENTRIC",
+        "COINCIDENT",
+        "CONCENTRIC",
+        "COINCIDENT"
+      ],
+      "axis_point": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "axis_dir": [
+        0.0,
+        0.0,
+        1.0
+      ],
+      "mates": [
+        {
+          "type": "CONCENTRIC",
+          "etypes": [
+            4,
+            4
+          ],
+          "points": [
+            [
+              0.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              0.0
+            ]
+          ],
+          "dirs": [
+            [
+              0.0,
+              0.0,
+              1.0
+            ],
+            [
+              0.0,
+              0.0,
+              1.0
+            ]
+          ],
+          "radii": [
+            0.008,
+            0.008
+          ],
+          "owners": [
+            "Housing-1",
+            "PulleyUnit-1/Shaft-1"
+          ]
+        },
+        {
+          "type": "COINCIDENT",
+          "etypes": [
+            3,
+            3
+          ],
+          "points": [
+            [
+              0.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              0.0
+            ]
+          ],
+          "dirs": [
+            [
+              0.0,
+              0.0,
+              1.0
+            ],
+            [
+              0.0,
+              0.0,
+              1.0
+            ]
+          ],
+          "radii": [
+            null,
+            null
+          ],
+          "owners": [
+            "Housing-1",
+            "PulleyUnit-1/Shaft-1"
+          ]
+        },
+        {
+          "type": "CONCENTRIC",
+          "etypes": [
+            4,
+            4
+          ],
+          "points": [
+            [
+              0.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              0.0
+            ]
+          ],
+          "dirs": [
+            [
+              0.0,
+              0.0,
+              1.0
+            ],
+            [
+              0.0,
+              0.0,
+              1.0
+            ]
+          ],
+          "radii": [
+            0.008,
+            0.008
+          ],
+          "owners": [
+            "Housing-1",
+            "PulleyUnit-1/Shaft-1"
+          ]
+        },
+        {
+          "type": "COINCIDENT",
+          "etypes": [
+            3,
+            3
+          ],
+          "points": [
+            [
+              0.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              0.0
+            ]
+          ],
+          "dirs": [
+            [
+              0.0,
+              0.0,
+              1.0
+            ],
+            [
+              0.0,
+              0.0,
+              1.0
+            ]
+          ],
+          "radii": [
+            null,
+            null
+          ],
+          "owners": [
+            "Housing-1",
+            "PulleyUnit-1/Shaft-1"
+          ]
+        }
+      ],
+      "force_fixed": false
+    }
+  ],
+  "ground": [],
+  "base": null,
+  "assembly_mesh": null,
+  "coordinate_systems": [],
+  "part_coordinate_systems": {},
+  "reference_axes": [],
+  "sw2urdf_marker": null,
+  "sw2urdf_config_xml": null,
+  "sw2urdf_pid_names": {},
+  "subassemblies": {
+    "C:/cad/PulleyUnit.SLDASM": {
+      "components": [
+        {
+          "name": "Shaft-1",
+          "link_name": "Shaft_1",
+          "part_path": "C:/cad/Shaft.SLDPRT",
+          "is_subassembly": false,
+          "world": [
+            1.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            1.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            1.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ],
+          "fixed": true,
+          "is_fastener": false,
+          "dof": null,
+          "mesh_file": null,
+          "material": null,
+          "density": null,
+          "appearance": null,
+          "color": null,
+          "sw_mass": 0.2,
+          "sw_com": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "sw_inertia": [
+            0.001,
+            0.0,
+            0.0,
+            0.001,
+            0.0,
+            0.001
+          ],
+          "sw_mass_overridden": false,
+          "mass_inherited_from": null,
+          "mass_target": null,
+          "mass_only": false,
+          "configuration": null
+        },
+        {
+          "name": "Pulley-1",
+          "link_name": "Pulley_1",
+          "part_path": "C:/cad/Pulley.SLDPRT",
+          "is_subassembly": false,
+          "world": [
+            1.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            1.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            1.0,
+            0.03,
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ],
+          "fixed": false,
+          "is_fastener": false,
+          "dof": null,
+          "mesh_file": null,
+          "material": null,
+          "density": null,
+          "appearance": null,
+          "color": null,
+          "sw_mass": 0.2,
+          "sw_com": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "sw_inertia": [
+            0.001,
+            0.0,
+            0.0,
+            0.001,
+            0.0,
+            0.001
+          ],
+          "sw_mass_overridden": false,
+          "mass_inherited_from": null,
+          "mass_target": null,
+          "mass_only": false,
+          "configuration": null
+        }
+      ],
+      "edges": [
+        {
+          "a": "Pulley-1",
+          "b": "Shaft-1",
+          "types": [
+            "CONCENTRIC",
+            "COINCIDENT",
+            "PARALLEL",
+            "CONCENTRIC",
+            "COINCIDENT",
+            "PARALLEL"
+          ],
+          "axis_point": [
+            0.0,
+            0.0,
+            0.03
+          ],
+          "axis_dir": [
+            0.0,
+            0.0,
+            1.0
+          ],
+          "mates": [
+            {
+              "type": "CONCENTRIC",
+              "etypes": [
+                4,
+                4
+              ],
+              "points": [
+                [
+                  0.0,
+                  0.0,
+                  0.03
+                ],
+                [
+                  0.0,
+                  0.0,
+                  0.03
+                ]
+              ],
+              "dirs": [
+                [
+                  0.0,
+                  0.0,
+                  1.0
+                ],
+                [
+                  0.0,
+                  0.0,
+                  1.0
+                ]
+              ],
+              "radii": [
+                0.008,
+                0.008
+              ],
+              "owners": [
+                "Pulley-1",
+                "Shaft-1"
+              ]
+            },
+            {
+              "type": "COINCIDENT",
+              "etypes": [
+                3,
+                3
+              ],
+              "points": [
+                [
+                  0.0,
+                  0.0,
+                  0.03
+                ],
+                [
+                  0.0,
+                  0.0,
+                  0.03
+                ]
+              ],
+              "dirs": [
+                [
+                  0.0,
+                  0.0,
+                  1.0
+                ],
+                [
+                  0.0,
+                  0.0,
+                  1.0
+                ]
+              ],
+              "radii": [
+                null,
+                null
+              ],
+              "owners": [
+                "Pulley-1",
+                "Shaft-1"
+              ]
+            },
+            {
+              "type": "PARALLEL",
+              "etypes": [
+                3,
+                3
+              ],
+              "points": [
+                [
+                  0.008,
+                  0.0,
+                  0.03
+                ],
+                [
+                  0.008,
+                  0.0,
+                  0.03
+                ]
+              ],
+              "dirs": [
+                [
+                  1.0,
+                  0.0,
+                  0.0
+                ],
+                [
+                  1.0,
+                  0.0,
+                  0.0
+                ]
+              ],
+              "radii": [
+                null,
+                null
+              ],
+              "owners": [
+                "Pulley-1",
+                "Shaft-1"
+              ]
+            },
+            {
+              "type": "CONCENTRIC",
+              "etypes": [
+                4,
+                4
+              ],
+              "points": [
+                [
+                  0.0,
+                  0.0,
+                  0.03
+                ],
+                [
+                  0.0,
+                  0.0,
+                  0.03
+                ]
+              ],
+              "dirs": [
+                [
+                  0.0,
+                  0.0,
+                  1.0
+                ],
+                [
+                  0.0,
+                  0.0,
+                  1.0
+                ]
+              ],
+              "radii": [
+                0.008,
+                0.008
+              ],
+              "owners": [
+                "Pulley-1",
+                "Shaft-1"
+              ]
+            },
+            {
+              "type": "COINCIDENT",
+              "etypes": [
+                3,
+                3
+              ],
+              "points": [
+                [
+                  0.0,
+                  0.0,
+                  0.03
+                ],
+                [
+                  0.0,
+                  0.0,
+                  0.03
+                ]
+              ],
+              "dirs": [
+                [
+                  0.0,
+                  0.0,
+                  1.0
+                ],
+                [
+                  0.0,
+                  0.0,
+                  1.0
+                ]
+              ],
+              "radii": [
+                null,
+                null
+              ],
+              "owners": [
+                "Pulley-1",
+                "Shaft-1"
+              ]
+            },
+            {
+              "type": "PARALLEL",
+              "etypes": [
+                3,
+                3
+              ],
+              "points": [
+                [
+                  0.008,
+                  0.0,
+                  0.03
+                ],
+                [
+                  0.008,
+                  0.0,
+                  0.03
+                ]
+              ],
+              "dirs": [
+                [
+                  1.0,
+                  0.0,
+                  0.0
+                ],
+                [
+                  1.0,
+                  0.0,
+                  0.0
+                ]
+              ],
+              "radii": [
+                null,
+                null
+              ],
+              "owners": [
+                "Pulley-1",
+                "Shaft-1"
+              ]
+            }
+          ],
+          "force_fixed": false
+        }
+      ],
+      "ground": [],
+      "coordinate_systems": [],
+      "limit_joints": []
+    }
+  },
+  "deep_worlds": {},
+  "hidden": [],
+  "limit_joints": [],
+  "joints": [],
+  "configuration": null,
+  "configurations": []
+}

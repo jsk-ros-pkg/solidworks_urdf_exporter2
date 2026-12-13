@@ -745,6 +745,46 @@ class MateRelation:
                    and t not in _COUPLING_MATES
                    for t in self.rec.get("types") or [])
 
+    def turns_about(self, line):
+        """Whether the mates leave the turn about ``line`` free.
+
+        Parameters
+        ----------
+        line : tuple
+            ``(point, direction)`` in the record's frame.
+
+        Returns
+        -------
+        bool or None
+            None when the mates have no geometry the analysis models.
+        """
+        if self.geometry is None:
+            return None
+        p = np.asarray(line[0], float)
+        d = np.asarray(line[1], float)
+        d = d / np.linalg.norm(d)
+        xi = np.concatenate([d, -np.cross(d, p)])
+        N = self.geometry.basis
+        r = xi - N @ (N.T @ xi)
+        return bool(np.linalg.norm(r) < 1e-6 * np.linalg.norm(xi))
+
+    def locks_turn(self):
+        """Whether the mates lock the turn about the pair's concentric line.
+
+        A pulley keyed to its shaft (a keyway or D-cut face held parallel or
+        coincident) has its bore on the shaft's axis like a bearing, but
+        its mates leave it no turn about that axis.
+
+        Returns
+        -------
+        bool
+            True when some concentric mate's line is not free to turn
+            about; False without concentric mates or mate geometry.
+        """
+        conc = _bearing_lines(self.rec.get("mates") or [])
+        return bool(conc) and any(self.turns_about(line) is False
+                                  for line in conc)
+
     def is_bearing_of(self, axes, radial_tol=_BEARING_RADIAL_TOL):
         """Does the pair touch only through a configured joint's bearing?
 
@@ -765,7 +805,8 @@ class MateRelation:
         -------
         bool
             True when the pair has concentric mates and every one of them is
-            coaxial with one configured joint axis.
+            coaxial with one configured joint axis.  See
+            :meth:`locks_turn` for a pair keyed on the axis.
         """
         conc = _bearing_lines(self.rec.get("mates") or [])
         if not conc:
