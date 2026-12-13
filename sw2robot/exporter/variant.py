@@ -62,6 +62,7 @@ from .instance_tree import level_anchors
 from .jointcfg import JOINT_TYPES, LEGACY_VARIANT_KEYS
 from .mass_model import in_frame
 from .model import UNDRIVEN
+from .representation import RepresentationPolicy
 
 VARIANTS_KEY = "variants"
 # the variant the deprecated top-level sub-assembly keys are read as
@@ -613,12 +614,10 @@ def subassembly_rows(graph, spec, config=None):
         ``movable``, ``mode`` (effective), ``mode_source`` (``saved`` |
         ``default``), ``collapsed`` and ``reason``.
     """
-    from .model import _subgraph_is_movable, observed_turning_pairs
-
     config = config if isinstance(config, dict) else {}
     subs = getattr(graph, "subassemblies", None) or {}
-    fasteners = (config.get("fastener"), config.get("not_fastener"))
-    turning = observed_turning_pairs(graph, fasteners) if subs else {}
+    policy = RepresentationPolicy(
+        graph, fasteners=(config.get("fastener"), config.get("not_fastener")))
     names = {c.name for c in getattr(graph, "components", None) or []
              if getattr(c, "is_subassembly", False) and c.part_path}
     out = []
@@ -629,9 +628,7 @@ def subassembly_rows(graph, spec, config=None):
         mode = spec.subassemblies.get(c.name)
         source = "saved" if mode else "default"
         mode = mode or spec.default
-        movable = bool(sub and _subgraph_is_movable(
-            sub, subs, turning=turning, part_path=c.part_path,
-            fasteners=fasteners))
+        movable = policy.moves_inside(policy.node(c.name))
         if mode == "no_expand":
             collapsed, reason = True, "one link (no_expand)"
         elif mode == "expand":
