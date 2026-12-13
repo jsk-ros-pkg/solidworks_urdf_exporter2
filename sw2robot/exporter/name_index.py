@@ -31,8 +31,7 @@ Each config key matches by its own rule, listed in :data:`RULES`:
 - ``exclude:``: a substring, in any case, of the component name or link
   name;
 - ``joints:`` row ends: :data:`ROW_END`; ``base:``: :data:`BASE`;
-- ``force_fixed:`` and ``axis_joints:``: the component name or link name,
-  exactly;
+- ``force_fixed:`` and ``axis_joints:``: :data:`PAIR_END`;
 - the per-link sections and their references (``colors:``, ports, ...): a
   built link, through :class:`~.linkref.LinkIndex` (ports keep the old
   substring rule with a note);
@@ -65,6 +64,10 @@ ROW_END = "row end"
 # expanded sub-assembly is fixed by, a substring in any case (first
 # component in build order), else the kept-whole instance the name sits in
 BASE = "base"
+# an end of a force_fixed: pair or an axis_joints: entry: the component's
+# name or link name exactly, an old ASCII-only key, else the kept-whole
+# instance the name sits in (a row end's rule without the substring)
+PAIR_END = "pair end"
 # the per-link reference of linkref.LinkIndex: key, SolidWorks name, old
 # key, emitted URDF name, the mesh only one link uses; no substring
 LINK_KEY = "link key"
@@ -82,7 +85,7 @@ class Rule:
         The names the reference is compared with.
     how : str
         :data:`EXACT`, :data:`EXACT_NOCASE`, :data:`SUBSTRING_NOCASE`,
-        :data:`ROW_END`, :data:`BASE`, :data:`LINK_KEY` or
+        :data:`ROW_END`, :data:`BASE`, :data:`PAIR_END`, :data:`LINK_KEY` or
         :data:`LINK_KEY_OR_SUBSTRING`.
     """
 
@@ -104,8 +107,8 @@ RULES = {
     "exclude": Rule(COMPONENT, SUBSTRING_NOCASE),
     "joints": Rule(COMPONENT, ROW_END),
     "base": Rule(COMPONENT, BASE),
-    "force_fixed": Rule(COMPONENT, EXACT),
-    "axis_joints": Rule(COMPONENT, EXACT),
+    "force_fixed": Rule(COMPONENT, PAIR_END),
+    "axis_joints": Rule(COMPONENT, PAIR_END),
     "link_sections": Rule(LINK, LINK_KEY),
     "ports": Rule(LINK, LINK_KEY_OR_SUBSTRING),
     "cad_part": Rule(CAD_NAME, SUBSTRING_NOCASE),
@@ -384,22 +387,41 @@ class NameIndex:
                 return c
         return None
 
-    def pair_end(self, ref):
+    def pair_end(self, ref, holder=True):
         """The component name an end of a ``force_fixed:`` pair or an
-        ``axis_joints:`` entry names (:data:`EXACT`): a name or link name,
-        the later component winning where one's link name is another's
-        name.
+        ``axis_joints:`` entry names (:data:`PAIR_END`).
+
+        A name or link name, the later component winning where one's link
+        name is another's name; else an old ASCII-only key; else, with
+        ``holder``, the sub-assembly this build keeps whole that the name
+        lies in (a config written against a build that expanded it), as a
+        joint row's end finds it.
+
+        Parameters
+        ----------
+        ref : str
+        holder : bool
+            Look for a kept-whole sub-assembly holding ``ref``.
 
         Returns
         -------
         str or None
         """
+        from .model import _note_legacy_link
+
         if self._pair_ends is None:
             self._pair_ends = {}
             for c in self.components:
                 self._pair_ends[c.name] = c.name
                 self._pair_ends[c.link_name] = c.name
-        return self._pair_ends.get(ref)
+        if ref in self._pair_ends:
+            return self._pair_ends[ref]
+        if not holder:
+            return None
+        if ref in self.aliases:
+            _note_legacy_link(self.aliases[ref], ref)
+            return self.aliases[ref].name
+        return self.collapsed_anchor(ref)
 
     def match_part(self, ref):
         """Resolve a joint row end to a component name: exact, an old key,
@@ -481,6 +503,13 @@ class NameIndex:
         no component carries the name; its parts are named below it
         (``leg_1__foot_1__horn_1``).
 
+        A component is below the instance when its instance path is, when
+        the expansion that made it recorded the instance under that path
+        or link name (``Component.instance_links``), or when it sits in
+        some expanded instance and its link name begins with the
+        instance's link name and ``__``.  A top-level component is no
+        member of any instance, whatever its link name begins with.
+
         Returns
         -------
         list of str
@@ -493,7 +522,8 @@ class NameIndex:
             return []
         link_prefix = _safe_name(raw) + "__"
         return [c.name for c in self.components
-                if c.link_name.startswith(link_prefix) or below(c.name, raw)]
+                if below(c.name, raw) or instance_link(c, raw) is not None
+                or ("/" in c.name and c.link_name.startswith(link_prefix))]
 
     def frame_anchors(self):
         """The components holding each expanded sub-assembly, per instance

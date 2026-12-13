@@ -8085,6 +8085,15 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
         cad_names = cad_part_names(graph)
         for pair in config["force_fixed"]:
             a, b = index.pair_end(str(pair[0])), index.pair_end(str(pair[1]))
+            if a is not None and a == b and any(
+                    index.pair_end(str(end), holder=False) != a
+                    for end in pair):
+                # both ends are parts of one sub-assembly kept whole: the
+                # weld holds inside one link
+                print(f"      force_fixed: {pair[0]} -- {pair[1]} skipped: "
+                      f"both ends lie in '{a}', which this build keeps "
+                      "whole")
+                continue
             key = frozenset((a, b)) if a and b else None
             gone = [str(end) for end, got in zip(pair, (a, b))
                     if got is None and names_cad_part(end, cad_names)]
@@ -8092,11 +8101,19 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
                 adjacency[key]["force_fixed"] = True
                 print(f"      force_fixed: {pair[0]} -- {pair[1]}")
             elif gone:
-                # a part of the assembly this model does not hold (excluded):
-                # the weld goes with it, as a joint row naming it does
-                print(f"      force_fixed: {pair[0]} -- {pair[1]} skipped: "
-                      f"{', '.join(repr(g) for g in gone)} is not in this "
-                      "model (excluded)")
+                # a part of the assembly this model does not hold (excluded),
+                # or a sub-assembly it expands: the weld names no part of
+                # the model, and is skipped as a joint row naming it is
+                expanded = [g for g in gone if index.expanded_members(g)]
+                if expanded:
+                    print(f"      force_fixed: {pair[0]} -- {pair[1]} "
+                          f"skipped: {', '.join(repr(g) for g in expanded)} "
+                          "names a sub-assembly this build expands -- name "
+                          "one of its parts")
+                else:
+                    print(f"      force_fixed: {pair[0]} -- {pair[1]} "
+                          f"skipped: {', '.join(repr(g) for g in gone)} is "
+                          "not in this model (excluded)")
             else:
                 raise _config_error(
                     f"force_fixed: {pair} is no mated pair of parts of the "
