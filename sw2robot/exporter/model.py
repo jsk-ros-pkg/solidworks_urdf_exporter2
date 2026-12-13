@@ -1306,7 +1306,19 @@ def _frame_anchors(comps):
     return out
 
 
-def _bind_expanded(members, others, adjacency, movable, ref, other_ref):
+# How many part names a binding error lists before it only counts the rest.
+_LISTED_CANDIDATES = 8
+
+
+def _listed(names):
+    """``names`` joined for a message, the tail past a few only counted."""
+    shown = ", ".join(names[:_LISTED_CANDIDATES])
+    rest = len(names) - _LISTED_CANDIDATES
+    return shown + (f" and {rest} more" if rest > 0 else "")
+
+
+def _bind_expanded(comps, members, others, adjacency, movable, ref,
+                   other_ref):
     """Pick the member of an expanded sub-assembly a joint row means.
 
     The row's joint is the mate that carries the sub-assembly to the row's
@@ -1314,8 +1326,24 @@ def _bind_expanded(members, others, adjacency, movable, ref, other_ref):
     (a servo horn, not the first-listed screw).  For a movable row the mate
     must carry an axis.
 
+    A build that keeps the sub-assembly whole reads one mate edge to it,
+    made of the mates of all its parts, so it can find a joint no one
+    part's mates show.  The binding reads the parts as that build did:
+
+    - A movable row none of whose parts has a mate with an axis to the other
+      end, while their mates taken together leave one (a hinge held by a
+      face on one part and a point on another), binds to the part holding
+      the sub-assembly's frame if that part is mated, else to the first
+      mated part, and keeps the axis of all the mates.
+    - A fixed row with no mate at all (the kept-whole build fixed a part
+      with no mates where it stands) binds to the part holding the
+      sub-assembly's frame (:func:`_expanded_anchor`), which is where the
+      kept-whole link's frame was.
+
     Parameters
     ----------
+    comps : list of Component
+        The model's components.
     members : list of str
         Name2 of the expanded sub-assembly's components.
     others : list of str
@@ -1329,30 +1357,74 @@ def _bind_expanded(members, others, adjacency, movable, ref, other_ref):
 
     Returns
     -------
-    str or None
-        The chosen member, or None when no member mates with the other end.
+    tuple
+        ``(member, axis)``.  ``member`` is the chosen member, None when the
+        row's other end is no part of this model.  ``axis`` is the
+        ``(point, direction)`` the mates of all the parts leave free, when
+        the joint is found only from them together; else None.
+
+    Raises
+    ------
+    ConfigError
+        When no part can be told from the mates; the message names the
+        parts mated to the other end, if any.
     """
     other_set = set(others)
-    hits = []
+    hits, mated, together = [], [], []
     for m in members:
-        for o in others:
-            rec = adjacency.get(frozenset((m, o)))
-            if rec is None or m in other_set:
-                continue
-            if movable and not mate_relation(rec).has_axis:
-                continue
+        if m in other_set:
+            continue
+        recs = [rec for rec in (adjacency.get(frozenset((m, o)))
+                                for o in others) if rec is not None]
+        if not recs:
+            continue
+        mated.append(m)
+        for rec in recs:
+            together.extend(rec.get("mates") or [])
+        if not movable or any(mate_relation(rec).has_axis for rec in recs):
             hits.append(m)
-            break
+    if not others:
+        # the other end is no part of this model (excluded, or a name the
+        # row check reports): nothing to bind against
+        return None, None
+    axis = None
+    if not hits and movable and mated:
+        axis = mate_relation({"types": [g["type"] for g in together],
+                              "axis": None, "mates": together}).free_axis
+        if axis is not None:
+            anchor = _expanded_anchor(comps, ref)
+            held = anchor.name if anchor is not None else None
+            hits = [held] if held in mated else mated[:1]
+            _report.note(
+                "inferred",
+                f"joint config '{ref}' names an expanded sub-assembly whose "
+                f"parts carry the joint to '{other_ref}' only together "
+                f"({_listed(mated)}); using '{hits[0]}' with the axis of "
+                "all their mates -- name the part in joints.yaml to choose "
+                "another")
+            return hits[0], axis
+    if not hits and not movable:
+        anchor = _expanded_anchor(comps, ref)
+        if anchor is not None and anchor.name in members:
+            _report.note(
+                "inferred",
+                f"joint config '{ref}' names an expanded sub-assembly with "
+                f"no part mated to '{other_ref}'; fixing it at "
+                f"'{anchor.name}', which holds the sub-assembly's frame -- "
+                "name the part in joints.yaml to choose another")
+            return anchor.name, None
     if not hits:
-        if not others:
-            # the other end is no part of this model (excluded, or a name
-            # the row check reports): nothing to bind against
-            return None
         need = "a mate with an axis" if movable else "a mate"
+        why = ""
+        if mated:
+            why = (f" (mated to it, but with no axis even together: "
+                   f"{_listed(mated)})")
+        elif not movable:
+            why = " and none holds its frame"
         raise _config_error(
             f"joint config '{ref}' names an expanded sub-assembly, and none "
-            f"of its {len(members)} parts has {need} to '{other_ref}' -- "
-            "name the part in the joint config")
+            f"of its {len(members)} parts has {need} to '{other_ref}'{why} "
+            "-- name the part in the joint config")
     if len(hits) > 1:
         _report.note(
             "inferred",
@@ -1360,7 +1432,7 @@ def _bind_expanded(members, others, adjacency, movable, ref, other_ref):
               f"sub-assembly with {len(hits)} parts mated to '{other_ref}' "
               f"({', '.join(hits)}); using '{hits[0]}' -- name the part "
               "in joints.yaml to choose another")
-    return hits[0]
+    return hits[0], None
 
 
 def _instance_link(comp, ref):
@@ -1496,6 +1568,7 @@ def resolve_directed(comps, joints_cfg, adjacency=None, row_index=None,
         # an end bound to a part of an expanded sub-assembly keeps the link
         # name the sub-assembly has kept whole, so the joint keeps its id
         p_link = c_link = None
+        p_axis = c_axis = None
         if adjacency is not None:
             # a row that states its own axis needs only a mate, not one
             # with an axis
@@ -1504,14 +1577,17 @@ def resolve_directed(comps, joints_cfg, adjacency=None, row_index=None,
             p_cands, p_exp = _resolve_row_end(comps, pa, aliases)
             c_cands, c_exp = _resolve_row_end(comps, ca, aliases)
             if p_exp:
-                bound = _bind_expanded(p_cands, c_cands, adjacency, movable,
-                                       pa, ca)
+                bound, p_axis = _bind_expanded(comps, p_cands, c_cands,
+                                               adjacency, movable, pa, ca)
                 np_ = bound or np_
                 p_link = _instance_link(by_name.get(bound), pa)
-                p_cands = [np_] if np_ else p_cands
+                if p_axis is None:
+                    # a joint found only from all the parts' mates binds
+                    # the other end against all of them too
+                    p_cands = [np_] if np_ else p_cands
             if c_exp:
-                bound = _bind_expanded(c_cands, p_cands, adjacency, movable,
-                                       ca, pa)
+                bound, c_axis = _bind_expanded(comps, c_cands, p_cands,
+                                               adjacency, movable, ca, pa)
                 nc = bound or nc
                 c_link = _instance_link(by_name.get(bound), ca)
         if np_ and nc and np_ == nc:
@@ -1539,6 +1615,7 @@ def resolve_directed(comps, joints_cfg, adjacency=None, row_index=None,
                     "lower": j.get("lower"), "upper": j.get("upper"),
                     "axis_point": j.get("axis_point"),
                     "axis_dir": j.get("axis_dir"),
+                    "bound_axis": p_axis if p_axis is not None else c_axis,
                     "flip_axis": bool(j.get("flip_axis")),
                     "mimic": j.get("mimic"),
                     **physics_from_cfg(j)})
@@ -4905,6 +4982,10 @@ def _config_tree(comps, adjacency, base, directed, chain, say=print,
             ax = (pt, np.asarray(d["axis_dir"], float))
         else:
             ax = _row_axis(rec, jtype, by_name[child], by_name[parent])
+            if ax is None:
+                # an end bound to an expanded sub-assembly whose parts
+                # carry the joint only together (_bind_expanded)
+                ax = d.get("bound_axis")
         follows_child = bool(not d.get("axis_dir") and lj
                              and jtype == lj["type"] and lj.get("ref"))
         parent_of[child] = parent
