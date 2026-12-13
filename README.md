@@ -580,7 +580,10 @@ by its URDF name.
 else `parent__child` (the two links the row joins). `joint_names:`, a
 `mimic:` `joint:`, `joint_reviewed:` and a variant's joint `source:` /
 `drop_joints:` name a joint by its id, and the URDF joint name is the id
-unless `joint_names:` renames it. When the editor swaps a row's `parent:` and
+unless `joint_names:` renames it. A row naming a sub-assembly keeps its id
+when a build variant or `expand:` expands the sub-assembly and binds the row
+to the part mated across it; the pair of that part, which such builds used
+as the id before, still names the joint, with a note. When the editor swaps a row's `parent:` and
 `child:` (Make root), it pins the id: a row without `name:` gets
 `name: <old parent__child>`, so every reference keeps its joint and the URDF
 name does not change; turning the row back removes the pin. It also converts

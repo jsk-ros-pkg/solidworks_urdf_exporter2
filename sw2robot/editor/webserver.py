@@ -3388,8 +3388,15 @@ def _reroot_rows(graph_path, doc, path):
         if row is None:
             continue
         jm = model_joint(row)
-        # each end as the model names it: the id of a row without `name:`
-        ends = {parent: jm.parent, child: jm.child} if jm else {}
+        # each end as the model spells the id of a row without `name:`:
+        # the identity the build decided for the row (an end naming an
+        # expanded sub-assembly counts as its link, not the part bound)
+        ident = jm.identity if jm is not None else None
+        if (ident is not None and ident.parent is not None
+                and jm.row == row.index):
+            ends = {parent: ident.parent, child: ident.child}
+        else:
+            ends = {parent: jm.parent, child: jm.child} if jm else {}
 
         def key_of(a, b, ends=ends):
             return pair_key(ends.get(str(a), link_of.get(str(a), str(a))),

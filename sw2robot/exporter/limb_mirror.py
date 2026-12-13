@@ -62,6 +62,7 @@ from skrobot.coordinates.math import rpy2homogeneous
 
 from . import report
 from .geometry import matrix_to_xyz_rpy
+from .jointref import JointIdentity
 from .mirror import reflect_inertial
 from .state import package_path
 
@@ -605,6 +606,10 @@ def mirror_limbs(model, specs, meshes_dir=None, link_overrides=None):
                 new_joint.name = f"{joint.name}__mirrored"
             new_joint.parent = new_parent
             new_joint.child = names[link]
+            # a generated joint is who its generated name says
+            new_joint.identity = JointIdentity(new_joint.parent,
+                                               new_joint.child,
+                                               new_joint.name)
             new_joint.xyz, new_joint.rpy = xyz, rpy
             new_joint.axis = mirror_axis(joint.axis, signs, joint.jtype)
             # the CAD axis line is a WORLD-frame debug record of a real mate;

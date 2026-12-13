@@ -385,6 +385,19 @@ def joint_id(urdf, child):
     return f"{urdf.joints[child].parent}__{child}"
 
 
+def model_joint_id(cfg, urdf, child):
+    """The id of the joint into ``child`` as the model names it: its URDF
+    name, unless ``joint_names:`` renamed it -- then the key renaming it.
+
+    Unlike :func:`joint_id` it is the row's id also for a row naming a
+    sub-assembly the build expanded (not the pair the row bound to)."""
+    name = urdf.joints[child].name
+    for key, display in (cfg.get("joint_names") or {}).items():
+        if str(display) == name:
+            return str(key)
+    return name
+
+
 def add_rename(cfg, base, rng, tag):
     """Name some links and joints that have no name yet.
 
@@ -529,8 +542,8 @@ def add_mirror(cfg, base, rng, tag, plane=None):
 
     The new names come from ``prefix:``, or, when the limb's names share a
     token, from a ``rename:`` rule swapping it.  Both act on the internal
-    names -- the component link names and the ``parent__child`` joint ids
-    -- not on ``link_names:`` / ``joint_names:`` display names: limb_mirror
+    names -- the component link names and the joint ids
+    (:func:`model_joint_id`) -- not on ``link_names:`` / ``joint_names:`` display names: limb_mirror
     renames ``model`` link names, and the editor refuses a rule whose source
     is not in the component name (webserver ``/api/set_mirror_limb``).  A
     joint the rule leaves as it was gets ``__mirrored``.  The root is named
@@ -549,7 +562,7 @@ def add_mirror(cfg, base, rng, tag, plane=None):
         return None
     root = str(rng.choice(roots))
     limb = subtree(base, root)
-    ids = {k: f"{base.joints[k].parent}__{k}" for k in limb}
+    ids = {k: model_joint_id(cfg, base, k) for k in limb}
     spec = {"root": root,
             "plane": plane or str(rng.choice(["xz", "yz", "xy"]))}
     token = _common_token(limb + list(ids.values()))

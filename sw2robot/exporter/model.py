@@ -36,6 +36,7 @@ from .geometry import matrix_to_xyz_rpy, transform_to_matrix
 from .inertia import solidworks_solid_volume
 from .instance_tree import InstanceTree, level_anchors
 from .jointcfg import ConfigError as _ConfigError
+from .jointref import JointIdentity, pair_key
 from .mass_model import (
     MassModel,
     combine,
@@ -883,6 +884,11 @@ class Component:
     # sub-assembly, and each enclosing one whose frame-fixed child was the
     # sub-assembly this child came from -- see _lock_mate_less_children
     frame_anchor_of: tuple = ()
+    # the expanded instances this part sits in (path -> the link name the
+    # instance had while it was kept whole), set by _expand_one: a joints:
+    # row naming one of them keeps the id it has when the instance is kept
+    # whole (resolve_directed)
+    instance_links: dict = field(default_factory=dict)
     # mass-only: emit <inertial> but no <visual>/<collision>, and lump the
     # inertial into the fixed parent on export (config `mass_only:` / the editor)
     mass_only: bool = False
@@ -1021,6 +1027,12 @@ class Joint:
     # the position in the config's joints: list of the row this joint was
     # built from; None for a joint no row made
     row: int | None = None
+    # who the joint is (jointref.JointIdentity): its row's name, or the
+    # ends its id is spelt from, in the row's direction -- for a row into an
+    # expanded sub-assembly, that sub-assembly's link, not the part the
+    # joint binds to; ``name`` is its key.  None for a joint built without
+    # build_tree
+    identity: JointIdentity | None = None
 
 
 @dataclass
@@ -1354,6 +1366,34 @@ def _bind_expanded(members, others, adjacency, movable, ref, other_ref):
     return hits[0]
 
 
+def _instance_link(comp, ref):
+    """The link name of the expanded sub-assembly ``ref`` names, kept whole.
+
+    Parameters
+    ----------
+    comp : Component or None
+        The part of that sub-assembly a row end was bound to
+        (:func:`_bind_expanded`).
+    ref : str
+        The row end: the sub-assembly's instance path or its link name.
+
+    Returns
+    -------
+    str or None
+        The link name the instance had before it was expanded
+        (``Component.instance_links``); None when ``comp`` is None or sits
+        in no expanded instance ``ref`` names.
+    """
+    if comp is None:
+        return None
+    raw = str(ref)
+    safe = safe_name(raw)
+    for path, link in comp.instance_links.items():
+        if raw in (path, link) or safe == link:
+            return link
+    return None
+
+
 def _resolve_row_end(comps, ref, aliases):
     """``(Name2 candidates, expanded)`` for one end of a joint row."""
     members = _expanded_members(comps, ref)
@@ -1436,9 +1476,17 @@ def resolve_directed(comps, joints_cfg, adjacency=None, row_index=None,
     CAD graph at all (a misspelt or stale name) a ``ConfigError``.  A row
     naming a part of the graph that this model does not hold (excluded,
     dropped by a variant) is skipped either way: that part's joints are
-    what removing it removes."""
+    what removing it removes.
+
+    Each edge carries the row's joint identity (``"id"``, a
+    :class:`~.jointref.JointIdentity`): the row's ``name:``, else its ends
+    as the links they resolve to, in the row's direction.  An end naming
+    an expanded sub-assembly counts as the link that sub-assembly has when
+    it is kept whole (:func:`_instance_link`), not as the part it binds
+    to: the joint has one id whether the build expands it or not."""
     out = []
     aliases = legacy_link_aliases(comps) if joints_cfg else {}
+    by_name = {c.name: c for c in comps}
     for j in joints_cfg or []:
         if "parent" in j and "child" in j:
             pa, ca = j["parent"], j["child"]
@@ -1448,6 +1496,9 @@ def resolve_directed(comps, joints_cfg, adjacency=None, row_index=None,
             continue
         np_ = _match_component(comps, pa, aliases) or _collapsed_anchor_for(comps, pa)
         nc = _match_component(comps, ca, aliases) or _collapsed_anchor_for(comps, ca)
+        # an end bound to a part of an expanded sub-assembly keeps the link
+        # name the sub-assembly has kept whole, so the joint keeps its id
+        p_link = c_link = None
         if adjacency is not None:
             # a row that states its own axis needs only a mate, not one
             # with an axis
@@ -1456,12 +1507,16 @@ def resolve_directed(comps, joints_cfg, adjacency=None, row_index=None,
             p_cands, p_exp = _resolve_row_end(comps, pa, aliases)
             c_cands, c_exp = _resolve_row_end(comps, ca, aliases)
             if p_exp:
-                np_ = _bind_expanded(p_cands, c_cands, adjacency, movable,
-                                     pa, ca) or np_
+                bound = _bind_expanded(p_cands, c_cands, adjacency, movable,
+                                       pa, ca)
+                np_ = bound or np_
+                p_link = _instance_link(by_name.get(bound), pa)
                 p_cands = [np_] if np_ else p_cands
             if c_exp:
-                nc = _bind_expanded(c_cands, p_cands, adjacency, movable,
-                                    ca, pa) or nc
+                bound = _bind_expanded(c_cands, p_cands, adjacency, movable,
+                                       ca, pa)
+                nc = bound or nc
+                c_link = _instance_link(by_name.get(bound), ca)
         if np_ and nc and np_ == nc:
             continue
         if not (np_ and nc):
@@ -1478,6 +1533,9 @@ def resolve_directed(comps, joints_cfg, adjacency=None, row_index=None,
                   "not in this model; skipped")
             continue
         out.append({"name": j.get("name"),
+                    "id": JointIdentity(p_link or by_name[np_].link_name,
+                                        c_link or by_name[nc].link_name,
+                                        j.get("name") or None),
                     "row": (row_index or {}).get(id(j)),
                     "parent": np_, "child": nc,
                     "type": j.get("type", "fixed"),
@@ -4216,7 +4274,7 @@ def _auto_mimic(comps, adjacency, parent_of, edge_info):
         fi = edge_info[follower]
         if fi.get("mimic"):
             continue
-        mname = f"{link_of[master[1]]}__{link_of[master[0]]}"
+        mname = pair_key(link_of[master[1]], link_of[master[0]])
         fi["mimic"] = {"joint": mname, "multiplier": round(mult, 6),
                        "offset": 0.0}
         # the follower must be able to reach multiplier x the master's whole
@@ -4634,6 +4692,26 @@ def _auto_loop_mimic(comps, adjacency, parent_of, edge_info, base):
                   f", {n_set} mimic follower(s)")
 
 
+def _edge_joint_id(info, parent_link, child_link):
+    """The id of the joint a tree edge becomes.
+
+    Parameters
+    ----------
+    info : dict
+        The edge's ``edge_info`` entry; its ``name`` is the id a row (or a
+        declared joint) decided.
+    parent_link, child_link : str
+        The link names the edge joins.
+
+    Returns
+    -------
+    str
+        ``name``; for a joint no row names (an unlisted part, an inferred
+        joint), the pair of links it joins.
+    """
+    return info.get("name") or JointIdentity(parent_link, child_link).key
+
+
 def _collect_loop_closures(comps, adjacency, parent_of, edge_info, base):
     """General closed-loop data for the runtime-IK relay.
 
@@ -4671,9 +4749,9 @@ def _collect_loop_closures(comps, adjacency, parent_of, edge_info, base):
     def root_path(n):
         return [n, *_parent_chain(parent_of, n)]
 
-    def jname(te):                            # model joint name = parent__child
+    def jname(te):                            # the joint's id in the model
         c, p = te
-        return f"{link_of[p]}__{link_of[c]}"
+        return _edge_joint_id(edge_info[te], link_of[p], link_of[c])
 
     def lname(comp):
         return "base_link" if comp == base.name else safe_name(link_of[comp])
@@ -5200,6 +5278,35 @@ def _bond_chain(comps, adjacency, start, named, parent_of, edge_info):
     return None
 
 
+def _directed_identity(d, by_name):
+    """The :class:`~.jointref.JointIdentity` of one directed edge.
+
+    Parameters
+    ----------
+    d : dict
+        A directed edge: a :func:`resolve_directed` row, which carries the
+        identity its row decided (``"id"``), or an edge no ``joints:`` row
+        made (a SW2URDF joint, a tie of a SW2URDF link's members).
+    by_name : dict
+        Component name -> Component.
+
+    Returns
+    -------
+    JointIdentity
+        The row's identity; for an edge without one, its ``name`` and its
+        ends as links in the direction it was given (an edge turned toward
+        the base, ``reversed``, is read back the other way round).
+    """
+    identity = d.get("id")
+    if identity is not None:
+        return identity
+    parent, child = d["parent"], d["child"]
+    if d.get("reversed"):
+        parent, child = child, parent
+    return JointIdentity(by_name[parent].link_name, by_name[child].link_name,
+                         d.get("name") or None)
+
+
 def _config_tree(comps, adjacency, base, directed, chain, say=print,
                  riders=True):
     """:func:`_config_parent_map` for a base held by ``chain`` (``[base,
@@ -5216,9 +5323,11 @@ def _config_tree(comps, adjacency, base, directed, chain, say=print,
         parent_of[lower] = upper
         # the id the normal tree gives it (where ``lower`` holds ``upper``),
         # as a row turned around keeps its own: joint_names: keys it so
+        identity = JointIdentity(by_name[lower].link_name,
+                                 by_name[upper].link_name)
         edge_info[(lower, upper)] = {
             "type": "fixed", "axis": None, "lower": None, "upper": None,
-            "name": f"{by_name[lower].link_name}__{by_name[upper].link_name}"}
+            "name": identity.key, "identity": identity}
     directed = _rows_toward_base(directed, top)
     for d in directed:
         child, parent = d["child"], d["parent"]
@@ -5292,15 +5401,14 @@ def _config_tree(comps, adjacency, base, directed, chain, say=print,
             if inferred and inferred != jtype:
                 note = ((note + "; ") if note else "") + \
                     f"config sets {jtype} (inference said {inferred})"
-        name = d.get("name")
-        if not name and d.get("reversed"):
-            # the joint keeps the id its row spells, as when the editor
-            # turns a row around (JointsDoc.reverse_row pins it), so
-            # joint_names:, a mimic of it and the URDF name stay with it
-            # (turned around: the row's parent is this edge's child)
-            name = f"{by_name[child].link_name}__{by_name[parent].link_name}"
+        # the joint keeps the id its row spells, also when the row is turned
+        # around (as the editor's JointsDoc.reverse_row pins it), so
+        # joint_names:, a mimic of it and the URDF name stay with it
+        identity = _directed_identity(d, by_name)
+        name = d.get("name") or identity.key
         edge_info[(child, parent)] = {
             "name": name,
+            "identity": identity,
             "reversed": bool(d.get("reversed")),
             "type": jtype, "axis": ax, "note": note,
             "axis_follows_child": follows_child,
@@ -5823,7 +5931,7 @@ def _finalize_tree(comps, adjacency, base, parent_of, edge_info, root_rpy=None,
         # physics sub-elements are meaningful only on movable joints; a joint
         # the config pinned to fixed drops them (URDF ignores them there anyway)
         movable = jtype in ("revolute", "continuous", "prismatic")
-        joint_name = info.get("name") or f"{pa.link_name}__{ch.link_name}"
+        joint_name = _edge_joint_id(info, pa.link_name, ch.link_name)
         joints.append(Joint(
             name=joint_name,
             parent=pa.link_name, child=ch.link_name, jtype=jtype,
@@ -5838,6 +5946,9 @@ def _finalize_tree(comps, adjacency, base, parent_of, edge_info, root_rpy=None,
             axis_follows_child=bool(info.get("axis_follows_child")),
             sense_reversed=bool(info.get("sense_reversed")),
             row=info.get("row"),
+            identity=(info.get("identity")
+                      or JointIdentity(pa.link_name, ch.link_name,
+                                       info.get("name") or None)),
             axis_for_config=axis_for_config,
             config_axis_point=([round(float(x), 9)
                                 for x in anchor[child][:3, 3]]
@@ -7937,6 +8048,8 @@ weld_fasteners
             cs, name=gname, link_name=ln, world=world, nested=True,
             sub_anchor=view.is_anchor(cs.name),
             hidden_support=cs.name in supports))
+        children[-1].instance_links = {**inst.instance_links,
+                                       inst.name: inst.link_name}
         if children[-1].sub_anchor:
             children[-1].frame_anchor_of = (inst.name,) + (
                 tuple(inst.frame_anchor_of) if inst.sub_anchor else ())
