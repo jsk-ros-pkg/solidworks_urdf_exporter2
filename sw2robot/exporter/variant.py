@@ -57,6 +57,7 @@ from skrobot.coordinates.math import (
     rpy2homogeneous,
 )
 
+from . import representation
 from .geometry import matrix_to_xyz_rpy
 from .instance_tree import level_anchors
 from .jointcfg import JOINT_TYPES, LEGACY_VARIANT_KEYS
@@ -603,6 +604,19 @@ def variant_spec(config, name, graph=None, known_links=()):
 
 
 # --------------------------------------------------------------- grouping
+# the sub-assembly panel's words for a Representation's reason
+_ROW_REASONS = {
+    representation.NO_EXPAND: "one link (no_expand)",
+    representation.EXPAND: "expanded (expand)",
+    representation.MOVES: "expanded (auto: moves inside)",
+    representation.RIGID: "one link (auto: rigid inside)",
+    representation.FRAME_ONLY: "one link (hidden in the CAD)",
+    representation.NO_INTERNALS: "one link (no parts extracted)",
+    representation.NO_LOADED_PARTS: "one link (no loaded parts)",
+    representation.HELD: "one link (SW2URDF link)",
+}
+
+
 def subassembly_rows(graph, spec, config=None):
     """Which top-level CAD sub-assemblies the variant collapses, and why.
 
@@ -613,11 +627,19 @@ def subassembly_rows(graph, spec, config=None):
         ``link_name``, ``path``, ``children``, ``internal_edges``,
         ``movable``, ``mode`` (effective), ``mode_source`` (``saved`` |
         ``default``), ``collapsed`` and ``reason``.
+
+    Notes
+    -----
+    The variant keeps an instance whole or expands it by the
+    :class:`~.representation.RepresentationPolicy` of the normal build, with
+    the variant's modes in place of ``expand:`` / ``no_expand:``.  An
+    instance the expanded model could not expand (hidden, no parts
+    extracted, every part suppressed) is one link whatever its mode.
     """
     config = config if isinstance(config, dict) else {}
     subs = getattr(graph, "subassemblies", None) or {}
-    policy = RepresentationPolicy(
-        graph, fasteners=(config.get("fastener"), config.get("not_fastener")))
+    policy = RepresentationPolicy.for_variant(graph, config,
+                                              spec.subassemblies, spec.default)
     names = {c.name for c in getattr(graph, "components", None) or []
              if getattr(c, "is_subassembly", False) and c.part_path}
     out = []
@@ -628,21 +650,15 @@ def subassembly_rows(graph, spec, config=None):
         mode = spec.subassemblies.get(c.name)
         source = "saved" if mode else "default"
         mode = mode or spec.default
-        movable = policy.moves_inside(policy.node(c.name))
-        if mode == "no_expand":
-            collapsed, reason = True, "one link (no_expand)"
-        elif mode == "expand":
-            collapsed, reason = False, "expanded (expand)"
-        elif movable:
-            collapsed, reason = False, "expanded (auto: moves inside)"
-        else:
-            collapsed, reason = True, "one link (auto: rigid inside)"
+        node = policy.node(c.name)
+        rep = policy.decide(node, frame_only=node.hidden)
         out.append({
             "name": c.name, "link_name": c.link_name, "path": c.part_path,
             "children": len(sub.components) if sub else 0,
             "internal_edges": len(sub.edges) if sub else 0,
-            "movable": movable, "mode": mode, "mode_source": source,
-            "collapsed": collapsed, "reason": reason,
+            "movable": policy.moves_inside(node), "mode": mode,
+            "mode_source": source, "collapsed": rep.whole,
+            "reason": _ROW_REASONS[rep.reason],
         })
     out.sort(key=lambda r: r["name"])
     return out

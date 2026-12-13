@@ -33,6 +33,11 @@ RIGID = "rigid"
 REASONS = (FRAME_ONLY, NO_EXPAND, HELD, NO_INTERNALS, NO_LOADED_PARTS,
            EXPAND, MOVES, RIGID)
 
+# the modes a build variant gives an instance (variant.MODES)
+MODE_AUTO = "auto"
+MODE_EXPAND = "expand"
+MODE_NO_EXPAND = "no_expand"
+
 
 def _mate_rules(config):
     """The joint config's rules for what moves inside an instance.
@@ -93,11 +98,13 @@ class RepresentationPolicy:
     The rules are tried in this order, and the first that applies decides:
 
     1. a frame-only instance is kept whole;
-    2. an instance ``no_expand`` names is kept whole;
+    2. an instance ``no_expand`` names, or whose mode is ``no_expand``, is
+       kept whole;
     3. an instance ``hold`` lists is kept whole unless ``expand`` names it;
     4. an instance whose file has no sub-graph is kept whole;
     5. an instance whose parts are all hidden is kept whole;
-    6. an instance ``expand`` names is expanded;
+    6. an instance ``expand`` names, or whose mode is ``expand``, is
+       expanded;
     7. otherwise the instance is expanded when a mate inside it moves
        (:meth:`moves_inside`), and kept whole when none does.
 
@@ -122,6 +129,11 @@ class RepresentationPolicy:
         small bosses inside an instance count as bearings.
     tree : InstanceTree, optional
         The graph's instance tree; built when not given.
+    modes : Mapping of str to str
+        A build variant's mode per instance (exact full nested path):
+        ``auto``, ``expand`` or ``no_expand``.
+    default : str
+        The mode of an instance ``modes`` does not list.
     """
 
     graph: object
@@ -132,6 +144,8 @@ class RepresentationPolicy:
     use_limit_joints: bool = True
     fasteners: tuple | None = (None, None)
     tree: InstanceTree | None = None
+    modes: Mapping = field(default_factory=dict)
+    default: str = MODE_AUTO
     _movable: dict = field(default_factory=dict, repr=False)
     _turning: dict | None = field(default=None, repr=False)
 
@@ -170,6 +184,39 @@ class RepresentationPolicy:
                    no_expand=config.get("no_expand") or (), hold=hold or (),
                    tree=tree, **_mate_rules(config))
 
+    @classmethod
+    def for_variant(cls, graph, config, modes, default, tree=None):
+        """The policy a build variant follows.
+
+        A variant names its instances by mode, so the joint config's
+        ``expand:`` / ``no_expand:`` lists do not apply; what moves inside an
+        instance is judged by the config's rules, as in the normal build.
+
+        Parameters
+        ----------
+        graph : GraphState
+            The extracted graph.
+        config : dict or None
+            The joint config: its ``strict_min_radius:``,
+            ``use_limit_joints:``, ``fastener:`` and ``not_fastener:``.
+        modes : Mapping of str to str
+            The variant's mode per instance.
+        default : str
+            The variant's mode of the instances it does not list.
+        tree : InstanceTree, optional
+            As for the class.
+
+        Returns
+        -------
+        RepresentationPolicy
+        """
+        return cls(graph, tree=tree, modes=dict(modes or {}),
+                   default=default, **_mate_rules(config))
+
+    def mode(self, path):
+        """str : The variant mode of the instance at ``path``."""
+        return self.modes.get(path) or self.default
+
     @property
     def turning(self):
         """dict : :func:`~.model.observed_turning_pairs` of the graph, read
@@ -196,14 +243,18 @@ class RepresentationPolicy:
         return node
 
     def names_expand(self, path):
-        """bool : ``expand`` names the instance at ``path``."""
+        """bool : ``expand`` names the instance at ``path``, or its mode is
+        ``expand``."""
         low = path.lower()
-        return any(s in low for s in self.expand)
+        return (any(s in low for s in self.expand)
+                or self.mode(path) == MODE_EXPAND)
 
     def names_no_expand(self, path):
-        """bool : ``no_expand`` names the instance at ``path``."""
+        """bool : ``no_expand`` names the instance at ``path``, or its mode
+        is ``no_expand``."""
         low = path.lower()
-        return any(s in low for s in self.no_expand)
+        return (any(s in low for s in self.no_expand)
+                or self.mode(path) == MODE_NO_EXPAND)
 
     def holds(self, path):
         """bool : ``hold`` keeps the instance at ``path`` whole."""
