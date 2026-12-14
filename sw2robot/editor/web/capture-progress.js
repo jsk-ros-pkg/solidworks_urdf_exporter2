@@ -5,7 +5,7 @@ import { refreshMassHeat } from './mass-heatmap.js';
 import { packageState } from './state.js';
 import { buildJointRows } from './tree.js';
 import {
-  ColladaLoader, GLTFLoader, MTLLoader, OBJLoader, STLLoader, THREE, mergeGeometries,
+  GLTFLoader, MTLLoader, OBJLoader, STLLoader, THREE, loadLinkFrameDae, mergeGeometries,
 } from './three-setup.js';
 // ---- screen recording: capture the whole tab (all UI + the keycast overlay)
 // to a .webm via getDisplayMedia + MediaRecorder.  The browser asks "share
@@ -509,7 +509,7 @@ viewer.loadMeshFunc = (path, manager, done) => {
     new STLLoader(manager).load(path, geom => ok(new THREE.Mesh(geom,
       new THREE.MeshPhongMaterial({ color: 0x999999 }))), null, fail);
   } else if (lower.endsWith('.dae')) {
-    new ColladaLoader(manager).load(path, dae => ok(dae.scene), null, fail);
+    loadLinkFrameDae(path, manager, ok, fail);
   } else if (lower.endsWith('.obj')) {
     new THREE.FileLoader(manager).load(path, text => {
       try {

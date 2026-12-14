@@ -6,8 +6,18 @@
 // The packages resolve through index.html's importmap to ./vendor/, which the
 // package build fills from the npm tarballs pinned in vendor.json.  There is
 // deliberately no CDN fallback: missing files are an install error to report.
-export let THREE, GLTFLoader, STLLoader, ColladaLoader, OBJLoader, MTLLoader, mergeGeometries,
+export let THREE, GLTFLoader, STLLoader, OBJLoader, MTLLoader, mergeGeometries,
     TransformControls;
+let ColladaLoader;
+
+export function loadLinkFrameDae(url, manager, onLoad, onError) {
+  new ColladaLoader(manager).load(url, ({ scene }) => {
+    // URDF meshes are already in link coordinates. Keep COLLADA unit scaling.
+    scene.quaternion.identity();
+    onLoad(scene);
+  }, null, onError);
+}
+
 try {
   THREE = await import('three');
   ({ GLTFLoader } = await import('three/examples/jsm/loaders/GLTFLoader.js'));
