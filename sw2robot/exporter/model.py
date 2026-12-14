@@ -1093,6 +1093,11 @@ class Port:
     # optional explicit fixed-joint name; the URDF writer auto-derives one from
     # ``name`` when this is empty.
     joint_name: str = ""
+    # a CAD coordinate system's frame (coordinate_system_ports): the
+    # instance path of the component that owns it and the frame's own link
+    # name, the same whichever sub-assemblies a build expands; empty for
+    # any other port
+    cad_frame: tuple = ()
 
 
 @dataclass
@@ -1787,7 +1792,7 @@ def coordinate_system_ports(graph, comps, joints, anchors, base,
         xyz, rpy = matrix_to_xyz_rpy(matrix_relative(anchors[link_owner],
                                                      world))
         out.append((by_name[link_owner].link_name, _frame_link_name(cs.name),
-                    list(xyz), list(rpy)))
+                    list(xyz), list(rpy), owner))
     if skipped:
         _report.note("cad", f"{len(skipped)} coordinate system(s) hang off a "
               f"component that is not in the model; skipped: "
@@ -1806,17 +1811,18 @@ def coordinate_system_ports(graph, comps, joints, anchors, base,
     # its link, so every dummy_link keeps a name that says where it sits
     out.sort(key=lambda r: (r[0], r[1]))
     counts = {}
-    for _link, name, _xyz, _rpy in out:
+    for _link, name, _xyz, _rpy, _owner in out:
         counts[name] = counts.get(name, 0) + 1
     ports, used = [], set()
-    for link, name, xyz, rpy in out:
+    for link, name, xyz, rpy, owner in out:
         final = name if counts[name] == 1 else safe_name(f"{link}_{name}")
         stem, i = final, 1
         while final in used:
             i += 1
             final = f"{stem}_{i}"
         used.add(final)
-        ports.append(Port(name=final, parent_link=link, xyz=xyz, rpy=rpy))
+        ports.append(Port(name=final, parent_link=link, xyz=xyz, rpy=rpy,
+                          cad_frame=(owner, name)))
     return ports
 
 
