@@ -1623,6 +1623,8 @@ def test_combined_link_meshes_on_fingertip(tmp_path, fmt):
             np.testing.assert_allclose([actual.min(0), actual.max(0)],
                                        [union.min(0), union.max(0)], atol=1e-8)
 
+
+
 @pytest.mark.parametrize("example", ["fingertip", "hook_robot", "jefy", "quadruped"])
 def test_default_package_bytes_match_option_disabled(tmp_path, example):
     from pathlib import Path

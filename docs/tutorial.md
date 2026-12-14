@@ -276,6 +276,8 @@ python -m sw2robot.exporter.build examples/quadruped \
 The editor's **Export** panel has the same as buttons (**⬇ ROS2 package**,
 **⬇ MuJoCo (MJCF)**).
 
+Use `--combine-link-meshes` with `--ros-pkg` or `--ros2`, or select **one mesh per link** in the editor. HTTP ZIP export accepts `combine_link_meshes=1`. This combines each link's visual meshes and its copied collision meshes. Primitives and contact-sensor collisions keep their own blocks.
+
 ### See it in RViz2
 
 The **Export** panel also prints a one-liner under **🚀 build + launch on a

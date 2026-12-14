@@ -1034,7 +1034,8 @@ def _export_zip(pkg_dir, robot_name, visual_fmt="dae", collision_fmt="stl",
                 collision="copy", coacd_quality="balanced",
                 merge_fixed=False, mesh_dir=None, progress=None,
                 should_cancel=None, urdf_text=None, mass_only=None,
-                loop_closures=None, gazebo_sensors=None, materials=None):
+                loop_closures=None, gazebo_sensors=None, materials=None,
+                combine_link_meshes=False):
     """ZIP a portable ROS package (package:// URLs), named ``pkg_name`` if given
     else ``<robot_name>_description``; the URDF inside is named ``urdf_name`` if
     given, else the package name, and its ``<robot name>`` is ``robot_tag`` if
@@ -1094,7 +1095,8 @@ def _export_zip(pkg_dir, robot_name, visual_fmt="dae", collision_fmt="stl",
                                   urdf_text=urdf_text, mass_only=mass_only,
                                   loop_closures=loop_closures,
                                   gazebo_sensors=gazebo_sensors,
-                                  materials=materials)
+                                  materials=materials,
+                                  combine_link_meshes=combine_link_meshes)
     buf = _io.BytesIO()
     n = len(files)
     if progress:
@@ -1202,6 +1204,7 @@ def _parse_export_query(cls, query):
         "ros_version": int(ros), "collision": collision,
         "coacd_quality": cquality,
         "merge_fixed": (query.get("mergefixed") or ["0"])[0] == "1",
+        "combine_link_meshes": (query.get("combine_link_meshes") or ["0"])[0] == "1",
         "pkg_name": (query.get("name") or [""])[0].strip() or None,
         "urdf_name": (query.get("urdf") or [""])[0].strip() or None,
         "robot_tag": (query.get("robotname") or [""])[0].strip() or None,
