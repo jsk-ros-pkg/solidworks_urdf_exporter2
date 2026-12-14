@@ -548,3 +548,19 @@ def test_loop_closures_do_not_depend_on_the_hash_seed():
                            capture_output=True, text=True, check=True)
         outs.add(r.stdout.strip().splitlines()[-1])
     assert len(outs) == 1, [json.loads(o)["closures"] for o in outs]
+
+
+def test_loop_closures_name_the_joints_by_their_ids():
+    """The runtime-IK relay lists a loop's joints by the ids the model gives
+    them: a row with a ``name:`` keeps it there too."""
+    # the loop closes at the coupler's hinge on the input link
+    cfg = {"base": "base", "joints": [
+        {"parent": "base", "child": "inlink", "type": "revolute",
+         "name": "crank"},
+        {"parent": "base", "child": "outlink", "type": "revolute"},
+        {"parent": "outlink", "child": "coupler", "type": "revolute"}]}
+    model = build_model(_parallelogram(), config=cfg)
+    ids = {j.name for j in model.joints if j.jtype == "revolute"}
+    assert ids == {"crank", "base__outlink", "outlink__coupler"}
+    lc = model.loop_closures
+    assert set(lc["dependent"]) | set(lc["independent"]) == ids

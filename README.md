@@ -226,6 +226,15 @@ The editor opens in URDF-input mode when you point it at a `.urdf` file: re-root
 retype joints, set mimic/limits/materials, add end-coord ports, and re-export a
 ROS package — then closing the tab leaves your original `.urdf` untouched.
 
+An `.obj` visual with no `<material>` in the URDF is drawn with the colours of
+the `.mtl` its `mtllib` line names (next to the `.obj`); before, such a visual
+was drawn flat grey. A visual that has a `<material>` keeps that colour, as in
+RViz. When the `.mtl` is missing or cannot be read, the visual stays grey and
+the browser console names the file. Texture maps in the `.mtl` load only from
+paths relative to it; a map with an absolute URL (`http://`, `https://`, `//`)
+is left out with a console warning, so the editor never fetches from another
+host.
+
 ## Editor — features & keyboard shortcuts
 
 Everything below edits the package server-side and rebuilds the URDF in place
@@ -508,6 +517,13 @@ python -m sw2robot.exporter.export path/to/assembly.sldasm -o output --isaac --w
 python -m sw2robot.exporter.export path/to/assembly.sldasm -o output --ros-pkg --visual-format glb
 ```
 
+For a ROS package with OBJ meshes and companion MTL colour files, use
+`--visual-format obj` and/or `--collision-format obj` with either
+`sw2robot.exporter.export` or `sw2robot.exporter.build` and `--ros-pkg` or
+`--ros2`. The defaults are DAE for visuals and STL for collisions. Choose
+OBJ for consumers such as MuJoCo or Drake that read OBJ, DAE for the usual
+ROS visual workflow, or GLB when the consumer supports glTF PBR materials.
+
 The `.glb` vertices are in the link frame, Z up, which trimesh-based loaders
 (scikit-robot, and Isaac Sim through its URDF-to-USD conversion) take as they
 are. glTF itself is Y up, and some loaders turn glTF content from Y up to Z up
@@ -564,7 +580,10 @@ by its URDF name.
 else `parent__child` (the two links the row joins). `joint_names:`, a
 `mimic:` `joint:`, `joint_reviewed:` and a variant's joint `source:` /
 `drop_joints:` name a joint by its id, and the URDF joint name is the id
-unless `joint_names:` renames it. When the editor swaps a row's `parent:` and
+unless `joint_names:` renames it. A row naming a sub-assembly keeps its id
+when a build variant or `expand:` expands the sub-assembly and binds the row
+to the part mated across it; the pair of that part, which such builds used
+as the id before, still names the joint, with a note. When the editor swaps a row's `parent:` and
 `child:` (Make root), it pins the id: a row without `name:` gets
 `name: <old parent__child>`, so every reference keeps its joint and the URDF
 name does not change; turning the row back removes the pin. It also converts

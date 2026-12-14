@@ -25,7 +25,9 @@ from .swcom import (
     SW_SAVEAS_SILENT,
     as_iface,
     doc_type_for,
+    is_dead_com_error,
     open_doc6,
+    raise_if_dead,
     safe_call,
     safe_prop,
 )
@@ -48,7 +50,6 @@ _MIN_MESH_BYTES = 2000
 # SolidWorks process; every later COM call then fails with RPC disconnect.
 # Remember the files that were in flight when a crash happened so the batch
 # retry (fresh session) skips just their meshes instead of dying again.
-_RPC_DISCONNECTED = -2147417848
 _crash_suspects = set()
 _recent_opens = []
 # meshes/<file>.glb -> source part path, for per-part meshes persisted while
@@ -91,13 +92,13 @@ def _open_doc(app, path):
                                      SW_OPEN_SILENT | 0x80)
         return doc
     except Exception as e:
-        if getattr(e, "hresult", None) == _RPC_DISCONNECTED:
+        if is_dead_com_error(e):
             _crash_suspects.update(_recent_opens)
             print(f"  SolidWorks DIED around "
                   f"{os.path.basename(path)}; blacklisting recent file(s) "
                   f"for the retry: "
                   f"{[os.path.basename(p) for p in _recent_opens]}")
-            raise
+            raise_if_dead(e, "mesh export (opening the file)", path)
         print(f"  open failed for {os.path.basename(path)}: {e!r}")
         return None
 
@@ -764,6 +765,7 @@ def export_meshes(app, doc, comps, meshes_dir, progress=None, by_path=None):
                 _show_config(md, cfg)
                 ok = _save_3dxml(md, out)
             except Exception as e:
+                raise_if_dead(e, "mesh export", path)
                 print(f"  {comp.name}: in-session export failed ({e!r}); "
                       f"opening file")
         if not ok:
@@ -815,6 +817,7 @@ def export_part_mesh(md, comp, meshes_dir):
     try:
         ok = _save_3dxml(md, out)
     except Exception as e:
+        raise_if_dead(e, "mesh export", comp.part_path)
         print(f"  part mesh in-session export failed ({e!r})")
     if ok:
         comp.mesh_file = posixpath.join("meshes", os.path.basename(out))
@@ -1091,6 +1094,8 @@ def _show_config(md, config):
     try:
         as_iface(md, "IModelDoc2").ShowConfiguration2(config)
     except Exception as e:
+        raise_if_dead(e, f"switching to configuration {config!r}",
+                      safe_prop(md, "GetPathName"))
         print(f"    could not switch to configuration {config!r}: {e!r}")
 
 
@@ -1127,11 +1132,11 @@ def _export_by_opening(app, path, out, config=None):
         _show_config(md, config)
         return _save_3dxml(md, out)
     except Exception as e:
-        if getattr(e, "hresult", None) == _RPC_DISCONNECTED:
+        if is_dead_com_error(e):
             _crash_suspects.update(_recent_opens)
             print(f"  SolidWorks DIED exporting "
                   f"{os.path.basename(path)}; blacklisted for the retry")
-            raise
+            raise_if_dead(e, "mesh export", path)
         print(f"  export raised for {os.path.basename(path)}: {e!r}")
         return False
     finally:

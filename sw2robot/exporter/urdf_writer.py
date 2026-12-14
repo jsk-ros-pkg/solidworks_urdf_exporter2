@@ -17,37 +17,30 @@ locally with no ROS environment.  ROS users can switch these to
 from __future__ import annotations
 
 import os
+import tempfile
+import time
 from xml.sax.saxutils import quoteattr
 
 import numpy as np
 from skrobot.coordinates.math import rpy2homogeneous
-from skrobot.utils.inertia import (
-    DEFAULT_DENSITY,
-    rescale_inertial_to_mass,
-    transform_inertial,
-    validate_inertia,
-)
+from skrobot.utils.inertia import validate_inertia
 
 from . import names as _names
 from . import report
 from .collision import collision_xml_lines
 from .geometry import fmt_urdf_vec, matrix_to_xyz_rpy
-from .inertia import link_inertial, scale_to_density, solidworks_solid_volume
+from .mass_model import PLACEHOLDER_INERTIAL, link_inertial
 from .model import (
     _up_axis_matrix,
     safe_name,
 )
-from .state import package_path
 
 # A movable joint's <limit effort/velocity> when the joint config sets none.
 DEFAULT_EFFORT = 10
 DEFAULT_VELOCITY = 3.14
 
 # Fallback inertial when no mesh is available / its volume is unusable.
-_PLACEHOLDER_INERTIAL = {
-    "mass": 0.1, "com": [0.0, 0.0, 0.0],
-    "inertia": (1e-4, 0.0, 0.0, 1e-4, 0.0, 1e-4), "method": "placeholder",
-}
+_PLACEHOLDER_INERTIAL = PLACEHOLDER_INERTIAL
 
 # the forward name maps moved to .names; kept importable from here
 component_output_names = _names.component_output_names
@@ -106,81 +99,13 @@ def _provenance_comment(comp, method):
 def _inertial_xml(comp, mesh_dir, density):
     """Compute and format a link's ``<inertial>``.
 
-    Source priority:
-
-    0. A complete authored inertial (``comp.inertial_override``), already in
-       the link frame -- currently the SW2URDF payload's own mass properties
-       under ``sw2urdf_config: sw2urdf_compat``.  It states the answer outright, so
-       nothing is recomputed and no density applies.
-    1. SolidWorks-native mass properties (exact CAD geometry + material /
-       manual override), unless the caller passed an explicit global
-       ``density`` or the link carries a per-link density override -- both of
-       which mean "drive the mass from this density instead".
-    2. With such a density: the density times the volume of the SolidWorks
-       solid (its mass over its material density), with that solid's com and
-       its inertia scaled to the new mass (``solidworks_volume``).  Exact, and
-       no mesh is involved.
-    3. Only when SolidWorks gave no usable volume: the mesh estimate (volume x
-       density via trimesh), with the part's SolidWorks material density
-       winning over the global default.
-    4. A small placeholder if none of these is usable.
-
-    Finally, if the link carries a per-link target mass (``comp.mass_target``,
-    the ``masses:`` override), whatever inertial the above produced is rescaled
-    to that exact weight (mass + tensor scale together, com unchanged).
+    The inertial is :func:`~.mass_model.link_inertial`'s; see there for the
+    sources it is taken from.
 
     Returns ``(xml_lines, method, problems)`` so the caller can report which
     source / approximation each link used and flag any physically invalid
     inertial (``problems`` is a list of sanity-check failures, empty if OK)."""
-    info = None
-    # 0. an authored inertial: link-frame values to emit unchanged
-    override = getattr(comp, "inertial_override", None)
-    if override:
-        info = {"mass": float(override["mass"]),
-                "com": [float(v) for v in override["com"]],
-                "inertia": tuple(float(v) for v in override["inertia"]),
-                "method": "sw2urdf"}
-    # 1. SolidWorks-native values (only when no density override is in force)
-    if info is None and density is None and not getattr(
-            comp, "density_override", False):
-        # SI already (kg, metres, kg.m^2) and expressed in the part's OWN
-        # frame -- the frame the mesh is exported in -- so the visual origin
-        # maps them into the link frame exactly as the mesh path does, with
-        # NO extra scaling.
-        info = transform_inertial(
-            getattr(comp, "sw_mass", None), getattr(comp, "sw_com", None),
-            getattr(comp, "sw_inertia", None),
-            comp.visual_xyz, comp.visual_rpy, method="solidworks")
-    # per-link density: the part's SolidWorks material (or its `densities:`
-    # override) wins over the global default
-    d = (getattr(comp, "density", None)
-         or (density if density is not None else DEFAULT_DENSITY))
-    # 2. density x the SolidWorks solid's volume, with that solid's com and
-    # inertia.  The volume was taken before an override replaced the density.
-    if info is None:
-        volume = getattr(comp, "sw_volume", None)
-        if volume is None and not getattr(comp, "density_override", False):
-            volume = solidworks_solid_volume(comp)
-        solid = transform_inertial(
-            getattr(comp, "sw_mass", None), getattr(comp, "sw_com", None),
-            getattr(comp, "sw_inertia", None),
-            comp.visual_xyz, comp.visual_rpy, method="solidworks")
-        if volume is not None and solid is not None:
-            info = scale_to_density(solid, volume, d, "solidworks_volume")
-    # 3. Mesh estimate
-    if info is None and comp.mesh_file and mesh_dir:
-        info = link_inertial(
-            package_path(mesh_dir, comp.mesh_file),
-            comp.visual_xyz, comp.visual_rpy, density=d)
-    if info is None:
-        info = _PLACEHOLDER_INERTIAL
-    # 5. per-link target mass: rescale whatever inertial we derived (SW-native,
-    # mesh, or placeholder) to the exact requested weight -- see the `masses:`
-    # override applied in model.build.  Mass and the full tensor scale together;
-    # the com is unchanged (skrobot.utils.inertia.rescale_inertial_to_mass).
-    mass_target = getattr(comp, "mass_target", None)
-    if mass_target:
-        info = rescale_inertial_to_mass(info, mass_target)
+    info = link_inertial(comp, mesh_dir, density)
     ixx, ixy, ixz, iyy, iyz, izz = info["inertia"]
     # 6 significant digits is plenty for a value we computed; an AUTHORED one
     # is copied, not derived, so print enough digits to round-trip it.
@@ -436,13 +361,63 @@ def _port_xml(port, rn=lambda n: n, link_name=None, joint_name=None):
     ])
 
 
+# How often, and how long apart, replace_text retries a replace that Windows
+# refuses because a reader has the file open (os.replace raises
+# PermissionError there; POSIX never does).
+REPLACE_ATTEMPTS = 40
+REPLACE_WAIT_S = 0.05
+
+
+def replace_text(path, text):
+    """Write ``text`` to ``path`` so a concurrent reader sees the old file or
+    the new one, never a truncated one.
+
+    Opening the target with ``"w"`` empties it before the new text lands; a
+    reader in that window (the editor's collision fit or auto-limits reading
+    the URDF while a save rebuilds it) parses an empty file.  The text goes
+    to a temporary file in the same directory instead, then ``os.replace``
+    swaps it in.  The temporary name starts with ``.`` and ends in ``.tmp``,
+    so nothing that looks for ``*.urdf`` picks it up.
+
+    Parameters
+    ----------
+    path : str
+        The file to write.
+    text : str
+        Its new content.
+
+    Raises
+    ------
+    PermissionError
+        Windows still refused the replace after :data:`REPLACE_ATTEMPTS`
+        tries, because a reader kept the file open; the target is unchanged.
+    """
+    directory = os.path.dirname(path) or "."
+    os.makedirs(directory, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(
+        dir=directory, prefix=f".{os.path.basename(path)}.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+        for attempt in range(REPLACE_ATTEMPTS):
+            try:
+                os.replace(tmp, path)
+                return
+            except PermissionError:
+                if attempt == REPLACE_ATTEMPTS - 1:
+                    raise
+                time.sleep(REPLACE_WAIT_S)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+
+
 def write_urdf(model, urdf_path, **kwargs):
-    """Write :func:`render_urdf`'s URDF to ``urdf_path``; return the set of
-    emitted mass-only link names (see :func:`render_urdf`)."""
-    os.makedirs(os.path.dirname(urdf_path), exist_ok=True)
+    """Write :func:`render_urdf`'s URDF to ``urdf_path`` (atomically, see
+    :func:`replace_text`); return the set of emitted mass-only link names
+    (see :func:`render_urdf`)."""
     text, mass_only_links = render_urdf(model, urdf_path, **kwargs)
-    with open(urdf_path, "w", encoding="utf-8") as f:
-        f.write(text)
+    replace_text(urdf_path, text)
     return mass_only_links
 
 

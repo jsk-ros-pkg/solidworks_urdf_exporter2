@@ -90,7 +90,7 @@ from __future__ import annotations
 
 import yaml
 
-from .jointref import JointIndex
+from .jointref import JointIndex, pair_key, row_id
 
 
 def _inline_map(d, keys):
@@ -369,6 +369,7 @@ TOP_LEVEL_KEYS = {
     "strict_min_radius": "fastener size limit",
     "use_limit_joints": "limit mates as joints",
     "weld_fasteners": "fasteners welded to what they hold",
+    "hidden_mass": "hidden parts' mass counted in expanded sub-assemblies",
     "fastener": "parts to treat as fasteners",
     "not_fastener": "parts never treated as fasteners",
     "use_declared_joints": "joints declared in the CAD",
@@ -645,8 +646,7 @@ def validate(cfg, known_joints=None):
             continue
         parent, child = (str(e) for e in ends)
         children[child] = children.get(child, 0) + 1
-        name = row.get("name")
-        key = str(name) if name else f"{parent}__{child}"
+        key = row_id(row)
         keys[key] = keys.get(key, 0) + 1
     for child, n in children.items():
         if n > 1:
@@ -678,7 +678,7 @@ def validate(cfg, known_joints=None):
         master = str(mimic["joint"])
         if master not in masters and index.match(master).how != "pair":
             ends = _row_ends(row)
-            follower = (f"{ends[0]}__{ends[1]}" if ends else repr(row))
+            follower = (pair_key(*ends) if ends else repr(row))
             problems.append(f"joint {follower!r} mimics {master!r}, which "
                             f"names no joint")
     for row in rows:
@@ -688,7 +688,7 @@ def validate(cfg, known_joints=None):
                                  or row.get("safety"))
         if message is not None:
             ends = _row_ends(row)
-            row_key = (f"{ends[0]}__{ends[1]}" if ends else repr(row))
+            row_key = (pair_key(*ends) if ends else repr(row))
             problems.append(f"joint {row_key!r}: {message}")
     problems += index.section_problems(joint_names, "joint_names")
     problems += unknown_key_problems(cfg)

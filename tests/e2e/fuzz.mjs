@@ -1412,6 +1412,30 @@ async function launch() {
     protocolTimeout: 180000,
   });
 }
+// How long browser.close() gets before Chrome is killed.  On CI runners the
+// close of a replay that had already printed PASS did not return for over
+// 30 s, and a puppeteer wait still open inside it then rejected with an
+// unhandled "Timed out after waiting 30000ms" that exited node with 1.  The
+// verdict is settled before the teardown, so a teardown that hangs neither
+// passes nor fails a run: it is bounded, and a kill is logged.
+const CLOSE_TIMEOUT_MS = 10000;
+async function closeBrowser(browser) {
+  const proc = browser.process();
+  let timer;
+  const closed = await Promise.race([
+    browser.close().then(() => true, e => {
+      console.log(`teardown: browser.close() failed: ${e.message}`);
+      return false;
+    }),
+    new Promise(resolve => { timer = setTimeout(() => resolve(false), CLOSE_TIMEOUT_MS); }),
+  ]);
+  clearTimeout(timer);
+  if (!closed && proc && proc.exitCode === null && proc.signalCode === null) {
+    console.log(`teardown: Chrome (pid ${proc.pid}) did not close within `
+                + `${CLOSE_TIMEOUT_MS / 1000} s; killed it`);
+    proc.kill('SIGKILL');
+  }
+}
 
 export async function replayFile(url) {
   const spec = JSON.parse(fs.readFileSync(url instanceof URL ? url : String(url), 'utf8'));
@@ -1428,7 +1452,7 @@ export async function replayFile(url) {
     console.log(`      artifacts: ${path.join(workRoot, 'out')}`);
     return 1;
   } finally {
-    await browser.close();
+    await closeBrowser(browser);
     oracle.close();
   }
 }
@@ -1539,7 +1563,7 @@ async function main() {
       }
     }
   } finally {
-    await browser.close();
+    await closeBrowser(browser);
     oracle.close();
   }
   const summary = {

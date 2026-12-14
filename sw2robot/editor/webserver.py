@@ -1039,8 +1039,9 @@ def _export_zip(pkg_dir, robot_name, visual_fmt="dae", collision_fmt="stl",
     given, else the package name, and its ``<robot name>`` is ``robot_tag`` if
     given, else the URDF stem.
 
-    ``visual_fmt`` (``dae`` default / ``stl`` / ``glb``) and ``collision_fmt``
-    (``stl`` default / ``glb``) pick the mesh format per context, independently.
+    ``visual_fmt`` (``dae`` default / ``stl`` / ``glb`` / ``obj``) and
+    ``collision_fmt`` (``stl`` default / ``glb`` / ``obj``) pick the mesh format
+    per context, independently.
     ``dae`` visual keeps colour as COLLADA; ``stl`` visual is colourless, so the
     per-link colour is emitted as a URDF ``<material>`` instead (RViz-friendly);
     ``glb`` keeps colour in the mesh (three.js / native-mesh consumers; not
@@ -1054,9 +1055,9 @@ def _export_zip(pkg_dir, robot_name, visual_fmt="dae", collision_fmt="stl",
     visuals), as the CLI's ``--ros-pkg`` passes it.
     Returns ``(pkg, bytes)`` so the caller can name the download after the
     actual package."""
-    if visual_fmt not in ("dae", "stl", "glb"):
+    if visual_fmt not in ("dae", "stl", "glb", "obj"):
         raise ValueError(f"unsupported visual mesh format: {visual_fmt}")
-    if collision_fmt not in ("stl", "glb"):
+    if collision_fmt not in ("stl", "glb", "obj"):
         raise ValueError(f"unsupported collision mesh format: {collision_fmt}")
 
     # The per-edit rebuilds skip the dropped-geometry check (it re-decodes every
@@ -1149,10 +1150,10 @@ def _parse_export_query(cls, query):
     if target not in ("ros", "mujoco"):
         return None, (f"unsupported export target: {target}", 400)
     visual_fmt = (query.get("meshes") or ["dae"])[0]
-    if visual_fmt not in ("dae", "stl", "glb"):
+    if visual_fmt not in ("dae", "stl", "glb", "obj"):
         return None, (f"unsupported visual mesh format: {visual_fmt}", 400)
     collision_fmt = (query.get("colfmt") or ["stl"])[0]
-    if collision_fmt not in ("stl", "glb"):
+    if collision_fmt not in ("stl", "glb", "obj"):
         return None, (f"unsupported collision mesh format: {collision_fmt}", 400)
     ros = (query.get("ros") or ["1"])[0]
     if ros not in ("1", "2"):
@@ -1590,6 +1591,7 @@ def _default_mass_links(pkg_dir, urdf_rel):
     gj = os.path.join(pkg_dir, "graph.json")
     if not os.path.exists(gj):
         return set()
+    from sw2robot.exporter.instance_tree import InstanceTree
     from sw2robot.exporter.state import GraphState
     try:
         gs = GraphState.load(gj)
@@ -1622,30 +1624,30 @@ def _default_mass_links(pkg_dir, urdf_rel):
     # never be flagged -- but say so explicitly rather than leaving it to the
     # fact that the loop below only walks gs.components
 
-    def _default_mass(c, seen=frozenset()):
+    def _default_mass(node):
+        c = node.record
         if c.is_subassembly:
             # default only if one of its parts is (config overrides name URDF
             # links, so inside a collapsed sub-assembly only the SolidWorks-side
             # resolutions apply).  Internals that were not extracted -- or a
             # cyclic reference -- cannot be judged, so they stay flagged.
-            sub = gs.subassemblies.get(c.part_path)
-            if sub is None or not sub.components or c.part_path in seen:
+            if node.subgraph is None or not node.children:
                 return True
-            inner = seen | {c.part_path}
             return any(
-                _default_mass(p, inner) for p in sub.components
-                if not (getattr(p, "mass_inherited_from", None)
-                        or getattr(p, "sw_mass_overridden", False)))
+                _default_mass(p) for p in node.children
+                if not (getattr(p.record, "mass_inherited_from", None)
+                        or getattr(p.record, "sw_mass_overridden", False)))
         material_unset = not c.material
         density_default = (c.density is not None
                            and abs(c.density - _DEFAULT_SW_DENSITY) < 1.0)
         return material_unset or density_default
 
     flagged = set()
-    for c in gs.components:
+    for node in InstanceTree(gs).roots:
+        c = node.record
         if _resolved(c):
             continue
-        if _default_mass(c):
+        if _default_mass(node):
             flagged.add(c.link_name)
     return flagged
 
@@ -3386,8 +3388,15 @@ def _reroot_rows(graph_path, doc, path):
         if row is None:
             continue
         jm = model_joint(row)
-        # each end as the model names it: the id of a row without `name:`
-        ends = {parent: jm.parent, child: jm.child} if jm else {}
+        # each end as the model spells the id of a row without `name:`:
+        # the identity the build decided for the row (an end naming an
+        # expanded sub-assembly counts as its link, not the part bound)
+        ident = jm.identity if jm is not None else None
+        if (ident is not None and ident.parent is not None
+                and jm.row == row.index):
+            ends = {parent: ident.parent, child: ident.child}
+        else:
+            ends = {parent: jm.parent, child: jm.child} if jm else {}
 
         def key_of(a, b, ends=ends):
             return pair_key(ends.get(str(a), link_of.get(str(a), str(a))),
