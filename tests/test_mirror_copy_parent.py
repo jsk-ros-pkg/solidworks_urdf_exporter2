@@ -15,6 +15,7 @@ onto a left base).
 """
 
 import numpy as np
+import pytest
 
 from sw2robot.exporter.model import Component, _auto_parent_map
 
@@ -172,3 +173,55 @@ def test_unmated_island_welds_to_base_not_the_nearest_moving_link():
     assert edge_info[("arm", "base")]["type"] == "revolute"
     assert parent_of["island"] == "base", "unmated part rides the nearest link"
     assert edge_info[("island", "base")]["type"] == "fixed"
+
+
+@pytest.mark.parametrize("copy_part", ["bracket.SLDPRT", "base.SLDPRT"])
+def test_equal_distance_mirror_hosts_prefer_the_fixed_instance(copy_part):
+    base = _c("base", "base.SLDPRT", (0, 0, 0))
+    moving = _c("a_moving", "mount.SLDPRT", (2, 0, 0))
+    fixed = _c("z_fixed", "mount.SLDPRT", (4, 0, 0))
+    original = _c("original", "bracket.SLDPRT", (4, 0, 3))
+    # A copy of the base has a placed twin without a parent. It exercises
+    # the nearest placed host fallback instead of reusing a twin's parent.
+    copy = _c("copy", copy_part, (3, 0, 1))
+    adjacency = {
+        frozenset(("base", moving.name)): {
+            "types": ["CONCENTRIC"],
+            "axis": (np.zeros(3), np.array([0.0, 0.0, 1.0])),
+            "mates": [],
+        },
+        frozenset(("base", fixed.name)): {
+            "types": ["LOCK"], "force_fixed": True, "declared_note": "welded",
+        },
+        frozenset((fixed.name, original.name)): {"types": ["LOCK"]},
+    }
+    comps = [base, moving, fixed, original, copy]
+    hosts = set()
+    for ordered_comps in (comps, comps[::-1]):
+        for edges in (adjacency, dict(reversed(tuple(adjacency.items())))):
+            parents, info = _auto_parent_map(ordered_comps, edges, base)
+            assert info[(moving.name, base.name)]["type"] == "revolute"
+            assert info[(fixed.name, base.name)]["type"] == "fixed"
+            hosts.add(parents[copy.name])
+
+    assert len(hosts) == 1, hosts
+    assert hosts == {fixed.name}
+
+
+def test_equal_distance_mirror_hosts_prefer_a_placed_moving_instance():
+    base = _c("base", "base.SLDPRT", (0, 0, 0))
+    placed = _c("z_placed", "mount.SLDPRT", (4, 0, 0))
+    unplaced = _c("a_unplaced", "mount.SLDPRT", (6, 0, 0))
+    original = _c("original", "bracket.SLDPRT", (4, 0, 3))
+    copy = _c("copy", "bracket.SLDPRT", (5, 0, 0))
+    adjacency = {
+        frozenset((base.name, placed.name)): {
+            "types": ["CONCENTRIC"],
+            "axis": (np.zeros(3), np.array([0.0, 0.0, 1.0])),
+            "mates": [],
+        },
+        frozenset((placed.name, original.name)): {"types": ["LOCK"]},
+    }
+    parents, _ = _auto_parent_map([base, placed, unplaced, original, copy], adjacency, base)
+
+    assert parents[copy.name] == placed.name
