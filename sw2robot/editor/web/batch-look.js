@@ -93,9 +93,7 @@ async function bulkSetDensity(d) {       // set material density on all (rebuild
   statusEl.textContent = t('status.rebuilding');
   await queueEdit(async post => {
     try {
-      for (const n of links) {
-        await post('/api/set_material', { link: n, density: d });
-      }
+      await post('/api/set_material', { links, density: d });
       log(t('bulk.densityOk', { n: links.length }), 'ok');
       clearBoxSelection();
       await loadRobot(packageState.currentInfo, { keepPose: true });
