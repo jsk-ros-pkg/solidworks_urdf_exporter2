@@ -1,0 +1,155 @@
+"""A closed loop saved where one of its hinges stops for an instant.
+
+The global solve fixes a pairwise-movable pair that no assembly-wide motion
+moves.  At a stationary pose of a loop (a slider-crank with its crank square
+to the slide, a four-bar with its crank along the frame) the pair has no
+first-order motion, yet it moves on both sides of that pose.  It must come
+out the same as the linkage saved at a generic angle, while a pair the loop
+locks at every pose stays fixed."""
+import numpy as np
+import pytest
+from test_classify_geo import Y, Z, coinc_planes, conc, dup
+
+from sw2robot.exporter.model import build_model
+from sw2robot.exporter.state import (
+    ComponentState,
+    GraphState,
+    MateEdge,
+    MateGeo,
+)
+
+CRANK, ROD = 0.03, 0.08                         # slider-crank (m)
+FRAME, ARM, COUPLER, ROCKER = 0.15, 0.04, 0.12, 0.08   # four-bar (m)
+
+
+def _comp(name, xyz=(0.0, 0.0, 0.0)):
+    w = np.eye(4)
+    w[:3, 3] = xyz
+    return ComponentState(name=name, link_name=name.replace("-", "_"),
+                          part_path=f"X:/{name.split('-')[0]}.SLDPRT",
+                          world=[float(x) for x in w.flatten()])
+
+
+def _edge(a, b, mates_):
+    ax = next(((m["points"][0], m["dirs"][0]) for m in mates_
+               if m["type"] == "CONCENTRIC"), None)
+    return MateEdge(a=a, b=b, types=[m["type"] for m in mates_],
+                    axis_point=ax[0] if ax else None,
+                    axis_dir=ax[1] if ax else None,
+                    mates=[MateGeo(**m) for m in mates_])
+
+
+def _pin(a, b, p):
+    """A hinge: a concentric pin and a face contact normal to it."""
+    p = [float(v) for v in p]
+    return _edge(a, b, dup(conc(p, Z), coinc_planes(p, Z)))
+
+
+def _graph(name, comps, edges):
+    return GraphState(robot_name=name, source_assembly=f"{name}.SLDASM",
+                      components=comps, edges=edges, ground=["base-1"])
+
+
+def slider_crank(deg):
+    """Crank on the base at the origin, slider guided along +x."""
+    th = np.radians(deg)
+    pin = np.array([CRANK * np.cos(th), CRANK * np.sin(th), 0.0])
+    slide = np.array([pin[0] + np.sqrt(ROD ** 2 - pin[1] ** 2), 0.0, 0.0])
+    sp = [float(v) for v in slide]
+    rail = _edge("base-1", "slider-1",
+                 dup(coinc_planes(sp, Y), coinc_planes(sp, Z)))
+    return _graph("slider",
+                  [_comp("base-1"), _comp("crank-1"), _comp("rod-1", pin),
+                   _comp("slider-1", slide)],
+                  [_pin("base-1", "crank-1", [0, 0, 0]),
+                   _pin("crank-1", "rod-1", pin),
+                   _pin("rod-1", "slider-1", slide), rail])
+
+
+def _four_bar_points(deg):
+    th = np.radians(deg)
+    a = np.array([ARM * np.cos(th), ARM * np.sin(th), 0.0])
+    g = np.array([FRAME, 0.0, 0.0])
+    # coupler-rocker pin: circle |x - a| = COUPLER meets |x - g| = ROCKER
+    d = float(np.linalg.norm(g - a))
+    t = (COUPLER ** 2 - ROCKER ** 2 + d ** 2) / (2 * d)
+    h = np.sqrt(COUPLER ** 2 - t ** 2)
+    u = (g - a) / d
+    c = a + t * u + h * np.array([-u[1], u[0], 0.0])
+    return a, c, g
+
+
+def four_bar(deg, extra=None):
+    a, c, g = _four_bar_points(deg)
+    comps = [_comp("base-1"), _comp("crank-1"), _comp("coupler-1", a),
+             _comp("rocker-1", g)]
+    edges = [_pin("base-1", "crank-1", [0, 0, 0]),
+             _pin("crank-1", "coupler-1", a),
+             _pin("coupler-1", "rocker-1", c),
+             _pin("rocker-1", "base-1", g)]
+    if extra:
+        extra(a, c, comps, edges)
+    return _graph("fb", comps, edges)
+
+
+def _types(model):
+    return {j.name: j.jtype for j in model.joints}
+
+
+def _mimics(model):
+    return sorted(j.name for j in model.joints if j.mimic)
+
+
+def _locked(model):
+    return [j.name for j in model.joints if "globally locked" in (j.geo_note or "")]
+
+
+def _closure_pairs(model):
+    lc = model.loop_closures or {}
+    return sorted(tuple(sorted((c["link_a"], c["link_b"])))
+                  for c in lc.get("closures", []))
+
+
+def test_slider_crank_at_stationary_pose_keeps_its_slide():
+    generic = build_model(slider_crank(60))
+    square = build_model(slider_crank(90))
+    assert _types(generic)["base_1__slider_1"] == "prismatic"
+    assert _types(square) == _types(generic)
+    assert _closure_pairs(square) == _closure_pairs(generic) \
+        == [("rod_1", "slider_1")]
+    assert not _locked(square)
+
+
+def test_four_bar_with_crank_along_frame_keeps_every_hinge():
+    generic = build_model(four_bar(30))
+    inline = build_model(four_bar(0))
+    assert sorted(_types(generic).values()) == ["revolute"] * 3
+    assert _types(inline) == _types(generic)
+    assert len(_mimics(generic)) == 2
+    assert _mimics(inline) == _mimics(generic)
+    assert _closure_pairs(inline) == _closure_pairs(generic)
+    assert not _locked(inline)
+
+
+@pytest.mark.parametrize("deg", [30, 0])
+def test_hinges_locked_at_every_pose_stay_fixed(deg):
+    # a three-hinge triangle (coupler, brace-1, brace-2) riding the coupler:
+    # each of its hinges is free pairwise, but the triangle cannot fold at
+    # any pose, while the four-bar under it still moves -- also when the
+    # four-bar is saved at its stationary pose
+    def triangle(a, c, comps, edges):
+        q1 = a + np.array([0.02, 0.01, 0.0])
+        q2 = a + np.array([0.05, 0.0, 0.0])
+        q3 = a + np.array([0.035, 0.03, 0.0])
+        comps += [_comp("brace-1", q1), _comp("brace-2", q2)]
+        edges += [_pin("coupler-1", "brace-1", q1),
+                  _pin("coupler-1", "brace-2", q2),
+                  _pin("brace-1", "brace-2", q3)]
+    model = build_model(four_bar(deg, extra=triangle))
+    types = _types(model)
+    brace = {n: t for n, t in types.items() if "brace" in n}
+    assert brace and set(brace.values()) == {"fixed"}
+    assert _locked(model)
+    rest = sorted(t for n, t in types.items() if "brace" not in n)
+    assert rest == ["revolute"] * 3
+    assert len(_mimics(model)) == 2

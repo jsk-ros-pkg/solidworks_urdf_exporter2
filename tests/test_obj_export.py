@@ -123,3 +123,87 @@ def test_obj_source_is_rewritten_with_its_own_mtl(tmp_path):
     obj = files["r_description/meshes/part.obj"].decode()
     assert obj.splitlines()[0] == "mtllib part.mtl"
     assert "r_description/meshes/part.mtl" in files
+
+
+@pytest.mark.parametrize("definition", ["inline", "global", "shared_inline"])
+def test_obj_visual_bakes_urdf_colour_into_mtl(tmp_path, definition):
+    from xml.etree import ElementTree as ET
+
+    from sw2robot.exporter.ros_export import OBJ_CTX_FMT, build_ros_description
+
+    pkg_dir = _write_stl_pkg(tmp_path, "r", {"a": "meshes/part.stl"})
+    urdf_path = tmp_path / "urdf" / "r.urdf"
+    tree = ET.parse(urdf_path)
+    visual = tree.find("link/visual")
+    material = ET.SubElement(visual, "material", name="green")
+    if definition == "global":
+        material = ET.SubElement(tree.getroot(), "material", name="green")
+    ET.SubElement(material, "color", rgba="0 1 0 0.6")
+    if definition == "shared_inline":
+        primitive = ET.SubElement(tree.find("link"), "visual")
+        ET.SubElement(ET.SubElement(primitive, "geometry"), "box", size="1 1 1")
+        ET.SubElement(primitive, "material", name="green")
+    tree.write(urdf_path)
+
+    files = dict(build_ros_description(pkg_dir, "r", ctx_fmt=OBJ_CTX_FMT))
+
+    mtl = files["r_description/meshes/part.mtl"].decode().splitlines()
+    assert "Kd 0 1 0" in mtl
+    assert "d 0.6" in mtl
+    exported = ET.fromstring(files["r_description/urdf/r_description.urdf"])
+    assert exported.find("link/visual[1]/material") is None
+    if definition == "shared_inline":
+        assert exported.find("material[@name='green']/color").get("rgba") == "0 1 0 0.6"
+        assert exported.find("link/visual[2]/material").get("name") == "green"
+
+
+@pytest.mark.parametrize("definition", ["inline", "global"])
+def test_obj_visual_keeps_the_texture_when_its_colour_goes_to_the_mtl(tmp_path, definition):
+    from xml.etree import ElementTree as ET
+
+    from sw2robot.exporter.ros_export import OBJ_CTX_FMT, build_ros_description
+
+    pkg_dir = _write_stl_pkg(tmp_path, "r", {"a": "meshes/part.stl"})
+    urdf_path = tmp_path / "urdf" / "r.urdf"
+    tree = ET.parse(urdf_path)
+    material = ET.SubElement(tree.find("link/visual"), "material", name="decal")
+    if definition == "global":
+        material = ET.SubElement(tree.getroot(), "material", name="decal")
+    ET.SubElement(material, "color", rgba="0 1 0 1")
+    ET.SubElement(material, "texture", filename="package://r/textures/decal.png")
+    tree.write(urdf_path)
+
+    files = dict(build_ros_description(pkg_dir, "r", ctx_fmt=OBJ_CTX_FMT))
+
+    assert "Kd 0 1 0" in files["r_description/meshes/part.mtl"].decode().splitlines()
+    exported = ET.fromstring(files["r_description/urdf/r_description.urdf"])
+    kept = exported.find("link/visual/material")
+    assert kept is not None and kept.get("name") == "decal"
+    if definition == "inline":
+        assert kept.find("color") is None
+        assert kept.find("texture").get("filename") == "package://r/textures/decal.png"
+    else:
+        texture = exported.find("material[@name='decal']/texture")
+        assert texture.get("filename") == "package://r/textures/decal.png"
+
+
+def test_obj_visuals_drop_the_root_material_copy_nobody_references(tmp_path):
+    from xml.etree import ElementTree as ET
+
+    from sw2robot.exporter.ros_export import OBJ_CTX_FMT, build_ros_description
+
+    pkg_dir = _write_stl_pkg(tmp_path, "r", {"a": "meshes/part.stl", "b": "meshes/other.stl"})
+    urdf_path = tmp_path / "urdf" / "r.urdf"
+    tree = ET.parse(urdf_path)
+    first, second = tree.findall("link/visual")
+    ET.SubElement(ET.SubElement(first, "material", name="green"), "color", rgba="0 1 0 1")
+    ET.SubElement(second, "material", name="green")
+    tree.write(urdf_path)
+
+    files = dict(build_ros_description(pkg_dir, "r", ctx_fmt=OBJ_CTX_FMT))
+
+    for mtl in ("part.mtl", "other.mtl"):
+        assert "Kd 0 1 0" in files[f"r_description/meshes/{mtl}"].decode().splitlines()
+    exported = ET.fromstring(files["r_description/urdf/r_description.urdf"])
+    assert exported.findall("link/visual/material") == []
+    assert exported.findall("material") == []

@@ -7,7 +7,7 @@
 
   export   = extract + build (one shot).
 
-    uv run python -m sw2robot.exporter.export  <assembly.sldasm> [-o OUT] [-n NAME]
+    uv run python -m sw2robot.exporter.export  <assembly.sldasm> [-o OUT] [-n NAME] [--ros-pkg|--ros2 [--visual-format F] [--collision-format F]]
     uv run python -m sw2robot.exporter.extract <assembly.sldasm> [-o OUT] [-n NAME]
     uv run python -m sw2robot.exporter.build   <pkg_dir> [--config c.yaml] [--base ..] [--exclude ..]
 
@@ -53,13 +53,16 @@ from .state import CoordinateSystemState, GraphState
 from .swcom import (
     SW_DOC_PART,
     SolidWorks,
+    SolidWorksUnavailable,
     as_iface,
     doc_type_for,
+    ensure_alive,
+    raise_if_dead,
     safe_call,
     safe_prop,
     solidworks_job_lock,
 )
-from .urdf_writer import write_ros_package
+from .urdf_writer import replace_text, write_ros_package
 
 GRAPH_FILE = "graph.json"
 
@@ -324,8 +327,13 @@ def _extract_into(sw, assembly_path, pkg_dir, meshes_dir, robot_name, _say,
     # a movable sub-assembly is expanded at build time and ITS children become
     # the links, while a rigid one keeps a document total that SolidWorks summed
     # from the wrong child density -- both need the fix, from the same plans.
+    # Most per-part reads above turn ANY COM failure into "no value", so a
+    # SolidWorks that died during one of them leaves only empty-looking parts
+    # behind.  Check at each stage that it is still there (see ensure_alive).
+    ensure_alive(sw, "reading components, mates and sub-assemblies")
     print_mirror_report(
         apply_mirror_mass_inheritance(sw.app, comps, subgraphs))
+    ensure_alive(sw, "the mirror mass check")
 
     deep_worlds, hidden = capture_deep_worlds(doc)
 
@@ -339,6 +347,7 @@ def _extract_into(sw, assembly_path, pkg_dir, meshes_dir, robot_name, _say,
         _say("exporting sub-assembly internal meshes ...")
         n += export_subgraph_meshes(sw.app, subgraphs, meshes_dir,
                                     by_path=by_path)
+    ensure_alive(sw, "mesh export")
     _say("exporting full assembly mesh ...")
     whole_rel = None
     # absolute: SolidWorks resolves a relative SaveAs path against its OWN cwd,
@@ -360,6 +369,7 @@ def _extract_into(sw, assembly_path, pkg_dir, meshes_dir, robot_name, _say,
                      f"variant(s) sharing a part name")
             whole_rel = os.path.basename(whole)
     except Exception as e:
+        raise_if_dead(e, "the full-assembly mesh export", assembly_path)
         print(f"      assembly 3dxml raised {e!r}")
 
     # Read every mesh back and compare it with what the file says it holds.
@@ -747,7 +757,8 @@ def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
           mujoco_name=None, mujoco_fixed_base=False, mujoco_actuator="position",
           mujoco_kp=50.0, mujoco_armature=0.0, mujoco_self_collision=False,
           mujoco_backemf_damping=True, visual_format="dae", isaac=False,
-          isaac_pkg_name=None, world_link=None, glb_up="z", variant=None):
+          isaac_pkg_name=None, world_link=None, glb_up="z", variant=None,
+          collision_format="stl"):
     """Build the URDF (and the requested packages) from ``pkg_dir``.
 
     With ``variant`` (a name under the joint config's ``variants:``), the
@@ -793,6 +804,7 @@ def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
         "mujoco_self_collision": mujoco_self_collision,
         "mujoco_backemf_damping": mujoco_backemf_damping,
         "visual_format": visual_format,
+        "collision_format": collision_format,
         "isaac": isaac,
         "isaac_pkg_name": isaac_pkg_name,
         "glb_up": glb_up,
@@ -820,9 +832,7 @@ def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
     # The working URDF KEEPS each mass-only link (geometry stripped) so it stays
     # selectable in the editor tree; only the exported package folds it away.
     _check_contact_sensors(out.urdf, out.sensors)
-    os.makedirs(os.path.dirname(urdf_path), exist_ok=True)
-    with open(urdf_path, "w", encoding="utf-8") as f:
-        f.write(out.urdf)
+    replace_text(urdf_path, out.urdf)
     # (an SW2URDF config's member components, lumped into their configured
     # link, are folded by write_urdf itself)
     # Surface parts that resolved + got a mesh but whose geometry never makes it
@@ -931,7 +941,7 @@ def _write_packages(pkg_dir, stem, config, closures, *, ros_pkg, ros_version,
                     mujoco_actuator, mujoco_kp, mujoco_armature,
                     mujoco_self_collision, mujoco_backemf_damping,
                     visual_format, isaac, isaac_pkg_name, glb_up,
-                    mass_only=None, gazebo_sensors=None):
+                    mass_only=None, gazebo_sensors=None, collision_format="stl"):
     """Write the requested ROS / Isaac Sim / MuJoCo packages for the URDF
     ``urdf/<stem>.urdf`` of ``pkg_dir``; return their directories (None for
     the ones not asked for).  ``mass_only`` / ``gazebo_sensors`` of None read
@@ -954,7 +964,7 @@ def _write_packages(pkg_dir, stem, config, closures, *, ros_pkg, ros_version,
             collision=collision, coacd_quality=coacd_quality,
             merge_fixed=merge_fixed, mesh_dir=ros_mesh_dir,
             loop_closures=closures,
-            ctx_fmt=(("visual", visual_format), ("collision", "stl")),
+            ctx_fmt=(("visual", visual_format), ("collision", collision_format)),
             materials=materials, glb_up=glb_up, gazebo_sensors=gazebo_sensors,
             mass_only=mass_only)
 
@@ -1062,9 +1072,7 @@ def _build_variant(pkg_dir, graph, config, name, package_opts,
     print(f"      {len(model.components) - len(model.lumped_links)} links, "
           f"{len(model.joints) - len(model.lumped_links)} joints "
           f"(expanded: {len(out.expanded.components)} links)")
-    os.makedirs(os.path.dirname(urdf_path), exist_ok=True)
-    with open(urdf_path, "w", encoding="utf-8") as f:
-        f.write(out.urdf)
+    replace_text(urdf_path, out.urdf)
     desc_dir, isaac_dir, mjcf_dir = _write_packages(
         pkg_dir, stem, config, out.closures, mass_only=out.mass_only,
         gazebo_sensors=out.sensors, **package_opts)
@@ -1089,7 +1097,8 @@ def export(assembly_path, out_dir=None, robot_name=None, visible=False,
            mujoco_actuator="position", mujoco_kp=50.0, mujoco_armature=0.0,
            mujoco_self_collision=False, mujoco_backemf_damping=True,
            visual_format="dae", isaac=False, isaac_pkg_name=None,
-           world_link=None, glb_up="z", variant=None):
+           world_link=None, glb_up="z", variant=None,
+           collision_format="stl"):
     pkg_dir = extract(assembly_path, out_dir, robot_name, visible,
                       configuration=configuration, attach=attach,
                       scan_part_frames=scan_part_frames)
@@ -1106,13 +1115,61 @@ def export(assembly_path, out_dir=None, robot_name=None, visible=False,
                  mujoco_armature=mujoco_armature,
                  mujoco_self_collision=mujoco_self_collision,
                  mujoco_backemf_damping=mujoco_backemf_damping,
-                 visual_format=visual_format, isaac=isaac,
+                 visual_format=visual_format, collision_format=collision_format,
+                 isaac=isaac,
                  isaac_pkg_name=isaac_pkg_name, world_link=world_link,
                  glb_up=glb_up, variant=variant)
 
 
 def _exclude_list(s):
     return [x.strip() for x in s.split(",")] if s else None
+
+
+def _add_ros_mesh_format_args(parser):
+    parser.add_argument("--visual-format", choices=("dae", "stl", "glb", "obj"),
+                        help="<visual> mesh format of the --ros-pkg/--ros2 "
+                             "package: 'dae' (default, RViz-loadable, colours) "
+                             "/ 'stl' (colourless; a <material> is emitted "
+                             "instead) / 'glb' (glTF with a PBR material per "
+                             "link -- metallic/roughness from the part's "
+                             "SolidWorks appearance or material, or a "
+                             "joints.yaml 'materials:' override; for Isaac "
+                             "Sim, three.js) / 'obj' (Wavefront OBJ with a "
+                             "companion MTL holding the colours)")
+    parser.add_argument("--collision-format", choices=("stl", "glb", "obj"),
+                        help="<collision> mesh format of the --ros-pkg/--ros2 "
+                             "package for the copied part meshes: 'stl' "
+                             "(default) / 'glb' / 'obj' (with a companion "
+                             "MTL); the convex hull and CoACD pieces of "
+                             "--collision hull/coacd are always STL")
+
+
+def _ros_mesh_formats(args):
+    """The ``(visual, collision)`` mesh formats of the ROS package.
+
+    The two flags only shape the --ros-pkg/--ros2 package, so without one a
+    warning on stderr says they are ignored, and the run goes on.
+
+    Parameters
+    ----------
+    args : argparse.Namespace
+        Parsed arguments with ``ros_pkg``, ``ros2``, ``visual_format`` and
+        ``collision_format``.
+
+    Returns
+    -------
+    tuple of str
+        The visual format (default ``'dae'``) and the collision format
+        (default ``'stl'``).
+    """
+    if not (args.ros_pkg or args.ros2):
+        for flag, value in (("--visual-format", args.visual_format),
+                            ("--collision-format", args.collision_format)):
+            if value is not None:
+                print(f"warning: {flag} only affects the ROS package "
+                      "(--ros-pkg/--ros2), which is not being written; "
+                      "ignoring it", file=sys.stderr)
+    return args.visual_format or "dae", args.collision_format or "stl"
 
 
 def main():
@@ -1172,15 +1229,7 @@ def main():
                     help="package-relative directory the --ros-pkg meshes go in "
                          "and that the URDF's package:// refs point at (default: "
                          "'meshes'); e.g. 'urdf/mesh' for a different layout")
-    ap.add_argument("--visual-format", choices=("dae", "stl", "glb"),
-                    default="dae",
-                    help="<visual> mesh format of the --ros-pkg package: "
-                         "'dae' (default, RViz-loadable, colours) / 'stl' "
-                         "(colourless; a <material> is emitted instead) / "
-                         "'glb' (glTF with a PBR material per link -- "
-                         "metallic/roughness from the part's SolidWorks "
-                         "appearance or material, or a joints.yaml "
-                         "'materials:' override; for Isaac Sim, three.js)")
+    _add_ros_mesh_format_args(ap)
     ap.add_argument("--glb-up", choices=("z", "y"), default="z",
                     help="up axis of the --ros-pkg package's .glb meshes: 'z' "
                          "(default, the link frame as it is, for trimesh-based "
@@ -1278,6 +1327,18 @@ def main():
                          "urdf/<name>_<NAME>.urdf, and the requested "
                          "packages from it")
     args = ap.parse_args()
+    visual_format, collision_format = _ros_mesh_formats(args)
+    try:
+        _export_from_args(args, visual_format, collision_format)
+    except SolidWorksUnavailable as e:
+        # a SolidWorks that could not be reached or died mid-extract: say so
+        # and fail, instead of building from a package that is not real
+        print(f"error: {e}", file=sys.stderr)
+        return 1
+    return 0
+
+
+def _export_from_args(args, visual_format, collision_format):
     export(args.assembly, args.out, args.name, args.visible,
            configuration=args.configuration, attach=args.attach,
            config_path=args.config, base_hint=args.base,
@@ -1296,10 +1357,11 @@ def main():
            mujoco_armature=args.mujoco_armature,
            mujoco_self_collision=args.mujoco_self_collision,
            mujoco_backemf_damping=not args.mujoco_no_backemf_damping,
-           visual_format=args.visual_format, isaac=args.isaac,
+           visual_format=visual_format, collision_format=collision_format,
+           isaac=args.isaac,
            isaac_pkg_name=args.isaac_pkg_name, world_link=args.world_link,
            glb_up=args.glb_up, variant=args.variant)
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

@@ -4,7 +4,8 @@ A joint's id is the key ``joint_names:``, a ``mimic: joint:``, the editor's
 ``joint_reviewed:`` and every other per-joint entry use for it: its row's
 ``name:`` when the row has one, else ``parent__child`` as the row names its
 ends.  The id is also the joint's name in the model, so the URDF name is
-the id unless ``joint_names:`` renames it.
+the id unless ``joint_names:`` renames it.  :class:`JointIdentity` decides
+it, for the editor, the config checks and the build alike.
 
 Reversing a row (Make root, or a hand edit that swaps ``parent:`` and
 ``child:``) would change a ``parent__child`` id.  The editor therefore pins
@@ -78,6 +79,62 @@ def row_ends(row):
     return None
 
 
+@dataclass(frozen=True)
+class JointIdentity:
+    """Who a joint is: the one place its id is decided.
+
+    A ``joints:`` row decides it from what it says (:meth:`of_row` for the
+    row as written, the build's :func:`~.model.resolve_directed` for its
+    ends as links), and a joint no row makes from the two links it joins.
+    Everything that keys a joint -- ``joint_names:``, a ``mimic: joint:``,
+    the editor, a variant's ``source:`` and ``drop_joints:`` -- uses
+    :attr:`key`.
+
+    Attributes
+    ----------
+    parent, child : str or None
+        The joint's ends in the direction the row (or the tree, for a
+        joint no row makes) gives them.  None only for a row that has a
+        ``name:`` and no ends.
+    name : str or None
+        The row's ``name:``; it wins over the ends.
+    """
+
+    parent: str | None
+    child: str | None
+    name: str | None = None
+
+    @property
+    def key(self):
+        """str or None : ``name`` when there is one, else
+        ``parent__child`` (:func:`pair_key`); None when there is neither."""
+        if self.name:
+            return str(self.name)
+        if self.parent is None or self.child is None:
+            return None
+        return pair_key(self.parent, self.child)
+
+    @classmethod
+    def of_row(cls, row):
+        """The identity of a ``joints:`` row, its ends as written.
+
+        Parameters
+        ----------
+        row : dict
+
+        Returns
+        -------
+        JointIdentity or None
+            None for a row without both ends and without a name.
+        """
+        name = row.get("name") if isinstance(row, dict) else None
+        ends = row_ends(row)
+        if not name and ends is None:
+            return None
+        parent, child = ends if ends is not None else (None, None)
+        return cls(parent, child, str(name) if name else None)
+
+
 def row_id(row):
     """A row's joint id: its ``name:``, else ``parent__child``.
 
@@ -90,10 +147,8 @@ def row_id(row):
     str or None
         None for a row without both ends and without a name.
     """
-    if isinstance(row, dict) and row.get("name"):
-        return str(row["name"])
-    ends = row_ends(row)
-    return pair_key(*ends) if ends else None
+    identity = JointIdentity.of_row(row)
+    return identity.key if identity is not None else None
 
 
 @dataclass(frozen=True)

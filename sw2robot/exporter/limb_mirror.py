@@ -62,6 +62,7 @@ from skrobot.coordinates.math import rpy2homogeneous
 
 from . import report
 from .geometry import matrix_to_xyz_rpy
+from .jointref import JointIdentity
 from .mirror import reflect_inertial
 from .state import package_path
 
@@ -387,6 +388,12 @@ def _mirrored_component(comp, source_link, new_name, signs, mesh_file):
         _mass, com, inertia = reflect_inertial(
             comp.sw_mass or 0.0, comp.sw_com, comp.sw_inertia, signs)
         out.sw_com, out.sw_inertia = com, list(inertia)
+    carried = getattr(comp, "carried_mass", None)
+    if carried:
+        _mass, com, inertia = reflect_inertial(
+            carried["mass"], carried["com"], carried["inertia"], signs)
+        out.carried_mass = {"mass": carried["mass"], "com": com,
+                            "inertia": inertia}
     if isinstance(getattr(comp, "inertial_override", None), dict):
         ov = comp.inertial_override
         _mass, com, inertia = reflect_inertial(
@@ -579,6 +586,8 @@ def mirror_limbs(model, specs, meshes_dir=None, link_overrides=None):
             model.components.append(new)
             by_link[new.link_name] = new
             added_mass += float(comp.sw_mass or 0.0)
+            if getattr(comp, "carried_mass", None):
+                added_mass += float(comp.carried_mass["mass"])
 
         for link in links:
             joint = parent_of[link]
@@ -597,6 +606,10 @@ def mirror_limbs(model, specs, meshes_dir=None, link_overrides=None):
                 new_joint.name = f"{joint.name}__mirrored"
             new_joint.parent = new_parent
             new_joint.child = names[link]
+            # a generated joint is who its generated name says
+            new_joint.identity = JointIdentity(new_joint.parent,
+                                               new_joint.child,
+                                               new_joint.name)
             new_joint.xyz, new_joint.rpy = xyz, rpy
             new_joint.axis = mirror_axis(joint.axis, signs, joint.jtype)
             # the CAD axis line is a WORLD-frame debug record of a real mate;

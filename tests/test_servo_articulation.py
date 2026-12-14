@@ -23,10 +23,9 @@ import numpy as np
 import pytest
 from skrobot.coordinates.math import rotation_matrix, rpy2homogeneous
 
+from sw2robot.exporter.mate_relation import mate_relation
 from sw2robot.exporter.model import (
-    _concentric_axis_of,
     _edge_rec,
-    _is_bearing_of,
     build_model,
     classify_edge_auto,
     observed_turning_pairs,
@@ -99,7 +98,7 @@ def _turned(graph, angle=0.7):
     sub = graph.subassemblies[path]
     edge = next(e for e in sub.edges
                 if {e.a, e.b} == {"STS3215_case-1", "STS3215_horn-1"})
-    pt, d = _concentric_axis_of(_edge_rec(edge))
+    pt, d = mate_relation(_edge_rec(edge)).concentric_axis
     case_local = next(c for c in sub.components
                       if c.name == "STS3215_case-1").world_matrix()
     deep = dict(graph.deep_worlds)
@@ -193,10 +192,10 @@ def _concentric(point, direction):
 def test_a_boss_on_the_joint_axis_is_its_bearing_not_a_bond():
     axes = [(np.zeros(3), np.array([0.0, 0.0, 1.0]))]
     on_axis = {"mates": [_concentric([0.0, 0.0, 0.03], [0.0, 0.0, -1.0])]}
-    assert _is_bearing_of(on_axis, axes)
+    assert mate_relation(on_axis).is_bearing_of(axes)
     # a screw circle around the axis is a bond
     off_axis = {"mates": [_concentric([0.01, 0.0, 0.03], [0.0, 0.0, 1.0])]}
-    assert not _is_bearing_of(off_axis, axes)
+    assert not mate_relation(off_axis).is_bearing_of(axes)
     # so is a boss across the axis
     across = {"mates": [_concentric([0.0, 0.0, 0.03], [1.0, 0.0, 0.0])]}
-    assert not _is_bearing_of(across, axes)
+    assert not mate_relation(across).is_bearing_of(axes)

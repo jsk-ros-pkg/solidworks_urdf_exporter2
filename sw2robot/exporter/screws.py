@@ -43,6 +43,7 @@ import re
 
 import numpy as np
 
+from .instance_tree import InstanceTree
 from .model import is_fastener_part
 from .state import package_path
 
@@ -760,30 +761,12 @@ def leaf_parts(graph):
         misplaces any instance whose sub-assembly is posed differently from
         its file (a servo horn turned in place, a flexible sub-assembly).
     """
-    deep = graph.deep_worlds or {}
-    hidden = set(graph.hidden or ())
     parts, instances = [], []
-
-    def walk(prefix, components, parent_world, branch):
-        for c in components:
-            path = f"{prefix}/{c.name}" if prefix else c.name
-            if path in hidden:
-                continue
-            if path in deep:
-                world = np.array(deep[path], float).reshape(4, 4)
-            else:
-                world = parent_world @ c.world_matrix()
-            sub = graph.subassemblies.get(c.part_path) if c.is_subassembly \
-                else None
-            # a sub-assembly cannot contain itself; guard anyway so a corrupt
-            # graph cannot spin here
-            if sub is not None and c.part_path not in branch:
-                instances.append((path, sub, world))
-                walk(path, sub.components, world, branch | {c.part_path})
-            else:
-                parts.append((path, c, world))
-
-    walk("", graph.components, np.eye(4), frozenset())
+    for node in InstanceTree(graph).visible():
+        if node.is_instance:
+            instances.append((node.path, node.subgraph, node.world))
+        else:
+            parts.append((node.path, node.record, node.world))
     return parts, instances
 
 

@@ -1,0 +1,87 @@
+joint_names:
+  chassis_1__wheel_1: left_wheel
+# Joint config -- this IS the kinematic tree.  Edit parent/child to
+# re-wire the chain and 'type' per edge, then re-run:
+#   uv run python -m sw2robot.exporter.export <asm> --config this_file.yaml
+# type: fixed | revolute | prismatic | continuous
+# Sub-assemblies with moving internals expand automatically;
+# override with  expand: [name-substr]  /  no_expand: [name-substr]
+# Embedded SW2URDF CoordSys/RefAxis config auto-applies when present;
+# set sw2urdf_config: off | require  to disable or enforce it, or
+#   sw2urdf_config: sw2urdf_compat  to migrate the add-in's OWN output --
+#   authored axis signs and its mass/inertia, instead of re-deriving
+# A CAD-only part (a dummy axis) can stay in the tree but export as a
+# bare frame -- no visual, no collision, no inertial:
+#   frame_only: [<part or link name>, ...]   (editor: the row checkbox)
+# Named SolidWorks coordinate systems become frame-only links (an
+# empty dummy_link on a fixed joint -- no visual/collision/inertial),
+# on the part/sub-assembly they were drawn in.  Turn off or pick:
+#   coordinate_system_links: off | all | [<CoordSys name>, ...]
+# Gazebo sensors for the ROS 2 export's gz_sim.launch.py, each on a
+# URDF link (a coordinate-system link puts one exactly where drawn);
+# type: imu | contact, topic default /<name>, update_rate default 100:
+#   gazebo_sensors:
+#     - {name: body_imu, type: imu, link: base_link}
+#     - {name: foot_contact, type: contact, link: foot, update_rate: 50}
+#   optional pose: [x, y, z, roll, pitch, yaw] in the link's frame
+#   (a turned IMU gets its own frame link <name>_frame to report in);
+#   a contact sensor's collisions: [<URDF collision name>, ...]
+# Per-link <collision> geometry (default: the CAD mesh, as the visual;
+# inertia never depends on it).  mode: mesh | hull | coacd | file | none
+# plus primitives (link frame, m/rad) that replace or add to it:
+#   collision:
+#     <link>: {mode: coacd, coacd: {quality: fine, threshold: 0.05}}
+#     <link>: {mode: file, file: meshes/<part>_collision.stl}
+#     <link>:
+#       combine: replace            # or add
+#       primitives:
+#         - {name: arc_0, type: cylinder, xyz: [0, 0, 0], rpy: [0, 0, 0],
+#            radius: 0.01, length: 0.03}   # box: size [x, y, z];
+#           # sphere: radius; capsule: radius + length (along local Z)
+# Model only half a symmetric robot and generate the rest -- links,
+# joints, inertials and meshes reflected through a base_link plane
+# (same q on both sides = mirror pose; limits carry over unchanged):
+#   mirror_limbs:
+#     - {root: right_arm_0, plane: xz, rename: {right: left}}
+# Build variants (--variant NAME): the same model with CAD
+# sub-assemblies as single links; the normal build ignores them:
+#   variants:
+#     modules: {default: no_expand, subassemblies: {arm-1: expand}}
+# A CAD reference axis can define ONE joint the mates do not show:
+#   axis_joints: [{axis: <RefAxis name>, parent: <part>, child: <part>}]
+#   (the pair may have no mate at all -- a forgotten constraint)
+# Optional per-joint actuator/physics (movable joints only):
+#   effort: 5   velocity: 2   dynamics: {damping: 0.1, friction: 0.0}
+#   safety_controller: {soft_lower_limit: -1, soft_upper_limit: 1, k_position: 100, k_velocity: 10}   calibration: {rising: 0.0}
+base: chassis_1
+joints:
+  - parent: chassis_1
+    child:  wheel_1
+    type:   revolute # mates: CONCENTRIC, COINCIDENT, CONCENTRIC, COINCIDENT | geo: free rotation about mate axis (1 DOF)
+    lower: -3.14159
+    upper: 3.14159
+  - parent: chassis_1
+    child:  wheel_2
+    type:   revolute # mates: CONCENTRIC, COINCIDENT, CONCENTRIC, COINCIDENT | geo: free rotation about mate axis (1 DOF)
+    lower: -3.14159
+    upper: 3.14159
+    mimic:
+      joint: chassis_1__wheel_1
+      multiplier: 1
+      offset: 0
+
+# --- robot-compiler module interface (optional) ---
+# up_axis: z   # z turns SolidWorks Y-up into URDF Z-up; y (default) keeps the CAD frame
+# root_link_name: base_link   # input port; '' keeps the part name
+# ports:                       # output connectors (-> dummy_link)
+#   - parent: <tip link>       # xyz/rpy in that link's frame,
+#     xyz: [0, 0, 0]           # +Z = outgoing connector axis
+#     rpy: [0, 0, 0]
+
+# --- all mate-connected pairs (for reference; re-wire above) ---
+#   chassis_1  <->  wheel_1   (CONCENTRIC, COINCIDENT, CONCENTRIC, COINCIDENT)
+#   chassis_1  <->  wheel_2   (CONCENTRIC, COINCIDENT, CONCENTRIC, COINCIDENT)
+
+variants:
+  modules:
+    default: no_expand    # every sub-assembly one link

@@ -1,0 +1,908 @@
+{
+  "schema_version": 3,
+  "source": null,
+  "robot_name": "cart",
+  "source_assembly": "cart.SLDASM",
+  "components": [
+    {
+      "name": "chassis-1",
+      "link_name": "chassis_1",
+      "part_path": "C:/cad/chassis.SLDPRT",
+      "is_subassembly": false,
+      "world": [
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "fixed": true,
+      "is_fastener": false,
+      "dof": null,
+      "mesh_file": null,
+      "material": null,
+      "density": null,
+      "appearance": null,
+      "color": null,
+      "sw_mass": 0.5,
+      "sw_com": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "sw_inertia": [
+        0.00001,
+        0.0,
+        0.0,
+        0.00001,
+        0.0,
+        0.00001
+      ],
+      "sw_mass_overridden": false,
+      "mass_inherited_from": null,
+      "mass_target": null,
+      "mass_only": false,
+      "configuration": null
+    },
+    {
+      "name": "wheel-1",
+      "link_name": "wheel_1",
+      "part_path": "C:/cad/wheel.SLDASM",
+      "is_subassembly": true,
+      "world": [
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.1,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "fixed": false,
+      "is_fastener": false,
+      "dof": null,
+      "mesh_file": null,
+      "material": null,
+      "density": null,
+      "appearance": null,
+      "color": null,
+      "sw_mass": 0.05,
+      "sw_com": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "sw_inertia": [
+        0.00001,
+        0.0,
+        0.0,
+        0.00001,
+        0.0,
+        0.00001
+      ],
+      "sw_mass_overridden": false,
+      "mass_inherited_from": null,
+      "mass_target": null,
+      "mass_only": false,
+      "configuration": null
+    },
+    {
+      "name": "wheel-2",
+      "link_name": "wheel_2",
+      "part_path": "C:/cad/wheel.SLDASM",
+      "is_subassembly": true,
+      "world": [
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        -0.1,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "fixed": false,
+      "is_fastener": false,
+      "dof": null,
+      "mesh_file": null,
+      "material": null,
+      "density": null,
+      "appearance": null,
+      "color": null,
+      "sw_mass": 0.05,
+      "sw_com": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "sw_inertia": [
+        0.00001,
+        0.0,
+        0.0,
+        0.00001,
+        0.0,
+        0.00001
+      ],
+      "sw_mass_overridden": false,
+      "mass_inherited_from": null,
+      "mass_target": null,
+      "mass_only": false,
+      "configuration": null
+    }
+  ],
+  "edges": [
+    {
+      "a": "chassis-1",
+      "b": "wheel-1",
+      "types": [
+        "CONCENTRIC",
+        "COINCIDENT",
+        "CONCENTRIC",
+        "COINCIDENT"
+      ],
+      "axis_point": [
+        0.0,
+        0.1,
+        0.0
+      ],
+      "axis_dir": [
+        0.0,
+        1.0,
+        0.0
+      ],
+      "mates": [
+        {
+          "type": "CONCENTRIC",
+          "etypes": [
+            4,
+            4
+          ],
+          "points": [
+            [
+              0.0,
+              0.1,
+              0.0
+            ],
+            [
+              0.0,
+              0.1,
+              0.0
+            ]
+          ],
+          "dirs": [
+            [
+              0.0,
+              1.0,
+              0.0
+            ],
+            [
+              0.0,
+              1.0,
+              0.0
+            ]
+          ],
+          "radii": [
+            0.004,
+            0.004
+          ],
+          "owners": [
+            "chassis-1",
+            "wheel-1/hub-1"
+          ]
+        },
+        {
+          "type": "COINCIDENT",
+          "etypes": [
+            3,
+            3
+          ],
+          "points": [
+            [
+              0.0,
+              0.1,
+              0.0
+            ],
+            [
+              0.0,
+              0.1,
+              0.0
+            ]
+          ],
+          "dirs": [
+            [
+              0.0,
+              1.0,
+              0.0
+            ],
+            [
+              0.0,
+              1.0,
+              0.0
+            ]
+          ],
+          "radii": [
+            null,
+            null
+          ],
+          "owners": [
+            "chassis-1",
+            "wheel-1/hub-1"
+          ]
+        },
+        {
+          "type": "CONCENTRIC",
+          "etypes": [
+            4,
+            4
+          ],
+          "points": [
+            [
+              0.0,
+              0.1,
+              0.0
+            ],
+            [
+              0.0,
+              0.1,
+              0.0
+            ]
+          ],
+          "dirs": [
+            [
+              0.0,
+              1.0,
+              0.0
+            ],
+            [
+              0.0,
+              1.0,
+              0.0
+            ]
+          ],
+          "radii": [
+            0.004,
+            0.004
+          ],
+          "owners": [
+            "chassis-1",
+            "wheel-1/hub-1"
+          ]
+        },
+        {
+          "type": "COINCIDENT",
+          "etypes": [
+            3,
+            3
+          ],
+          "points": [
+            [
+              0.0,
+              0.1,
+              0.0
+            ],
+            [
+              0.0,
+              0.1,
+              0.0
+            ]
+          ],
+          "dirs": [
+            [
+              0.0,
+              1.0,
+              0.0
+            ],
+            [
+              0.0,
+              1.0,
+              0.0
+            ]
+          ],
+          "radii": [
+            null,
+            null
+          ],
+          "owners": [
+            "chassis-1",
+            "wheel-1/hub-1"
+          ]
+        }
+      ],
+      "force_fixed": false
+    },
+    {
+      "a": "chassis-1",
+      "b": "wheel-2",
+      "types": [
+        "CONCENTRIC",
+        "COINCIDENT",
+        "CONCENTRIC",
+        "COINCIDENT"
+      ],
+      "axis_point": [
+        0.0,
+        -0.1,
+        0.0
+      ],
+      "axis_dir": [
+        0.0,
+        1.0,
+        0.0
+      ],
+      "mates": [
+        {
+          "type": "CONCENTRIC",
+          "etypes": [
+            4,
+            4
+          ],
+          "points": [
+            [
+              0.0,
+              -0.1,
+              0.0
+            ],
+            [
+              0.0,
+              -0.1,
+              0.0
+            ]
+          ],
+          "dirs": [
+            [
+              0.0,
+              1.0,
+              0.0
+            ],
+            [
+              0.0,
+              1.0,
+              0.0
+            ]
+          ],
+          "radii": [
+            0.004,
+            0.004
+          ],
+          "owners": [
+            "chassis-1",
+            "wheel-2/hub-1"
+          ]
+        },
+        {
+          "type": "COINCIDENT",
+          "etypes": [
+            3,
+            3
+          ],
+          "points": [
+            [
+              0.0,
+              -0.1,
+              0.0
+            ],
+            [
+              0.0,
+              -0.1,
+              0.0
+            ]
+          ],
+          "dirs": [
+            [
+              0.0,
+              1.0,
+              0.0
+            ],
+            [
+              0.0,
+              1.0,
+              0.0
+            ]
+          ],
+          "radii": [
+            null,
+            null
+          ],
+          "owners": [
+            "chassis-1",
+            "wheel-2/hub-1"
+          ]
+        },
+        {
+          "type": "CONCENTRIC",
+          "etypes": [
+            4,
+            4
+          ],
+          "points": [
+            [
+              0.0,
+              -0.1,
+              0.0
+            ],
+            [
+              0.0,
+              -0.1,
+              0.0
+            ]
+          ],
+          "dirs": [
+            [
+              0.0,
+              1.0,
+              0.0
+            ],
+            [
+              0.0,
+              1.0,
+              0.0
+            ]
+          ],
+          "radii": [
+            0.004,
+            0.004
+          ],
+          "owners": [
+            "chassis-1",
+            "wheel-2/hub-1"
+          ]
+        },
+        {
+          "type": "COINCIDENT",
+          "etypes": [
+            3,
+            3
+          ],
+          "points": [
+            [
+              0.0,
+              -0.1,
+              0.0
+            ],
+            [
+              0.0,
+              -0.1,
+              0.0
+            ]
+          ],
+          "dirs": [
+            [
+              0.0,
+              1.0,
+              0.0
+            ],
+            [
+              0.0,
+              1.0,
+              0.0
+            ]
+          ],
+          "radii": [
+            null,
+            null
+          ],
+          "owners": [
+            "chassis-1",
+            "wheel-2/hub-1"
+          ]
+        }
+      ],
+      "force_fixed": false
+    }
+  ],
+  "ground": [],
+  "base": null,
+  "assembly_mesh": null,
+  "coordinate_systems": [],
+  "part_coordinate_systems": {},
+  "reference_axes": [],
+  "sw2urdf_marker": null,
+  "sw2urdf_config_xml": null,
+  "sw2urdf_pid_names": {},
+  "subassemblies": {
+    "C:/cad/wheel.SLDASM": {
+      "components": [
+        {
+          "name": "hub-1",
+          "link_name": "hub_1",
+          "part_path": "C:/cad/hub.SLDPRT",
+          "is_subassembly": false,
+          "world": [
+            1.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            1.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            1.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ],
+          "fixed": true,
+          "is_fastener": false,
+          "dof": null,
+          "mesh_file": null,
+          "material": null,
+          "density": null,
+          "appearance": null,
+          "color": null,
+          "sw_mass": 0.05,
+          "sw_com": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "sw_inertia": [
+            0.00001,
+            0.0,
+            0.0,
+            0.00001,
+            0.0,
+            0.00001
+          ],
+          "sw_mass_overridden": false,
+          "mass_inherited_from": null,
+          "mass_target": null,
+          "mass_only": false,
+          "configuration": null
+        },
+        {
+          "name": "tire-1",
+          "link_name": "tire_1",
+          "part_path": "C:/cad/tire.SLDPRT",
+          "is_subassembly": false,
+          "world": [
+            1.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            1.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            1.0,
+            0.005,
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ],
+          "fixed": false,
+          "is_fastener": false,
+          "dof": null,
+          "mesh_file": null,
+          "material": null,
+          "density": null,
+          "appearance": null,
+          "color": null,
+          "sw_mass": 0.05,
+          "sw_com": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "sw_inertia": [
+            0.00001,
+            0.0,
+            0.0,
+            0.00001,
+            0.0,
+            0.00001
+          ],
+          "sw_mass_overridden": false,
+          "mass_inherited_from": null,
+          "mass_target": null,
+          "mass_only": false,
+          "configuration": null
+        }
+      ],
+      "edges": [
+        {
+          "a": "hub-1",
+          "b": "tire-1",
+          "types": [
+            "CONCENTRIC",
+            "CONCENTRIC",
+            "COINCIDENT",
+            "CONCENTRIC",
+            "CONCENTRIC",
+            "COINCIDENT"
+          ],
+          "axis_point": [
+            0.0,
+            0.01,
+            0.005
+          ],
+          "axis_dir": [
+            0.0,
+            0.0,
+            1.0
+          ],
+          "mates": [
+            {
+              "type": "CONCENTRIC",
+              "etypes": [
+                4,
+                4
+              ],
+              "points": [
+                [
+                  0.0,
+                  0.01,
+                  0.005
+                ],
+                [
+                  0.0,
+                  0.01,
+                  0.005
+                ]
+              ],
+              "dirs": [
+                [
+                  0.0,
+                  0.0,
+                  1.0
+                ],
+                [
+                  0.0,
+                  0.0,
+                  1.0
+                ]
+              ],
+              "radii": [
+                0.0015,
+                0.0015
+              ],
+              "owners": [
+                "hub-1",
+                "tire-1"
+              ]
+            },
+            {
+              "type": "CONCENTRIC",
+              "etypes": [
+                4,
+                4
+              ],
+              "points": [
+                [
+                  0.0,
+                  -0.01,
+                  0.005
+                ],
+                [
+                  0.0,
+                  -0.01,
+                  0.005
+                ]
+              ],
+              "dirs": [
+                [
+                  0.0,
+                  0.0,
+                  1.0
+                ],
+                [
+                  0.0,
+                  0.0,
+                  1.0
+                ]
+              ],
+              "radii": [
+                0.0015,
+                0.0015
+              ],
+              "owners": [
+                "hub-1",
+                "tire-1"
+              ]
+            },
+            {
+              "type": "COINCIDENT",
+              "etypes": [
+                3,
+                3
+              ],
+              "points": [
+                [
+                  0.0,
+                  0.0,
+                  0.005
+                ],
+                [
+                  0.0,
+                  0.0,
+                  0.005
+                ]
+              ],
+              "dirs": [
+                [
+                  0.0,
+                  0.0,
+                  1.0
+                ],
+                [
+                  0.0,
+                  0.0,
+                  1.0
+                ]
+              ],
+              "radii": [
+                null,
+                null
+              ],
+              "owners": [
+                "hub-1",
+                "tire-1"
+              ]
+            },
+            {
+              "type": "CONCENTRIC",
+              "etypes": [
+                4,
+                4
+              ],
+              "points": [
+                [
+                  0.0,
+                  0.01,
+                  0.005
+                ],
+                [
+                  0.0,
+                  0.01,
+                  0.005
+                ]
+              ],
+              "dirs": [
+                [
+                  0.0,
+                  0.0,
+                  1.0
+                ],
+                [
+                  0.0,
+                  0.0,
+                  1.0
+                ]
+              ],
+              "radii": [
+                0.0015,
+                0.0015
+              ],
+              "owners": [
+                "hub-1",
+                "tire-1"
+              ]
+            },
+            {
+              "type": "CONCENTRIC",
+              "etypes": [
+                4,
+                4
+              ],
+              "points": [
+                [
+                  0.0,
+                  -0.01,
+                  0.005
+                ],
+                [
+                  0.0,
+                  -0.01,
+                  0.005
+                ]
+              ],
+              "dirs": [
+                [
+                  0.0,
+                  0.0,
+                  1.0
+                ],
+                [
+                  0.0,
+                  0.0,
+                  1.0
+                ]
+              ],
+              "radii": [
+                0.0015,
+                0.0015
+              ],
+              "owners": [
+                "hub-1",
+                "tire-1"
+              ]
+            },
+            {
+              "type": "COINCIDENT",
+              "etypes": [
+                3,
+                3
+              ],
+              "points": [
+                [
+                  0.0,
+                  0.0,
+                  0.005
+                ],
+                [
+                  0.0,
+                  0.0,
+                  0.005
+                ]
+              ],
+              "dirs": [
+                [
+                  0.0,
+                  0.0,
+                  1.0
+                ],
+                [
+                  0.0,
+                  0.0,
+                  1.0
+                ]
+              ],
+              "radii": [
+                null,
+                null
+              ],
+              "owners": [
+                "hub-1",
+                "tire-1"
+              ]
+            }
+          ],
+          "force_fixed": false
+        }
+      ],
+      "ground": [],
+      "coordinate_systems": [],
+      "limit_joints": []
+    }
+  },
+  "deep_worlds": {},
+  "hidden": [],
+  "limit_joints": [],
+  "joints": [],
+  "configuration": null,
+  "configurations": []
+}

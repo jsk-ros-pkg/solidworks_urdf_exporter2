@@ -1,0 +1,336 @@
+"""Whether a build keeps a sub-assembly instance whole or expands it.
+
+A sub-assembly instance becomes one link (kept whole) or one link per part
+(expanded).  The answer depends on the joint config (``expand:`` and
+``no_expand:``, a build variant's per-instance modes), on the links an
+embedded SW2URDF configuration holds, on what the graph holds of the
+instance's file, and, when nothing names the instance, on whether anything
+inside it moves.
+
+:class:`RepresentationPolicy` gives that answer for an
+:class:`~.instance_tree.InstanceNode`, with the rule that decided it, as a
+:class:`Representation`.  The build's expansion, the SW2URDF route and the
+build variants read it, so the same instance gets the same answer and the
+same reason in each.  It only reads the graph.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+
+from .instance_tree import InstanceTree, _field
+
+# the rule that decided a representation (Representation.reason)
+FRAME_ONLY = "frame_only"
+NO_EXPAND = "no_expand"
+HELD = "held"
+NO_INTERNALS = "no_internals"
+NO_LOADED_PARTS = "no_loaded_parts"
+EXPAND = "expand"
+MOVES = "moves"
+RIGID = "rigid"
+REASONS = (FRAME_ONLY, NO_EXPAND, HELD, NO_INTERNALS, NO_LOADED_PARTS,
+           EXPAND, MOVES, RIGID)
+
+# the modes a build variant gives an instance (variant.MODES)
+MODE_AUTO = "auto"
+MODE_EXPAND = "expand"
+MODE_NO_EXPAND = "no_expand"
+
+
+def _mate_rules(config):
+    """The joint config's rules for what moves inside an instance.
+
+    Parameters
+    ----------
+    config : dict or None
+        The joint config.
+
+    Returns
+    -------
+    dict
+        ``min_radius``, ``use_limit_joints`` and ``fasteners`` for
+        :class:`RepresentationPolicy`.
+    """
+    config = config if isinstance(config, Mapping) else {}
+    return {"min_radius": config.get("strict_min_radius"),
+            "use_limit_joints": config.get("use_limit_joints", True),
+            "fasteners": (config.get("fastener"), config.get("not_fastener"))}
+
+
+@dataclass(frozen=True)
+class Representation:
+    """How a build represents one sub-assembly instance.
+
+    Attributes
+    ----------
+    expand : bool
+        True: one link per part.  False: the instance is one link.
+    reason : str
+        The rule that decided, one of :data:`REASONS`:
+
+        - ``frame_only``: the instance is a frame-only link (a hidden
+          instance kept as a joint anchor);
+        - ``no_expand``: the config keeps it whole;
+        - ``held``: an embedded SW2URDF configuration holds it as a link of
+          its own, and no ``expand:`` names it;
+        - ``no_internals``: the graph has no sub-graph for its file;
+        - ``no_loaded_parts``: every part of it is suppressed or missing;
+        - ``expand``: the config expands it;
+        - ``moves``: nothing names it and a mate inside it moves;
+        - ``rigid``: nothing names it and nothing inside it moves.
+    """
+
+    expand: bool
+    reason: str
+
+    @property
+    def whole(self):
+        """bool : The instance is one link."""
+        return not self.expand
+
+
+@dataclass(eq=False)
+class RepresentationPolicy:
+    """The rules that keep a sub-assembly instance whole or expand it.
+
+    The rules are tried in this order, and the first that applies decides:
+
+    1. a frame-only instance is kept whole;
+    2. an instance ``no_expand`` names, or whose mode is ``no_expand``, is
+       kept whole;
+    3. an instance ``hold`` lists is kept whole unless ``expand`` names it;
+    4. an instance whose file has no sub-graph is kept whole;
+    5. an instance whose parts are all hidden is kept whole;
+    6. an instance ``expand`` names, or whose mode is ``expand``, is
+       expanded;
+    7. otherwise the instance is expanded when a mate inside it moves
+       (:meth:`moves_inside`), and kept whole when none does.
+
+    Parameters
+    ----------
+    graph : GraphState
+        The extracted graph.
+    expand, no_expand : sequence of str
+        Case-insensitive substrings of an instance's full nested path: the
+        joint config's ``expand:`` / ``no_expand:``.
+    hold : iterable of str
+        Exact instance names (case-insensitive) kept whole unless
+        ``expand`` names them: the links of an embedded SW2URDF
+        configuration.
+    min_radius : float or None
+        The joint config's ``strict_min_radius:`` (see
+        :func:`~.mate_relation.strict_min_radius`).
+    use_limit_joints : bool
+        A limit mate inside an instance counts as a moving mate.
+    fasteners : tuple or None
+        The ``(fastener, not_fastener)`` rule (None: off).  It decides which
+        small bosses inside an instance count as bearings.
+    tree : InstanceTree, optional
+        The graph's instance tree; built when not given.
+    modes : Mapping of str to str
+        A build variant's mode per instance (exact full nested path):
+        ``auto``, ``expand`` or ``no_expand``.
+    default : str
+        The mode of an instance ``modes`` does not list.
+    """
+
+    graph: object
+    expand: tuple = ()
+    no_expand: tuple = ()
+    hold: frozenset = frozenset()
+    min_radius: float | None = None
+    use_limit_joints: bool = True
+    fasteners: tuple | None = (None, None)
+    tree: InstanceTree | None = None
+    modes: Mapping = field(default_factory=dict)
+    default: str = MODE_AUTO
+    _movable: dict = field(default_factory=dict, repr=False)
+    _turning: dict | None = field(default=None, repr=False)
+
+    def __post_init__(self):
+        self.expand = tuple(str(s).lower() for s in self.expand or ())
+        self.no_expand = tuple(str(s).lower() for s in self.no_expand or ())
+        self.hold = frozenset(str(s).lower() for s in self.hold or ())
+        if self.tree is None:
+            self.tree = InstanceTree(self.graph)
+        self._subs = _field(self.graph, "subassemblies", {})
+        self._hidden = set(_field(self.graph, "hidden", ()))
+
+    @classmethod
+    def from_config(cls, graph, config, hold=None, tree=None):
+        """The policy a build with joint config ``config`` follows.
+
+        Parameters
+        ----------
+        graph : GraphState
+            The extracted graph.
+        config : dict or None
+            The joint config: its ``expand:``, ``no_expand:``,
+            ``strict_min_radius:``, ``use_limit_joints:``, ``fastener:`` and
+            ``not_fastener:``.
+        hold : iterable of str, optional
+            As for the class.
+        tree : InstanceTree, optional
+            As for the class.
+
+        Returns
+        -------
+        RepresentationPolicy
+        """
+        config = config if isinstance(config, Mapping) else {}
+        return cls(graph, expand=config.get("expand") or (),
+                   no_expand=config.get("no_expand") or (), hold=hold or (),
+                   tree=tree, **_mate_rules(config))
+
+    @classmethod
+    def for_variant(cls, graph, config, modes, default, tree=None):
+        """The policy a build variant follows.
+
+        A variant names its instances by mode, so the joint config's
+        ``expand:`` / ``no_expand:`` lists do not apply; what moves inside an
+        instance is judged by the config's rules, as in the normal build.
+
+        Parameters
+        ----------
+        graph : GraphState
+            The extracted graph.
+        config : dict or None
+            The joint config: its ``strict_min_radius:``,
+            ``use_limit_joints:``, ``fastener:`` and ``not_fastener:``.
+        modes : Mapping of str to str
+            The variant's mode per instance.
+        default : str
+            The variant's mode of the instances it does not list.
+        tree : InstanceTree, optional
+            As for the class.
+
+        Returns
+        -------
+        RepresentationPolicy
+        """
+        return cls(graph, tree=tree, modes=dict(modes or {}),
+                   default=default, **_mate_rules(config))
+
+    def mode(self, path):
+        """str : The variant mode of the instance at ``path``."""
+        return self.modes.get(path) or self.default
+
+    @property
+    def turning(self):
+        """dict : :func:`~.model.observed_turning_pairs` of the graph, read
+        once."""
+        if self._turning is None:
+            from .model import observed_turning_pairs
+
+            self._turning = observed_turning_pairs(self.graph, self.fasteners)
+        return self._turning
+
+    def node(self, path):
+        """The instance-tree node at ``path``.
+
+        Raises
+        ------
+        RuntimeError
+            When the tree has no node at ``path``.
+        """
+        node = self.tree.find(path)
+        if node is None:
+            raise RuntimeError(
+                f"sub-assembly instance {path!r} is not in the graph's "
+                "instance tree")
+        return node
+
+    def names_expand(self, path):
+        """bool : ``expand`` names the instance at ``path``, or its mode is
+        ``expand``."""
+        low = path.lower()
+        return (any(s in low for s in self.expand)
+                or self.mode(path) == MODE_EXPAND)
+
+    def names_no_expand(self, path):
+        """bool : ``no_expand`` names the instance at ``path``, or its mode
+        is ``no_expand``."""
+        low = path.lower()
+        return (any(s in low for s in self.no_expand)
+                or self.mode(path) == MODE_NO_EXPAND)
+
+    def holds(self, path):
+        """bool : ``hold`` keeps the instance at ``path`` whole."""
+        return path.lower() in self.hold and not self.names_expand(path)
+
+    def subgraph(self, node):
+        """The sub-graph of ``node``'s file, or None when the graph has
+        none."""
+        part_path = node.part_path
+        return self._subs.get(part_path) if part_path else None
+
+    def loaded_parts(self, node):
+        """bool : Some part of ``node``'s sub-graph is neither suppressed
+        nor missing (not listed in the graph's ``hidden``)."""
+        sub = self.subgraph(node)
+        return sub is not None and not all(
+            f"{node.path}/{_field(cs, 'name', '')}" in self._hidden
+            for cs in _field(sub, "components", ()))
+
+    def moves_inside(self, node):
+        """Whether a mate inside ``node``'s file, at any depth, moves.
+
+        The mates are judged as the build judges the mates of an expanded
+        instance (:func:`~.model._subgraph_is_movable`): in strict mode, with
+        this policy's radius cut-off, limit mates and fastener rule.  The
+        answer is kept per file.
+
+        Returns
+        -------
+        bool
+            False when the graph has no sub-graph for the file.
+        """
+        part_path = node.part_path
+        if part_path not in self._movable:
+            sub = self.subgraph(node)
+            if sub is None:
+                self._movable[part_path] = False
+            else:
+                from .model import _subgraph_is_movable
+
+                self._movable[part_path] = _subgraph_is_movable(
+                    sub, self._subs, min_radius=self.min_radius,
+                    use_limit_joints=self.use_limit_joints,
+                    turning=self.turning, part_path=part_path,
+                    fasteners=self.fasteners)
+        return self._movable[part_path]
+
+    def decide(self, node, frame_only=False):
+        """Keep the instance at ``node`` whole, or expand it, and why.
+
+        Parameters
+        ----------
+        node : InstanceNode or str
+            The instance, or its full nested path.
+        frame_only : bool
+            The instance is a frame-only link (a hidden instance the build
+            keeps as a joint anchor).
+
+        Returns
+        -------
+        Representation
+        """
+        if frame_only:
+            return Representation(False, FRAME_ONLY)
+        if isinstance(node, str):
+            node = self.node(node)
+        if self.names_no_expand(node.path):
+            return Representation(False, NO_EXPAND)
+        if self.holds(node.path):
+            return Representation(False, HELD)
+        if self.subgraph(node) is None:
+            return Representation(False, NO_INTERNALS)
+        if not self.loaded_parts(node):
+            return Representation(False, NO_LOADED_PARTS)
+        if self.names_expand(node.path):
+            return Representation(True, EXPAND)
+        if self.moves_inside(node):
+            return Representation(True, MOVES)
+        return Representation(False, RIGID)
