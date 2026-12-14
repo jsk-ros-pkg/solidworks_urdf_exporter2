@@ -68,7 +68,15 @@ function patchJointTypeLive(j, type) {
   // the range and physics are the build's to decide: until the rebuild
   // answers (takeRebuiltJoint), the panel offers none of them
   j.awaitingFile = true;
-  withJointOpSuppressed(() => j.setJointValue(0));
+  // A follower's pose is driven by its leader even when only its type changed.
+  const leader = j.mimicJoint && viewer.robot.joints[j.mimicJoint];
+  withJointOpSuppressed(() => {
+    if (leader) {
+      j.updateFromMimickedJoint(...leader.jointValue);
+    } else {
+      j.setJointValue(0);
+    }
+  });
 }
 
 // the joint elements the build writes for a joint's type: after a type flip
