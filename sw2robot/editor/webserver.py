@@ -1571,6 +1571,18 @@ def _viewer_colors(pkg_dir, urdf_rel):
 _DEFAULT_SW_DENSITY = 1000.0
 
 
+def _links_without_inertial(pkg_dir, urdf_rel):
+    """Names of the built URDF's links that have no ``<inertial>``."""
+    import xml.etree.ElementTree as ET
+
+    try:
+        root = ET.parse(os.path.join(pkg_dir, urdf_rel)).getroot()
+    except (OSError, ET.ParseError):
+        return []
+    return [link.get("name") for link in root.findall("link")
+            if link.find("inertial") is None]
+
+
 def _default_mass_links(pkg_dir, urdf_rel):
     """Link names whose mass looks like an unreviewed SolidWorks *default*.
 
@@ -1643,10 +1655,15 @@ def _default_mass_links(pkg_dir, urdf_rel):
                            and abs(c.density - _DEFAULT_SW_DENSITY) < 1.0)
         return material_unset or density_default
 
+    # a link without an <inertial> (frame-only) carries no mass to review
+    index = config_link_index(pkg_dir, urdf_rel, gs.components)
+    massless = config_link_keys(
+        index, {"links": _links_without_inertial(pkg_dir, urdf_rel)}, ("links",))
+
     flagged = set()
     for node in InstanceTree(gs).roots:
         c = node.record
-        if _resolved(c):
+        if c.link_name in massless or _resolved(c):
             continue
         if _default_mass(node):
             flagged.add(c.link_name)
