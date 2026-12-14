@@ -62,7 +62,7 @@ from .geometry import matrix_to_xyz_rpy
 from .instance_tree import instanced_file, level_anchors
 from .jointcfg import JOINT_TYPES, LEGACY_VARIANT_KEYS
 from .mass_model import in_frame
-from .model import UNDRIVEN
+from .model import UNDRIVEN, _negated_mimic
 from .name_index import below, rule_matches, within
 from .representation import RepresentationPolicy
 from .rigid_groups import lumped_links, variant_group
@@ -1620,7 +1620,7 @@ def _plan_joints(plan, model, graph, joints):
         F = plan.frames[g]
         out = {"source": name, "type": jtype, "axis": None,
                "lower": None, "upper": None, "effort": None,
-               "velocity": None, "axis_source": None}
+               "velocity": None, "axis_source": None, "reversed": False}
         plan.joints[g] = out
         if jtype not in MOVABLE:
             continue
@@ -1671,6 +1671,7 @@ def _plan_joints(plan, model, graph, joints):
                    and float(direction @ (W[src.child][:3, :3]
                                           @ np.asarray(src.axis, float)))
                    < 0.0)
+        out["reversed"] = flipped
         for key in ("lower", "upper", "effort", "velocity"):
             value = getattr(js, key)
             if value is None and (same or key in ("effort", "velocity")) \
@@ -1697,6 +1698,72 @@ def _plan_joints(plan, model, graph, joints):
 
 
 # --------------------------------------------------------------- model
+# the <mimic> values URDF assumes when the joint config leaves them out
+_URDF_MIMIC_DEFAULTS = {"multiplier": 1.0, "offset": 0.0}
+# the (low, high) pairs of a joint's values in its own coordinate
+_SAFETY_RANGE = ("soft_lower_limit", "soft_upper_limit")
+_CALIBRATION_RANGE = ("falling", "rising")
+
+
+def _turned_range(values, keys):
+    """``values`` for the joint coordinate turned to ``-q``.
+
+    Parameters
+    ----------
+    values : dict or None
+        A joint's ``safety`` or ``calibration``.
+    keys : tuple of str
+        The two of its keys that turn into each other, negated
+        (:data:`_SAFETY_RANGE`, :data:`_CALIBRATION_RANGE`).
+
+    Returns
+    -------
+    dict or None
+        A new dict, its other keys as they were; None stays None.
+    """
+    if not values:
+        return values
+    out = dict(values)
+    a, b = keys
+    for here, other in ((a, b), (b, a)):
+        out.pop(here, None)
+        if values.get(other) is not None:
+            # + 0.0: a zero is written 0, never -0
+            out[here] = -values[other] + 0.0
+    return out
+
+
+def _turned_mimic(mimic, own, master):
+    """A ``<mimic>`` for a follower and master whose coordinates the variant
+    may have turned to ``-q`` (an axis set against the source joint's).
+
+    Parameters
+    ----------
+    mimic : dict
+        The source joint's ``mimic``.
+    own, master : bool
+        Whether the follower's (master's) coordinate is turned.
+
+    Returns
+    -------
+    dict
+        A new dict when anything turned, else ``mimic``.
+    """
+    if not (own or master):
+        return mimic
+    out = {**_URDF_MIMIC_DEFAULTS, **mimic}
+    if own:
+        out = _negated_mimic(out, follower=False)
+    if master:
+        out = _negated_mimic(out, follower=True)
+    # + 0.0: a zero is written 0, never -0
+    for key in _URDF_MIMIC_DEFAULTS:
+        out[key] = out[key] + 0.0
+    if isinstance(out.get("poly"), list):
+        out["poly"] = [c + 0.0 for c in out["poly"]]
+    return out
+
+
 def _carrier(plan, model, g, comp_by_link):
     """The member whose component becomes the variant link."""
     info = plan.groups[g]
@@ -1787,6 +1854,9 @@ def variant_model(model, plan, name=None, joint_names=None):
     lumped = lumped_links(groups, {m: m for m in comp_by_link})
     movable = {plan.boundary[g] for g, j in plan.joints.items()
                if j["type"] in MOVABLE}
+    # the source joints whose coordinate the variant turns to -q
+    turned = {plan.boundary[g] for g, j in plan.joints.items()
+              if j["reversed"]}
     internal = {str(v): str(k) for k, v in (joint_names or {}).items()}
     for src in _tree_order(model, _children_of(model)):
         g = plan.group_of[src.child]
@@ -1802,15 +1872,22 @@ def variant_model(model, plan, name=None, joint_names=None):
             print(f"      variant: {src.name} no longer mimics "
                   f"{mimic.get('joint')!r}, which this variant freezes")
             mimic = None
+        if mimic:
+            mimic = _turned_mimic(mimic, spec["reversed"],
+                                  internal.get(master, master) in turned)
         movable_src = src.jtype in MOVABLE and spec["type"] in MOVABLE
+        safety = src.safety if movable_src else None
+        calibration = src.calibration if movable_src else None
+        if spec["reversed"]:
+            safety = _turned_range(safety, _SAFETY_RANGE)
+            calibration = _turned_range(calibration, _CALIBRATION_RANGE)
         joints.append(replace(
             src, parent=p, child=g, jtype=spec["type"],
             xyz=list(xyz), rpy=list(rpy), axis=spec["axis"],
             lower=spec["lower"], upper=spec["upper"],
             effort=spec["effort"], velocity=spec["velocity"],
             dynamics=src.dynamics if movable_src else None,
-            safety=src.safety if movable_src else None,
-            calibration=src.calibration if movable_src else None,
+            safety=safety, calibration=calibration,
             mimic=mimic, sw_axis_point=None, sw_axis_dir=None))
     ports = []
     for p in model.ports:

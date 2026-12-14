@@ -105,3 +105,56 @@ def test_a_reversed_axis_turns_the_source_limits_around(tmp_path, reference):
     _model, plan = build_variant(graph, config, "modules", model=expanded)
     assert (plan.joints[leg]["lower"], plan.joints[leg]["upper"]) == (-0.5,
                                                                       0.3)
+
+
+SOFT = {"soft_lower_limit": -0.4, "soft_upper_limit": 0.9,
+        "k_position": 100.0, "k_velocity": 10.0}
+CALIBRATION = {"rising": 0.1, "falling": -0.2}
+
+
+@pytest.mark.parametrize("reversed_legs", [(0,), (1,), (0, 1)])
+def test_a_reversed_axis_turns_soft_limits_and_mimics_around(reversed_legs):
+    """A joint whose axis the variant reverses moves as before: its soft
+    limits and calibration turn around like its limits, and a mimic keeps
+    the follower where the normal build puts it."""
+    from sw2robot.exporter.state import GraphState
+    from sw2robot.exporter.variant import build_variant, expanded_model
+
+    graph = GraphState.load(str(FIXTURE))
+    expanded = expanded_model(graph, CONFIG)
+    _model, plan = build_variant(graph, CONFIG, "modules", model=expanded)
+    master, follower = LEGS[0], LEGS[1]
+    by_name = {j.name: j for j in expanded.joints}
+    for leg in (master, follower):
+        source = by_name[plan.promoted[leg]]
+        source.safety, source.calibration = dict(SOFT), dict(CALIBRATION)
+    by_name[plan.promoted[follower]].mimic = {
+        "joint": plan.promoted[master], "multiplier": -1.0, "offset": 0.2}
+    links = {}
+    for i in reversed_legs:
+        leg = LEGS[i]
+        links[leg] = {"joint": {
+            "axis": [-x for x in plan.joints[leg]["axis"]]}}
+    config = {"variants": {"modules": {"links": links}}}
+    model, _plan = build_variant(graph, config, "modules", model=expanded)
+    joints = {j.name: j for j in model.joints}
+    sign = {leg: -1.0 if LEGS.index(leg) in reversed_legs else 1.0
+            for leg in (master, follower)}
+    for leg in (master, follower):
+        joint = joints[plan.promoted[leg]]
+        if sign[leg] < 0:
+            assert joint.safety == {**SOFT, "soft_lower_limit": -0.9,
+                                    "soft_upper_limit": 0.4}
+            assert joint.calibration == {"rising": 0.2, "falling": -0.1}
+        else:
+            assert joint.safety == SOFT
+            assert joint.calibration == CALIBRATION
+    # at one physical pose of the master, the follower is where the normal
+    # build's mimic puts it
+    q_master = 0.3
+    expected = -1.0 * q_master + 0.2
+    mimic = joints[plan.promoted[follower]].mimic
+    assert mimic["joint"] == plan.promoted[master]
+    q_follower = (mimic.get("multiplier", 1.0) * sign[master] * q_master
+                  + mimic.get("offset", 0.0))
+    assert sign[follower] * q_follower == pytest.approx(expected)
