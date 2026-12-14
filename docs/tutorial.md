@@ -276,6 +276,8 @@ python -m sw2robot.exporter.build examples/quadruped \
 The editor's **Export** panel has the same as buttons (**⬇ ROS2 package**,
 **⬇ MuJoCo (MJCF)**).
 
+Use `--share-part-meshes` with `--ros-pkg` or `--ros2` to reuse compatible repeated part meshes. Their URDF origins place each instance. The default still bakes mesh origins to zero.
+
 ### See it in RViz2
 
 The **Export** panel also prints a one-liner under **🚀 build + launch on a

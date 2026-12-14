@@ -1612,6 +1612,8 @@ def test_repeated_cad_part_shares_package_mesh(tmp_path, fmt, fold):
         assert len(refs) == 2
         assert refs[0] == refs[1] and refs[0] in mesh_paths
 
+
+
 @pytest.mark.parametrize("example", ["fingertip", "hook_robot", "jefy", "quadruped"])
 def test_default_package_bytes_match_option_disabled(tmp_path, example):
     from pathlib import Path
