@@ -358,6 +358,10 @@ def _parse_inertial(link_elem, id_map):
     except (TypeError, ValueError):
         _warn("payload inertial has no usable mass value")
         return None
+    if mass == 0.0:
+        # the add-in stores 0 for a link it has no mass for (a frame-only
+        # link, or one it never computed): nothing to carry over
+        return None
     if not (mass > 0.0):
         _warn(f"payload inertial mass {mass!r} is not positive")
         return None
