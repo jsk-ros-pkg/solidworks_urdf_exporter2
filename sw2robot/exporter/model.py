@@ -1588,6 +1588,50 @@ def _instances(graph, tree=None):
     return out, parts
 
 
+def _document_world_posed_by(tree, inst_path, inst_world, owner):
+    """The root pose of a sub-assembly document as its owner part sits.
+
+    A frame drawn in a sub-assembly document on one of its parts belongs to
+    that part.  A flexible instance can pose the part away from where the
+    sub-assembly's own file has it, so the frame follows the part's posed
+    world, not the instance's: the document is placed where the part's
+    posed world puts it, given the part's pose in the file.
+
+    Parameters
+    ----------
+    tree : InstanceTree
+        The graph's instance tree.
+    inst_path : str
+        The sub-assembly instance's full nested path.
+    inst_world : numpy.ndarray
+        4x4 root pose of the instance.
+    owner : str or None
+        The frame's ``owner_component``, a path within the sub-assembly
+        document; None when the frame was built on the document's own
+        origin or planes.
+
+    Returns
+    -------
+    numpy.ndarray
+        4x4 root pose of the document frame: ``inst_world`` when the frame
+        has no owner, or no node of the tree is that owner, else the owner's
+        posed world composed with the inverse of its pose in the file (equal
+        to ``inst_world`` when the part sits at its file pose).
+    """
+    if not owner:
+        return inst_world
+    inst = tree.find(inst_path)
+    node = tree.find(f"{inst_path}/{owner}")
+    if inst is None or node is None:
+        return inst_world
+    in_file = np.eye(4)
+    cur = node
+    while cur is not inst:
+        in_file = cur.local @ in_file
+        cur = cur.parent
+    return node.world @ np.linalg.inv(in_file)
+
+
 def _frame_link_name(cad_name):
     """A URDF link name for a coordinate system named in CAD.
 
@@ -1634,7 +1678,9 @@ def coordinate_system_ports(graph, comps, joints, anchors, base,
       the part gets one, on that instance's link (a part inside a sub-assembly
       kept as one rigid link puts it on that sub-assembly's link);
     * a frame in a SUB-ASSEMBLY document travels with that sub-assembly -- one
-      per instance;
+      per instance -- or, when built on one of its parts (``owner_component``),
+      with that part as the instance poses it (a flexible instance may turn the
+      part away from the sub-assembly file's pose);
     * a frame in the TOP-LEVEL assembly hangs off the component its origin
       selection was built on (``owner_component``), falling back to the base
       link when it was built on the assembly's own origin/planes.
@@ -1702,7 +1748,8 @@ def coordinate_system_ports(graph, comps, joints, anchors, base,
     todo = []
     for cs in getattr(graph, "coordinate_systems", None) or []:
         todo.append((cs.owner_component or base.name, cs, np.eye(4)))
-    sub_instances, nested_parts = _instances(graph)
+    tree = InstanceTree(graph)
+    sub_instances, nested_parts = _instances(graph, tree)
     for path, frames in sorted(
             (getattr(graph, "part_coordinate_systems", None) or {}).items()):
         for c in comps:
@@ -1724,7 +1771,8 @@ def coordinate_system_ports(graph, comps, joints, anchors, base,
             for cs in frames:
                 owner = (f"{inst_name}/{cs.owner_component}"
                          if cs.owner_component else inst_name)
-                todo.append((owner, cs, inst_world))
+                todo.append((owner, cs, _document_world_posed_by(
+                    tree, inst_name, inst_world, cs.owner_component)))
 
     out = []
     skipped = []
