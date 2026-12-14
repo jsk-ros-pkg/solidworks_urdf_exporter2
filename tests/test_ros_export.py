@@ -1568,3 +1568,60 @@ def test_build_ros_description_cancels_during_collision_warm(tmp_path):
     with _pytest.raises(ExportCancelled):
         build_ros_description(pkg_dir, "rw", collision="coacd",
                               should_cancel=lambda: True)
+
+
+@pytest.mark.parametrize("fmt", ["obj", "dae", "stl", "glb"])
+@pytest.mark.parametrize("fold", [False, True])
+def test_repeated_cad_part_shares_package_mesh(tmp_path, fmt, fold):
+    from pathlib import Path
+    from xml.etree import ElementTree as ET
+
+    import trimesh
+
+    from sw2robot.exporter.export import build
+    from sw2robot.exporter.ros_export import build_ros_description
+    from sw2robot.exporter.state import ComponentState, DeclaredJoint, GraphState
+
+    (tmp_path / "meshes").mkdir()
+    mesh_file = "meshes/part.stl"
+    mesh = trimesh.creation.box(extents=[0.1, 0.2, 0.3])
+    mesh.apply_translation([0.04, 0.06, 0.08])
+    mesh.export(tmp_path / mesh_file)
+    components = []
+    for name, angle, x in [("base", 0, 0), ("second", 1, 0.5)]:
+        world = trimesh.transformations.rotation_matrix(angle, [0, 0, 1])
+        world[0, 3] = x
+        components.append(ComponentState(
+            name=name, link_name=name, world=world.ravel().tolist(),
+            mesh_file=mesh_file, part_path="part.sldprt", configuration="Default"))
+    GraphState(robot_name="repeat", source_assembly="repeat.sldasm", base="base",
+               components=components,
+               joints=[DeclaredJoint(parent="base", child="second", type="fixed")],
+               ).save(tmp_path / "graph.json")
+    urdf = Path(build(str(tmp_path)))
+    files = dict(build_ros_description(
+        str(tmp_path), urdf.stem, ctx_fmt=(("visual", fmt), ("collision", "stl")),
+        merge_fixed=fold, share_part_meshes=True))
+    root = ET.fromstring(next(data for name, data in files.items()
+                              if name.endswith(".urdf")))
+    mesh_paths = {name for name in files if "/meshes/" in name and not name.endswith(".mtl")}
+    assert len(mesh_paths) == len({fmt, "stl"}), sorted(mesh_paths)
+    for context in ("visual", "collision"):
+        refs = [el.get("filename").removeprefix("package://")
+                for el in root.findall(f"link/{context}/geometry/mesh")]
+        assert len(refs) == 2
+        assert refs[0] == refs[1] and refs[0] in mesh_paths
+
+@pytest.mark.parametrize("example", ["fingertip", "hook_robot", "jefy", "quadruped"])
+def test_default_package_bytes_match_option_disabled(tmp_path, example):
+    from pathlib import Path
+
+    from sw2robot.exporter.export import build
+    from sw2robot.exporter.ros_export import build_ros_description
+
+    source = tmp_path / example
+    shutil.copytree(Path("examples") / example, source)
+    robot = Path(build(str(source))).stem
+    default = dict(build_ros_description(str(source), robot))
+    disabled = dict(build_ros_description(str(source), robot, share_part_meshes=False))
+    assert default == disabled
