@@ -1571,7 +1571,8 @@ def test_build_ros_description_cancels_during_collision_warm(tmp_path):
 
 
 @pytest.mark.parametrize("fmt", ["stl", "obj", "dae", "glb"])
-def test_combined_link_meshes_on_fingertip(tmp_path, fmt):
+@pytest.mark.parametrize("zero_origins", [False, True])
+def test_combined_link_meshes_on_fingertip(tmp_path, fmt, zero_origins):
     from pathlib import Path
     from xml.etree import ElementTree as ET
 
@@ -1585,7 +1586,7 @@ def test_combined_link_meshes_on_fingertip(tmp_path, fmt):
     shutil.copytree("examples/fingertip", tmp_path / "source")
     source = tmp_path / "source"
     robot = Path(build(str(source))).stem
-    options = dict(merge_fixed=True, ros_version=2, zero_origins=False,
+    options = dict(merge_fixed=True, ros_version=2, zero_origins=zero_origins,
                    ctx_fmt=(("visual", fmt), ("collision", "stl")))
     baseline = dict(build_ros_description(str(source), robot, **options))
     combined = dict(build_ros_description(
@@ -1626,7 +1627,7 @@ def test_combined_link_meshes_on_fingertip(tmp_path, fmt):
 
 
 @pytest.mark.parametrize("example", ["fingertip", "hook_robot", "jefy", "quadruped"])
-def test_default_package_bytes_match_option_disabled(tmp_path, example):
+def test_default_package_bytes_match_combining_disabled(tmp_path, example):
     from pathlib import Path
 
     from sw2robot.exporter.export import build
