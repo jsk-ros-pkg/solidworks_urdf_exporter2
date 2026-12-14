@@ -42,10 +42,20 @@ function jointAxisArray(j) {
 // mutate the live urdf-loader joint so the 3D model + drag behave as the new
 // type, WITHOUT reloading the URDF (topology is identical across a type flip).
 function patchJointTypeLive(j, type) {
+  if (j.jointType !== 'fixed' && j.jointType !== type) {
+    // The type setter zeroes jointValue without resetting the transform.
+    // Restore the old type's zero pose while its motion is still available.
+    const ignoreLimits = j.ignoreLimits;
+    j.ignoreLimits = true;
+    try {
+      withJointOpSuppressed(() => j.setJointValue(0));
+    } finally {
+      j.ignoreLimits = ignoreLimits;
+    }
+  }
   if (type === 'fixed') {
     if (j.jointType !== 'fixed') {
       axisMemory.set(j.name, j.axis.toArray());  // remember for un-fixing later
-      withJointOpSuppressed(() => j.setJointValue(0));   // rest before locking
     }
     j.jointType = 'fixed';
     return;
