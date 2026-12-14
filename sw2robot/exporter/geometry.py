@@ -97,6 +97,13 @@ def urdf_origin_matrix(el, strict=True):
     return M
 
 
+def fmt_joint_num(value):
+    """Write a joint scalar without losing precision on a float round trip."""
+    value = float(value)
+    compact = fmt_urdf_num(value)
+    return compact if float(compact) == value else repr(value)
+
+
 def fmt_urdf_num(v):
     """One float -> URDF attribute text.
 

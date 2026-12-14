@@ -1,7 +1,7 @@
 """Joint limits and physics attributes keep their configured precision.
 
 ``<limit>``, ``<dynamics>``, ``<safety_controller>`` and ``<calibration>``
-use ``fmt_urdf_num`` (``%.10g``) like positions do.
+keep their numeric values through URDF and YAML serialization.
 """
 
 import xml.etree.ElementTree as ET
@@ -140,4 +140,3 @@ def test_editor_joint_overlay_values_round_trip(tmp_path):
     for tag, attrs in expected.items():
         for key, number in attrs.items():
             assert float(frag.find(tag).get(key)) == number, (tag, key)
-

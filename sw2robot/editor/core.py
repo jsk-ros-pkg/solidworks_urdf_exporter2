@@ -27,6 +27,8 @@ import xml.etree.ElementTree as ET
 import zipfile
 from pathlib import Path
 
+from sw2robot.exporter.geometry import fmt_joint_num
+
 from .state import RobotCompilerState
 
 __all__ = [
@@ -824,7 +826,7 @@ def _apply_joint_physics(je, edit) -> None:
         else:
             el.attrib.clear()
         for attr, val in attrs.items():
-            el.set(attr, f"{float(val):.6g}")
+            el.set(attr, fmt_joint_num(val))
 
 
 def build_urdf(state: RobotCompilerState, sanitize: bool = True,
@@ -890,20 +892,20 @@ def build_urdf(state: RobotCompilerState, sanitize: bool = True,
             # continuous joints carry no lower/upper, only effort/velocity
             if je.get("type") != "continuous":
                 if e.lower is not None:
-                    lim.set("lower", f"{e.lower:.6g}")
+                    lim.set("lower", fmt_joint_num(e.lower))
                 if e.upper is not None:
-                    lim.set("upper", f"{e.upper:.6g}")
+                    lim.set("upper", fmt_joint_num(e.upper))
             if e.effort is not None:
-                lim.set("effort", f"{e.effort:.6g}")
+                lim.set("effort", fmt_joint_num(e.effort))
             if e.velocity is not None:
-                lim.set("velocity", f"{e.velocity:.6g}")
+                lim.set("velocity", fmt_joint_num(e.velocity))
         if e.mimic_joint and je.get("type") != "fixed":
             mim = je.find("mimic")
             if mim is None:
                 mim = ET.SubElement(je, "mimic")
             mim.set("joint", e.mimic_joint)
-            mim.set("multiplier", f"{e.mimic_multiplier:g}")
-            mim.set("offset", f"{e.mimic_offset:g}")
+            mim.set("multiplier", fmt_joint_num(e.mimic_multiplier))
+            mim.set("offset", fmt_joint_num(e.mimic_offset))
         # a joint made movable (e.g. fixed -> revolute) must satisfy URDF's
         # requirement of a <limit> for revolute/prismatic; add a placeholder when
         # the type edit didn't supply one (the <axis> was backfilled above), so

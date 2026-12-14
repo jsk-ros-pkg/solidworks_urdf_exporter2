@@ -90,23 +90,24 @@ from __future__ import annotations
 
 import yaml
 
-from .geometry import fmt_urdf_num
+from .geometry import fmt_joint_num
 from .jointref import JointIndex, pair_key, row_id
 
 
-def _yaml_limit(value):
-    """Format a limit with URDF precision and YAML's exponent syntax."""
-    text = fmt_urdf_num(value)
+def _yaml_joint_num(value):
+    """Preserve joint scalars with YAML's exponent syntax."""
+    text = fmt_joint_num(value)
     mantissa, exponent_separator, exponent = text.partition("e")
     if exponent_separator and "." not in mantissa:
         return f"{mantissa}.0e{exponent}"
     return text
 
+
 def _inline_map(d, keys):
     """A YAML flow-mapping ``{k: v, ...}`` for present float keys, or ''."""
     if not isinstance(d, dict):
         return ""
-    parts = [f"{k}: {float(d[k]):g}" for k in keys
+    parts = [f"{k}: {_yaml_joint_num(d[k])}" for k in keys
              if d.get(k) is not None]
     return "{" + ", ".join(parts) + "}" if parts else ""
 
@@ -117,9 +118,9 @@ def _physics_yaml_lines(j):
     eff = getattr(j, "effort", None)
     vel = getattr(j, "velocity", None)
     if eff is not None:
-        lines.append(f"    effort:   {float(eff):g}")
+        lines.append(f"    effort:   {_yaml_joint_num(eff)}")
     if vel is not None:
-        lines.append(f"    velocity: {float(vel):g}")
+        lines.append(f"    velocity: {_yaml_joint_num(vel)}")
     dyn = _inline_map(getattr(j, "dynamics", None), ("damping", "friction"))
     if dyn:
         lines.append(f"    dynamics: {dyn}")
@@ -206,8 +207,8 @@ def write_template(model, path):
         # the default on the next build.  continuous joints have no endpoints.
         if j.jtype in ("revolute", "prismatic") \
                 and j.lower is not None and j.upper is not None:
-            lines.append(f"    lower: {_yaml_limit(j.lower)}")
-            lines.append(f"    upper: {_yaml_limit(j.upper)}")
+            lines.append(f"    lower: {_yaml_joint_num(j.lower)}")
+            lines.append(f"    upper: {_yaml_joint_num(j.upper)}")
         # round-trip an axis the pair's mates do not give back (a slide found
         # by the closed-loop analysis, say): without it the joint reads back
         # with no axis and silently becomes fixed.  Assembly frame, metres.
@@ -226,12 +227,8 @@ def write_template(model, path):
         if m and m.get("joint"):
             lines.append("    mimic:")
             lines.append(f"      joint: {m['joint']}")
-            # ``+ 0.0`` writes a zero as 0 whatever its sign: a mimic of a
-            # row read the other way round is negated, and -0.0 would make
-            # the same coupling print differently from one build to another
-            lines.append("      multiplier: "
-                         f"{float(m.get('multiplier', 1.0)) + 0.0:g}")
-            lines.append(f"      offset: {float(m.get('offset', 0.0)) + 0.0:g}")
+            lines.append(f"      multiplier: {_yaml_joint_num(m.get('multiplier', 1.0))}")
+            lines.append(f"      offset: {_yaml_joint_num(m.get('offset', 0.0))}")
             if m.get("poly"):
                 poly = ", ".join(repr(float(x) + 0.0) for x in m["poly"])
                 lines.append(f"      poly: [{poly}]")
