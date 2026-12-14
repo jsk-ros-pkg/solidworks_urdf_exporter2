@@ -1568,3 +1568,71 @@ def test_build_ros_description_cancels_during_collision_warm(tmp_path):
     with _pytest.raises(ExportCancelled):
         build_ros_description(pkg_dir, "rw", collision="coacd",
                               should_cancel=lambda: True)
+
+
+@pytest.mark.parametrize("fmt", ["stl", "obj", "dae", "glb"])
+def test_combined_link_meshes_on_fingertip(tmp_path, fmt):
+    from pathlib import Path
+    from xml.etree import ElementTree as ET
+
+    import numpy as np
+    import trimesh
+
+    from sw2robot.exporter.export import build
+    from sw2robot.exporter.geometry import urdf_origin_matrix
+    from sw2robot.exporter.ros_export import build_ros_description
+
+    shutil.copytree("examples/fingertip", tmp_path / "source")
+    source = tmp_path / "source"
+    robot = Path(build(str(source))).stem
+    options = dict(merge_fixed=True, ros_version=2, zero_origins=False,
+                   ctx_fmt=(("visual", fmt), ("collision", "stl")))
+    baseline = dict(build_ros_description(str(source), robot, **options))
+    combined = dict(build_ros_description(
+        str(source), robot, **options, combine_link_meshes=True))
+    urdf = next(path for path in baseline if path.endswith(".urdf"))
+    before, after = [ET.fromstring(files[urdf]) for files in (baseline, combined)]
+    assert [link.get("name") for link in before.findall("link")] == [
+        link.get("name") for link in after.findall("link")]
+    assert [ET.tostring(el) for el in before.findall("link/inertial")] == [
+        ET.tostring(el) for el in after.findall("link/inertial")]
+    assert any(len(link.findall("visual")) > 1 for link in before.findall("link"))
+
+    def vertices(files, block):
+        mesh = block.find("geometry/mesh")
+        ref = mesh.get("filename").removeprefix("package://")
+        path = tmp_path / ref
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(files[ref])
+        if ref.endswith(".obj"):
+            path.with_suffix(".mtl").write_bytes(files[ref[:-4] + ".mtl"])
+        loaded = trimesh.load(path, force="mesh")
+        return trimesh.transform_points(
+            loaded.vertices, urdf_origin_matrix(block.find("origin")))
+
+    for old, new in zip(before.findall("link"), after.findall("link")):
+        for context in ("visual", "collision"):
+            parts = old.findall(context)
+            if not parts:
+                assert new.find(context) is None
+                continue
+            block, = new.findall(context)
+            np.testing.assert_allclose(urdf_origin_matrix(block.find("origin")), np.eye(4))
+            union = np.vstack([vertices(baseline, part) for part in parts])
+            actual = vertices(combined, block)
+            np.testing.assert_allclose([actual.min(0), actual.max(0)],
+                                       [union.min(0), union.max(0)], atol=1e-8)
+
+@pytest.mark.parametrize("example", ["fingertip", "hook_robot", "jefy", "quadruped"])
+def test_default_package_bytes_match_option_disabled(tmp_path, example):
+    from pathlib import Path
+
+    from sw2robot.exporter.export import build
+    from sw2robot.exporter.ros_export import build_ros_description
+
+    source = tmp_path / example
+    shutil.copytree(Path("examples") / example, source)
+    robot = Path(build(str(source))).stem
+    default = dict(build_ros_description(str(source), robot))
+    disabled = dict(build_ros_description(str(source), robot, combine_link_meshes=False))
+    assert default == disabled
