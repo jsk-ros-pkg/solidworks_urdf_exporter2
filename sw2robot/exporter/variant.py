@@ -2016,6 +2016,7 @@ def variant_gz_sensors(entries, normal, expanded, plan, model,
     """
     from .linkref import model_index
     from .names import emitted_link_names
+    from .ros_export import move_gz_sensor
 
     if not entries:
         return []
@@ -2058,11 +2059,7 @@ def variant_gz_sensors(entries, normal, expanded, plan, model,
         if kept and not folded:
             out.append(entry)
             continue
-        if not kept:
-            own = entry.get("pose") or [0.0] * 6
-            xyz, rpy = matrix_to_xyz_rpy(T @ _pose_matrix(own[:3], own[3:]))
-            entry["link"] = variant_names[group]
-            entry["pose"] = [float(v) for v in (*xyz, *rpy)]
+        solid = None
         if folded:
             solid = [c.link_name for c in parts if c.mesh_file
                      and not c.frame_only and not c.mass_only]
@@ -2071,8 +2068,7 @@ def variant_gz_sensors(entries, normal, expanded, plan, model,
                     f"gazebo_sensors: contact sensor {entry.get('name')!r} is "
                     f"on {link!r}, which has no collision to report once "
                     f"folded into {group!r}")
-            entry["collisions"] = solid
-        out.append(entry)
+        out.append(move_gz_sensor(entry, variant_names[group], T, solid))
     return out
 
 
