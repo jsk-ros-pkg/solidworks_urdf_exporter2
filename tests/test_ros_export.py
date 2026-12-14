@@ -1568,3 +1568,41 @@ def test_build_ros_description_cancels_during_collision_warm(tmp_path):
     with _pytest.raises(ExportCancelled):
         build_ros_description(pkg_dir, "rw", collision="coacd",
                               should_cancel=lambda: True)
+
+
+def test_ros2_package_xacro_expands_with_cp950(tmp_path, monkeypatch):
+    from xml.etree import ElementTree as ET
+
+    from sw2robot.exporter.ros_export import build_ros_description
+
+    xacro = pytest.importorskip("xacro")
+    substitutions = pytest.importorskip("xacro.substitution_args")
+    pkg_dir = _make_fixed_pkg(tmp_path)
+    source = tmp_path / "urdf" / "rb.urdf"
+    instance = "\u96f6\u4ef6\U0001f600"
+    source.write_text(
+        source.read_text(encoding="utf-8").replace(
+            '<link name="b">', f'<!-- CAD instance {instance} --><link name="b">'
+        ).replace('name="b"', f'name="{instance}"').replace(
+            'link="b"', f'link="{instance}"'
+        ),
+        encoding="utf-8",
+    )
+    files = build_ros_description(
+        pkg_dir, "rb", ros_version=2, urdf_name="rb", zero_origins=False)
+    for name, data in files:
+        if name.endswith(".xacro"):
+            output = tmp_path / name
+            output.parent.mkdir(parents=True, exist_ok=True)
+            output.write_bytes(data)
+
+    # xacro opens entrypoints and includes with the platform default encoding.
+    def open_cp950(filename):
+        return open(filename, encoding="cp950")
+
+    monkeypatch.setattr(xacro, "open", open_cp950, raising=False)
+    package = tmp_path / "rb_description"
+    monkeypatch.setattr(substitutions, "_eval_find", lambda pkg: str(tmp_path / pkg))
+    entry = package / "urdf" / "rb_control.urdf.xacro"
+    robot = ET.fromstring(xacro.process_file(str(entry)).toxml())
+    assert robot.find(f"link[@name='{instance}']") is not None
