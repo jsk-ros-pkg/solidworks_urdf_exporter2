@@ -618,7 +618,7 @@ _ROW_REASONS = {
 }
 
 
-def subassembly_rows(graph, spec, config=None):
+def subassembly_rows(graph, spec, config=None, model=None):
     """Which top-level CAD sub-assemblies the variant collapses, and why.
 
     Returns
@@ -636,6 +636,10 @@ def subassembly_rows(graph, spec, config=None):
     the variant's modes in place of ``expand:`` / ``no_expand:``.  An
     instance the expanded model could not expand (hidden, no parts
     extracted, every part suppressed) is one link whatever its mode.
+
+    With ``model`` (the expanded export model), ``auto`` also keeps whole an
+    instance whose mates look movable but which has no movable joint between
+    its own links there, as in a locked linkage.
     """
     config = config if isinstance(config, dict) else {}
     subs = getattr(graph, "subassemblies", None) or {}
@@ -652,13 +656,22 @@ def subassembly_rows(graph, spec, config=None):
         mode = mode or spec.default
         node = policy.node(c.name)
         rep = policy.decide(node, frame_only=node.hidden)
+        movable = policy.moves_inside(node)
+        collapsed, reason = rep.whole, rep.reason
+        if reason == representation.MOVES and model is not None:
+            members = set(subassembly_member_links(model, c.name))
+            movable = any(
+                j.jtype in MOVABLE and j.parent in members
+                and j.child in members for j in model.joints)
+            if not movable:
+                collapsed, reason = True, representation.RIGID
         out.append({
             "name": c.name, "link_name": c.link_name, "path": c.part_path,
             "children": len(sub.components) if sub else 0,
             "internal_edges": len(sub.edges) if sub else 0,
-            "movable": policy.moves_inside(node), "mode": mode,
-            "mode_source": source, "collapsed": rep.whole,
-            "reason": _ROW_REASONS[rep.reason],
+            "movable": movable, "mode": mode,
+            "mode_source": source, "collapsed": collapsed,
+            "reason": _ROW_REASONS[reason],
         })
     out.sort(key=lambda r: r["name"])
     return out
@@ -1006,7 +1019,7 @@ def plan_variant(model, graph, spec, config=None, normal_model=None):
         ``plan.issues`` so an editor can show them.  Malformed names in the
         settings are issues too.
     """
-    rows = subassembly_rows(graph, spec, config)
+    rows = subassembly_rows(graph, spec, config, model)
     links = [c.link_name for c in model.components]
     comp_by_link = {c.link_name: c for c in model.components}
     group_of = {link: link for link in links}
