@@ -291,12 +291,12 @@ class LinkIndex:
         import contextlib
         import io
 
-        from .model import _collapsed_ref_candidates
+        from .name_index import NameIndex
 
         # its own note on old keys would name the sub-assembly as the
         # answer; here that is not one
         with contextlib.redirect_stdout(io.StringIO()):
-            names = _collapsed_ref_candidates(self.components, ref)
+            names = NameIndex(self.components).collapsed_candidates(ref)
         keys = {self.sw_names.get(str(n)) for n in names} - {None}
         return sorted(keys)
 

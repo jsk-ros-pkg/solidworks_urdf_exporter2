@@ -7372,7 +7372,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 doc = _parse_doc(txt)
                 # the rest of joints.yaml is keyed by the COMPONENT link name;
                 # reverse-map the on-screen (display) name so resolve_ports'
-                # _match_component finds the tip link
+                # LinkIndex finds the tip link
                 comp = package_names(txt, cls.pkg_dir).link_keys.get(link, link)
                 # the build resolves a port's parent among the model's links
                 # before it adds the ports, so a port on another port would

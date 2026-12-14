@@ -20,6 +20,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 
 from .instance_tree import InstanceTree, _field
+from .name_index import rule_matches
 
 # the rule that decided a representation (Representation.reason)
 FRAME_ONLY = "frame_only"
@@ -245,20 +246,19 @@ class RepresentationPolicy:
     def names_expand(self, path):
         """bool : ``expand`` names the instance at ``path``, or its mode is
         ``expand``."""
-        low = path.lower()
-        return (any(s in low for s in self.expand)
+        return (rule_matches("expand", self.expand, path)
                 or self.mode(path) == MODE_EXPAND)
 
     def names_no_expand(self, path):
         """bool : ``no_expand`` names the instance at ``path``, or its mode
         is ``no_expand``."""
-        low = path.lower()
-        return (any(s in low for s in self.no_expand)
+        return (rule_matches("no_expand", self.no_expand, path)
                 or self.mode(path) == MODE_NO_EXPAND)
 
     def holds(self, path):
         """bool : ``hold`` keeps the instance at ``path`` whole."""
-        return path.lower() in self.hold and not self.names_expand(path)
+        return (rule_matches("sw2urdf_hold", self.hold, path)
+                and not self.names_expand(path))
 
     def subgraph(self, node):
         """The sub-graph of ``node``'s file, or None when the graph has

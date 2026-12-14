@@ -61,6 +61,18 @@ from .mate_relation import classify_edge_auto as classify_edge_auto
 from .mate_relation import classify_edge_geo as classify_edge_geo
 from .mate_relation import mate_motion_basis as mate_motion_basis
 from .mate_relation import strict_min_radius as strict_min_radius
+from .name_index import (
+    NameIndex,
+    below,
+    cad_part_names,
+    expanded_link_name,
+    instance_link,
+    names_cad_part,
+    names_expanded,
+    rule_matches,
+    unique_link,
+    within,
+)
 from .representation import NO_LOADED_PARTS, RepresentationPolicy
 from .rigid_groups import (
     expanded_sw2urdf_group,
@@ -1164,156 +1176,6 @@ def _note_legacy_link(comp, old):
         noted.add(old)
 
 
-def _match_component(comps, ref, aliases=None):
-    """Resolve a config reference (link name, exact or substring) to Name2."""
-    for c in comps:
-        if c.link_name == ref or c.name == ref:
-            return c.name
-    if aliases is None:
-        aliases = legacy_link_aliases(comps)
-    if ref in aliases:
-        _note_legacy_link(aliases[ref], ref)
-        return aliases[ref].name
-    for c in comps:
-        if ref in c.link_name or ref in c.name:
-            return c.name
-    return None
-
-
-def _collapsed_ref_candidates(comps, ref):
-    """Preserved sub-assemblies whose expanded child name is referenced.
-
-    ``joints.yaml`` is intentionally authored against the fully-expanded tree.
-    When a later build keeps a CAD sub-assembly collapsed with ``no_expand``,
-    entries such as ``arm-1/plate-1`` or ``arm_1__plate_1`` should still point
-    at the preserved ``arm-1`` component instead of being treated as missing.
-    """
-    raw = str(ref)
-    safe = safe_name(raw)
-    out = []
-    for c in comps:
-        prefs = (
-            c.name + "/",
-            safe_name(c.name) + "/",
-            c.link_name + "__",
-        )
-        if raw.startswith(prefs) or safe.startswith(c.link_name + "__"):
-            out.append(c.name)
-    if not out:
-        for old, comp in legacy_link_aliases(comps).items():
-            if raw.startswith(old + "__"):
-                _note_legacy_link(comp, old)
-                out.append(comp.name)
-    return out
-
-
-def _collapsed_anchor_for(comps, ref):
-    cands = _collapsed_ref_candidates(comps, ref)
-    return sorted(cands, key=lambda c: (-len(c), c))[0] if cands else None
-
-
-def _expanded_members(comps, ref):
-    """Components inside the expanded sub-assembly ``ref`` names.
-
-    A joints.yaml written by a build that kept a sub-assembly whole names it
-    by its link name (``leg_1__foot_1``) or instance path (``leg-1/foot-1``).
-    Once a later build expands that sub-assembly, no component carries the
-    name; its parts are named below it (``leg_1__foot_1__horn_1``).
-
-    Parameters
-    ----------
-    comps : list of Component
-        The model's components.
-    ref : str
-        A joints.yaml link reference.
-
-    Returns
-    -------
-    list of str
-        Name2 of every component below ``ref``, in ``comps`` order; empty when
-        a component matches ``ref`` exactly or nothing sits below it.
-    """
-    raw = str(ref)
-    if any(c.link_name == raw or c.name == raw for c in comps):
-        return []
-    link_prefix = safe_name(raw) + "__"
-    path_prefix = raw + "/"
-    return [c.name for c in comps
-            if c.link_name.startswith(link_prefix)
-            or c.name.startswith(path_prefix)]
-
-
-def _expanded_anchor(comps, ref):
-    """The part an expanded sub-assembly ``ref`` names is fixed by.
-
-    A build that keeps a sub-assembly whole gives its link the sub-assembly's
-    own frame, which is the frame of the child fixed to it (Fix, or mated to
-    its origin).  Once the sub-assembly is expanded, that child is the part
-    the same reference means.
-
-    Parameters
-    ----------
-    comps : list of Component
-        The model's components.
-    ref : str
-        A link reference, such as a joints.yaml ``base:``.
-
-    Returns
-    -------
-    Component or None
-        The member fixed to the sub-assembly's frame (standard hardware
-        last, then by name); None when ``ref`` names no expanded
-        sub-assembly or none of its members is fixed to its frame.
-    """
-    members = _expanded_members(comps, ref)
-    if not members:
-        return None
-    parts = members[0].split("/")
-    inst = None
-    for k in range(len(parts) - 1, 0, -1):
-        prefix = "/".join(parts[:k])
-        if all(m.startswith(prefix + "/") for m in members):
-            inst = prefix
-            break
-    if inst is None:
-        return None
-    member_set = set(members)
-    anchors = [c for c in _frame_anchors(comps).get(inst, ())
-               if c.name in member_set]
-    if not anchors:
-        return None
-    return min(anchors, key=lambda c: (bool(c.is_fastener), c.name))
-
-
-def _frame_anchors(comps):
-    """The components holding each expanded sub-assembly, per instance.
-
-    ``_expand_one`` marks the children :func:`~.instance_tree.level_anchors`
-    names, and carries the mark up through enclosing instances whose own
-    anchor was the expanded one (``frame_anchor_of``).  Callers choose among
-    an instance's anchors in their own way: :func:`_expanded_anchor` takes
-    standard hardware last, then by name; :func:`_lock_mate_less_children`
-    the first in component order outside the island it fixes; the ground
-    handover in ``_expand_one`` takes all of them.
-
-    Parameters
-    ----------
-    comps : list of Component
-        The model's components.
-
-    Returns
-    -------
-    dict
-        Instance path -> list of the Components fixed to its frame, in
-        ``comps`` order.
-    """
-    out = {}
-    for c in comps:
-        for inst in c.frame_anchor_of:
-            out.setdefault(inst, []).append(c)
-    return out
-
-
 # How many part names a binding error lists before it only counts the rest.
 _LISTED_CANDIDATES = 8
 
@@ -1345,7 +1207,7 @@ def _bind_expanded(comps, members, others, adjacency, movable, ref,
       mated part, and keeps the axis of all the mates.
     - A fixed row with no mate at all (the kept-whole build fixed a part
       with no mates where it stands) binds to the part holding the
-      sub-assembly's frame (:func:`_expanded_anchor`), which is where the
+      sub-assembly's frame (:meth:`~.name_index.NameIndex.expanded_anchor`), which is where the
       kept-whole link's frame was.
 
     Parameters
@@ -1400,7 +1262,7 @@ def _bind_expanded(comps, members, others, adjacency, movable, ref,
         axis = mate_relation({"types": [g["type"] for g in together],
                               "axis": None, "mates": together}).free_axis
         if axis is not None:
-            anchor = _expanded_anchor(comps, ref)
+            anchor = NameIndex(comps).expanded_anchor(ref)
             held = anchor.name if anchor is not None else None
             hits = [held] if held in mated else mated[:1]
             _report.note(
@@ -1412,7 +1274,7 @@ def _bind_expanded(comps, members, others, adjacency, movable, ref,
                 "another")
             return hits[0], axis
     if not hits and not movable:
-        anchor = _expanded_anchor(comps, ref)
+        anchor = NameIndex(comps).expanded_anchor(ref)
         if anchor is not None and anchor.name in members:
             _report.note(
                 "inferred",
@@ -1441,43 +1303,6 @@ def _bind_expanded(comps, members, others, adjacency, movable, ref,
               f"({', '.join(hits)}); using '{hits[0]}' -- name the part "
               "in joints.yaml to choose another")
     return hits[0], None
-
-
-def _instance_link(comp, ref):
-    """The link name of the expanded sub-assembly ``ref`` names, kept whole.
-
-    Parameters
-    ----------
-    comp : Component or None
-        The part of that sub-assembly a row end was bound to
-        (:func:`_bind_expanded`).
-    ref : str
-        The row end: the sub-assembly's instance path or its link name.
-
-    Returns
-    -------
-    str or None
-        The link name the instance had before it was expanded
-        (``Component.instance_links``); None when ``comp`` is None or sits
-        in no expanded instance ``ref`` names.
-    """
-    if comp is None:
-        return None
-    raw = str(ref)
-    safe = safe_name(raw)
-    for path, link in comp.instance_links.items():
-        if raw in (path, link) or safe == link:
-            return link
-    return None
-
-
-def _resolve_row_end(comps, ref, aliases):
-    """``(Name2 candidates, expanded)`` for one end of a joint row."""
-    members = _expanded_members(comps, ref)
-    if members:
-        return members, True
-    name = _match_component(comps, ref, aliases) or _collapsed_anchor_for(comps, ref)
-    return ([name] if name else []), False
 
 
 def _num(v):
@@ -1549,7 +1374,7 @@ def resolve_directed(comps, joints_cfg, adjacency=None, row_index=None,
     tags each edge with the row it came from (``"row"``), so a built joint
     can be traced back to the row that made it.
 
-    ``cad_names`` (:func:`cad_part_names`) makes a row naming no part of the
+    ``cad_names`` (:func:`~.name_index.cad_part_names`) makes a row naming no part of the
     CAD graph at all (a misspelt or stale name) a ``ConfigError``.  A row
     naming a part of the graph that this model does not hold (excluded,
     dropped by a variant) is skipped either way: that part's joints are
@@ -1559,10 +1384,11 @@ def resolve_directed(comps, joints_cfg, adjacency=None, row_index=None,
     :class:`~.jointref.JointIdentity`): the row's ``name:``, else its ends
     as the links they resolve to, in the row's direction.  An end naming
     an expanded sub-assembly counts as the link that sub-assembly has when
-    it is kept whole (:func:`_instance_link`), not as the part it binds
+    it is kept whole (:func:`~.name_index.instance_link`), not as the part it binds
     to: the joint has one id whether the build expands it or not."""
     out = []
-    aliases = legacy_link_aliases(comps) if joints_cfg else {}
+    index = NameIndex(comps,
+                      legacy_link_aliases(comps) if joints_cfg else {})
     by_name = {c.name: c for c in comps}
     for j in joints_cfg or []:
         if "parent" in j and "child" in j:
@@ -1571,8 +1397,8 @@ def resolve_directed(comps, joints_cfg, adjacency=None, row_index=None,
             pa, ca = j["between"][0], j["between"][1]
         else:
             continue
-        np_ = _match_component(comps, pa, aliases) or _collapsed_anchor_for(comps, pa)
-        nc = _match_component(comps, ca, aliases) or _collapsed_anchor_for(comps, ca)
+        np_ = index.match_part(pa) or index.collapsed_anchor(pa)
+        nc = index.match_part(ca) or index.collapsed_anchor(ca)
         # an end bound to a part of an expanded sub-assembly keeps the link
         # name the sub-assembly has kept whole, so the joint keeps its id
         p_link = c_link = None
@@ -1582,13 +1408,13 @@ def resolve_directed(comps, joints_cfg, adjacency=None, row_index=None,
             # with an axis
             movable = (j.get("type", "fixed") in _MOVABLE_TYPES
                        and j.get("axis_dir") is None)
-            p_cands, p_exp = _resolve_row_end(comps, pa, aliases)
-            c_cands, c_exp = _resolve_row_end(comps, ca, aliases)
+            p_cands, p_exp = index.row_end(pa)
+            c_cands, c_exp = index.row_end(ca)
             if p_exp:
                 bound, p_axis = _bind_expanded(comps, p_cands, c_cands,
                                                adjacency, movable, pa, ca)
                 np_ = bound or np_
-                p_link = _instance_link(by_name.get(bound), pa)
+                p_link = instance_link(by_name.get(bound), pa)
                 if p_axis is None:
                     # a joint found only from all the parts' mates binds
                     # the other end against all of them too
@@ -1597,13 +1423,13 @@ def resolve_directed(comps, joints_cfg, adjacency=None, row_index=None,
                 bound, c_axis = _bind_expanded(comps, c_cands, p_cands,
                                                adjacency, movable, ca, pa)
                 nc = bound or nc
-                c_link = _instance_link(by_name.get(bound), ca)
+                c_link = instance_link(by_name.get(bound), ca)
         if np_ and nc and np_ == nc:
             continue
         if not (np_ and nc):
             unknown = [r for r, n in ((pa, np_), (ca, nc))
                        if not n and cad_names is not None
-                       and not _names_cad_part(r, cad_names)]
+                       and not names_cad_part(r, cad_names)]
             if unknown:
                 raise _config_error(
                     f"joint config row '{pa}->{ca}' names "
@@ -1630,23 +1456,6 @@ def resolve_directed(comps, joints_cfg, adjacency=None, row_index=None,
     return out
 
 
-def _substring_links(comps, ref):
-    """The link names of ``comps`` whose link name or SolidWorks name
-    contains ``ref`` (the old port-parent rule).
-
-    Parameters
-    ----------
-    comps : list of Component
-    ref : str
-
-    Returns
-    -------
-    list of str
-    """
-    return [c.link_name for c in comps
-            if ref in c.link_name or ref in str(c.name)]
-
-
 def resolve_ports(comps, ports_cfg, index=None, deferred=None,
                   positions=None, cad_names=None):
     """Config ``ports`` -> ``list[Port]`` (robot-compiler output connectors).
@@ -1661,7 +1470,7 @@ def resolve_ports(comps, ports_cfg, index=None, deferred=None,
     A ``parent`` naming no link at all, but contained in a link's name, is
     still accepted for now -- the old rule -- with a warning naming the link
     to write instead.  One naming several links, or none, is a
-    ``ConfigError``; with ``cad_names`` (:func:`cad_part_names`), one naming
+    ``ConfigError``; with ``cad_names`` (:func:`~.name_index.cad_part_names`), one naming
     a part of the CAD graph this model does not hold (excluded) is skipped.
 
     Parameters
@@ -1705,7 +1514,7 @@ def resolve_ports(comps, ports_cfg, index=None, deferred=None,
                 if match.note:
                     print(f"note: ports: {match.note}")
             elif match.how == "none":
-                hits = _substring_links(comps, str(ref))
+                hits = NameIndex(comps).substring_links(str(ref))
                 unknown = not hits
                 if hits:
                     parent_link = hits[0]
@@ -1725,7 +1534,7 @@ def resolve_ports(comps, ports_cfg, index=None, deferred=None,
         if parent_link is None:
             if (ref and why == "names no link of the model"
                     and cad_names is not None
-                    and _names_cad_part(ref, cad_names)):
+                    and names_cad_part(ref, cad_names)):
                 print(f"      ports: parent '{ref}' is not in this model; "
                       "port skipped")
                 continue
@@ -1883,7 +1692,7 @@ def coordinate_system_ports(graph, comps, joints, anchors, base,
             name = "/".join(steps[:k])
             if name in by_name:
                 return name
-            kids = [c.name for c in comps if c.name.startswith(name + "/")]
+            kids = [c.name for c in comps if below(c.name, name)]
             if kids:
                 return min(kids, key=lambda n: (
                     depth.get(by_name[n].link_name, 10 ** 6), n))
@@ -2052,7 +1861,7 @@ def extract_components(doc, exclude=None, progress=None,
             print(f"      skip component: name={name!r} "
                   f"suppression={state} (0=suppressed)")
             continue
-        if any(e in name.lower() for e in exclude):
+        if rule_matches("exclude", exclude, name):
             n_excluded += 1
             continue
         path = safe_prop(ct, "GetPathName")
@@ -2621,34 +2430,14 @@ def choose_base(comps, ground, base_hint=None, adjacency=None,
     part is left: a screw mated into many parts is a hub of the mate graph,
     but the robot is not built from it.
 
-    ``cad_names`` (:func:`cad_part_names`) lets a ``base_hint`` naming a part
+    ``cad_names`` (:func:`~.name_index.cad_part_names`) lets a ``base_hint`` naming a part
     of the assembly that ``comps`` does not hold (excluded) say so when it
     stops the build."""
     if base_hint:
-        h = base_hint.lower()
-        for c in comps:        # exact match wins (UI sends full link names)
-            if h == c.name.lower() or h == c.link_name.lower():
-                return c
-        # an old ASCII-only key of a non-ASCII part, before any substring match
-        aliases = legacy_link_aliases(comps)
-        if base_hint in aliases:
-            _note_legacy_link(aliases[base_hint], base_hint)
-            return aliases[base_hint]
-        # a sub-assembly the normal build keeps whole, expanded here (a build
-        # variant's source model): root at the part it is fixed by, so the
-        # root frame is the normal build's -- not its first part by name
-        anchor = _expanded_anchor(comps, base_hint)
-        if anchor is not None:
-            return anchor
-        for c in comps:
-            if h in c.name.lower() or h in c.link_name.lower():
-                return c
-        collapsed = _collapsed_anchor_for(comps, base_hint)
-        if collapsed:
-            for c in comps:
-                if c.name == collapsed:
-                    return c
-        if cad_names and _names_cad_part(base_hint, cad_names):
+        found = NameIndex(comps).base(base_hint)
+        if found is not None:
+            return found
+        if cad_names and names_cad_part(base_hint, cad_names):
             raise _config_error(
                 f"base '{base_hint}' names a part this build excludes -- "
                 "the robot cannot be rooted at it; choose another base in "
@@ -2734,34 +2523,23 @@ def _attach_limit_joint(adjacency, a, b, jtype, ax_pt, ax_dir, lower, upper):
     return rec
 
 
-def _limit_side(names, top, owner):
-    """The component a limit mate's side lands on once sub-assemblies are
-    expanded: ``top`` while it still exists, else the deepest expanded
-    component the side's ``owner`` (full Name2) lies in.  None when ``top``
-    was expanded and no owner was recorded (an older extract)."""
-    if top in names:
-        return top
-    if not owner:
-        return None
-    hits = [n for n in names if owner == n or owner.startswith(n + "/")]
-    return max(hits, key=len) if hits else None
-
-
 def _attach_limit_joints(comps, adjacency, specs):
     """Attach limit-mate ``specs`` (see :func:`from_graph`) to the edges
     between the components they land on, AFTER every expansion: a side whose
     instance was expanded moves to the child that owns its mated face.
     Returns how many were attached; a mate that cannot be placed is reported,
     never dropped silently."""
-    names = {c.name for c in comps}
+    index = NameIndex(comps)
+    names = index.names
     n = 0
     for s in specs:
-        a = _limit_side(names, s["a"], s.get("a_owner"))
-        b = _limit_side(names, s["b"], s.get("b_owner"))
+        # a side lands on its component while the build still has it, else
+        # on the deepest component its owner (full Name2) lies in
+        a = index.holder(s.get("a_owner"), top=s["a"])
+        b = index.holder(s.get("b_owner"), top=s["b"])
         if a is None or b is None or a == b:
             gone = [x for x, got in ((s["a"], a), (s["b"], b)) if got is None]
-            if gone and all(any(x == m or m.startswith(x + "/")
-                                for m in names) for x in gone):
+            if gone and all(any(within(m, x) for m in names) for x in gone):
                 _report.note("cad", f"limit mate {s['a']!r} <-> {s['b']!r} not "
                       f"applied: {', '.join(map(repr, gone))} was expanded "
                       f"and this graph.json does not record which part the "
@@ -3415,17 +3193,14 @@ def apply_reference_axis_overrides(comps, adjacency, reference_axes,
     axes = list(reference_axes or [])
     if not axes:
         return 0
-    alias = {}
-    for c in comps:
-        alias[c.name] = c.name
-        alias[c.link_name] = c.name
+    index = NameIndex(comps)
 
     applied, notes = 0, []
     for entry in (assignments or []):
         entry = entry or {}
         name = str(entry.get("axis") or "").strip()
-        pa = alias.get(str(entry.get("parent") or "").strip())
-        ch = alias.get(str(entry.get("child") or "").strip())
+        pa = index.pair_end(str(entry.get("parent") or "").strip())
+        ch = index.pair_end(str(entry.get("child") or "").strip())
         if not name or pa is None or ch is None:
             notes.append(f"axis_joints entry {entry!r} names an unknown "
                          "axis/parent/child")
@@ -4633,53 +4408,6 @@ def _config_parent_map(comps, adjacency, base, directed):
     return _config_tree(comps, adjacency, base, directed, chain or ())
 
 
-def cad_part_names(graph):
-    """Every name a joint config may use for a part of ``graph``: the
-    component names at every depth and their URDF link-name forms,
-    lower-cased.
-
-    A part inside a sub-assembly is also named as an expanded build names
-    it, through every instance it sits in: ``<instance>/<part>`` and the
-    link name ``<instance link>__<part link>``.  A joint config written by a
-    build that expanded the sub-assembly uses those names, and a build that
-    keeps it whole must still know them as parts of the assembly.
-    """
-    names = set()
-    subs = getattr(graph, "subassemblies", None) or {}
-    for c in graph.components or []:
-        names.update((c.name, getattr(c, "link_name", "") or ""))
-    for sub in subs.values():
-        for c in sub.components or []:
-            names.update((c.name, getattr(c, "link_name", "") or ""))
-
-    # every path the build could expand, hidden ones too: a row may name
-    # a part the build keeps as a hidden anchor.  The link form falls back
-    # to Name2 where a record has no link name.
-    link_of = {}
-    for node in InstanceTree(graph, descend_unflagged=True):
-        own = getattr(node.record, "link_name", "") or node.name
-        if node.parent is None:
-            link_of[node] = own
-            continue
-        link_of[node] = safe_name(f"{link_of[node.parent]}__{own}")
-        names.update((node.path, link_of[node]))
-    names.update(getattr(graph, "deep_worlds", None) or {})
-    names.update(getattr(graph, "hidden", None) or [])
-    out = set()
-    for n in names:
-        if n:
-            out.update((str(n).lower(), safe_name(n).lower()))
-    return out
-
-
-def _names_cad_part(ref, cad_names):
-    """Whether config reference ``ref`` names a part in ``cad_names``, by the
-    rule rows resolve by (exact, then a part of the name)."""
-    r = str(ref).lower()
-    rs = safe_name(ref).lower()
-    return any(r in n or rs in n for n in cad_names)
-
-
 # the per-link sections of the joint config that change the built links
 LINK_SECTIONS = ("densities", "masses", "mass_only", "frame_only", "colors",
                  "materials", "collision")
@@ -4728,8 +4456,8 @@ def check_link_refs(config, index, cad_names, not_generated=()):
             continue
         for ref in refs:
             if (index.match(ref).how == "none"
-                    and not _names_cad_part(ref, cad_names)
-                    and not _names_expanded(ref, index)):
+                    and not names_cad_part(ref, cad_names)
+                    and not names_expanded(ref, index.entries)):
                 bad.append(f"{section}: '{ref}' names no link and no part of "
                            "the assembly -- fix or remove the entry")
     if bad:
@@ -4756,8 +4484,8 @@ def _names_part_pair(ref, cad_names):
     bool
     """
     def names_end(end):
-        return bool(end) and (_names_cad_part(end, cad_names)
-                              or _names_cad_part(end.split("__")[-1],
+        return bool(end) and (names_cad_part(end, cad_names)
+                              or names_cad_part(end.split("__")[-1],
                                                  cad_names))
 
     ref = str(ref)
@@ -4830,23 +4558,6 @@ def check_joint_refs(config, model_index, cad_names):
                            "mimic's `joint:`")
     if bad:
         raise _config_error("; ".join(bad))
-
-
-def _names_expanded(ref, index):
-    """Whether ``ref`` is the key of a sub-assembly this build expands:
-    the ``__``-joined prefix of its parts' link keys.
-
-    Parameters
-    ----------
-    ref : str
-    index : LinkIndex
-
-    Returns
-    -------
-    bool
-    """
-    prefixes = {str(ref) + "__", safe_name(ref) + "__"}
-    return any(key.startswith(p) for key in index.entries for p in prefixes)
 
 
 def _config_error(message):
@@ -6454,9 +6165,9 @@ def _excluded(name, link_name, exclude):
     link name (``vial_phi30_all_SLDPRT_2__vial_phi30_1``) -- and the two differ
     by '.'/'/'/'-' vs '_', so matching only the component name silently missed
     links whose Delete fell back to the link name."""
-    n = (name or "").lower()
-    ln = (link_name or "").lower()
-    return any(e in n or (ln and e in ln) for e in exclude)
+    return (rule_matches("exclude", exclude, name or "")
+            or (bool(link_name)
+                and rule_matches("exclude", exclude, link_name)))
 
 
 def _sw2urdf_sanitized_link_names(swcfg, graph_components=None):
@@ -7108,7 +6819,7 @@ def _lock_mate_less_children(comps, adjacency, ground):
             nbrs[a].add(b)
             nbrs[b].add(a)
     anchor_of = {inst: [c.name for c in held]
-                 for inst, held in _frame_anchors(comps).items()}
+                 for inst, held in NameIndex(comps).frame_anchors().items()}
     islands, island_of = [], {}
     for n in names:
         if n in island_of:
@@ -7138,7 +6849,7 @@ def _lock_mate_less_children(comps, adjacency, ground):
         if any("/" not in m or m in ground for m in island):
             continue
         prefix = min((m.rsplit("/", 1)[0] for m in island), key=len)
-        while prefix and not all(m.startswith(prefix + "/") for m in island):
+        while prefix and not all(below(m, prefix) for m in island):
             prefix = up(prefix)
         anchor = None
         while prefix:
@@ -7605,12 +7316,8 @@ weld_fasteners
         if cs.name in view.hidden and cs.name not in supports:
             dropped.append(cs)
             continue
-        ln = safe_name(f"{inst.link_name}__{cs.link_name}")
-        base, i = ln, 1
-        while ln in used_links:
-            i += 1
-            ln = f"{base}_{i}"
-        used_links.add(ln)
+        ln = unique_link(expanded_link_name(inst.link_name, cs.link_name),
+                         used_links)
         local = cs.world_matrix()
         # a FLEXIBLE sub-assembly poses its internals differently per
         # instance: prefer the actual as-posed world captured from the root
@@ -8374,25 +8081,39 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
     if config and config.get("force_fixed"):
         # weld these edges and REBUILD the auto tree around them (editing a
         # type in the joints list keeps the old tree shape; this re-routes)
-        alias = {}
-        for c in comps:
-            alias[c.name] = c.name
-            alias[c.link_name] = c.name
+        index = NameIndex(comps)
         cad_names = cad_part_names(graph)
         for pair in config["force_fixed"]:
-            a, b = alias.get(str(pair[0])), alias.get(str(pair[1]))
+            a, b = index.pair_end(str(pair[0])), index.pair_end(str(pair[1]))
+            if a is not None and a == b and any(
+                    index.pair_end(str(end), holder=False) != a
+                    for end in pair):
+                # both ends are parts of one sub-assembly kept whole: the
+                # weld holds inside one link
+                print(f"      force_fixed: {pair[0]} -- {pair[1]} skipped: "
+                      f"both ends lie in '{a}', which this build keeps "
+                      "whole")
+                continue
             key = frozenset((a, b)) if a and b else None
             gone = [str(end) for end, got in zip(pair, (a, b))
-                    if got is None and _names_cad_part(end, cad_names)]
+                    if got is None and names_cad_part(end, cad_names)]
             if key in adjacency:
                 adjacency[key]["force_fixed"] = True
                 print(f"      force_fixed: {pair[0]} -- {pair[1]}")
             elif gone:
-                # a part of the assembly this model does not hold (excluded):
-                # the weld goes with it, as a joint row naming it does
-                print(f"      force_fixed: {pair[0]} -- {pair[1]} skipped: "
-                      f"{', '.join(repr(g) for g in gone)} is not in this "
-                      "model (excluded)")
+                # a part of the assembly this model does not hold (excluded),
+                # or a sub-assembly it expands: the weld names no part of
+                # the model, and is skipped as a joint row naming it is
+                expanded = [g for g in gone if index.expanded_members(g)]
+                if expanded:
+                    print(f"      force_fixed: {pair[0]} -- {pair[1]} "
+                          f"skipped: {', '.join(repr(g) for g in expanded)} "
+                          "names a sub-assembly this build expands -- name "
+                          "one of its parts")
+                else:
+                    print(f"      force_fixed: {pair[0]} -- {pair[1]} "
+                          f"skipped: {', '.join(repr(g) for g in gone)} is "
+                          "not in this model (excluded)")
             else:
                 raise _config_error(
                     f"force_fixed: {pair} is no mated pair of parts of the "

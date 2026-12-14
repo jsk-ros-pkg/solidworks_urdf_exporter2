@@ -63,6 +63,7 @@ from .instance_tree import level_anchors
 from .jointcfg import JOINT_TYPES, LEGACY_VARIANT_KEYS
 from .mass_model import in_frame
 from .model import UNDRIVEN
+from .name_index import below, rule_matches, within
 from .representation import RepresentationPolicy
 from .rigid_groups import lumped_links, variant_group
 
@@ -503,15 +504,14 @@ def migrate_legacy(config, graph, known_links=()):
     modes = {str(k): str(v) for k, v in
              (config.get("subassembly_modes") or {}).items()
              if str(v) in MODES}
-    expand = [str(x).lower() for x in config.get("expand") or []]
-    no_expand = [str(x).lower() for x in config.get("no_expand") or []]
+    expand = [str(x) for x in config.get("expand") or []]
+    no_expand = [str(x) for x in config.get("no_expand") or []]
     for name in subs:
         if name in modes:
             continue
-        low = name.lower()
-        if any(s in low for s in no_expand):
+        if rule_matches("legacy_no_expand", no_expand, name):
             continue                        # same as the default
-        if any(s in low for s in expand):
+        if rule_matches("legacy_expand", expand, name):
             modes[name] = "expand"
     links = {}
 
@@ -813,9 +813,8 @@ def subassembly_member_links(model, name):
     copied from (plus ``__mirrored``), but it is no part of that
     sub-assembly: it belongs to its own, mirrored limb.
     """
-    prefix = name + "/"
     return [c.link_name for c in model.components
-            if c.name.startswith(prefix)
+            if below(c.name, name)
             and getattr(c, "mirrored_from", None) is None]
 
 
@@ -848,8 +847,7 @@ def normal_link_parts(expanded, normal, link):
         p_src = getattr(part, "mirrored_from", None)
         n_src = getattr(comp, "mirrored_from", None)
         if n_src is None:
-            return p_src is None and (part.name == comp.name
-                                      or part.name.startswith(comp.name + "/"))
+            return p_src is None and within(part.name, comp.name)
         return (p_src is not None
                 and getattr(part, "mirror_spec", None)
                 == getattr(comp, "mirror_spec", None)
@@ -954,8 +952,7 @@ def _check_link_settings(plan, model, graph, config, normal_model=None):
         comp = by_key.get(normal_index.match(k).key)
         if comp is None:
             continue                    # no link of the normal build either
-        prefix = comp.name + "/"
-        parts = [c for c in model.components if c.name.startswith(prefix)
+        parts = [c for c in model.components if below(c.name, comp.name)
                  and getattr(c, "mirrored_from", None) is None]
         if parts and all(c.link_name in entries for c in parts):
             continue                    # the variant's parts are set one by one
@@ -1461,8 +1458,7 @@ def _ground_links(model, graph, name):
         if getattr(c, "mirrored_from", None) is not None:
             continue
         for part in ground:
-            path = f"{name}/{part}"
-            if c.name == path or c.name.startswith(path + "/"):
+            if within(c.name, f"{name}/{part}"):
                 out.add(c.link_name)
     return out
 
