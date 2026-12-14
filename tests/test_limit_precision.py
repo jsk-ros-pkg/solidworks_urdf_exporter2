@@ -65,3 +65,79 @@ def test_physics_attributes_keep_precision():
     assert frag.find("safety_controller").get(
         "soft_upper_limit") == "2.123456789"
     assert frag.find("calibration").get("rising") == "1.23456789"
+
+def test_exported_joint_values_round_trip():
+    value = 1.2345678901234567
+    frag = _xml(_joint(upper=value, effort=value, velocity=value,
+                       dynamics={"damping": value, "friction": value},
+                       safety={"soft_upper_limit": value},
+                       calibration={"rising": value},
+                       mimic={"joint": "master", "multiplier": value, "offset": -value}))
+    expected = {
+        "limit": {"upper": value, "effort": value, "velocity": value},
+        "dynamics": {"damping": value, "friction": value},
+        "safety_controller": {"soft_upper_limit": value},
+        "calibration": {"rising": value},
+        "mimic": {"multiplier": value, "offset": -value},
+    }
+    for tag, attrs in expected.items():
+        for key, number in attrs.items():
+            assert float(frag.find(tag).get(key)) == number, (tag, key)
+
+
+def test_joint_config_physics_and_mimic_round_trip(tmp_path):
+    from sw2robot.exporter import jointcfg
+
+    value = 1.2345678901234567
+    joint = _joint(upper=value, effort=value, velocity=1e-12,
+                   dynamics={"damping": value, "friction": 1e-9},
+                   safety={"soft_upper_limit": value},
+                   calibration={"rising": value},
+                   mimic={"joint": "master", "multiplier": value, "offset": -value},
+                   mate_types=[], geo_note=None)
+    model = SimpleNamespace(base_link="base", joints=[joint], detected_edges=[])
+    path = tmp_path / "robot.joints.yaml"
+    jointcfg.write_template(model, path)
+    entry = jointcfg.load(path)["joints"][0]
+    assert entry["upper"] == value
+    assert entry["effort"] == value
+    assert entry["velocity"] == 1e-12
+    assert entry["dynamics"] == joint.dynamics
+    assert entry["safety_controller"] == joint.safety
+    assert entry["calibration"] == joint.calibration
+    assert entry["mimic"] == joint.mimic
+
+
+def test_editor_joint_overlay_values_round_trip(tmp_path):
+    from sw2robot.editor.core import build_urdf
+    from sw2robot.editor.state import JointEdit, RobotCompilerState
+
+    path = tmp_path / "robot.urdf"
+    path.write_text(
+        '<robot name="test"><link name="base"/><link name="slide"/>'
+        '<joint name="slide_joint" type="prismatic">'
+        '<parent link="base"/><child link="slide"/></joint></robot>',
+        encoding="utf-8",
+    )
+    value = 1.2345678901234567
+    edit = JointEdit(
+        lower=-value, upper=value, effort=value, velocity=value,
+        damping=value, friction=value, soft_upper_limit=value, cal_rising=value,
+        mimic_joint="master", mimic_multiplier=value, mimic_offset=-value,
+    )
+    state = RobotCompilerState(
+        robot_name="test", urdf_path=str(path), package_dir=str(tmp_path),
+        edits={"slide_joint": edit},
+    )
+    frag = ET.fromstring(build_urdf(state, sanitize=False)).find("joint")
+    expected = {
+        "limit": {"lower": -value, "upper": value, "effort": value, "velocity": value},
+        "dynamics": {"damping": value, "friction": value},
+        "safety_controller": {"soft_upper_limit": value},
+        "calibration": {"rising": value},
+        "mimic": {"multiplier": value, "offset": -value},
+    }
+    for tag, attrs in expected.items():
+        for key, number in attrs.items():
+            assert float(frag.find(tag).get(key)) == number, (tag, key)
+
