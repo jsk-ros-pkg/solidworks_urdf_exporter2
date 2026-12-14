@@ -2000,7 +2000,8 @@ def variant_gz_sensors(entries, normal, expanded, plan, model,
 
 
 def variant_ports(expanded, plan, config, normal_model):
-    """The expanded model's ports, with those on a folded link re-placed.
+    """The expanded model's ports, with those on a folded link re-placed
+    and the CAD coordinate systems named as the normal build names them.
 
     A ``ports:`` entry names a link of the normal build.  When that link is
     a CAD sub-assembly the normal build keeps whole, the expanded model has
@@ -2009,6 +2010,13 @@ def variant_ports(expanded, plan, config, normal_model):
     applied in that part's frame.  Such a port is resolved in the normal
     build instead and re-expressed in one of the sub-assembly's expanded
     parts, so its world pose is the normal build's.
+
+    A coordinate system whose name repeats is named after the link it sits
+    on (:func:`~.model.coordinate_system_ports`): in the normal build a
+    sub-assembly it keeps whole, in the expanded model the part the frame
+    was drawn on.  The frame link takes the normal build's name, so a
+    reference to it (a ``gazebo_sensors:`` entry, a TF lookup) finds the
+    same frame in both.
 
     Parameters
     ----------
@@ -2020,7 +2028,8 @@ def variant_ports(expanded, plan, config, normal_model):
         The joint config.
     normal_model : callable
         Returns the normal build's RobotModel; called only when some port
-        names no link of the expanded model.
+        names no link of the expanded model, or some frame link is named
+        after the link it sits on.
 
     Returns
     -------
@@ -2032,6 +2041,62 @@ def variant_ports(expanded, plan, config, normal_model):
     VariantError
         For a port whose link the variant splits over several links.
     """
+    return _normal_frame_names(
+        _refolded_ports(expanded, plan, config, normal_model), normal_model)
+
+
+def _normal_frame_names(ports, normal_model):
+    """``ports`` with each CAD coordinate system's frame link renamed to the
+    name the normal build gives the same frame.
+
+    The frame is the same one when its owning component's instance path and
+    its own name are (``Port.cad_frame``); a frame that is not exactly once
+    in each build keeps its name.
+
+    Parameters
+    ----------
+    ports : list of Port
+        The expanded model's ports.
+    normal_model : callable
+        Returns the normal build's RobotModel; called only when some frame
+        link is named after the link it sits on.
+
+    Returns
+    -------
+    list of Port
+    """
+    renamed = [p for p in ports if p.cad_frame and p.name != p.cad_frame[1]]
+    if not renamed:
+        return list(ports)
+
+    def once(items):
+        seen = {}
+        for p in items:
+            if p.cad_frame:
+                seen.setdefault(p.cad_frame, []).append(p)
+        return {key: found[0] for key, found in seen.items()
+                if len(found) == 1}
+
+    normal = once(normal_model().ports)
+    mine = once(ports)
+    names = {}
+    for key, port in mine.items():
+        if key in normal:
+            names[id(port)] = normal[key].name
+    taken = {p.name for p in ports if id(p) not in names}
+    clash = sorted(set(names.values()) & taken)
+    if clash:
+        raise VariantError(
+            f"coordinate systems: the variant would name frame link(s) "
+            f"{clash} as the normal build does, and it already has a link of "
+            "that name")
+    return [replace(p, name=names[id(p)]) if id(p) in names else p
+            for p in ports]
+
+
+def _refolded_ports(expanded, plan, config, normal_model):
+    """The expanded model's ports, with those on a folded link re-placed
+    (see :func:`variant_ports`)."""
     from .linkref import model_index
     from .model import Port
 
