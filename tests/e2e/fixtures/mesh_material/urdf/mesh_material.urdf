@@ -1,0 +1,17 @@
+<?xml version="1.0"?>
+<robot name="mesh_material">
+  <material name="blue"><color rgba="0 0 1 0.75"/></material>
+  <link name="embedded">
+    <visual><geometry><mesh filename="../meshes/wheel.3dxml"/></geometry></visual>
+  </link>
+  <link name="overridden">
+    <visual>
+      <geometry><mesh filename="../meshes/wheel.3dxml"/></geometry>
+      <material name="blue"/>
+    </visual>
+  </link>
+  <joint name="spacing" type="fixed">
+    <parent link="embedded"/><child link="overridden"/>
+    <origin xyz="0.18 0 0"/>
+  </joint>
+</robot>
