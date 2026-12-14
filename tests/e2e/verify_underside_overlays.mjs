@@ -1,0 +1,124 @@
+// Run on a built copy of examples/hook_robot with its checked-in joints YAML.
+import assert from 'node:assert/strict';
+import { mkdir } from 'node:fs/promises';
+import puppeteer from 'puppeteer-core';
+
+const [base = 'http://localhost:8090', shots] = process.argv.slice(2);
+const browser = await puppeteer.launch({
+  executablePath: process.env.CHROME_PATH ?? '/usr/bin/chromium',
+  args: ['--no-sandbox', ...(process.env.CHROME_ARGS ?? '').split(',').filter(Boolean)],
+});
+const failures = [];
+
+try {
+  if (shots) { await mkdir(shots, { recursive: true }); }
+  const page = await browser.newPage();
+  page.on('pageerror', error => failures.push(error.message));
+  await page.setViewport({ width: 1500, height: 900, deviceScaleFactor: 1 });
+  await page.goto(base + '?lang=en', { waitUntil: 'networkidle0', timeout: 60000 });
+  await page.waitForFunction(() => {
+    const viewer = document.getElementById('viewer');
+    return viewer.robot?.links?.hook_1?.children.some(
+      child => child.name === 'collision-primitives:hook_1');
+  });
+
+  const click = selector => page.$eval(selector, element => element.click());
+  await page.focus('#navgizmo [data-axis="-z"]');
+  await page.keyboard.press('Enter');
+  await page.waitForFunction(() => {
+    const { camera, controls } = document.getElementById('viewer');
+    const direction = camera.position.clone().sub(controls.target).normalize();
+    return direction.y < -0.9999;
+  });
+
+  // Read the real WebGL framebuffer in the same task as render(), before
+  // Chromium discards it. Measure viewport pixels only, excluding DOM controls.
+  const capture = () => page.evaluate(() => {
+    const { renderer, scene, camera } = document.getElementById('viewer');
+    renderer.render(scene, camera);
+    return renderer.domElement.toDataURL();
+  });
+  const screenshot = async name => {
+    if (!shots) { return; }
+    await page.evaluate(() => {
+      document.getElementById('viewer').redraw();
+      return new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    });
+    await page.screenshot({ path: `${shots}/${name}.png` });
+  };
+  const measure = async (name, before, after, minimum) => {
+    const percentage = await page.evaluate(async (a, b) => {
+      const canvas = document.createElement('canvas');
+      const ctx = canvas.getContext('2d', { willReadFrequently: true });
+      const pixels = async url => {
+        const image = new Image();
+        image.src = url;
+        await image.decode();
+        canvas.width = image.width;
+        canvas.height = image.height;
+        ctx.drawImage(image, 0, 0);
+        return ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+      };
+      const first = await pixels(a);
+      const second = await pixels(b);
+      if (first.length !== second.length) { throw new Error('Viewport size changed'); }
+      let changed = 0;
+      for (let i = 0; i < first.length; i += 4) {
+        if (Math.max(...[0, 1, 2, 3].map(c => Math.abs(first[i + c] - second[i + c]))) >= 8) {
+          changed += 1;
+        }
+      }
+      return 100 * changed / (first.length / 4);
+    }, before, after);
+    const result = `${name}: ${percentage.toFixed(2)}% (required > ${minimum}%)`;
+    console.log(result);
+    if (percentage <= minimum) { failures.push(result); }
+  };
+
+  const baseline = await capture();
+  await click('#collprims');
+  await measure('Collision primitives', baseline, await capture(), 0.5);
+  await screenshot('primitives');
+  await click('#collprims');
+
+  await page.evaluate(async () => {
+    const { showMirrorPlane } = await import('/mirror-plane.js');
+    showMirrorPlane('xy');
+  });
+  await measure('XY mirror plane', baseline, await capture(), 5);
+  await screenshot('mirror-plane');
+  await page.evaluate(async () => (await import('/mirror-plane.js')).hideMirrorPlane());
+
+  await click('#tf');
+  await screenshot('tf-faded');
+  await page.evaluate(async () => {
+    const { viewState } = await import('/state.js');
+    viewState.tfNodes.forEach(node => { node.visible = false; });
+  });
+  const faded = await capture();
+  await page.$eval('#viewer', viewer => { viewer.robot.visible = false; });
+  const empty = await capture();
+  await page.$eval('#viewer', viewer => { viewer.robot.visible = true; });
+  await measure('TF-faded model vs empty viewport (frame glyphs excluded)', empty, faded, 5);
+  await measure('TF-faded model vs opaque model', baseline, faded, 5);
+  await click('#tf');
+
+  await page.select('#collmode', 'coacd');
+  await click('#coacdgen');
+  await page.waitForFunction(async () => {
+    const status = await (await fetch('/api/collision/preview/status')).json();
+    if (status.running || status.mode !== 'coacd') { return false; }
+    const robot = document.getElementById('viewer').robot;
+    const links = Object.keys(status.parts ?? {});
+    return !status.error && links.length > 0 && links.every(link =>
+      robot.links[link]?.children.some(child => child.userData.sw2robotCollPreview));
+  }, { polling: 500, timeout: 180000 });
+  const coacd = await capture();
+  await screenshot('coacd');
+  await click('#collview');
+  await measure('CoACD preview', await capture(), coacd, 5);
+
+  assert.equal(failures.length, 0, failures.join('\n'));
+} finally {
+  await browser.close();
+}
