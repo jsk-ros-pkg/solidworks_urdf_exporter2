@@ -4171,6 +4171,52 @@ def _edge_joint_id(info, parent_link, child_link):
     return info.get("name") or JointIdentity(parent_link, child_link).key
 
 
+# the name a loop closure gives the model's root link, whatever the URDF
+# calls it (``root_link_name:``)
+CLOSURE_ROOT_LINK = "base_link"
+
+
+def loop_closure_link_name(link_name, base_link):
+    """The name :attr:`RobotModel.loop_closures` gives a link.
+
+    These are the model's own names, not the URDF's: ``link_names:`` and
+    ``root_link_name:`` are applied when the closures are written out
+    (:func:`~.export._loop_closures_cfg`).
+
+    Parameters
+    ----------
+    link_name : str
+        The link's name in the model.
+    base_link : str
+        The model's root link.
+
+    Returns
+    -------
+    str
+        :data:`CLOSURE_ROOT_LINK` for the root, else the sanitised name.
+    """
+    return (CLOSURE_ROOT_LINK if link_name == base_link
+            else safe_name(link_name))
+
+
+def loop_closure_link_keys(model):
+    """``{closure link name: model link name}`` for the links of ``model``.
+
+    The inverse of :func:`loop_closure_link_name` over the model's links.
+
+    Parameters
+    ----------
+    model : RobotModel
+
+    Returns
+    -------
+    dict
+    """
+    keys = {safe_name(c.link_name): c.link_name for c in model.components}
+    keys[CLOSURE_ROOT_LINK] = model.base_link
+    return keys
+
+
 def _collect_loop_closures(comps, adjacency, parent_of, edge_info, base):
     """General closed-loop data for the runtime-IK relay.
 
@@ -4213,7 +4259,7 @@ def _collect_loop_closures(comps, adjacency, parent_of, edge_info, base):
         return _edge_joint_id(edge_info[te], link_of[p], link_of[c])
 
     def lname(comp):
-        return "base_link" if comp == base.name else safe_name(link_of[comp])
+        return loop_closure_link_name(link_of[comp], base.link_name)
 
     closures, dependent = [], set()
     for key, rec in adjacency.items():

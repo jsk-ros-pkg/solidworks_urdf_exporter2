@@ -1929,19 +1929,18 @@ def _variant_loop_closures(model, plan, movable):
         ``{closures, dependent, independent}`` as in
         :attr:`RobotModel.loop_closures`, or None when no loop survives.
     """
-    from .model import safe_name
+    from .model import loop_closure_link_keys, loop_closure_link_name
 
     lc = model.loop_closures
     if not lc:
         return None
-    internal = {safe_name(c.link_name): c.link_name for c in model.components}
-    internal["base_link"] = model.base_link
+    internal = loop_closure_link_keys(model)
     W = plan.link_world
     to_base = (np.linalg.inv(plan.frames[plan.base_link])
                @ W[model.base_link])
 
     def variant_name(group):
-        return "base_link" if group == plan.base_link else safe_name(group)
+        return loop_closure_link_name(group, plan.base_link)
 
     closures = []
     for closure in lc.get("closures") or []:

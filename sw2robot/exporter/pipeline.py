@@ -210,7 +210,8 @@ def normal_output(graph, config, *, urdf_path=None, meshes_dir=None,
     sensors = place_sensor_frames(model, sensors, cfg.get("link_names"),
                                   model.joint_names)
     out = RobotOutput(model=model, settings=settings, sensors=sensors,
-                      closures=_loop_closures_cfg(model, model.joint_names)
+                      closures=_loop_closures_cfg(model, model.joint_names,
+                                                  cfg.get("link_names"))
                       or {})
     if urdf_path is not None:
         render_output(out, urdf_path, settings, own_pkgs)
@@ -319,7 +320,8 @@ def variant_output(graph, config, name, *, urdf_path=None, meshes_dir=None,
     except ValueError as e:
         return failed("gazebo_sensor", e)
     out.model, out.sensors = model, sensors
-    out.closures = _loop_closures_cfg(model, model.joint_names) or {}
+    out.closures = _loop_closures_cfg(model, model.joint_names,
+                                      cfg.get("link_names")) or {}
     if urdf_path is None:
         return out
     try:
