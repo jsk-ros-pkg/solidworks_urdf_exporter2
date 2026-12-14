@@ -23,7 +23,7 @@ try {
   });
 
   const click = selector => page.$eval(selector, element => element.click());
-  await page.focus('#navgizmo [data-axis="-z"]');
+  await page.$eval('#navgizmo [data-axis="-z"]', tip => tip.focus());
   await page.keyboard.press('Enter');
   await page.waitForFunction(() => {
     const { camera, controls } = document.getElementById('viewer');
