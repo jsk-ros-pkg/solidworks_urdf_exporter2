@@ -3396,6 +3396,19 @@ def _auto_parent_map(comps, adjacency, base):
                     out.add(par.part_path)
         return out
 
+    def host_key(name, rpos):
+        offset = by_name[name].world[:3, 3] - rpos
+        # A fixed edge can still ride a movable ancestor. Prefer a host
+        # known to be fixed to the base when the geometry is tied.
+        current = name
+        # A mate-less link may inherit a movable joint during finalization.
+        while current in parent_of and current not in mate_less:
+            parent = parent_of[current]
+            if tree_edge(current, parent)[0] in _MOVABLE_TYPES:
+                break
+            current = parent
+        return float(np.sum(offset ** 2)), name not in visited, current != base.name, name
+
     def _twin_host(root, rpos):
         """Mirror/copy rule for a mate-less part: SolidWorks 'Mirror Components'
         and pattern copies carry NO mates, so a mirrored part (e.g. the right
@@ -3409,18 +3422,9 @@ def _auto_parent_map(comps, adjacency, base):
         parent-part whose nearest instance is closest to ``root``.  Commit only
         if that instance is already placed; otherwise (the same-side parent is
         not reached yet) defer, so the rule never crosses sides."""
-        cands = []
-        for tgt in _twin_parent_parts(root):
-            insts = [c.name for c in comps if c.part_path == tgt]
-            if insts:
-                n = min(insts, key=lambda x: float(np.sum(
-                    (by_name[x].world[:3, 3] - rpos) ** 2)))
-                d = float(np.sum((by_name[n].world[:3, 3] - rpos) ** 2))
-                cands.append((d, n))
-        if not cands:
-            return None
-        cands.sort()
-        _d, host = cands[0]            # the closest mirror parent
+        parent_parts = _twin_parent_parts(root)
+        host = min((c.name for c in comps if c.part_path in parent_parts),
+                   key=lambda name: host_key(name, rpos), default=None)
         return host if host in visited else None
 
     def _depth(name):
@@ -3443,6 +3447,15 @@ def _auto_parent_map(comps, adjacency, base):
               and c.name in visited and c.name not in mate_less
               and (c.name in parent_of or c.name == base.name)]
         return min(ds) if ds else (1 << 30)
+
+    def tree_edge(child, parent):
+        key = frozenset((child, parent))
+        jt, ax, note = edge.get(key, ("fixed", None, None))
+        limit = adjacency.get(key, {}).get("limit_joint")
+        if (by_name[child].is_fastener or by_name[parent].is_fastener) \
+                and not (limit and limit.get("declared")):
+            return "fixed", None, "fastener welded fixed"
+        return jt, ax, note
 
     while True:
         bfs_within(0, [base.name, *sorted(parent_of)])
@@ -3477,7 +3490,7 @@ def _auto_parent_map(comps, adjacency, base):
         mirrorable = [(r, _twin_host(r, by_name[r].world[:3, 3])) for r in rem]
         mirrorable = [(r, h) for r, h in mirrorable if h is not None]
         if mirrorable:
-            root, host = min(mirrorable, key=lambda rh: dist2(rh[0]))
+            root, host = min(mirrorable, key=lambda rh: (dist2(rh[0]), rh[0]))
             print(f"      note: '{root}' has no mates; mirroring its mated "
                   f"twin's connection -> '{host}'")
         else:
@@ -3492,15 +3505,10 @@ def _auto_parent_map(comps, adjacency, base):
             # child (the arm of a hinge) inverts the joint in the world.
             root = min(rem, key=lambda r: (_twin_depth(r),
                                            not by_name[r].sub_anchor,
-                                           dist2(r)))
+                                           dist2(r), r))
             if _twin_depth(root) < (1 << 30):
                 rpos = by_name[root].world[:3, 3]
-                # Mirrored copies often sit at the same distance from several
-                # placed parts; among those, take the one listed first in the
-                # graph, so the choice does not follow set order.
-                host = min((c.name for c in comps if c.name in visited),
-                           key=lambda n: float(np.sum(
-                               (by_name[n].world[:3, 3] - rpos) ** 2)))
+                host = min(visited, key=lambda name: host_key(name, rpos))
                 print(f"      note: '{root}' has no usable mates; anchoring "
                       f"its mirrored limb on the nearest component '{host}'")
             else:
@@ -3517,17 +3525,13 @@ def _auto_parent_map(comps, adjacency, base):
 
     edge_info = {}
     for child, parent in parent_of.items():
-        jt, ax, note = edge.get(frozenset((child, parent)),
-                                ("fixed", None, None))
         # a fastener welds rigidly to its host -- never a hinge, even when it was
         # attached mate-less (nearest/twin) and would otherwise default-then-
         # inherit a movable axis from the mirror fallback below
+        jt, ax, note = tree_edge(child, parent)
         rec = adjacency.get(frozenset((child, parent)), {})
         lj = rec.get("limit_joint")
         declared = bool(lj and lj.get("declared"))
-        if (by_name[child].is_fastener or by_name[parent].is_fastener) \
-                and not declared:
-            jt, ax, note = "fixed", None, "fastener welded fixed"
         lo, hi = (-0.05, 0.05) if jt == "prismatic" else (-3.141592, 3.141592)
         # a SolidWorks limit mate carries the real axis + travel range; orient it
         # parent -> child so the slider moves the way it does in SolidWorks
