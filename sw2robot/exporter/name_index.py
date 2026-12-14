@@ -262,14 +262,15 @@ def cad_part_names(graph):
     # a part the build keeps as a hidden anchor.  The link form falls back
     # to Name2 where a record has no link name.
     link_of = {}
-    for node in InstanceTree(graph, descend_unflagged=True):
+    tree = InstanceTree(graph, descend_unflagged=True)
+    for node in tree:
         own = getattr(node.record, "link_name", "") or node.name
         if node.parent is None:
             link_of[node] = own
             continue
         link_of[node] = expanded_link_name(link_of[node.parent], own)
         names.update((node.path, link_of[node]))
-    names.update(getattr(graph, "deep_worlds", None) or {})
+    names.update(tree.posed_worlds)
     names.update(getattr(graph, "hidden", None) or [])
     out = set()
     for n in names:

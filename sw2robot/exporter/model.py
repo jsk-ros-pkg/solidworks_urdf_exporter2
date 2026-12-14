@@ -34,7 +34,12 @@ from skrobot.coordinates.math import (
 from . import report as _report
 from .geometry import matrix_to_xyz_rpy, transform_to_matrix
 from .inertia import solidworks_solid_volume
-from .instance_tree import InstanceTree, level_anchors
+from .instance_tree import (
+    InstanceTree,
+    instanced_file,
+    instances_subassembly,
+    level_anchors,
+)
 from .jointcfg import ConfigError as _ConfigError
 from .jointref import JointIdentity, pair_key
 from .mass_model import (
@@ -1561,25 +1566,20 @@ def _top_level(full_name):
 # same empty ``dummy_link`` on a fixed joint the editor's end-coords tool and
 # the SW2URDF component-less links already produce.
 
-def _subassembly_instances(graph):
-    """``{sub-assembly path: [(instance name, world 4x4), ...]}`` at EVERY depth.
-
-    A frame authored in a sub-assembly document belongs to every instance of
-    that sub-assembly, so each instance gets its own copy of the frame.  Uses
-    the as-posed ``deep_worlds`` transform when the extract captured one (a
-    flexible instance poses its internals its own way), else composes the
-    instance chain."""
-    return _instances(graph)[0]
-
-
-def _instances(graph):
+def _instances(graph, tree=None):
     """``(sub-assemblies, nested parts)``: both ``{path: [(name, world)]}``,
     the second the parts INSIDE sub-assemblies at every depth
     (``a-1/b-1/c-1``), posed the same way.  Hidden components are listed
-    too: a frame authored in one still has a place."""
+    too: a frame authored in one still has a place.  A frame authored in a
+    sub-assembly document belongs to every instance of that sub-assembly, so
+    each instance gets its own copy of the frame.  Poses use the as-posed
+    ``deep_worlds`` transform when the extract captured one (a flexible
+    instance poses its internals its own way), else compose the instance
+    chain.  ``tree`` is the graph's :class:`InstanceTree` when the caller
+    already walked it."""
     out, parts = {}, {}
-    for node in InstanceTree(graph):
-        if not (node.is_subassembly and node.part_path):
+    for node in (tree if tree is not None else InstanceTree(graph)):
+        if not node.instanced_file:
             if node.parent is not None and node.part_path:
                 parts.setdefault(node.part_path, []).append(
                     (node.path, node.world))
@@ -6073,7 +6073,7 @@ def extract_subgraphs(doc, comps, sw=None, progress=None,
     opened_docs = []
     work = [(c.part_path, live.get(c.name),
              getattr(c, "configuration", None))
-            for c in comps if c.is_subassembly and c.part_path]
+            for c in comps if instanced_file(c)]
     while work:
         path, ct, cfg = work.pop(0)
         if not path:
@@ -6130,7 +6130,7 @@ def extract_subgraphs(doc, comps, sw=None, progress=None,
             ct2 = as_iface(c2, "IComponent2")
             live2[safe_prop(ct2, "Name2")] = ct2
         for sc in subcomps:
-            if sc.is_subassembly and sc.part_path:
+            if instanced_file(sc):
                 work.append((sc.part_path, live2.get(sc.name),
                              getattr(sc, "configuration", None)))
     if sw is not None:
@@ -6991,11 +6991,12 @@ def observed_turning_pairs(graph, fasteners=(None, None)):
         child-name pairs observed turning.
     """
     subs = getattr(graph, "subassemblies", None) or {}
-    deep = getattr(graph, "deep_worlds", None) or {}
+    tree = InstanceTree(graph)
+    deep = tree.posed_worlds
     out = {}
     if not deep:
         return out
-    for part_path, instances in _subassembly_instances(graph).items():
+    for part_path, instances in _instances(graph, tree)[0].items():
         sub = subs.get(part_path)
         if sub is None:
             continue
@@ -7056,8 +7057,8 @@ def _subgraph_is_movable(sub, subs, _seen=None, min_radius=None,
         if mate_relation(rec).movable:
             return True
     for cs in sub.components:
-        p = cs.part_path
-        if cs.is_subassembly and p and p in subs and p not in _seen:
+        p = instanced_file(cs)
+        if p and p in subs and p not in _seen:
             _seen.add(p)
             if _subgraph_is_movable(subs[p], subs, _seen, min_radius,
                                     use_limit_joints, turning, p,
@@ -7515,8 +7516,8 @@ def _weigh_whole_instances(comps, tree, mass):
         Mass properties of that tree.
     """
     for c in comps:
-        if (not c.is_subassembly or c.sw_mass is not None or c.frame_only
-                or c.inertial_override):
+        if (not instances_subassembly(c) or c.sw_mass is not None
+                or c.frame_only or c.inertial_override):
             continue
         node = tree.find(c.name)
         if node is None or not node.children:
@@ -7576,7 +7577,8 @@ def _expand_subassemblies(graph, comps, adjacency, ground,
     tree = policy.tree
     mass = MassModel(tree)
     while True:
-        inst = next((c for c in comps if c.is_subassembly and want(c)), None)
+        inst = next((c for c in comps
+                     if instances_subassembly(c) and want(c)), None)
         if inst is None:
             _weigh_whole_instances(comps, tree, mass)
             return comps, adjacency, ground

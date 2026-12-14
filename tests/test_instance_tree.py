@@ -2,7 +2,12 @@
 
 import numpy as np
 
-from sw2robot.exporter.instance_tree import InstanceTree, level_anchors
+from sw2robot.exporter.instance_tree import (
+    InstanceTree,
+    instanced_file,
+    instances_subassembly,
+    level_anchors,
+)
 from sw2robot.exporter.model import from_graph, make_component
 from sw2robot.exporter.state import ComponentState, GraphState, SubGraph
 
@@ -151,6 +156,26 @@ def test_a_plain_dict_graph_reads_the_same():
             == (b.path, b.link_name, b.effective_hidden)
         np.testing.assert_array_equal(a.world, b.world)
 
+
+
+def test_sub_assembly_flag_and_file_read_alike_from_any_record():
+    comps, subs = _nested()
+    graph = _graph(comps, subs,
+                   deep_worlds={"arm-1/link-1": list(_at(y=3.0).ravel())})
+    no_file = _comp("x-1", "x", _at(), None, sub=True)
+    for record in (comps[0], comps[1], no_file):
+        as_dict = record.model_dump(mode="json")
+        assert instances_subassembly(as_dict) \
+            == instances_subassembly(record) == record.is_subassembly
+        assert instanced_file(as_dict) == instanced_file(record)
+    assert instanced_file(comps[1]) == "arm.SLDASM"
+    assert instanced_file(comps[0]) is None
+    assert instanced_file(no_file) is None
+    tree = InstanceTree(graph)
+    assert tree.find("arm-1").instanced_file == "arm.SLDASM"
+    assert tree.find("arm-1/link-1").instanced_file is None
+    assert list(tree.posed_worlds) == ["arm-1/link-1"]
+    assert InstanceTree(_graph(comps, subs)).posed_worlds == {}
 
 def _held_unit():
     """``unit-1`` holds a bracket mated to its origin, a plate Fixed in it,
