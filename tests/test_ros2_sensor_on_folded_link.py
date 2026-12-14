@@ -130,6 +130,6 @@ def test_an_imu_the_merge_turns_gets_a_frame_link(tmp_path):
 
 def test_a_contact_sensor_on_a_folded_link_without_collisions_stops(tmp_path):
     pkg_dir = _package(tmp_path)
-    with pytest.raises(ValueError, match="board_contact.*no collision"):
+    with pytest.raises(ValueError, match=r"board_contact.*no collision"):
         _export(pkg_dir, [{"name": "board_contact", "type": "contact",
                            "link": "board"}])
