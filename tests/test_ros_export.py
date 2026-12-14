@@ -1586,8 +1586,12 @@ def test_combined_link_meshes_on_fingertip(tmp_path, fmt, zero_origins):
     shutil.copytree("examples/fingertip", tmp_path / "source")
     source = tmp_path / "source"
     robot = Path(build(str(source))).stem
-    options = dict(merge_fixed=True, ros_version=2, zero_origins=zero_origins,
-                   ctx_fmt=(("visual", fmt), ("collision", "stl")))
+    options = {
+        "merge_fixed": True,
+        "ros_version": 2,
+        "zero_origins": zero_origins,
+        "ctx_fmt": (("visual", fmt), ("collision", "stl")),
+    }
     baseline = dict(build_ros_description(str(source), robot, **options))
     combined = dict(build_ros_description(
         str(source), robot, **options, combine_link_meshes=True))
