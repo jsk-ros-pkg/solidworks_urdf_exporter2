@@ -43,7 +43,7 @@ Primitives are in the LINK frame (metres, radians, URDF ``xyz`` + extrinsic
 XYZ ``rpy``).  ``cylinder`` and ``capsule`` run along their local Z axis;
 a capsule's ``length`` is its straight part, between the centres of its two
 end spheres (MuJoCo's convention).  URDF has no capsule, so a capsule is
-written as a cylinder plus two spheres that share its name; the MuJoCo export
+written as a cylinder plus two spheres with distinct names; the MuJoCo export
 turns those back into one native capsule geom.
 
 The ``hull`` / ``coacd`` / ``file`` collisions carry a marker comment
@@ -63,6 +63,7 @@ import math
 import os
 import re
 import threading
+from urllib.parse import quote, unquote
 
 import numpy as np
 
@@ -112,6 +113,7 @@ COLLISION_CACHE_DIR = "meshes/.coacd_cache"
 
 # the comment a configured (hull / coacd / file) <collision> carries
 CONFIG_MARKER = "sw2robot: collision from joints.yaml"
+_CAPSULE_NAME_MARKER = "sw2robot: capsule collision "
 
 # mesh formats a ``file`` collision may use (the ones every export converts)
 FILE_MESH_EXTENSIONS = (".stl", ".obj", ".dae", ".glb", ".3dxml")
@@ -778,6 +780,39 @@ def _origin_line(xyz, rpy, indent):
             f'rpy="{fmt_urdf_vec(rpy)}"/>')
 
 
+def capsule_collision_names(name, used):
+    """Reserve distinct names for the cylinder and the two end spheres."""
+    names = []
+    for suffix in ("cyl", "s0", "s1"):
+        stem = f"{name}_{suffix}"
+        candidate = stem
+        index = 2
+        while candidate in used:
+            candidate = f"{stem}_{index}"
+            index += 1
+        used.add(candidate)
+        names.append(candidate)
+    return names
+
+
+def capsule_collision_comment(name):
+    """Store the original capsule name for contact selectors in ROS export."""
+    # XML comments cannot contain a double hyphen.
+    return _CAPSULE_NAME_MARKER + quote(name, safe="").replace("-", "%2D")
+
+
+def capsule_collision_alias(block):
+    """Read the original capsule name from a collision part, if present."""
+    import xml.etree.ElementTree as ET
+
+    for child in block:
+        if child.tag is ET.Comment and child.text:
+            comment = child.text.strip()
+            if comment.startswith(_CAPSULE_NAME_MARKER):
+                return unquote(comment.removeprefix(_CAPSULE_NAME_MARKER))
+    return None
+
+
 def collision_xml_lines(comp, mesh_ref, vorigin, pkg_root):
     """The ``<collision>`` lines of one link.
 
@@ -833,9 +868,17 @@ def collision_xml_lines(comp, mesh_ref, vorigin, pkg_root):
         else:
             for rel in source_mesh_refs(comp, pkg_root):
                 mesh_block(rel, marked=True)
+    used_names = {forced} if forced else {
+        prim.name for prim in spec.primitives if prim.type != CAPSULE
+    }
     for prim in spec.primitives:
-        for tag, xyz, rpy, attrs in urdf_shapes(prim):
-            open_tag(forced or prim.name)
+        base_name = forced or prim.name
+        names = (capsule_collision_names(base_name, used_names)
+                 if prim.type == CAPSULE else [base_name])
+        for name, (tag, xyz, rpy, attrs) in zip(names, urdf_shapes(prim), strict=True):
+            open_tag(name)
+            if prim.type == CAPSULE:
+                lines.append(f"      <!-- {capsule_collision_comment(base_name)} -->")
             lines.append(_origin_line(xyz, rpy, "      "))
             lines.append("      <geometry>")
             attr_text = " ".join(f'{k}="{v}"' for k, v in attrs.items())
