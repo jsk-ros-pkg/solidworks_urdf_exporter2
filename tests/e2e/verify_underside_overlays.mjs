@@ -30,7 +30,7 @@ try {
     const { refreshCollisionConfig } = await import('/collision-edit.js');
     const { THREE } = await import('/three-setup.js');
     const viewer = document.getElementById('viewer');
-    const link = viewer.robot.links.body_1;
+    const link = viewer.robot.links.base_link;
     const bounds = robotBox();
     const size = bounds.getSize(new THREE.Vector3());
     const center = bounds.getCenter(new THREE.Vector3());
