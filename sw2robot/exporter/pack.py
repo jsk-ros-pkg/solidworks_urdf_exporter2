@@ -56,6 +56,8 @@ import re
 import shutil
 import sys
 
+from sw2robot._text_io import open_lf
+
 from .swcom import (
     PACK_MARKER,
     SW_DOC_ASSEMBLY,
@@ -1203,7 +1205,7 @@ def write_marker(out_dir, source, report, checked):
     if checked:
         summary["components"] = report["components"]
     path = os.path.join(out_dir, PACK_MARKER)
-    with open(path, "w", encoding="utf-8") as f:
+    with open_lf(path) as f:
         json.dump(summary, f, ensure_ascii=False, indent=2)
         f.write("\n")
     return path

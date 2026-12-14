@@ -39,6 +39,7 @@ import threading
 import time
 import urllib.parse
 
+from sw2robot._text_io import open_lf
 from sw2robot.exporter.instance_tree import instanced_file
 from sw2robot.exporter.jointcfg import ConfigError
 from sw2robot.exporter.names import (
@@ -541,7 +542,7 @@ def _um_live_urdf(pkg_dir, urdf_rel):
         fd, tmp = tempfile.mkstemp(dir=os.path.dirname(live_path) or ".",
                                    prefix=".live", suffix=".urdf")
         try:
-            with os.fdopen(fd, "w", encoding="utf-8") as f:
+            with open_lf(fd) as f:
                 f.write(data)
             os.replace(tmp, live_path)
             _um["live_rev"] = _um["rev"]
@@ -579,12 +580,12 @@ def _um_materialized(pkg_dir, urdf_rel):
     except OSError:
         pristine = None
     try:
-        with open(served, "w", encoding="utf-8") as f:
+        with open_lf(served) as f:
             f.write(edited)
         yield
     finally:
         if pristine is not None:
-            with open(served, "w", encoding="utf-8") as f:
+            with open_lf(served) as f:
                 f.write(pristine)
 
 
@@ -3807,7 +3808,7 @@ def _commit_yaml(pkg_dir, yml, new_text, label, urdf_rel=None):
     """
     _check_yaml(pkg_dir, yml, new_text, urdf_rel)
     _snapshot(pkg_dir, yml, label)
-    with open(yml, "w", encoding="utf-8") as f:
+    with open_lf(yml) as f:
         f.write(new_text)
 
 
@@ -3830,7 +3831,7 @@ def _restore_yaml(pkg_dir, yml, text, history):
     history : dict
         ``{"undo": [...], "redo": [...]}`` copied before the edit.
     """
-    with open(yml, "w", encoding="utf-8") as f:
+    with open_lf(yml) as f:
         f.write(text)
     h = _hist(pkg_dir)
     h["undo"][:] = history["undo"]
@@ -6595,7 +6596,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 n = int(self.headers.get("Content-Length", 0))
                 body = json.loads(self.rfile.read(n) or b"{}")
                 out = os.path.join(_DATA_DIR, "_client_report.json")
-                with open(out, "w", encoding="utf-8") as f:
+                with open_lf(out) as f:
                     json.dump(body, f, ensure_ascii=False, indent=1)
                 print(f"[sw2robot.web] CLIENT REPORT -> {out}")
                 print(f"  controlsEnabled={body.get('controlsEnabled')} "
@@ -7566,7 +7567,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 with open(yml, encoding="utf-8") as f:
                     current = f.read()
                 h[dst].append((label, current))
-                with open(yml, "w", encoding="utf-8") as f:
+                with open_lf(yml) as f:
                     f.write(snap)
                 try:
                     _rebuild(cls.pkg_dir, yml)
@@ -7901,7 +7902,7 @@ def _relocate_to_install_dir():
                 os.replace(canonical, old)    # rename it aside (allowed)
                 os.replace(tmp, canonical)
             try:
-                with open(verfile, "w", encoding="utf-8") as f:
+                with open_lf(verfile) as f:
                     f.write(__version__)
             except OSError:
                 pass

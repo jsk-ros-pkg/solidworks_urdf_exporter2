@@ -90,7 +90,7 @@ def run(argv=None):
         print(f"[sw2robot] mujoco    -> {out}")
     if args.state_out:
         Path(args.state_out).write_text(state.model_dump_json(indent=2),
-                                        encoding="utf-8")
+                                        encoding="utf-8", newline="\n")
         print(f"[sw2robot] state     -> {args.state_out}")
     return state
 

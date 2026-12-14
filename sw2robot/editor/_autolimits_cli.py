@@ -20,6 +20,8 @@ import re
 import sys
 import tempfile
 
+from sw2robot._text_io import open_lf
+
 
 def _fast_urdf(urdf):
     """Return a URDF path whose mesh refs prefer the ``.3dxml.glb`` caches.
@@ -45,7 +47,7 @@ def _fast_urdf(urdf):
     if txt2 == txt:
         return urdf, False
     fd, tmp = tempfile.mkstemp(suffix=".urdf", dir=base)
-    with os.fdopen(fd, "w", encoding="utf-8") as f:
+    with open_lf(fd) as f:
         f.write(txt2)
     return tmp, True
 
