@@ -61,7 +61,7 @@
     <parent link="base_link"/>
     <child link="fingertip_back_1"/>
     <axis xyz="0 -1 0"/>
-    <limit lower="-3.14159" upper="3.14159" effort="10" velocity="3.14"/>
+    <limit lower="-3.141592" upper="3.141592" effort="10" velocity="3.14"/>
     <!-- mates: COINCIDENT, COINCIDENT, COINCIDENT, COINCIDENT -->
     <!-- sw2robot-note: geo: 1 DOF rotation (derived axis) -->
     <!-- sw2robot-drive: free; no motor on its axis -->

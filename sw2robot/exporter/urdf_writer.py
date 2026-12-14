@@ -28,7 +28,7 @@ from skrobot.utils.inertia import validate_inertia
 from . import names as _names
 from . import report
 from .collision import collision_xml_lines
-from .geometry import fmt_urdf_vec, matrix_to_xyz_rpy
+from .geometry import fmt_joint_num, fmt_urdf_vec, matrix_to_xyz_rpy
 from .mass_model import PLACEHOLDER_INERTIAL, link_inertial
 from .model import (
     _up_axis_matrix,
@@ -267,7 +267,7 @@ def _attrs(spec, source):
     for key in spec:
         v = source.get(key)
         if v is not None:
-            parts.append(f'{key}="{float(v):.6g}"')
+            parts.append(f'{key}="{fmt_joint_num(v)}"')
     return " ".join(parts)
 
 
@@ -303,21 +303,21 @@ def _joint_xml(joint, rn=lambda n: n, jn=lambda n: n):
     if joint.jtype in ("revolute", "prismatic"):
         lo = joint.lower if joint.lower is not None else -3.14159
         up = joint.upper if joint.upper is not None else 3.14159
-        lines.append(f'    <limit lower="{lo:.6g}" upper="{up:.6g}" '
-                     f'effort="{eff:.6g}" velocity="{vel:.6g}"/>')
+        lines.append(f'    <limit lower="{fmt_joint_num(lo)}" upper="{fmt_joint_num(up)}" '
+                     f'effort="{fmt_joint_num(eff)}" velocity="{fmt_joint_num(vel)}"/>')
     elif joint.jtype == "continuous" and (
             getattr(joint, "effort", None) is not None
             or getattr(joint, "velocity", None) is not None):
         # continuous joints carry no lower/upper, but a <limit> may still pin
         # effort/velocity when the user set them
-        lines.append(f'    <limit effort="{eff:.6g}" velocity="{vel:.6g}"/>')
+        lines.append(f'    <limit effort="{fmt_joint_num(eff)}" velocity="{fmt_joint_num(vel)}"/>')
     lines.extend(_physics_lines(joint))
     if joint.mimic:
         mj = jn(joint.mimic.get("joint"))
         mult = joint.mimic.get("multiplier", 1.0)
         off = joint.mimic.get("offset", 0.0)
-        lines.append(f'    <mimic joint="{mj}" multiplier="{mult:g}" '
-                     f'offset="{off:g}"/>')
+        lines.append(f'    <mimic joint="{mj}" multiplier="{fmt_joint_num(mult)}" '
+                     f'offset="{fmt_joint_num(off)}"/>')
     if joint.mate_types:
         lines.append(f'    <!-- mates: {", ".join(joint.mate_types)} -->')
     # WHY this joint came out as it did.  It also goes into the joints.yaml
