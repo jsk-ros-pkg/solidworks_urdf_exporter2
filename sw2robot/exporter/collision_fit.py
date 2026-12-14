@@ -132,6 +132,20 @@ def link_mesh(urdf_root, pkg_dir, link_name):
             raise FitError(f"link {link_name!r}: mesh "
                            f"{mesh_el.get('filename')!r} not found")
         mesh = _load_mesh_metres(src)
+        scale_attr = mesh_el.get("scale")
+        if scale_attr is not None:
+            scale_error = (f"link {link_name!r}: mesh scale must have three finite "
+                           f"components, got {scale_attr!r}")
+            try:
+                scale = np.asarray(scale_attr.split(), dtype=float)
+            except ValueError as exc:
+                raise FitError(scale_error) from exc
+            if scale.shape != (3,) or not np.all(np.isfinite(scale)):
+                raise FitError(scale_error)
+            if np.any(scale == 0):
+                raise FitError(f"link {link_name!r}: mesh scale must be nonzero "
+                               f"on every axis, got {scale_attr!r}")
+            mesh.apply_scale(scale)
         mesh.apply_transform(urdf_origin_matrix(visual.find("origin")))
         parts.append(mesh)
     if not parts:
