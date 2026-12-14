@@ -33,3 +33,25 @@ def test_external_config_is_packaged(tmp_path, monkeypatch, entry_point):
     assert bundled.read_bytes() == contents
     export.build(package, config_path=bundled)
     assert bundled.read_bytes() == config.read_bytes() == contents
+
+
+def test_external_config_keeps_an_edited_package_copy(tmp_path, capsys):
+    package = tmp_path / "demo"
+    package.mkdir()
+    GraphState(
+        robot_name="demo",
+        source_assembly="demo.SLDASM",
+        components=[ComponentState(name="base", link_name="base", fixed=True,
+                                   world=np.eye(4).ravel().tolist())],
+    ).save(str(package / "graph.json"))
+    edited = b"# edited in the package\nbase: base\ncoordinate_system_links: off\n"
+    bundled = package / "demo.joints.yaml"
+    bundled.write_bytes(edited)
+    trial = tmp_path / "trial.yaml"
+    trial.write_bytes(b"# a trial config\nbase: base\ncoordinate_system_links: off\n")
+
+    urdf = export.build(package, config_path=trial)
+
+    assert Path(urdf).is_file()
+    assert bundled.read_bytes() == edited
+    assert "kept the package's demo.joints.yaml" in capsys.readouterr().out

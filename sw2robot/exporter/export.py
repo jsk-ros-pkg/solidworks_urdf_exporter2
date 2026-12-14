@@ -861,10 +861,20 @@ def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
     tmpl = os.path.join(pkg_dir, robot_name + ".joints.yaml")
     if not config_path:
         jointcfg.write_template(model, tmpl)
-    elif not os.path.exists(tmpl) or not os.path.samefile(config_path, tmpl):
+    elif not os.path.exists(tmpl):
         from .ros_export import _atomic_write
 
         _atomic_write(tmpl, config_bytes)
+    elif not os.path.samefile(config_path, tmpl):
+        # The package's copy may hold edits (the editor saves there), so an
+        # outside --config never replaces it; say that the two differ.
+        with open(tmpl, "rb") as f:
+            kept = f.read()
+        if kept != config_bytes:
+            print(f"      WARN: kept the package's {os.path.basename(tmpl)}, "
+                  f"which differs from the --config file this build used "
+                  f"({config_path}); copy that file over it to keep it with "
+                  f"the package.")
 
     # Persist any closed-loop data beside the package so a LATER ROS 2 export --
     # the CLI here OR the editor's ZIP download, which both only see the on-disk
