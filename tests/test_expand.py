@@ -2,12 +2,14 @@
 graph: a 'servo unit' sub-assembly whose horn turns inside, mounted on a
 base plate.  Expansion must splice the children in, keep the internal
 revolute, and re-attach the mounting mate to the owning child."""
+import base64
 import json
 import socket
 import threading
 import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ET
+from xml.sax.saxutils import escape
 
 import numpy as np
 import pytest
@@ -1152,3 +1154,88 @@ def test_mate_less_island_uses_another_frame_fixed_child():
     _, adj, _ = from_graph(graph, expand=["unit"])
     assert adj[frozenset(("unit-1/arm-1", "unit-1/cap-1"))]["types"] \
         == ["LOCK"]
+
+
+_SW2URDF_NS = ('xmlns:z="http://schemas.microsoft.com/2003/10/Serialization/" '
+       'xmlns:i="http://www.w3.org/2001/XMLSchema-instance"')
+
+
+def _sw2urdf_pids(*names):
+    raw = (len(names) * 8 + 8).to_bytes(4, "little") \
+        + len(names).to_bytes(4, "little")
+    for name in names:
+        raw += (b"\xff\xfe\xff" + bytes([len(name)])
+                + name.encode("utf-16-le"))
+    return base64.b64encode(raw).decode()
+
+
+def _sw2urdf_link(name, pids, children=(), joint=None):
+    """One <Link> of the add-in's payload.  ``joint`` is
+    ``(name, type, axis_name, coordsys_name)`` (absent on the root)."""
+    joint_xml = ""
+    if joint:
+        jname, jtype, axis, coordsys = joint
+        joint_xml = f'''<URDFElement i:type="Joint">
+          <Attributes>
+            <Attribute z:Id="{name}1"><AttributeType>name</AttributeType><Value>{jname}</Value></Attribute>
+            <Attribute z:Id="{name}2"><AttributeType>type</AttributeType><Value>{jtype}</Value></Attribute>
+          </Attributes>
+          <ChildElements/>
+          <ElementName>joint</ElementName>
+          <AxisName>{axis or ""}</AxisName>
+          <CoordinateSystemName>{escape(coordsys or "")}</CoordinateSystemName>
+          <NameAttribute z:Ref="{name}1"/>
+          <TypeAttribute z:Ref="{name}2"/>
+        </URDFElement>'''
+    kids = "".join(children)
+    return f'''<Link{"" if joint else " " + _SW2URDF_NS}>
+  <Attributes>
+    <Attribute><AttributeType>name</AttributeType><Value>{name}</Value></Attribute>
+  </Attributes>
+  <ChildElements>{joint_xml}</ChildElements>
+  <ElementName>link</ElementName>
+  <Children>{kids}</Children>
+  <SWComponentPIDs><base64Binary>{_sw2urdf_pids(*pids)}</base64Binary></SWComponentPIDs>
+</Link>'''
+
+
+def test_variant_auto_collapses_authored_rigid_subassembly():
+    from sw2robot.exporter.variant import build_variant
+
+    graph = make_graph()
+    sub = next(iter(graph.subassemblies.values()))
+    sub.components.extend([
+        _comp("bracket-1", "bracket_1", xyz=(0.1, 0, 0)),
+        _comp("brace-1", "brace_1", xyz=(0.05, 0.02, 0)),
+    ])
+    sub.edges = [
+        _edge("case-1", "horn-1",
+              dup(_conc_r(O, 0.005), coinc_planes(O, Z))),
+        _edge("bracket-1", "horn-1",
+              dup(_conc_r([0.1, 0, 0], 0.005))),
+        _edge("case-1", "brace-1",
+              dup(_conc_r(O, 0.005), coinc_planes(O, Z))),
+        _edge("bracket-1", "brace-1",
+              dup(_conc_r([0.1, 0.04, 0], 0.005))),
+    ]
+    graph.sw2urdf_config_xml = _sw2urdf_link("base_link", ["plate-1@t"], children=[
+        _sw2urdf_link("module", ["servo-1@t"],
+              joint=("module_mount", "fixed", None, None)),
+    ])
+    config = {
+        "sw2urdf_config": "require",
+        "variants": {
+            "automatic": {"default": "auto"},
+            "collapsed": {"default": "no_expand"},
+        },
+    }
+
+    _, collapsed = build_variant(graph, config, "collapsed")
+    assert len(collapsed.groups) == 2
+
+    model, plan = build_variant(graph, config, "automatic")
+
+    assert model.joints
+    assert {joint.jtype for joint in model.joints} == {"fixed"}
+    assert plan.rows[0]["collapsed"], plan.rows[0]["reason"]
+    assert plan.groups.keys() == collapsed.groups.keys()
