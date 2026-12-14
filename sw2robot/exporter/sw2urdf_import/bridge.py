@@ -496,6 +496,8 @@ def reconstruct_sw2urdf_config_from_payload(payload, components,
 
         if axis_direction is not None and axis_point is None:
             axis_point = np.asarray(origin[:3, 3], float)
+            # The saved fallback direction is expressed in this joint frame.
+            axis_direction = origin[:3, :3] @ axis_direction
 
         joint_rec = {
             "name": joint_name,

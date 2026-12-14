@@ -274,12 +274,22 @@ def test_reference_axes_inside_sub_assemblies_are_found(tmp_path, capsys):
         assert mine == pytest.approx(_numbers(joint.find("axis"), "xyz"), abs=1e-3)
 
 
-def test_reference_axes_inside_sub_assemblies_reproduce_today(tmp_path, capsys):
-    """Pins the current behaviour behind the xfail above, so the fixture keeps reproducing it."""
-    log, ours, _addin = _build(_package(tmp_path, "ORIGINAL_3_DOF_ARM"), capsys)
-    assert "reference axis 'Primary Axis <Arm_link-2>' is missing" in log
-    axis = _numbers(_joints(ours)["joint2"].find("axis"), "xyz")
-    assert math.isclose(sum(a * a for a in axis), 1.0, abs_tol=1e-6)
+@pytest.mark.parametrize("compat", [True, False], ids=["compat", "auto"])
+def test_missing_reference_axis_uses_joint_frame_payload_axis(tmp_path, capsys, compat):
+    log, ours, addin = _build(_package(tmp_path, "ORIGINAL_3_DOF_ARM"), capsys, compat=compat)
+    assert "SW2URDF config: applied (payload route)" in log
+    joints = _joints(ours)
+    reference_joints = _joints(addin)
+    for name, instance in (("joint2", "Arm_link-2"), ("joint3", "Arm_link-3")):
+        assert f"reference axis 'Primary Axis <{instance}>' is missing" in log
+        axis = _numbers(joints[name].find("axis"), "xyz")
+        reference_axis = _numbers(reference_joints[name].find("axis"), "xyz")
+        if compat:
+            assert axis == pytest.approx(reference_axis, abs=1e-6), name
+        else:
+            # Auto mode may reverse the joint coordinate to canonicalize the sign.
+            alignment = sum(a * b for a, b in zip(axis, reference_axis))
+            assert abs(alignment) == pytest.approx(1.0, abs=1e-6), name
 
 
 def test_log_counts_continuous_joints(tmp_path, capsys):
