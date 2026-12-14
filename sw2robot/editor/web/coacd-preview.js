@@ -50,10 +50,18 @@ export let collPreviewPoll = null;
 let collPreviewLastCurrent = null;   // last link the server reported as in-progress
 const collPreviewLogged = new Set(); // links already logged as ready (avoid repeats)
 
+function disposePreviewGroup(grp) {
+  grp.parent?.remove(grp);
+  grp.traverse(o => {
+    o.geometry?.dispose?.();
+    const materials = Array.isArray(o.material) ? o.material : [o.material];
+    for (const material of materials) { material?.dispose?.(); }
+  });
+}
+
 export function collPreviewClearOverlay() {
   for (const [link, grp] of Object.entries(collPreviewGroups)) {
-    grp.parent?.remove(grp);
-    grp.traverse(o => { o.geometry?.dispose?.(); o.material?.dispose?.(); });
+    disposePreviewGroup(grp);
     delete collPreviewGroups[link];
   }
 }
@@ -72,12 +80,31 @@ export function collPreviewRevealColliding(links) {
   }
   viewer.redraw();
 }
+export function collPreviewReattach() {
+  for (const [link, grp] of Object.entries(collPreviewGroups)) {
+    const target = viewer.robot?.links?.[link];
+    if (target) {
+      target.add(grp);
+    } else {
+      disposePreviewGroup(grp);
+      delete collPreviewGroups[link];
+    }
+  }
+  const shown = !!collPreviewShow?.checked;
+  collPreviewSetShown(shown);
+  if (!shown) { collPreviewRevealColliding(collisionState.collisionLinks); }
+  viewer.redraw();
+}
 function collPreviewLoadLink(link, url) {
   if (collPreviewGroups[link]) { return; }          // already loaded this link
   const target = viewer.robot?.links?.[link];
   if (!target || !GLTFLoader) { return; }
   new GLTFLoader().load(url, g => {
     const grp = g.scene;
+    if (viewer.robot?.links?.[link] !== target) {
+      disposePreviewGroup(grp);
+      return;
+    }
     grp.traverse(o => {
       if (!o.isMesh) { return; }
       o.renderOrder = 2000;                     // draw over the visual mesh
@@ -89,9 +116,11 @@ function collPreviewLoadLink(link, url) {
       }
     });
     grp.userData.sw2robotCollPreview = true;   // not a visual: mesh stats skip it
-    grp.visible = !!collPreviewShow?.checked;
+    grp.visible = !!collPreviewShow?.checked || collisionState.collisionLinks.has(link);
     collPreviewGroups[link] = grp;
     target.add(grp);
+    // The GLB arrives asynchronously and the renderer draws only on demand.
+    viewer.redraw();
   }, null, () => { /* a link mesh failing to load is non-fatal */ });
 }
 // The collision mode as named in progress / log lines.  Only 'hull' used to be

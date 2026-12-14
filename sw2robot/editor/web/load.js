@@ -10,6 +10,7 @@ import {
 import {
   alignBtn, jointsEl, mimicBar, portBtn, tfBtn, viewer,
 } from './dom.js';
+import { collPreviewClearOverlay, collPreviewReattach } from './coacd-preview.js';
 import { cancelEndcoords, ecTool } from './endcoords-gizmo.js';
 import { cancelExtraction, extracting } from './export-box.js';
 import { refreshExportName } from './export-names.js';
@@ -135,6 +136,7 @@ function setUpLoadedRobot(restore) {
   refreshMassHeat();             // ...then re-apply the heat view over them
   collisionState.collisionLinks = new Set();    // fresh meshes wear no stale red
   initCollision();
+  collPreviewReattach();
   if (tfOn()) { setTF(true); }
   if (restore) {
     // joint edit reload: keep the camera, put the pose back
@@ -246,6 +248,7 @@ function clearViewer() {
   clearBoxSelection();
   clearFaceOverlay();
   clearPortMarkers();
+  collPreviewClearOverlay();
   alignBtn.classList.remove('active');
   portBtn.classList.remove('active');
   undimAll();                                    // restore TF-dimmed materials
@@ -286,6 +289,9 @@ export function loadRobot(info, { drop = false, keepPose = false,
   // a keepPose reload is the SAME session (edit rebuild); anything else is a
   // fresh package -> drop the old actions/camera so they can't replay onto it
   if (!keepPose) { _resetSessionLogs(); }
+  // a fresh package must not inherit another robot's collision overlay (it
+  // would be reattached by link name); only keepPose reloads reattach it
+  if (!keepPose) { collPreviewClearOverlay(); }
   op('loadRobot', { name: info?.name, keepPose, drop, previewOnly });
   treeState.pendingRobotViewMode = previewOnly ? 'collapsed_preview' : 'normal';
   cancelEndcoords();        // a rebuild invalidates any open placement session
