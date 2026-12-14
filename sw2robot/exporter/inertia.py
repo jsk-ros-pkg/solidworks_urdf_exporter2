@@ -48,6 +48,8 @@ from skrobot.utils.inertia import (
     transform_inertial,
 )
 
+from .instance_tree import instances_subassembly
+
 MM_TO_M = 0.001
 
 # the only mesh format graph.json stores in millimetres
@@ -122,7 +124,7 @@ def solidworks_solid_volume(comp):
     float | None
         The volume in m^3, or None when it cannot be derived honestly.
     """
-    if getattr(comp, "is_subassembly", False):
+    if instances_subassembly(comp):
         return None
     if getattr(comp, "sw_mass_overridden", False):
         return None

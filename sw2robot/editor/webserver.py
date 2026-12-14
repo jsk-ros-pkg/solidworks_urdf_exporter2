@@ -39,6 +39,7 @@ import threading
 import time
 import urllib.parse
 
+from sw2robot.exporter.instance_tree import instanced_file
 from sw2robot.exporter.jointcfg import ConfigError
 from sw2robot.exporter.names import (
     config_link_index,
@@ -1626,7 +1627,7 @@ def _default_mass_links(pkg_dir, urdf_rel):
 
     def _default_mass(node):
         c = node.record
-        if c.is_subassembly:
+        if node.is_subassembly:
             # default only if one of its parts is (config overrides name URDF
             # links, so inside a collapsed sub-assembly only the SolidWorks-side
             # resolutions apply).  Internals that were not extracted -- or a
@@ -2131,7 +2132,7 @@ def _canonical_tree_payload(graph, yml_txt="", meshes_dir=None):
                "type": j.jtype} for j in model.joints]
     subassemblies = []
     for c in getattr(graph, "components", []) or []:
-        if not (getattr(c, "is_subassembly", False) and c.part_path):
+        if not instanced_file(c):
             continue
         members = _subassembly_member_links(model, c.name)
         inside = set(members)

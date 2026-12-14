@@ -45,6 +45,7 @@ import os
 
 import numpy as np
 
+from .instance_tree import instanced_file, instances_subassembly
 from .swcom import (
     as_iface,
     doc_type_for,
@@ -615,7 +616,7 @@ def apply_mirror_mass_inheritance(app, comps, subassemblies=None):
     # each sub-assembly's OWN document total, taken from any instance of it
     own_totals = {}
     for component in every:
-        if component.is_subassembly and component.part_path:
+        if instanced_file(component):
             own_totals.setdefault((component.part_path or "").lower(),
                                   _own_total(component))
 
@@ -626,7 +627,7 @@ def apply_mirror_mass_inheritance(app, comps, subassemblies=None):
         """``(wrong, right)`` for one child, or None when it does not move."""
         if not child.part_path:
             return None
-        if child.is_subassembly:
+        if instances_subassembly(child):
             right = fixed_sub(child.part_path)
             wrong = own_totals.get((child.part_path or "").lower())
             return None if (right is None or wrong is None) else (wrong, right)
@@ -663,7 +664,7 @@ def apply_mirror_mass_inheritance(app, comps, subassemblies=None):
         entry = sub_by_key.get((path or "").lower())
         out = set()
         for child in (entry[0] if entry else []):
-            if child.is_subassembly:
+            if instances_subassembly(child):
                 out |= sources_inside(child.part_path)
                 continue
             plan = plan_for(child.part_path) if child.part_path else None
@@ -676,7 +677,7 @@ def apply_mirror_mass_inheritance(app, comps, subassemblies=None):
     try:
         # parts first: repairing a sub-assembly reads its children's plans
         for component in every:
-            if component.is_subassembly or not component.part_path:
+            if instances_subassembly(component) or not component.part_path:
                 continue
             plan = plan_for(component.part_path)
             if not plan:
@@ -699,7 +700,7 @@ def apply_mirror_mass_inheritance(app, comps, subassemblies=None):
                             "after": plan["mass"], "reason": plan["reason"],
                             "top": id(component) in top_level})
         for component in every:
-            if not component.is_subassembly or not component.part_path:
+            if not instanced_file(component):
                 continue
             fixed = fixed_sub(component.part_path)
             sources = sorted(sources_inside(component.part_path))

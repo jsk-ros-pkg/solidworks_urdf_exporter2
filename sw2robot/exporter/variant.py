@@ -59,7 +59,7 @@ from skrobot.coordinates.math import (
 
 from . import representation
 from .geometry import matrix_to_xyz_rpy
-from .instance_tree import level_anchors
+from .instance_tree import instanced_file, level_anchors
 from .jointcfg import JOINT_TYPES, LEGACY_VARIANT_KEYS
 from .mass_model import in_frame
 from .model import UNDRIVEN
@@ -498,7 +498,7 @@ def migrate_legacy(config, graph, known_links=()):
     known = set(known_links)
     subs = {}
     for c in getattr(graph, "components", None) or []:
-        if getattr(c, "is_subassembly", False) and c.part_path:
+        if instanced_file(c):
             subs[c.name] = c.link_name
             known.add(c.link_name)
     modes = {str(k): str(v) for k, v in
@@ -641,8 +641,7 @@ def subassembly_rows(graph, spec, config=None):
     subs = getattr(graph, "subassemblies", None) or {}
     policy = RepresentationPolicy.for_variant(graph, config,
                                               spec.subassemblies, spec.default)
-    names = {c.name for c in getattr(graph, "components", None) or []
-             if getattr(c, "is_subassembly", False) and c.part_path}
+    names = {node.name for node in policy.tree.roots if node.instanced_file}
     out = []
     for c in getattr(graph, "components", None) or []:
         if c.name not in names:
@@ -669,7 +668,7 @@ def unknown_subassemblies(graph, spec):
     """Names in ``spec.subassemblies`` that are no top-level CAD
     sub-assembly of ``graph``."""
     names = {c.name for c in getattr(graph, "components", None) or []
-             if getattr(c, "is_subassembly", False) and c.part_path}
+             if instanced_file(c)}
     return sorted(set(spec.subassemblies) - names)
 
 

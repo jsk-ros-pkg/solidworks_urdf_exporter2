@@ -52,6 +52,45 @@ def _matrix(values):
     return np.array(values, float).reshape(4, 4)
 
 
+def instances_subassembly(record):
+    """Whether a component instances a sub-assembly file.
+
+    The one reading of a component's sub-assembly flag, for every record
+    the tree is built from and for the build's own components (an extract
+    in progress, or a build's link list) that have no tree yet.
+
+    Parameters
+    ----------
+    record : object or Mapping
+        A ``ComponentState``, its ``graph.json`` dict, or a build
+        ``Component``.
+
+    Returns
+    -------
+    bool
+        The record is flagged ``is_subassembly``.
+    """
+    return bool(_field(record, "is_subassembly", False))
+
+
+def instanced_file(record):
+    """The sub-assembly file a component instances.
+
+    Parameters
+    ----------
+    record : object or Mapping
+        As for :func:`instances_subassembly`.
+
+    Returns
+    -------
+    str or None
+        The record's ``part_path`` when it is flagged a sub-assembly and
+        names a file; None for a part, or an instance with no file.
+    """
+    path = _field(record, "part_path")
+    return path if path and instances_subassembly(record) else None
+
+
 def level_anchors(level):
     """The parts that hold one assembly level in place.
 
@@ -182,7 +221,13 @@ class InstanceNode:
     @property
     def is_subassembly(self):
         """bool : The record is flagged as a sub-assembly instance."""
-        return bool(_field(self.record, "is_subassembly", False))
+        return instances_subassembly(self.record)
+
+    @property
+    def instanced_file(self):
+        """str or None : The sub-assembly file the node instances (see
+        :func:`instanced_file`)."""
+        return instanced_file(self.record)
 
     @property
     def is_instance(self):
@@ -315,6 +360,14 @@ class InstanceTree:
             self.roots.append(self._walk(record, None, frozenset()))
         self._name_expanded()
 
+    @property
+    def posed_worlds(self):
+        """dict : Full nested path -> the 16 row-major values of the
+        extract's as-posed world, for every path the graph captured one for
+        (in the graph's order; hidden paths and paths the tree does not
+        reach included).  Empty when the extract captured none."""
+        return self._deep
+
     def _walk(self, record, parent, branch):
         name = _field(record, "name", "")
         path = f"{parent.path}/{name}" if parent is not None else name
@@ -336,7 +389,7 @@ class InstanceTree:
             link_stem=stem)
         self.nodes.append(node)
         part_path = _field(record, "part_path")
-        flagged = bool(_field(record, "is_subassembly", False))
+        flagged = instances_subassembly(record)
         sub = None
         if part_path and (flagged or self.descend_unflagged):
             sub = self._subs.get(part_path)
