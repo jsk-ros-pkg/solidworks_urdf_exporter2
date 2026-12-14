@@ -218,8 +218,8 @@ def _urdf_primitive_poses(urdf_root, root_link):
                 continue
             T = base_inv @ poses[link.get("name")] \
                 @ urdf_origin_matrix(col.find("origin"))
-            out.setdefault((link.get("name"), col.get("name")), []).append(
-                (shape.tag, T))
+            out.setdefault(link.get("name"), []).append(
+                (col.get("name"), shape.tag, T))
     return out
 
 
@@ -258,16 +258,22 @@ def _check_primitives_in_mjcf(mujoco, mjcf_path, urdf_root, root_link,
     want = _urdf_primitive_poses(urdf_root, root_link)
     # capsules are native: one capsule geom each, no leftover end spheres
     expected = []
-    for (_link_name, name), shapes in want.items():
+    capsule_names = {
+        tuple(f"{name}_{suffix}" for suffix in ("cyl", "s0", "s1"))
+        for name in capsules
+    }
+    for shapes in want.values():
         i = 0
         while i < len(shapes):
-            kinds = [k for k, _T in shapes[i:i + 3]]
-            if name in capsules and kinds == ["cylinder", "sphere", "sphere"]:
+            parts = shapes[i:i + 3]
+            names = tuple(name for name, _, _ in parts)
+            kinds = [kind for _, kind, _ in parts]
+            if names in capsule_names and kinds == ["cylinder", "sphere", "sphere"]:
                 # URDF wrote a capsule as a cylinder + two end spheres
-                expected.append(("capsule", shapes[i][1]))
+                expected.append(("capsule", shapes[i][2]))
                 i += 3
             else:
-                expected.append(shapes[i])
+                expected.append(shapes[i][1:])
                 i += 1
     assert sum(k == "capsule" for k, _T, _s in geoms) == \
         sum(k == "capsule" for k, _T in expected)

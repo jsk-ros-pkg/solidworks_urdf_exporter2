@@ -25,12 +25,13 @@ def package(tmp_path_factory):
 def test_hook_collision_is_the_capsule_chain(package):
     root = ET.parse(package / "urdf" / "hook_robot.urdf").getroot()
     hook = next(el for el in root.findall("link") if el.get("name") == HOOK)
-    names = {c.get("name") for c in hook.findall("collision")}
-    # URDF has no capsule: a cylinder and two spheres per capsule, all
-    # carrying its name; no mesh left
-    assert names == {f"fit_capsule_{i}" for i in range(CAPSULES)}
-    assert all(c.find("geometry/mesh") is None
-               for c in hook.findall("collision"))
+    collisions = hook.findall("collision")
+    assert len(collisions) == CAPSULES * 3
+    assert {c.get("name"): next(iter(c.find("geometry"))).tag for c in collisions} == {
+        f"fit_capsule_{i}_{suffix}": kind
+        for i in range(CAPSULES)
+        for suffix, kind in (("cyl", "cylinder"), ("s0", "sphere"), ("s1", "sphere"))
+    }
 
 
 def test_mjcf_has_native_capsules(package, tmp_path):

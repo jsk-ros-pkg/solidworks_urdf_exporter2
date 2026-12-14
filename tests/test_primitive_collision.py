@@ -7,6 +7,7 @@ import shutil
 import xml.etree.ElementTree as ET
 
 import pytest
+import trimesh
 
 from sw2robot.exporter import ros_export
 from sw2robot.exporter.ros_export import (
@@ -121,3 +122,28 @@ def test_primitive_needs_skrobot_raises(tmp_path, monkeypatch):
     pkg_dir = _make_pkg(tmp_path, robot="fing")
     with pytest.raises(ValueError, match="scikit-robot"):
         build_ros_description(pkg_dir, "fing", collision="primitive")
+
+
+@_needs_skrobot
+def test_ros_export_preserves_fitted_capsule(tmp_path, monkeypatch):
+    # Exercise a capsule result from the real fitter. The public auto mode
+    # currently considers only boxes, cylinders and spheres.
+    monkeypatch.setitem(ros_export._PRIMITIVE_MODES, "primitive", "capsule")
+    pkg_dir = _make_pkg(tmp_path, robot="fing", origin="0.05 0 0")
+    trimesh.creation.capsule(radius=0.01, height=0.06).export(
+        tmp_path / "meshes" / "capsule.stl")
+    urdf = tmp_path / "urdf" / "fing.urdf"
+    source = urdf.read_text(encoding="utf-8").replace("part.3dxml", "capsule.stl")
+    urdf.write_text(source.replace('<collision>', '<collision name="grip">'),
+                    encoding="utf-8")
+
+    files = dict(build_ros_description(pkg_dir, "fing", collision="primitive"))
+    root = ET.fromstring(files["fing_description/urdf/fing_description.urdf"])
+    cols = root.findall("link/collision")
+    assert [next(iter(col.find("geometry"))).tag for col in cols] == [
+        "cylinder", "sphere", "sphere"]
+    assert [col.get("name") for col in cols] == ["grip_cyl", "grip_s0", "grip_s1"]
+    assert float(cols[0].find("geometry/cylinder").get("length")) == pytest.approx(0.06)
+    centers = [tuple(map(float, col.find("origin").get("xyz").split())) for col in cols]
+    for actual, expected in zip(centers, [(0.05, 0, 0), (0.05, 0, 0.03), (0.05, 0, -0.03)]):
+        assert actual == pytest.approx(expected, abs=1e-8)
