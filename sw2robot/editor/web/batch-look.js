@@ -124,6 +124,7 @@ bulkMatSel?.addEventListener('change', () => {
   bulkSetDensity(Number(v));
 });
 window.addEventListener('keydown', ev => {
+  if (document.querySelector('dialog:modal')) { return; }
   // Esc closes the rename / mass-list overlays first -- even when focus is in
   // one of their fields (which would otherwise swallow the key below)
   if (ev.key === 'Escape') {

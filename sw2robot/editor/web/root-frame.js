@@ -228,7 +228,8 @@ export function doHistory(which) {
 undoBtn.addEventListener('click', () => doHistory('undo'));
 redoBtn.addEventListener('click', () => doHistory('redo'));
 window.addEventListener('keydown', ev => {
-  if (/INPUT|SELECT|TEXTAREA/.test(document.activeElement?.tagName)
+  if (document.querySelector('dialog:modal')
+      || /INPUT|SELECT|TEXTAREA/.test(document.activeElement?.tagName)
       || document.activeElement?.isContentEditable) {
     return;
   }

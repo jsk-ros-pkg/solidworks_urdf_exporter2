@@ -1,0 +1,89 @@
+{
+ "example": "hook_robot",
+ "seed": 34702,
+ "oracle": "undo",
+ "key": "redo-disabled:/api/set_exclude",
+ "detail": "redo is disabled right after undoing type link:arm_1 input.jp-num.jp-phys[key=soft_lower_limit][type=number]#0 = \"0.001\" +Enter",
+ "original_length": 14,
+ "reproducible": true,
+ "steps": [
+  "rename row:arm_1 span.jname#0 = \"hook_1\" +Escape  \"joint: body_1__arm_1 base_link → arm_1\"",
+  "click button#joint-config-button#0  \"Joint configuration · Default\"",
+  "type link:arm_1 input.jp-num.jp-phys[key=soft_lower_limit][type=number]#0 = \"0.001\" +Enter"
+ ],
+ "actions": [
+  {
+   "kind": "rename",
+   "loc": {
+    "ctx": {
+     "type": "row",
+     "name": "arm_1"
+    },
+    "sig": "span.jname",
+    "nth": 0
+   },
+   "label": "joint: body_1__arm_1 base_link → arm_1",
+   "container": "tree",
+   "group": null,
+   "overlay": null,
+   "verify": {
+    "undoRedo": true,
+    "persist": true
+   },
+   "value": "hook_1",
+   "commit": "Escape",
+   "dialog": {
+    "prompt": "fzv_91",
+    "confirm": true
+   }
+  },
+  {
+   "kind": "click",
+   "loc": {
+    "ctx": {
+     "type": "doc",
+     "name": null
+    },
+    "sig": "button#joint-config-button",
+    "nth": 0
+   },
+   "label": "Joint configuration · Default",
+   "container": "doc",
+   "group": null,
+   "overlay": null,
+   "verify": {
+    "undoRedo": true,
+    "persist": true
+   },
+   "dialog": {
+    "prompt": "fzv_48",
+    "confirm": true
+   }
+  },
+  {
+   "kind": "type",
+   "loc": {
+    "ctx": {
+     "type": "link",
+     "name": "arm_1"
+    },
+    "sig": "input.jp-num.jp-phys[key=soft_lower_limit][type=number]",
+    "nth": 0
+   },
+   "label": "",
+   "container": "jpanel",
+   "group": "details.jp-physics#0",
+   "overlay": null,
+   "verify": {
+    "undoRedo": true,
+    "persist": true
+   },
+   "value": "0.001",
+   "commit": "Enter",
+   "dialog": {
+    "prompt": "fzv_16",
+    "confirm": true
+   }
+  }
+ ]
+}
