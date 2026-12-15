@@ -5,8 +5,8 @@ import puppeteer from 'puppeteer-core';
 
 const BASE = process.argv[2] ?? 'http://127.0.0.1:8092';
 const SHOT = process.argv[3] ?? null;
-const CHROME = process.env.CHROME_PATH
-  ?? 'C:/Program Files/Google/Chrome/Application/chrome.exe';
+const CHROME = process.env.CHROME_PATH;
+if (!CHROME) throw Error('Set CHROME_PATH to a Chrome or Chromium executable');
 const EXTRA_ARGS = (process.env.CHROME_ARGS ?? '')
   .split(',').map(s => s.trim()).filter(Boolean);
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -20,6 +20,10 @@ const browser = await puppeteer.launch({
   executablePath: CHROME, headless: 'new', args: ['--no-sandbox', ...EXTRA_ARGS] });
 try {
   const page = await browser.newPage();
+  const drops = [];
+  page.on('console', msg => {
+    if (msg.text().startsWith('Collision preview dropped:')) drops.push(msg.text());
+  });
   await page.setViewport({ width: 1500, height: 900 });
   await page.goto(BASE + '?lang=en', { waitUntil: 'networkidle2', timeout: 60000 });
   await page.waitForSelector('.joint .jname', { timeout: 30000 });
@@ -105,6 +109,7 @@ try {
     }
     return { label, mm: result };
   }, label).then(result => { console.log(JSON.stringify(result)); return result.mm; });
+  check('no false drop notices on color edit', !drops.length);
   const initial = await offsets('before');
   check('fingertip visuals aligned', Object.keys(initial).length === 3 &&
     Object.values(initial).every(d => d < 1.5));
@@ -117,19 +122,18 @@ try {
   await reload('merge');
   await aligned('unmerge restores all groups', 3);
 
-  for (const [label, route, body, count] of [
-    ['Make root', 'set_base', null, 3],
-    ['root pose', 'set_root_pose', { absolute: { xyz: [0.02, 0, 0] } }, 3],
-    ['face pick', 'set_root_pose', { xyz: [0, 0.02, 0], zdir: [0, 1, 0] }, 3],
-    ['mirror', 'set_mirror_limb', { link: 'fingertip_back_1', prefix: 'other_', plane: 'yz' }, 4],
-    ['joint type', 'set_types', { changes: [{ child: 'fingertip_back_1', type: 'fixed' }] }, 3],
+  for (const [label, route, body, count, retained] of [
+    ['Make root', 'set_base', null, 3, 0],
+    ['root pose', 'set_root_pose', { absolute: { xyz: [0.02, 0, 0] } }, 3, 2],
+    ['face pick', 'set_root_pose', { xyz: [0, 0.02, 0], zdir: [0, 1, 0] }, 3, 2],
+    ['mirror', 'set_mirror_limb', { link: 'fingertip_back_1', prefix: 'other_', plane: 'yz' }, 4, 3],
+    ['joint type', 'set_types', { changes: [{ child: 'fingertip_back_1', type: 'fixed' }] }, 3, 2],
   ]) {
     await generate(3);
     try {
       if (body) await post(route, body);
       await reload(body ? 'reload' : 'root');
-      const moved = await offsets(label);
-      check(label + ' keeps no displaced groups', Object.values(moved).every(d => d < 1.5));
+      await aligned(label + ' retained', retained);
       check(label + ' invalidates server parts', await parts() === 0);
       await generate(count);
       await aligned(label + ' refreshed', count);
@@ -140,7 +144,18 @@ try {
     }
   }
 
+  // Numeric/rotation edits move the robot in place. Generate immediately,
+  // before any unrelated reload could refresh the link's urdfNode.
+  const rotated = page.waitForResponse(r => r.url().endsWith('/api/set_root_pose') && r.ok());
+  await page.hover('#rootbox .rot');
+  await page.click('#rootbox .rot');
+  await rotated;
   await generate(3);
+  await aligned('generate directly after root rotation', 3);
+  await post('undo');
+  await reload();
+  await generate(3);
+  const notes = drops.length;
   const remaining = await page.evaluate(async () => {
     const { collPreviewReattach } = await import('./coacd-preview.js');
     const links = document.getElementById('viewer').robot.links;
@@ -152,6 +167,7 @@ try {
     return Object.entries(links).filter(([, l]) =>
       l.children.some(c => c.userData.sw2robotCollPreview)).map(([name]) => name);
   });
+  check('one console note per discarded group', drops.length === notes + 3);
   for (const name of ['base_link', 'fingertip_back_1', 'renamed']) {
     check('missing mesh / replaced mesh / renamed link: ' + name, !remaining.includes(name));
   }

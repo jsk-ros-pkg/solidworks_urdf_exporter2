@@ -168,3 +168,29 @@ def test_frame_edit_rejects_late_preview_parts(server, monkeypatch):
     assert not status["error"]
     assert not status["parts"]
     assert status["cancelled"]
+
+
+def test_invalidated_glbs_are_not_used_by_self_collision(server, monkeypatch):
+    from types import SimpleNamespace
+
+    from skrobot.models import urdf
+
+    from sw2robot.editor import autoinit
+    from sw2robot.editor import webserver as web
+
+    base, pkg = server
+    monkeypatch.setattr(web, "_coll", dict(web._coll, key="preview"))
+    monkeypatch.setattr(web, "_coll_preview_job", dict(
+        web._coll_preview_job, parts={BACK: "/pkg/back.glb"}))
+    assert _post(base, "/api/set_root_pose", {"xyz": [0.01, 0, 0]})[0] == 200
+    requested = []
+    monkeypatch.setattr(urdf, "RobotModelFromURDF", lambda **kw: SimpleNamespace(joint_list=[]))
+    monkeypatch.setattr(autoinit, "link_meshes", lambda robot: {BACK: object()})
+    monkeypatch.setattr(autoinit, "load_collision_parts",
+                        lambda path, names: requested.extend(names) or {})
+    monkeypatch.setattr(autoinit, "SelfCollision",
+                        lambda *a, **kw: SimpleNamespace(baseline=[]))
+    web._coll["key"] = "new"
+    web._build_collision(str(pkg / "urdf/fingertip.urdf"), "new", str(pkg))
+    assert web._coll["ctx"] is not None
+    assert not requested
