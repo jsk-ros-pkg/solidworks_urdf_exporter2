@@ -651,7 +651,7 @@ from launch_ros.actions import Node
 def generate_launch_description():
     pkg = get_package_share_directory("{name}")
     urdf = os.path.join(pkg, "urdf", "{robot}.urdf")
-    with open(urdf) as f:
+    with open(urdf, encoding="utf-8") as f:
         robot_description = f.read()
     rviz = os.path.join(pkg, "rviz", "{robot}.rviz")
     return LaunchDescription([
@@ -892,7 +892,7 @@ from launch_ros.actions import Node
 def generate_launch_description():
     pkg = get_package_share_directory("{name}")
     urdf = os.path.join(pkg, "urdf", "{robot}.urdf")
-    with open(urdf) as f:
+    with open(urdf, encoding="utf-8") as f:
         robot_description = f.read()
     rviz = os.path.join(pkg, "rviz", "{robot}.rviz")
     closures = os.path.join(pkg, "config", "loop_closures.yaml")
@@ -1026,7 +1026,7 @@ class LoopClosureRelay(Node):
         cfg = {}
         path = self.get_parameter("config_file").value
         if path:
-            with open(path) as f:
+            with open(path, encoding="utf-8") as f:
                 cfg = yaml.safe_load(f) or {}
         self.deps = list(cfg.get("dependent", []))
         self.indep = set(cfg.get("independent", []))
