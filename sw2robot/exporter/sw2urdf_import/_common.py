@@ -113,8 +113,15 @@ def _unit(v):
     raising, and a zero-length "direction" here means the CAD feature is
     unusable -- so the caller must be able to tell the two apart.
     """
-    arr = np.asarray(v, float)
-    if float(np.linalg.norm(arr)) < _EPS:
+    try:
+        arr = np.asarray(v, float)
+    except (ValueError, TypeError, OverflowError):
+        return None
+    if arr.shape != (3,):
+        return None
+    with np.errstate(over="ignore", invalid="ignore"):
+        norm = float(np.linalg.norm(arr))
+    if not np.isfinite(norm) or norm < _EPS:
         return None
     return normalize_vector(arr)
 

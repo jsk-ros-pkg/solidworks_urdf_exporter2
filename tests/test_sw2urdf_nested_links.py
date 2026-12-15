@@ -12,6 +12,7 @@ import base64
 from xml.sax.saxutils import escape
 
 import numpy as np
+import pytest
 from test_classify_geo import X, Z, conc, dup
 
 from sw2robot.exporter.model import build_model
@@ -261,3 +262,68 @@ def test_hidden_child_keeps_the_visible_ancestor_binding():
     graph.hidden = ["module-1/rotor-1"]
     model = build_model(graph, config={"sw2urdf_config": "require"})
     assert ("module-1", "unit") in {(c.name, c.link_name) for c in model.components}
+
+
+def _mapping(graph, payload):
+    from sw2robot.exporter.sw2urdf_import import reconstruct_sw2urdf_config_from_payload
+
+    return reconstruct_sw2urdf_config_from_payload(
+        payload, graph.components, graph.coordinate_systems, graph.reference_axes,
+        subassemblies=graph.subassemblies)
+
+
+@pytest.mark.parametrize("payload", [{}, {"root": {}, "links": []},
+                                     {"root": {"link_name": "base"}, "links": [{}]}])
+def test_incomplete_payload_is_reported(payload, capsys):
+    assert _mapping(_graph(_payload()), payload) is None
+    assert "payload step 1 failed" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("path", ["absent-1/rotor-1", "module-1/missing-1",
+                                  "module-1//rotor-1"])
+def test_broken_nested_reference_does_not_claim_the_assembly(path, capsys):
+    from sw2robot.exporter.sw2urdf_import import parse_sw2urdf_payload
+
+    xml = _fixed_tree(("part", [path]))
+    assert _mapping(_graph(xml), parse_sw2urdf_payload(xml)) is None
+    assert "resolved to zero components" in capsys.readouterr().out
+
+
+def test_duplicate_nested_link_name_is_reported(capsys):
+    from sw2robot.exporter.sw2urdf_import import parse_sw2urdf_payload
+
+    xml = _fixed_tree(("part", ["module-1/rotor-1"]),
+                      ("part", ["module-1/screw-1"]))
+    assert _mapping(_graph(xml), parse_sw2urdf_payload(xml)) is None
+    assert "duplicate link name" in capsys.readouterr().out
+
+
+def test_non_ascii_nested_instance_keeps_its_link():
+    name = "\u8ef8-1"
+    graph = _graph(_fixed_tree(("shaft", ["module-1/" + name])))
+    graph.subassemblies[MODULE].components[0].name = name
+    graph.subassemblies[MODULE].ground[0] = name
+    graph.edges = []
+    model = build_model(graph, config={"sw2urdf_config": "require"})
+    assert ("module-1/" + name, "shaft") in {
+        (c.name, c.link_name) for c in model.components}
+
+
+@pytest.mark.parametrize("value", [0.0, float("nan"), 1e308])
+def test_unusable_nested_joint_axis_is_reported(value, capsys):
+    from sw2robot.exporter.sw2urdf_import import parse_sw2urdf_payload
+
+    graph = _graph(_payload())
+    graph.reference_axes[0].document_direction = [value, 0.0, 0.0]
+    assert _mapping(graph, parse_sw2urdf_payload(_payload())) is None
+    assert "degenerate direction" in capsys.readouterr().out
+
+
+def test_one_missing_member_cannot_silently_shrink_a_nested_link(capsys):
+    from sw2robot.exporter.sw2urdf_import import parse_sw2urdf_payload
+
+    xml = _fixed_tree(("pair", ["module-1/missing-1", "module-1/rotor-1"]))
+    assert _mapping(_graph(xml), parse_sw2urdf_payload(xml)) is None
+    message = capsys.readouterr().out
+    assert "unresolved component references" in message
+    assert "module-1/missing-1" in message

@@ -45,7 +45,9 @@ def _payload_component_path(pid_value, pid_names=None):
         parts = str(resolved).split("/")
     else:
         parts = [seg.split("@", 1)[0] for seg in text.split("/")]
-    return "/".join(seg.strip() for seg in parts if seg.strip())
+    if any(not seg.strip() for seg in parts):
+        return ""
+    return "/".join(seg.strip() for seg in parts)
 
 
 def _nested_components(components, subassemblies, deep_worlds, hidden):
@@ -224,12 +226,20 @@ def reconstruct_sw2urdf_config_from_payload(payload, components,
     component_by_name = _nested_components(components, subassemblies,
                                            deep_worlds, hidden)
 
+    known_parents = {path.rsplit("/", 1)[0] for path in component_by_name
+                     if "/" in path}
+
     def component_path(pid_value):
         """The deepest known component on a PID's instance path."""
         path = _payload_component_path(pid_value, pid_names)
         while path and path not in component_by_name and "/" in path:
-            path = path.rsplit("/", 1)[0]
+            parent = path.rsplit("/", 1)[0]
+            if parent in known_parents and path not in (hidden or ()):
+                # A recorded assembly with no such child is a broken reference.
+                return path
+            path = parent
         return path
+
     coord_by_name = {
         str(_field(coord, "name")): coord
         for coord in (coordinate_systems or [])
@@ -247,8 +257,11 @@ def reconstruct_sw2urdf_config_from_payload(payload, components,
         anchors the joint tree and the rest ride along as rigid members.
         """
         candidates = []
+        unresolved = []
         for pid_value in pid_values or []:
             name = component_path(pid_value)
+            if name not in component_by_name:
+                unresolved.append(pid_value)
             if name and name not in candidates:
                 candidates.append(name)
         matches = [name for name in candidates if name in component_by_name]
@@ -258,13 +271,20 @@ def reconstruct_sw2urdf_config_from_payload(payload, components,
         if not matches:
             _warn("payload step 1 failed: link "
                   f"{payload_link_name!r} resolved to zero components "
-                  f"from PIDs {candidates!r}")
+                  f"from PIDs {unresolved!r}")
+            return None, []
+        if unresolved:
+            _warn(f"payload step 1 failed: link {payload_link_name!r} "
+                  f"has unresolved component references {unresolved!r}")
             return None, []
         main = None
         if main_pid:
             main_name = component_path(main_pid)
             if main_name in matches:
                 main = main_name
+            elif main_name not in component_by_name:
+                _warn(f"payload step 1 warning: link {payload_link_name!r} "
+                      f"has unresolved main component {main_pid!r}; using first member")
         if main is None:
             main = matches[0]
             if len(matches) > 1:
@@ -374,6 +394,8 @@ def reconstruct_sw2urdf_config_from_payload(payload, components,
         link_to_component[link_name] = key
         members_by_component[key] = []
         ordered_links.append(rec)
+
+    seen_links = {root_link_name}
     for rec in link_payloads:
         if not isinstance(rec, dict):
             _warn("payload step 1 failed: non-dict entry in payload links list")
@@ -384,6 +406,10 @@ def reconstruct_sw2urdf_config_from_payload(payload, components,
             _warn("payload step 1 failed: payload link entry is missing "
                   "link_name or parent_link_name")
             return None
+        if child_link_name in seen_links:
+            _warn(f"payload step 1 failed: duplicate link name {child_link_name!r}")
+            return None
+        seen_links.add(child_link_name)
         if not (rec.get("components") or []):
             # SW2URDF lets a link carry NO component: a pure coordinate frame
             # (NejiNeji's `dummy_link` connector, a grouping frame).  Keep it
@@ -405,6 +431,8 @@ def reconstruct_sw2urdf_config_from_payload(payload, components,
 
             def holder(pid):
                 name = component_path(pid)
+                if name not in component_by_name:
+                    return None
                 return next((c for c in sorted(claimed)
                              if _within(name, c) or _within(c, name)),
                             None)
