@@ -1,7 +1,7 @@
 import { highlightJoint } from './bulk-edit.js';
 import { viewer } from './dom.js';
 import { highlightLink } from './frames.js';
-import { fmt, playRows, previewJoint, rows } from './joint-rows.js';
+import { fmt, playRows, previewJoint, rows, wireJointSliderKeys } from './joint-rows.js';
 import { selectLink } from './link-info.js';
 import { _jointLimits, _jointUnit } from './selection.js';
 import { op } from './session-log.js';
@@ -34,7 +34,7 @@ function addPlayRow(j, child) {
     `</div>` +
     `<div class="pslide">` +
       `<span class="plim">${fmt(lo)}</span>` +
-      `<input type="range" min="${lo}" max="${hi}" step="0.005" ` +
+      `<input type="range" min="${lo}" max="${hi}" step="any" ` +
       `value="${Number(j.angle) || 0}">` +
       `<span class="plim hi">${fmt(hi)}</span>` +
     `</div>`;
@@ -42,18 +42,11 @@ function addPlayRow(j, child) {
   const valIn = row.querySelector('.pval');
   valIn.value = fmt(Number(j.angle) || 0);
   const drive = v => previewJoint(j.name, clamp(v));
+  wireJointSliderKeys(slider, 0.005, drive, (hi - lo) / 20);
   slider.addEventListener('input', () => drive(parseFloat(slider.value)));
   valIn.addEventListener('change', () => {
     const d = parseFloat(valIn.value);
     if (!Number.isNaN(d)) { drive(um.toNat(d)); }
-  });
-  // Shift+←/→ = coarse nudge (the native arrow keys already do a fine step)
-  slider.addEventListener('keydown', ev => {
-    if (ev.shiftKey && (ev.key === 'ArrowLeft' || ev.key === 'ArrowRight')) {
-      ev.preventDefault();
-      drive(parseFloat(slider.value)
-        + (hi - lo) / 20 * (ev.key === 'ArrowRight' ? 1 : -1));
-    }
   });
   row.querySelector('.preset').addEventListener('click', () => drive(0));
   row.querySelector('.pname').addEventListener('click', () => selectLink(child));

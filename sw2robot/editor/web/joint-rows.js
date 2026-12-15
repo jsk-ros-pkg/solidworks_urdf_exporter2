@@ -8,6 +8,28 @@ export function fmt(v) { return (Math.abs(v) < 1e-10 ? 0 : v).toFixed(2); }
 export const rows = new Map();        // joint name -> row record
 export const playRows = new Map();    // joint name -> "move" mode slider record
 
+// Keep the range continuous for exact limits and pose updates. Restore the
+// editor's keyboard increments independently of the browser's step grid.
+export function wireJointSliderKeys(slider, step, apply, coarseStep = step) {
+  slider.addEventListener('keydown', event => {
+    if (event.ctrlKey || event.altKey || event.metaKey) { return; }
+    const lo = Number(slider.min), hi = Number(slider.max);
+    const current = slider.valueAsNumber;
+    const nudge = event.shiftKey ? coarseStep : step;
+    let next;
+    switch (event.key) {
+      case 'Home': next = lo; break;
+      case 'End': next = hi; break;
+      case 'ArrowLeft': case 'ArrowDown': next = current - nudge; break;
+      case 'ArrowRight': case 'ArrowUp': next = current + nudge; break;
+      case 'PageDown': next = current - Math.max(step, (hi - lo) / 10); break;
+      case 'PageUp': next = current + Math.max(step, (hi - lo) / 10); break;
+      default: return;
+    }
+    event.preventDefault();
+    apply(Math.min(hi, Math.max(lo, next)));
+  });
+}
 
 // move a joint AND keep every UI that displays it in lock-step (the sidebar
 // row + the in-viewer joint panel).  `val` is in the joint's native unit
