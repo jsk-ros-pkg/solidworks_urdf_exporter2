@@ -236,3 +236,36 @@ def test_probe_least_squares_failure_says_so_and_locks(monkeypatch, capsys):
     assert "least-squares re-solve failed" in out
     assert "treating it as locked" in out
     assert len(_locked(model)) == 1
+
+
+def test_probe_predicted_over_its_cost_bound_solves_nothing(monkeypatch,
+                                                            capsys):
+    # the four-bar's own Jacobian, read from a build that runs the probe
+    shapes = []
+    residual = model_mod._lock_probe_residual
+
+    def recording(cons, rots, trans, scale):
+        g, jac = residual(cons, rots, trans, scale)
+        shapes.append(jac.shape)
+        return g, jac
+    monkeypatch.setattr(model_mod, "_lock_probe_residual", recording)
+    build_model(four_bar(0))
+    rows, cols = shapes[0]
+    # room for the first factorisation and one more, not for every step
+    # taking all its iterations
+    monkeypatch.setattr(model_mod, "_LOCK_PROBE_MAX_COST",
+                        2.0 * rows * cols ** 2)
+    calls = []
+    lstsq = np.linalg.lstsq
+
+    def counting(a, b, rcond=None):
+        if np.shape(a) == (rows, cols):
+            calls.append(1)
+        return lstsq(a, b, rcond=rcond)
+    monkeypatch.setattr(np.linalg, "lstsq", counting)
+    capsys.readouterr()
+    model = build_model(four_bar(0))
+    out = capsys.readouterr().out
+    assert not calls
+    assert "cannot tell whether" in out and "cost bound" in out
+    assert len(_locked(model)) == 1

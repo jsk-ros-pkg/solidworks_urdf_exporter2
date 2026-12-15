@@ -2985,8 +2985,9 @@ _LOCK_PROBE_ITERS = 30
 # hole is not one of them.
 _LOCK_PROBE_MAX_MODES = 48
 # Work the probe may spend on its linear algebra, in rows * columns**2 of the
-# matrices it factors (about 1e9 a second on one core).  Past it the probe
-# stops and cannot tell the pairs it has not seen move.
+# matrices it factors (about 1e9 a second on one core).  A probe whose steps,
+# each taking all _LOCK_PROBE_ITERS iterations, would pass it is not run; one
+# that passes it anyway stops and cannot tell the pairs it has not seen move.
 _LOCK_PROBE_MAX_COST = 1e11
 # Random combinations of the motions stepped along besides each motion alone,
 # so a pair moved only by a cross term of two motions is still seen.
@@ -3208,11 +3209,19 @@ def _lock_moves_beyond_first_order(n, cons, pairs, welded=frozenset()):
         rng = np.random.default_rng(0)
         dirs += [modes @ rng.standard_normal(k)
                  for _ in range(_LOCK_PROBE_MIXES)]
+    steps = [(d, sign) for d in dirs for sign in (1.0, -1.0)]
+    over_budget_why = (f"re-solving {m} parts and {len(local)} mate rows "
+                       f"along {len(steps)} steps is more than the probe's "
+                       f"cost bound allows")
+    # give up before the first step when every step taking its full
+    # iterations would pass the bound; the running count below is a backstop
+    if spent + len(steps) * _LOCK_PROBE_ITERS * factor_cost \
+            > _LOCK_PROBE_MAX_COST:
+        return dict.fromkeys(pairs, (None, over_budget_why))
     moved = dict.fromkeys(pairs, 0.0)
     unsolved = 0
     failed = []                         # why a re-solve broke off
     over_budget = False
-    steps = [(d, sign) for d in dirs for sign in (1.0, -1.0)]
     for d, sign in steps:
         mag = max(max(float(np.linalg.norm(d[6 * i:6 * i + 3])),
                       float(np.linalg.norm(d[6 * i + 3:6 * i + 6])) / size)
@@ -3259,9 +3268,7 @@ def _lock_moves_beyond_first_order(n, cons, pairs, welded=frozenset()):
         if moved[key] > moves_at:
             out[key] = (True, "")
         elif over_budget:
-            out[key] = (None, f"re-solving {m} parts and {len(local)} mate "
-                              f"rows along {len(steps)} steps is more than "
-                              f"the probe's cost bound allows")
+            out[key] = (None, over_budget_why)
         elif failed:
             out[key] = (None, f"the least-squares re-solve failed in "
                               f"{len(failed)} of {len(steps)} steps "
