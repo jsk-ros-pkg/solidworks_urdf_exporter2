@@ -2042,17 +2042,22 @@ def _variant_name(cfg, requested=""):
     return names[0] if names else LEGACY_VARIANT_NAME
 
 
-def _editor_variant_spec(cfg, graph, name, known_links=()):
+def _editor_variant_spec(cfg, graph, name, known_links=(), source=False):
     """``name``'s settings; a variant the config does not define yet starts
-    from the defaults (every sub-assembly one link)."""
+    from the defaults (every sub-assembly one link).  ``source``: read
+    before the expanded model is built (:func:`~sw2robot.exporter.variant.
+    source_spec`)."""
     from sw2robot.exporter.variant import (
         VariantSpec,
+        source_spec,
         variant_names,
         variant_spec,
     )
 
     if name not in variant_names(cfg):
         return VariantSpec(name=name)
+    if source:
+        return source_spec(cfg, name, graph)
     return variant_spec(cfg, name, graph=graph, known_links=known_links)
 
 
@@ -2244,7 +2249,9 @@ def _variant_preview(graph, yml_txt, variant="", pkg_dir=None, urdf_rel=None):
     # as `build --variant` does: `mirror_limbs:` writes its reflected meshes
     # into the package (reused while fresh, as the normal build does)
     meshes_dir = os.path.join(pkg_dir, "meshes") if pkg_dir else None
-    expanded = expanded_model(graph, cfg, meshes_dir=meshes_dir)
+    expanded = expanded_model(
+        graph, cfg, meshes_dir=meshes_dir,
+        spec=_editor_variant_spec(cfg, graph, name, source=True))
     known = [c.link_name for c in expanded.components]
     spec = _editor_variant_spec(cfg, graph, name, known)
     # the sequence `build --variant` runs (exporter.pipeline), its failures

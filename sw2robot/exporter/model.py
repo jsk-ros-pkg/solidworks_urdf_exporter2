@@ -1127,6 +1127,10 @@ class RobotModel:
     # the config's `joint_names:` keyed by joint id (jointref.JointIndex):
     # a key naming a reversed row's pair is moved to the row's id
     joint_names: dict = field(default_factory=dict)
+    # the instances an embedded SW2URDF configuration holds as links of
+    # their own (RepresentationPolicy's ``hold``): a build variant keeps
+    # them whole as the normal build does
+    sw2urdf_hold: frozenset = frozenset()
 
 
 _NOTED_SHADOWED_LEGACY_KEYS = set()
@@ -8414,7 +8418,11 @@ def _config_link_index(comps, config, base_link, root_link_name):
 
 
 def build_model(graph, robot_name=None, base_hint=None, config=None,
-                exclude=None, meshes_dir=None):
+                exclude=None, meshes_dir=None, variant_modes=None):
+    # `variant_modes`: a build variant's ``(modes, default)`` when this is
+    # the model the variant is collapsed from; its sub-assemblies follow
+    # RepresentationPolicy.for_variant_source in place of `expand:` /
+    # `no_expand:`
     from .jointcfg import check_keys
 
     # a top-level key no reader knows (a typo, a row key out of its row)
@@ -8550,8 +8558,12 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
     # fastener/bearing cut-off that welds a small free axis inside a
     # sub-assembly.  A robot built from hobby servos needs it: the default
     # 3 mm reads their 2.4 mm horn boss as a screw.
-    policy = RepresentationPolicy.from_config(graph, config,
-                                              hold=sw2_force_no_expand)
+    if variant_modes is None:
+        policy = RepresentationPolicy.from_config(graph, config,
+                                                  hold=sw2_force_no_expand)
+    else:
+        policy = RepresentationPolicy.for_variant_source(
+            graph, config, *variant_modes, hold=sw2_force_no_expand)
     overridden = sorted(name for name in sw2_force_no_expand or ()
                         if policy.names_expand(name))
     if overridden:
@@ -8887,7 +8899,8 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
                        ports=ports,
                        root_link_name=root_link_name or base.link_name,
                        loop_closures=closures_out[0] if closures_out else None,
-                       lumped_links=lumped, up_axis=up_axis)
+                       lumped_links=lumped, up_axis=up_axis,
+                       sw2urdf_hold=frozenset(sw2_force_no_expand or ()))
     # `mirror_limbs:` builds the side that was never modelled.  It runs HERE --
     # after the tree exists, because reflecting a limb needs its link frames --
     # and its output then goes back through the per-link overrides, so a mass or
