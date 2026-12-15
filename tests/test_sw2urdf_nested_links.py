@@ -556,6 +556,38 @@ def test_repeated_frame_names_are_prefixed_without_a_build_note(capsys):
     assert "used by more than one frame" not in capsys.readouterr().out
 
 
+def test_frames_of_a_nested_fixed_link_keep_the_names_of_its_cluster():
+    # a fixed SW2URDF link naming a part of the module the rotor link reaches
+    # into: its frames are named after the rotor, as when the module was one
+    # link
+    xml = _link("base_link", ["base-1@assembly"], children=[
+        _link("rotor", ["module-1@assembly/rotor-1@rotor_module"],
+              joint=("rotor_joint", "revolute", "rotor_axis",
+                     "rotor_frame <module-1>"),
+              children=[_link("sensor",
+                              ["module-1@assembly/screw-2@rotor_module"],
+                              joint=("sensor_joint", "fixed", None,
+                                     None))])])
+    graph = _framed_screws(_graph(xml), "support_ce")
+    model = build_model(graph, config={"sw2urdf_config": "require"})
+    ports = {p.name: p.parent_link for p in model.ports}
+    assert ports.get("rotor_support_ce") == "rotor"
+    assert ports.get("rotor_support_ce_2") == "rotor"
+
+
+def test_frames_of_a_listed_member_keep_the_names_of_its_link():
+    xml = _link("base_link", ["base-1@assembly"], children=[
+        _link("rotor", ["module-1@assembly/rotor-1@rotor_module",
+                        "module-1@assembly/screw-1@rotor_module"],
+              joint=("rotor_joint", "revolute", "rotor_axis",
+                     "rotor_frame <module-1>"))])
+    graph = _framed_screws(_graph(xml), "support_ce")
+    model = build_model(graph, config={"sw2urdf_config": "require"})
+    ports = {p.name: p.parent_link for p in model.ports}
+    assert ports.get("rotor_support_ce") == "rotor"
+    assert ports.get("rotor_support_ce_2") == "rotor"
+
+
 def test_a_joint_config_naming_the_instance_keeps_it_whole(capsys):
     # the user's joints.yaml was written against the instance kept whole;
     # expanding it for the nested SW2URDF link would leave the row no part
@@ -567,3 +599,24 @@ def test_a_joint_config_naming_the_instance_keeps_it_whole(capsys):
     out = capsys.readouterr().out
     assert "names as a joint end" in out
     assert "bound to 'module-1'" in out
+
+
+def test_a_part_shared_by_links_moving_apart_rides_its_rigid_mate():
+    # rotor and a second moving link both reach into the module; the
+    # unlisted screw is bolted to the rotor inside it, so it rides the rotor
+    xml = _link("base_link", ["base-1@assembly"], children=[
+        _link("rotor", ["module-1@assembly/rotor-1@rotor_module"],
+              joint=("rotor_joint", "revolute", "rotor_axis",
+                     "rotor_frame <module-1>")),
+        _link("spinner", ["module-1@assembly/screw-2@rotor_module"],
+              joint=("spinner_joint", "revolute", "rotor_axis", None))])
+    graph = _loose_screws(_graph(xml))
+    graph.subassemblies[MODULE].edges = [_edge(
+        "screw-1", "rotor-1",
+        _geos(["screw-1", "rotor-1"],
+              conc([0.01, 0.0, 0.02], Z), conc([0.01, 0.01, 0.02], Z)),
+        [0.01, 0.0, 0.02], Z)]
+    model = build_model(graph, config={"sw2urdf_config": "require"})
+    link_of = {c.name: c.link_name for c in model.components}
+    parent = {j.child: (j.parent, j.jtype) for j in model.joints}
+    assert parent[link_of["module-1/screw-1"]] == ("rotor", "fixed")
