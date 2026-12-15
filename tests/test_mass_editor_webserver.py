@@ -126,6 +126,19 @@ def test_components_exposes_mass_fields_and_default_flag(server):
     assert np.isclose(guess_l["current_mass"], 0.2)      # from the built URDF
 
 
+def test_components_excludes_frame_only_link_from_default_mass_review(server):
+    base, _pkg = server
+    assert _get_json(base, "/api/components")["default_mass_links"] == ["guess"]
+
+    code, response = _post(base, "/api/set_frame_only", {"link": "guess", "on": True})
+    assert code == 200, response
+    links = {link.get("name"): link for link in _served_urdf(base).findall("link")}
+    assert links["base_link"].find("inertial") is not None
+    assert links["guess"].find("inertial") is None
+
+    assert _get_json(base, "/api/components")["default_mass_links"] == []
+
+
 # --------------------------------------------------------------- /api/set_masses
 
 def test_set_masses_sets_urdf_mass_and_resolves_flag(server):
