@@ -10,6 +10,7 @@ import numpy as np
 import pytest
 from test_classify_geo import Y, Z, coinc_planes, conc, dup
 
+from sw2robot.exporter import model as model_mod
 from sw2robot.exporter.model import build_model
 from sw2robot.exporter.state import (
     ComponentState,
@@ -155,23 +156,83 @@ def test_hinges_locked_at_every_pose_stay_fixed(deg):
     assert len(_mimics(model)) == 2
 
 
+
 @pytest.mark.parametrize("screws", [48, 60])
 def test_welded_screws_leave_the_stationary_four_bar_movable(screws):
     # each screw (concentric + head face) spins in its hole as far as the
     # mates go, but the build welds it: those spins must not use up the
     # motions the probe steps along, or a real hinge is fixed
-    def bolted(a, c, comps, edges):
-        for i in range(screws):
-            p = np.array([0.01 * (i % 12), -0.05 - 0.01 * (i // 12), 0.0])
-            comps.append(_comp(f"M3x8-{i + 1}", p))
-            edges.append(_pin("base-1", f"M3x8-{i + 1}", p))
     plain = build_model(four_bar(0))
-    model = build_model(four_bar(0, extra=bolted))
+    model = build_model(four_bar(0, extra=_bolt_screws(screws)))
     types = _types(model)
     screw = {n: t for n, t in types.items() if "m3x8" in n.lower()}
     assert len(screw) == screws and set(screw.values()) == {"fixed"}
+    assert sorted(_types(plain).values()) == ["revolute"] * 3
     assert {n: t for n, t in types.items() if n not in screw} \
         == _types(plain)
     assert _mimics(model) == _mimics(plain)
     assert _closure_pairs(model) == _closure_pairs(plain)
     assert not _locked(model)
+
+
+def _bolt_screws(count):
+    """Welded screws on the base, each a concentric pin and a head face."""
+    def bolted(a, c, comps, edges):
+        for i in range(count):
+            p = np.array([0.01 * (i % 12), -0.05 - 0.01 * (i // 12), 0.0])
+            comps.append(_comp(f"M3x8-{i + 1}", p))
+            edges.append(_pin("base-1", f"M3x8-{i + 1}", p))
+    return bolted
+
+
+def _bolt_plates(count):
+    """Plates held to the base by two pins each: rigid, but solved for."""
+    def plated(a, c, comps, edges):
+        for i in range(count):
+            p = [0.01 * i, 0.1, 0.0]
+            q = [0.01 * i, 0.12, 0.0]
+            comps.append(_comp(f"plate-{i + 1}", p))
+            edges.append(_edge("base-1", f"plate-{i + 1}",
+                               dup(conc(p, Z), conc(q, Z),
+                                   coinc_planes(p, Z))))
+    return plated
+
+
+# A probe cost bound the four-bar alone stays under and 30 solved plates
+# exceed.
+_SMALL_COST = 1e6
+
+
+def test_welded_screws_do_not_count_toward_the_probe_cost(monkeypatch):
+    monkeypatch.setattr(model_mod, "_LOCK_PROBE_MAX_COST", _SMALL_COST)
+    model = build_model(four_bar(0, extra=_bolt_screws(60)))
+    rest = sorted(t for n, t in _types(model).items()
+                  if "m3x8" not in n.lower())
+    assert rest == ["revolute"] * 3
+    assert not _locked(model)
+
+
+def test_probe_over_its_cost_bound_says_so_and_locks(monkeypatch, capsys):
+    monkeypatch.setattr(model_mod, "_LOCK_PROBE_MAX_COST", _SMALL_COST)
+    model = build_model(four_bar(0, extra=_bolt_plates(30)))
+    out = capsys.readouterr().out
+    assert "cannot tell whether" in out and "cost bound" in out
+    assert "treating it as locked" in out
+    assert len(_locked(model)) == 1
+
+
+def test_probe_least_squares_failure_says_so_and_locks(monkeypatch, capsys):
+    lstsq = np.linalg.lstsq
+    probe_columns = 6 * 4                   # the four-bar's four parts
+
+    def broken(a, b, rcond=None):
+        if np.shape(a)[1] == probe_columns:
+            raise np.linalg.LinAlgError(
+                "SVD did not converge in Linear Least Squares")
+        return lstsq(a, b, rcond=rcond)
+    monkeypatch.setattr(np.linalg, "lstsq", broken)
+    model = build_model(four_bar(0))
+    out = capsys.readouterr().out
+    assert "least-squares re-solve failed" in out
+    assert "treating it as locked" in out
+    assert len(_locked(model)) == 1
