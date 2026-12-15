@@ -13,6 +13,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+// The focused check edits a disposable fingertip package. Keep the default
+// suite package-agnostic and forward the optional screenshot argument.
+if (process.argv[3] === '--collision-preview') {
+  process.argv.splice(3, 1);
+  await import('./verify_collision_preview.mjs');
+}
+
 // force Japanese so the suite's display-text assertions are deterministic
 // regardless of the test machine's browser locale (?lang= overrides detection)
 const BASE = process.argv[2] ?? 'http://localhost:8090';
