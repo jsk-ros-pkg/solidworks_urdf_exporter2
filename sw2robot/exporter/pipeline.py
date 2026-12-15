@@ -39,6 +39,7 @@ from .variant import (
     expanded_model,
     plan_variant,
     quiet_normal_model,
+    source_spec,
     variant_gz_sensors,
     variant_model,
     variant_ports,
@@ -210,7 +211,8 @@ def normal_output(graph, config, *, urdf_path=None, meshes_dir=None,
     sensors = place_sensor_frames(model, sensors, cfg.get("link_names"),
                                   model.joint_names)
     out = RobotOutput(model=model, settings=settings, sensors=sensors,
-                      closures=_loop_closures_cfg(model, model.joint_names)
+                      closures=_loop_closures_cfg(model, model.joint_names,
+                                                  cfg.get("link_names"))
                       or {})
     if urdf_path is not None:
         render_output(out, urdf_path, settings, own_pkgs)
@@ -267,8 +269,11 @@ def variant_output(graph, config, name, *, urdf_path=None, meshes_dir=None,
     """
     cfg = config if isinstance(config, dict) else {}
     if expanded is None:
+        source = spec if spec is not None else source_spec(config, name,
+                                                           graph)
         expanded = expanded_model(graph, config, base_hint=base_hint,
-                                  exclude=exclude, meshes_dir=meshes_dir)
+                                  exclude=exclude, meshes_dir=meshes_dir,
+                                  spec=source)
     known = [c.link_name for c in expanded.components]
     if spec is None:
         spec = variant_spec(config, name, graph=graph, known_links=known)
@@ -319,7 +324,8 @@ def variant_output(graph, config, name, *, urdf_path=None, meshes_dir=None,
     except ValueError as e:
         return failed("gazebo_sensor", e)
     out.model, out.sensors = model, sensors
-    out.closures = _loop_closures_cfg(model, model.joint_names) or {}
+    out.closures = _loop_closures_cfg(model, model.joint_names,
+                                      cfg.get("link_names")) or {}
     if urdf_path is None:
         return out
     try:

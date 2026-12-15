@@ -115,7 +115,7 @@ def save_state(state: RobotCompilerState, path=None) -> Path:
     interactive session survives a restart."""
     p = state_path(state, path)
     p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(state.model_dump_json(indent=2), encoding="utf-8")
+    p.write_text(state.model_dump_json(indent=2), encoding="utf-8", newline="\n")
     return p
 
 

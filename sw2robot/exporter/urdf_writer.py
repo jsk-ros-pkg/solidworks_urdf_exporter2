@@ -25,6 +25,8 @@ import numpy as np
 from skrobot.coordinates.math import rpy2homogeneous
 from skrobot.utils.inertia import validate_inertia
 
+from sw2robot._text_io import open_lf
+
 from . import names as _names
 from . import report
 from .collision import collision_xml_lines
@@ -397,7 +399,7 @@ def replace_text(path, text):
     fd, tmp = tempfile.mkstemp(
         dir=directory, prefix=f".{os.path.basename(path)}.", suffix=".tmp")
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
+        with open_lf(fd) as f:
             f.write(text)
         for attempt in range(REPLACE_ATTEMPTS):
             try:
@@ -649,7 +651,7 @@ from launch_ros.actions import Node
 def generate_launch_description():
     pkg = get_package_share_directory("{name}")
     urdf = os.path.join(pkg, "urdf", "{robot}.urdf")
-    with open(urdf) as f:
+    with open(urdf, encoding="utf-8") as f:
         robot_description = f.read()
     rviz = os.path.join(pkg, "rviz", "{robot}.rviz")
     return LaunchDescription([
@@ -890,7 +892,7 @@ from launch_ros.actions import Node
 def generate_launch_description():
     pkg = get_package_share_directory("{name}")
     urdf = os.path.join(pkg, "urdf", "{robot}.urdf")
-    with open(urdf) as f:
+    with open(urdf, encoding="utf-8") as f:
         robot_description = f.read()
     rviz = os.path.join(pkg, "rviz", "{robot}.rviz")
     closures = os.path.join(pkg, "config", "loop_closures.yaml")
@@ -1024,7 +1026,7 @@ class LoopClosureRelay(Node):
         cfg = {}
         path = self.get_parameter("config_file").value
         if path:
-            with open(path) as f:
+            with open(path, encoding="utf-8") as f:
                 cfg = yaml.safe_load(f) or {}
         self.deps = list(cfg.get("dependent", []))
         self.indep = set(cfg.get("independent", []))
@@ -1137,7 +1139,7 @@ if __name__ == "__main__":
 
 
 def write_ros_package(model, pkg_dir, email="auto@example.com"):
-    with open(os.path.join(pkg_dir, "package.xml"), "w", encoding="utf-8") as f:
+    with open_lf(os.path.join(pkg_dir, "package.xml")) as f:
         f.write(PACKAGE_XML.format(name=model.name, email=email))
-    with open(os.path.join(pkg_dir, "CMakeLists.txt"), "w", encoding="utf-8") as f:
+    with open_lf(os.path.join(pkg_dir, "CMakeLists.txt")) as f:
         f.write(CMAKELISTS.format(name=model.name))

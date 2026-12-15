@@ -39,6 +39,7 @@ import threading
 import time
 import urllib.parse
 
+from sw2robot._text_io import open_lf
 from sw2robot.exporter.instance_tree import instanced_file
 from sw2robot.exporter.jointcfg import ConfigError
 from sw2robot.exporter.names import (
@@ -541,7 +542,7 @@ def _um_live_urdf(pkg_dir, urdf_rel):
         fd, tmp = tempfile.mkstemp(dir=os.path.dirname(live_path) or ".",
                                    prefix=".live", suffix=".urdf")
         try:
-            with os.fdopen(fd, "w", encoding="utf-8") as f:
+            with open_lf(fd) as f:
                 f.write(data)
             os.replace(tmp, live_path)
             _um["live_rev"] = _um["rev"]
@@ -579,12 +580,12 @@ def _um_materialized(pkg_dir, urdf_rel):
     except OSError:
         pristine = None
     try:
-        with open(served, "w", encoding="utf-8") as f:
+        with open_lf(served) as f:
             f.write(edited)
         yield
     finally:
         if pristine is not None:
-            with open(served, "w", encoding="utf-8") as f:
+            with open_lf(served) as f:
                 f.write(pristine)
 
 
@@ -739,6 +740,8 @@ def _um_set_types(state, changes):
         core.set_mass_only(state, child, t == "mass_only")
         applied.append(child)
     _um_save(state)
+    if applied:
+        _invalidate_preview_parts()
     return {"applied": applied, "missed": missed}
 
 
@@ -1571,6 +1574,18 @@ def _viewer_colors(pkg_dir, urdf_rel):
 _DEFAULT_SW_DENSITY = 1000.0
 
 
+def _links_without_inertial(pkg_dir, urdf_rel):
+    """Names of the built URDF's links that have no ``<inertial>``."""
+    import xml.etree.ElementTree as ET
+
+    try:
+        root = ET.parse(os.path.join(pkg_dir, urdf_rel)).getroot()
+    except (OSError, ET.ParseError):
+        return []
+    return [link.get("name") for link in root.findall("link")
+            if link.find("inertial") is None]
+
+
 def _default_mass_links(pkg_dir, urdf_rel):
     """Link names whose mass looks like an unreviewed SolidWorks *default*.
 
@@ -1643,10 +1658,15 @@ def _default_mass_links(pkg_dir, urdf_rel):
                            and abs(c.density - _DEFAULT_SW_DENSITY) < 1.0)
         return material_unset or density_default
 
+    # a link without an <inertial> (frame-only) carries no mass to review
+    index = config_link_index(pkg_dir, urdf_rel, gs.components)
+    massless = config_link_keys(
+        index, {"links": _links_without_inertial(pkg_dir, urdf_rel)}, ("links",))
+
     flagged = set()
     for node in InstanceTree(gs).roots:
         c = node.record
-        if _resolved(c):
+        if c.link_name in massless or _resolved(c):
             continue
         if _default_mass(node):
             flagged.add(c.link_name)
@@ -2024,17 +2044,22 @@ def _variant_name(cfg, requested=""):
     return names[0] if names else LEGACY_VARIANT_NAME
 
 
-def _editor_variant_spec(cfg, graph, name, known_links=()):
+def _editor_variant_spec(cfg, graph, name, known_links=(), source=False):
     """``name``'s settings; a variant the config does not define yet starts
-    from the defaults (every sub-assembly one link)."""
+    from the defaults (every sub-assembly one link).  ``source``: read
+    before the expanded model is built (:func:`~sw2robot.exporter.variant.
+    source_spec`)."""
     from sw2robot.exporter.variant import (
         VariantSpec,
+        source_spec,
         variant_names,
         variant_spec,
     )
 
     if name not in variant_names(cfg):
         return VariantSpec(name=name)
+    if source:
+        return source_spec(cfg, name, graph)
     return variant_spec(cfg, name, graph=graph, known_links=known_links)
 
 
@@ -2226,7 +2251,9 @@ def _variant_preview(graph, yml_txt, variant="", pkg_dir=None, urdf_rel=None):
     # as `build --variant` does: `mirror_limbs:` writes its reflected meshes
     # into the package (reused while fresh, as the normal build does)
     meshes_dir = os.path.join(pkg_dir, "meshes") if pkg_dir else None
-    expanded = expanded_model(graph, cfg, meshes_dir=meshes_dir)
+    expanded = expanded_model(
+        graph, cfg, meshes_dir=meshes_dir,
+        spec=_editor_variant_spec(cfg, graph, name, source=True))
     known = [c.link_name for c in expanded.components]
     spec = _editor_variant_spec(cfg, graph, name, known)
     # the sequence `build --variant` runs (exporter.pipeline), its failures
@@ -2701,16 +2728,16 @@ def _drop_root_variant_settings(doc, graph):
 def _move_link_frame_settings(doc, graph, before, meshes_dir=None):
     """Re-express the poses joints.yaml gives in a link's frame after a
     re-root (``/api/set_base``) moved that frame: each ``collision:``
-    primitive and each ``ports:`` entry.
+    primitive, each ``ports:`` entry and each ``gazebo_sensors:`` pose.
 
     A link's frame sits at the joint above it, so the links between the new
     root and the old one get new frames while their parts stay where they
     are.  A pose kept as written would then sit somewhere else on the part.
     Each one is turned into the new frame, as a build variant does when it
     moves a link frame (:func:`sw2robot.exporter.variant.variant_model`).
-    An entry whose key or ``parent:`` would name another link after the
-    re-root (the root's ``base_link`` name moves to the new root) is pointed
-    at its link's key.
+    An entry whose key, ``parent:`` or ``link:`` would name another link
+    after the re-root (the root's ``base_link`` name moves to the new root)
+    is pointed at its link's key.
 
     Parameters
     ----------
@@ -2726,7 +2753,8 @@ def _move_link_frame_settings(doc, graph, before, meshes_dir=None):
     Returns
     -------
     list of str
-        What was moved: ``collision <key>`` / ``port <i>``.
+        What was moved: ``collision <key>`` / ``port <i>`` /
+        ``sensor <name>``.
     """
     import io
 
@@ -2737,10 +2765,12 @@ def _move_link_frame_settings(doc, graph, before, meshes_dir=None):
     from sw2robot.exporter.jointsdoc import Flow, format_number
     from sw2robot.exporter.linkref import model_index
     from sw2robot.exporter.model import build_model, resolve_ports
+    from sw2robot.exporter.ros_export import move_gz_sensor
     from sw2robot.exporter.variant import _pose_matrix, link_frames
 
     after = doc.data or {}
-    if not after.get(C.COLLISION_KEY) and not after.get("ports"):
+    if not any(after.get(k) for k in (C.COLLISION_KEY, "ports",
+                                      "gazebo_sensors")):
         return []
     with contextlib.redirect_stdout(io.StringIO()):  # model log
         mb = build_model(graph, config=before, meshes_dir=meshes_dir)
@@ -2800,6 +2830,25 @@ def _move_link_frame_settings(doc, graph, before, meshes_dir=None):
             doc.set_value(("ports", i, ref), link)
         if T is not None or not now or now[0].parent_link != link:
             out.append(f"port {i}")
+
+    sensors = after.get("gazebo_sensors")
+    for i, entry in enumerate(sensors if isinstance(sensors, list) else []):
+        if not isinstance(entry, dict) or entry.get("link") is None:
+            continue
+        # a sensor on a port's frame link rides that port, handled above
+        ref = str(entry["link"])
+        link = ib.match(ref).key
+        if link not in fb:
+            continue
+        T = moved(link)
+        if T is not None:
+            doc.set_value(("gazebo_sensors", i, "pose"),
+                          fmt(move_gz_sensor(entry, ref, T)["pose"]))
+        repoint = ia.match(ref).key != link
+        if repoint:
+            doc.set_value(("gazebo_sensors", i, "link"), link)
+        if T is not None or repoint:
+            out.append(f"sensor {entry.get('name', i)}")
     return out
 
 
@@ -3807,7 +3856,7 @@ def _commit_yaml(pkg_dir, yml, new_text, label, urdf_rel=None):
     """
     _check_yaml(pkg_dir, yml, new_text, urdf_rel)
     _snapshot(pkg_dir, yml, label)
-    with open(yml, "w", encoding="utf-8") as f:
+    with open_lf(yml) as f:
         f.write(new_text)
 
 
@@ -3830,7 +3879,7 @@ def _restore_yaml(pkg_dir, yml, text, history):
     history : dict
         ``{"undo": [...], "redo": [...]}`` copied before the edit.
     """
-    with open(yml, "w", encoding="utf-8") as f:
+    with open_lf(yml) as f:
         f.write(text)
     h = _hist(pkg_dir)
     h["undo"][:] = history["undo"]
@@ -4671,7 +4720,12 @@ def _build_collision(urdf_path, key, pkg_dir=None):
         parts = {}
         if pkg_dir:
             preview = os.path.join(pkg_dir, "meshes", ".coacd_cache", "preview")
-            parts = autoinit.load_collision_parts(preview, list(meshes))
+            # GLBs outlive the job, including late writes after cancellation.
+            # Only the current job can vouch for their link frames.
+            with _coll_preview_lock:
+                current = [name for name in meshes if name in _coll_preview_job["parts"]]
+            if current:
+                parts = autoinit.load_collision_parts(preview, current)
         if parts:
             sc = autoinit.SelfCollision(robot, meshes, parts=parts)
         else:
@@ -4711,11 +4765,25 @@ _coll_preview_job = {"running": False, "done": 0, "total": 0, "current": None,
 _coll_preview_lock = threading.Lock()
 
 
+def _invalidate_preview_parts():
+    """Discard baked link frames, including results still being computed.
+
+    Keep the running guard until the worker exits: a second job would
+    otherwise write the same GLB paths concurrently.
+    """
+    with _coll_preview_lock:
+        _coll_preview_job["parts"] = {}
+        if _coll_preview_job["running"]:
+            _coll_preview_job.update(cancel=True, invalidated=True)
+    with _coll_lock:
+        _coll.update(key=None, ctx=None, building=False)
+
+
 def _reset_coll_preview_job():
     with _coll_preview_lock:
         _coll_preview_job.update(running=False, done=0, total=0, current=None,
                           inflight=[], parts={}, error=None, quality=None,
-                          mode=None, cancel=False, cancelled=False)
+                          mode=None, cancel=False, cancelled=False, invalidated=False)
 
 
 def _run_coll_preview_job(pkg_dir, robot_name, urdf_rel, quality, mode="coacd"):
@@ -4730,6 +4798,8 @@ def _run_coll_preview_job(pkg_dir, robot_name, urdf_rel, quality, mode="coacd"):
 
     def _progress(done, total, link, rel):    # a link finished
         with _coll_preview_lock:
+            if _coll_preview_job.get("invalidated"):
+                return
             _coll_preview_job["done"] = done
             _coll_preview_job["total"] = total
             if link in _coll_preview_job["inflight"]:
@@ -6231,6 +6301,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                         return self._send_json(
                             {"error": f"rebuild failed, joints.yaml not "
                                       f"changed: {err}"}, 500)
+                    _invalidate_preview_parts()
                 print(f"[sw2robot.web] set_types: {len(applied)} applied, "
                       f"{len(missed)} not matched")
                 return self._send_json(
@@ -6497,6 +6568,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                     return self._send_json(
                         {"error": f"rebuild failed, joints.yaml not "
                                   f"changed: {err}"}, 500)
+                _invalidate_preview_parts()
                 print(f"[sw2robot.web] set_base: {new_root} "
                       f"({flips} edges re-rooted)")
                 if ranges_reversed:
@@ -6587,6 +6659,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                     return self._send_json(
                         {"error": f"rebuild failed, joints.yaml not "
                                   f"changed: {err}"}, 500)
+                _invalidate_preview_parts()
                 print(f"[sw2robot.web] set_root_pose: xyz={p.tolist()} "
                       f"zdir={zdir}")
                 return self._send_json({"rpy": list(rpy_new),
@@ -6595,7 +6668,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 n = int(self.headers.get("Content-Length", 0))
                 body = json.loads(self.rfile.read(n) or b"{}")
                 out = os.path.join(_DATA_DIR, "_client_report.json")
-                with open(out, "w", encoding="utf-8") as f:
+                with open_lf(out) as f:
                     json.dump(body, f, ensure_ascii=False, indent=1)
                 print(f"[sw2robot.web] CLIENT REPORT -> {out}")
                 print(f"  controlsEnabled={body.get('controlsEnabled')} "
@@ -6667,6 +6740,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                     return self._send_json(
                         {"error": f"rebuild failed, joints.yaml not "
                                   f"changed: {err}"}, 500)
+                _invalidate_preview_parts()
                 print(f"[sw2robot.web] set_exclude: {names} "
                       f"on={body.get('on', True)} clear={body.get('clear')}")
                 return self._send_json({"excluded": excluded})
@@ -6935,6 +7009,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                                   f"changed: {err}"}, 500)
                 from sw2robot.exporter.ros_export import _read_mass_only
                 applied = link in _read_mass_only(cls.pkg_dir)
+                _invalidate_preview_parts()
                 print(f"[sw2robot.web] set_mass_only: {link} on={on} "
                       f"applied={applied}")
                 return self._send_json({"link": link, "on": on,
@@ -6980,6 +7055,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                     return self._send_json(
                         {"error": f"rebuild failed, collision of {link} not "
                                   f"changed: {err}"}, 400)
+                _invalidate_preview_parts()
                 print(f"[sw2robot.web] set_collision: {link} ({key}) -> {entry}")
                 return self._send_json({"link": link, "key": key,
                                         "entry": entry, "changed": True})
@@ -7064,6 +7140,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                     return self._send_json(
                         {"error": f"rebuild failed, joints.yaml not "
                                   f"changed: {err}"}, 500)
+                _invalidate_preview_parts()
                 print(f"[sw2robot.web] set_frame_only: {link} on={on}")
                 return self._send_json({"link": link, "on": on})
             if parsed.path == "/api/set_mirror_limb":
@@ -7175,6 +7252,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                     return self._send_json(
                         {"error": f"rebuild failed, joints.yaml not "
                                   f"changed: {err}"}, 500)
+                _invalidate_preview_parts()
                 print(f"[sw2robot.web] set_mirror_limb: {comp} on={on} "
                       f"plane={plane} "
                       + (f"prefix={prefix}" if prefix else f"{src}->{dst}"))
@@ -7346,6 +7424,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                     return self._send_json(
                         {"error": f"rebuild failed, joints.yaml not "
                                   f"changed: {err}"}, 500)
+                if kind == "link":
+                    _invalidate_preview_parts()
                 print(f"[sw2robot.web] "
                       f"{'reset' if reset else 'rename'} {kind}: {old}"
                       f"{'' if reset else ' -> ' + new}")
@@ -7539,6 +7619,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                     return self._send_json(
                         {"error": f"rebuild failed, joints.yaml not "
                                   f"changed: {err}"}, 500)
+                _invalidate_preview_parts()
                 print("[sw2robot.web] reset all names to default")
                 return self._send_json({"ok": True})
             if parsed.path in ("/api/undo", "/api/redo"):
@@ -7552,6 +7633,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                         return self._send_json({"error": f"nothing to {src}"}, 400)
                     _um[dst].append(_um_overlay_json(_um["state"]))
                     _um_restore(_um[src].pop())
+                    _invalidate_preview_parts()
                     return self._send_json(
                         {"done": src, "undo": len(_um["undo"]),
                          "redo": len(_um["redo"])})
@@ -7566,7 +7648,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 with open(yml, encoding="utf-8") as f:
                     current = f.read()
                 h[dst].append((label, current))
-                with open(yml, "w", encoding="utf-8") as f:
+                with open_lf(yml) as f:
                     f.write(snap)
                 try:
                     _rebuild(cls.pkg_dir, yml)
@@ -7576,6 +7658,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                     return self._send_json(
                         {"error": f"rebuild failed, {src} not done: {e}"},
                         500)
+                _invalidate_preview_parts()
                 print(f"[sw2robot.web] {src}: {label}")
                 return self._send_json(
                     {"done": src, "label": label,
@@ -7901,7 +7984,7 @@ def _relocate_to_install_dir():
                 os.replace(canonical, old)    # rename it aside (allowed)
                 os.replace(tmp, canonical)
             try:
-                with open(verfile, "w", encoding="utf-8") as f:
+                with open_lf(verfile) as f:
                     f.write(__version__)
             except OSError:
                 pass

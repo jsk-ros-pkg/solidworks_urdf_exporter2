@@ -4,7 +4,7 @@ import {
 import { markHelper } from './bootstrap.js';
 import { viewer } from './dom.js';
 import { makeTriad } from './frames.js';
-import { attachInlineRename, previewJoint, rows } from './joint-rows.js';
+import { attachInlineRename, previewJoint, rows, wireJointSliderKeys } from './joint-rows.js';
 import {
   applyAxisFlip, applyJointLimits, applyTypeChanges,
 } from './joint-type.js';
@@ -235,7 +235,7 @@ export function jointPanelHtml(j, parentLink, childLink) {
     body =
       `<div class="jp-row">` +
         `<input type="range" class="jp-slider" min="${dLo}" max="${dHi}" ` +
-          `step="${um.step}" value="${cur}">` +
+          `step="any" value="${cur}">` +
         `<input type="number" class="jp-num" min="${dLo}" max="${dHi}" ` +
           `step="${um.step}" value="${cur.toFixed(um.dec)}">` +
         `<span class="jp-unit">${um.unit}</span>` +
@@ -361,8 +361,10 @@ export function wireJointPanel(el, j) {
   const apply = disp => {
     disp = clamp(isNaN(disp) ? 0 : disp);
     show(disp);
-    previewJoint(j.name, um.toNat(disp));   // moves the model + syncs sidebar
+    const native = disp === dLo ? lo : disp === dHi ? hi : um.toNat(disp);
+    previewJoint(j.name, native);
   };
+  wireJointSliderKeys(slider, um.step, apply);
   slider.addEventListener('input', () => apply(parseFloat(slider.value)));
   num.addEventListener('change', () => apply(parseFloat(num.value)));
   snapBtns.forEach(b =>

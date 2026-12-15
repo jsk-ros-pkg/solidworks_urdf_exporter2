@@ -19,6 +19,8 @@ import xml.etree.ElementTree as ET
 import zipfile
 from xml.sax.saxutils import escape as xml_escape
 
+from sw2robot._text_io import open_lf
+
 from .instance_tree import instances_subassembly
 from .swcom import (
     SW_OPEN_SILENT,
@@ -620,7 +622,7 @@ def _manifest_record(meshes_dir, mesh_path, source_path, config, textures=None):
     dst = os.path.join(meshes_dir, _CACHE_MANIFEST)
     try:
         tmp = dst + ".part"
-        with open(tmp, "w", encoding="utf-8") as f:
+        with open_lf(tmp) as f:
             json.dump(man, f, ensure_ascii=False, indent=1, sort_keys=True)
         os.replace(tmp, dst)
     except OSError as e:

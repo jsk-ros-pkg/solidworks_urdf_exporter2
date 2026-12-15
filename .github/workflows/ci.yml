@@ -408,7 +408,7 @@ jobs:
   e2e-focused:
     name: web e2e -- focused scripts (puppeteer)
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 8
     steps:
       - uses: actions/checkout@v4
 
@@ -474,6 +474,7 @@ jobs:
           E2E_DIAG_DIR: ${{ runner.temp }}/e2e-diag
           NODE_OPTIONS: --import ./diag.mjs
         run: |
+          node run.mjs http://localhost:8090 --collision-preview
           node verify_frameonly.mjs http://localhost:8090
           node verify_logexport.mjs http://localhost:8090
           node verify_record.mjs    http://localhost:8090
@@ -507,7 +508,7 @@ jobs:
   e2e-urdf:
     name: web e2e -- URDF-input mode (puppeteer)
     runs-on: ubuntu-latest
-    timeout-minutes: 3
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
 
@@ -533,8 +534,8 @@ jobs:
           chrome-version: stable
 
       - name: Install sw2robot
-        # no [ui]/mesh deps: the fixture is a box-geometry URDF (no meshes), so
-        # the viewer renders it without the glb converter
+        # no [ui] deps: the box fixture has no meshes, and the mesh-material
+        # fixture needs only the core trimesh to read 3DXML and write glb
         run: |
           uv pip install --system .
 
@@ -563,9 +564,59 @@ jobs:
           NODE_OPTIONS: --import ./diag.mjs
         run: node verify_inertial.mjs http://localhost:8099
 
+      # URDF colours on meshes that load as a Group: the stage script copies
+      # the 4_WHEELER wheel into the package and converts it to glb (trimesh,
+      # a core dependency), then the package is served on its own port
+      - name: Stage and serve the mesh-material URDF fixture
+        run: |
+          python tests/e2e/fixtures/mesh_material/stage.py "$RUNNER_TEMP/mesh_material"
+          nohup python -m sw2robot.editor.webserver "$RUNNER_TEMP/mesh_material" \
+            --port 8097 > server-mesh-material.log 2>&1 &
+          for i in $(seq 1 60); do
+            if curl -fsS http://localhost:8097/api/info >/dev/null 2>&1; then
+              echo "server up"; exit 0
+            fi
+            sleep 1
+          done
+          echo "server did not come up"; cat server-mesh-material.log; exit 1
+
+      - name: Run the mesh-material e2e
+        working-directory: tests/e2e
+        env:
+          CHROME_PATH: ${{ steps.chrome.outputs.chrome-path }}
+          CHROME_ARGS: '--no-sandbox,--disable-setuid-sandbox,--enable-unsafe-swiftshader,--use-gl=angle,--use-angle=swiftshader,--host-resolver-rules=MAP unpkg.com ~NOTFOUND,--proxy-server=127.0.0.1:9'
+          E2E_DIAG_DIR: ${{ runner.temp }}/e2e-diag
+          NODE_OPTIONS: --import ./diag.mjs
+        run: node verify_mesh_material.mjs http://localhost:8097
+
+      # the joint-endpoint fixture is box geometry too, served on its own port
+      - name: Start the web editor on the joint-endpoint URDF fixture
+        run: |
+          nohup python -m sw2robot.editor.webserver tests/e2e/fixtures/joint_endpoints \
+            --port 8098 > server-endpoints.log 2>&1 &
+          for i in $(seq 1 60); do
+            if curl -fsS http://localhost:8098/api/info >/dev/null 2>&1; then
+              echo "server up"; exit 0
+            fi
+            sleep 1
+          done
+          echo "server did not come up"; cat server-endpoints.log; exit 1
+
+      - name: Run the joint-slider endpoint e2e
+        working-directory: tests/e2e
+        env:
+          CHROME_PATH: ${{ steps.chrome.outputs.chrome-path }}
+          CHROME_ARGS: --no-sandbox,--disable-setuid-sandbox,--enable-unsafe-swiftshader,--use-gl=angle,--use-angle=swiftshader,--host-resolver-rules=MAP unpkg.com ~NOTFOUND,--proxy-server=127.0.0.1:9
+          E2E_DIAG_DIR: ${{ runner.temp }}/e2e-diag
+          NODE_OPTIONS: --import ./diag.mjs
+        run: node verify_joint_endpoints.mjs http://localhost:8098
+
       - name: Server log (on failure)
         if: failure()
-        run: cat server.log
+        run: |
+          cat server.log
+          cat server-mesh-material.log 2>/dev/null || true
+          cat server-endpoints.log 2>/dev/null || true
 
       - name: Upload e2e screenshots and console logs (on failure)
         if: failure()

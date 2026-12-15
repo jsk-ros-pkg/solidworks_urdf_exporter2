@@ -320,7 +320,7 @@ def _parse_joint(link_elem, id_map):
 _INERTIA_KEYS = ("ixx", "ixy", "ixz", "iyy", "iyz", "izz")
 
 
-def _parse_inertial(link_elem, id_map):
+def _parse_inertial(link_elem, id_map, frame_only=False):
     """The link's ``<inertial>`` exactly as the add-in stored it.
 
     SW2URDF computes mass / centre of mass / inertia tensor from the CAD
@@ -335,6 +335,11 @@ def _parse_inertial(link_elem, id_map):
         A payload ``Link`` element.
     id_map : dict
         ``z:Id`` -> element map for reference resolution.
+    frame_only : bool, optional
+        True for a link that carries no component.  The add-in stores a
+        mass of 0 for such a link; it is dropped without a warning.  On a
+        link with parts a 0 may mean the mass was never computed, so it is
+        reported.
 
     Returns
     -------
@@ -357,6 +362,9 @@ def _parse_inertial(link_elem, id_map):
         mass = float(mass_attrs.get("value"))
     except (TypeError, ValueError):
         _warn("payload inertial has no usable mass value")
+        return None
+    if frame_only and mass == 0.0:
+        # the add-in stores 0 for a link with no parts: nothing to carry over
         return None
     if not (mass > 0.0):
         _warn(f"payload inertial mass {mass!r} is not positive")
@@ -411,7 +419,8 @@ def _parse_link_tree(link_elem, id_map, parent_link_name, out_rows):
         "components": components,
         "main_component": main_components[0] if main_components else None,
         "joint": joint,
-        "inertial": _parse_inertial(link_elem, id_map),
+        "inertial": _parse_inertial(link_elem, id_map,
+                                    frame_only=not components),
     }
 
     if parent_link_name is None:

@@ -342,6 +342,56 @@ function _unmetal(gltf) {
   return gltf.scene;
 }
 
+// urdf-loader assigns the visual material only when the mesh callback returns
+// a single Mesh, so a mesh that loads as a Group (3DXML, glTF, COLLADA) keeps
+// its embedded look.  Apply the explicit URDF colour to such a visual's child
+// meshes after loading, leaving the cached object and its materials intact.
+// The materials made here belong to one robot: the previous robot's are
+// disposed when the next robot's are applied (three.js uploads a disposed
+// material again should the reload cover still draw it for a frame).
+let groupVisualMaterials = [];
+
+export function applyGroupVisualColors(robot) {
+  const made = [];
+  robot?.traverse(visual => {
+    if (!visual.isURDFVisual) return;
+    const node = visual.urdfNode;
+    const local = node?.querySelector(':scope > material');
+    if (!local) return;
+    // urdf-loader adds the loaded object as the visual's only child
+    const loaded = visual.children[0];
+    if (!loaded || loaded.isMesh) return;
+    const name = local.getAttribute('name');
+    const named = name && Array.from(node.closest('robot').children)
+      .findLast(child => child.localName === 'material' && child.getAttribute('name') === name);
+    const value = (named || local).querySelector(':scope > color')?.getAttribute('rgba');
+    const rgba = value?.trim().split(/\s+/).map(Number);
+    if (rgba?.length !== 4 || !rgba.every(Number.isFinite)) return;
+
+    const [r, g, b, opacity] = rgba;
+    const color = new THREE.Color().setRGB(r, g, b);
+    loaded.traverse(child => {
+      if (!child.isMesh) return;
+      const override = source => {
+        const material = new THREE.MeshLambertMaterial({
+          color,
+          opacity,
+          transparent: opacity < 1,
+          depthWrite: opacity >= 1,
+          side: source.side,
+          flatShading: source.flatShading,
+        });
+        made.push(material);
+        return material;
+      };
+      child.material = Array.isArray(child.material)
+        ? child.material.map(override) : override(child.material);
+    });
+  });
+  for (const material of groupVisualMaterials) material.dispose();
+  groupVisualMaterials = made;
+}
+
 // NOTE: the element property is loadMeshFunc (NOT the loader's loadMeshCb)
 // meshCache: a rebuild after a joint edit only changes the URDF, never the
 // meshes -- serve repeat loads from memory (clone) so the reload is instant

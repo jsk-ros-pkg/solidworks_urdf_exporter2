@@ -25,6 +25,8 @@ import os
 import sys
 from pathlib import Path
 
+from sw2robot._text_io import open_lf
+
 from . import jointcfg
 from .mesh import (
     _SAVE_OPTS,
@@ -216,8 +218,7 @@ def _part_frames_cache_save(pkg_dir, frames, scanned):
             "frames": [cs.model_dump() for cs in (frames.get(src) or [])],
         }
     try:
-        with open(os.path.join(pkg_dir, PART_FRAMES_CACHE), "w",
-                  encoding="utf-8") as f:
+        with open_lf(os.path.join(pkg_dir, PART_FRAMES_CACHE)) as f:
             json.dump({"version": 1, "parts": parts}, f, indent=1)
     except OSError as e:
         print(f"      note: part-frame cache not written ({e!r})")
@@ -660,21 +661,55 @@ def refresh_frames(target, out_dir=None, robot_name=None, visible=False,
     return pkg_dir
 
 
-def _loop_closures_cfg(model, joint_overrides):
-    """The runtime-IK relay config from ``model.loop_closures``, with dependent/
-    independent joint names mapped to the SAME final names the URDF emits (the
-    closures' link names are already final)."""
+def _loop_closures_cfg(model, joint_overrides, link_overrides=None):
+    """The runtime-IK relay config from ``model.loop_closures``, its links and
+    joints named as the URDF names them.
+
+    Parameters
+    ----------
+    model : RobotModel
+    joint_overrides : dict
+        The model's ``joint_names`` (keyed by joint id).
+    link_overrides : dict, optional
+        The config's ``link_names:``.
+
+    Returns
+    -------
+    dict or None
+        ``{closures, dependent, independent}``; None without a closed loop.
+
+    Raises
+    ------
+    ValueError
+        When a closure names a link the model does not have.
+    """
     lc = getattr(model, "loop_closures", None)
     if not lc:
         return None
-    from .model import safe_name
+    from .model import loop_closure_link_keys, safe_name
+    from .names import component_output_names
     jo = joint_overrides or {}
 
     def jn(n):
         return safe_name(jo.get(n, n))
 
+    keys = loop_closure_link_keys(model)
+    urdf_links = component_output_names(
+        model.components, model.base_link,
+        getattr(model, "root_link_name", "") or model.base_link,
+        link_overrides)
+
+    def ln(n):
+        key = keys.get(n)
+        if key not in urdf_links:
+            raise ValueError(
+                f"closed loop names link {n!r}, which the model does not "
+                "have")
+        return urdf_links[key]
+
     return {
-        "closures": lc["closures"],
+        "closures": [dict(c, link_a=ln(c["link_a"]), link_b=ln(c["link_b"]))
+                     for c in lc["closures"]],
         "dependent": [jn(n) for n in lc["dependent"]],
         "independent": [jn(n) for n in lc["independent"]],
     }
@@ -924,7 +959,7 @@ def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
     closures = out.closures
     cside = os.path.join(pkg_dir, "loop_closures.yaml")
     if closures:
-        with open(cside, "w", encoding="utf-8") as f:
+        with open_lf(cside) as f:
             f.write("# Closed-loop closures for loop_closure_relay (runtime IK).\n")
             _yaml.safe_dump(closures, f, sort_keys=False, default_flow_style=None)
     elif os.path.exists(cside):
@@ -937,7 +972,7 @@ def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
     # (emitted) URDF link names, so they match the on-disk URDF directly.
     mside = os.path.join(pkg_dir, "mass_only.yaml")
     if out.mass_only:
-        with open(mside, "w", encoding="utf-8") as f:
+        with open_lf(mside) as f:
             f.write("# Mass-only links: weight kept, geometry dropped; folded "
                     "into their fixed parent on export.\n")
             _yaml.safe_dump(sorted(out.mass_only), f)
@@ -950,7 +985,7 @@ def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
     # sensor names its frame link (placed above).
     sside = os.path.join(pkg_dir, GZ_SENSORS_SIDECAR)
     if out.sensors:
-        with open(sside, "w", encoding="utf-8") as f:
+        with open_lf(sside) as f:
             f.write("# Gazebo sensors for the ROS 2 export (joint config "
                     "`gazebo_sensors:`).\n")
             _yaml.safe_dump(out.sensors, f, sort_keys=False)
