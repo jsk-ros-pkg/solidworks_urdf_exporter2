@@ -347,6 +347,47 @@ def reconstruct_sw2urdf_config_from_payload(payload, components,
         for axis in (reference_axes or [])
     }
 
+    # what each payload link names, resolved: a stale entry must not bind to
+    # an ancestor that holds, or lies inside, another link's component
+    named_by_link = {}
+    for rec in [root_payload, *link_payloads]:
+        if isinstance(rec, dict):
+            named_by_link.setdefault(
+                str(rec.get("link_name") or "").strip(), set()).update(
+                    path for path in map(component_path,
+                                         rec.get("components") or [])
+                    if path in component_by_name)
+
+    def stale_ancestor(payload_link_name, name):
+        """The instance a stale nested entry could bind to, and what blocks it.
+
+        Parameters
+        ----------
+        payload_link_name : str
+            The link the entry belongs to.
+        name : str
+            The entry's instance path, which names no instance.
+
+        Returns
+        -------
+        tuple
+            ``(ancestor, others)``: the nearest existing ancestor of
+            ``name`` (None when not even its first segment exists), and the
+            components other links name that lie inside that ancestor or
+            hold it, sorted -- binding there would share them.
+        """
+        node = _deepest_node(tree, name) if name else None
+        while (node is not None and node.parent is not None
+               and node.path not in component_by_name):
+            node = node.parent
+        if node is None or node.path not in component_by_name:
+            return None, []
+        others = sorted({path for link, paths in named_by_link.items()
+                         if link != payload_link_name for path in paths
+                         if within(path, node.path)
+                         or within(node.path, path)})
+        return node.path, others
+
     def resolve_component(payload_link_name, pid_values, main_pid=None):
         """(main_component, member_components) for one payload link.
 
@@ -358,8 +399,9 @@ def reconstruct_sw2urdf_config_from_payload(payload, components,
         replaced after the configuration was saved, a top-level component
         the graph does not carry) is dropped with a warning.  When no entry
         of the link resolves, each stale nested entry binds to its nearest
-        existing ancestor instead, with a warning; the link fails only when
-        none has one.
+        existing ancestor instead, with a warning, unless that ancestor
+        overlaps a component another link names (``stale_ancestor``); the
+        link fails only when no entry can be bound.
 
         Parameters
         ----------
@@ -391,17 +433,21 @@ def reconstruct_sw2urdf_config_from_payload(payload, components,
                   "in the assembly); its other components stay")
         if not candidates:
             for _pid, name in unresolved:
-                node = _deepest_node(tree, name) if name else None
-                while (node is not None and node.parent is not None
-                       and node.path not in component_by_name):
-                    node = node.parent
-                if node is None or node.path not in component_by_name:
+                ancestor, others = stale_ancestor(payload_link_name, name)
+                if ancestor is None:
+                    continue
+                if others:
+                    _warn(f"payload step 1 warning: link "
+                          f"{payload_link_name!r} names {name!r}, which the "
+                          "assembly no longer has; not bound to its nearest "
+                          f"existing ancestor {ancestor!r}, which overlaps "
+                          f"{others!r}, already another link's")
                     continue
                 _warn(f"payload step 1 warning: link {payload_link_name!r} "
                       f"names {name!r}, which the assembly no longer has; "
-                      f"bound to its nearest existing ancestor {node.path!r}")
-                if node.path not in candidates:
-                    candidates.append(node.path)
+                      f"bound to its nearest existing ancestor {ancestor!r}")
+                if ancestor not in candidates:
+                    candidates.append(ancestor)
         # Naming a whole instance already includes its descendants.
         matches = [name for name in candidates
                    if not any(below(name, other) for other in candidates)]
@@ -605,6 +651,24 @@ def reconstruct_sw2urdf_config_from_payload(payload, components,
                 _warn("payload step 1 warning: fixed link "
                       f"{child_link_name!r} also lists parts of {taken!r}, "
                       "already another link's; they stay there")
+            if not any(component_path(p) in component_by_name for p in pids):
+                # every entry is stale: one whose nearest ancestor another
+                # link reaches into cannot claim it (shared components)
+                found = [stale_ancestor(child_link_name, component_path(p))
+                         for p in pids]
+                blocked = sorted({a for a, others in found
+                                  if a is not None and others})
+                if blocked and all(a is None or others
+                                   for a, others in found):
+                    _warn("payload step 1 warning: fixed link "
+                          f"{child_link_name!r} drops unresolved component "
+                          f"references {pids!r} (no such instance in the "
+                          "assembly)")
+                    _warn("payload step 1 warning: fixed link "
+                          f"{child_link_name!r} lies inside {blocked!r}, "
+                          "already another link's; emitted as a frame")
+                    frame_link(rec, child_link_name)
+                    continue
         child_component, child_members = resolve_component(
             child_link_name,
             pids,

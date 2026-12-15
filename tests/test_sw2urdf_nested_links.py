@@ -527,3 +527,25 @@ def test_repeated_frames_in_exposed_parts_are_named_by_their_link(capsys):
     assert ports["rotor_support_ce"] == "rotor"
     assert ports["rotor_support_ce_2"] == "rotor"
     assert "'support_ce'" in capsys.readouterr().out
+
+
+def test_a_stale_entry_does_not_bind_to_an_ancestor_another_link_reaches_into(
+        capsys):
+    # the connection frame's own part is gone; its sub-assembly holds the
+    # rotor another link names, so binding there would share components
+    xml = _link("base_link", ["base-1@assembly"], children=[
+        _link("rotor", ["module-1@assembly/rotor-1@rotor_module"],
+              joint=("rotor_joint", "revolute", "rotor_axis",
+                     "rotor_frame <module-1>"),
+              children=[_link("connector",
+                              ["module-1@assembly/plug-1@rotor_module"],
+                              joint=("connector_joint", "fixed", None,
+                                     None))])])
+    model = build_model(_graph(xml), config={"sw2urdf_config": "require"})
+    assert "connector" in {p.name for p in model.ports}
+    joint = next(j for j in model.joints if j.name == "rotor_joint")
+    assert (joint.parent, joint.child) == ("base_link", "rotor")
+    out = capsys.readouterr().out
+    assert "plug-1" in out
+    assert "lies inside ['module-1']" in out
+    assert "emitted as a frame" in out
