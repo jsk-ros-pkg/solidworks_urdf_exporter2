@@ -962,6 +962,11 @@ class Component:
     # one inertial {'mass', 'com', 'inertia'} in this component's own (mesh)
     # frame, added to its own by mass_model.link_inertial
     carried_mass: dict | None = None
+    # the same weight piece by piece, as ``(inertial, owners)``: ``owners``
+    # are the full instance paths inside this component the hidden part's
+    # mates land on, so expanding this component hands each piece to the
+    # part holding it (see _pass_carried_mass); () when nothing says
+    carried_pieces: list | None = None
     # a ``name`` for this link's <collision> elements: set on the parts of a
     # build variant's link, so each folded collision still says which part it
     # came from (a Gazebo contact sensor on that part selects them by it)
@@ -8176,6 +8181,13 @@ def _keep_overridden_mass(inst, children):
                                        c.carried_mass["inertia"], factor)
             c.carried_mass = dict(c.carried_mass, mass=mass,
                                   inertia=tuple(inertia))
+        pieces = []
+        for piece, owners in c.carried_pieces or ():
+            mass, inertia = scale_mass(piece["mass"], piece["inertia"],
+                                       factor)
+            pieces.append((dict(piece, mass=mass, inertia=tuple(inertia)),
+                           owners))
+        c.carried_pieces = pieces or c.carried_pieces
         c.sw_mass_overridden = True
         c.mass_scaled_to = origin
     if inst.mass_scaled_to is None and abs(factor - 1.0) > 1e-9:
@@ -8213,12 +8225,123 @@ def _weight_carriers(view, child_of):
     return names, held
 
 
-def _pass_carried_mass(inst, view, child_of):
-    """Hand the weight an expanded instance carried on to one of its parts.
+def _holds_rigidly(edge, relation):
+    """Whether a mate edge holds its two parts on each other.
+
+    It does when the build makes it fixed and its mates pin a position and
+    fix the pair (:data:`~.mate_relation.RIGID`) without the
+    orientation-only mates (PARALLEL, PERPENDICULAR, ANGLE), or it is a
+    fastener the build welds or a joint the config forces fixed.
+
+    Parameters
+    ----------
+    edge : MateEdge
+        One of a sub-graph's edges.
+    relation : callable
+        ``relation(edge)``: the :class:`MateRelation` the build gives it
+        (see :func:`_edge_relation`).
+
+    Returns
+    -------
+    bool
+        The edge holds its parts together.
+    """
+    # a coupling mate (gear, rack) relates two motions, it holds nothing
+    if edge.types and all(t in _COUPLING_MATES for t in edge.types):
+        return False
+    rel = relation(edge)
+    if rel.jtype != "fixed" or not rel.positional:
+        return False
+    # "fixed" is also what the build falls back to for mates it does not
+    # see moving (PARALLEL only, a face on a face); only mates that fix
+    # the pair, or a fastener the build welds, hold one part on the other
+    if rel.rec.get("fastener") or rel.rec.get("force_fixed"):
+        return True
+    # and they must fix it without the orientation-only mates: PARALLEL
+    # or ANGLE posing a hinge (the links of a drag chain) holds nothing
+    pinning = [m for m in rel.rec.get("mates") or []
+               if m.get("type") not in _ORIENTATION_ONLY_MATES]
+    return mate_relation({
+        "types": [m.get("type") for m in pinning],
+        "mates": pinning}).dof == RIGID
+
+
+def _weight_holder(view, name, carriers, relation):
+    """The kept child carrying the weight of child ``name``, and its mates.
+
+    ``name`` itself when it is kept to carry weight; else the first kept
+    child (in the sub-graph's edge order) it is mated to; else the first
+    kept child holding it rigidly through hidden children (see
+    :meth:`~.instance_tree.InstanceView.rigid_holder` and
+    :func:`_holds_rigidly`).
+
+    Parameters
+    ----------
+    view : InstanceView
+        The expanded instance in the graph's instance tree.
+    name : str
+        A child's name within the sub-graph.
+    carriers : collection of str
+        The kept children that can carry weight.
+    relation : callable
+        As for :func:`_holds_rigidly`.
+
+    Returns
+    -------
+    tuple
+        ``(holder, edges)``: the carrying child and the edges it holds
+        ``name`` (or the last hidden child on the way) by; ``(None, [])``
+        when nothing holds it.
+    """
+    if name in carriers:
+        return name, []
+    edges = list(getattr(view.subgraph, "edges", None) or [])
+    mated = [e.b if e.a == name else e.a for e in edges
+             if name in (e.a, e.b)]
+    holder = next((n for n in mated if n in carriers), None)
+    if holder is not None:
+        return holder, [e for e in edges if {e.a, e.b} == {name, holder}]
+    holder, edge = view.rigid_holder(
+        name, carriers, lambda e: _holds_rigidly(e, relation))
+    return holder, [] if edge is None else [edge]
+
+
+def _owners_inside(edges, holder, prefix):
+    """The instance paths inside ``holder`` that mates of ``edges`` land on.
+
+    Parameters
+    ----------
+    edges : list of MateEdge
+        Edges of one sub-graph.
+    holder : str
+        A child's name within that sub-graph.
+    prefix : str
+        The expanded instance's name and ``'/'``: makes the owners, which
+        a sub-graph records relative to itself, full instance paths.
+
+    Returns
+    -------
+    tuple of str
+        The mate entities' owners below ``holder``, in mate order, each
+        once.
+    """
+    inside = holder + "/"
+    return tuple(dict.fromkeys(
+        prefix + owner for e in edges for g in e.mates or ()
+        for owner in g.owners or () if owner.startswith(inside)))
+
+
+def _pass_carried_mass(inst, view, child_of, relation):
+    """Hand the weight an expanded instance carried on to its parts.
 
     A kept sub-assembly can carry hidden parts of the sub-assembly around it
-    (see :func:`_carry_hidden_mass`); expanding it in turn passes that
-    weight, unchanged and at the same place, to the part holding it.
+    (see :func:`_carry_hidden_mass`); expanding it in turn passes each
+    piece of that weight, unchanged and at the same place, to the part its
+    mates land on (``Component.carried_pieces``): that part when it is
+    kept, else the part carrying it as :func:`_weight_holder` finds one.
+    A piece whose mates name no part of it, or a part nothing holds, goes
+    to the part holding the unit, as all of it did before the pieces were
+    kept apart.
 
     Parameters
     ----------
@@ -8228,16 +8351,45 @@ def _pass_carried_mass(inst, view, child_of):
         The instance in the graph's instance tree.
     child_of : dict
         Child name within the sub-graph -> the component replacing it.
+    relation : callable
+        ``relation(edge)``: the :class:`MateRelation` the build gives one
+        of the sub-graph's edges (see :func:`_edge_relation`).
     """
-    _names, held = _weight_carriers(view, child_of)
+    carriers, held = _weight_carriers(view, child_of)
     if held is None:
         print(f"        {inst.carried_mass['mass']:.6g} kg of hidden parts "
               f"carried by '{inst.name}' left without weight: no part of it "
               "is kept to carry it")
         return
-    carrier = child_of[held]
-    carrier.carried_mass = combine(carrier.carried_mass, in_frame(
-        inst.carried_mass, np.linalg.inv(carrier.world) @ inst.world))
+    prefix = inst.name + "/"
+    pieces = inst.carried_pieces or [(inst.carried_mass, ())]
+    groups = {}
+    for piece, owners in pieces:
+        target, passed = held, ()
+        for owner in owners:
+            if not owner.startswith(prefix):
+                continue
+            child = owner[len(prefix):].split("/")[0]
+            holder, edges = _weight_holder(view, child, carriers, relation)
+            if holder is None:
+                continue
+            target = holder
+            passed = (owners if holder == child
+                      else _owners_inside(edges, holder, prefix))
+            break
+        groups.setdefault(target, []).append((piece, passed))
+    for target, items in groups.items():
+        carrier = child_of[target]
+        to_carrier = np.linalg.inv(carrier.world) @ inst.world
+        # all of it on one part: the lumped weight, as it always was
+        whole = (inst.carried_mass if len(groups) == 1
+                 else combine(*(piece for piece, _owners in items)))
+        carrier.carried_mass = combine(carrier.carried_mass,
+                                       in_frame(whole, to_carrier))
+        carrier.carried_pieces = [
+            *(carrier.carried_pieces or ()),
+            *((in_frame(piece, to_carrier), owners)
+              for piece, owners in items)]
 
 
 def _carry_hidden_mass(inst, view, mass, child_of, dropped, relation):
@@ -8262,12 +8414,14 @@ def _carry_hidden_mass(inst, view, mass, child_of, dropped, relation):
     orientation-only mates (PARALLEL, PERPENDICULAR, ANGLE), or it is a
     fastener the build welds or a joint the config forces fixed; mates that
     only align faces or leave a swing (PARALLEL, TANGENT, a face on a face,
-    a hinge an ANGLE mate poses) do not.  When nothing
-    holds it rigidly, the part holding the unit carries it, else the first
-    kept part.  A hidden sub-assembly weighs what its record says, or
-    its parts' total (see :class:`~.mass_model.MassModel`).  A hidden part
-    with no SolidWorks mass is not counted, as it is not in the kept-whole
-    mass either.
+    a hinge an ANGLE mate poses) do not (see :func:`_holds_rigidly`).  When
+    nothing holds it rigidly, the part holding the unit carries it, else the
+    first kept part.  A carrier that is a sub-assembly kept for now also
+    records which of its parts the mates land on, so expanding it later
+    puts the weight there (see :func:`_pass_carried_mass`).  A hidden
+    sub-assembly weighs what its record says, or its parts' total (see
+    :class:`~.mass_model.MassModel`).  A hidden part with no SolidWorks mass
+    is not counted, as it is not in the kept-whole mass either.
 
     Parameters
     ----------
@@ -8279,7 +8433,7 @@ def _carry_hidden_mass(inst, view, mass, child_of, dropped, relation):
         Mass properties of that tree.
     child_of : dict
         Child name within the sub-graph -> the component replacing it; a
-        carrier's ``carried_mass`` changes in place.
+        carrier's ``carried_mass`` and ``carried_pieces`` change in place.
     dropped : list of ComponentState
         The hidden children the expansion leaves out.
     relation : callable
@@ -8298,28 +8452,6 @@ def _carry_hidden_mass(inst, view, mass, child_of, dropped, relation):
               "no part of the sub-assembly is kept to carry it")
         return
     nodes = {node.name: node for node in view.node.children}
-    edges = list(getattr(view.subgraph, "edges", None) or [])
-
-    def rigid(edge):
-        # a coupling mate (gear, rack) relates two motions, it holds nothing
-        if edge.types and all(t in _COUPLING_MATES for t in edge.types):
-            return False
-        rel = relation(edge)
-        if rel.jtype != "fixed" or not rel.positional:
-            return False
-        # "fixed" is also what the build falls back to for mates it does not
-        # see moving (PARALLEL only, a face on a face); only mates that fix
-        # the pair, or a fastener the build welds, hold one part on the other
-        if rel.rec.get("fastener") or rel.rec.get("force_fixed"):
-            return True
-        # and they must fix it without the orientation-only mates: PARALLEL
-        # or ANGLE posing a hinge (the links of a drag chain) holds nothing
-        pinning = [m for m in rel.rec.get("mates") or []
-                   if m.get("type") not in _ORIENTATION_ONLY_MATES]
-        return mate_relation({
-            "types": [m.get("type") for m in pinning],
-            "mates": pinning}).dof == RIGID
-
     total, count = 0.0, 0
     for cs, world in hidden:
         node = nodes.get(cs.name)
@@ -8327,15 +8459,17 @@ def _carry_hidden_mass(inst, view, mass, child_of, dropped, relation):
                 else record_inertial(cs))
         if info is None or not info["mass"] > 0:
             continue
-        mated = [e.b if e.a == cs.name else e.a for e in edges
-                 if cs.name in (e.a, e.b)]
-        name = next((n for n in mated if n in carriers), None)
-        if name is None:
-            name = view.rigid_holder(cs.name, carriers, rigid)
+        name, held_by = _weight_holder(view, cs.name, carriers, relation)
         carrier = child_of[name if name is not None else held]
         moved = in_frame(dict(info, method="hidden"),
                          np.linalg.inv(carrier.world) @ world)
         carrier.carried_mass = combine(carrier.carried_mass, moved)
+        # which part inside the carrier holds it, for when the carrier is
+        # a sub-assembly expanded in turn (see _pass_carried_mass)
+        owners = (_owners_inside(held_by, name, inst.name + "/")
+                  if name is not None else ())
+        carrier.carried_pieces = [*(carrier.carried_pieces or ()),
+                                  (moved, owners)]
         total += info["mass"]
         count += 1
     if count:
@@ -8415,16 +8549,14 @@ weld_fasteners
     if flexible:
         print(f"        ({flexible} children re-posed from the live "
               f"instance state -- flexible sub-assembly)")
+    relation = _edge_relation(
+        sub, names, strict=True, min_radius=min_radius, hardware=hardware,
+        fasteners=fasteners, turning=turning, weld_fasteners=weld_fasteners)
     if mass is not None:
-        _carry_hidden_mass(inst, view, mass, child_of, dropped,
-                           _edge_relation(
-                               sub, names, strict=True, min_radius=min_radius,
-                               hardware=hardware, fasteners=fasteners,
-                               turning=turning,
-                               weld_fasteners=weld_fasteners))
+        _carry_hidden_mass(inst, view, mass, child_of, dropped, relation)
     _keep_overridden_mass(inst, children)
     if inst.carried_mass:
-        _pass_carried_mass(inst, view, child_of)
+        _pass_carried_mass(inst, view, child_of, relation)
     child_names = set(name_map.values())
 
     # internal edges -> world frame, instance-global names; classified in

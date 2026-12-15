@@ -338,9 +338,11 @@ class InstanceView:
 
         Returns
         -------
-        str or None
-            The first child of ``keep`` reached, None when a rigid walk
-            through hidden children reaches none.
+        tuple
+            ``(holder, edge)``: the first child of ``keep`` reached and the
+            edge the walk reached it by (its mates say which part inside
+            the holder takes the hold), or ``(None, None)`` when a rigid
+            walk through hidden children reaches none.
         """
         edges = list(_field(self.subgraph, "edges", ()) or ())
         seen, todo = {name}, deque([name])
@@ -354,11 +356,11 @@ class InstanceView:
                 if other in seen or not rigid(edge):
                     continue
                 if other in keep:
-                    return other
+                    return other, edge
                 seen.add(other)
                 if other in self.hidden:
                     todo.append(other)
-        return None
+        return None, None
 
 
 class InstanceTree:
