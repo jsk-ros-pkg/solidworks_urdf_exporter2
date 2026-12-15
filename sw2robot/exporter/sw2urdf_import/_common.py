@@ -18,6 +18,43 @@ _INSTANCE_SUFFIX_RE = re.compile(r"-\d+$")
 _SCOPED_COORDSYS_RE = re.compile(r"^(.*) <([^<>]+)>$")
 _EPS = 1e-12
 
+# Key of a link that carries no component (a frame-only link) wherever the
+# mapping is keyed by component name.  ``<`` cannot occur in a SolidWorks
+# component name (it comes from a file name), so the key never collides.
+FRAME_LINK_PREFIX = "<frame>"
+
+
+def frame_link_key(link_name):
+    """Component-name key standing for the frame-only link ``link_name``.
+
+    Parameters
+    ----------
+    link_name : str
+        Name of a SW2URDF link that carries no component.
+
+    Returns
+    -------
+    str
+        ``link_name`` prefixed with :data:`FRAME_LINK_PREFIX`.
+    """
+    return FRAME_LINK_PREFIX + str(link_name)
+
+
+def is_frame_link_key(name):
+    """Tell whether ``name`` is a :func:`frame_link_key`.
+
+    Parameters
+    ----------
+    name : str or None
+        A component-name key.
+
+    Returns
+    -------
+    bool
+        True when ``name`` starts with :data:`FRAME_LINK_PREFIX`.
+    """
+    return str(name or "").startswith(FRAME_LINK_PREFIX)
+
 
 def _warn(msg):
     print("      !!! SW2URDF config warning: " + str(msg))

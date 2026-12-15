@@ -815,7 +815,7 @@ def _ros2_control_files(urdf_text, root, pkg, urdf_stem, spawn_z=0.0,
         + (["joint_trajectory_controller"] if joints else []),
         bridge_config=_GZ_BRIDGE_YAML,
         rviz_config=f"rviz/{urdf_stem}.rviz")
-    return [
+    files = [
         (f"{pkg}/urdf/{urdf_stem}.urdf.xacro", robot_xacro),
         (f"{pkg}/urdf/{urdf_stem}.ros2_control.xacro",
          ROS2_CONTROL_XACRO.format(
@@ -835,6 +835,14 @@ def _ros2_control_files(urdf_text, root, pkg, urdf_stem, spawn_z=0.0,
         (f"{pkg}/{_GZ_BRIDGE_YAML}",
          generate_ros_gz_bridge_yaml(gz_sensor_bridge_topics(gz_sensors))
          .encode("utf-8")),
+    ]
+    # xacro opens entry points and includes with the locale's default encoding.
+    # Character references preserve Unicode in XML attributes and text while
+    # keeping diagnostic comments readable as ASCII.
+    return [
+        (name, data.decode("utf-8").encode("ascii", "xmlcharrefreplace")
+         if name.endswith(".xacro") else data)
+        for name, data in files
     ]
 
 

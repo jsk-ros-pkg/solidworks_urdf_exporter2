@@ -618,8 +618,20 @@ _ROW_REASONS = {
 }
 
 
-def subassembly_rows(graph, spec, config=None):
+def subassembly_rows(graph, spec, config=None, hold=None):
     """Which top-level CAD sub-assemblies the variant collapses, and why.
+
+    Parameters
+    ----------
+    graph : GraphState
+        The CAD graph.
+    spec : VariantSpec
+        The variant settings.
+    config : dict, optional
+        The joint config (the rules for what moves inside an instance).
+    hold : iterable of str, optional
+        The instances an embedded SW2URDF configuration holds
+        (``RobotModel.sw2urdf_hold`` of the expanded model).
 
     Returns
     -------
@@ -636,11 +648,13 @@ def subassembly_rows(graph, spec, config=None):
     the variant's modes in place of ``expand:`` / ``no_expand:``.  An
     instance the expanded model could not expand (hidden, no parts
     extracted, every part suppressed) is one link whatever its mode.
+    An instance ``hold`` lists is one link unless its mode is ``expand``.
     """
     config = config if isinstance(config, dict) else {}
     subs = getattr(graph, "subassemblies", None) or {}
     policy = RepresentationPolicy.for_variant(graph, config,
-                                              spec.subassemblies, spec.default)
+                                              spec.subassemblies, spec.default,
+                                              hold=hold)
     names = {node.name for node in policy.tree.roots if node.instanced_file}
     out = []
     for c in getattr(graph, "components", None) or []:
@@ -681,17 +695,43 @@ def expanded_config(config):
 
 
 def expanded_model(graph, config=None, meshes_dir=None, base_hint=None,
-                   exclude=None):
+                   exclude=None, spec=None):
     """The model with every CAD sub-assembly expanded.
 
     ``base_hint`` / ``exclude`` / ``meshes_dir`` are passed to
     :func:`~sw2robot.exporter.model.build_model` as for the normal build.
+    With ``spec`` (a :class:`VariantSpec`) it is the model that variant is
+    collapsed from: an instance an embedded SW2URDF configuration holds is
+    kept whole, as in the normal build, unless the variant's mode for it is
+    ``expand`` (:meth:`~.representation.RepresentationPolicy.
+    for_variant_source`).
     """
     from .model import build_model
 
+    modes = None if spec is None else (spec.subassemblies, spec.default)
     return build_model(graph, base_hint=base_hint,
                        config=expanded_config(config), exclude=exclude,
-                       meshes_dir=meshes_dir)
+                       meshes_dir=meshes_dir, variant_modes=modes)
+
+
+def source_spec(config, name, graph=None):
+    """Variant ``name``'s settings, read before its expanded model is built.
+
+    The sub-assembly modes, which is what :func:`expanded_model` reads, do
+    not depend on the expanded model's link names; the read that has them
+    (:func:`variant_spec`) comes after and is the one that notes deprecated
+    keys, so this one records nothing.
+
+    Raises
+    ------
+    VariantError
+        As :func:`variant_spec`.
+    """
+    from . import report
+
+    with warnings.catch_warnings(), report.ignoring():
+        warnings.simplefilter("ignore", FutureWarning)
+        return variant_spec(config, name, graph=graph)
 
 
 def _pose_matrix(xyz, rpy):
@@ -1006,7 +1046,7 @@ def plan_variant(model, graph, spec, config=None, normal_model=None):
         ``plan.issues`` so an editor can show them.  Malformed names in the
         settings are issues too.
     """
-    rows = subassembly_rows(graph, spec, config)
+    rows = subassembly_rows(graph, spec, config, hold=model.sw2urdf_hold)
     links = [c.link_name for c in model.components]
     comp_by_link = {c.link_name: c for c in model.components}
     group_of = {link: link for link in links}
