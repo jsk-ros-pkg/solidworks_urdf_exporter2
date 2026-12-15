@@ -43,8 +43,9 @@ try {
     await page.select('#collmode', 'hull');
     await page.evaluate(() => document.getElementById('coacdgen').click());
     await page.waitForFunction(n => {
-      const links = document.getElementById('viewer').robot.links;
-      return !document.getElementById('coacdgen').disabled &&
+      // A live root edit may require a keepPose reload before generation.
+      const links = document.getElementById('viewer').robot?.links;
+      return !!links && !document.getElementById('coacdgen').disabled &&
         Object.values(links).filter(l => l.children.some(c => c.userData.sw2robotCollPreview)).length === n;
     }, { timeout: 45000 }, expected);
     await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
