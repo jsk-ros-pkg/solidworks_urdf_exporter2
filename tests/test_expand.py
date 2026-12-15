@@ -1267,3 +1267,83 @@ def test_variant_auto_expands_a_moving_subassembly_whose_joints_are_set_fixed():
     assert not row["collapsed"], row["reason"]
     assert row["reason"] == "expanded (auto: moves inside)"
     assert row["movable"]
+
+
+def _bolt(a, b, owner_b, point):
+    """Two offset pins and a face: ``a`` fixed to part ``owner_b`` of ``b``."""
+    x, y, z = point
+    edge = _edge(a, b, dup(conc([x + 0.01, y, z], Z), conc([x - 0.01, y, z], Z),
+                           coinc_planes(point, Z)))
+    for g in edge.mates:
+        g.owners = [a, owner_b]
+    return edge
+
+
+def make_held_rider_graph():
+    """A sub-assembly an SW2URDF link holds next to a bracket, its case
+    bolted to the bracket and its horn to a propeller that turns on that
+    link: expanded, its two parts hang from different links."""
+    graph = make_graph()
+    graph.components += [_comp("bracket-1", "bracket_1", xyz=(0.1, 0.05, 0)),
+                         _comp("prop-1", "prop_1", xyz=(0.1, 0, 0.05))]
+    graph.edges = [
+        _bolt("plate-1", "bracket-1", "bracket-1", [0.1, 0.05, 0]),
+        _bolt("bracket-1", "servo-1", "servo-1/case-1", [0.1, 0.03, 0.01]),
+        _bolt("prop-1", "servo-1", "servo-1/horn-1", [0.1, 0, 0.04]),
+    ]
+    frame = np.eye(4)
+    frame[:3, 3] = (0.1, 0, 0.05)
+    graph.coordinate_systems = [CoordinateSystemState(
+        name="prop_frame",
+        document_from_frame=[float(x) for x in frame.flatten()])]
+    graph.reference_axes = [ReferenceAxisState(
+        name="prop_axis", document_point=[0.1, 0, 0.05],
+        document_direction=[0, 0, 1.0])]
+    graph.sw2urdf_config_xml = _sw2urdf_link(
+        "base_link", ["plate-1@t"], children=[
+            _sw2urdf_link("module", ["bracket-1@t", "servo-1@t"],
+                          joint=("module_mount", "fixed", None, None),
+                          children=[_sw2urdf_link(
+                              "prop", ["prop-1@t"],
+                              joint=("prop_spin", "continuous", "prop_axis",
+                                     "prop_frame"))]),
+        ])
+    return graph
+
+
+def _tree(model):
+    return ({c.link_name for c in model.components},
+            {(j.parent, j.child, j.jtype) for j in model.joints})
+
+
+def test_variant_keeps_an_sw2urdf_held_instance_whole_before_its_tree():
+    """The model a variant collapses from keeps an instance the SW2URDF
+    configuration holds whole, as the normal build does, so ``auto`` and
+    ``no_expand`` do not have to fold parts that hang from different links;
+    ``expand`` still expands it."""
+    from sw2robot.exporter.variant import build_variant
+
+    config = {
+        "sw2urdf_config": "require",
+        "variants": {
+            "automatic": {"default": "auto"},
+            "folded": {"default": "no_expand"},
+            "open": {"default": "auto",
+                     "subassemblies": {"servo-1": "expand"}},
+        },
+    }
+    normal = build_model(make_held_rider_graph(), config=config)
+    assert "servo-1" in normal.sw2urdf_hold
+    assert "servo_1" in {c.link_name for c in normal.components}
+
+    for name, reason in (("automatic", "one link (SW2URDF link)"),
+                         ("folded", "one link (no_expand)")):
+        model, plan = build_variant(make_held_rider_graph(), config, name)
+        assert _tree(model) == _tree(normal), name
+        assert plan.rows[0]["reason"] == reason
+
+    model, plan = build_variant(make_held_rider_graph(), config, "open")
+    links = {c.link_name for c in model.components}
+    assert {"servo_1__case_1", "servo_1__horn_1"} <= links
+    assert "servo_1" not in links
+    assert not plan.rows[0]["collapsed"]

@@ -695,17 +695,43 @@ def expanded_config(config):
 
 
 def expanded_model(graph, config=None, meshes_dir=None, base_hint=None,
-                   exclude=None):
+                   exclude=None, spec=None):
     """The model with every CAD sub-assembly expanded.
 
     ``base_hint`` / ``exclude`` / ``meshes_dir`` are passed to
     :func:`~sw2robot.exporter.model.build_model` as for the normal build.
+    With ``spec`` (a :class:`VariantSpec`) it is the model that variant is
+    collapsed from: an instance an embedded SW2URDF configuration holds is
+    kept whole, as in the normal build, unless the variant's mode for it is
+    ``expand`` (:meth:`~.representation.RepresentationPolicy.
+    for_variant_source`).
     """
     from .model import build_model
 
+    modes = None if spec is None else (spec.subassemblies, spec.default)
     return build_model(graph, base_hint=base_hint,
                        config=expanded_config(config), exclude=exclude,
-                       meshes_dir=meshes_dir)
+                       meshes_dir=meshes_dir, variant_modes=modes)
+
+
+def source_spec(config, name, graph=None):
+    """Variant ``name``'s settings, read before its expanded model is built.
+
+    The sub-assembly modes, which is what :func:`expanded_model` reads, do
+    not depend on the expanded model's link names; the read that has them
+    (:func:`variant_spec`) comes after and is the one that notes deprecated
+    keys, so this one records nothing.
+
+    Raises
+    ------
+    VariantError
+        As :func:`variant_spec`.
+    """
+    from . import report
+
+    with warnings.catch_warnings(), report.ignoring():
+        warnings.simplefilter("ignore", FutureWarning)
+        return variant_spec(config, name, graph=graph)
 
 
 def _pose_matrix(xyz, rpy):

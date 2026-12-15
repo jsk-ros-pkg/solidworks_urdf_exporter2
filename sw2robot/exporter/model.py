@@ -7877,7 +7877,11 @@ def _config_link_index(comps, config, base_link, root_link_name):
 
 
 def build_model(graph, robot_name=None, base_hint=None, config=None,
-                exclude=None, meshes_dir=None):
+                exclude=None, meshes_dir=None, variant_modes=None):
+    # `variant_modes`: a build variant's ``(modes, default)`` when this is
+    # the model the variant is collapsed from; its sub-assemblies follow
+    # RepresentationPolicy.for_variant_source in place of `expand:` /
+    # `no_expand:`
     from .jointcfg import check_keys
 
     # a top-level key no reader knows (a typo, a row key out of its row)
@@ -8009,8 +8013,12 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
     # fastener/bearing cut-off that welds a small free axis inside a
     # sub-assembly.  A robot built from hobby servos needs it: the default
     # 3 mm reads their 2.4 mm horn boss as a screw.
-    policy = RepresentationPolicy.from_config(graph, config,
-                                              hold=sw2_force_no_expand)
+    if variant_modes is None:
+        policy = RepresentationPolicy.from_config(graph, config,
+                                                  hold=sw2_force_no_expand)
+    else:
+        policy = RepresentationPolicy.for_variant_source(
+            graph, config, *variant_modes, hold=sw2_force_no_expand)
     overridden = sorted(name for name in sw2_force_no_expand or ()
                         if policy.names_expand(name))
     if overridden:

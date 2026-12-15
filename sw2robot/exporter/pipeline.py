@@ -39,6 +39,7 @@ from .variant import (
     expanded_model,
     plan_variant,
     quiet_normal_model,
+    source_spec,
     variant_gz_sensors,
     variant_model,
     variant_ports,
@@ -267,8 +268,11 @@ def variant_output(graph, config, name, *, urdf_path=None, meshes_dir=None,
     """
     cfg = config if isinstance(config, dict) else {}
     if expanded is None:
+        source = spec if spec is not None else source_spec(config, name,
+                                                           graph)
         expanded = expanded_model(graph, config, base_hint=base_hint,
-                                  exclude=exclude, meshes_dir=meshes_dir)
+                                  exclude=exclude, meshes_dir=meshes_dir,
+                                  spec=source)
     known = [c.link_name for c in expanded.components]
     if spec is None:
         spec = variant_spec(config, name, graph=graph, known_links=known)
