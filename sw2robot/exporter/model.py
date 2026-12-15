@@ -78,7 +78,12 @@ from .name_index import (
     unique_link,
     within,
 )
-from .representation import NO_LOADED_PARTS, RepresentationPolicy
+from .representation import (
+    NO_LOADED_PARTS,
+    RepresentationPolicy,
+    held_part_ancestors,
+    parts_exposed_by_hold,
+)
 from .rigid_groups import (
     expanded_sw2urdf_group,
     fixed_rows,
@@ -6696,12 +6701,36 @@ def _sw2urdf_frame_components(sw2cfg, link_names):
     return out
 
 
-def _sw2urdf_sanitized_link_names(swcfg, graph_components=None):
+def _sw2urdf_sanitized_link_names(swcfg, graph_components=None,
+                                  opened=(), exposed=None):
     """Return component -> sanitised link name for a SW2URDF mapping.
 
-    Raises ValueError on any post-sanitisation collision: among the SW2URDF
-    links themselves, against a non-SW2URDF top-level component's link name,
-    or between two sanitised joint names.
+    Parameters
+    ----------
+    swcfg : dict
+        The reconstructed SW2URDF mapping.
+    graph_components : sequence of ComponentState, optional
+        The top-level components.
+    opened : collection of str, optional
+        Instances expanded to expose a part an SW2URDF link names
+        (:func:`~.representation.held_part_ancestors`): they no longer
+        occupy their own link name.
+    exposed : mapping of str to str, optional
+        Instance path -> link name of each part that expansion exposes and
+        no SW2URDF link lists (:func:`~.representation.parts_exposed_by_hold`).
+
+    Returns
+    -------
+    dict
+        Component key -> sanitised link name.
+
+    Raises
+    ------
+    ValueError
+        On any post-sanitisation collision: among the SW2URDF links
+        themselves, against the link name of a non-SW2URDF top-level
+        component or of an exposed part, or between two sanitised joint
+        names.
     """
     used = {}
     out = {}
@@ -6715,17 +6744,16 @@ def _sw2urdf_sanitized_link_names(swcfg, graph_components=None):
             )
         used[ln] = comp_name
         out[comp_name] = ln
-    # An expanded ancestor no longer occupies its top-level link name.
-    expanded = {name.split("/", 1)[0] for group in sw2urdf_groups(swcfg)
-                for name in group.members if "/" in name}
-    for c in graph_components or []:
-        if c.name in swcfg["links"] or c.name in expanded:
-            continue
-        other = safe_name(getattr(c, "link_name", None) or c.name)
+    others = [(c.name, getattr(c, "link_name", None) or c.name)
+              for c in graph_components or []
+              if c.name not in swcfg["links"] and c.name not in opened]
+    others += sorted((exposed or {}).items())
+    for name, link in others:
+        other = safe_name(link)
         if other in used:
             raise ValueError(
                 f"SW2URDF link name {other!r} collides with non-SW2URDF "
-                f"component {c.name!r}")
+                f"component {name!r}")
     jused = {}
     for j in swcfg["joints"]:
         jn = safe_name(str(j["name"]))
@@ -8534,9 +8562,18 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
                 print("      !!! SW2URDF config detected but reconstruction "
                       "failed; falling back to normal mate inference")
         else:
+            sw2_force_no_expand = set()
+            for group in sw2urdf_groups(sw2cfg):
+                sw2_force_no_expand.update(group.members)
+            held_tree = InstanceTree(graph)
+            exposed = parts_exposed_by_hold(held_tree, sw2_force_no_expand)
             try:
                 sw2_link_names = _sw2urdf_sanitized_link_names(
-                    sw2cfg, graph.components)
+                    sw2cfg, graph.components,
+                    opened=held_part_ancestors(held_tree,
+                                               sw2_force_no_expand),
+                    exposed={node.path: node.link_name for node in exposed
+                             if node.link_name})
             except ValueError as e:
                 if sw2_mode in ("require", "sw2urdf_compat"):
                     raise RuntimeError(
@@ -8545,11 +8582,15 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
                       f"{e}; falling back to normal mate inference")
                 sw2cfg = None
                 sw2_link_names = None
+                sw2_force_no_expand = None
             if sw2cfg is not None:
                 _sw2urdf_print_mapping(sw2cfg, route=sw2_route or "name")
-                sw2_force_no_expand = set()
-                for group in sw2urdf_groups(sw2cfg):
-                    sw2_force_no_expand.update(group.members)
+                if exposed:
+                    print("      !!! SW2URDF config: expanding sub-assemblies "
+                          "for the parts SW2URDF links name inside them "
+                          "exposes parts no SW2URDF link lists; each becomes "
+                          "a link of its own on an inferred joint: "
+                          + ", ".join(repr(n.path) for n in exposed))
 
     # Which sub-assemblies are kept whole: the config's `expand:` /
     # `no_expand:`, the SW2URDF links held above, and otherwise whether
@@ -8568,6 +8609,11 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
     if overridden:
         print("      SW2URDF config: user `expand:` override "
               "keeps expansion for: "
+              + ", ".join(repr(x) for x in overridden))
+    overridden = policy.no_expand_overridden()
+    if overridden:
+        print("      !!! SW2URDF config: user `no_expand:` is overridden; "
+              "SW2URDF links name parts inside, so these stay expanded: "
               + ", ".join(repr(x) for x in overridden))
 
     # SolidWorks LimitDistance/LimitAngle mates ARE the assembly's real DOFs

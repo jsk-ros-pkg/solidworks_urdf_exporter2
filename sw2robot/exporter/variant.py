@@ -615,6 +615,7 @@ _ROW_REASONS = {
     representation.NO_INTERNALS: "one link (no parts extracted)",
     representation.NO_LOADED_PARTS: "one link (no loaded parts)",
     representation.HELD: "one link (SW2URDF link)",
+    representation.HELD_PART_INSIDE: "expanded (SW2URDF link inside)",
 }
 
 
@@ -1074,6 +1075,17 @@ def plan_variant(model, graph, spec, config=None, normal_model=None):
         _issue(plan, "error", "unknown_subassembly",
                f"{_where(spec.name, 'subassemblies')} names {name!r}, which "
                "is no CAD sub-assembly of the top assembly", subassembly=name)
+    for row in rows:
+        # only a mode the variant saves for the instance: its default
+        # no_expand names no instance in particular
+        if (row["reason"] == _ROW_REASONS[representation.HELD_PART_INSIDE]
+                and row["mode"] == representation.MODE_NO_EXPAND
+                and row["mode_source"] == "saved"):
+            _issue(plan, "warning", "no_expand_overridden",
+                   f"{_where(spec.name, 'subassemblies', row['name'])} is "
+                   "no_expand, but an SW2URDF link names a part inside it; "
+                   "it is expanded so that link keeps its part",
+                   subassembly=row["name"])
     _check_link_settings(plan, model, graph, config, normal_model)
 
     joints = {j.name: j for j in model.joints}

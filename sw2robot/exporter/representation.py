@@ -20,10 +20,11 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 
 from .instance_tree import InstanceTree, _field
-from .name_index import rule_matches
+from .name_index import rule_matches, within
 
 # the rule that decided a representation (Representation.reason)
 FRAME_ONLY = "frame_only"
+HELD_PART_INSIDE = "held_part_inside"
 NO_EXPAND = "no_expand"
 HELD = "held"
 NO_INTERNALS = "no_internals"
@@ -31,8 +32,8 @@ NO_LOADED_PARTS = "no_loaded_parts"
 EXPAND = "expand"
 MOVES = "moves"
 RIGID = "rigid"
-REASONS = (FRAME_ONLY, NO_EXPAND, HELD, NO_INTERNALS, NO_LOADED_PARTS,
-           EXPAND, MOVES, RIGID)
+REASONS = (FRAME_ONLY, HELD_PART_INSIDE, NO_EXPAND, HELD, NO_INTERNALS,
+           NO_LOADED_PARTS, EXPAND, MOVES, RIGID)
 
 # the modes a build variant gives an instance (variant.MODES)
 MODE_AUTO = "auto"
@@ -73,6 +74,9 @@ class Representation:
 
         - ``frame_only``: the instance is a frame-only link (a hidden
           instance kept as a joint anchor);
+        - ``held_part_inside``: an embedded SW2URDF configuration holds a
+          part inside it as a link of its own, so it is expanded to expose
+          that part, whatever ``no_expand`` says;
         - ``no_expand``: the config keeps it whole;
         - ``held``: an embedded SW2URDF configuration holds it as a link of
           its own, and no ``expand:`` names it;
@@ -99,15 +103,17 @@ class RepresentationPolicy:
     The rules are tried in this order, and the first that applies decides:
 
     1. a frame-only instance is kept whole;
-       otherwise an ancestor of a held SW2URDF part expands to expose it;
-    2. an instance ``no_expand`` names, or whose mode is ``no_expand``, is
+    2. an instance with a sub-graph that holds, at any depth, an instance
+       ``hold`` lists is expanded, so the held instance can be a link of its
+       own (:meth:`no_expand_overridden` lists where this overrides rule 3);
+    3. an instance ``no_expand`` names, or whose mode is ``no_expand``, is
        kept whole;
-    3. an instance ``hold`` lists is kept whole unless ``expand`` names it;
-    4. an instance whose file has no sub-graph is kept whole;
-    5. an instance whose parts are all hidden is kept whole;
-    6. an instance ``expand`` names, or whose mode is ``expand``, is
+    4. an instance ``hold`` lists is kept whole unless ``expand`` names it;
+    5. an instance whose file has no sub-graph is kept whole;
+    6. an instance whose parts are all hidden is kept whole;
+    7. an instance ``expand`` names, or whose mode is ``expand``, is
        expanded;
-    7. otherwise the instance is expanded when a mate inside it moves
+    8. otherwise the instance is expanded when a mate inside it moves
        (:meth:`moves_inside`), and kept whole when none does.
 
     Parameters
@@ -118,9 +124,10 @@ class RepresentationPolicy:
         Case-insensitive substrings of an instance's full nested path: the
         joint config's ``expand:`` / ``no_expand:``.
     hold : iterable of str
-        Exact instance names (case-insensitive) kept whole unless
+        Exact instance paths (case-insensitive) kept whole unless
         ``expand`` names them: the links of an embedded SW2URDF
-        configuration.
+        configuration.  A path inside a sub-assembly also expands every
+        instance above it (rule 2).
     min_radius : float or None
         The joint config's ``strict_min_radius:`` (see
         :func:`~.mate_relation.strict_min_radius`).
@@ -154,12 +161,10 @@ class RepresentationPolicy:
     def __post_init__(self):
         self.expand = tuple(str(s).lower() for s in self.expand or ())
         self.no_expand = tuple(str(s).lower() for s in self.no_expand or ())
-        self.hold = frozenset(str(s).lower() for s in self.hold or ())
-        # Exact paths only: opening arm-1 must not also open arm-10.
-        self._ancestors = {path.rsplit("/", i)[0] for path in self.hold
-                           for i in range(1, path.count("/") + 1)}
         if self.tree is None:
             self.tree = InstanceTree(self.graph)
+        self._ancestors = held_part_ancestors(self.tree, self.hold or ())
+        self.hold = frozenset(str(s).lower() for s in self.hold or ())
         self._subs = _field(self.graph, "subassemblies", {})
         self._hidden = set(_field(self.graph, "hidden", ()))
 
@@ -297,6 +302,20 @@ class RepresentationPolicy:
         return (rule_matches("sw2urdf_hold", self.hold, path)
                 and not self.names_expand(path))
 
+    def no_expand_overridden(self):
+        """Instances ``no_expand`` keeps whole that rule 2 expands instead.
+
+        Returns
+        -------
+        list of str
+            Full nested paths, sorted: each names an instance ``no_expand``
+            (or a ``no_expand`` mode) asks to keep whole, while a part inside
+            it is held as a link of its own.
+        """
+        return sorted(path for path in self._ancestors
+                      if self.names_no_expand(path)
+                      and self.subgraph(self.node(path)) is not None)
+
     def subgraph(self, node):
         """The sub-graph of ``node``'s file, or None when the graph has
         none."""
@@ -358,8 +377,8 @@ class RepresentationPolicy:
             return Representation(False, FRAME_ONLY)
         if isinstance(node, str):
             node = self.node(node)
-        if node.path.lower() in self._ancestors and self.subgraph(node) is not None:
-            return Representation(True, EXPAND)
+        if node.path in self._ancestors and self.subgraph(node) is not None:
+            return Representation(True, HELD_PART_INSIDE)
         if self.names_no_expand(node.path):
             return Representation(False, NO_EXPAND)
         if self.holds(node.path):
@@ -373,3 +392,61 @@ class RepresentationPolicy:
         if self.moves_inside(node):
             return Representation(True, MOVES)
         return Representation(False, RIGID)
+
+
+def held_part_ancestors(tree, hold):
+    """The instances above each held instance.
+
+    Parameters
+    ----------
+    tree : InstanceTree
+        The graph's instance tree.
+    hold : iterable of str
+        Exact instance paths held as links of their own (the SW2URDF links).
+        A path the tree has no node for has no ancestors.
+
+    Returns
+    -------
+    set of str
+        The full nested path of every instance that holds a held instance
+        at any depth below it.
+    """
+    out = set()
+    for path in hold:
+        node = tree.find(str(path))
+        parent = node.parent if node is not None else None
+        while parent is not None:
+            out.add(parent.path)
+            parent = parent.parent
+    return out
+
+
+def parts_exposed_by_hold(tree, hold):
+    """Parts that expanding the ancestors of held instances turns into links.
+
+    Expanding an instance to expose a held part inside it (rule 2 of
+    :class:`RepresentationPolicy`) also splices in that part's siblings.
+    The ones no held path covers get links of their own, named by the
+    build and joined by inferred joints.
+
+    Parameters
+    ----------
+    tree : InstanceTree
+        The graph's instance tree.
+    hold : iterable of str
+        Exact instance paths held as links of their own.
+
+    Returns
+    -------
+    list of InstanceNode
+        The visible children of every expanded ancestor that are neither
+        held, inside a held instance, nor themselves an ancestor of one, in
+        tree order.
+    """
+    hold = [str(path) for path in hold]
+    opened = held_part_ancestors(tree, hold)
+    return [child for node in tree
+            if node.path in opened and node.subgraph is not None
+            for child in node.children
+            if not child.effective_hidden and child.path not in opened
+            and not any(within(child.path, path) for path in hold)]

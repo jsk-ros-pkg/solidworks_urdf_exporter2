@@ -288,6 +288,64 @@ def test_a_renamed_nested_part_is_found_through_pid_names():
         (c.name, c.link_name) for c in model.components}
 
 
+def test_no_expand_on_an_instance_a_link_reaches_into_is_reported(capsys):
+    # The held part wins (the link cannot exist otherwise), but the user's
+    # no_expand is not dropped silently.
+    model = build_model(_graph(_payload()),
+                        config={"sw2urdf_config": "require",
+                                "no_expand": ["module-1"]})
+    assert ("module-1/rotor-1", "rotor") in {
+        (c.name, c.link_name) for c in model.components}
+    out = capsys.readouterr().out
+    assert "`no_expand:` is overridden" in out
+    assert "'module-1'" in out
+
+
+def test_variant_no_expand_on_an_instance_a_link_reaches_into_is_an_issue():
+    from sw2robot.exporter.variant import build_variant
+
+    config = {"sw2urdf_config": "require",
+              "variants": {"folded": {
+                  "subassemblies": {"module-1": "no_expand"}}}}
+    # blocks-1 is no_expand by the variant's default only: not reported
+    _, plan = build_variant(_graph(_payload()), config, "folded")
+    row = next(r for r in plan.rows if r["name"] == "module-1")
+    assert not row["collapsed"]
+    assert row["reason"] == "expanded (SW2URDF link inside)"
+    issues = [i for i in plan.issues if i["code"] == "no_expand_overridden"]
+    assert [i["subassembly"] for i in issues] == ["module-1"]
+    assert issues[0]["severity"] == "warning"
+
+
+def _rotor_only(name="rotor"):
+    rotor = "module-1@assembly/rotor-1@rotor_module"
+    return _link("base_link", ["base-1@assembly"], children=[
+        _link(name, [rotor],
+              joint=("rotor_joint", "revolute", "rotor_axis",
+                     "rotor_frame <module-1>"))])
+
+
+def test_parts_exposed_next_to_a_nested_link_are_reported(capsys):
+    model = build_model(_graph(_rotor_only()),
+                        config={"sw2urdf_config": "require"})
+    names = {c.name for c in model.components}
+    assert {"module-1/screw-1", "module-1/screw-2"} <= names
+    out = capsys.readouterr().out
+    assert "no SW2URDF link lists" in out
+    assert "'module-1/screw-1'" in out and "'module-1/screw-2'" in out
+
+
+def test_a_link_named_like_an_exposed_part_is_refused():
+    graph = _graph(_link("base_link", ["base-1@assembly"], children=[
+        _link("rotor", ["module-1@assembly/rotor-1@rotor_module"],
+              joint=("rotor_joint", "revolute", "rotor_axis",
+                     "rotor_frame <module-1>")),
+        _link("module_1__screw_1", ["blocks-1@assembly"],
+              joint=("blocks_joint", "fixed", None, None))]))
+    with pytest.raises(RuntimeError, match="collides"):
+        build_model(graph, config={"sw2urdf_config": "require"})
+
+
 def _mapping(graph, payload):
     from sw2robot.exporter.sw2urdf_import import reconstruct_sw2urdf_config_from_payload
 
