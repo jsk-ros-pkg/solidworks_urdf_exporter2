@@ -57,6 +57,8 @@ def test_top_level_hex_screws_are_fixed(screw_name, extra):
     "六角螺栓", "六角螺帽", "六角螺母",
     "平墊片", "平垫片", "彈簧墊圈", "弹簧垫圈",
     "沉頭螺釘", "沉头螺钉", "抽芯鉚釘", "抽芯铆钉",
+    # a T-slot nut clamps a bracket in an extrusion slot: hardware
+    "T型螺母", "T型螺帽",
 ])
 def test_chinese_fastener_names_are_recognized(name):
     assert is_fastener_part(f"{name}-1", f"parts/{name}.SLDPRT")
@@ -65,6 +67,10 @@ def test_chinese_fastener_names_are_recognized(name):
 @pytest.mark.parametrize("name", [
     "機架側板", "电机支架", "銷售展示架", "营销展示架",
     "滾珠螺絲", "滚珠螺丝", "梯形螺絲", "梯形螺丝",
+    # lead screws, screw rods and the nuts that ride them
+    "丝杠", "丝杆", "絲桿", "絲槓", "螺桿", "螺杆", "螺丝杆", "螺絲桿",
+    "滚珠丝杠", "滾珠絲桿", "梯形丝杆", "滚珠丝杠螺母", "丝杠螺母座",
+    "梯形丝杆螺母", "滾珠螺桿螺帽",
 ])
 def test_chinese_structural_parts_and_motion_screws_stay_unmatched(name):
     assert not is_fastener_part(f"{name}-1", f"parts/{name}.SLDPRT")
