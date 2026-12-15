@@ -3247,6 +3247,13 @@ def apply_reference_axis_overrides(comps, adjacency, reference_axes,
     return applied
 
 
+# Two mate-less hosts this close (metres) to a part count as equally near.
+# Mirrored or patterned CAD positions agree only to the last few bits of a
+# float (~1e-12 m), far below any real modelling offset, so an exact float
+# comparison would let that noise -- not the tie-break -- pick the host.
+_HOST_TIE_DISTANCE = 1e-9
+
+
 def _auto_parent_map(comps, adjacency, base):
     """Spanning forest rooted at base -> (parent_of, edge_info).
 
@@ -3407,7 +3414,9 @@ def _auto_parent_map(comps, adjacency, base):
             if tree_edge(current, parent)[0] in _MOVABLE_TYPES:
                 break
             current = parent
-        return float(np.sum(offset ** 2)), name not in visited, current != base.name, name
+        distance = float(np.sqrt(np.sum(offset ** 2)))
+        return (round(distance / _HOST_TIE_DISTANCE), name not in visited,
+                current != base.name, name)
 
     def _twin_host(root, rpos):
         """Mirror/copy rule for a mate-less part: SolidWorks 'Mirror Components'

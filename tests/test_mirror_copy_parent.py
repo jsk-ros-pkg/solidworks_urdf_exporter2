@@ -208,20 +208,34 @@ def test_equal_distance_mirror_hosts_prefer_the_fixed_instance(copy_part):
     assert hosts == {fixed.name}
 
 
-def test_equal_distance_mirror_hosts_prefer_a_placed_moving_instance():
+@pytest.mark.parametrize("copy_part", ["bracket.SLDPRT", "base.SLDPRT"])
+@pytest.mark.parametrize("farther", ["a_moving", "z_fixed"])
+def test_mirror_hosts_within_cad_noise_prefer_the_fixed_instance(
+        copy_part, farther):
+    # Mirrored CAD positions rarely agree bit for bit: here one mount sits
+    # 1e-12 m farther from the copy than the other, which must still count
+    # as a tie, so the fixed mount wins whichever one is a hair closer and
+    # whichever order the components are listed in.
+    noise = 1e-12
     base = _c("base", "base.SLDPRT", (0, 0, 0))
-    placed = _c("z_placed", "mount.SLDPRT", (4, 0, 0))
-    unplaced = _c("a_unplaced", "mount.SLDPRT", (6, 0, 0))
+    moving = _c("a_moving", "mount.SLDPRT",
+                (2 - (noise if farther == "a_moving" else 0.0), 0, 0))
+    fixed = _c("z_fixed", "mount.SLDPRT",
+               (4 + (noise if farther == "z_fixed" else 0.0), 0, 0))
     original = _c("original", "bracket.SLDPRT", (4, 0, 3))
-    copy = _c("copy", "bracket.SLDPRT", (5, 0, 0))
+    copy = _c("copy", copy_part, (3, 0, 1))
     adjacency = {
-        frozenset((base.name, placed.name)): {
+        frozenset(("base", moving.name)): {
             "types": ["CONCENTRIC"],
             "axis": (np.zeros(3), np.array([0.0, 0.0, 1.0])),
             "mates": [],
         },
-        frozenset((placed.name, original.name)): {"types": ["LOCK"]},
+        frozenset(("base", fixed.name)): {
+            "types": ["LOCK"], "force_fixed": True, "declared_note": "welded",
+        },
+        frozenset((fixed.name, original.name)): {"types": ["LOCK"]},
     }
-    parents, _ = _auto_parent_map([base, placed, unplaced, original, copy], adjacency, base)
-
-    assert parents[copy.name] == placed.name
+    comps = [base, moving, fixed, original, copy]
+    for ordered_comps in (comps, comps[::-1]):
+        parents, _ = _auto_parent_map(ordered_comps, adjacency, base)
+        assert parents[copy.name] == fixed.name
