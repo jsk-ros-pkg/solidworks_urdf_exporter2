@@ -394,6 +394,9 @@ def _mirrored_component(comp, source_link, new_name, signs, mesh_file):
             carried["mass"], carried["com"], carried["inertia"], signs)
         out.carried_mass = {"mass": carried["mass"], "com": com,
                             "inertia": inertia}
+    # the pieces only steer an expansion, which a mirrored copy is past;
+    # left in place they would sit on the unmirrored side
+    out.carried_pieces = None
     if isinstance(getattr(comp, "inertial_override", None), dict):
         ov = comp.inertial_override
         _mass, com, inertia = reflect_inertial(
