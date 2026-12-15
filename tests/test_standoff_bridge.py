@@ -7,7 +7,7 @@ together, and a standoff spinning in its holes moves nothing else: no joint
 may separate the two parts.  One standoff alone is a real hinge pin.
 """
 import numpy as np
-from test_classify_geo import Z, coinc_planes, conc, dup
+from test_classify_geo import X, Y, Z, coinc_planes, conc, dist_planes, dup
 
 from sw2robot.exporter.model import build_model
 from sw2robot.exporter.state import (
@@ -34,14 +34,15 @@ def _edge(a, b, mates_):
     ax = next(((m["points"][0], m["dirs"][0]) for m in mates_
                if m["type"] == "CONCENTRIC"), None)
     return MateEdge(a=a, b=b, types=[m["type"] for m in mates_],
-                    axis_point=ax[0], axis_dir=ax[1],
+                    axis_point=ax[0] if ax else None,
+                    axis_dir=ax[1] if ax else None,
                     mates=[MateGeo(**m) for m in mates_])
 
 
-def _pin(a, b, p):
+def _pin(a, b, p, axis=Z):
     """A concentric pin and a face contact normal to it."""
     p = [float(v) for v in p]
-    return _edge(a, b, dup(conc(p, Z), coinc_planes(p, Z)))
+    return _edge(a, b, dup(conc(p, axis), coinc_planes(p, axis)))
 
 
 def _bolted(a, b, p, q):
@@ -138,3 +139,28 @@ def test_wheel_on_an_axle_bolted_to_the_base_keeps_its_hinge():
         robot_name="wheel", source_assembly="wheel.SLDASM",
         components=comps, edges=edges, ground=["base-1"]))
     assert not _rigid_between(model, "base_1", "wheel_1")
+
+
+def test_actuator_held_by_a_leg_loop_stays_a_hinge():
+    # an actuator pinned to the frame and to a link on one roll axis (x);
+    # the link reaches the frame again only through a leg of hinges about a
+    # perpendicular axis (y), closed by a pose mate from the foot to the
+    # frame.  That loop freezes the roll in the whole assembly, but it is a
+    # mechanism, not a mount: the actuator stays a hinge
+    reach = 4 * HEIGHT
+    comps = [_comp("base-1"), _comp("actuator-1"),
+             _comp("link-1", (SPAN, 0.0, 0.0)),
+             _comp("thigh-1", (SPAN, 0.0, -HEIGHT)),
+             _comp("shin-1", (SPAN, 0.0, -2 * HEIGHT)),
+             _comp("foot-1", (SPAN, 0.0, -reach))]
+    edges = [_pin("base-1", "actuator-1", (0.0, 0.0, 0.0), X),
+             _pin("actuator-1", "link-1", (SPAN, 0.0, 0.0), X),
+             _pin("link-1", "thigh-1", (SPAN, 0.0, -HEIGHT), Y),
+             _pin("thigh-1", "shin-1", (SPAN, 0.0, -2 * HEIGHT), Y),
+             _pin("shin-1", "foot-1", (SPAN, 0.0, -3 * HEIGHT), Y),
+             _edge("foot-1", "base-1",
+                   dup(dist_planes([SPAN, SPAN, -reach], Y)))]
+    model = build_model(GraphState(
+        robot_name="leg", source_assembly="leg.SLDASM",
+        components=comps, edges=edges, ground=["base-1"]))
+    assert not _rigid_between(model, "base_1", "link_1")

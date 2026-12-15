@@ -3311,7 +3311,8 @@ _SPIN_AXIS_DIR_TOL = 1e-6
 _SPIN_AXIS_OFFSET_TOL = 1e-4
 
 
-def _weld_idle_spinners(edge, adjacency, idx, N, cons, welded, rigid):
+def _weld_idle_spinners(edge, adjacency, idx, A, N, cons, row_keys, welded,
+                        rigid):
     """Fix the hinges of a part that only spins between parts held together.
 
     A round standoff meets the frame and the plate by a pin-like pair each,
@@ -3323,15 +3324,19 @@ def _weld_idle_spinners(edge, adjacency, idx, N, cons, welded, rigid):
 
     - every edge it has, but those to welded fasteners, is a hinge
       (revolute or continuous), and all of them turn about one line;
-    - it joins at least two parts, no motion of the assembly moves any of
-      them relative to another (to first order, and under the finite
-      probe of :func:`_lock_moves_beyond_first_order`);
+    - it joins at least two parts, and no motion moves any of them relative
+      to another -- in the whole assembly to first order, and with only the
+      mates that hold them on its axis (the movable edges that are neither
+      a spinner's nor a hinge parallel to it left out) both to first order
+      and under the finite probe of :func:`_lock_moves_beyond_first_order`;
     - those parts are not already joined by edges that are not movable, so
       its hinges are the only way the tree can reach one from the other.
 
     A wheel on an axle bolted to the frame is joined to both, but the axle
     and the frame are bolted together, so it keeps its hinge; a hinge pin
-    joins two leaves that turn relative to each other, so it does too.
+    joins two leaves that turn relative to each other, so it does too; and
+    so does an actuator between a frame and a link held still only by a
+    loop through hinges about another axis.
 
     Parameters
     ----------
@@ -3341,10 +3346,15 @@ def _weld_idle_spinners(edge, adjacency, idx, N, cons, welded, rigid):
         ``frozenset((a, b)) -> mate record``.
     idx : dict
         Part name -> its index in ``N`` and ``cons``.
+    A : numpy.ndarray
+        ``(m, 6n)`` linearised mate rows of the assembly.
     N : numpy.ndarray
         ``(6n, k)`` first-order motions of the assembly.
     cons : list of tuple
-        The finite mate forms (see :func:`_lock_moves_beyond_first_order`).
+        The finite mate forms of the rows of ``A`` (see
+        :func:`_lock_moves_beyond_first_order`).
+    row_keys : list of frozenset
+        The edge each row of ``A`` comes from.
     welded : set of int
         Parts the build welds as fasteners on every pair.
     rigid : set of frozenset
@@ -3413,12 +3423,54 @@ def _weld_idle_spinners(edge, adjacency, idx, N, cons, welded, rigid):
                     pairs[(x, u, v)] = (idx[u], idx[v])
     if not spinners:
         return 0
-    judged = {i for pair in pairs.values() for i in pair}
-    verdict = _lock_moves_beyond_first_order(
-        len(idx), cons, pairs, set(welded) - judged)
+    # Lock the parts a spinner joins only by what holds them on its axis.  A
+    # loop through hinges about another axis (a leg closed by a pose mate
+    # from the foot to the frame) freezes them in the full system, yet it is
+    # a mechanism, not a mount: re-solve without the movable edges that are
+    # neither a spinner's nor turn about an axis parallel to the spinner's.
+    spin_edges = {frozenset((x, y)) for x, held in spinners.items()
+                  for y in held}
+    groups = []                       # (axis direction, spinners on it)
+    for x in spinners:
+        d = np.asarray(edge[frozenset((x, spinners[x][0]))][1][1], float)
+        d = d / np.linalg.norm(d)
+        for gd, members in groups:
+            if abs(float(d @ gd)) >= 1.0 - _SPIN_AXIS_DIR_TOL:
+                members.append(x)
+                break
+        else:
+            groups.append((d, [x]))
+    locked = set()
+    for d, members in groups:
+        keep = []
+        for i, key in enumerate(row_keys):
+            jt, ax, _note = edge.get(key, ("fixed", None, None))
+            if jt in _MOVABLE_TYPES and key not in spin_edges:
+                if jt == "prismatic" or ax is None:
+                    continue
+                e = np.asarray(ax[1], float)
+                if abs(float(d @ e)) < \
+                        (1.0 - _SPIN_AXIS_DIR_TOL) * np.linalg.norm(e):
+                    continue
+            keep.append(i)
+        if not keep:
+            continue
+        _, s, vt = np.linalg.svd(A[keep], full_matrices=True)
+        tol = max(s[0] * 1e-8, 1e-12) if len(s) else 1e-12
+        n_red = vt[int((s > tol).sum()):].T
+        sub = {k: v for k, v in pairs.items() if k[0] in members
+               and np.linalg.norm(n_red[6 * v[0]:6 * v[0] + 6, :]
+                                  - n_red[6 * v[1]:6 * v[1] + 6, :]) < 1e-6}
+        if not sub:
+            continue
+        judged = {i for pair in sub.values() for i in pair}
+        verdict = _lock_moves_beyond_first_order(
+            len(idx), [cons[i] for i in keep], sub, set(welded) - judged)
+        locked |= {k for k, (moves, _why) in verdict.items()
+                   if moves is False}
     count = 0
     for x, held in spinners.items():
-        if any(verdict[k][0] is not False for k in pairs if k[0] == x):
+        if any(k not in locked for k in pairs if k[0] == x):
             continue
         for y in held:
             key = frozenset((x, y))
@@ -3456,6 +3508,7 @@ def _demote_globally_locked(comps, adjacency, edge):
     welded = mated - held
     rows = []
     cons = []                                # finite forms of the rows
+    row_keys = []                            # the edge of each row
     for key, rec in adjacency.items():
         a, b = tuple(key)
         if a not in idx or b not in idx:
@@ -3504,6 +3557,7 @@ def _demote_globally_locked(comps, adjacency, edge):
                 row[6 * idx[b]:6 * idx[b] + 6] = r6
                 rows.append(row)
                 cons.append((idx[a], idx[b], form))
+                row_keys.append(key)
     if not rows:
         return
     A = np.asarray(rows)
@@ -3551,7 +3605,7 @@ def _demote_globally_locked(comps, adjacency, edge):
                      "free, but no assembly-wide motion moves this "
                      "pair -- matches the SolidWorks drag solve)")
         demoted += 1
-    spun = _weld_idle_spinners(edge, adjacency, idx, N, cons,
+    spun = _weld_idle_spinners(edge, adjacency, idx, A, N, cons, row_keys,
                                {idx[n] for n in welded if n in idx}, rigid)
     if spun:
         print(f"      global solve: {spun} part(s) only spin about their own "
