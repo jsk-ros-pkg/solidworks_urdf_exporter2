@@ -1,10 +1,18 @@
-/* Run through the editor E2E runner with fixtures/mesh_material.
- * The fixture uses a wheel from tests/fixtures/ros_examples/4_WHEELER.
+/* URDF colours on visuals whose mesh loads as a Group (3DXML and glTF).
+ * Stage the fixture package first; its wheel comes from
+ * tests/fixtures/ros_examples/4_WHEELER and is converted to glb there:
+ *   python tests/e2e/fixtures/mesh_material/stage.py /tmp/mesh_material
+ *   python -m sw2robot.editor.webserver /tmp/mesh_material --port 8097 --no-browser
+ * then, from tests/e2e with CHROME_PATH (and CHROME_ARGS) set:
+ *   node verify_mesh_material.mjs http://localhost:8097 [screenshot.png]
  */
 import assert from 'node:assert/strict';
 import puppeteer from 'puppeteer-core';
 
 const [base = 'http://localhost:8090', screenshot] = process.argv.slice(2);
+if (!process.env.CHROME_PATH) {
+  throw new Error('Set CHROME_PATH to the Chrome or Chromium executable before running this test.');
+}
 const browser = await puppeteer.launch({
   executablePath: process.env.CHROME_PATH,
   args: (process.env.CHROME_ARGS ?? '--no-sandbox').split(','),
@@ -16,14 +24,14 @@ try {
   await page.goto(base + '?lang=en', { waitUntil: 'networkidle2', timeout: 60000 });
   await page.waitForFunction(() => {
     const viewer = document.getElementById('viewer');
-    return ['embedded', 'overridden'].every(name => {
+    return ['embedded', 'overridden', 'gltf_overridden'].every(name => {
       let found = false;
       viewer.robot?.links[name]?.children.find(node => node.isURDFVisual)?.traverse(node => { found ||= node.isMesh; });
       return found;
     }) && document.getElementById('loadbackdrop').style.display === 'none';
   }, { timeout: 45000 });
 
-  const { embedded, overridden } = await page.evaluate(async () => {
+  const { embedded, overridden, gltfOverridden } = await page.evaluate(async () => {
     const viewer = document.getElementById('viewer');
     const { GLTFLoader } = await import('/capture-progress.js')
       .then(() => import('/three-setup.js'));
@@ -56,6 +64,7 @@ try {
     return {
       embedded: [read(viewer.robot.links.embedded.children.find(node => node.isURDFVisual)), read(source.scene)],
       overridden: read(viewer.robot.links.overridden.children.find(node => node.isURDFVisual)),
+      gltfOverridden: read(viewer.robot.links.gltf_overridden.children.find(node => node.isURDFVisual)),
     };
   });
 
@@ -67,6 +76,12 @@ try {
     assert.deepEqual(material,
       { rgb: [0, 0, 1], opacity: 0.75, transparent: true, vertexColors: false },
       '3DXML visual must use the named URDF RGBA colour');
+  }
+  assert.ok(gltfOverridden.length, 'glb visual has rendered meshes');
+  for (const material of gltfOverridden) {
+    assert.deepEqual(material,
+      { rgb: [0, 0, 1], opacity: 0.75, transparent: true, vertexColors: false },
+      'glb visual must use the named URDF RGBA colour');
   }
   const bluePixels = await page.evaluate(async bytes => {
     const image = await createImageBitmap(new Blob([new Uint8Array(bytes)], { type: 'image/png' }));
@@ -83,7 +98,7 @@ try {
     return count;
   }, Array.from(png));
   assert.ok(bluePixels > 1000, 'the overridden wheel renders blue in the viewport');
-  console.log('PASS: embedded 3DXML appearance preserved and named URDF RGBA applied');
+  console.log('PASS: embedded 3DXML appearance preserved and named URDF RGBA applied to 3DXML and glb');
 } finally {
   await browser.close();
 }
