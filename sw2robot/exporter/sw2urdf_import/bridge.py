@@ -20,9 +20,9 @@ import numpy as np
 from ..instance_tree import InstanceTree
 from ._common import (
     _SCOPED_COORDSYS_RE,
-    _axis_line,
     _component_translation,
     _coord_matrix,
+    _direction_problem,
     _field,
     _normalize_axis_direction,
     _point_line_distance,
@@ -559,13 +559,16 @@ def reconstruct_sw2urdf_config_from_payload(payload, components,
         if axis_name:
             axis_feature = axis_by_name.get(axis_name)
             if axis_feature is not None:
-                line = _axis_line(axis_feature)
-                if line is None:
+                problem = _direction_problem(
+                    _field(axis_feature, "document_direction"))
+                if problem is not None:
                     _warn("payload step 3 failed: reference axis "
-                          f"{axis_name!r} has degenerate direction")
+                          f"{axis_name!r} has a {problem}")
                     return None
-                axis_point = line[0].copy()
-                axis_direction = line[1].copy()
+                axis_point = np.asarray(
+                    _field(axis_feature, "document_point"), float).copy()
+                axis_direction = _unit(
+                    _field(axis_feature, "document_direction"))
             else:
                 _warn("payload step 3 warning: reference axis "
                       f"{axis_name!r} is missing; falling back to payload axis "
@@ -573,15 +576,16 @@ def reconstruct_sw2urdf_config_from_payload(payload, components,
 
         if axis_direction is None:
             axis_xyz = joint.get("axis_xyz")
+            problem = "no axis data"
             if axis_xyz is not None:
-                try:
+                problem = _direction_problem(axis_xyz)
+                if problem is None:
                     axis_direction = _unit(axis_xyz)
-                except Exception:
-                    axis_direction = None
             if axis_direction is None:
                 if joint_type in ("revolute", "continuous", "prismatic"):
                     _warn("payload step 3 failed: movable joint "
-                          f"{joint_name!r} has no usable axis data")
+                          f"{joint_name!r} has no usable axis data "
+                          f"({problem})")
                     return None
 
         if (child_component in frame_components and not coordsys_name

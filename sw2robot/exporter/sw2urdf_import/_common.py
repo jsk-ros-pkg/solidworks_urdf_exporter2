@@ -106,24 +106,59 @@ def _addin_joint_frames(coordinate_systems, reference_axes, warn=None):
     return root, joints
 
 
-def _unit(v):
-    """Unit vector, or None when ``v`` is degenerate.
+def _direction_problem(v):
+    """Why ``v`` cannot be used as a direction, or None when it can.
 
-    ``normalize_vector`` returns a zero vector unchanged rather than
-    raising, and a zero-length "direction" here means the CAD feature is
-    unusable -- so the caller must be able to tell the two apart.
+    Parameters
+    ----------
+    v : array_like
+        A candidate direction.
+
+    Returns
+    -------
+    str or None
+        ``"malformed direction ..."`` when ``v`` is not three finite numbers
+        whose length is finite, ``"zero-length direction"`` when its length
+        is below the tolerance, None when it normalises.
     """
     try:
         arr = np.asarray(v, float)
     except (ValueError, TypeError, OverflowError):
-        return None
+        return f"malformed direction {v!r} (not numeric)"
     if arr.shape != (3,):
-        return None
+        return f"malformed direction {v!r} (not three numbers)"
+    if not np.all(np.isfinite(arr)):
+        return f"malformed direction {v!r} (not finite)"
     with np.errstate(over="ignore", invalid="ignore"):
         norm = float(np.linalg.norm(arr))
-    if not np.isfinite(norm) or norm < _EPS:
+    if not np.isfinite(norm):
+        return f"malformed direction {v!r} (length overflows)"
+    if norm < _EPS:
+        return "zero-length direction"
+    return None
+
+
+def _unit(v):
+    """Unit vector, or None when ``v`` is unusable as a direction.
+
+    ``normalize_vector`` returns a zero vector unchanged rather than
+    raising, and a zero-length "direction" here means the CAD feature is
+    unusable -- so the caller must be able to tell the two apart.
+    :func:`_direction_problem` says why a ``v`` is unusable.
+
+    Parameters
+    ----------
+    v : array_like
+        A candidate direction.
+
+    Returns
+    -------
+    numpy.ndarray or None
+        ``v`` normalised; None when :func:`_direction_problem` reports one.
+    """
+    if _direction_problem(v) is not None:
         return None
-    return normalize_vector(arr)
+    return normalize_vector(np.asarray(v, float))
 
 
 def _axis_line(axis):

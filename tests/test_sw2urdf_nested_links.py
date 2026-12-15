@@ -309,14 +309,18 @@ def test_non_ascii_nested_instance_keeps_its_link():
         (c.name, c.link_name) for c in model.components}
 
 
-@pytest.mark.parametrize("value", [0.0, float("nan"), 1e308])
-def test_unusable_nested_joint_axis_is_reported(value, capsys):
+@pytest.mark.parametrize(("value", "problem"), [
+    (0.0, "zero-length direction"),
+    (float("nan"), "malformed direction"),
+    (1e308, "malformed direction"),
+])
+def test_unusable_nested_joint_axis_is_reported(value, problem, capsys):
     from sw2robot.exporter.sw2urdf_import import parse_sw2urdf_payload
 
     graph = _graph(_payload())
     graph.reference_axes[0].document_direction = [value, 0.0, 0.0]
     assert _mapping(graph, parse_sw2urdf_payload(_payload())) is None
-    assert "degenerate direction" in capsys.readouterr().out
+    assert problem in capsys.readouterr().out
 
 
 def test_one_missing_member_cannot_silently_shrink_a_nested_link(capsys):
