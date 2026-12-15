@@ -90,6 +90,8 @@ from __future__ import annotations
 
 import yaml
 
+from sw2robot._text_io import open_lf
+
 from .geometry import fmt_joint_num
 from .jointref import JointIndex, pair_key, row_id
 
@@ -252,7 +254,7 @@ def write_template(model, path):
     for e in sorted(model.detected_edges, key=lambda x: x["between"]):
         a, b = e["between"]
         lines.append(f"#   {a}  <->  {b}   ({', '.join(e['mates'])})")
-    with open(path, "w", encoding="utf-8") as f:
+    with open_lf(path) as f:
         f.write("\n".join(lines) + "\n")
     return path
 

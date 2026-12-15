@@ -34,6 +34,8 @@ from typing import Annotated, Literal
 import numpy as np
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from sw2robot._text_io import open_lf
+
 # Bump when a change would make an older sw2robot misread a new graph.json.
 # Files written before the field existed load as version 1.
 # 3: a component's sw_inertia holds URDF's products of inertia (-int xy dm);
@@ -391,7 +393,7 @@ class GraphState(BaseModel):
     configurations: list[str] = []
 
     def save(self, path):
-        with open(path, "w", encoding="utf-8") as f:
+        with open_lf(path) as f:
             f.write(self.model_dump_json(indent=2))
 
     @classmethod
