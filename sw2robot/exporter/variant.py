@@ -618,8 +618,20 @@ _ROW_REASONS = {
 }
 
 
-def subassembly_rows(graph, spec, config=None, model=None):
+def subassembly_rows(graph, spec, config=None, hold=None):
     """Which top-level CAD sub-assemblies the variant collapses, and why.
+
+    Parameters
+    ----------
+    graph : GraphState
+        The CAD graph.
+    spec : VariantSpec
+        The variant settings.
+    config : dict, optional
+        The joint config (the rules for what moves inside an instance).
+    hold : iterable of str, optional
+        The instances an embedded SW2URDF configuration holds
+        (``RobotModel.sw2urdf_hold`` of the expanded model).
 
     Returns
     -------
@@ -636,15 +648,13 @@ def subassembly_rows(graph, spec, config=None, model=None):
     the variant's modes in place of ``expand:`` / ``no_expand:``.  An
     instance the expanded model could not expand (hidden, no parts
     extracted, every part suppressed) is one link whatever its mode.
-
-    With ``model`` (the expanded export model), ``auto`` also keeps whole an
-    instance whose mates look movable but which has no movable joint between
-    its own links there, as in a locked linkage.
+    An instance ``hold`` lists is one link unless its mode is ``expand``.
     """
     config = config if isinstance(config, dict) else {}
     subs = getattr(graph, "subassemblies", None) or {}
     policy = RepresentationPolicy.for_variant(graph, config,
-                                              spec.subassemblies, spec.default)
+                                              spec.subassemblies, spec.default,
+                                              hold=hold)
     names = {node.name for node in policy.tree.roots if node.instanced_file}
     out = []
     for c in getattr(graph, "components", None) or []:
@@ -656,22 +666,13 @@ def subassembly_rows(graph, spec, config=None, model=None):
         mode = mode or spec.default
         node = policy.node(c.name)
         rep = policy.decide(node, frame_only=node.hidden)
-        movable = policy.moves_inside(node)
-        collapsed, reason = rep.whole, rep.reason
-        if reason == representation.MOVES and model is not None:
-            members = set(subassembly_member_links(model, c.name))
-            movable = any(
-                j.jtype in MOVABLE and j.parent in members
-                and j.child in members for j in model.joints)
-            if not movable:
-                collapsed, reason = True, representation.RIGID
         out.append({
             "name": c.name, "link_name": c.link_name, "path": c.part_path,
             "children": len(sub.components) if sub else 0,
             "internal_edges": len(sub.edges) if sub else 0,
-            "movable": movable, "mode": mode,
-            "mode_source": source, "collapsed": collapsed,
-            "reason": _ROW_REASONS[reason],
+            "movable": policy.moves_inside(node), "mode": mode,
+            "mode_source": source, "collapsed": rep.whole,
+            "reason": _ROW_REASONS[rep.reason],
         })
     out.sort(key=lambda r: r["name"])
     return out
@@ -1019,7 +1020,7 @@ def plan_variant(model, graph, spec, config=None, normal_model=None):
         ``plan.issues`` so an editor can show them.  Malformed names in the
         settings are issues too.
     """
-    rows = subassembly_rows(graph, spec, config, model)
+    rows = subassembly_rows(graph, spec, config, hold=model.sw2urdf_hold)
     links = [c.link_name for c in model.components]
     comp_by_link = {c.link_name: c for c in model.components}
     group_of = {link: link for link in links}

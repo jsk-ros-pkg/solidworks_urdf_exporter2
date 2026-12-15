@@ -1118,6 +1118,10 @@ class RobotModel:
     # the config's `joint_names:` keyed by joint id (jointref.JointIndex):
     # a key naming a reversed row's pair is moved to the row's id
     joint_names: dict = field(default_factory=dict)
+    # the instances an embedded SW2URDF configuration holds as links of
+    # their own (RepresentationPolicy's ``hold``): a build variant keeps
+    # them whole as the normal build does
+    sw2urdf_hold: frozenset = frozenset()
 
 
 _NOTED_SHADOWED_LEGACY_KEYS = set()
@@ -8332,7 +8336,8 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
                        ports=ports,
                        root_link_name=root_link_name or base.link_name,
                        loop_closures=closures_out[0] if closures_out else None,
-                       lumped_links=lumped, up_axis=up_axis)
+                       lumped_links=lumped, up_axis=up_axis,
+                       sw2urdf_hold=frozenset(sw2_force_no_expand or ()))
     # `mirror_limbs:` builds the side that was never modelled.  It runs HERE --
     # after the tree exists, because reflecting a limb needs its link frames --
     # and its output then goes back through the per-link overrides, so a mass or

@@ -1238,4 +1238,32 @@ def test_variant_auto_collapses_authored_rigid_subassembly():
     assert model.joints
     assert {joint.jtype for joint in model.joints} == {"fixed"}
     assert plan.rows[0]["collapsed"], plan.rows[0]["reason"]
+    # the SW2URDF link holds the instance, as in the normal build
+    assert plan.rows[0]["reason"] == "one link (SW2URDF link)"
     assert plan.groups.keys() == collapsed.groups.keys()
+
+
+def test_variant_auto_expands_a_moving_subassembly_whose_joints_are_set_fixed():
+    """A joint row that makes a turning pair fixed does not make ``auto``
+    keep the sub-assembly whole: ``auto`` follows what moves inside, as the
+    normal build does."""
+    from sw2robot.exporter.variant import build_variant
+
+    config = {
+        "base": "plate-1",
+        "joints": [
+            {"parent": "plate-1", "child": "servo-1/case-1",
+             "type": "fixed"},
+            {"parent": "servo-1/case-1", "child": "servo-1/horn-1",
+             "type": "fixed"},
+        ],
+        "variants": {"automatic": {"default": "auto"}},
+    }
+
+    model, plan = build_variant(make_graph(), config, "automatic")
+
+    assert {joint.jtype for joint in model.joints} == {"fixed"}
+    row = plan.rows[0]
+    assert not row["collapsed"], row["reason"]
+    assert row["reason"] == "expanded (auto: moves inside)"
+    assert row["movable"]

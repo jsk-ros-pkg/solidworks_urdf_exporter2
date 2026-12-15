@@ -186,12 +186,15 @@ class RepresentationPolicy:
                    tree=tree, **_mate_rules(config))
 
     @classmethod
-    def for_variant(cls, graph, config, modes, default, tree=None):
+    def for_variant(cls, graph, config, modes, default, hold=None,
+                    tree=None):
         """The policy a build variant follows.
 
         A variant names its instances by mode, so the joint config's
         ``expand:`` / ``no_expand:`` lists do not apply; what moves inside an
-        instance is judged by the config's rules, as in the normal build.
+        instance is judged by the config's rules, and an instance an
+        embedded SW2URDF configuration holds is kept whole unless its mode
+        is ``expand``, as in the normal build.
 
         Parameters
         ----------
@@ -204,6 +207,9 @@ class RepresentationPolicy:
             The variant's mode per instance.
         default : str
             The variant's mode of the instances it does not list.
+        hold : iterable of str, optional
+            As for the class: the normal build's
+            (``RobotModel.sw2urdf_hold``).
         tree : InstanceTree, optional
             As for the class.
 
@@ -211,7 +217,7 @@ class RepresentationPolicy:
         -------
         RepresentationPolicy
         """
-        return cls(graph, tree=tree, modes=dict(modes or {}),
+        return cls(graph, hold=hold or (), tree=tree, modes=dict(modes or {}),
                    default=default, **_mate_rules(config))
 
     def mode(self, path):
