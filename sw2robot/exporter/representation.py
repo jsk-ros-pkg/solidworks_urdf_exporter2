@@ -99,6 +99,7 @@ class RepresentationPolicy:
     The rules are tried in this order, and the first that applies decides:
 
     1. a frame-only instance is kept whole;
+       otherwise an ancestor of a held SW2URDF part expands to expose it;
     2. an instance ``no_expand`` names, or whose mode is ``no_expand``, is
        kept whole;
     3. an instance ``hold`` lists is kept whole unless ``expand`` names it;
@@ -154,6 +155,9 @@ class RepresentationPolicy:
         self.expand = tuple(str(s).lower() for s in self.expand or ())
         self.no_expand = tuple(str(s).lower() for s in self.no_expand or ())
         self.hold = frozenset(str(s).lower() for s in self.hold or ())
+        # Exact paths only: opening arm-1 must not also open arm-10.
+        self._ancestors = {path.rsplit("/", i)[0] for path in self.hold
+                           for i in range(1, path.count("/") + 1)}
         if self.tree is None:
             self.tree = InstanceTree(self.graph)
         self._subs = _field(self.graph, "subassemblies", {})
@@ -321,6 +325,8 @@ class RepresentationPolicy:
             return Representation(False, FRAME_ONLY)
         if isinstance(node, str):
             node = self.node(node)
+        if node.path.lower() in self._ancestors and self.subgraph(node) is not None:
+            return Representation(True, EXPAND)
         if self.names_no_expand(node.path):
             return Representation(False, NO_EXPAND)
         if self.holds(node.path):
