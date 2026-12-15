@@ -2425,6 +2425,21 @@ def _merge_width_travel(specs, widths):
     return out
 
 
+# A limit bound closer to zero than this (metres or radians) is floating-point
+# noise from subtracting face positions, not a real travel (#86).
+_LIMIT_ZERO_TOL = 1e-12
+
+
+def _snap_limit_noise(spec):
+    """Set a limit spec's ``lower``/``upper`` within ``_LIMIT_ZERO_TOL`` of zero
+    to exactly 0, so identical slides store identical limits."""
+    for key in ("lower", "upper"):
+        v = spec.get(key)
+        if v is not None and abs(v) < _LIMIT_ZERO_TOL:
+            spec[key] = 0.0
+    return spec
+
+
 def extract_limit_joints(doc, comps):
     """Walk the assembly's mate features -> explicit limit-mate joints.
 
@@ -2459,6 +2474,7 @@ def extract_limit_joints(doc, comps):
         feat = safe_call(fi, "GetNextFeature")
     out = _merge_width_travel(out, widths)
     for spec in out:
+        _snap_limit_noise(spec)
         print("      limit joint: {} {} <-> {} [{:.3f}, {:.3f}]"
               .format(spec["type"], ascii(spec["a"]),
                       ascii(spec["b"]), spec["lower"], spec["upper"]))
