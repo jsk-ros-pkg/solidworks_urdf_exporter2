@@ -134,3 +134,87 @@ def test_excluded_components_are_not_reported(tmp_path, capsys):
     out = capsys.readouterr().out
     assert "dropped-geometry check skipped" not in out, out
     assert "MISSING" not in out, out
+
+
+def _exclude_package(tmp_path, top, subs, exclude):
+    """Build a package whose ``top`` components (with ``subs`` sub-assembly
+    contents) are each a box, the first one fixed, with ``exclude:`` set.
+
+    Each part ``(name, link_name, xyz, sub)`` gets its own mesh file; ``sub``
+    names the sub-assembly file of a sub-assembly instance, whose composed
+    mesh holds only its own box, not its children's.  Returns the build's
+    printed output."""
+    from sw2robot.exporter.export import build
+    from sw2robot.exporter.state import ComponentState, GraphState, SubGraph
+
+    pkg = tmp_path / "pkg"
+    (pkg / "meshes").mkdir(parents=True)
+    count = iter(range(1000))
+
+    def _state(name, link, xyz, sub=None, top_level=True):
+        i = next(count)
+        mesh = f"part{i}.glb"
+        trimesh.creation.box(extents=(0.05 + 0.01 * i, 0.04, 0.03)).export(
+            pkg / "meshes" / mesh)
+        return ComponentState(
+            name=name, link_name=link, world=_world(xyz),
+            fixed=top_level and i == 0, mesh_file=f"meshes/{mesh}",
+            part_path=sub, is_subassembly=sub is not None, material="ABS",
+            density=1040.0, sw_mass=0.5, sw_com=[0, 0, 0],
+            sw_inertia=[1, 0, 0, 1, 0, 1])
+
+    comps = [_state(name, link, np.add(ROOT, xyz), sub)
+             for name, link, xyz, sub in top]
+    sub_graphs = {path: SubGraph(components=[
+        _state(name, link, xyz, top_level=False)
+        for name, link, xyz, _sub in children]) for path, children in subs.items()}
+    GraphState(robot_name="demo", source_assembly="x.SLDASM",
+               components=comps, subassemblies=sub_graphs).save(
+        str(pkg / "graph.json"))
+    graph = json.loads((pkg / "graph.json").read_text(encoding="utf-8"))
+    deep = {c.name: c.world for c in comps}
+    for c in comps:
+        for child in (sub_graphs.get(c.part_path).components
+                      if c.part_path in sub_graphs else ()):
+            world = (np.asarray(c.world).reshape(4, 4)
+                     @ np.asarray(child.world).reshape(4, 4))
+            deep[f"{c.name}/{child.name}"] = list(world.flatten())
+    graph["deep_worlds"] = deep
+    (pkg / "graph.json").write_text(json.dumps(graph), encoding="utf-8")
+    cfg = pkg / "demo.joints.yaml"
+    cfg.write_text(f"base: {top[0][0]}\nexclude: {json.dumps(exclude)}\n",
+                   encoding="utf-8")
+    build(str(pkg), config_path=str(cfg))
+
+
+def test_exclude_by_a_link_name_the_path_does_not_spell(tmp_path, capsys):
+    """The editor's Delete sends link names.  A link renamed away from its
+    component's path is still the component the build left out."""
+    top = [("底座-1", "part_0", (0, 0, 0), None),
+           ("限位槽-1", "stop_block", (0, 0.3, 0), None)]
+    capsys.readouterr()
+    _exclude_package(tmp_path, top, {}, ["stop_block"])
+    out = capsys.readouterr().out
+    assert "dropped-geometry check skipped" not in out, out
+    assert "MISSING" not in out, out
+
+
+def test_a_kept_whole_part_matching_an_exclude_is_still_checked(
+        tmp_path, capsys):
+    """``exclude:`` removes top-level and expanded parts only.  A part inside
+    a sub-assembly kept whole is not removed, even when its name holds the
+    pattern, so geometry it lost is still reported."""
+    top = [("base-1", "base", (0, 0, 0), None),
+           ("stopper-1", "stopper", (0, 0.3, 0), None),
+           ("arm-1", "arm", (0.3, 0, 0), "arm.SLDASM")]
+    # the arm's composed mesh does not draw its pin, which sits away from it
+    subs = {"arm.SLDASM": [("stopper_pin-1", "stopper_pin", (0, 0, 0.5),
+                            None)]}
+    capsys.readouterr()
+    _exclude_package(tmp_path, top, subs, ["stopper"])
+    out = capsys.readouterr().out
+    assert "MISSING" in out, out
+    # the warning lists each dropped part on a "- name" line below it
+    listed = [line.strip()[2:] for line in out.split("MISSING", 1)[1]
+              .splitlines() if line.strip().startswith("- ")]
+    assert listed == ["stopper_pin-1"], out

@@ -949,7 +949,7 @@ def _warn_dropped_geometry_on_export(pkg_dir):
         import glob as _glob
         import json as _json
 
-        from sw2robot.exporter.export import config_exclude, dropped_geometry_exempt
+        from sw2robot.exporter.export import dropped_geometry_exempt
         from sw2robot.exporter.model import build_model
         from sw2robot.exporter.state import GraphState
         from sw2robot.exporter.validate import warn_dropped_geometry
@@ -973,8 +973,7 @@ def _warn_dropped_geometry_on_export(pkg_dir):
             raw = _json.load(f)
         dropped = warn_dropped_geometry(
             pkg_dir, urdf[0], raw,
-            skip_components=dropped_geometry_exempt(
-                model, raw, config_exclude(config)))
+            skip_components=dropped_geometry_exempt(model, raw))
         if dropped:
             print("      -> add the parent sub-assembly to the joint config's "
                   "`expand:` list to bring these parts into the exported "
