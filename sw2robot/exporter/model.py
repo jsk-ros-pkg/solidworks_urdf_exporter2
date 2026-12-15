@@ -8306,8 +8306,15 @@ def _weight_holder(view, name, carriers, relation):
     return holder, [] if edge is None else [edge]
 
 
-def _owners_inside(edges, holder, prefix):
+def _owners_inside(edges, holder, prefix, relation):
     """The instance paths inside ``holder`` that mates of ``edges`` land on.
+
+    Only edges that hold the part in place say where it is fastened: when
+    any of them is one the build reads as moving (a housing on a bore,
+    turning or sliding), its mates do not tell which side holds it and no
+    owner is given.  Orientation-only mates (PARALLEL, PERPENDICULAR,
+    ANGLE) align faces of any part and are not read, so the place does not
+    depend on their order among the mates.
 
     Parameters
     ----------
@@ -8318,16 +8325,22 @@ def _owners_inside(edges, holder, prefix):
     prefix : str
         The expanded instance's name and ``'/'``: makes the owners, which
         a sub-graph records relative to itself, full instance paths.
+    relation : callable
+        ``relation(edge)``: the :class:`MateRelation` the build gives one
+        of the sub-graph's edges (see :func:`_edge_relation`).
 
     Returns
     -------
     tuple of str
-        The mate entities' owners below ``holder``, in mate order, each
-        once.
+        The positional mates' owners below ``holder``, in mate order, each
+        once; () when an edge moves or there is no edge.
     """
+    if not edges or any(relation(e).jtype != "fixed" for e in edges):
+        return ()
     inside = holder + "/"
     return tuple(dict.fromkeys(
         prefix + owner for e in edges for g in e.mates or ()
+        if g.type not in _ORIENTATION_ONLY_MATES
         for owner in g.owners or () if owner.startswith(inside)))
 
 
@@ -8375,7 +8388,7 @@ def _pass_carried_mass(inst, view, child_of, relation):
                 continue
             target = holder
             passed = (owners if holder == child
-                      else _owners_inside(edges, holder, prefix))
+                      else _owners_inside(edges, holder, prefix, relation))
             break
         groups.setdefault(target, []).append((piece, passed))
     for target, items in groups.items():
@@ -8466,7 +8479,7 @@ def _carry_hidden_mass(inst, view, mass, child_of, dropped, relation):
         carrier.carried_mass = combine(carrier.carried_mass, moved)
         # which part inside the carrier holds it, for when the carrier is
         # a sub-assembly expanded in turn (see _pass_carried_mass)
-        owners = (_owners_inside(held_by, name, inst.name + "/")
+        owners = (_owners_inside(held_by, name, inst.name + "/", relation)
                   if name is not None else ())
         carrier.carried_pieces = [*(carrier.carried_pieces or ()),
                                   (moved, owners)]

@@ -11,7 +11,7 @@ import io
 
 import numpy as np
 import pytest
-from test_classify_geo import X, Z, coinc_planes, conc, dup
+from test_classify_geo import O, X, Z, coinc_planes, conc, dup, mate
 from test_expand import _comp, _edge
 
 from sw2robot.exporter.mass_model import in_frame, link_inertial
@@ -45,14 +45,15 @@ def _bolt(a, b, at, owners):
                  owners_of=dict(enumerate(owners)))
 
 
-def _graph(through_hidden=False):
+def _graph(through_hidden=False, cover_edge=None):
     """A module with a hidden cover bolted to the slider of a nested rail.
 
     ``module-1`` holds ``rail-unit-1`` (a sub-assembly: ``base-1``, Fixed,
     and ``slider-1`` sliding on it) and a hidden ``cover-1`` whose mates
     land on the slider.  With ``through_hidden`` the cover is bolted
     instead to a hidden ``bracket-1`` of the rail unit, itself bolted to
-    the slider.
+    the slider.  ``cover_edge`` replaces the cover's mates to the rail
+    unit.
     """
     base = _weigh(_comp("base-1", "base_1"), 0.05)
     base.fixed = True
@@ -75,7 +76,8 @@ def _graph(through_hidden=False):
                          path="X:/fake/cover.SLDPRT"), COVER_MASS, COVER_COM)
     module = SubGraph(
         components=[unit, cover], ground=["rail-unit-1"],
-        edges=[_bolt("rail-unit-1", "cover-1", 0.05, [owner, "cover-1"])])
+        edges=[cover_edge or _bolt("rail-unit-1", "cover-1", 0.05,
+                                   [owner, "cover-1"])])
     plate = _weigh(_comp("plate-1", "plate_1"), 0.1)
     inst = _comp("module-1", "module_1", xyz=MODULE_AT, sub=True,
                  path="X:/fake/module.SLDASM")
@@ -150,3 +152,33 @@ def test_carried_weight_keeps_the_total_mass_exactly(through_hidden):
     built = sum(link_inertial(c, None, None)["mass"] for c in comps
                 if not c.frame_only)
     assert built == pytest.approx(cad, rel=1e-12, abs=0.0)
+
+
+def test_a_housing_on_a_bore_does_not_say_which_side_holds_it():
+    """A hidden housing whose only mates to the rail unit are concentric on
+    the slider's bore turns or slides there: its mates do not say where it
+    is fastened, so the part holding the unit carries it."""
+    bore = _edge("rail-unit-1", "cover-1", dup(conc([0.0, 0.0, 0.05], Z)),
+                 owners_of={0: "rail-unit-1/slider-1", 1: "cover-1"})
+    comps, _adjacency = _build(_graph(cover_edge=bore))
+    assert {n: pytest.approx(c.carried_mass["mass"])
+            for n, c in _carriers(comps).items()} == {
+        "module-1/rail-unit-1/base-1": COVER_MASS}
+
+
+def test_an_orientation_only_mate_does_not_place_the_weight():
+    """A PARALLEL mate to the base listed before the bolts to the slider
+    aligns faces only: the cover's weight goes where it is bolted."""
+    plane = 3
+    parallel = mate("PARALLEL", [(plane, O, Z), (plane, O, Z)])
+    at = 0.05
+    edge = _edge("rail-unit-1", "cover-1", dup(
+        parallel, conc([0.005, 0.0, at], Z), conc([-0.005, 0.0, at], Z),
+        coinc_planes([0.0, 0.0, at], Z)))
+    for g in edge.mates:
+        side = "base-1" if g.type == "PARALLEL" else "slider-1"
+        g.owners = [f"rail-unit-1/{side}", "cover-1"]
+    comps, _adjacency = _build(_graph(cover_edge=edge))
+    assert {n: pytest.approx(c.carried_mass["mass"])
+            for n, c in _carriers(comps).items()} == {
+        "module-1/rail-unit-1/slider-1": COVER_MASS}
