@@ -200,6 +200,32 @@ def below(name, path):
     return name.startswith(path + "/")
 
 
+def shared_instance_depth(name, other):
+    """How many enclosing sub-assembly instances two instance paths share.
+
+    Only the instances that contain each component count, never the
+    components' own last segments, so two parts of one sub-assembly copy
+    share that copy's whole path and parts of two copies share only the
+    instances above them.
+
+    Parameters
+    ----------
+    name, other : str
+        Full instance paths, ``/``-separated.
+
+    Returns
+    -------
+    int
+        Number of leading enclosing instances the two paths have in common.
+    """
+    depth = 0
+    for mine, theirs in zip(name.split("/")[:-1], other.split("/")[:-1]):
+        if mine != theirs:
+            break
+        depth += 1
+    return depth
+
+
 def expanded_link_name(instance_link, child_link):
     """The link name a part of an expanded instance is given, before the
     ``_N`` suffix of :func:`unique_link`.
