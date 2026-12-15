@@ -2726,16 +2726,16 @@ def _drop_root_variant_settings(doc, graph):
 def _move_link_frame_settings(doc, graph, before, meshes_dir=None):
     """Re-express the poses joints.yaml gives in a link's frame after a
     re-root (``/api/set_base``) moved that frame: each ``collision:``
-    primitive and each ``ports:`` entry.
+    primitive, each ``ports:`` entry and each ``gazebo_sensors:`` pose.
 
     A link's frame sits at the joint above it, so the links between the new
     root and the old one get new frames while their parts stay where they
     are.  A pose kept as written would then sit somewhere else on the part.
     Each one is turned into the new frame, as a build variant does when it
     moves a link frame (:func:`sw2robot.exporter.variant.variant_model`).
-    An entry whose key or ``parent:`` would name another link after the
-    re-root (the root's ``base_link`` name moves to the new root) is pointed
-    at its link's key.
+    An entry whose key, ``parent:`` or ``link:`` would name another link
+    after the re-root (the root's ``base_link`` name moves to the new root)
+    is pointed at its link's key.
 
     Parameters
     ----------
@@ -2751,7 +2751,8 @@ def _move_link_frame_settings(doc, graph, before, meshes_dir=None):
     Returns
     -------
     list of str
-        What was moved: ``collision <key>`` / ``port <i>``.
+        What was moved: ``collision <key>`` / ``port <i>`` /
+        ``sensor <name>``.
     """
     import io
 
@@ -2762,10 +2763,12 @@ def _move_link_frame_settings(doc, graph, before, meshes_dir=None):
     from sw2robot.exporter.jointsdoc import Flow, format_number
     from sw2robot.exporter.linkref import model_index
     from sw2robot.exporter.model import build_model, resolve_ports
+    from sw2robot.exporter.ros_export import move_gz_sensor
     from sw2robot.exporter.variant import _pose_matrix, link_frames
 
     after = doc.data or {}
-    if not after.get(C.COLLISION_KEY) and not after.get("ports"):
+    if not any(after.get(k) for k in (C.COLLISION_KEY, "ports",
+                                      "gazebo_sensors")):
         return []
     with contextlib.redirect_stdout(io.StringIO()):  # model log
         mb = build_model(graph, config=before, meshes_dir=meshes_dir)
@@ -2825,6 +2828,25 @@ def _move_link_frame_settings(doc, graph, before, meshes_dir=None):
             doc.set_value(("ports", i, ref), link)
         if T is not None or not now or now[0].parent_link != link:
             out.append(f"port {i}")
+
+    sensors = after.get("gazebo_sensors")
+    for i, entry in enumerate(sensors if isinstance(sensors, list) else []):
+        if not isinstance(entry, dict) or entry.get("link") is None:
+            continue
+        # a sensor on a port's frame link rides that port, handled above
+        ref = str(entry["link"])
+        link = ib.match(ref).key
+        if link not in fb:
+            continue
+        T = moved(link)
+        if T is not None:
+            doc.set_value(("gazebo_sensors", i, "pose"),
+                          fmt(move_gz_sensor(entry, ref, T)["pose"]))
+        repoint = ia.match(ref).key != link
+        if repoint:
+            doc.set_value(("gazebo_sensors", i, "link"), link)
+        if T is not None or repoint:
+            out.append(f"sensor {entry.get('name', i)}")
     return out
 
 
