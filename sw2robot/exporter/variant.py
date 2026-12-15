@@ -2031,7 +2031,8 @@ def variant_model(model, plan, name=None, joint_names=None):
         base_link=plan.base_link, detected_edges=[], ports=ports,
         root_link_name=root_link_name, loop_closures=closures,
         lumped_links=lumped, up_axis=model.up_axis,
-        joint_names=dict(joint_names or {}))
+        joint_names=dict(joint_names or {}),
+        excluded=list(model.excluded))
 
 
 def _variant_loop_closures(model, plan, movable):

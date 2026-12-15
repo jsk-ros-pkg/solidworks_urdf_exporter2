@@ -1137,6 +1137,10 @@ class RobotModel:
     # the config's `joint_names:` keyed by joint id (jointref.JointIndex):
     # a key naming a reversed row's pair is moved to the row's id
     joint_names: dict = field(default_factory=dict)
+    # instance paths of the components ``exclude:`` removed from the model
+    # (top-level ones and parts of expanded sub-assemblies); everything at or
+    # below them is absent on purpose
+    excluded: list = field(default_factory=list)
     # the instances an embedded SW2URDF configuration holds as links of
     # their own (RepresentationPolicy's ``hold``): a build variant keeps
     # them whole as the normal build does
@@ -7755,7 +7759,7 @@ def from_graph(graph, exclude=None, expand=None, no_expand=None,
                force_no_expand=None, use_limit_joints=True,
                fasteners=(None, None), weld_fasteners=True, pkg_dir=None,
                hidden_mass=True, policy=None, base_held_out=None,
-               check_carried=False):
+               check_carried=False, excluded_out=None):
     """GraphState -> (comps, adjacency, ground), applying ``exclude`` and
     expanding sub-assemblies whose internals move (see
     :func:`_expand_subassemblies`).  ``use_limit_joints`` turns the
@@ -7777,10 +7781,17 @@ def from_graph(graph, exclude=None, expand=None, no_expand=None,
     collects limit mates whose excluded side no mate holds (see
     :func:`_attach_limit_joints`); ``check_carried`` (the tree is
     automatic) carries a limit from an excluded part only onto a joint it
-    fits."""
+    fits.  ``excluded_out``, a list, receives the instance path of every
+    component ``exclude`` removed."""
     exclude = [e.lower() for e in (exclude or [])]
-    included = [cs for cs in graph.components
-                if not _excluded(cs.name, cs.link_name, exclude)]
+    if excluded_out is None:
+        excluded_out = []
+    included = []
+    for cs in graph.components:
+        if _excluded(cs.name, cs.link_name, exclude):
+            excluded_out.append(cs.name)
+        else:
+            included.append(cs)
     names = {cs.name for cs in included}
     hidden = names.intersection(getattr(graph, "hidden", None) or [])
     anchors, locks = _hidden_anchors(graph, names, hidden, use_limit_joints,
@@ -7827,6 +7838,7 @@ def from_graph(graph, exclude=None, expand=None, no_expand=None,
         # referenced them.
         keep = {c.name for c in comps
                 if not _excluded(c.name, c.link_name, exclude)}
+        excluded_out.extend(c.name for c in comps if c.name not in keep)
         comps = [c for c in comps if c.name in keep]
         dropped.update({k: v for k, v in adjacency.items()
                         if not all(n in keep for n in k)})
@@ -9167,13 +9179,15 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
     # without joint rows or an SW2URDF tree the tree is automatic: a limit
     # carried from an excluded part must fit the joint the mates make
     automatic_tree = not (config or {}).get("joints") and sw2cfg is None
+    excluded = []      # instance paths ``exclude`` removed
     comps, adjacency, ground = from_graph(
         graph, exclude=exclude, policy=policy,
         use_limit_joints=use_limit_joints, fasteners=fastener_rule,
         weld_fasteners=weld,
         pkg_dir=os.path.dirname(meshes_dir) if meshes_dir else None,
         hidden_mass=config is None or config.get("hidden_mass", True),
-        base_held_out=base_held, check_carried=automatic_tree)
+        base_held_out=base_held, check_carried=automatic_tree,
+        excluded_out=excluded)
 
     if sw2cfg is not None and sw2_link_names is not None:
         # links the configuration defines by a coordinate system alone
@@ -9508,7 +9522,8 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
                        root_link_name=root_link_name or base.link_name,
                        loop_closures=closures_out[0] if closures_out else None,
                        lumped_links=lumped, up_axis=up_axis,
-                       sw2urdf_hold=frozenset(sw2_force_no_expand or ()))
+                       sw2urdf_hold=frozenset(sw2_force_no_expand or ()),
+                       excluded=excluded)
     # `mirror_limbs:` builds the side that was never modelled.  It runs HERE --
     # after the tree exists, because reflecting a limb needs its link frames --
     # and its output then goes back through the per-link overrides, so a mass or

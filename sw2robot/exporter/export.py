@@ -716,17 +716,46 @@ def _loop_closures_cfg(model, joint_overrides, link_overrides=None):
 
 
 # ---------------------------------------------------------------- build
-def dropped_geometry_exempt(model):
+def dropped_geometry_exempt(model, graph=None):
     """Component names whose geometry is missing from the URDF ON PURPOSE.
 
-    A ``frame_only:`` / ``mass_only:`` link has no shape by request, so the
-    dropped-geometry check must not report it as an accidentally lost part.
-    Shared with the editor's export path: the two callers have to agree on this
-    or one of them starts warning about links the user deliberately stripped.
+    A ``frame_only:`` / ``mass_only:`` link has no shape by request, and a
+    component the build removed with ``exclude:`` is not in the model at all,
+    so the dropped-geometry check must not report either as an accidentally
+    lost part.  Shared with the editor's export path: the two callers have to
+    agree on this or one of them starts warning about links the user
+    deliberately stripped.
+
+    Parameters
+    ----------
+    model : RobotModel
+        The built model.  Its ``excluded`` lists the instance paths the build
+        removed, matched there by name or by the component's own link name.
+    graph : dict or GraphState, optional
+        The extract.  Every path of its ``deep_worlds`` at or below an
+        excluded path is exempt too (an excluded sub-assembly takes its
+        parts with it).  A part inside a sub-assembly kept whole is never
+        removed by ``exclude:``, so it is not exempt even when its name holds
+        the pattern.
+
+    Returns
+    -------
+    set of str
+        Component names and instance paths to leave out of the check.
     """
-    return {c.name for c in model.components
-            if getattr(c, "frame_only", False)
-            or getattr(c, "mass_only", False)}
+    from .name_index import within
+
+    exempt = {c.name for c in model.components
+              if getattr(c, "frame_only", False)
+              or getattr(c, "mass_only", False)}
+    excluded = list(model.excluded)
+    exempt.update(excluded)
+    if excluded and graph is not None:
+        worlds = (graph.get("deep_worlds") if isinstance(graph, dict)
+                  else getattr(graph, "deep_worlds", None)) or {}
+        exempt.update(key for key in worlds
+                      if any(within(key, path) for path in excluded))
+    return exempt
 
 
 def world_link_kwargs(graph, config, world_link=None):
@@ -895,7 +924,7 @@ def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
                 _graph = _json.load(_f)
             _dropped = warn_dropped_geometry(
                 pkg_dir, urdf_path, _graph,
-                skip_components=dropped_geometry_exempt(model))
+                skip_components=dropped_geometry_exempt(model, _graph))
             if _dropped:
                 print("      -> add the parent sub-assembly to the joint "
                       "config's `expand:` list to bring these parts into the "
