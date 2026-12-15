@@ -1,4 +1,6 @@
-// node tests/e2e/verify_instance_color.mjs [screenshot.png]
+// INSTANCE_COLOR_SCREENSHOT=preview.png node tests/e2e/verify_instance_color.mjs [baseUrl]
+// The runner's base URL (argv[2]) serves an unmodified fixture. This check
+// needs its own editor to rebuild hook_robot with an instance override.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -10,6 +12,9 @@ const example = allExamples().find(e => e.name === 'hook_robot');
 const work = fs.mkdtempSync(path.join(os.tmpdir(), 'instance-color-'));
 const src = path.join(work, 'input');
 const expected = [44, 97, 185];
+// Linux runners provide Python dependencies but may only have a source checkout.
+// The oracle runs from the repo root and fuzz.mjs clears inherited PYTHONPATH.
+if (process.platform === 'linux') process.env.FUZZ_PYTHON ??= 'env PYTHONPATH=. python';
 const oracle = startOracle();
 let editor, browser;
 try {
@@ -38,7 +43,8 @@ try {
       return result;
     });
   });
-  if (process.argv[2]) await page.screenshot({ path: process.argv[2] });
+  const screenshot = process.env.INSTANCE_COLOR_SCREENSHOT;
+  if (screenshot) await page.screenshot({ path: screenshot });
   console.log('arm_1, arm_2 sRGB', colors);
   const [override, embedded] = colors;
   assert.ok(override.length && embedded.length);
