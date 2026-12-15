@@ -412,8 +412,9 @@ export function applyGroupVisualColors(robot) {
     const rgba = value?.trim().split(/\s+/).map(Number);
     if (rgba?.length !== 4 || !rgba.every(Number.isFinite)) return;
 
-    const [r, g, b, opacity] = rgba;
-    const color = new THREE.Color().setRGB(r, g, b);
+    // CAD instance RGB is sRGB like the embedded 3DXML colours. Alpha is linear.
+    const [r, g, b, opacity] = rgba.map(v => Math.min(1, Math.max(0, v)));
+    const color = new THREE.Color().setRGB(r, g, b).convertSRGBToLinear();
     loaded.traverse(child => {
       if (!child.isMesh) return;
       const override = source => {
