@@ -2981,7 +2981,14 @@ _LOCK_PROBE_STILL = 1e-7
 _LOCK_PROBE_RESIDUAL = 1e-10
 _LOCK_PROBE_ITERS = 30
 # More first-order motions than this and the probe is not run (cost bound).
+# Welded fasteners ride their holder in the probe, so a screw spinning in its
+# hole is not one of them.
 _LOCK_PROBE_MAX_MODES = 48
+# Work the probe may spend on its linear algebra, in rows * columns**2 of the
+# matrices it factors (about 1e9 a second on one core).  A probe whose steps,
+# each taking all _LOCK_PROBE_ITERS iterations, would pass it is not run; one
+# that passes it anyway stops and cannot tell the pairs it has not seen move.
+_LOCK_PROBE_MAX_COST = 1e11
 # Random combinations of the motions stepped along besides each motion alone,
 # so a pair moved only by a cross term of two motions is still seen.
 _LOCK_PROBE_MIXES = 4
@@ -3042,7 +3049,56 @@ def _lock_probe_apply(rots, trans, step):
         trans[i] = rot @ trans[i] + step[6 * i + 3:6 * i + 6]
 
 
-def _lock_moves_beyond_first_order(n, cons, pairs):
+def _lock_probe_hold_welded(cons, welded):
+    """The mate forms with each welded fastener riding its holder.
+
+    A part the build welds as a fastener moves with the part it is welded
+    to, so the probe need not solve for it: its mates with another part
+    become mates of its holder with that part, and its mates with the holder
+    hold anyway.
+
+    Parameters
+    ----------
+    cons : list of tuple
+        ``(ia, ib, form)`` finite mate forms (see
+        :func:`_lock_moves_beyond_first_order`).
+    welded : set of int
+        Parts welded as fasteners on every mate pair.
+
+    Returns
+    -------
+    list of tuple
+        The forms between parts that are not welded fasteners.  A welded
+        part is held by the first part that is not one, reached through
+        mates in index order; a cluster of welded parts mated to nothing
+        else is left out.
+    """
+    if not welded:
+        return list(cons)
+    near = {}
+    for ia, ib, _ in cons:
+        near.setdefault(ia, set()).add(ib)
+        near.setdefault(ib, set()).add(ia)
+    holder = {i: i for i in sorted(near) if i not in welded}
+    frontier = list(holder)
+    while frontier:
+        nxt = []
+        for i in frontier:
+            for j in sorted(near[i]):
+                if j not in holder:
+                    holder[j] = holder[i]
+                    nxt.append(j)
+        frontier = nxt
+    out = []
+    for ia, ib, form in cons:
+        ha, hb = holder.get(ia), holder.get(ib)
+        if ha is None or hb is None or ha == hb:
+            continue
+        out.append((ha, hb, form))
+    return out
+
+
+def _lock_moves_beyond_first_order(n, cons, pairs, welded=frozenset()):
     """Tell a pair locked by the assembly from one that only stops at the
     saved pose.
 
@@ -3053,6 +3109,12 @@ def _lock_moves_beyond_first_order(n, cons, pairs):
     the assembly (and a few mixes of them), restore the mates by
     Gauss-Newton, and measure how far each pair moved relative to itself.
 
+    The ``welded`` parts ride the part they are welded to
+    (:func:`_lock_probe_hold_welded`): the build welds them, so their own
+    motions (a screw spinning in its hole) cannot move a pair, and they add
+    nothing to solve.  The linear algebra stops at
+    :data:`_LOCK_PROBE_MAX_COST`; a factorisation that fails is reported.
+
     Parameters
     ----------
     n : int
@@ -3062,6 +3124,9 @@ def _lock_moves_beyond_first_order(n, cons, pairs):
         system (see :func:`_mate_constraints`), the form's first part ``ia``.
     pairs : dict
         ``key -> (ia, ib)`` for the pairs to judge.
+    welded : set of int
+        Parts the build welds as fasteners on every mate pair; none of them
+        may be a part of a pair.
 
     Returns
     -------
@@ -3070,6 +3135,7 @@ def _lock_moves_beyond_first_order(n, cons, pairs):
         pair, False when no step does, None when the probe cannot tell;
         ``why`` says why for None, else is empty.
     """
+    cons = _lock_probe_hold_welded(cons, welded)
     # Only the parts tied by mates to a pair matter.
     root = list(range(n))
 
@@ -3104,10 +3170,21 @@ def _lock_moves_beyond_first_order(n, cons, pairs):
                and {a, b} == {sub[ia], sub[ib]}]
         pair_pt[key] = np.mean(own, axis=0) if own else np.zeros(3)
 
+    # one factorisation of the mate Jacobian, in rows * columns**2
+    factor_cost = float(len(local)) * (6.0 * m) ** 2
+    if factor_cost > _LOCK_PROBE_MAX_COST:
+        why = (f"{m} parts and {len(local)} mate rows are more than the "
+               f"probe's cost bound allows to solve")
+        return dict.fromkeys(pairs, (None, why))
     eye = [np.eye(3) for _ in range(m)]
     zero = [np.zeros(3) for _ in range(m)]
     _, jac0 = _lock_probe_residual(local, eye, zero, size)
-    _, s, vt = np.linalg.svd(jac0, full_matrices=True)
+    try:
+        _, s, vt = np.linalg.svd(jac0, full_matrices=True)
+    except np.linalg.LinAlgError as e:
+        return dict.fromkeys(pairs, (None, f"the first-order motions could "
+                                           f"not be found ({e})"))
+    spent = factor_cost
     tol = max(s[0] * 1e-8, 1e-12) if len(s) else 1e-12
     null = vt[int((s > tol).sum()):].T
     # drop the motions of the whole group as one body
@@ -3132,47 +3209,73 @@ def _lock_moves_beyond_first_order(n, cons, pairs):
         rng = np.random.default_rng(0)
         dirs += [modes @ rng.standard_normal(k)
                  for _ in range(_LOCK_PROBE_MIXES)]
+    steps = [(d, sign) for d in dirs for sign in (1.0, -1.0)]
+    over_budget_why = (f"re-solving {m} parts and {len(local)} mate rows "
+                       f"along {len(steps)} steps is more than the probe's "
+                       f"cost bound allows")
+    # give up before the first step when every step taking its full
+    # iterations would pass the bound; the running count below is a backstop
+    if spent + len(steps) * _LOCK_PROBE_ITERS * factor_cost \
+            > _LOCK_PROBE_MAX_COST:
+        return dict.fromkeys(pairs, (None, over_budget_why))
     moved = dict.fromkeys(pairs, 0.0)
     unsolved = 0
-    for d in dirs:
-        for sign in (1.0, -1.0):
-            mag = max(max(float(np.linalg.norm(d[6 * i:6 * i + 3])),
-                          float(np.linalg.norm(d[6 * i + 3:6 * i + 6])) / size)
-                      for i in range(m))
-            step = sign * _LOCK_PROBE_STEP * d / mag
-            rots, trans = list(eye), list(zero)
-            _lock_probe_apply(rots, trans, step)
-            solved = False
-            for _ in range(_LOCK_PROBE_ITERS):
-                g, jac = _lock_probe_residual(local, rots, trans, size)
-                if float(np.max(np.abs(g))) < _LOCK_PROBE_RESIDUAL:
-                    solved = True
-                    break
+    failed = []                         # why a re-solve broke off
+    over_budget = False
+    for d, sign in steps:
+        mag = max(max(float(np.linalg.norm(d[6 * i:6 * i + 3])),
+                      float(np.linalg.norm(d[6 * i + 3:6 * i + 6])) / size)
+                  for i in range(m))
+        step = sign * _LOCK_PROBE_STEP * d / mag
+        rots, trans = list(eye), list(zero)
+        _lock_probe_apply(rots, trans, step)
+        solved = False
+        for _ in range(_LOCK_PROBE_ITERS):
+            g, jac = _lock_probe_residual(local, rots, trans, size)
+            if float(np.max(np.abs(g))) < _LOCK_PROBE_RESIDUAL:
+                solved = True
+                break
+            if spent + factor_cost > _LOCK_PROBE_MAX_COST:
+                over_budget = True
+                break
+            spent += factor_cost
+            try:
                 dx = np.linalg.lstsq(jac, -g, rcond=None)[0]
-                _lock_probe_apply(rots, trans, dx)
-            if not solved:
-                unsolved += 1
-                continue
-            for key, (ia, ib) in pairs.items():
-                ja, jb = sub[ia], sub[ib]
-                rel = rots[ja].T @ rots[jb]
-                turn = 0.5 * float(np.linalg.norm(
-                    [rel[2, 1] - rel[1, 2], rel[0, 2] - rel[2, 0],
-                     rel[1, 0] - rel[0, 1]]))
-                if float(np.trace(rel)) < 1.0:       # past a quarter turn
-                    turn = 1.0
-                p = pair_pt[key]
-                shift = float(np.linalg.norm(
-                    (rots[jb] @ p + trans[jb]) - (rots[ja] @ p + trans[ja])))
-                moved[key] = max(moved[key], turn, shift / size)
+            except np.linalg.LinAlgError as e:
+                failed.append(str(e))
+                break
+            _lock_probe_apply(rots, trans, dx)
+        if over_budget:
+            break
+        if not solved:
+            unsolved += 1
+            continue
+        for key, (ia, ib) in pairs.items():
+            ja, jb = sub[ia], sub[ib]
+            rel = rots[ja].T @ rots[jb]
+            turn = 0.5 * float(np.linalg.norm(
+                [rel[2, 1] - rel[1, 2], rel[0, 2] - rel[2, 0],
+                 rel[1, 0] - rel[0, 1]]))
+            if float(np.trace(rel)) < 1.0:       # past a quarter turn
+                turn = 1.0
+            p = pair_pt[key]
+            shift = float(np.linalg.norm(
+                (rots[jb] @ p + trans[jb]) - (rots[ja] @ p + trans[ja])))
+            moved[key] = max(moved[key], turn, shift / size)
     out = {}
     moves_at = _LOCK_PROBE_MOVES * _LOCK_PROBE_STEP ** 2
     for key in pairs:
         if moved[key] > moves_at:
             out[key] = (True, "")
+        elif over_budget:
+            out[key] = (None, over_budget_why)
+        elif failed:
+            out[key] = (None, f"the least-squares re-solve failed in "
+                              f"{len(failed)} of {len(steps)} steps "
+                              f"({failed[0]})")
         elif unsolved:
             out[key] = (None, f"the mates could not be put back together "
-                              f"after {unsolved} of {2 * len(dirs)} steps")
+                              f"after {unsolved} of {len(steps)} steps")
         elif moved[key] < _LOCK_PROBE_STILL:
             out[key] = (False, "")
         else:
@@ -3197,6 +3300,14 @@ def _demote_globally_locked(comps, adjacency, edge):
         return
     idx = {n: i for i, n in enumerate(names)}
     path_of = {c.name: c.part_path for c in comps}
+    # parts the build welds as fasteners on every pair they are mated in:
+    # their own motions (a screw spinning in its hole) cannot move a pair
+    mated, held = set(), set()
+    for key, rec in adjacency.items():
+        mated |= key
+        if not mate_relation(rec).welded_fastener:
+            held |= key
+    welded = mated - held
     rows = []
     cons = []                                # finite forms of the rows
     for key, rec in adjacency.items():
@@ -3273,8 +3384,10 @@ def _demote_globally_locked(comps, adjacency, edge):
     # closed loop has no first-order motion either, yet moves on both sides
     # of it.  Only a pair that a finite step of the assembly leaves still is
     # locked.
-    verdict = _lock_moves_beyond_first_order(len(names), cons, candidates) \
-        if candidates else {}
+    judged = {i for pair in candidates.values() for i in pair}
+    welded_idx = {idx[n] for n in welded if n in idx} - judged
+    verdict = _lock_moves_beyond_first_order(
+        len(names), cons, candidates, welded_idx) if candidates else {}
     stationary = 0
     for key in candidates:
         moves, why = verdict[key]
