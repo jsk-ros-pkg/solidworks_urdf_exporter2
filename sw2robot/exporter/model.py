@@ -6711,8 +6711,11 @@ def _sw2urdf_sanitized_link_names(swcfg, graph_components=None):
             )
         used[ln] = comp_name
         out[comp_name] = ln
+    # An expanded ancestor no longer occupies its top-level link name.
+    expanded = {name.split("/", 1)[0] for group in sw2urdf_groups(swcfg)
+                for name in group.members if "/" in name}
     for c in graph_components or []:
-        if c.name in swcfg["links"]:
+        if c.name in swcfg["links"] or c.name in expanded:
             continue
         other = safe_name(getattr(c, "link_name", None) or c.name)
         if other in used:
@@ -8468,6 +8471,7 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
                     subassemblies=getattr(graph, "subassemblies", None),
                     compat=sw2_compat,
                     pid_names=getattr(graph, "sw2urdf_pid_names", None),
+                    hidden=getattr(graph, "hidden", None),
                     deep_worlds=getattr(graph, "deep_worlds", None),
                     part_coordinate_systems=getattr(
                         graph, "part_coordinate_systems", None),

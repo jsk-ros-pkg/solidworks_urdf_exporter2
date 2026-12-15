@@ -226,3 +226,38 @@ def test_a_coordinate_system_inside_a_nested_part_anchors_its_link():
                                        "up_axis": "y"})
     joint = next(j for j in model.joints if j.name == "rotor_joint")
     np.testing.assert_allclose(joint.xyz, [0.0, 0.0, 0.13], atol=1e-9)
+
+
+def test_nested_link_can_reuse_the_expanded_assembly_name():
+    graph = _graph(_payload().replace(">rotor<", ">module_1<"))
+    model = build_model(graph, config={"sw2urdf_config": "require"})
+    assert ("module-1/rotor-1", "module_1") in {
+        (c.name, c.link_name) for c in model.components}
+
+
+def _fixed_tree(*groups):
+    return _link("base_link", ["base-1@assembly"], children=[
+        _link(name, parts, joint=(name + "_joint", "fixed", None, None))
+        for name, parts in groups])
+
+
+def test_redundant_child_does_not_expand_a_whole_instance():
+    graph = _graph(_fixed_tree(("unit", ["module-1/rotor-1", "module-1"])))
+    model = build_model(graph, config={"sw2urdf_config": "require"})
+    assert ("module-1", "unit") in {(c.name, c.link_name) for c in model.components}
+
+
+def test_later_fixed_link_overlapping_a_claimed_part_stays_a_frame():
+    graph = _graph(_fixed_tree(("part", ["module-1/rotor-1"]),
+                               ("unit", ["module-1"])))
+    model = build_model(graph, config={"sw2urdf_config": "require"})
+    assert "unit" in {p.name for p in model.ports}
+    assert ("module-1/rotor-1", "part") in {
+        (c.name, c.link_name) for c in model.components}
+
+
+def test_hidden_child_keeps_the_visible_ancestor_binding():
+    graph = _graph(_fixed_tree(("unit", ["module-1/rotor-1"])))
+    graph.hidden = ["module-1/rotor-1"]
+    model = build_model(graph, config={"sw2urdf_config": "require"})
+    assert ("module-1", "unit") in {(c.name, c.link_name) for c in model.components}

@@ -48,14 +48,15 @@ def _payload_component_path(pid_value, pid_names=None):
     return "/".join(seg.strip() for seg in parts if seg.strip())
 
 
-def _nested_components(components, subassemblies=None, deep_worlds=None):
+def _nested_components(components, subassemblies, deep_worlds, hidden):
     """Index each instance by the path and pose used during expansion."""
     tree = InstanceTree({"components": components, "subassemblies": subassemblies,
-                         "deep_worlds": deep_worlds}, pose_roots=False)
+                         "deep_worlds": deep_worlds, "hidden": hidden},
+                        pose_roots=False)
     return {node.path: node.record if node.parent is None else
             {"name": node.path, "part_path": node.part_path,
              "world": node.world.ravel().tolist()}
-            for node in tree}
+            for node in tree if node.parent is None or not node.effective_hidden}
 
 
 def _within(name, owner):
@@ -158,7 +159,8 @@ def reconstruct_sw2urdf_config_from_payload(payload, components,
                                             compat=False,
                                             pid_names=None,
                                             deep_worlds=None,
-                                            part_coordinate_systems=None):
+                                            part_coordinate_systems=None,
+                                            hidden=None):
     """Reconstruct SW2URDF mapping from parsed SW2URDF payload data.
 
     Parameters
@@ -190,6 +192,8 @@ def reconstruct_sw2urdf_config_from_payload(payload, components,
         ``GraphState.sw2urdf_pid_names``: the component each stored PID
         name resolves to now.  A component renamed or replaced after the
         configuration was saved is matched through it.
+    hidden : sequence, optional
+        Hidden instance paths omitted during expansion.
     deep_worlds : mapping, optional
         ``GraphState.deep_worlds``: as-posed worlds of nested instances.
     part_coordinate_systems : mapping, optional
@@ -218,7 +222,7 @@ def reconstruct_sw2urdf_config_from_payload(payload, components,
         return None
 
     component_by_name = _nested_components(components, subassemblies,
-                                           deep_worlds)
+                                           deep_worlds, hidden)
 
     def component_path(pid_value):
         """The deepest known component on a PID's instance path."""
@@ -248,6 +252,9 @@ def reconstruct_sw2urdf_config_from_payload(payload, components,
             if name and name not in candidates:
                 candidates.append(name)
         matches = [name for name in candidates if name in component_by_name]
+        # Naming a whole instance already includes its descendants.
+        matches = [name for name in matches
+                   if not any(name.startswith(other + "/") for other in matches)]
         if not matches:
             _warn("payload step 1 failed: link "
                   f"{payload_link_name!r} resolved to zero components "
@@ -398,7 +405,8 @@ def reconstruct_sw2urdf_config_from_payload(payload, components,
 
             def holder(pid):
                 name = component_path(pid)
-                return next((c for c in sorted(claimed) if _within(name, c)),
+                return next((c for c in sorted(claimed)
+                             if _within(name, c) or _within(c, name)),
                             None)
 
             taken = sorted({holder(p) for p in pids} - {None})
@@ -406,7 +414,7 @@ def reconstruct_sw2urdf_config_from_payload(payload, components,
                 pids = [p for p in pids if holder(p) is None]
                 if not pids:
                     _warn("payload step 1 warning: fixed link "
-                          f"{child_link_name!r} lies inside {taken!r}, "
+                          f"{child_link_name!r} overlaps {taken!r}, "
                           "already another link's; emitted as a frame")
                     frame_link(rec, child_link_name)
                     continue
