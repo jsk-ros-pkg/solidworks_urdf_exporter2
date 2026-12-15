@@ -740,6 +740,8 @@ def _um_set_types(state, changes):
         core.set_mass_only(state, child, t == "mass_only")
         applied.append(child)
     _um_save(state)
+    if applied:
+        _invalidate_preview_parts()
     return {"applied": applied, "missed": missed}
 
 
@@ -4689,7 +4691,12 @@ def _build_collision(urdf_path, key, pkg_dir=None):
         parts = {}
         if pkg_dir:
             preview = os.path.join(pkg_dir, "meshes", ".coacd_cache", "preview")
-            parts = autoinit.load_collision_parts(preview, list(meshes))
+            # GLBs outlive the job, including late writes after cancellation.
+            # Only the current job can vouch for their link frames.
+            with _coll_preview_lock:
+                current = [name for name in meshes if name in _coll_preview_job["parts"]]
+            if current:
+                parts = autoinit.load_collision_parts(preview, current)
         if parts:
             sc = autoinit.SelfCollision(robot, meshes, parts=parts)
         else:
@@ -4729,11 +4736,25 @@ _coll_preview_job = {"running": False, "done": 0, "total": 0, "current": None,
 _coll_preview_lock = threading.Lock()
 
 
+def _invalidate_preview_parts():
+    """Discard baked link frames, including results still being computed.
+
+    Keep the running guard until the worker exits: a second job would
+    otherwise write the same GLB paths concurrently.
+    """
+    with _coll_preview_lock:
+        _coll_preview_job["parts"] = {}
+        if _coll_preview_job["running"]:
+            _coll_preview_job.update(cancel=True, invalidated=True)
+    with _coll_lock:
+        _coll.update(key=None, ctx=None, building=False)
+
+
 def _reset_coll_preview_job():
     with _coll_preview_lock:
         _coll_preview_job.update(running=False, done=0, total=0, current=None,
                           inflight=[], parts={}, error=None, quality=None,
-                          mode=None, cancel=False, cancelled=False)
+                          mode=None, cancel=False, cancelled=False, invalidated=False)
 
 
 def _run_coll_preview_job(pkg_dir, robot_name, urdf_rel, quality, mode="coacd"):
@@ -4748,6 +4769,8 @@ def _run_coll_preview_job(pkg_dir, robot_name, urdf_rel, quality, mode="coacd"):
 
     def _progress(done, total, link, rel):    # a link finished
         with _coll_preview_lock:
+            if _coll_preview_job.get("invalidated"):
+                return
             _coll_preview_job["done"] = done
             _coll_preview_job["total"] = total
             if link in _coll_preview_job["inflight"]:
@@ -6249,6 +6272,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                         return self._send_json(
                             {"error": f"rebuild failed, joints.yaml not "
                                       f"changed: {err}"}, 500)
+                    _invalidate_preview_parts()
                 print(f"[sw2robot.web] set_types: {len(applied)} applied, "
                       f"{len(missed)} not matched")
                 return self._send_json(
@@ -6515,6 +6539,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                     return self._send_json(
                         {"error": f"rebuild failed, joints.yaml not "
                                   f"changed: {err}"}, 500)
+                _invalidate_preview_parts()
                 print(f"[sw2robot.web] set_base: {new_root} "
                       f"({flips} edges re-rooted)")
                 if ranges_reversed:
@@ -6605,6 +6630,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                     return self._send_json(
                         {"error": f"rebuild failed, joints.yaml not "
                                   f"changed: {err}"}, 500)
+                _invalidate_preview_parts()
                 print(f"[sw2robot.web] set_root_pose: xyz={p.tolist()} "
                       f"zdir={zdir}")
                 return self._send_json({"rpy": list(rpy_new),
@@ -6685,6 +6711,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                     return self._send_json(
                         {"error": f"rebuild failed, joints.yaml not "
                                   f"changed: {err}"}, 500)
+                _invalidate_preview_parts()
                 print(f"[sw2robot.web] set_exclude: {names} "
                       f"on={body.get('on', True)} clear={body.get('clear')}")
                 return self._send_json({"excluded": excluded})
@@ -6953,6 +6980,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                                   f"changed: {err}"}, 500)
                 from sw2robot.exporter.ros_export import _read_mass_only
                 applied = link in _read_mass_only(cls.pkg_dir)
+                _invalidate_preview_parts()
                 print(f"[sw2robot.web] set_mass_only: {link} on={on} "
                       f"applied={applied}")
                 return self._send_json({"link": link, "on": on,
@@ -6998,6 +7026,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                     return self._send_json(
                         {"error": f"rebuild failed, collision of {link} not "
                                   f"changed: {err}"}, 400)
+                _invalidate_preview_parts()
                 print(f"[sw2robot.web] set_collision: {link} ({key}) -> {entry}")
                 return self._send_json({"link": link, "key": key,
                                         "entry": entry, "changed": True})
@@ -7082,6 +7111,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                     return self._send_json(
                         {"error": f"rebuild failed, joints.yaml not "
                                   f"changed: {err}"}, 500)
+                _invalidate_preview_parts()
                 print(f"[sw2robot.web] set_frame_only: {link} on={on}")
                 return self._send_json({"link": link, "on": on})
             if parsed.path == "/api/set_mirror_limb":
@@ -7193,6 +7223,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                     return self._send_json(
                         {"error": f"rebuild failed, joints.yaml not "
                                   f"changed: {err}"}, 500)
+                _invalidate_preview_parts()
                 print(f"[sw2robot.web] set_mirror_limb: {comp} on={on} "
                       f"plane={plane} "
                       + (f"prefix={prefix}" if prefix else f"{src}->{dst}"))
@@ -7364,6 +7395,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                     return self._send_json(
                         {"error": f"rebuild failed, joints.yaml not "
                                   f"changed: {err}"}, 500)
+                if kind == "link":
+                    _invalidate_preview_parts()
                 print(f"[sw2robot.web] "
                       f"{'reset' if reset else 'rename'} {kind}: {old}"
                       f"{'' if reset else ' -> ' + new}")
@@ -7557,6 +7590,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                     return self._send_json(
                         {"error": f"rebuild failed, joints.yaml not "
                                   f"changed: {err}"}, 500)
+                _invalidate_preview_parts()
                 print("[sw2robot.web] reset all names to default")
                 return self._send_json({"ok": True})
             if parsed.path in ("/api/undo", "/api/redo"):
@@ -7570,6 +7604,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                         return self._send_json({"error": f"nothing to {src}"}, 400)
                     _um[dst].append(_um_overlay_json(_um["state"]))
                     _um_restore(_um[src].pop())
+                    _invalidate_preview_parts()
                     return self._send_json(
                         {"done": src, "undo": len(_um["undo"]),
                          "redo": len(_um["redo"])})
@@ -7594,6 +7629,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                     return self._send_json(
                         {"error": f"rebuild failed, {src} not done: {e}"},
                         500)
+                _invalidate_preview_parts()
                 print(f"[sw2robot.web] {src}: {label}")
                 return self._send_json(
                     {"done": src, "label": label,

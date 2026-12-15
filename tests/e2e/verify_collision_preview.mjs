@@ -130,9 +130,10 @@ try {
     ['joint type', 'set_types', { changes: [{ child: 'fingertip_back_1', type: 'fixed' }] }, 3, 2],
   ]) {
     await generate(3);
+    if (body) await post(route, body);
+    else await reload('root');
     try {
-      if (body) await post(route, body);
-      await reload(body ? 'reload' : 'root');
+      if (body) await reload();
       await aligned(label + ' retained', retained);
       check(label + ' invalidates server parts', await parts() === 0);
       await generate(count);

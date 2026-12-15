@@ -7,6 +7,7 @@ import {
 } from './dom.js';
 import { updateCollUI } from './export-names.js';
 import { highlightLink } from './frames.js';
+import { typePersistChain } from './joint-type.js';
 import { initCollision } from './link-look.js';
 import { loadRobot } from './load.js';
 import { openMassList } from './mass-editor.js';
@@ -45,10 +46,65 @@ function collPreviewSetBlink(links) {
     }, 500);
   }
 }
-const collPreviewGroups = {};        // link name -> THREE.Object3D attached to the link
+const collPreviewGroups = Object.create(null);        // link name -> THREE.Object3D attached to the link
 export let collPreviewPoll = null;
 let collPreviewLastCurrent = null;   // last link the server reported as in-progress
 const collPreviewLogged = new Set(); // links already logged as ready (avoid repeats)
+
+// The generator bakes every mesh collision's link-local origin into one GLB.
+// Keep block order and case. Missing URDF vectors have defined defaults.
+function collisionKey(node) {
+  const blocks = [];
+  for (const block of node?.children ?? []) {
+    if (block.localName !== 'collision') continue;
+    const mesh = block.querySelector('geometry > mesh');
+    if (!mesh) continue;
+    const file = mesh.getAttribute('filename');
+    if (!file?.trim()) return null;
+    const origin = block.querySelector('origin');
+    const vectors = [origin?.getAttribute('xyz') ?? '0 0 0',
+                     origin?.getAttribute('rpy') ?? '0 0 0',
+                     mesh.getAttribute('scale') ?? '1 1 1']
+      .map(v => v.trim().split(/\s+/).map(Number));
+    if (vectors.some(v => v.length !== 3 || !v.every(Number.isFinite))) return null;
+    blocks.push([file, ...vectors]);
+  }
+  return blocks.length ? JSON.stringify(blocks) : null;
+}
+
+// Read the generator's unmerged input, even when the displayed robot is
+// merged or a root pose has been applied in place since the last load.
+let previewKeys = new Map();
+let startingPreview = false;
+async function readPreviewInputs(keys) {
+  const response = await fetch(packageState.currentInfo.urdf, { cache: 'no-store' });
+  if (!response.ok) throw Error('Cannot read collision frames: ' + response.status);
+  const xml = new DOMParser().parseFromString(await response.text(), 'application/xml');
+  if (xml.querySelector('parsererror')) throw Error('Invalid preview URDF');
+  for (const link of xml.querySelectorAll('robot > link')) {
+    const name = link.getAttribute('name');
+    keys.set(name, keys.has(name) ? null : collisionKey(link));
+  }
+  // The root box and optimistic joint edits can leave the loaded XML
+  // behind the saved one. Only reload when generation needs a newer frame.
+  if (keys !== previewKeys || viewState.mergedView) return;
+  const changed = [...keys].some(([name, key]) =>
+    key && key !== collisionKey(viewer.robot?.links?.[name]?.urdfNode));
+  if (changed) {
+    await new Promise((resolve, reject) => {
+      const ready = () => {
+        clearTimeout(timer);
+        requestAnimationFrame(() => resolve());
+      };
+      const timer = setTimeout(() => {
+        viewer.removeEventListener('geometry-loaded', ready);
+        reject(Error('Timed out refreshing collision frames'));
+      }, 60000);
+      viewer.addEventListener('geometry-loaded', ready, { once: true });
+      loadRobot(packageState.currentInfo, { keepPose: true });
+    });
+  }
+}
 
 function disposePreviewGroup(grp) {
   grp.parent?.remove(grp);
@@ -60,6 +116,13 @@ function disposePreviewGroup(grp) {
 }
 
 export function collPreviewClearOverlay() {
+  previewKeys = new Map();
+  if (startingPreview) {
+    startingPreview = false;
+    collPreviewGenBtn.disabled = false;
+    collPreviewProg.textContent = '';
+    hideLoadbar();
+  }
   for (const [link, grp] of Object.entries(collPreviewGroups)) {
     disposePreviewGroup(grp);
     delete collPreviewGroups[link];
@@ -80,15 +143,23 @@ export function collPreviewRevealColliding(links) {
   }
   viewer.redraw();
 }
+function attachPreview(link, grp) {
+  const target = viewer.robot?.links?.[link];
+  if (target && collisionKey(target.urdfNode) === previewKeys.get(link)) {
+    target.add(grp);
+  } else if (!viewer.robot || viewState.mergedView) {
+    // A folded link or its enlarged parent can return on unmerge.
+    grp.removeFromParent();
+  } else {
+    console.info('Collision preview dropped: link or collision input changed', link);
+    disposePreviewGroup(grp);
+    delete collPreviewGroups[link];
+    previewKeys.delete(link);
+  }
+}
 export function collPreviewReattach() {
   for (const [link, grp] of Object.entries(collPreviewGroups)) {
-    const target = viewer.robot?.links?.[link];
-    if (target) {
-      target.add(grp);
-    } else {
-      disposePreviewGroup(grp);
-      delete collPreviewGroups[link];
-    }
+    attachPreview(link, grp);
   }
   const shown = !!collPreviewShow?.checked;
   collPreviewSetShown(shown);
@@ -97,11 +168,11 @@ export function collPreviewReattach() {
 }
 function collPreviewLoadLink(link, url) {
   if (collPreviewGroups[link]) { return; }          // already loaded this link
-  const target = viewer.robot?.links?.[link];
-  if (!target || !GLTFLoader) { return; }
+  const keys = previewKeys;
+  if (!keys.get(link) || !GLTFLoader) { return; }
   new GLTFLoader().load(url, g => {
     const grp = g.scene;
-    if (viewer.robot?.links?.[link] !== target) {
+    if (keys !== previewKeys || collPreviewGroups[link]) {
       disposePreviewGroup(grp);
       return;
     }
@@ -118,7 +189,7 @@ function collPreviewLoadLink(link, url) {
     grp.userData.sw2robotCollPreview = true;   // not a visual: mesh stats skip it
     grp.visible = !!collPreviewShow?.checked || collisionState.collisionLinks.has(link);
     collPreviewGroups[link] = grp;
-    target.add(grp);
+    attachPreview(link, grp);
     // The GLB arrives asynchronously and the renderer draws only on demand.
     viewer.redraw();
   }, null, () => { /* a link mesh failing to load is non-fatal */ });
@@ -133,13 +204,14 @@ function collModeWord(mode) {
   return word === key ? mode : word;
 }
 async function collPreviewTick() {
+  const keys = previewKeys;
   let s;
   try { s = await (await fetch('/api/collision/preview/status')).json(); }
   catch (_e) { return; }
   // If the user switched collision mode while THIS status fetch was in flight,
   // collPreviewAbort() already nulled the poll -- bail before the finalize
   // block below can revert the selector to the old mode and re-apply its parts.
-  if (!collPreviewPoll) { return; }
+  if (!collPreviewPoll || keys !== previewKeys) { return; }
   const what = collModeWord(s.mode);
   // pop each newly-finished link into the viewer + log it once
   for (const [link, url] of Object.entries(s.parts || {})) {
@@ -244,15 +316,25 @@ collPreviewGenBtn?.addEventListener('click', async () => {
   const mode = collModeSel?.value || 'coacd';
   const q = cqualitySel?.value || 'balanced';
   const what = collModeWord(mode);
+  const keys = previewKeys;
+  startingPreview = true;
   try {
+    await typePersistChain;
+    if (keys !== previewKeys) return;
+    await readPreviewInputs(keys);
+    if (keys !== previewKeys) return;
     const r = await (await fetch(
       `/api/collision/preview/init?mode=${encodeURIComponent(mode)}`
       + `&quality=${encodeURIComponent(q)}`)).json();
+    if (keys !== previewKeys) return;
     if (r.error) { throw new Error(r.error); }
+    startingPreview = false;
     log(t('coacd.started', { q: mode === 'coacd' ? q : '', what }));
     collPreviewPoll = setInterval(collPreviewTick, 1000);
     collPreviewTick();
   } catch (e) {
+    if (keys !== previewKeys) return;
+    startingPreview = false;
     collPreviewGenBtn.disabled = false;
     collPreviewProg.textContent = '';
     hideLoadbar();
