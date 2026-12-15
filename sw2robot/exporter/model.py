@@ -6990,6 +6990,39 @@ def _sw2urdf_rigid_members(comps, sw2cfg, sw2_directed, bound):
     return rows
 
 
+def _sw2urdf_joint_end_instances(tree, rows, payload):
+    """Sub-assembly instances a user joint config names as joint ends.
+
+    A joints.yaml row naming an instance (by instance path or link name)
+    was written against a build that kept it whole.  An SW2URDF link naming
+    a part inside it binds to the whole instance instead of expanding it
+    (``keep_whole`` of :func:`reconstruct_sw2urdf_config_from_payload`).
+
+    Parameters
+    ----------
+    tree : InstanceTree
+        The graph's instance tree.
+    rows : list of dict or None
+        The config's ``joints:`` rows.
+    payload : dict
+        The parsed SW2URDF payload: a row end naming one of its links names
+        that link, not an instance.
+
+    Returns
+    -------
+    list of str
+        Paths of visible instances with a sub-graph that a row names, sorted.
+    """
+    ends = {str(row.get(key)) for row in rows or ()
+            for key in ("parent", "child") if row.get(key)}
+    records = [payload.get("root"), *(payload.get("links") or [])]
+    ends -= {str(rec.get("link_name") or "").strip() for rec in records
+             if isinstance(rec, dict)}
+    return sorted(node.path for node in tree
+                  if node.subgraph is not None and not node.effective_hidden
+                  and (node.path in ends or node.link_name in ends))
+
+
 def _sw2urdf_exposed_carriers(swcfg, exposed):
     """The SW2URDF link each part exposed next to a nested link rides.
 
@@ -8604,6 +8637,7 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
         if sw2_payload_xml:
             payload = parse_sw2urdf_payload(sw2_payload_xml)
             if payload is not None:
+                payload_tree = InstanceTree(graph, pose_roots=False)
                 sw2cfg = reconstruct_sw2urdf_config_from_payload(
                     payload,
                     graph.components,
@@ -8614,7 +8648,9 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
                     pid_names=getattr(graph, "sw2urdf_pid_names", None),
                     part_coordinate_systems=getattr(
                         graph, "part_coordinate_systems", None),
-                    tree=InstanceTree(graph, pose_roots=False),
+                    tree=payload_tree,
+                    keep_whole=_sw2urdf_joint_end_instances(
+                        payload_tree, (config or {}).get("joints"), payload),
                 )
             if sw2cfg is not None:
                 sw2_route = "payload"

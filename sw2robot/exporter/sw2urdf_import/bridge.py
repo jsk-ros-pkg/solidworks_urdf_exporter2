@@ -226,7 +226,8 @@ def reconstruct_sw2urdf_config_from_payload(payload, components,
                                             compat=False,
                                             pid_names=None,
                                             part_coordinate_systems=None,
-                                            tree=None):
+                                            tree=None,
+                                            keep_whole=()):
     """Reconstruct SW2URDF mapping from parsed SW2URDF payload data.
 
     Parameters
@@ -266,6 +267,10 @@ def reconstruct_sw2urdf_config_from_payload(payload, components,
         hidden paths and as-posed ``deep_worlds`` included).  Without it the
         tree is built from ``components`` and ``subassemblies`` alone: no
         instance is hidden and nested poses are composed.
+    keep_whole : collection of str, optional
+        Instance paths a user joint config names as joint ends: a link
+        naming a component inside one binds to the instance itself, which
+        stays whole, with a warning.
 
     A link naming a component inside a sub-assembly is keyed by its instance
     path (``"module-1/rotor-1"``); the caller expands the sub-assemblies on
@@ -318,6 +323,14 @@ def reconstruct_sw2urdf_config_from_payload(payload, components,
             caller to report as unresolved.
         """
         path = _payload_component_path(pid_value, pid_names)
+        whole = next((w for w in keep_whole if below(path, w)), None)
+        if whole is not None:
+            if path not in rebound:
+                rebound.add(path)
+                _warn(f"payload step 1 warning: {path!r} lies inside "
+                      f"{whole!r}, which the joint config names as a joint "
+                      f"end; bound to {whole!r}, kept whole")
+            return whole
         if not path or path in component_by_name:
             return path
         node = _deepest_node(tree, path)

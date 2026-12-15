@@ -554,3 +554,16 @@ def test_repeated_frame_names_are_prefixed_without_a_build_note(capsys):
     graph = _framed_screws(_graph(_rotor_only()), "support_ce")
     build_model(graph, config={"sw2urdf_config": "require"})
     assert "used by more than one frame" not in capsys.readouterr().out
+
+
+def test_a_joint_config_naming_the_instance_keeps_it_whole(capsys):
+    # the user's joints.yaml was written against the instance kept whole;
+    # expanding it for the nested SW2URDF link would leave the row no part
+    row = {"parent": "blocks_1", "child": "module_1", "type": "revolute"}
+    model = build_model(_graph(_rotor_only()),
+                        config={"sw2urdf_config": "require", "joints": [row]})
+    assert ("module-1", "rotor") in {(c.name, c.link_name)
+                                     for c in model.components}
+    out = capsys.readouterr().out
+    assert "names as a joint end" in out
+    assert "bound to 'module-1'" in out
