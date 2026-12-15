@@ -257,11 +257,35 @@ def test_later_fixed_link_overlapping_a_claimed_part_stays_a_frame():
         (c.name, c.link_name) for c in model.components}
 
 
-def test_hidden_child_keeps_the_visible_ancestor_binding():
+def test_hidden_child_binds_to_the_visible_ancestor_with_a_warning(capsys):
     graph = _graph(_fixed_tree(("unit", ["module-1/rotor-1"])))
     graph.hidden = ["module-1/rotor-1"]
     model = build_model(graph, config={"sw2urdf_config": "require"})
     assert ("module-1", "unit") in {(c.name, c.link_name) for c in model.components}
+    out = capsys.readouterr().out
+    assert "'module-1/rotor-1' is hidden" in out
+    assert "bound to 'module-1'" in out
+
+
+def test_a_part_of_an_unextracted_subassembly_binds_to_it_with_a_warning(capsys):
+    graph = _graph(_fixed_tree(("unit", ["blocks-1/block-1"])))
+    del graph.subassemblies[BLOCKS]
+    model = build_model(graph, config={"sw2urdf_config": "require"})
+    assert ("blocks-1", "unit") in {(c.name, c.link_name)
+                                    for c in model.components}
+    out = capsys.readouterr().out
+    assert "'blocks-1' has no extracted parts" in out
+    assert "bound to 'blocks-1'" in out
+
+
+def test_a_renamed_nested_part_is_found_through_pid_names():
+    stored = "module-1@assembly/rotor-7@rotor_module"
+    graph = _graph(_payload().replace(
+        _pids("module-1@assembly/rotor-1@rotor_module"), _pids(stored)))
+    graph.sw2urdf_pid_names = {stored: "module-1/rotor-1"}
+    model = build_model(graph, config={"sw2urdf_config": "require"})
+    assert ("module-1/rotor-1", "rotor") in {
+        (c.name, c.link_name) for c in model.components}
 
 
 def _mapping(graph, payload):

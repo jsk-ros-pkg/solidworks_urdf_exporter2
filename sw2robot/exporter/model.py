@@ -8479,10 +8479,9 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
                     subassemblies=getattr(graph, "subassemblies", None),
                     compat=sw2_compat,
                     pid_names=getattr(graph, "sw2urdf_pid_names", None),
-                    hidden=getattr(graph, "hidden", None),
-                    deep_worlds=getattr(graph, "deep_worlds", None),
                     part_coordinate_systems=getattr(
                         graph, "part_coordinate_systems", None),
+                    tree=InstanceTree(graph, pose_roots=False),
                 )
             if sw2cfg is not None:
                 sw2_route = "payload"

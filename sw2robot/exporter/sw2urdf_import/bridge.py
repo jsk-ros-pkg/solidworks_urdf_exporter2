@@ -18,6 +18,7 @@ from __future__ import annotations
 import numpy as np
 
 from ..instance_tree import InstanceTree
+from ..name_index import below, within
 from ._common import (
     _SCOPED_COORDSYS_RE,
     _component_translation,
@@ -35,9 +36,19 @@ from ._common import (
 def _payload_component_path(pid_value, pid_names=None):
     """The instance path a payload PID entry names (``"body-1/plate-2"``).
 
-    ``pid_names`` maps a stored PID name to the component SolidWorks
-    resolved it to at extract time (``"body-1/plate-2"``); without an entry
-    the name stored in the PID is used (``"body-1@robot/plate-2@body"``).
+    Parameters
+    ----------
+    pid_value : str
+        The name stored in the PID (``"body-1@robot/plate-2@body"``).
+    pid_names : mapping of str to str, optional
+        Stored PID name -> the component SolidWorks resolved it to at
+        extract time (``"body-1/plate-2"``).  Without an entry the name
+        stored in the PID is used, each segment cut at its ``@``.
+
+    Returns
+    -------
+    str
+        The full nested instance path; ``""`` when a segment is empty.
     """
     text = str(pid_value or "").strip()
     resolved = (pid_names or {}).get(text)
@@ -50,20 +61,72 @@ def _payload_component_path(pid_value, pid_names=None):
     return "/".join(seg.strip() for seg in parts)
 
 
-def _nested_components(components, subassemblies, deep_worlds, hidden):
-    """Index each instance by the path and pose used during expansion."""
-    tree = InstanceTree({"components": components, "subassemblies": subassemblies,
-                         "deep_worlds": deep_worlds, "hidden": hidden},
-                        pose_roots=False)
+def _nested_components(tree):
+    """Every instance a payload link can bind to, by full nested path.
+
+    Parameters
+    ----------
+    tree : InstanceTree
+        The graph's instance tree, top-level components posed by their
+        record's ``world`` (``pose_roots=False``), as the expansion poses
+        them.
+
+    Returns
+    -------
+    dict
+        Path -> the record of a top-level component (hidden ones included,
+        as the top-level route always took them), or a ``name`` /
+        ``part_path`` / ``world`` dict for a visible nested instance, its
+        ``world`` the one the expansion gives it.
+    """
     return {node.path: node.record if node.parent is None else
             {"name": node.path, "part_path": node.part_path,
              "world": node.world.ravel().tolist()}
             for node in tree if node.parent is None or not node.effective_hidden}
 
 
-def _within(name, owner):
-    """True when instance path ``name`` is ``owner`` or lies inside it."""
-    return name == owner or name.startswith(owner + "/")
+def _deepest_node(tree, path):
+    """The deepest node of ``tree`` on instance path ``path``.
+
+    Parameters
+    ----------
+    tree : InstanceTree
+        The instance tree.
+    path : str
+        A full nested instance path.
+
+    Returns
+    -------
+    InstanceNode or None
+        The node of the longest prefix of ``path`` the tree has; None when
+        not even its first segment names a top-level component.
+    """
+    level, node = tree.roots, None
+    for name in path.split("/"):
+        step = next((n for n in level if n.name == name), None)
+        if step is None:
+            break
+        node, level = step, step.children
+    return node
+
+
+def _ancestors(node):
+    """The instances above ``node``, nearest first.
+
+    Parameters
+    ----------
+    node : InstanceNode
+        A node of an instance tree.
+
+    Returns
+    -------
+    list of InstanceNode
+    """
+    out = []
+    while node.parent is not None:
+        node = node.parent
+        out.append(node)
+    return out
 
 
 def _payload_float(value):
@@ -160,9 +223,8 @@ def reconstruct_sw2urdf_config_from_payload(payload, components,
                                             subassemblies=None,
                                             compat=False,
                                             pid_names=None,
-                                            deep_worlds=None,
                                             part_coordinate_systems=None,
-                                            hidden=None):
+                                            tree=None):
     """Reconstruct SW2URDF mapping from parsed SW2URDF payload data.
 
     Parameters
@@ -194,18 +256,20 @@ def reconstruct_sw2urdf_config_from_payload(payload, components,
         ``GraphState.sw2urdf_pid_names``: the component each stored PID
         name resolves to now.  A component renamed or replaced after the
         configuration was saved is matched through it.
-    hidden : sequence, optional
-        Hidden instance paths omitted during expansion.
-    deep_worlds : mapping, optional
-        ``GraphState.deep_worlds``: as-posed worlds of nested instances.
     part_coordinate_systems : mapping, optional
         ``GraphState.part_coordinate_systems``: coordinate systems drawn in
         each part document, by part path.
+    tree : InstanceTree, optional
+        The graph's instance tree, built with ``pose_roots=False`` (its
+        hidden paths and as-posed ``deep_worlds`` included).  Without it the
+        tree is built from ``components`` and ``subassemblies`` alone: no
+        instance is hidden and nested poses are composed.
 
     A link naming a component inside a sub-assembly is keyed by its instance
     path (``"module-1/rotor-1"``); the caller expands the sub-assemblies on
-    that path.  A path whose sub-assembly structure the graph does not carry
-    binds to the deepest component it does carry.
+    that path.  A path to a hidden instance, or into a sub-assembly whose
+    parts the graph does not carry, binds to the deepest visible instance
+    above it, with a warning.
 
     Returns
     -------
@@ -223,22 +287,52 @@ def reconstruct_sw2urdf_config_from_payload(payload, components,
         _warn("payload step 1 failed: payload must contain dict root and list links")
         return None
 
-    component_by_name = _nested_components(components, subassemblies,
-                                           deep_worlds, hidden)
-
-    known_parents = {path.rsplit("/", 1)[0] for path in component_by_name
-                     if "/" in path}
+    if tree is None:
+        tree = InstanceTree({"components": components or [],
+                             "subassemblies": subassemblies or {}},
+                            pose_roots=False)
+    component_by_name = _nested_components(tree)
+    rebound = set()
 
     def component_path(pid_value):
-        """The deepest known component on a PID's instance path."""
+        """The instance a PID entry binds to.
+
+        Parameters
+        ----------
+        pid_value : str
+            A payload PID entry.
+
+        Returns
+        -------
+        str
+            The instance path the entry names when the tree has it visible.
+            A hidden instance, or a path into a sub-assembly whose parts the
+            graph does not carry, binds to the deepest visible instance
+            above it, and a warning says so (once per path).  A path the
+            tree cannot place (no such top-level component, no such child
+            in an extracted sub-assembly) is returned unchanged, for the
+            caller to report as unresolved.
+        """
         path = _payload_component_path(pid_value, pid_names)
-        while path and path not in component_by_name and "/" in path:
-            parent = path.rsplit("/", 1)[0]
-            if parent in known_parents and path not in (hidden or ()):
-                # A recorded assembly with no such child is a broken reference.
-                return path
-            path = parent
-        return path
+        if not path or path in component_by_name:
+            return path
+        node = _deepest_node(tree, path)
+        if node is None or (node.path != path and node.subgraph is not None):
+            return path
+        if node.path == path or node.effective_hidden:
+            hidden = next(n for n in (node, *_ancestors(node)) if n.hidden)
+            why = f"{hidden.path!r} is hidden"
+        elif node.is_subassembly:
+            why = f"{node.path!r} has no extracted parts"
+        else:
+            why = f"{node.path!r} is not extracted as a sub-assembly"
+        while node.parent is not None and node.effective_hidden:
+            node = node.parent
+        if path not in rebound:
+            rebound.add(path)
+            _warn(f"payload step 1 warning: {path!r} cannot be a link of its "
+                  f"own ({why}); bound to {node.path!r}")
+        return node.path
 
     coord_by_name = {
         str(_field(coord, "name")): coord
@@ -267,7 +361,7 @@ def reconstruct_sw2urdf_config_from_payload(payload, components,
         matches = [name for name in candidates if name in component_by_name]
         # Naming a whole instance already includes its descendants.
         matches = [name for name in matches
-                   if not any(name.startswith(other + "/") for other in matches)]
+                   if not any(below(name, other) for other in matches)]
         if not matches:
             _warn("payload step 1 failed: link "
                   f"{payload_link_name!r} resolved to zero components "
@@ -430,11 +524,24 @@ def reconstruct_sw2urdf_config_from_payload(payload, components,
                 claimed.update(members)
 
             def holder(pid):
+                """The claimed instance a PID entry overlaps, or None.
+
+                Parameters
+                ----------
+                pid : str
+                    A payload PID entry.
+
+                Returns
+                -------
+                str or None
+                    The first claimed instance (sorted) that holds the
+                    entry's instance or lies inside it.
+                """
                 name = component_path(pid)
                 if name not in component_by_name:
                     return None
                 return next((c for c in sorted(claimed)
-                             if _within(name, c) or _within(c, name)),
+                             if within(name, c) or within(c, name)),
                             None)
 
             taken = sorted({holder(p) for p in pids} - {None})
@@ -477,10 +584,8 @@ def reconstruct_sw2urdf_config_from_payload(payload, components,
             usage.setdefault(member, set()).add(owner or comp)
     # a link holding a sub-assembly whole also holds every part inside it
     for comp in list(usage):
-        for i in range(1, comp.count("/") + 1):
-            owner = comp.rsplit("/", i)[0]
-            if owner in usage:
-                usage[comp] = usage[comp] | usage[owner]
+        for owner in [o for o in usage if below(comp, o)]:
+            usage[comp] = usage[comp] | usage[owner]
     shared = {c: sorted(ls) for c, ls in usage.items() if len(ls) > 1}
     if shared:
         _warn("payload step 1 failed: components shared between links "
