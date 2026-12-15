@@ -454,3 +454,48 @@ def test_a_stale_entry_keeps_the_configured_tree_under_require(capsys):
                                                         "revolute")
     assert "drops unresolved component references" in capsys.readouterr().out
 
+
+def _loose_screws(graph):
+    """Unground the module's screws and mate screw-1 rigidly to the base.
+
+    Mate inference alone then welds screw-1 to the base, across the rotor's
+    joint, though it belongs to the module the rotor turns.
+    """
+    graph.subassemblies[MODULE].ground = ["rotor-1"]
+    graph.edges.append(_edge(
+        "base-1", "module-1",
+        _geos(["base-1", "module-1/screw-1"],
+              conc([0.01, 0.0, 0.12], Z), conc([0.03, 0.0, 0.12], Z)),
+        [0.01, 0.0, 0.12], Z))
+    return graph
+
+
+def test_exposed_siblings_ride_the_link_that_holds_their_module(capsys):
+    model = build_model(_loose_screws(_graph(_rotor_only())),
+                        config={"sw2urdf_config": "require"})
+    link_of = {c.name: c.link_name for c in model.components}
+    parent = {j.child: (j.parent, j.jtype) for j in model.joints}
+    for screw in ("module-1/screw-1", "module-1/screw-2"):
+        assert parent[link_of[screw]] == ("rotor", "fixed")
+    out = capsys.readouterr().out
+    assert "no SW2URDF link lists" in out
+    assert "'module-1/screw-1' -> 'rotor'" in out
+
+
+def test_exposed_siblings_ride_a_rigid_cluster_of_links():
+    # the rotor and a fixed accessory link both hold parts of the module:
+    # they move as one, so the unlisted screw rides the first of them
+    xml = _link("base_link", ["base-1@assembly"], children=[
+        _link("rotor", ["module-1@assembly/rotor-1@rotor_module"],
+              joint=("rotor_joint", "revolute", "rotor_axis",
+                     "rotor_frame <module-1>"),
+              children=[_link("screw_02",
+                              ["module-1@assembly/screw-2@rotor_module"],
+                              joint=("screw_02_joint", "fixed", None,
+                                     None))])])
+    model = build_model(_loose_screws(_graph(xml)),
+                        config={"sw2urdf_config": "require"})
+    link_of = {c.name: c.link_name for c in model.components}
+    parent = {j.child: (j.parent, j.jtype) for j in model.joints}
+    assert parent[link_of["module-1/screw-1"]] == ("rotor", "fixed")
+
