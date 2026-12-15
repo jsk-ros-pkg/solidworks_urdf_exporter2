@@ -54,6 +54,12 @@ function highlightPreviewTreeRow(row, on) {
   }
 }
 
+// keyboard step of a joint slider in native units: 0.5 mm for a prismatic
+// joint, 0.01 rad otherwise
+function nativeSliderStep(um) {
+  return um.pris ? 0.0005 : 0.01;
+}
+
 function collapsedPreviewSlidersHtml(plan) {
   if (treeState.robotViewMode !== 'collapsed_preview') { return null; }
   const seen = new Set();
@@ -93,7 +99,7 @@ function collapsedPreviewSlidersHtml(plan) {
     const label = row.child || jointLinkOf(joint, 'child') || joint.name;
     const source = row.source_joint || '';
     const previewName = joint.name;
-    const nativeStep = um.pris ? 0.0005 : 0.01;
+    const nativeStep = nativeSliderStep(um);
     item.innerHTML =
       `<div class="row1">` +
       `<span class="caret">·</span>` +
@@ -372,7 +378,7 @@ export function buildJointRows(robot) {
       // mark (0, ±45, ±90 …) stick to that exact round value.  For a finer value
       // inside the snap zone, use the in-viewer panel's number field.
       const snapTol = um.pris ? 2 : 8;            // display units (mm / °)
-      wireJointSliderKeys(slider, 0.01, v => previewJoint(j.name, v));
+      wireJointSliderKeys(slider, nativeSliderStep(um), v => previewJoint(j.name, v));
       slider.addEventListener('input', () => {
         const v = slider.valueAsNumber;
         if (v === lo || v === hi) { previewJoint(j.name, v); return; }

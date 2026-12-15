@@ -121,6 +121,10 @@ try {
     check(label + ' panel readout', actual.panelText, '0.0');
   }
 
+  // The tree row nudges a prismatic joint by 0.5 mm, like the collapsed preview.
+  await key(tree, 'ArrowLeft');
+  check('tree arrow nudge from zero', (await state(name)).position, -0.0005);
+
   await page.click('#playmode');
   await page.evaluate(async name => {
     const {playRows} = await import('./joint-rows.js');
