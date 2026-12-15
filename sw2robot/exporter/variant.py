@@ -858,6 +858,64 @@ def subassembly_member_links(model, name):
             and getattr(c, "mirrored_from", None) is None]
 
 
+def _folds_opened(row):
+    """Whether the variant folds the riders of a sub-assembly it opened.
+
+    An instance opened for an SW2URDF link inside it (``held_part_inside``)
+    is expanded whatever its mode.  Its parts no SW2URDF link lists ride
+    the links on fixed rows; the variant folds them into those links when
+    its mode would have kept the instance whole: ``no_expand``, or
+    ``auto`` with nothing moving inside it.
+    """
+    if row["reason"] != _ROW_REASONS[representation.HELD_PART_INSIDE]:
+        return False
+    if row["mode"] == representation.MODE_NO_EXPAND:
+        return True
+    return row["mode"] == representation.MODE_AUTO and not row["movable"]
+
+
+def _opened_riders(model, name):
+    """The links of sub-assembly ``name`` that ride an SW2URDF link.
+
+    Parameters
+    ----------
+    model : RobotModel
+        The expanded model.
+    name : str
+        A sub-assembly instance opened for an SW2URDF link inside it.
+
+    Returns
+    -------
+    dict
+        Link -> the SW2URDF link it rides: a link of a part no SW2URDF link
+        holds, joined to a link inside ``name`` that one holds by fixed
+        joints through such parts alone.
+    """
+    hold = [str(path).lower() for path in model.sw2urdf_hold]
+    members = set(subassembly_member_links(model, name))
+    comp_by_link = {c.link_name: c for c in model.components}
+    parent_joint = {j.child: j for j in model.joints}
+
+    def held(link):
+        path = comp_by_link[link].name.lower()
+        return any(within(path, h) for h in hold)
+
+    out = {}
+    for m in sorted(members):
+        if held(m):
+            continue
+        link = m
+        while True:
+            j = parent_joint.get(link)
+            if j is None or j.jtype in MOVABLE or j.parent not in members:
+                break
+            if held(j.parent):
+                out[m] = j.parent
+                break
+            link = j.parent
+    return out
+
+
 def normal_link_parts(expanded, normal, link):
     """The components of ``expanded`` that the normal build's ``link`` is.
 
@@ -1069,6 +1127,16 @@ def plan_variant(model, graph, spec, config=None, normal_model=None):
     for link in links:
         if group_of[link] == link:
             groups[link] = {"subassembly": None, "members": [link]}
+    for row in rows:
+        if not _folds_opened(row):
+            continue
+        riding = _opened_riders(model, row["name"])
+        for m, carrier in riding.items():
+            if group_of[m] != m or group_of[carrier] != carrier:
+                continue
+            del groups[m]
+            group_of[m] = carrier
+            groups[carrier]["members"].append(m)
     plan = VariantPlan(spec=spec, base_link=group_of[model.base_link],
                        group_of=group_of, groups=groups, rows=rows)
     for name in unknown_subassemblies(graph, spec):
