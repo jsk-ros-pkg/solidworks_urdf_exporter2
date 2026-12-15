@@ -5,7 +5,7 @@ import { buildGrid, fitView } from './batch-look.js';
 import { clearBoxSelection } from './box-select.js';
 import { setView } from './camera-reroot.js';
 import {
-  apply3dxmlVisualColors, hideLoadbar, meshStats, refreshCompMeta, showLoadbar,
+  applyGroupVisualColors, hideLoadbar, meshStats, refreshCompMeta, showLoadbar,
 } from './capture-progress.js';
 import {
   alignBtn, jointsEl, mimicBar, portBtn, tfBtn, viewer,
@@ -79,7 +79,7 @@ function removeLoadCover() {
 }
 
 viewer.addEventListener('geometry-loaded', () => {
-  apply3dxmlVisualColors(viewer.robot);
+  applyGroupVisualColors(viewer.robot);
   hideLoadbar();
   document.getElementById('loadbackdrop').style.display = 'none';  // new model in
   log(t('mesh.allLoaded'), 'ok');

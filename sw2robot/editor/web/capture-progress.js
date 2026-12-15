@@ -343,16 +343,24 @@ function _unmetal(gltf) {
 }
 
 // urdf-loader assigns the visual material only when the mesh callback returns
-// a single Mesh. Apply explicit URDF colours to the 3DXML group's child meshes
-// after loading, leaving the cached glTF and its embedded materials intact.
-export function apply3dxmlVisualColors(robot) {
+// a single Mesh, so a mesh that loads as a Group (3DXML, glTF, COLLADA) keeps
+// its embedded look.  Apply the explicit URDF colour to such a visual's child
+// meshes after loading, leaving the cached object and its materials intact.
+// The materials made here belong to one robot: the previous robot's are
+// disposed when the next robot's are applied (three.js uploads a disposed
+// material again should the reload cover still draw it for a frame).
+let groupVisualMaterials = [];
+
+export function applyGroupVisualColors(robot) {
+  const made = [];
   robot?.traverse(visual => {
     if (!visual.isURDFVisual) return;
     const node = visual.urdfNode;
-    const file = node?.querySelector(':scope > geometry > mesh')?.getAttribute('filename');
-    if (!/\.3dxml(?:[?#]|$)/i.test(file ?? '')) return;
-    const local = node.querySelector(':scope > material');
+    const local = node?.querySelector(':scope > material');
     if (!local) return;
+    // urdf-loader adds the loaded object as the visual's only child
+    const loaded = visual.children[0];
+    if (!loaded || loaded.isMesh) return;
     const name = local.getAttribute('name');
     const named = name && Array.from(node.closest('robot').children)
       .findLast(child => child.localName === 'material' && child.getAttribute('name') === name);
@@ -362,20 +370,26 @@ export function apply3dxmlVisualColors(robot) {
 
     const [r, g, b, opacity] = rgba;
     const color = new THREE.Color().setRGB(r, g, b);
-    visual.traverse(child => {
+    loaded.traverse(child => {
       if (!child.isMesh) return;
-      const override = source => new THREE.MeshLambertMaterial({
-        color,
-        opacity,
-        transparent: opacity < 1,
-        depthWrite: opacity >= 1,
-        side: source.side,
-        flatShading: source.flatShading,
-      });
+      const override = source => {
+        const material = new THREE.MeshLambertMaterial({
+          color,
+          opacity,
+          transparent: opacity < 1,
+          depthWrite: opacity >= 1,
+          side: source.side,
+          flatShading: source.flatShading,
+        });
+        made.push(material);
+        return material;
+      };
       child.material = Array.isArray(child.material)
         ? child.material.map(override) : override(child.material);
     });
   });
+  for (const material of groupVisualMaterials) material.dispose();
+  groupVisualMaterials = made;
 }
 
 // NOTE: the element property is loadMeshFunc (NOT the loader's loadMeshCb)
