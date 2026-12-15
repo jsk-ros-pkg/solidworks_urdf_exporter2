@@ -455,6 +455,10 @@ def classify_edge_auto(rec):
     return mate_relation(rec).joint
 
 
+# The note of the joint the build gives a pair it welds as a fastener.
+_FASTENER_WELDED = "fastener welded fixed"
+
+
 def _auto_joint(rec):
     """(jtype, axis, note) the build infers for one edge record."""
     if rec.get("force_fixed"):
@@ -472,7 +476,7 @@ def _auto_joint(rec):
         return "revolute", ra["axis"], \
             f"reference axis {ra['name']!r} drawn in CAD"
     if rec.get("fastener"):
-        return "fixed", None, "fastener welded fixed"
+        return "fixed", None, _FASTENER_WELDED
     mates = rec.get("mates")
     if mates:
         try:
@@ -676,6 +680,15 @@ class MateRelation:
     def movable(self):
         """Whether the inferred joint moves."""
         return self.joint[0] in _MOVING
+
+    @property
+    def welded_fastener(self):
+        """Whether the build welds the pair as a fastener.
+
+        False when a declared or limit-mate joint, a CAD reference axis or
+        ``force_fixed`` decides the pair, even across a fastener.
+        """
+        return self.joint[2] == _FASTENER_WELDED
 
     @cached_property
     def basis(self):

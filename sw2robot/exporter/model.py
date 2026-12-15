@@ -2981,7 +2981,12 @@ _LOCK_PROBE_STILL = 1e-7
 _LOCK_PROBE_RESIDUAL = 1e-10
 _LOCK_PROBE_ITERS = 30
 # More first-order motions than this and the probe is not run (cost bound).
+# Motions of welded fasteners alone (a screw spinning in its hole) are not
+# counted.
 _LOCK_PROBE_MAX_MODES = 48
+# A first-order motion whose share outside the welded fasteners is below this
+# (of a unit motion) moves only welded fasteners.
+_LOCK_PROBE_WELDED_ONLY = 1e-6
 # Random combinations of the motions stepped along besides each motion alone,
 # so a pair moved only by a cross term of two motions is still seen.
 _LOCK_PROBE_MIXES = 4
@@ -3042,7 +3047,7 @@ def _lock_probe_apply(rots, trans, step):
         trans[i] = rot @ trans[i] + step[6 * i + 3:6 * i + 6]
 
 
-def _lock_moves_beyond_first_order(n, cons, pairs):
+def _lock_moves_beyond_first_order(n, cons, pairs, welded=frozenset()):
     """Tell a pair locked by the assembly from one that only stops at the
     saved pose.
 
@@ -3053,6 +3058,10 @@ def _lock_moves_beyond_first_order(n, cons, pairs):
     the assembly (and a few mixes of them), restore the mates by
     Gauss-Newton, and measure how far each pair moved relative to itself.
 
+    A motion of the ``welded`` parts alone (a screw spinning in its hole) is
+    neither counted nor stepped along: the build welds those parts, so it
+    cannot move a pair.  The re-solve still restores every mate.
+
     Parameters
     ----------
     n : int
@@ -3062,6 +3071,8 @@ def _lock_moves_beyond_first_order(n, cons, pairs):
         system (see :func:`_mate_constraints`), the form's first part ``ia``.
     pairs : dict
         ``key -> (ia, ib)`` for the pairs to judge.
+    welded : set of int
+        Parts the build welds as fasteners on every mate pair.
 
     Returns
     -------
@@ -3120,6 +3131,15 @@ def _lock_moves_beyond_first_order(n, cons, pairs):
         modes = u_in[:, s_in > 1e-6]
     else:
         modes = np.zeros((6 * m, 0))
+    # keep the motions orthogonal to those of the welded parts alone
+    own = [r for i in keep if i not in welded
+           for r in range(6 * sub[i], 6 * sub[i] + 6)]
+    if not own:
+        modes = modes[:, :0]
+    elif modes.shape[1] and len(own) < 6 * m:
+        _, s_own, vt_own = np.linalg.svd(modes[own], full_matrices=True)
+        s_own = np.concatenate([s_own, np.zeros(modes.shape[1] - len(s_own))])
+        modes = modes @ vt_own.T[:, s_own > _LOCK_PROBE_WELDED_ONLY]
     k = modes.shape[1]
     if k == 0:
         return dict.fromkeys(pairs, (False, ""))
@@ -3197,6 +3217,14 @@ def _demote_globally_locked(comps, adjacency, edge):
         return
     idx = {n: i for i, n in enumerate(names)}
     path_of = {c.name: c.part_path for c in comps}
+    # parts the build welds as fasteners on every pair they are mated in:
+    # their own motions (a screw spinning in its hole) cannot move a pair
+    mated, held = set(), set()
+    for key, rec in adjacency.items():
+        mated |= key
+        if not mate_relation(rec).welded_fastener:
+            held |= key
+    welded = mated - held
     rows = []
     cons = []                                # finite forms of the rows
     for key, rec in adjacency.items():
@@ -3273,8 +3301,10 @@ def _demote_globally_locked(comps, adjacency, edge):
     # closed loop has no first-order motion either, yet moves on both sides
     # of it.  Only a pair that a finite step of the assembly leaves still is
     # locked.
-    verdict = _lock_moves_beyond_first_order(len(names), cons, candidates) \
-        if candidates else {}
+    judged = {i for pair in candidates.values() for i in pair}
+    welded_idx = {idx[n] for n in welded if n in idx} - judged
+    verdict = _lock_moves_beyond_first_order(
+        len(names), cons, candidates, welded_idx) if candidates else {}
     stationary = 0
     for key in candidates:
         moves, why = verdict[key]

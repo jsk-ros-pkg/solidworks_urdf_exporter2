@@ -153,3 +153,25 @@ def test_hinges_locked_at_every_pose_stay_fixed(deg):
     rest = sorted(t for n, t in types.items() if "brace" not in n)
     assert rest == ["revolute"] * 3
     assert len(_mimics(model)) == 2
+
+
+@pytest.mark.parametrize("screws", [48, 60])
+def test_welded_screws_leave_the_stationary_four_bar_movable(screws):
+    # each screw (concentric + head face) spins in its hole as far as the
+    # mates go, but the build welds it: those spins must not use up the
+    # motions the probe steps along, or a real hinge is fixed
+    def bolted(a, c, comps, edges):
+        for i in range(screws):
+            p = np.array([0.01 * (i % 12), -0.05 - 0.01 * (i // 12), 0.0])
+            comps.append(_comp(f"M3x8-{i + 1}", p))
+            edges.append(_pin("base-1", f"M3x8-{i + 1}", p))
+    plain = build_model(four_bar(0))
+    model = build_model(four_bar(0, extra=bolted))
+    types = _types(model)
+    screw = {n: t for n, t in types.items() if "m3x8" in n.lower()}
+    assert len(screw) == screws and set(screw.values()) == {"fixed"}
+    assert {n: t for n, t in types.items() if n not in screw} \
+        == _types(plain)
+    assert _mimics(model) == _mimics(plain)
+    assert _closure_pairs(model) == _closure_pairs(plain)
+    assert not _locked(model)
