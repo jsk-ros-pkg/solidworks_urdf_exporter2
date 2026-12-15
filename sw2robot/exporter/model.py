@@ -1829,8 +1829,11 @@ def coordinate_system_ports(graph, comps, joints, anchors, base,
                 + f" (it has {known}) -- fix the name in the joint config")
 
     # a frame name repeated across instances (or documents) is disambiguated by
-    # its link, so every dummy_link keeps a name that says where it sits
-    out.sort(key=lambda r: (r[0], r[1]))
+    # its link, so every dummy_link keeps a name that says where it sits.
+    # Frames sharing a link and a name are numbered by the instance that owns
+    # each, then by pose, never by the order the frames were collected in.
+    out.sort(key=lambda r: (r[0], r[1], r[4],
+                            tuple(round(float(v), 9) for v in (*r[2], *r[3]))))
     counts = {}
     for _link, name, _xyz, _rpy, _owner in out:
         counts[name] = counts.get(name, 0) + 1

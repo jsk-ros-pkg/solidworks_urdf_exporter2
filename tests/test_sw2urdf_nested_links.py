@@ -620,3 +620,16 @@ def test_a_part_shared_by_links_moving_apart_rides_its_rigid_mate():
     link_of = {c.name: c.link_name for c in model.components}
     parent = {j.child: (j.parent, j.jtype) for j in model.joints}
     assert parent[link_of["module-1/screw-1"]] == ("rotor", "fixed")
+
+
+def test_repeated_frame_suffixes_do_not_depend_on_the_input_order():
+    def names(reverse):
+        graph = _framed_screws(_graph(_rotor_only()), "support_ce")
+        comps = graph.subassemblies[MODULE].components
+        if reverse:
+            comps[1:] = comps[:0:-1]
+        model = build_model(graph, config={"sw2urdf_config": "require"})
+        return {p.cad_frame[0]: p.name for p in model.ports if p.cad_frame}
+
+    assert names(False) == names(True)
+    assert names(False)["module-1/screw-1"] == "rotor_support_ce"
