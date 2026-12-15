@@ -622,14 +622,31 @@ def test_a_part_shared_by_links_moving_apart_rides_its_rigid_mate():
     assert parent[link_of["module-1/screw-1"]] == ("rotor", "fixed")
 
 
-def test_repeated_frame_suffixes_do_not_depend_on_the_input_order():
-    def names(reverse):
-        graph = _framed_screws(_graph(_rotor_only()), "support_ce")
-        comps = graph.subassemblies[MODULE].components
-        if reverse:
-            comps[1:] = comps[:0:-1]
-        model = build_model(graph, config={"sw2urdf_config": "require"})
-        return {p.cad_frame[0]: p.name for p in model.ports if p.cad_frame}
+def _frame_names(xml, reverse, mode):
+    graph = _framed_screws(_graph(xml), "support_ce")
+    comps = graph.subassemblies[MODULE].components
+    if reverse:
+        comps[1:] = comps[:0:-1]
+    model = build_model(graph, config={"sw2urdf_config": mode})
+    return {p.cad_frame[0]: p.name for p in model.ports
+            if p.cad_frame and p.cad_frame[0].startswith("module-1/screw")}
 
-    assert names(False) == names(True)
-    assert names(False)["module-1/screw-1"] == "rotor_support_ce"
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_repeated_frames_are_numbered_in_graph_order_without_sw2urdf(reverse):
+    # the module is kept whole: both frames hang off its link, the first
+    # screw in the graph's component order keeping the unnumbered name
+    first, second = (("module-1/screw-2", "module-1/screw-1") if reverse
+                     else ("module-1/screw-1", "module-1/screw-2"))
+    assert _frame_names("", reverse, "off") == {
+        first: "module_1_support_ce", second: "module_1_support_ce_2"}
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_repeated_frames_of_exposed_parts_are_numbered_in_graph_order(reverse):
+    # carried onto the rotor, the frames keep the order the graph gives
+    # their parts, as when the module was kept whole on that link
+    first, second = (("module-1/screw-2", "module-1/screw-1") if reverse
+                     else ("module-1/screw-1", "module-1/screw-2"))
+    assert _frame_names(_rotor_only(), reverse, "require") == {
+        first: "rotor_support_ce", second: "rotor_support_ce_2"}

@@ -1830,10 +1830,12 @@ def coordinate_system_ports(graph, comps, joints, anchors, base,
 
     # a frame name repeated across instances (or documents) is disambiguated by
     # its link, so every dummy_link keeps a name that says where it sits.
-    # Frames sharing a link and a name are numbered by the instance that owns
-    # each, then by pose, never by the order the frames were collected in.
-    out.sort(key=lambda r: (r[0], r[1], r[4],
-                            tuple(round(float(v), 9) for v in (*r[2], *r[3]))))
+    # Frames sharing a link and a name are numbered in the order they were
+    # collected above -- by part document, then the graph's component order
+    # -- which ``carried`` leaves alone: it moves a frame to another link,
+    # never ahead of or behind another frame.
+    order = {id(row): i for i, row in enumerate(out)}
+    out.sort(key=lambda r: (r[0], r[1], order[id(r)]))
     counts = {}
     for _link, name, _xyz, _rpy, _owner in out:
         counts[name] = counts.get(name, 0) + 1
