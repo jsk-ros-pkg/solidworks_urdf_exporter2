@@ -361,8 +361,7 @@ def test_incomplete_payload_is_reported(payload, capsys):
     assert "payload step 1 failed" in capsys.readouterr().out
 
 
-@pytest.mark.parametrize("path", ["absent-1/rotor-1", "module-1/missing-1",
-                                  "module-1//rotor-1"])
+@pytest.mark.parametrize("path", ["absent-1/rotor-1", "module-1//rotor-1"])
 def test_broken_nested_reference_does_not_claim_the_assembly(path, capsys):
     from sw2robot.exporter.sw2urdf_import import parse_sw2urdf_payload
 
@@ -405,11 +404,53 @@ def test_unusable_nested_joint_axis_is_reported(value, problem, capsys):
     assert problem in capsys.readouterr().out
 
 
-def test_one_missing_member_cannot_silently_shrink_a_nested_link(capsys):
+def test_a_stale_member_is_dropped_and_the_link_kept(capsys):
+    # a part renamed or replaced after the configuration was saved leaves
+    # its PID entry behind: the link keeps the entries that still resolve
     from sw2robot.exporter.sw2urdf_import import parse_sw2urdf_payload
 
     xml = _fixed_tree(("pair", ["module-1/missing-1", "module-1/rotor-1"]))
-    assert _mapping(_graph(xml), parse_sw2urdf_payload(xml)) is None
+    mapping = _mapping(_graph(xml), parse_sw2urdf_payload(xml))
+    assert mapping is not None
+    assert mapping["links"]["module-1/rotor-1"]["link_name"] == "pair"
+    assert mapping["links"]["module-1/rotor-1"]["extra_components"] == []
     message = capsys.readouterr().out
-    assert "unresolved component references" in message
+    assert "drops unresolved component references" in message
     assert "module-1/missing-1" in message
+
+
+def test_a_stale_top_level_member_is_dropped_and_the_link_kept(capsys):
+    from sw2robot.exporter.sw2urdf_import import parse_sw2urdf_payload
+
+    xml = _fixed_tree(("pair", ["absent-1", "blocks-1"]))
+    mapping = _mapping(_graph(xml), parse_sw2urdf_payload(xml))
+    assert mapping is not None
+    assert mapping["links"]["blocks-1"]["link_name"] == "pair"
+    message = capsys.readouterr().out
+    assert "drops unresolved component references" in message
+    assert "absent-1" in message
+
+
+def test_a_lone_stale_nested_entry_binds_to_its_ancestor(capsys):
+    from sw2robot.exporter.sw2urdf_import import parse_sw2urdf_payload
+
+    xml = _fixed_tree(("part", ["module-1/missing-1"]))
+    mapping = _mapping(_graph(xml), parse_sw2urdf_payload(xml))
+    assert mapping is not None
+    assert mapping["links"]["module-1"]["link_name"] == "part"
+    message = capsys.readouterr().out
+    assert "'module-1/missing-1'" in message
+    assert "bound to its nearest existing ancestor 'module-1'" in message
+
+
+def test_a_stale_entry_keeps_the_configured_tree_under_require(capsys):
+    stale = "module-1@assembly/rotor-9@rotor_module"
+    xml = _payload().replace(
+        _pids("module-1@assembly/rotor-1@rotor_module"),
+        _pids("module-1@assembly/rotor-1@rotor_module", stale))
+    model = build_model(_graph(xml), config={"sw2urdf_config": "require"})
+    joint = next(j for j in model.joints if j.name == "rotor_joint")
+    assert (joint.parent, joint.child, joint.jtype) == ("base_link", "rotor",
+                                                        "revolute")
+    assert "drops unresolved component references" in capsys.readouterr().out
+

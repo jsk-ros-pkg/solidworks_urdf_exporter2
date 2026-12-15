@@ -6,7 +6,9 @@ a part inside a sub-assembly binds to that part, and the build expands the
 sub-assemblies on its path -- each joint to
 the named RefAxis / CoordSys features, and mirrors limits when the axis sign
 is normalised.  Everything it cannot resolve is reported and refused rather
-than guessed.
+than guessed -- except a stale component entry of a link (an instance renamed
+or replaced since the configuration was saved), which is reported and
+dropped as long as another entry of that link still resolves.
 
 A link with no component is a frame.  As a leaf it becomes a port; as the
 root, or with children, it becomes a frame-only link of the tree, keyed by
@@ -269,7 +271,9 @@ def reconstruct_sw2urdf_config_from_payload(payload, components,
     path (``"module-1/rotor-1"``); the caller expands the sub-assemblies on
     that path.  A path to a hidden instance, or into a sub-assembly whose
     parts the graph does not carry, binds to the deepest visible instance
-    above it, with a warning.
+    above it, with a warning.  A PID entry naming no instance at all is
+    dropped with a warning (see ``resolve_component``); a link fails only
+    when none of its entries resolves.
 
     Returns
     -------
@@ -349,27 +353,62 @@ def reconstruct_sw2urdf_config_from_payload(payload, components,
         SW2URDF allows selecting SEVERAL loose components for one link; the
         MAIN one (SWMainComponentPID, mirrored as the first PID entry)
         anchors the joint tree and the rest ride along as rigid members.
+
+        An entry naming no instance of the assembly (a part renamed or
+        replaced after the configuration was saved, a top-level component
+        the graph does not carry) is dropped with a warning.  When no entry
+        of the link resolves, each stale nested entry binds to its nearest
+        existing ancestor instead, with a warning; the link fails only when
+        none has one.
+
+        Parameters
+        ----------
+        payload_link_name : str
+            The link's name, for the messages.
+        pid_values : sequence of str
+            The link's PID entries.
+        main_pid : str, optional
+            The entry of its main component.
+
+        Returns
+        -------
+        tuple
+            ``(main, members)``: the main component's path and the paths of
+            the other components; ``(None, [])`` when nothing resolves.
         """
         candidates = []
         unresolved = []
         for pid_value in pid_values or []:
             name = component_path(pid_value)
             if name not in component_by_name:
-                unresolved.append(pid_value)
-            if name and name not in candidates:
+                unresolved.append((pid_value, name))
+            elif name not in candidates:
                 candidates.append(name)
-        matches = [name for name in candidates if name in component_by_name]
+        if unresolved and candidates:
+            _warn(f"payload step 1 warning: link {payload_link_name!r} "
+                  "drops unresolved component references "
+                  f"{[pid for pid, _name in unresolved]!r} (no such instance "
+                  "in the assembly); its other components stay")
+        if not candidates:
+            for _pid, name in unresolved:
+                node = _deepest_node(tree, name) if name else None
+                while (node is not None and node.parent is not None
+                       and node.path not in component_by_name):
+                    node = node.parent
+                if node is None or node.path not in component_by_name:
+                    continue
+                _warn(f"payload step 1 warning: link {payload_link_name!r} "
+                      f"names {name!r}, which the assembly no longer has; "
+                      f"bound to its nearest existing ancestor {node.path!r}")
+                if node.path not in candidates:
+                    candidates.append(node.path)
         # Naming a whole instance already includes its descendants.
-        matches = [name for name in matches
-                   if not any(below(name, other) for other in matches)]
+        matches = [name for name in candidates
+                   if not any(below(name, other) for other in candidates)]
         if not matches:
             _warn("payload step 1 failed: link "
                   f"{payload_link_name!r} resolved to zero components "
-                  f"from PIDs {unresolved!r}")
-            return None, []
-        if unresolved:
-            _warn(f"payload step 1 failed: link {payload_link_name!r} "
-                  f"has unresolved component references {unresolved!r}")
+                  f"from PIDs {[pid for pid, _name in unresolved]!r}")
             return None, []
         main = None
         if main_pid:
@@ -547,6 +586,16 @@ def reconstruct_sw2urdf_config_from_payload(payload, components,
             taken = sorted({holder(p) for p in pids} - {None})
             if taken:
                 pids = [p for p in pids if holder(p) is None]
+                stale = [p for p in pids
+                         if component_path(p) not in component_by_name]
+                if stale and len(stale) == len(pids):
+                    # what is left names nothing: it cannot claim an
+                    # ancestor that the parts it overlaps already sit in
+                    _warn("payload step 1 warning: fixed link "
+                          f"{child_link_name!r} drops unresolved component "
+                          f"references {stale!r} (no such instance in the "
+                          "assembly)")
+                    pids = []
                 if not pids:
                     _warn("payload step 1 warning: fixed link "
                           f"{child_link_name!r} overlaps {taken!r}, "
