@@ -177,8 +177,8 @@ def unique_name(base, used, *, case_sensitive=True):
 # expose a clean "I am a fastener" flag here (these are an in-house purchased-
 # parts library, not SolidWorks Toolbox, and the threads are modelled geometry,
 # not cosmetic-thread features), so we key off the catalogue naming that the
-# library does carry.  EN + JP tokens; the size pattern (M3x6, FS-M3) is the
-# unambiguous fastener tell.
+# library does carry.  EN + JP + Chinese tokens; the size pattern (M3x6,
+# FS-M3) is the unambiguous fastener tell.
 # 'screw'/'pin' are bounded so they fire on the hardware noun but NOT on
 # compound part names that merely contain them -- NejiNeji's "screwlock" /
 # "ScrewRing" connectors and "Pinion" gears are structural, not fasteners.
@@ -193,6 +193,7 @@ _FASTENER_WORD = re.compile(
     r"(?<![a-z0-9])(?<![0-9][\s_-])pin(?![a-z])"
     r"(?![\s_-]*(?:header|connector|socket))|"
     r"[\s_-]stud\b|fastener|(?<![a-z])vida(?![a-z])|"   # vida = screw (TR)
+    r"螺[絲丝栓帽母釘钉]|[墊垫][片圈]|鉚釘|铆钉|"
     r"ねじ|ネジ|ビス|ボルト|ナット|ワッシャ|座金|止めねじ|皿ねじ|"
     r"(?<!\d)ピン(?!ヘッダ|ソケット|コネクタ))")
 # e.g. M3x6, M3X8, FS-M3, M4x10 -- a metric size designation, the strongest
@@ -256,7 +257,10 @@ _FASTENER_THREAD_TOKEN = re.compile(
 _MOTION_SCREW = re.compile(
     r"(?i)(?:lead|ball|feed|trapezoidal|acme)[\s_-]*screw|"
     r"screw[\s_-]*(?:rod|shaft|spindle)|"
-    r"送りねじ|送りネジ|ボールねじ|ボールネジ|台形ねじ|リードスクリュー")
+    r"送りねじ|送りネジ|ボールねじ|ボールネジ|台形ねじ|リードスクリュー|"
+    # Chinese: ball / trapezoidal screw, and the lead screw or screw rod
+    # (丝杠, 絲桿, 螺杆, 螺絲桿 ...) with the nut that rides it
+    r"(?:[滾滚]珠|梯形)螺[絲丝]|[絲丝][杠杆桿槓]|螺[桿杆]")
 
 
 def is_fastener_part(name, part_path, extra=None, keep=None):
