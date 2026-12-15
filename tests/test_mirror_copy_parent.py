@@ -239,3 +239,52 @@ def test_mirror_hosts_within_cad_noise_prefer_the_fixed_instance(
     for ordered_comps in (comps, comps[::-1]):
         parents, _ = _auto_parent_map(ordered_comps, adjacency, base)
         assert parents[copy.name] == fixed.name
+
+
+def _unit_copies(count):
+    """Patterned copies of one sub-assembly, all placed at one shared origin.
+
+    Every copy holds a ``Part1`` on a hinge to the base. Only the first copy
+    mates its ``Part3`` to its ``Part1``; the other copies' ``Part3`` carry no
+    mates, so each sits exactly as far from every copy's ``Part1``.
+
+    Parameters
+    ----------
+    count : int
+        Number of sub-assembly copies.
+
+    Returns
+    -------
+    tuple of (list of Component, dict, Component)
+        Components, mate adjacency and the base component.
+    """
+    base = _c("base", "base.SLDPRT", (0, 0, 0))
+    comps = [base]
+    adjacency = {}
+    for index in range(1, count + 1):
+        unit = f"rig-1/unit-{index}"
+        part1 = _c(f"{unit}/Part1-1", "part1.SLDPRT", (1, 0, 0))
+        part3 = _c(f"{unit}/Part3-1", "part3.SLDPRT", (1, 0, 0.5))
+        comps += [part1, part3]
+        adjacency[frozenset((base.name, part1.name))] = {
+            "types": ["CONCENTRIC"],
+            "axis": (np.array([1.0, 0.0, 0.0]), np.array([0.0, 0.0, 1.0])),
+            "mates": [],
+        }
+        if index == 1:
+            adjacency[frozenset((part1.name, part3.name))] = {
+                "types": ["LOCK"]}
+    return comps, adjacency, base
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_copies_sharing_an_origin_hang_each_part_from_its_own_copy(reverse):
+    comps, adjacency, base = _unit_copies(4)
+    if reverse:
+        comps = comps[::-1]
+    parents, _ = _auto_parent_map(comps, adjacency, base)
+
+    for name in parents:
+        if name.endswith("/Part3-1"):
+            unit = name.rsplit("/", 1)[0]
+            assert parents[name] == f"{unit}/Part1-1", (name, parents[name])

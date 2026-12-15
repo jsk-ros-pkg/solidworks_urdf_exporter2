@@ -75,6 +75,7 @@ from .name_index import (
     names_cad_part,
     names_expanded,
     rule_matches,
+    shared_instance_depth,
     unique_link,
     within,
 )
@@ -3403,8 +3404,8 @@ def _auto_parent_map(comps, adjacency, base):
                     out.add(par.part_path)
         return out
 
-    def host_key(name, rpos):
-        offset = by_name[name].world[:3, 3] - rpos
+    def host_key(name, root):
+        offset = by_name[name].world[:3, 3] - by_name[root].world[:3, 3]
         # A fixed edge can still ride a movable ancestor. Prefer a host
         # known to be fixed to the base when the geometry is tied.
         current = name
@@ -3415,10 +3416,14 @@ def _auto_parent_map(comps, adjacency, base):
                 break
             current = parent
         distance = float(np.sqrt(np.sum(offset ** 2)))
-        return (round(distance / _HOST_TIE_DISTANCE), name not in visited,
+        # Copies of one sub-assembly often share an origin, so a part sits
+        # exactly as far from the matching part of every copy. Keep it in
+        # its own copy: the deepest shared instance path wins a tie.
+        return (round(distance / _HOST_TIE_DISTANCE),
+                -shared_instance_depth(name, root), name not in visited,
                 current != base.name, name)
 
-    def _twin_host(root, rpos):
+    def _twin_host(root):
         """Mirror/copy rule for a mate-less part: SolidWorks 'Mirror Components'
         and pattern copies carry NO mates, so a mirrored part (e.g. the right
         gripper finger) reaches here with nothing to connect to and the plain
@@ -3433,7 +3438,7 @@ def _auto_parent_map(comps, adjacency, base):
         not reached yet) defer, so the rule never crosses sides."""
         parent_parts = _twin_parent_parts(root)
         host = min((c.name for c in comps if c.part_path in parent_parts),
-                   key=lambda name: host_key(name, rpos), default=None)
+                   key=lambda name: host_key(name, root), default=None)
         return host if host in visited else None
 
     def _depth(name):
@@ -3496,7 +3501,7 @@ def _auto_parent_map(comps, adjacency, base):
         # first lets a whole mirrored limb cascade in tree order -- shoulder
         # before elbow before wrist -- instead of a child being reached before
         # its parent and welding to whatever sits closest.
-        mirrorable = [(r, _twin_host(r, by_name[r].world[:3, 3])) for r in rem]
+        mirrorable = [(r, _twin_host(r)) for r in rem]
         mirrorable = [(r, h) for r, h in mirrorable if h is not None]
         if mirrorable:
             root, host = min(mirrorable, key=lambda rh: (dist2(rh[0]), rh[0]))
@@ -3516,8 +3521,7 @@ def _auto_parent_map(comps, adjacency, base):
                                            not by_name[r].sub_anchor,
                                            dist2(r), r))
             if _twin_depth(root) < (1 << 30):
-                rpos = by_name[root].world[:3, 3]
-                host = min(visited, key=lambda name: host_key(name, rpos))
+                host = min(visited, key=lambda name: host_key(name, root))
                 print(f"      note: '{root}' has no usable mates; anchoring "
                       f"its mirrored limb on the nearest component '{host}'")
             else:
