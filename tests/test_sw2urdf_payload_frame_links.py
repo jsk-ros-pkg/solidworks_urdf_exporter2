@@ -189,3 +189,50 @@ def test_zero_payload_mass_is_not_reported(capsys):
     parsed = parse_sw2urdf_payload(xml)
     assert parsed["root"]["inertial"] is None
     assert "not positive" not in capsys.readouterr().out
+
+
+def _zero_mass_inertial():
+    return '''<ChildElements>
+        <URDFElement i:type="Inertial">
+          <Attributes/>
+          <ChildElements>
+            <URDFElement i:type="Mass">
+              <Attributes>
+                <Attribute><AttributeType>value</AttributeType><Value>0</Value></Attribute>
+              </Attributes>
+            </URDFElement>
+          </ChildElements>
+        </URDFElement>
+      </ChildElements>'''
+
+
+def test_zero_payload_mass_on_a_part_link_is_reported(capsys):
+    """A 0 on a link with parts may mean the add-in never computed it."""
+    from sw2robot.exporter.sw2urdf_import import parse_sw2urdf_payload
+
+    xml = _payload(_link("base_link", "post-1@unit", _zero_mass_inertial()))
+    parsed = parse_sw2urdf_payload(xml)
+    assert parsed["root"]["inertial"] is None
+    assert "not positive" in capsys.readouterr().out
+
+
+def test_frame_link_without_coordinate_system_is_reported(capsys):
+    """A frame link with no CoordSys and no axis falls back with a warning."""
+    xml = _payload(_link(
+        "base_link", None, _joint("", "", "Origin_global"), [
+            _link("group_01", None, _joint("group_01_joint", "fixed", ""), [
+                _link("post_01", "post-1@unit",
+                      _joint("post_01_joint", "fixed", "post_frame")),
+                _link("slider_01", "slider-1@unit",
+                      _joint("slider_01_joint", "prismatic",
+                             "slider_frame", "slider_axis")),
+            ]),
+        ]))
+    model = _build(xml)
+    by_name = {j.name: j for j in model.joints}
+    # it still sits on its parent, as before
+    np.testing.assert_allclose(by_name["group_01_joint"].xyz, [0.0, 0.0, 0.0],
+                               atol=1e-9)
+    warnings = [line for line in capsys.readouterr().out.splitlines()
+                if "SW2URDF config warning" in line and "group_01" in line]
+    assert warnings, "frame link placed on its parent without a warning"

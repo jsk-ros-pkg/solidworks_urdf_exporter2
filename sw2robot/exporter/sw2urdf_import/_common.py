@@ -25,12 +25,34 @@ FRAME_LINK_PREFIX = "<frame>"
 
 
 def frame_link_key(link_name):
-    """Component-name key standing for the frame-only link ``link_name``."""
+    """Component-name key standing for the frame-only link ``link_name``.
+
+    Parameters
+    ----------
+    link_name : str
+        Name of a SW2URDF link that carries no component.
+
+    Returns
+    -------
+    str
+        ``link_name`` prefixed with :data:`FRAME_LINK_PREFIX`.
+    """
     return FRAME_LINK_PREFIX + str(link_name)
 
 
 def is_frame_link_key(name):
-    """True when ``name`` is a :func:`frame_link_key`."""
+    """Tell whether ``name`` is a :func:`frame_link_key`.
+
+    Parameters
+    ----------
+    name : str or None
+        A component-name key.
+
+    Returns
+    -------
+    bool
+        True when ``name`` starts with :data:`FRAME_LINK_PREFIX`.
+    """
     return str(name or "").startswith(FRAME_LINK_PREFIX)
 
 

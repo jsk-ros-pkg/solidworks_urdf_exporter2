@@ -309,7 +309,15 @@ def reconstruct_sw2urdf_config_from_payload(payload, components,
     ordered_links = []
 
     def frame_link(rec, link_name):
-        """Keep a component-less link: a port if a leaf, else a tree frame."""
+        """Keep a component-less link: a port if a leaf, else a tree frame.
+
+        Parameters
+        ----------
+        rec : dict
+            The payload link record.
+        link_name : str
+            The link's name.
+        """
         if link_name not in parent_names:
             frame_links.append(rec)
             return
@@ -494,6 +502,9 @@ def reconstruct_sw2urdf_config_from_payload(payload, components,
         if (child_component in frame_components and not coordsys_name
                 and axis_point is None and parent_component in links):
             # a frame link with nothing to place it sits on its parent
+            _warn("payload step 2 warning: "
+                  f"frame link {child_link_name!r} has no CoordSys and no "
+                  "axis point; falling back to its parent's origin")
             origin = np.array(links[parent_component]["origin"], float)
             origin_name = None
         else:

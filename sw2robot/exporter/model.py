@@ -6174,7 +6174,21 @@ def frame_link_component(name, link_name, world):
     """A link with no geometry and no mass: only a coordinate frame.
 
     Unlike a port it is a link of the tree, so it can be the root or have
-    children.  ``world`` is the frame's 4x4 pose in the assembly.
+    children.
+
+    Parameters
+    ----------
+    name : str
+        Component-name key of the frame.
+    link_name : str
+        URDF link name.
+    world : array_like
+        The frame's 4x4 pose in the assembly (16 values or a 4x4 array).
+
+    Returns
+    -------
+    Component
+        A ``frame_only`` component with no part, mass or degrees of freedom.
     """
     return Component(
         name=name, link_name=link_name, part_path=None,
@@ -6184,7 +6198,21 @@ def frame_link_component(name, link_name, world):
 
 
 def _sw2urdf_frame_components(sw2cfg, link_names):
-    """Frame-only components for the SW2URDF links that carry no component."""
+    """Frame-only components for the SW2URDF links that carry no component.
+
+    Parameters
+    ----------
+    sw2cfg : dict
+        The reconstructed SW2URDF mapping; its ``frame_components`` maps each
+        frame key to its link name and ``links`` holds each key's origin.
+    link_names : dict
+        Component-name key -> sanitised link name.
+
+    Returns
+    -------
+    list of Component
+        One frame-only component per component-less link, sorted by key.
+    """
     out = []
     for key in sorted(sw2cfg.get("frame_components") or {}):
         rec = sw2cfg["links"][key]
