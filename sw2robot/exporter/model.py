@@ -80,8 +80,15 @@ from .name_index import (
     unique_link,
     within,
 )
-from .representation import NO_LOADED_PARTS, RepresentationPolicy
+from .representation import (
+    NO_LOADED_PARTS,
+    RepresentationPolicy,
+    held_part_ancestors,
+    parts_exposed_by_hold,
+)
+from .rigid_groups import SW2URDF as SW2URDF_GROUP
 from .rigid_groups import (
+    RigidGroup,
     expanded_sw2urdf_group,
     fixed_rows,
     lumped_links,
@@ -1684,7 +1691,7 @@ def _link_depths(joints, base_link):
 
 
 def coordinate_system_ports(graph, comps, joints, anchors, base,
-                            mode="auto", consumed=()):
+                            mode="auto", consumed=(), carried=None):
     """Named CAD coordinate systems -> ``Port`` (frame-only ``dummy_link``).
 
     Three sources, each with an unambiguous owner:
@@ -1708,7 +1715,12 @@ def coordinate_system_ports(graph, comps, joints, anchors, base,
     list of coordinate-system names (a listed name the assembly has no frame
     of is reported, as a misspelt mode is).  ``consumed`` is that SW2URDF anchor-name
     set.  ``anchors`` maps component name -> the 4x4 frame its URDF origins are
-    expressed in (see :func:`_finalize_tree`)."""
+    expressed in (see :func:`_finalize_tree`).  ``carried`` maps a component
+    fixed to another one where it sits to that one: its frames hang off that
+    one's link (:func:`_sw2urdf_frame_carriers`).
+
+    A frame keeps its own name when no other frame has it; frames sharing a
+    name are prefixed with the link they hang off."""
     wanted = None
     if isinstance(mode, (list, tuple, set)):
         wanted = {str(m) for m in mode}
@@ -1795,6 +1807,7 @@ def coordinate_system_ports(graph, comps, joints, anchors, base,
         if not selected(cs.name):
             continue
         link_owner = owner_link(owner)
+        link_owner = (carried or {}).get(link_owner, link_owner)
         if link_owner is None or link_owner not in anchors:
             skipped.append(cs.name)
             continue
@@ -1818,8 +1831,13 @@ def coordinate_system_ports(graph, comps, joints, anchors, base,
                 + f" (it has {known}) -- fix the name in the joint config")
 
     # a frame name repeated across instances (or documents) is disambiguated by
-    # its link, so every dummy_link keeps a name that says where it sits
-    out.sort(key=lambda r: (r[0], r[1]))
+    # its link, so every dummy_link keeps a name that says where it sits.
+    # Frames sharing a link and a name are numbered in the order they were
+    # collected above -- by part document, then the graph's component order
+    # -- which ``carried`` leaves alone: it moves a frame to another link,
+    # never ahead of or behind another frame.
+    order = {id(row): i for i, row in enumerate(out)}
+    out.sort(key=lambda r: (r[0], r[1], order[id(r)]))
     counts = {}
     for _link, name, _xyz, _rpy, _owner in out:
         counts[name] = counts.get(name, 0) + 1
@@ -6811,12 +6829,36 @@ def _sw2urdf_frame_components(sw2cfg, link_names):
     return out
 
 
-def _sw2urdf_sanitized_link_names(swcfg, graph_components=None):
+def _sw2urdf_sanitized_link_names(swcfg, graph_components=None,
+                                  opened=(), exposed=None):
     """Return component -> sanitised link name for a SW2URDF mapping.
 
-    Raises ValueError on any post-sanitisation collision: among the SW2URDF
-    links themselves, against a non-SW2URDF top-level component's link name,
-    or between two sanitised joint names.
+    Parameters
+    ----------
+    swcfg : dict
+        The reconstructed SW2URDF mapping.
+    graph_components : sequence of ComponentState, optional
+        The top-level components.
+    opened : collection of str, optional
+        Instances expanded to expose a part an SW2URDF link names
+        (:func:`~.representation.held_part_ancestors`): they no longer
+        occupy their own link name.
+    exposed : mapping of str to str, optional
+        Instance path -> link name of each part that expansion exposes and
+        no SW2URDF link lists (:func:`~.representation.parts_exposed_by_hold`).
+
+    Returns
+    -------
+    dict
+        Component key -> sanitised link name.
+
+    Raises
+    ------
+    ValueError
+        On any post-sanitisation collision: among the SW2URDF links
+        themselves, against the link name of a non-SW2URDF top-level
+        component or of an exposed part, or between two sanitised joint
+        names.
     """
     used = {}
     out = {}
@@ -6830,14 +6872,16 @@ def _sw2urdf_sanitized_link_names(swcfg, graph_components=None):
             )
         used[ln] = comp_name
         out[comp_name] = ln
-    for c in graph_components or []:
-        if c.name in swcfg["links"]:
-            continue
-        other = safe_name(getattr(c, "link_name", None) or c.name)
+    others = [(c.name, getattr(c, "link_name", None) or c.name)
+              for c in graph_components or []
+              if c.name not in swcfg["links"] and c.name not in opened]
+    others += sorted((exposed or {}).items())
+    for name, link in others:
+        other = safe_name(link)
         if other in used:
             raise ValueError(
                 f"SW2URDF link name {other!r} collides with non-SW2URDF "
-                f"component {c.name!r}")
+                f"component {name!r}")
     jused = {}
     for j in swcfg["joints"]:
         jn = safe_name(str(j["name"]))
@@ -7061,6 +7105,309 @@ def _sw2urdf_rigid_members(comps, sw2cfg, sw2_directed, bound):
             continue
         rows.extend(fixed_rows(expanded_sw2urdf_group(
             comp, bound[comp], order, exclude=children)))
+    return rows
+
+
+def _sw2urdf_joint_end_instances(tree, rows, payload):
+    """Sub-assembly instances a user joint config names as joint ends.
+
+    A joints.yaml row naming an instance (by instance path or link name)
+    was written against a build that kept it whole.  An SW2URDF link naming
+    a part inside it binds to the whole instance instead of expanding it
+    (``keep_whole`` of :func:`reconstruct_sw2urdf_config_from_payload`).
+
+    Parameters
+    ----------
+    tree : InstanceTree
+        The graph's instance tree.
+    rows : list of dict or None
+        The config's ``joints:`` rows.
+    payload : dict
+        The parsed SW2URDF payload: a row end naming one of its links names
+        that link, not an instance.
+
+    Returns
+    -------
+    list of str
+        Paths of visible instances with a sub-graph that a row names, sorted.
+    """
+    ends = {str(row.get(key)) for row in rows or ()
+            for key in ("parent", "child") if row.get(key)}
+    records = [payload.get("root"), *(payload.get("links") or [])]
+    ends -= {str(rec.get("link_name") or "").strip() for rec in records
+             if isinstance(rec, dict)}
+    return sorted(node.path for node in tree
+                  if node.subgraph is not None and not node.effective_hidden
+                  and (node.path in ends or node.link_name in ends))
+
+
+def _sw2urdf_holders(swcfg):
+    """Each component an SW2URDF link lists -> that link's main component.
+
+    Parameters
+    ----------
+    swcfg : dict
+        The SW2URDF mapping.
+
+    Returns
+    -------
+    dict
+        Main and extra components alike, keyed by instance path.
+    """
+    return {member: group.link for group in sw2urdf_groups(swcfg)
+            for member in group.members}
+
+
+def _sw2urdf_rigid_roots(swcfg):
+    """Each SW2URDF link -> the topmost link it reaches over fixed joints.
+
+    Links with one root move as one body.
+
+    Parameters
+    ----------
+    swcfg : dict
+        The SW2URDF mapping: ``joints`` with ``parent`` / ``child`` main
+        components and ``type``.
+
+    Returns
+    -------
+    dict
+        Main component -> main component of its rigid root.
+    """
+    fixed_parent = {j["child"]: j["parent"] for j in swcfg["joints"]
+                    if j.get("type") == "fixed"}
+    out = {}
+    for main in swcfg["links"]:
+        root, seen = main, {main}
+        while root in fixed_parent and fixed_parent[root] not in seen:
+            root = fixed_parent[root]
+            seen.add(root)
+        out[main] = root
+    return out
+
+
+def _sw2urdf_one_body(swcfg, links):
+    """The first of ``links`` in mapping order, when they move as one.
+
+    Parameters
+    ----------
+    swcfg : dict
+        The SW2URDF mapping.
+    links : iterable of str
+        Main components of SW2URDF links.
+
+    Returns
+    -------
+    str or None
+        None when ``links`` is empty or its links move apart.
+    """
+    roots = _sw2urdf_rigid_roots(swcfg)
+    order = {main: i for i, main in enumerate(swcfg["links"])}
+    links = sorted(set(links), key=order.get)
+    if links and len({roots[link] for link in links}) == 1:
+        return links[0]
+    return None
+
+
+def _sw2urdf_exposed_carriers(swcfg, exposed):
+    """The SW2URDF link each part exposed next to a nested link rides.
+
+    Expanding a sub-assembly to expose a part an SW2URDF link names also
+    exposes that part's siblings no link lists (see
+    :func:`~.representation.parts_exposed_by_hold`).  Kept whole, the
+    sub-assembly rode the link that held it; exposed, each sibling rides the
+    link holding the rest of its sub-assembly, as the parts of a link's
+    expanded sub-assembly ride it (:func:`_sw2urdf_rigid_members`).
+
+    The rest of an exposed part's sub-assembly is every instance an SW2URDF
+    link lists (a main or an extra component) below the part's parent
+    instance.  When the links listing them all move as one -- each joined to
+    the others by fixed joints of the mapping -- the part rides the first of
+    them in mapping order.  When they move apart there is no one link the
+    sub-assembly rides: :func:`_sw2urdf_rigid_mate_riders` may still place
+    the part by its own mates.
+
+    Parameters
+    ----------
+    swcfg : dict
+        The SW2URDF mapping: ``links`` keyed by main component, ``joints``
+        with ``parent`` / ``child`` main components and ``type``.
+    exposed : sequence of InstanceNode
+        The exposed parts, each a child of an expanded instance.
+
+    Returns
+    -------
+    riders : dict
+        Exposed part path -> main component of the link it rides.
+    unplaced : list of str
+        Exposed part paths the links of their sub-assembly cannot place.
+    """
+    holder = _sw2urdf_holders(swcfg)
+    riders, unplaced = {}, []
+    for node in exposed:
+        scope = node.parent.path
+        link = _sw2urdf_one_body(swcfg, (
+            main for member, main in holder.items() if below(member, scope)))
+        if link is not None:
+            riders[node.path] = link
+        else:
+            unplaced.append(node.path)
+    return riders, unplaced
+
+
+def _sw2urdf_rigid_mate_riders(swcfg, unplaced, riders, comps, adjacency):
+    """Place exposed parts by the siblings they are rigidly mated to.
+
+    An exposed part in a sub-assembly that SW2URDF links moving apart share
+    (the ``unplaced`` of :func:`_sw2urdf_exposed_carriers`) rides the link of
+    the siblings it is rigidly mated to -- a fixed mate set, a welded
+    fastener or a ``force_fixed:`` pair -- when those links move as one.
+    Only mates to instances of the same sub-assembly count, so no parent is
+    taken from outside it; a part placed this way counts as its link's for
+    the parts mated to it in turn.
+
+    Parameters
+    ----------
+    swcfg : dict
+        The SW2URDF mapping.
+    unplaced : sequence of str
+        Exposed part paths no link of their sub-assembly placed.
+    riders : dict
+        Exposed part path -> main component of the link it rides, already.
+    comps : list of Component
+        The model's components.
+    adjacency : dict
+        ``frozenset((a, b)) -> mate edge record``.
+
+    Returns
+    -------
+    dict
+        Exposed part path -> main component of the link it rides, for the
+        parts of ``unplaced`` placed here.
+    """
+    holder = {**_sw2urdf_holders(swcfg), **riders}
+    names = {c.name for c in comps}
+    placed = {}
+    todo = [path for path in unplaced if path in names]
+    progress = True
+    while todo and progress:
+        progress = False
+        for path in list(todo):
+            scope = path.rsplit("/", 1)[0]
+            links = []
+            for key, rec in adjacency.items():
+                if path not in key or len(key) != 2:
+                    continue
+                other = next(n for n in key if n != path)
+                if not below(other, scope):
+                    continue
+                if not (rec.get("fastener") or rec.get("force_fixed")
+                        or mate_relation(rec).jtype == "fixed"):
+                    continue
+                links.extend(main for member, main in holder.items()
+                             if within(other, member))
+            link = _sw2urdf_one_body(swcfg, links)
+            if link is None:
+                continue
+            placed[path] = holder[path] = link
+            todo.remove(path)
+            progress = True
+    return placed
+
+
+def _sw2urdf_frame_carriers(swcfg, bound, comps, joints, opened):
+    """Where CAD frames drawn in parts of expanded instances hang.
+
+    While an instance an SW2URDF link reaches into was kept whole, every
+    frame drawn in its parts hung off the first link (in mapping order)
+    naming a part of it.  Expanded for the nested links, a part has a link
+    of its own -- a nested link, a listed member, a rider, a welded
+    fastener -- and its frames would be named after that.  A part whose
+    link reaches an SW2URDF link over fixed joints hangs its frames off the
+    first link, in mapping order, of that link's rigid body that names a
+    part of the same top-level instance, so they keep their names.
+
+    Parameters
+    ----------
+    swcfg : dict
+        The SW2URDF mapping.
+    bound : dict
+        Expanded SW2URDF component -> the part its joint rows were bound to.
+    comps : list of Component
+        The model's components, their link names applied.
+    joints : list of Joint
+        The built joints.
+    opened : collection of str
+        Instances expanded to expose a part an SW2URDF link names
+        (:func:`~.representation.held_part_ancestors`).
+
+    Returns
+    -------
+    dict
+        Component -> the component whose link its frames hang off; only
+        components below ``opened`` that hang elsewhere than their own link.
+    """
+    link_of = {c.name: c.link_name for c in comps}
+    main_of_link = {link_of[bound.get(main, main)]: main
+                    for main in swcfg["links"]
+                    if bound.get(main, main) in link_of}
+    fixed_parent = {j.child: j.parent for j in joints if j.jtype == "fixed"}
+    members = {}
+    for member, main in _sw2urdf_holders(swcfg).items():
+        members.setdefault(main, []).append(member)
+    roots = _sw2urdf_rigid_roots(swcfg)
+    out = {}
+    for c in comps:
+        if not any(below(c.name, path) for path in opened):
+            continue
+        link, seen = c.link_name, {c.link_name}
+        while link not in main_of_link and fixed_parent.get(link) not in (
+                None, *seen):
+            link = fixed_parent[link]
+            seen.add(link)
+        if link not in main_of_link:
+            continue
+        main = main_of_link[link]
+        top = c.name.split("/", 1)[0]
+        first = next((m for m in swcfg["links"] if roots[m] == roots[main]
+                      and any(within(x, top) for x in members.get(m, ()))),
+                     main)
+        carrier = bound.get(first, first)
+        if carrier != c.name and carrier in link_of:
+            out[c.name] = carrier
+    return out
+
+
+def _sw2urdf_exposed_rows(comps, riders, bound, adjacency):
+    """Fixed rows holding each exposed part to the link it rides.
+
+    Parameters
+    ----------
+    comps : list of Component
+        The model's components.
+    riders : dict
+        Exposed part path -> main component of the SW2URDF link it rides
+        (:func:`_sw2urdf_exposed_carriers`).
+    bound : dict
+        Expanded SW2URDF component -> the part its joint rows were bound to.
+    adjacency : dict
+        ``frozenset((a, b)) -> mate edge record``.
+
+    Returns
+    -------
+    list of dict
+        One fixed row per exposed part, from the part that carries its link.
+        An exposed part the build expanded binds as a joint row naming it
+        would (:func:`_sw2urdf_rebind_expanded`); one that binds to nothing
+        is dropped with the resolver's warning.
+    """
+    rows = []
+    for path, main in riders.items():
+        carrier = bound.get(main, main)
+        rows.extend(fixed_rows(RigidGroup(
+            link=main, carrier=carrier, members=(carrier, path),
+            kind=SW2URDF_GROUP, folded=False)))
+    rows, _bound = _sw2urdf_rebind_expanded(comps, rows, adjacency)
     return rows
 
 
@@ -8647,6 +8994,12 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
     sw2cfg = None
     sw2_link_names = None
     sw2_force_no_expand = None
+    # exposed part path -> main component of the SW2URDF link it rides
+    sw2_exposed_riders = {}
+    # exposed parts no link of their sub-assembly places
+    sw2_unplaced = []
+    # instances expanded to expose a part an SW2URDF link names
+    sw2_opened = set()
     sw2_route = None
     if sw2_compat and not sw2_payload_xml:
         raise RuntimeError(
@@ -8657,6 +9010,7 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
         if sw2_payload_xml:
             payload = parse_sw2urdf_payload(sw2_payload_xml)
             if payload is not None:
+                payload_tree = InstanceTree(graph, pose_roots=False)
                 sw2cfg = reconstruct_sw2urdf_config_from_payload(
                     payload,
                     graph.components,
@@ -8665,6 +9019,11 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
                     subassemblies=getattr(graph, "subassemblies", None),
                     compat=sw2_compat,
                     pid_names=getattr(graph, "sw2urdf_pid_names", None),
+                    part_coordinate_systems=getattr(
+                        graph, "part_coordinate_systems", None),
+                    tree=payload_tree,
+                    keep_whole=_sw2urdf_joint_end_instances(
+                        payload_tree, (config or {}).get("joints"), payload),
                 )
             if sw2cfg is not None:
                 sw2_route = "payload"
@@ -8717,9 +9076,18 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
                 print("      !!! SW2URDF config detected but reconstruction "
                       "failed; falling back to normal mate inference")
         else:
+            sw2_force_no_expand = set()
+            for group in sw2urdf_groups(sw2cfg):
+                sw2_force_no_expand.update(group.members)
+            held_tree = InstanceTree(graph)
+            exposed = parts_exposed_by_hold(held_tree, sw2_force_no_expand)
+            sw2_opened = held_part_ancestors(held_tree, sw2_force_no_expand)
             try:
                 sw2_link_names = _sw2urdf_sanitized_link_names(
-                    sw2cfg, graph.components)
+                    sw2cfg, graph.components,
+                    opened=sw2_opened,
+                    exposed={node.path: node.link_name for node in exposed
+                             if node.link_name})
             except ValueError as e:
                 if sw2_mode in ("require", "sw2urdf_compat"):
                     raise RuntimeError(
@@ -8728,11 +9096,22 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
                       f"{e}; falling back to normal mate inference")
                 sw2cfg = None
                 sw2_link_names = None
+                sw2_force_no_expand = None
+                sw2_opened = set()
             if sw2cfg is not None:
                 _sw2urdf_print_mapping(sw2cfg, route=sw2_route or "name")
-                sw2_force_no_expand = set()
-                for group in sw2urdf_groups(sw2cfg):
-                    sw2_force_no_expand.update(group.members)
+                sw2_exposed_riders, sw2_unplaced = _sw2urdf_exposed_carriers(
+                    sw2cfg, exposed)
+                if sw2_exposed_riders:
+                    print("      !!! SW2URDF config: expanding sub-assemblies "
+                          "for the parts SW2URDF links name inside them "
+                          "exposes parts no SW2URDF link lists; each rides, "
+                          "fixed where it sits, the link that holds the rest "
+                          "of its sub-assembly: "
+                          + ", ".join(f"{path!r} -> "
+                                      f"{sw2cfg['links'][main]['link_name']!r}"
+                                      for path, main
+                                      in sw2_exposed_riders.items()))
 
     # Which sub-assemblies are kept whole: the config's `expand:` /
     # `no_expand:`, the SW2URDF links held above, and otherwise whether
@@ -8751,6 +9130,11 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
     if overridden:
         print("      SW2URDF config: user `expand:` override "
               "keeps expansion for: "
+              + ", ".join(repr(x) for x in overridden))
+    overridden = policy.no_expand_overridden()
+    if overridden:
+        print("      !!! SW2URDF config: user `no_expand:` is overridden; "
+              "SW2URDF links name parts inside, so these stay expanded: "
               + ", ".join(repr(x) for x in overridden))
 
     # SolidWorks LimitDistance/LimitAngle mates ARE the assembly's real DOFs
@@ -8902,6 +9286,28 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
             sw2cfg, sw2_raw, sw2_directed, user_rows, row_index)
         sw2_directed = sw2_directed + _sw2urdf_rigid_members(
             comps, sw2cfg, sw2_directed, sw2_bound)
+        # parts exposed next to a nested link ride the link that holds the
+        # rest of their sub-assembly, as they did while it was kept whole
+        mated = _sw2urdf_rigid_mate_riders(
+            sw2cfg, sw2_unplaced, sw2_exposed_riders, comps, adjacency)
+        if mated:
+            print("      !!! SW2URDF config: parts exposed in a sub-assembly "
+                  "that links moving apart share ride the link of the "
+                  "siblings they are rigidly mated to: "
+                  + ", ".join(f"{path!r} -> "
+                              f"{sw2cfg['links'][main]['link_name']!r}"
+                              for path, main in mated.items()))
+        unplaced = [path for path in sw2_unplaced if path not in mated]
+        if unplaced:
+            print("      !!! SW2URDF config: expanding sub-assemblies for the "
+                  "parts SW2URDF links name inside them exposes parts no "
+                  "SW2URDF link lists, in a sub-assembly links that move "
+                  "apart share, mated rigidly to none of them; each becomes "
+                  "a link of its own on an inferred joint: "
+                  + ", ".join(repr(path) for path in unplaced))
+        rider_rows = _sw2urdf_exposed_rows(
+            comps, {**sw2_exposed_riders, **mated}, sw2_bound, adjacency)
+        sw2_directed = sw2_directed + rider_rows
         if config:
             directed = claimed + resolve_directed(
                 comps, user_rows, adjacency, row_index=row_index,
@@ -9009,7 +9415,10 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
                     if rec.get("origin_name")}
     taken = {p.name for p in ports} | {e["name"] for _i, e in deferred_ports}
     cad_ports = [p for p in coordinate_system_ports(
-        graph, comps, joints, anchors, base, mode=cs_mode, consumed=consumed)
+        graph, comps, joints, anchors, base, mode=cs_mode, consumed=consumed,
+        carried=(_sw2urdf_frame_carriers(sw2cfg, sw2_bound, comps, joints,
+                                         sw2_opened)
+                 if sw2cfg is not None else None))
         if p.name not in taken]
     if cad_ports:
         print(f"      CAD coordinate systems: {len(cad_ports)} frame-only "
