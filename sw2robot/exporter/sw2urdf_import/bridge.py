@@ -895,6 +895,15 @@ def reconstruct_sw2urdf_config_from_payload(payload, components,
         mimic = _payload_number_dict(joint.get("mimic"),
                                      ("multiplier", "offset"),
                                      text_keys=("joint",))
+        if mimic and "joint" not in mimic:
+            # the add-in keeps a Mimic element with a multiplier and an
+            # offset but no master; <mimic> requires joint=, so there is no
+            # joint to follow and nothing to write
+            _warn(f"joint {joint_name!r}: the mimic names no joint "
+                  "(only multiplier/offset are set); it is ignored and the "
+                  "joint moves on its own -- set the mimic joint in the "
+                  "SW2URDF config to couple it")
+            mimic = None
         safety = _payload_number_dict(
             joint.get("safety"),
             ("soft_lower_limit", "soft_upper_limit",
