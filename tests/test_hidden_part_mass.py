@@ -256,6 +256,17 @@ def _link(a, b, at):
     return _edge(a, b, dup(tangent, coinc_planes([0.0, 0.0, at], X)))
 
 
+def _posed_hinge(a, b, at):
+    """A hinge (CONCENTRIC + COINCIDENT) that PARALLEL and ANGLE mates
+    hold at its CAD pose: one drag-chain link on the next."""
+    plane = 3
+    posed = [mate(kind, [(plane, [0.0, 0.0, at], X),
+                         (plane, [0.0, 0.0, at], X)])
+             for kind in ("PARALLEL", "ANGLE")]
+    return _edge(a, b, dup(conc([0.02, 0.0, at], Z),
+                           coinc_planes([0.0, 0.0, at], Z), *posed))
+
+
 def _servo_with_hidden(parts, edges):
     """The servo unit of ``test_expand`` with hidden parts mated in it.
 
@@ -380,3 +391,17 @@ def test_hidden_parts_keep_the_total_mass_exactly(build):
     built = sum(link_inertial(c, None, None)["mass"] for c in comps
                 if not c.frame_only)
     assert built == pytest.approx(cad, rel=1e-12, abs=0.0)
+
+
+def test_a_hidden_part_does_not_ride_hinges_an_angle_mate_poses():
+    """Drag-chain links hinged to each other and posed by PARALLEL and
+    ANGLE mates still swing: a link held only by its neighbours falls back to the part
+    holding the unit instead of riding the chain onto the horn."""
+    graph = _servo_with_hidden(
+        ["link-1", "link-2", "link-3"],
+        [_bolt("horn-1", "link-1", 0.03),
+         _posed_hinge("link-1", "link-2", 0.04),
+         _posed_hinge("link-2", "link-3", 0.05),
+         _bolt("case-1", "link-3", 0.05)])
+    assert _carried(graph) == {"servo-1/case-1": 0.02,
+                               "servo-1/horn-1": 0.01}

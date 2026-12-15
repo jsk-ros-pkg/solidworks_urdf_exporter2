@@ -53,6 +53,7 @@ from .mate_relation import (
     _BEARING_RADIAL_TOL,
     _COUPLING_MATES,
     _ET_PLANE,
+    _ORIENTATION_ONLY_MATES,
     RIGID,
     _dedup_geo,
     _edge_is_weak,
@@ -7797,9 +7798,11 @@ def _carry_hidden_mass(inst, view, mass, child_of, dropped, relation):
     (see :meth:`~.instance_tree.InstanceView.rigid_holder`): a lid screwed
     to a hidden shell on a turning horn moves with the horn.  An edge holds
     rigidly when the build makes it fixed and its mates pin a position and
-    fix the pair (:data:`~.mate_relation.RIGID`), or it is a fastener the
-    build welds or a joint the config forces fixed; mates that only align
-    faces or leave a swing (PARALLEL, TANGENT, a face on a face) do not.  When nothing
+    fix the pair (:data:`~.mate_relation.RIGID`) without the
+    orientation-only mates (PARALLEL, PERPENDICULAR, ANGLE), or it is a
+    fastener the build welds or a joint the config forces fixed; mates that
+    only align faces or leave a swing (PARALLEL, TANGENT, a face on a face,
+    a hinge an ANGLE mate poses) do not.  When nothing
     holds it rigidly, the part holding the unit carries it, else the first
     kept part.  A hidden sub-assembly weighs what its record says, or
     its parts' total (see :class:`~.mass_model.MassModel`).  A hidden part
@@ -7847,8 +7850,15 @@ def _carry_hidden_mass(inst, view, mass, child_of, dropped, relation):
         # "fixed" is also what the build falls back to for mates it does not
         # see moving (PARALLEL only, a face on a face); only mates that fix
         # the pair, or a fastener the build welds, hold one part on the other
-        return (rel.dof == RIGID or bool(rel.rec.get("fastener"))
-                or bool(rel.rec.get("force_fixed")))
+        if rel.rec.get("fastener") or rel.rec.get("force_fixed"):
+            return True
+        # and they must fix it without the orientation-only mates: PARALLEL
+        # or ANGLE posing a hinge (the links of a drag chain) holds nothing
+        pinning = [m for m in rel.rec.get("mates") or []
+                   if m.get("type") not in _ORIENTATION_ONLY_MATES]
+        return mate_relation({
+            "types": [m.get("type") for m in pinning],
+            "mates": pinning}).dof == RIGID
 
     total, count = 0.0, 0
     for cs, world in hidden:
