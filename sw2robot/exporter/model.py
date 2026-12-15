@@ -1689,7 +1689,7 @@ def _link_depths(joints, base_link):
 
 
 def coordinate_system_ports(graph, comps, joints, anchors, base,
-                            mode="auto", consumed=()):
+                            mode="auto", consumed=(), carried=None):
     """Named CAD coordinate systems -> ``Port`` (frame-only ``dummy_link``).
 
     Three sources, each with an unambiguous owner:
@@ -1713,7 +1713,15 @@ def coordinate_system_ports(graph, comps, joints, anchors, base,
     list of coordinate-system names (a listed name the assembly has no frame
     of is reported, as a misspelt mode is).  ``consumed`` is that SW2URDF anchor-name
     set.  ``anchors`` maps component name -> the 4x4 frame its URDF origins are
-    expressed in (see :func:`_finalize_tree`)."""
+    expressed in (see :func:`_finalize_tree`).  ``carried`` maps a component
+    that rides another one fixed where it sits (a part an SW2URDF link's
+    expansion exposed, :func:`_sw2urdf_exposed_rows`) to that one: its frames
+    hang off the link it rides, as they did while its sub-assembly was kept
+    whole on that link.
+
+    A frame keeps its own name when no other frame has it; frames sharing a
+    name are prefixed with the link they hang off, and a warning lists
+    them."""
     wanted = None
     if isinstance(mode, (list, tuple, set)):
         wanted = {str(m) for m in mode}
@@ -1800,6 +1808,7 @@ def coordinate_system_ports(graph, comps, joints, anchors, base,
         if not selected(cs.name):
             continue
         link_owner = owner_link(owner)
+        link_owner = (carried or {}).get(link_owner, link_owner)
         if link_owner is None or link_owner not in anchors:
             skipped.append(cs.name)
             continue
@@ -1838,6 +1847,12 @@ def coordinate_system_ports(graph, comps, joints, anchors, base,
         used.add(final)
         ports.append(Port(name=final, parent_link=link, xyz=xyz, rpy=rpy,
                           cad_frame=(owner, name)))
+    repeated = sorted(name for name, n in counts.items() if n > 1)
+    if repeated:
+        _report.note("cad", f"{len(repeated)} coordinate system name(s) "
+                     "are used by more than one frame; those frame links are "
+                     "prefixed with the link each hangs off: "
+                     + ", ".join(repr(n) for n in repeated))
     return ports
 
 
@@ -8862,6 +8877,8 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
             root_link_name = config.get("root_link_name") or ""
 
     sw2_bound = {}
+    # exposed part -> the part carrying the SW2URDF link it rides
+    sw2_carried = {}
     if sw2cfg is not None:
         # a SW2URDF link names a component this build expanded (a variant,
         # or a user `expand:`): its joints move to the parts that carry them
@@ -8880,6 +8897,7 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
         rider_rows = _sw2urdf_exposed_rows(comps, sw2_exposed_riders,
                                            sw2_bound, adjacency)
         sw2_directed = sw2_directed + rider_rows
+        sw2_carried = {d["child"]: d["parent"] for d in rider_rows}
         if config:
             directed = claimed + resolve_directed(
                 comps, user_rows, adjacency, row_index=row_index,
@@ -8987,7 +9005,8 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
                     if rec.get("origin_name")}
     taken = {p.name for p in ports} | {e["name"] for _i, e in deferred_ports}
     cad_ports = [p for p in coordinate_system_ports(
-        graph, comps, joints, anchors, base, mode=cs_mode, consumed=consumed)
+        graph, comps, joints, anchors, base, mode=cs_mode, consumed=consumed,
+        carried=sw2_carried)
         if p.name not in taken]
     if cad_ports:
         print(f"      CAD coordinate systems: {len(cad_ports)} frame-only "

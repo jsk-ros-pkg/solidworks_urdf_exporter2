@@ -499,3 +499,31 @@ def test_exposed_siblings_ride_a_rigid_cluster_of_links():
     parent = {j.child: (j.parent, j.jtype) for j in model.joints}
     assert parent[link_of["module-1/screw-1"]] == ("rotor", "fixed")
 
+
+SCREW = r"screw.SLDPRT"
+
+
+def _framed_screws(graph, *frames):
+    for comp in graph.subassemblies[MODULE].components[1:]:
+        comp.part_path = SCREW
+    graph.part_coordinate_systems = {
+        SCREW: [_coord(name, [0.0, 0.0, 0.005]) for name in frames]}
+    return graph
+
+
+def test_frames_in_exposed_parts_keep_their_names(capsys):
+    graph = _framed_screws(_graph(_rotor_only()), "support_ce")
+    # one screw only carries a frame of a name of its own
+    graph.subassemblies[MODULE].components[2].part_path = None
+    model = build_model(graph, config={"sw2urdf_config": "require"})
+    ports = {p.name: p.parent_link for p in model.ports}
+    assert ports["support_ce"] == "rotor"
+
+
+def test_repeated_frames_in_exposed_parts_are_named_by_their_link(capsys):
+    graph = _framed_screws(_graph(_rotor_only()), "support_ce")
+    model = build_model(graph, config={"sw2urdf_config": "require"})
+    ports = {p.name: p.parent_link for p in model.ports}
+    assert ports["rotor_support_ce"] == "rotor"
+    assert ports["rotor_support_ce_2"] == "rotor"
+    assert "'support_ce'" in capsys.readouterr().out
