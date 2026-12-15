@@ -5,6 +5,10 @@ it resolves each payload link to its top-level component(s), each joint to
 the named RefAxis / CoordSys features, and mirrors limits when the axis sign
 is normalised.  Everything it cannot resolve is reported and refused rather
 than guessed.
+
+A link with no component is a frame.  As a leaf it becomes a port; as the
+root, or with children, it becomes a frame-only link of the tree, keyed by
+:func:`._common.frame_link_key` wherever the mapping is keyed by component.
 """
 
 from __future__ import annotations
@@ -21,6 +25,7 @@ from ._common import (
     _point_line_distance,
     _unit,
     _warn,
+    frame_link_key,
 )
 
 
@@ -281,17 +286,46 @@ def reconstruct_sw2urdf_config_from_payload(payload, components,
         _warn("payload step 1 failed: root link_name is empty")
         return None
 
-    root_component, root_members = resolve_component(
-        root_link_name,
-        root_payload.get("components") or [],
-        root_payload.get("main_component"))
-    if root_component is None:
-        return None
+    # Links named as a parent: a component-less one among them cannot be a
+    # port (a port is a leaf), so it becomes a frame-only link of the tree.
+    parent_names = {str(rec.get("parent_link_name") or "").strip()
+                    for rec in link_payloads if isinstance(rec, dict)}
+    frame_components = {}
+
+    if root_payload.get("components"):
+        root_component, root_members = resolve_component(
+            root_link_name,
+            root_payload.get("components") or [],
+            root_payload.get("main_component"))
+        if root_component is None:
+            return None
+    else:
+        root_component, root_members = frame_link_key(root_link_name), []
+        frame_components[root_component] = root_link_name
 
     link_to_component = {root_link_name: root_component}
     members_by_component = {root_component: root_members}
     frame_links = []
     ordered_links = []
+
+    def frame_link(rec, link_name):
+        """Keep a component-less link: a port if a leaf, else a tree frame.
+
+        Parameters
+        ----------
+        rec : dict
+            The payload link record.
+        link_name : str
+            The link's name.
+        """
+        if link_name not in parent_names:
+            frame_links.append(rec)
+            return
+        key = frame_link_key(link_name)
+        frame_components[key] = link_name
+        link_to_component[link_name] = key
+        members_by_component[key] = []
+        ordered_links.append(rec)
     for rec in link_payloads:
         if not isinstance(rec, dict):
             _warn("payload step 1 failed: non-dict entry in payload links list")
@@ -304,9 +338,9 @@ def reconstruct_sw2urdf_config_from_payload(payload, components,
             return None
         if not (rec.get("components") or []):
             # SW2URDF lets a link carry NO component: a pure coordinate frame
-            # (NejiNeji's `dummy_link` connector).  Keep it as a frame link
-            # rather than failing the whole route.
-            frame_links.append(rec)
+            # (NejiNeji's `dummy_link` connector, a grouping frame).  Keep it
+            # as a frame rather than failing the whole route.
+            frame_link(rec, child_link_name)
             continue
         pids = list(rec.get("components") or [])
         joint_type = str((rec.get("joint") or {}).get("type") or "").strip()
@@ -331,7 +365,7 @@ def reconstruct_sw2urdf_config_from_payload(payload, components,
                     _warn("payload step 1 warning: fixed link "
                           f"{child_link_name!r} lies inside {taken!r}, "
                           "already another link's; emitted as a frame")
-                    frame_links.append(rec)
+                    frame_link(rec, child_link_name)
                     continue
                 _warn("payload step 1 warning: fixed link "
                       f"{child_link_name!r} also lists parts of {taken!r}, "
@@ -465,12 +499,21 @@ def reconstruct_sw2urdf_config_from_payload(payload, components,
                           f"{joint_name!r} has no usable axis data")
                     return None
 
-        origin, origin_name = origin_from_coordsys(
-            child_component,
-            coordsys_name,
-            axis_point=axis_point,
-            context=f"link {child_link_name!r}",
-        )
+        if (child_component in frame_components and not coordsys_name
+                and axis_point is None and parent_component in links):
+            # a frame link with nothing to place it sits on its parent
+            _warn("payload step 2 warning: "
+                  f"frame link {child_link_name!r} has no CoordSys and no "
+                  "axis point; falling back to its parent's origin")
+            origin = np.array(links[parent_component]["origin"], float)
+            origin_name = None
+        else:
+            origin, origin_name = origin_from_coordsys(
+                child_component,
+                coordsys_name,
+                axis_point=axis_point,
+                context=f"link {child_link_name!r}",
+            )
 
         if child_component in links:
             prev = links[child_component]
@@ -653,9 +696,16 @@ def reconstruct_sw2urdf_config_from_payload(payload, components,
               "link(s) emitted as ports: "
               + ", ".join(sorted(frame_names)))
 
+    if frame_components:
+        print(f"      SW2URDF config: {len(frame_components)} component-less "
+              "link(s) kept as frame-only links of the tree: "
+              + ", ".join(sorted(frame_components.values())))
+
     return {
         "links": links,
         "root_link": root_component,
         "joints": joints,
         "frame_links": frame_out,
+        # key -> link name of each frame-only link in ``links``
+        "frame_components": frame_components,
     }

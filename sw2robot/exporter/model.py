@@ -6640,6 +6640,58 @@ def _excluded(name, link_name, exclude):
                 and rule_matches("exclude", exclude, link_name)))
 
 
+def frame_link_component(name, link_name, world):
+    """A link with no geometry and no mass: only a coordinate frame.
+
+    Unlike a port it is a link of the tree, so it can be the root or have
+    children.
+
+    Parameters
+    ----------
+    name : str
+        Component-name key of the frame.
+    link_name : str
+        URDF link name.
+    world : array_like
+        The frame's 4x4 pose in the assembly (16 values or a 4x4 array).
+
+    Returns
+    -------
+    Component
+        A ``frame_only`` component with no part, mass or degrees of freedom.
+    """
+    return Component(
+        name=name, link_name=link_name, part_path=None,
+        is_subassembly=False,
+        world=np.array(world, float).reshape(4, 4),
+        fixed=False, dof=0, frame_only=True)
+
+
+def _sw2urdf_frame_components(sw2cfg, link_names):
+    """Frame-only components for the SW2URDF links that carry no component.
+
+    Parameters
+    ----------
+    sw2cfg : dict
+        The reconstructed SW2URDF mapping; its ``frame_components`` maps each
+        frame key to its link name and ``links`` holds each key's origin.
+    link_names : dict
+        Component-name key -> sanitised link name.
+
+    Returns
+    -------
+    list of Component
+        One frame-only component per component-less link, sorted by key.
+    """
+    out = []
+    for key in sorted(sw2cfg.get("frame_components") or {}):
+        rec = sw2cfg["links"][key]
+        out.append(frame_link_component(
+            key, link_names.get(key) or safe_name(rec["link_name"]),
+            rec["origin"]))
+    return out
+
+
 def _sw2urdf_sanitized_link_names(swcfg, graph_components=None):
     """Return component -> sanitised link name for a SW2URDF mapping.
 
@@ -8522,6 +8574,8 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
         base_held_out=base_held, check_carried=automatic_tree)
 
     if sw2cfg is not None and sw2_link_names is not None:
+        # links the configuration defines by a coordinate system alone
+        comps = comps + _sw2urdf_frame_components(sw2cfg, sw2_link_names)
         for c in comps:
             ln = sw2_link_names.get(c.name)
             if ln:
