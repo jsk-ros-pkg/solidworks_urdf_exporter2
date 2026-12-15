@@ -520,13 +520,12 @@ def test_frames_in_exposed_parts_keep_their_names(capsys):
     assert ports["support_ce"] == "rotor"
 
 
-def test_repeated_frames_in_exposed_parts_are_named_by_their_link(capsys):
+def test_repeated_frames_in_exposed_parts_are_named_by_their_link():
     graph = _framed_screws(_graph(_rotor_only()), "support_ce")
     model = build_model(graph, config={"sw2urdf_config": "require"})
     ports = {p.name: p.parent_link for p in model.ports}
     assert ports["rotor_support_ce"] == "rotor"
     assert ports["rotor_support_ce_2"] == "rotor"
-    assert "'support_ce'" in capsys.readouterr().out
 
 
 def test_a_stale_entry_does_not_bind_to_an_ancestor_another_link_reaches_into(
@@ -549,3 +548,9 @@ def test_a_stale_entry_does_not_bind_to_an_ancestor_another_link_reaches_into(
     assert "plug-1" in out
     assert "lies inside ['module-1']" in out
     assert "emitted as a frame" in out
+
+
+def test_repeated_frame_names_are_prefixed_without_a_build_note(capsys):
+    graph = _framed_screws(_graph(_rotor_only()), "support_ce")
+    build_model(graph, config={"sw2urdf_config": "require"})
+    assert "used by more than one frame" not in capsys.readouterr().out

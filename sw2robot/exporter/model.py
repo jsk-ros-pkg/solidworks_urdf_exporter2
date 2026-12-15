@@ -1720,8 +1720,7 @@ def coordinate_system_ports(graph, comps, joints, anchors, base,
     whole on that link.
 
     A frame keeps its own name when no other frame has it; frames sharing a
-    name are prefixed with the link they hang off, and a warning lists
-    them."""
+    name are prefixed with the link they hang off."""
     wanted = None
     if isinstance(mode, (list, tuple, set)):
         wanted = {str(m) for m in mode}
@@ -1847,12 +1846,6 @@ def coordinate_system_ports(graph, comps, joints, anchors, base,
         used.add(final)
         ports.append(Port(name=final, parent_link=link, xyz=xyz, rpy=rpy,
                           cad_frame=(owner, name)))
-    repeated = sorted(name for name, n in counts.items() if n > 1)
-    if repeated:
-        _report.note("cad", f"{len(repeated)} coordinate system name(s) "
-                     "are used by more than one frame; those frame links are "
-                     "prefixed with the link each hangs off: "
-                     + ", ".join(repr(n) for n in repeated))
     return ports
 
 
