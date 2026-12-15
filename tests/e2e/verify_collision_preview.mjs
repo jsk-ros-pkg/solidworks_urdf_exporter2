@@ -1,6 +1,6 @@
 // Browser E2E for the collision preview overlay: the parts appear without the
 // camera having to move, and stay on the robot after a reload.
-// Run (needs a built CAD package): node verify_collision_preview.mjs [url] [screenshot]
+// Run (use a disposable built examples/fingertip copy): node verify_collision_preview.mjs [url] [screenshot]
 import puppeteer from 'puppeteer-core';
 
 const BASE = process.argv[2] ?? 'http://127.0.0.1:8092';
@@ -35,15 +35,17 @@ try {
     await page.screenshot({ clip: { x: 300, y: 100, width: 800, height: 600 } }));
   const redraw = () => page.evaluate(() => document.getElementById('viewer').redraw());
 
-  await page.evaluate(() => {
-    const mode = document.getElementById('collmode');
-    mode.value = 'hull';
-    mode.dispatchEvent(new Event('change'));
-    document.getElementById('coacdgen').click();
-  });
-  await page.waitForFunction(
-    () => !document.getElementById('coacdgen').disabled, { timeout: 120000 });
-  await sleep(4000);                       // the overlay GLBs load asynchronously
+  const generate = async expected => {
+    await page.select('#collmode', 'hull');
+    await page.evaluate(() => document.getElementById('coacdgen').click());
+    await page.waitForFunction(n => {
+      const links = document.getElementById('viewer').robot.links;
+      return !document.getElementById('coacdgen').disabled &&
+        Object.values(links).filter(l => l.children.some(c => c.userData.sw2robotCollPreview)).length === n;
+    }, { timeout: 45000 }, expected);
+    await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
+  };
+  await generate(3);
   const loaded = await overlays();
   check('overlay parts are attached', loaded > 0, `${loaded}`);
   const before = await shot();
@@ -52,15 +54,113 @@ try {
   const after = await shot();
   check('overlay is on screen without moving the camera', before.equals(after));
 
-  await page.evaluate(async () => {
-    const { loadRobot } = await import('./load.js');
-    const { packageState } = await import('./state.js');
-    loadRobot(packageState.currentInfo, { keepPose: true });
-  });
-  await sleep(8000);
+  const reload = async (action = 'reload') => {
+    await page.evaluate(async action => {
+      const { loadRobot } = await import('./load.js');
+      const { packageState } = await import('./state.js');
+      const { rows } = await import('./joint-rows.js');
+      const viewer = document.getElementById('viewer');
+      const ready = new Promise(resolve => viewer.addEventListener('geometry-loaded',
+        () => requestAnimationFrame(() => resolve()), { once: true }));
+      if (action === 'root') {
+        const back = [...rows.values()].find(r => r.child === 'fingertip_back_1');
+        back.row.querySelector('.mkroot').click();
+      } else if (action === 'merge') {
+        document.getElementById('mergeview').click();
+      } else {
+        loadRobot(packageState.currentInfo, { keepPose: true });
+      }
+      await ready;
+    }, action);
+  };
+  const post = async (route, body) => {
+    const res = await fetch(BASE + '/api/' + route, {
+      method: 'POST', headers: { 'Connection': 'close', 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    const data = await res.json();
+    if (!res.ok || data.error || data.missed?.length) throw Error(route + JSON.stringify(data));
+  };
+  const parts = async () => Object.keys((await (await fetch(
+    BASE + '/api/collision/preview/status')).json()).parts).length;
+  await post('set_color', { link: 'fingertip_back_1', color: '#abcdef' });
+  await reload();
+  check('color edit keeps server parts', await parts() === 3);
+  await post('undo');
   const kept = await overlays();
   check('overlay parts stay on the reloaded robot', kept === loaded, `${kept} of ${loaded}`);
-  if (SHOT) { await page.screenshot({ path: SHOT }); }
+  const offsets = label => page.evaluate(async label => {
+    const { THREE } = await import('./three-setup.js');
+    const robot = document.getElementById('viewer').robot;
+    robot.updateMatrixWorld(true);
+    const result = {};
+    for (const [name, link] of Object.entries(robot.links)) {
+      const preview = link.children.find(c => c.userData.sw2robotCollPreview);
+      const visuals = link.children.filter(c => c.isURDFVisual || c.urdfNode?.localName === 'visual');
+      if (!preview || !visuals.length) continue;
+      const box = new THREE.Box3();
+      for (const v of visuals) box.expandByObject(v, true);
+      const hull = new THREE.Box3().setFromObject(preview, true);
+      if (box.isEmpty() || hull.isEmpty()) throw Error('Empty geometry: ' + name);
+      result[name] = box.getCenter(new THREE.Vector3()).distanceTo(
+        hull.getCenter(new THREE.Vector3())) * 1000;
+    }
+    return { label, mm: result };
+  }, label).then(result => { console.log(JSON.stringify(result)); return result.mm; });
+  const initial = await offsets('before');
+  check('fingertip visuals aligned', Object.keys(initial).length === 3 &&
+    Object.values(initial).every(d => d < 1.5));
+  const aligned = async (label, count) => {
+    const mm = await offsets(label);
+    check(label, Object.keys(mm).length === count && Object.values(mm).every(d => d < 1.5));
+  };
+  await reload('merge');
+  await aligned('merge hides changed and folded links', 1);
+  await reload('merge');
+  await aligned('unmerge restores all groups', 3);
+
+  for (const [label, route, body, count] of [
+    ['Make root', 'set_base', null, 3],
+    ['root pose', 'set_root_pose', { absolute: { xyz: [0.02, 0, 0] } }, 3],
+    ['face pick', 'set_root_pose', { xyz: [0, 0.02, 0], zdir: [0, 1, 0] }, 3],
+    ['mirror', 'set_mirror_limb', { link: 'fingertip_back_1', prefix: 'other_', plane: 'yz' }, 4],
+    ['joint type', 'set_types', { changes: [{ child: 'fingertip_back_1', type: 'fixed' }] }, 3],
+  ]) {
+    await generate(3);
+    try {
+      if (body) await post(route, body);
+      await reload(body ? 'reload' : 'root');
+      const moved = await offsets(label);
+      check(label + ' keeps no displaced groups', Object.values(moved).every(d => d < 1.5));
+      check(label + ' invalidates server parts', await parts() === 0);
+      await generate(count);
+      await aligned(label + ' refreshed', count);
+      if (SHOT && !body) await page.screenshot({ path: SHOT });
+    } finally {
+      await post('undo');
+      await reload();
+    }
+  }
+
+  await generate(3);
+  const remaining = await page.evaluate(async () => {
+    const { collPreviewReattach } = await import('./coacd-preview.js');
+    const links = document.getElementById('viewer').robot.links;
+    links.base_link.urdfNode.querySelector('collision mesh').remove();
+    links.fingertip_back_1.urdfNode.querySelector('collision mesh').setAttribute('filename', 'other.glb');
+    links.renamed = links.fingertip_front_2;
+    delete links.fingertip_front_2;
+    collPreviewReattach();
+    return Object.entries(links).filter(([, l]) =>
+      l.children.some(c => c.userData.sw2robotCollPreview)).map(([name]) => name);
+  });
+  for (const name of ['base_link', 'fingertip_back_1', 'renamed']) {
+    check('missing mesh / replaced mesh / renamed link: ' + name, !remaining.includes(name));
+  }
+  await page.evaluate(async () => {
+    const preview = await import('./coacd-preview.js');
+    preview.collPreviewClearOverlay();
+    preview.collPreviewReattach();
+  });
+  check('empty preview stays empty', await overlays() === 0);
 } finally {
   await browser.close();
 }

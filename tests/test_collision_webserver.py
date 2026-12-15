@@ -146,3 +146,25 @@ def test_fit_returns_editable_primitives(server):
     status, r = _post(base, "/api/collision/fit",
                       {"link": BACK, "method": "cones"})
     assert status == 400 and "method" in r["error"]
+
+
+def test_frame_edit_rejects_late_preview_parts(server, monkeypatch):
+    """An already running decomposition may finish after the edit."""
+    from sw2robot.editor import webserver as web
+    from sw2robot.exporter import ros_export
+
+    base, pkg = server
+
+    def generate(*args, progress, should_cancel, **kwargs):
+        progress(1, 2, BACK, "first.glb")
+        assert _post(base, "/api/set_root_pose", {"xyz": [0.01, 0, 0]})[0] == 200
+        progress(2, 2, "base_link", "late.glb")
+
+    monkeypatch.setattr(ros_export, "collision_preview_glbs", generate)
+    monkeypatch.setattr(web, "_coll_preview_job", dict(
+        web._coll_preview_job, running=True, parts={}, inflight=[]))
+    web._run_coll_preview_job(str(pkg), "fingertip", "urdf/fingertip.urdf", "balanced")
+    status = _get(base, "/api/collision/preview/status")
+    assert not status["error"]
+    assert not status["parts"]
+    assert status["cancelled"]
