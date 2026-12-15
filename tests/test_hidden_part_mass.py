@@ -15,7 +15,7 @@ import io
 import expand_invariants as ei
 import numpy as np
 import pytest
-from test_classify_geo import Z, coinc_planes, conc, dup
+from test_classify_geo import O, X, Z, coinc_planes, conc, dup, mate
 from test_expand import _edge, make_graph
 from test_expand_invariants import FLEX_INSTANCE, FLEX_SERVO, _expanded_or_whole, _flex
 from test_hidden_support_on_chain import _build as _pulley_build
@@ -239,8 +239,60 @@ def _bolt(a, b, at):
                            coinc_planes([0.0, 0.0, at], Z)))
 
 
+def _parallel(a, b):
+    """Two PARALLEL mates: they align ``b``'s faces with ``a``'s, nothing
+    more."""
+    plane = 3
+    return _edge(a, b, dup(*(mate("PARALLEL", [(plane, O, d), (plane, O, d)])
+                             for d in (Z, X))))
+
+
+def _link(a, b, at):
+    """A face against a face and a roller against a face: ``b`` can still
+    swing and slide on ``a``, as one link of a cable carrier on the next."""
+    plane, cylinder = 3, 4
+    tangent = mate("TANGENT", [(plane, [0.0, 0.0, at], Z),
+                               (cylinder, [0.0, 0.0, at], X)])
+    return _edge(a, b, dup(tangent, coinc_planes([0.0, 0.0, at], X)))
+
+
+def _servo_with_hidden(parts, edges):
+    """The servo unit of ``test_expand`` with hidden parts mated in it.
+
+    Parameters
+    ----------
+    parts : list of str
+        Names of the hidden parts, 10 g each.
+    edges : list of MateEdge
+        Their mates, in the sub-assembly's edge order.
+
+    Returns
+    -------
+    GraphState
+        The graph, its case 40 g, horn 8 g and plate 100 g.
+    """
+    graph = make_graph()
+    plate = next(c for c in graph.components if c.name == "plate-1")
+    plate.sw_mass, plate.sw_com = 0.1, [0.0, 0.0, 0.0]
+    plate.sw_inertia = [1e-6, 0.0, 0.0, 1e-6, 0.0, 1e-6]
+    unit = graph.subassemblies["X:/fake/servo_unit.SLDASM"]
+    for c, kg in zip(unit.components, (0.04, 0.008)):
+        c.sw_mass, c.sw_com = kg, [0.0, 0.0, 0.0]
+        c.sw_inertia = [1e-6, 0.0, 0.0, 1e-6, 0.0, 1e-6]
+    for i, name in enumerate(parts):
+        unit.components.append(ComponentState(
+            name=name, link_name=name.replace("-", "_"),
+            part_path=f"X:/fake/{name}.SLDPRT",
+            world=_flat(_pose((0, 0, 0.03 + 0.01 * i))),
+            sw_mass=0.01, sw_com=[0.0, 0.0, 0.0],
+            sw_inertia=[1e-6, 0.0, 0.0, 1e-6, 0.0, 1e-6]))
+    unit.edges.extend(edges)
+    graph.hidden = [f"servo-1/{name}" for name in parts]
+    return graph
+
+
 def _servo_with_hidden_chain(chain, on):
-    """The servo unit of ``test_expand`` with hidden parts bolted in a row.
+    """The servo unit with hidden parts bolted in a row.
 
     Parameters
     ----------
@@ -253,26 +305,12 @@ def _servo_with_hidden_chain(chain, on):
     Returns
     -------
     GraphState
-        The graph, its case 40 g, horn 8 g and each hidden part 10 g.
+        The graph (see :func:`_servo_with_hidden`).
     """
-    graph = make_graph()
-    unit = graph.subassemblies["X:/fake/servo_unit.SLDASM"]
-    for c, kg in zip(unit.components, (0.04, 0.008)):
-        c.sw_mass, c.sw_com = kg, [0.0, 0.0, 0.0]
-        c.sw_inertia = [1e-6, 0.0, 0.0, 1e-6, 0.0, 1e-6]
-    holder = on
-    for i, name in enumerate(chain):
-        at = 0.03 + 0.01 * i
-        part = ComponentState(
-            name=name, link_name=name.replace("-", "_"),
-            part_path=f"X:/fake/{name}.SLDPRT", world=_flat(_pose((0, 0, at))),
-            sw_mass=0.01, sw_com=[0.0, 0.0, 0.0],
-            sw_inertia=[1e-6, 0.0, 0.0, 1e-6, 0.0, 1e-6])
-        unit.components.append(part)
-        unit.edges.append(_bolt(holder, name, at))
-        holder = name
-    graph.hidden = [f"servo-1/{name}" for name in chain]
-    return graph
+    holders = [on, *chain[:-1]]
+    return _servo_with_hidden(chain, [
+        _bolt(a, b, 0.03 + 0.01 * i)
+        for i, (a, b) in enumerate(zip(holders, chain))])
 
 
 def _carried(graph):
@@ -297,3 +335,48 @@ def test_a_hidden_row_on_the_fixed_part_weighs_on_it():
     """Bolted through hidden parts to the case, the case still carries it."""
     graph = _servo_with_hidden_chain(["shell-1", "lid-1"], on="case-1")
     assert _carried(graph) == {"servo-1/case-1": 0.02}
+
+
+def test_a_hidden_part_does_not_ride_a_mate_that_holds_nothing():
+    """A screw in a hidden holder whose only path to the horn is a pair of
+    PARALLEL mates rides the holder's bolted path to the case instead."""
+    graph = _servo_with_hidden(
+        ["screw-1", "holder-1", "plate-2", "bracket-1"],
+        [_parallel("holder-1", "bracket-1"), _bolt("horn-1", "bracket-1", 0.06),
+         _bolt("holder-1", "screw-1", 0.03), _bolt("holder-1", "plate-2", 0.04),
+         _bolt("case-1", "plate-2", 0.04)])
+    assert _carried(graph) == {"servo-1/case-1": 0.03,
+                               "servo-1/horn-1": 0.01}
+
+
+def test_a_hidden_part_does_not_ride_through_a_swinging_chain():
+    """Cable-carrier links swing on each other: a link held only by its
+    neighbours is not bolted to the horn the end link is screwed to, and
+    falls back to the part holding the unit."""
+    graph = _servo_with_hidden(
+        ["link-1", "link-2", "link-3"],
+        [_bolt("horn-1", "link-1", 0.03), _link("link-1", "link-2", 0.04),
+         _link("link-2", "link-3", 0.05), _bolt("case-1", "link-3", 0.05)])
+    assert _carried(graph) == {"servo-1/case-1": 0.02,
+                               "servo-1/horn-1": 0.01}
+
+
+@pytest.mark.parametrize("build", [
+    lambda: _servo_with_hidden_chain(["shell-1", "lid-1", "cap-1"],
+                                     on="horn-1"),
+    lambda: _servo_with_hidden(
+        ["link-1", "link-2", "link-3"],
+        [_bolt("horn-1", "link-1", 0.03), _link("link-1", "link-2", 0.04),
+         _link("link-2", "link-3", 0.05), _bolt("case-1", "link-3", 0.05)]),
+])
+def test_hidden_parts_keep_the_total_mass_exactly(build):
+    """The expanded links weigh what the CAD's parts weigh, to the last
+    bit a sum of floats allows."""
+    graph = build()
+    unit = graph.subassemblies["X:/fake/servo_unit.SLDASM"]
+    cad = 0.1 + sum(c.sw_mass for c in unit.components)
+    with contextlib.redirect_stdout(io.StringIO()):
+        comps, _adjacency, _ground = from_graph(graph, expand=[""])
+    built = sum(link_inertial(c, None, None)["mass"] for c in comps
+                if not c.frame_only)
+    assert built == pytest.approx(cad, rel=1e-12, abs=0.0)
