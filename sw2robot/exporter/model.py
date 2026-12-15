@@ -7085,6 +7085,45 @@ def _path_to_held(start, allowed, neighbors, held):
     return None
 
 
+def _edge_relation(graph, names, *, strict=False, min_radius=None,
+                   hardware=None, fasteners=None, turning=(),
+                   weld_fasteners=False):
+    """How the build classifies the mate edges of one assembly level.
+
+    Parameters
+    ----------
+    graph : GraphState or SubGraph
+        The assembly level the edges are in.
+    names : set of str
+        Component names taking part in the build at this level.
+    strict, min_radius, hardware, fasteners, turning, weld_fasteners
+        As for :func:`_hidden_anchors`.
+
+    Returns
+    -------
+    callable
+        ``relation(edge)``: the :class:`MateRelation` of one of the level's
+        mate edges, with strict mode, the bearing evidence and fastener
+        welding applied as the build applies them.
+    """
+    welded = set()
+    if weld_fasteners and fasteners is not None:
+        welded = _hardware_names(graph, fasteners) & names
+
+    def relation(edge):
+        rec = _edge_rec(edge)
+        if strict:
+            rec["strict"] = True
+            rec["strict_min_radius"] = min_radius
+            _bearing_evidence(rec, frozenset((edge.a, edge.b)), hardware,
+                              fasteners, turning)
+        if welded & {edge.a, edge.b}:
+            rec["fastener"] = True
+        return mate_relation(rec)
+
+    return relation
+
+
 def _hidden_anchors(graph, names, hidden, use_limit_joints, *, strict=False,
                     min_radius=None, hardware=None, fasteners=None,
                     turning=(), weld_fasteners=False):
@@ -7151,20 +7190,13 @@ def _hidden_anchors(graph, names, hidden, use_limit_joints, *, strict=False,
 
     visible = names - hidden
     held = set(level_anchors(graph)) & names
-    welded = set()
-    if weld_fasteners and fasteners is not None:
-        welded = _hardware_names(graph, fasteners) & names
+    relation = _edge_relation(
+        graph, names, strict=strict, min_radius=min_radius,
+        hardware=hardware, fasteners=fasteners, turning=turning,
+        weld_fasteners=weld_fasteners)
 
     def movable(edge):
-        rec = _edge_rec(edge)
-        if strict:
-            rec["strict"] = True
-            rec["strict_min_radius"] = min_radius
-            _bearing_evidence(rec, frozenset((edge.a, edge.b)), hardware,
-                              fasteners, turning)
-        if welded & {edge.a, edge.b}:
-            rec["fastener"] = True
-        return mate_relation(rec).movable
+        return relation(edge).movable
 
     neighbors = {}
     edges = {}
@@ -7746,7 +7778,7 @@ def _pass_carried_mass(inst, view, child_of):
         inst.carried_mass, np.linalg.inv(carrier.world) @ inst.world))
 
 
-def _carry_hidden_mass(inst, view, mass, child_of, dropped):
+def _carry_hidden_mass(inst, view, mass, child_of, dropped, relation):
     """Put the weight of an expanded sub-assembly's hidden parts on its parts.
 
     SolidWorks' mass properties of a sub-assembly count its hidden parts, so
@@ -7759,8 +7791,12 @@ def _carry_hidden_mass(inst, view, mass, child_of, dropped):
     is drawn or collides.
 
     The carrier is the first kept part (in the sub-assembly's edge order)
-    the hidden part is mated to, else the part holding the unit, else the
-    first kept part.  A hidden sub-assembly weighs what its record says, or
+    the hidden part is mated to.  A hidden part mated to no kept part rides
+    the first kept part that holds it rigidly through other hidden parts
+    (see :meth:`~.instance_tree.InstanceView.rigid_holder`): a lid screwed
+    to a hidden shell on a turning horn moves with the horn.  When nothing
+    holds it rigidly, the part holding the unit carries it, else the first
+    kept part.  A hidden sub-assembly weighs what its record says, or
     its parts' total (see :class:`~.mass_model.MassModel`).  A hidden part
     with no SolidWorks mass is not counted, as it is not in the kept-whole
     mass either.
@@ -7778,6 +7814,9 @@ def _carry_hidden_mass(inst, view, mass, child_of, dropped):
         carrier's ``carried_mass`` changes in place.
     dropped : list of ComponentState
         The hidden children the expansion leaves out.
+    relation : callable
+        ``relation(edge)``: the :class:`MateRelation` the build gives one
+        of the sub-graph's edges (see :func:`_edge_relation`).
     """
     hidden = [(cs, view.child_world(cs.name, cs.world_matrix(), inst.world))
               for cs in dropped]
@@ -7792,6 +7831,13 @@ def _carry_hidden_mass(inst, view, mass, child_of, dropped):
         return
     nodes = {node.name: node for node in view.node.children}
     edges = list(getattr(view.subgraph, "edges", None) or [])
+
+    def rigid(edge):
+        # a coupling mate (gear, rack) relates two motions, it holds nothing
+        if edge.types and all(t in _COUPLING_MATES for t in edge.types):
+            return False
+        return relation(edge).jtype == "fixed"
+
     total, count = 0.0, 0
     for cs, world in hidden:
         node = nodes.get(cs.name)
@@ -7801,7 +7847,10 @@ def _carry_hidden_mass(inst, view, mass, child_of, dropped):
             continue
         mated = [e.b if e.a == cs.name else e.a for e in edges
                  if cs.name in (e.a, e.b)]
-        carrier = child_of[next((n for n in mated if n in carriers), held)]
+        name = next((n for n in mated if n in carriers), None)
+        if name is None:
+            name = view.rigid_holder(cs.name, carriers, rigid)
+        carrier = child_of[name if name is not None else held]
         moved = in_frame(dict(info, method="hidden"),
                          np.linalg.inv(carrier.world) @ world)
         carrier.carried_mass = combine(carrier.carried_mass, moved)
@@ -7885,7 +7934,12 @@ weld_fasteners
         print(f"        ({flexible} children re-posed from the live "
               f"instance state -- flexible sub-assembly)")
     if mass is not None:
-        _carry_hidden_mass(inst, view, mass, child_of, dropped)
+        _carry_hidden_mass(inst, view, mass, child_of, dropped,
+                           _edge_relation(
+                               sub, names, strict=True, min_radius=min_radius,
+                               hardware=hardware, fasteners=fasteners,
+                               turning=turning,
+                               weld_fasteners=weld_fasteners))
     _keep_overridden_mass(inst, children)
     if inst.carried_mass:
         _pass_carried_mass(inst, view, child_of)

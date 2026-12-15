@@ -15,7 +15,8 @@ import io
 import expand_invariants as ei
 import numpy as np
 import pytest
-from test_expand import make_graph
+from test_classify_geo import Z, coinc_planes, conc, dup
+from test_expand import _edge, make_graph
 from test_expand_invariants import FLEX_INSTANCE, FLEX_SERVO, _expanded_or_whole, _flex
 from test_hidden_support_on_chain import _build as _pulley_build
 
@@ -230,3 +231,69 @@ def test_a_whole_instance_without_a_record_mass_weighs_its_parts(
     servo["sw_mass"] = servo["sw_com"] = servo["sw_inertia"] = None
     assert _expanded_or_whole(graph, tmp_path, FLEX_SERVO,
                               FLEX_INSTANCE) == []
+
+
+def _bolt(a, b, at):
+    """Two screws and a face holding ``b`` on ``a`` at height ``at``."""
+    return _edge(a, b, dup(conc([0.005, 0.0, at], Z), conc([-0.005, 0.0, at], Z),
+                           coinc_planes([0.0, 0.0, at], Z)))
+
+
+def _servo_with_hidden_chain(chain, on):
+    """The servo unit of ``test_expand`` with hidden parts bolted in a row.
+
+    Parameters
+    ----------
+    chain : list of str
+        Names of the hidden parts; the first is bolted to ``on``, each
+        next one to the one before.
+    on : str
+        The kept part the row starts on (``case-1`` or ``horn-1``).
+
+    Returns
+    -------
+    GraphState
+        The graph, its case 40 g, horn 8 g and each hidden part 10 g.
+    """
+    graph = make_graph()
+    unit = graph.subassemblies["X:/fake/servo_unit.SLDASM"]
+    for c, kg in zip(unit.components, (0.04, 0.008)):
+        c.sw_mass, c.sw_com = kg, [0.0, 0.0, 0.0]
+        c.sw_inertia = [1e-6, 0.0, 0.0, 1e-6, 0.0, 1e-6]
+    holder = on
+    for i, name in enumerate(chain):
+        at = 0.03 + 0.01 * i
+        part = ComponentState(
+            name=name, link_name=name.replace("-", "_"),
+            part_path=f"X:/fake/{name}.SLDPRT", world=_flat(_pose((0, 0, at))),
+            sw_mass=0.01, sw_com=[0.0, 0.0, 0.0],
+            sw_inertia=[1e-6, 0.0, 0.0, 1e-6, 0.0, 1e-6])
+        unit.components.append(part)
+        unit.edges.append(_bolt(holder, name, at))
+        holder = name
+    graph.hidden = [f"servo-1/{name}" for name in chain]
+    return graph
+
+
+def _carried(graph):
+    """Kept part -> the kg of hidden parts it carries."""
+    with contextlib.redirect_stdout(io.StringIO()):
+        comps, _adjacency, _ground = from_graph(graph, expand=[""])
+    return {c.name: pytest.approx(c.carried_mass["mass"])
+            for c in comps if c.carried_mass}
+
+
+@pytest.mark.parametrize("chain", [["shell-1", "lid-1"],
+                                   ["shell-1", "lid-1", "cap-1"]])
+def test_a_hidden_part_weighs_on_the_part_holding_it_through_hidden_parts(
+        chain):
+    """A hidden lid bolted to a hidden shell bolted to the turning horn
+    weighs on the horn, not on the case across the hinge."""
+    graph = _servo_with_hidden_chain(chain, on="horn-1")
+    assert _carried(graph) == {"servo-1/horn-1": 0.01 * len(chain)}
+
+
+def test_a_hidden_row_on_the_fixed_part_weighs_on_it():
+    """Bolted through hidden parts to the case, the case still carries it."""
+    graph = _servo_with_hidden_chain(["shell-1", "lid-1"], on="case-1")
+    assert _carried(graph) == {"servo-1/case-1": 0.02}

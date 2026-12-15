@@ -319,6 +319,47 @@ class InstanceView:
             return _matrix(self.deep[name])
         return instance_world @ local
 
+    def rigid_holder(self, name, keep, rigid):
+        """The part that holds child ``name`` rigidly through hidden children.
+
+        A breadth-first walk from ``name`` over the sub-graph's edges,
+        each node's edges in the sub-graph's order, along the edges
+        ``rigid`` accepts only and through hidden children only.
+
+        Parameters
+        ----------
+        name : str
+            A child's name within the sub-graph.
+        keep : collection of str
+            Names of the children that can hold it.
+        rigid : callable
+            ``rigid(edge)``: whether a mate edge holds its two parts
+            together.
+
+        Returns
+        -------
+        str or None
+            The first child of ``keep`` reached, None when a rigid walk
+            through hidden children reaches none.
+        """
+        edges = list(_field(self.subgraph, "edges", ()) or ())
+        seen, todo = {name}, deque([name])
+        while todo:
+            node = todo.popleft()
+            for edge in edges:
+                a, b = _field(edge, "a"), _field(edge, "b")
+                if node not in (a, b) or a == b:
+                    continue
+                other = b if a == node else a
+                if other in seen or not rigid(edge):
+                    continue
+                if other in keep:
+                    return other
+                seen.add(other)
+                if other in self.hidden:
+                    todo.append(other)
+        return None
+
 
 class InstanceTree:
     """The sub-assembly instance tree of a graph, walked once.
