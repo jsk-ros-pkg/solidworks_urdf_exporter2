@@ -1,0 +1,64 @@
+{
+  "_doc": [
+    "Words that name standard fastener hardware, by language.  model.py builds",
+    "a case-insensitive regex from them (see _word_pattern there).  An entry is",
+    "a plain string, matched anywhere in the name (CJK words have no word",
+    "boundary), or an object with 'word' and optional context:",
+    "  before: 'letter' (no a-z just before), 'alnum' (no a-z/0-9), 'count'",
+    "          (no a-z/0-9, and not a count like '2-' / '40 '), 'digit' (no",
+    "          digit), 'separator' (a space, '_' or '-' just before);",
+    "  after: 'letter' (no a-z just after), 'word' (a word boundary);",
+    "  not_preceded_by / not_followed_by: words that veto the match there.",
+    "A space inside a word stands for any run of spaces, '_' or '-'.",
+    "'fastener' marks hardware; 'motion_screw' names lead / ball screws, the",
+    "driven shaft of a linear axis, which veto a match on the part name."
+  ],
+  "fastener": {
+    "en": [
+      "bolt",
+      {"word": "screw", "after": "letter"},
+      "hex socket",
+      "socket head",
+      {"word": "washer", "not_preceded_by": ["dish"]},
+      {"word": "nut", "before": "separator", "after": "word"},
+      "clinch",
+      "self clinch",
+      "rivet",
+      "dowel",
+      {"word": "pin", "before": "count", "after": "letter",
+       "not_followed_by": [" header", " connector", " socket"]},
+      {"word": "stud", "before": "separator", "after": "word"},
+      "fastener"
+    ],
+    "tr": [
+      {"word": "vida", "before": "letter", "after": "letter"}
+    ],
+    "zh": [
+      "螺絲", "螺丝", "螺栓", "螺帽", "螺母", "螺釘", "螺钉",
+      "墊片", "墊圈", "垫片", "垫圈",
+      "鉚釘", "铆钉"
+    ],
+    "ja": [
+      "ねじ", "ネジ", "ビス", "ボルト", "ナット", "ワッシャ", "座金",
+      "止めねじ", "皿ねじ",
+      {"word": "ピン", "before": "digit",
+       "not_followed_by": ["ヘッダ", "ソケット", "コネクタ"]}
+    ]
+  },
+  "motion_screw": {
+    "en": [
+      "lead screw", "ball screw", "feed screw", "trapezoidal screw",
+      "acme screw",
+      "screw rod", "screw shaft", "screw spindle"
+    ],
+    "ja": [
+      "送りねじ", "送りネジ", "ボールねじ", "ボールネジ", "台形ねじ",
+      "リードスクリュー"
+    ],
+    "zh": [
+      "滾珠螺絲", "滾珠螺丝", "滚珠螺絲", "滚珠螺丝", "梯形螺絲", "梯形螺丝",
+      "絲杠", "絲杆", "絲桿", "絲槓", "丝杠", "丝杆", "丝桿", "丝槓",
+      "螺桿", "螺杆"
+    ]
+  }
+}

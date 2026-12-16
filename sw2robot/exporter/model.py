@@ -17,7 +17,9 @@ back with the link's ``<visual>`` origin.
 
 from __future__ import annotations
 
+import importlib.resources
 import itertools
+import json
 import os
 import re
 from dataclasses import dataclass, field
@@ -188,25 +190,104 @@ def unique_name(base, used, *, case_sensitive=True):
 # expose a clean "I am a fastener" flag here (these are an in-house purchased-
 # parts library, not SolidWorks Toolbox, and the threads are modelled geometry,
 # not cosmetic-thread features), so we key off the catalogue naming that the
-# library does carry.  EN + JP + Chinese tokens; the size pattern (M3x6,
-# FS-M3) is the unambiguous fastener tell.
+# library does carry.  The words, per language (EN, TR, Chinese, JP), live in
+# data/fastener_words.json; the size pattern (M3x6, FS-M3) is the unambiguous
+# fastener tell.
 # 'screw'/'pin' are bounded so they fire on the hardware noun but NOT on
 # compound part names that merely contain them -- NejiNeji's "screwlock" /
 # "ScrewRing" connectors and "Pinion" gears are structural, not fasteners.
 # 'washer' is not bounded on the left ("lockwasher", "springwasher" are
 # hardware) but skips "dishwasher": an appliance whose door and racks move.
-_FASTENER_WORD = re.compile(
-    r"(?i)(?:bolt|screw(?![a-z])|hex[\s_-]*socket|socket[\s_-]*head|"
-    r"(?<!dish)washer|"
-    r"[\s_-]nut\b|clinch|self[\s_-]*clinch|rivet|dowel|"
-    # 'pin' as a part, not a pin COUNT ("40 pin", "2-pin") or an electrical
-    # pin header / connector / socket
-    r"(?<![a-z0-9])(?<![0-9][\s_-])pin(?![a-z])"
-    r"(?![\s_-]*(?:header|connector|socket))|"
-    r"[\s_-]stud\b|fastener|(?<![a-z])vida(?![a-z])|"   # vida = screw (TR)
-    r"螺[絲丝栓帽母釘钉]|[墊垫][片圈]|鉚釘|铆钉|"
-    r"ねじ|ネジ|ビス|ボルト|ナット|ワッシャ|座金|止めねじ|皿ねじ|"
-    r"(?<!\d)ピン(?!ヘッダ|ソケット|コネクタ))")
+# 'pin' is a part, not a pin COUNT ("40 pin", "2-pin") or an electrical pin
+# header / connector / socket.  'vida' is Turkish for screw.
+_FASTENER_WORDS_FILE = "fastener_words.json"
+# the context a word entry may ask for just before / just after it
+_WORD_BEFORE = {
+    "letter": r"(?<![a-z])",
+    "alnum": r"(?<![a-z0-9])",
+    "count": r"(?<![a-z0-9])(?<![0-9][\s_-])",
+    "digit": r"(?<!\d)",
+    "separator": r"[\s_-]",
+}
+_WORD_AFTER = {
+    "letter": r"(?![a-z])",
+    "word": r"\b",
+}
+# a space inside a word stands for any run of separators
+_WORD_GAP = r"[\s_-]*"
+
+
+def _word_text(word):
+    """The regex for one word, a space in it matching any run of separators."""
+    return _WORD_GAP.join(re.escape(part) for part in word.split(" "))
+
+
+def _word_pattern(entry):
+    """The regex for one entry of ``data/fastener_words.json``.
+
+    Parameters
+    ----------
+    entry : str or dict
+        A bare word, matched anywhere, or a dict with ``word`` and the
+        optional ``before`` / ``after`` (keys of ``_WORD_BEFORE`` /
+        ``_WORD_AFTER``) and ``not_preceded_by`` / ``not_followed_by`` (lists
+        of words that veto the match there).
+
+    Returns
+    -------
+    str
+        The regex, without flags.
+    """
+    if isinstance(entry, str):
+        return _word_text(entry)
+    unknown = set(entry) - {"word", "before", "after",
+                            "not_preceded_by", "not_followed_by"}
+    if unknown:
+        raise ValueError(f"unknown keys {sorted(unknown)} in word entry {entry}")
+    parts = []
+    if "before" in entry:
+        parts.append(_WORD_BEFORE[entry["before"]])
+    parts += [f"(?<!{_word_text(w)})" for w in entry.get("not_preceded_by", ())]
+    parts.append(_word_text(entry["word"]))
+    if "after" in entry:
+        parts.append(_WORD_AFTER[entry["after"]])
+    vetoes = entry.get("not_followed_by", ())
+    if vetoes:
+        parts.append("(?!" + "|".join(_word_text(w) for w in vetoes) + ")")
+    return "".join(parts)
+
+
+def _load_word_patterns(path=None):
+    """Compile the per-language word lists of ``data/fastener_words.json``.
+
+    Parameters
+    ----------
+    path : str or None
+        The JSON file; None reads the one shipped in the package.
+
+    Returns
+    -------
+    dict of str to re.Pattern
+        One case-insensitive pattern per list ("fastener", "motion_screw"),
+        matching any word of any language in it.
+    """
+    if path is None:
+        text = (importlib.resources.files(__package__) / "data"
+                / _FASTENER_WORDS_FILE).read_text(encoding="utf-8")
+    else:
+        with open(path, encoding="utf-8") as f:
+            text = f.read()
+    data = json.loads(text)
+    return {
+        kind: re.compile(
+            "|".join(_word_pattern(e) for words in by_lang.values()
+                     for e in words),
+            re.IGNORECASE)
+        for kind, by_lang in data.items() if not kind.startswith("_")}
+
+
+_WORD_PATTERNS = _load_word_patterns()
+_FASTENER_WORD = _WORD_PATTERNS["fastener"]
 # e.g. M3x6, M3X8, FS-M3, M4x10 -- a metric size designation, the strongest
 # tell.  chr(0xD7) = the full-width multiplication sign some catalogues use
 _FASTENER_SIZE = re.compile(
@@ -264,14 +345,10 @@ _FASTENER_THREAD_TOKEN = re.compile(
 # hardware: it spins in its bearings and that rotation is a real motion.  The
 # bare 'screw' noun (and its M8x300-style size) would weld it, so these
 # compound names in the PART name veto the match.  Not the folder: a library
-# folder named "BallScrew" may still hold the bolts that mount it.
-_MOTION_SCREW = re.compile(
-    r"(?i)(?:lead|ball|feed|trapezoidal|acme)[\s_-]*screw|"
-    r"screw[\s_-]*(?:rod|shaft|spindle)|"
-    r"送りねじ|送りネジ|ボールねじ|ボールネジ|台形ねじ|リードスクリュー|"
-    # Chinese: ball / trapezoidal screw, and the lead screw or screw rod
-    # (丝杠, 絲桿, 螺杆, 螺絲桿 ...) with the nut that rides it
-    r"(?:[滾滚]珠|梯形)螺[絲丝]|[絲丝][杠杆桿槓]|螺[桿杆]")
+# folder named "BallScrew" may still hold the bolts that mount it.  The
+# Chinese words cover the lead screw or screw rod (丝杠, 絲桿, 螺杆, 螺絲桿 ...)
+# with the nut that rides it.  The words live in data/fastener_words.json.
+_MOTION_SCREW = _WORD_PATTERNS["motion_screw"]
 
 
 def is_fastener_part(name, part_path, extra=None, keep=None):
