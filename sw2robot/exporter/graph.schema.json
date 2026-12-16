@@ -157,6 +157,22 @@
           "default": null,
           "title": "Part Path"
         },
+        "solving": {
+          "anyOf": [
+            {
+              "enum": [
+                "rigid",
+                "flexible"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Solving"
+        },
         "sw_com": {
           "anyOf": [
             {
@@ -612,6 +628,18 @@
           },
           "title": "Etypes",
           "type": "array"
+        },
+        "lock_rotation": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Lock Rotation"
         },
         "owners": {
           "default": [],

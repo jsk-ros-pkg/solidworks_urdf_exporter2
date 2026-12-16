@@ -63,6 +63,11 @@ Vec3 = Annotated[list[float], Field(min_length=3, max_length=3)]
 Rgba = Annotated[list[Annotated[float, Field(ge=0.0, le=1.0)]],
                  Field(min_length=4, max_length=4)]
 
+# How SolidWorks solves a sub-assembly occurrence in its parent assembly
+# (IComponent2.Solving): "rigid" moves it as one body, "flexible" lets the
+# mates inside it move.
+SolvingMode = Literal["rigid", "flexible"]
+
 # The rules DeclaredJoint._check enforces that JSON Schema can express, so an
 # extractor that validates against graph.schema.json alone writes a file that
 # loads.  (A non-zero axis and lower <= upper are left to the loader.)
@@ -135,6 +140,9 @@ class ComponentState(BaseModel):
     # geometry (length-configured tube), so mesh/mass exports key on
     # (part_path, configuration).  None on older extracts / single-config parts.
     configuration: str | None = None
+    # a sub-assembly's Solve as mode in its parent assembly (SolvingMode).
+    # None for a part, on older extracts, and when SolidWorks did not say.
+    solving: SolvingMode | None = None
 
     @field_validator("mesh_file", mode="before")
     @classmethod
@@ -185,6 +193,9 @@ class MateGeo(BaseModel):
     # lets a build-time sub-assembly expansion re-attach the mate to the
     # correct CHILD instead of the collapsed instance
     owners: list[str] = []
+    # a CONCENTRIC mate's "Lock rotation" option.  None for other mate types,
+    # on older extracts, and when SolidWorks did not say.
+    lock_rotation: bool | None = None
 
 
 class MateEdge(BaseModel):

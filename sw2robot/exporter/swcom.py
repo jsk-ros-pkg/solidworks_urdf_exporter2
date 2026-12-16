@@ -521,13 +521,16 @@ def _makepy_solidworks():
                 print(f"  makepy failed for {tlbname}: {e!r}")
 
 
-def as_iface(obj, iface_name):
+def as_iface(obj, iface_name, *, query=False):
     """Wrap a (possibly dynamic) COM object as a typed SolidWorks interface.
 
     Returns the typed wrapper so methods with [out] params work, or ``obj``
     unchanged if wrapping is not possible.  ``IComponent2``, ``IModelDoc2``,
     ``IAssemblyDoc``, ``IModelDocExtension``, ``IMate2``, ``IMateEntity2``,
-    ``IFeature``, ``IMathTransform`` are the ones we need."""
+    ``IFeature``, ``IMathTransform`` are the ones we need.  ``query`` asks
+    the object for that interface first (QueryInterface), for an object
+    whose dispatch is another interface: ``GetMates`` returns an ``IMate2``
+    whose ``IFeature`` methods have other dispids."""
     if obj is None:
         return None
     mod = ensure_typelibs()
@@ -541,6 +544,8 @@ def as_iface(obj, iface_name):
     # method's dispid through the one IDispatch, so no QueryInterface is needed.
     raw = getattr(obj, "_oleobj_", obj)
     try:
+        if query:
+            raw = raw.QueryInterface(cls.CLSID, pythoncom.IID_IDispatch)
         return cls(raw)
     except Exception:
         return obj

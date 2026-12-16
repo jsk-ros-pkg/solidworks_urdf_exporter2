@@ -885,6 +885,9 @@ class Component:
     # '180cm_wrist_L75') -- sharing one mesh/mass across them renders both as
     # the same variant, so exports must key on (part_path, configuration)
     configuration: str | None = None
+    # a sub-assembly's SolidWorks Solve as mode in its parent assembly
+    # ("rigid" / "flexible"); recorded in graph.json, None for a part
+    solving: str | None = None
     # SolidWorks-native mass properties (part-local frame, SI), preferred over
     # the mesh estimate when present -- see skrobot.utils.inertia.transform_inertial
     sw_mass: float | None = None              # kg
@@ -1987,7 +1990,9 @@ def extract_components(doc, exclude=None, progress=None,
                                sw_mass=sw.get("mass"), sw_com=sw.get("com"),
                                sw_inertia=sw.get("inertia"),
                                sw_mass_overridden=sw.get("overridden", False),
-                               configuration=cfg))
+                               configuration=cfg,
+                               solving=(_component_solving(ct) if is_asm
+                                        else None)))
     if n_skipped or n_excluded:
         print(f"      (skipped {n_skipped} suppressed/unnamed, "
               f"excluded {n_excluded} components)")
@@ -2016,6 +2021,46 @@ def _entity_axis_world(me):
     if n < 1e-9:
         return None
     return (p, d / n)
+
+
+# swComponentSolvingOption_e
+_SOLVING_MODES = {0: "rigid", 1: "flexible"}
+
+
+def _component_solving(component):
+    """A sub-assembly occurrence's Solve as mode, or None.
+
+    Parameters
+    ----------
+    component : IComponent2
+        The occurrence.
+
+    Returns
+    -------
+    str or None
+        ``"rigid"`` or ``"flexible"``; None when SolidWorks does not say.
+    """
+    return _SOLVING_MODES.get(_com_int(safe_prop(component, "Solving")))
+
+
+def _concentric_lock_rotation(mate):
+    """A concentric mate's Lock rotation option, or None.
+
+    Parameters
+    ----------
+    mate : IMate2
+        The mate, as ``IComponent2.GetMates`` returns it.
+
+    Returns
+    -------
+    bool or None
+        None when the mate's feature data cannot be read.
+    """
+    feature = as_iface(mate, "IFeature", query=True)
+    data = as_iface(safe_call(feature, "GetDefinition"),
+                    "IConcentricMateFeatureData")
+    locked = _com_int(safe_prop(data, "LockRotation"))
+    return None if locked is None else bool(locked)
 
 
 def _com_int(v):
@@ -2195,6 +2240,10 @@ def build_mate_graph(doc, comps):
             axis = None
             geo = {"type": mname, "etypes": [], "points": [], "dirs": [],
                    "radii": [], "owners": []}
+            if mtype == CONCENTRIC:
+                locked = _concentric_lock_rotation(m)
+                if locked is not None:
+                    geo["lock_rotation"] = locked
             for i in range(ne):
                 me = as_iface(safe_call(mate, "MateEntity", i), "IMateEntity2")
                 rc = as_iface(safe_prop(me, "ReferenceComponent"), "IComponent2")
@@ -6809,7 +6858,8 @@ def _component_states(comps):
             sw_mass_overridden=c.sw_mass_overridden,
             mass_inherited_from=getattr(c, "mass_inherited_from", None),
             mass_target=c.mass_target,
-            configuration=getattr(c, "configuration", None))
+            configuration=getattr(c, "configuration", None),
+            solving=getattr(c, "solving", None))
             for c in comps]
 
 
