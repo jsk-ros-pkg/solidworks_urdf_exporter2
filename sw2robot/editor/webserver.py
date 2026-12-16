@@ -6470,18 +6470,19 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                     _invalidate_preview_parts()
                 print(f"[sw2robot.web] set_types: {len(applied)} applied, "
                       f"{len(missed)} not matched")
-                # where the rebuilt URDF puts each applied joint: a fixed <->
-                # movable flip can move the child's frame (the build aligns a
-                # moving joint's frame with its axis), which the editor's
-                # in-place type patch cannot show
+                # every joint's <origin> and <axis> in the rebuilt URDF: a
+                # fixed <-> movable flip can move the child's frame (the build
+                # aligns a moving joint's frame with its axis), and with it
+                # the origins of the joints below; the editor moves the frame
+                # in its live model from these
                 by_name, _ = _rebuilt_joints(cls.pkg_dir, cls.urdf_rel)
                 origins = {}
-                for c in applied:
-                    j = by_name.get(c.get("name"))
-                    o = j.find("origin") if j is not None else None
-                    origins[c.get("name")] = None if j is None else {
+                for jn, j in by_name.items():
+                    o, ax = j.find("origin"), j.find("axis")
+                    origins[jn] = {
                         "xyz": "0 0 0" if o is None else o.get("xyz", "0 0 0"),
-                        "rpy": "0 0 0" if o is None else o.get("rpy", "0 0 0")}
+                        "rpy": "0 0 0" if o is None else o.get("rpy", "0 0 0"),
+                        "axis": None if ax is None else ax.get("xyz")}
                 return self._send_json(
                     {"applied": [c.get("name") for c in applied],
                      "missed": [c.get("name") for c in missed],
