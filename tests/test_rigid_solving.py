@@ -11,13 +11,19 @@ from test_expand import _comp, _edge, make_graph
 
 from sw2robot.exporter import report
 from sw2robot.exporter.jointcfg import ConfigError, validate
+from sw2robot.exporter.mate_relation import (
+    LOOSE,
+    SLIDING,
+    mate_records,
+    mate_relation,
+)
 from sw2robot.exporter.model import (
     build_mate_graph,
     build_model,
     extract_components,
     to_graph_state,
 )
-from sw2robot.exporter.state import GraphState, SubGraph
+from sw2robot.exporter.state import GraphState, MateGeo, SubGraph
 from sw2robot.exporter.urdf_writer import write_urdf
 from sw2robot.exporter.variant import build_variant
 
@@ -190,3 +196,14 @@ def test_expanded_rigid_unit_can_rotate_at_its_external_mate():
     assert {j.child: j.jtype for j in model.joints} == {
         "servo_1__case_1": "revolute", "servo_1__horn_1": "fixed",
     }
+
+
+def test_lock_rotation_stops_the_turn_and_leaves_the_slide():
+    mates = [MateGeo(**m, lock_rotation=True) for m in dup(conc(O, Z))]
+    free = mate_relation({"types": ["CONCENTRIC"] * 2, "axis": None,
+                          "mates": mate_records(mates)})
+    locked = mate_relation({"types": ["CONCENTRIC"] * 2, "axis": None,
+                            "mates": mate_records(mates, lock_rotation=True)})
+    assert free.dof == LOOSE and free.jtype == "revolute"
+    # a slide along a concentric axis alone is read as a face contact
+    assert locked.dof == SLIDING and locked.jtype == "fixed"

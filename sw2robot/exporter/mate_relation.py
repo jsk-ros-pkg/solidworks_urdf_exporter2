@@ -197,8 +197,7 @@ def _mate_constraints(m, axes_out, flags):
     if t in _COUPLING_MATES:
         flags.add("coupling")
         return []
-    if t == "LOCK" or (t == "CONCENTRIC" and m.get(ROTATION_LOCKED)):
-        # a concentric mate with Lock rotation holds the pair like a LOCK
+    if t == "LOCK":
         eye = np.eye(3)
         return [_con_rot(eye[i], eye[(i + 1) % 3]) for i in range(3)] + \
                [_con_trans(e, np.zeros(3)) for e in eye]
@@ -216,6 +215,10 @@ def _mate_constraints(m, axes_out, flags):
                 _con_rot(u1, d), _con_rot(u2, d)]
         if t == "HINGE":                      # hinge also blocks axial slide
             rows.append(_con_trans(d, p))
+        if m.get(ROTATION_LOCKED):
+            # Lock rotation: no turn about the axis; the slide along it is
+            # left to the other mates, as in SolidWorks
+            rows.append(_con_dirs(d, u2, u1))
         return rows
 
     if t == "PARALLEL":
