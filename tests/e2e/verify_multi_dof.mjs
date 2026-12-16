@@ -2,7 +2,6 @@
 import assert from 'node:assert/strict';
 import {join} from 'node:path';
 import puppeteer from 'puppeteer-core';
-import {waitForEditor} from './wait-for-editor.mjs';
 
 const [base = 'http://localhost:8090', screenshots] = process.argv.slice(2);
 const name = 'fingertip_front_2__fingertip_back_1';
@@ -15,11 +14,12 @@ try {
   await page.setViewport({width: 1440, height: 900});
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
-  await waitForEditor(page, base + '/?lang=en', async name => {
+  await page.goto(base + '/?lang=en', {waitUntil: 'domcontentloaded'});
+  await page.waitForFunction(async name => {
     const {rows} = await import('./joint-rows.js');
     const {collisionState} = await import('./state.js');
     return rows.has(name) && collisionState.colReady;
-  }, {args: [name], stage: 'fingertip joint and collision model'});
+  }, {timeout: 60000}, name);
   await page.evaluate(async name => {
     const {rows} = await import('./joint-rows.js');
     const {selectLink} = await import('./link-info.js');
