@@ -836,6 +836,9 @@
     'cfg.saved': { en: '(the file’s saved-active one)', ja: '(ファイル保存時のアクティブ)' },
     'cfg.go': { en: 'extract', ja: '抽出' },
     'cfg.chose': { en: a => `configuration: ${a.c}`, ja: a => `コンフィギュレーション: ${a.c}` },
+    // switching between the configurations an --all-configurations extract saved
+    'cfg.offline': { en: 'Saved configuration (switches without SolidWorks)', ja: '保存済みコンフィギュレーション (SolidWorks なしで切り替え)' },
+    'cfg.switched': { en: a => `switched to configuration ${a.c} (saved snapshot)`, ja: a => `コンフィギュレーション ${a.c} に切り替えました (保存済みスナップショット)` },
     // clear the mesh cache + re-extract
     'ui.clearmesh': { en: '♻ drop meshes & re-extract', ja: '♻ メッシュを捨てて再抽出' },
     't.clearmesh': { en: 'delete meshes/ and re-export every mesh from SolidWorks (your joint edits are kept)', ja: 'meshes/ を消して SolidWorks から全メッシュを出し直す（関節の編集は残ります）' },

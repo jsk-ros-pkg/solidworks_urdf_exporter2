@@ -559,6 +559,8 @@
   'cfg.saved': '（檔案儲存時的使用中組態）',
   'cfg.go': '抽取',
   'cfg.chose': a => `組態：${a.c}`,
+  'cfg.offline': '已儲存的組態（不需 SolidWorks 即可切換）',
+  'cfg.switched': a => `已切換到組態 ${a.c}（已儲存的快照）`,
   'ui.clearmesh': '♻ 捨棄網格並重新抽取',
   't.clearmesh': '刪除 meshes/ 並從 SolidWorks 重新匯出所有網格（關節編輯會保留）',
   'clearmesh.confirm': a => `要從 SolidWorks 重新匯出 ${a.name} 的所有網格嗎？\n\n${a.src}\n\n耗時與首次抽取相同。不會預先刪除任何內容 —— 目前的網格會保留到新網格寫入為止，因此重新抽取失敗只會浪費時間，不會損壞套件。graph.json 和 <name>.joints.yaml（關節類型、限位、重新命名）不會被修改。\n\n通常不需要此操作：當 CAD 有變更或選擇其他組態時，快取會自動失效。`,
