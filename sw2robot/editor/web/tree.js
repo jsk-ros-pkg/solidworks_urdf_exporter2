@@ -27,23 +27,20 @@ import { openSubassemblyPreview } from './subassembly-preview.js';
 export function syncTreeModeControls() {
   const subassemblyModeAvailable = packageState.currentInfo?.mode !== 'urdf';
   const effectiveMode = effectiveTreeViewMode();
-  const readonly = effectiveMode === 'subassembly';
+  const readonly = showingPreviewTree();
   const treeMode = document.getElementById('treemode');
   if (treeMode) {
     treeMode.querySelector('option[value="expanded"]').textContent =
       t('tree.modeExpanded');
     treeMode.querySelector('option[value="subassembly"]').textContent =
       t('tree.modeSubassembly');
-    const cadOpt = treeMode.querySelector('option[value="cad"]');
-    if (cadOpt) {
-      cadOpt.textContent = t('tree.modeCad');
-      cadOpt.disabled = !hasCadGroups();
-    }
+    treeMode.querySelector('option[value="subassembly"]').disabled =
+      !hasCadGroups() && !readonly;
     treeMode.value = effectiveMode;
     treeMode.disabled = treeState.robotViewMode === 'collapsed_preview'
       || !subassemblyModeAvailable;
   }
-  syncCadTools(effectiveMode === 'cad');
+  syncCadTools(effectiveMode === 'subassembly' && !readonly);
   labelTypeOptions(document.getElementById('bulktype'));
   for (const id of ['selall', 'bulktype', 'bulkset', 'bulkdel']) {
     const el = document.getElementById(id);
@@ -56,12 +53,21 @@ export function syncTreeModeControls() {
   }
 }
 
+function previewCardOpen() {
+  return !!document.querySelector('#renamelist [data-subasm-view="preview"]');
+}
+
+function showingPreviewTree() {
+  return effectiveTreeViewMode() === 'subassembly'
+    && (treeState.robotViewMode === 'collapsed_preview' || previewCardOpen());
+}
+
 export function effectiveTreeViewMode() {
   if (treeState.robotViewMode === 'collapsed_preview') { return 'subassembly'; }
   if (packageState.currentInfo?.mode === 'urdf') { return 'expanded'; }
   // the CAD groups need the components metadata; until it has arrived (or
   // when the package has no sub-assemblies) the kinematic tree stands in
-  if (treeState.treeViewMode === 'cad' && !hasCadGroups()) { return 'expanded'; }
+  if (treeState.treeViewMode === 'subassembly' && !hasCadGroups() && !previewCardOpen()) { return 'expanded'; }
   return treeState.treeViewMode;
 }
 
@@ -71,7 +77,7 @@ export function revealLinkRow(link) {
   const robot = viewer.robot;
   if (!robot || !link || !robot.links?.[link]) { return false; }
   let changed = false;
-  if (effectiveTreeViewMode() === 'cad') {
+  if (effectiveTreeViewMode() === 'subassembly' && !showingPreviewTree()) {
     changed = revealInGroups(link);
   } else if (effectiveTreeViewMode() === 'expanded') {
     let node = robot.links[link]?.parent;
@@ -190,7 +196,7 @@ async function renderSubassemblyTreeRows(robot, movable) {
   try {
     const resp = await fetch('/api/collapse_preview' + variantQuery());
     const r = await resp.json();
-    if (req !== treeState.subasmTreeRequest || effectiveTreeViewMode() !== 'subassembly') {
+    if (req !== treeState.subasmTreeRequest || !showingPreviewTree()) {
       return;
     }
     if (!resp.ok || r.error) { throw new Error(r.error ?? resp.status); }
@@ -263,7 +269,7 @@ async function renderSubassemblyTreeRows(robot, movable) {
       jointsEl.appendChild(el);
     }
   } catch (e) {
-    if (req !== treeState.subasmTreeRequest || effectiveTreeViewMode() !== 'subassembly') {
+    if (req !== treeState.subasmTreeRequest || !showingPreviewTree()) {
       return;
     }
     jointsEl.innerHTML = `<div class="joint" style="color:#ffb4b4">` +
@@ -308,10 +314,11 @@ function renderJointRows(robot) {
     .find(el => el.tagName === tag)?.getAttribute('link') ?? '';
   const movable = Object.values(robot?.joints ?? {})
     .filter(j => j.jointType !== 'fixed').length;
-  if (effectiveTreeViewMode() === 'subassembly') {
+  if (showingPreviewTree()) {
     renderSubassemblyTreeRows(robot, movable);
     return movable;
   }
+  ++treeState.subasmTreeRequest;
   const byParent = new Map();
   const childLinks = new Set();
   for (const j of Object.values(robot.joints)) {
@@ -588,7 +595,7 @@ function renderJointRows(robot) {
     if (countEl) { countEl.textContent = ''; }
     return movable;
   }
-  if (effectiveTreeViewMode() === 'cad') {
+  if (effectiveTreeViewMode() === 'subassembly') {
     renderRootHeads(roots);
     renderCadGroups(q);
     return movable;

@@ -78,7 +78,7 @@ export const treeState = {
                             // matches -- so select-all / Set / Delete scope
                             // to exactly the matches (see buildJointRows)
   treeViewMode: 'expanded', // expanded = editable URDF tree; subassembly =
-                            // the build variant's tree (collapse_preview)
+                            // CAD groups, or the read-only tree during preview
   robotViewMode: 'normal',  // normal | collapsed_preview
   pendingRobotViewMode: null,
   subasmTreeRequest: 0,     // discard stale async preview responses

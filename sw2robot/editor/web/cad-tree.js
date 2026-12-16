@@ -1,5 +1,5 @@
 // ---- CAD sub-assembly groups in the link tree (issue #62) -----------------
-// The "CAD assembly" tree mode shows one collapsible header row per CAD
+// The "subassembly" tree mode shows one collapsible header row per CAD
 // sub-assembly instance, nested as in the FeatureManager tree, with the link
 // rows inside.  It changes only the view: the build never reads any of this.
 //
@@ -16,7 +16,7 @@ import { packageState, treeState } from './state.js';
 import { buildJointRows } from './tree.js';
 
 // models with more links than this open with their groups folded and the
-// tree in the CAD assembly mode
+// tree in subassembly mode
 export const MANY_LINKS = 50;
 
 const PREFIX = 'sw2robot.tree.';
@@ -38,12 +38,14 @@ function readPrefs() {
   try {
     const raw = JSON.parse(localStorage.getItem(PREFIX + id) || 'null');
     if (raw && typeof raw === 'object') {
-      prefs.mode = typeof raw.mode === 'string' ? raw.mode : null;
+      prefs.mode = raw.mode === 'cad' ? 'subassembly' : raw.mode;
+      if (!['expanded', 'subassembly'].includes(prefs.mode)) { prefs.mode = null; }
       prefs.open = raw.open && typeof raw.open === 'object' ? raw.open : {};
       prefs.hideFrames = !!raw.hideFrames;
+      if (raw.mode === 'cad') { savePrefs(); }
     }
   } catch { /* storage blocked or bad JSON: start fresh */ }
-  if (prefs.mode) { treeState.treeViewMode = prefs.mode; }
+  treeState.treeViewMode = prefs.mode ?? 'expanded';
 }
 
 function savePrefs() {
@@ -61,12 +63,12 @@ export function hasCadGroups() {
 }
 
 // called by buildJointRows before it picks a mode: load this package's
-// remembered state, and on first sight of a large model start in CAD mode
+// remembered state, and on first sight of a large model start grouped
 export function prepareTreePrefs(robot) {
   readPrefs();
   if (!prefs.mode && hasCadGroups()
       && Object.keys(robot?.links ?? {}).length > MANY_LINKS) {
-    treeState.treeViewMode = 'cad';
+    treeState.treeViewMode = 'subassembly';
   }
 }
 

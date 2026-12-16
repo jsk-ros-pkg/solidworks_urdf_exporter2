@@ -201,7 +201,7 @@ _jfilterEl.addEventListener('keydown', e => {
 const _treeModeEl = document.getElementById('treemode');
 _treeModeEl?.addEventListener('change', () => {
   const v = _treeModeEl.value;
-  setTreeViewMode(['subassembly', 'cad'].includes(v) ? v : 'expanded');
+  setTreeViewMode(v === 'subassembly' ? v : 'expanded');
   document.getElementById('selall').checked = false;
   if (viewer.robot) { buildJointRows(viewer.robot); }
 });
