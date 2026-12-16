@@ -157,6 +157,10 @@
   .joint .row1 { display: flex; align-items: center; gap: 6px; }
   .joint .jname { flex: 1; overflow: hidden; text-overflow: ellipsis;
                   white-space: nowrap; font-size: var(--text-label); }
+  /* the root row's "= <component>" note sits next to the name and can take
+     the whole row (flex: 1 gives the name no width of its own); keep the
+     start of the name visible */
+  .joint.root .jname { min-width: 2.5em; }
   .joint .jval { color: #7fd0ff; font-variant-numeric: tabular-nums;
                  font-size: var(--text-compact); min-width: 38px; text-align: right; }
   .joint input[type=range] { width: 100%; }
