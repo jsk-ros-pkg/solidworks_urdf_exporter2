@@ -6450,9 +6450,22 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                     _invalidate_preview_parts()
                 print(f"[sw2robot.web] set_types: {len(applied)} applied, "
                       f"{len(missed)} not matched")
+                # where the rebuilt URDF puts each applied joint: a fixed <->
+                # movable flip can move the child's frame (the build aligns a
+                # moving joint's frame with its axis), which the editor's
+                # in-place type patch cannot show
+                by_name, _ = _rebuilt_joints(cls.pkg_dir, cls.urdf_rel)
+                origins = {}
+                for c in applied:
+                    j = by_name.get(c.get("name"))
+                    o = j.find("origin") if j is not None else None
+                    origins[c.get("name")] = None if j is None else {
+                        "xyz": "0 0 0" if o is None else o.get("xyz", "0 0 0"),
+                        "rpy": "0 0 0" if o is None else o.get("rpy", "0 0 0")}
                 return self._send_json(
                     {"applied": [c.get("name") for c in applied],
-                     "missed": [c.get("name") for c in missed]})
+                     "missed": [c.get("name") for c in missed],
+                     "origins": origins})
             if parsed.path == "/api/set_mimic":
                 # changes: [{child, master, multiplier, offset}] to link a
                 # follower joint to a driver, or {child, clear: true} to unlink.

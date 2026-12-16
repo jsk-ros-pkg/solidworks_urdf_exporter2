@@ -17,6 +17,8 @@ import { buildJointRows } from './tree.js';
 // exporter even writes a ghost <axis> on fixed joints), so we apply it INSTANTLY
 // in the live model and persist (patch joints.yaml + rebuild URDF) in the
 // BACKGROUND -- no full reload / mesh re-parse on the happy path, hence no lag.
+// The rebuild can still move the child's frame (see frameMoved); then the
+// rebuilt URDF is loaded once it is saved.
 // Same trust-the-client pattern as root-frame edits.  The sidebar dropdown /
 // box-select / panel all funnel through here.
 
@@ -74,6 +76,24 @@ function refreshAfterTypeChange() {
   viewer.redraw();
 }
 
+// whether the rebuilt URDF puts joint `j` somewhere else than the live model
+// does.  A fixed <-> movable flip keeps the links and joints, but the build
+// aligns a moving joint's frame with its axis and a fixed one's with the part,
+// so the child's frame (and with it its shapes' offsets) can move.
+// `origin` is the rebuilt joint's {xyz, rpy} strings, null when it is gone.
+const FRAME_TOL = 1e-6;
+function frameMoved(j, origin) {
+  if (!j || !origin) { return true; }
+  const el = [...(j.urdfNode?.children ?? [])].find(e => e.tagName === 'origin');
+  const three = s => {
+    const a = String(s ?? '').trim().split(/\s+/).filter(Boolean).map(Number);
+    return [0, 1, 2].map(i => a[i] ?? 0);
+  };
+  const live = [...three(el?.getAttribute('xyz')), ...three(el?.getAttribute('rpy'))];
+  const built = [...three(origin.xyz), ...three(origin.rpy)];
+  return live.some((v, i) => !(Math.abs(v - built[i]) <= FRAME_TOL));
+}
+
 // serialize the background persists: the editor server is threaded, so two
 // overlapping /api/set_types calls would race the shared joints.yaml + build()
 export let typePersistChain = Promise.resolve();
@@ -97,6 +117,14 @@ async function persistTypeChanges(changes, { reload = false } = {}) {
       // optimistic patch was skipped -- reload to show the new link set
       if (reload && packageState.currentInfo) {
         await refreshCompMeta();
+        loadRobot(packageState.currentInfo, { keepPose: true });
+        return;
+      }
+      // the in-place patch kept each joint's old frame: when the rebuild
+      // moved one, show the rebuilt URDF instead
+      const origins = r.origins;
+      if (origins && packageState.currentInfo
+          && r.applied.some(n => frameMoved(viewer.robot?.joints[n], origins[n]))) {
         loadRobot(packageState.currentInfo, { keepPose: true });
       }
       return;
