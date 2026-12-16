@@ -1,7 +1,9 @@
 name: Reviewer TL;DR
 
-# Posts a short, collapsed "Reviewer TL;DR" on long issues/PRs to cut review
+# Posts a short, collapsed "Reviewer TL;DR" on long issues to cut review
 # load. It ONLY summarizes — it never labels, judges, or closes anything.
+# Runs on issues only: GitHub blocks pull_request_target on public repositories
+# by default, so the PR trigger never started.
 # Uses Azure OpenAI (Responses API, gpt-5-nano). Requires two repo secrets:
 #   AZURE_OPENAI_ENDPOINT  -> full Responses URL (.../openai/v1/responses)
 #   AZURE_OPENAI_API_KEY   -> the resource key
@@ -9,8 +11,6 @@ name: Reviewer TL;DR
 
 on:
   issues:
-    types: [opened, edited]
-  pull_request_target:
     types: [opened, edited]
   workflow_dispatch:
     inputs:
