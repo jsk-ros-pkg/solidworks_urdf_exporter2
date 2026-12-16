@@ -250,6 +250,8 @@ axesBtn.addEventListener('click', () => {
 // binding that is not initialised yet when the cycle is traversed.
 const poseBtn = document.getElementById('posedrag');
 let _origOnHover, _origOnUnhover;     // the element's hover-highlight callbacks
+// the joint types urdf-loader's drag moves (URDFDragControls.moveRay)
+const DRAG_TYPES = ['revolute', 'continuous', 'prismatic'];
 let _origDragControls = null;
 const _noopHover = () => {};
 export function applyPoseDrag() {
@@ -281,6 +283,30 @@ export function applyPoseDrag() {
     _el.removeEventListener('mousedown', _origMouseDown);
     dc._mouseDown = e => { if (e.button === 0) { _origMouseDown(e); } };
     _el.addEventListener('mousedown', dc._mouseDown);
+    // urdf-loader hovers (and so grabs) the nearest NON-FIXED joint above the
+    // part under the pointer, but its drag only moves revolute, continuous
+    // and prismatic joints: a part under a planar or floating joint would be
+    // grabbed and never move.  Hover the nearest joint the drag can move
+    // instead -- the same update() with that one test changed.
+    dc.update = () => {
+      if (dc.manipulating) { return; }
+      let hovered = null;
+      const hits = dc.raycaster.intersectObject(dc.scene, true);
+      if (hits.length !== 0) {
+        dc.hitDistance = hits[0].distance;
+        hovered = hits[0].object;
+        while (hovered && !(hovered.isURDFJoint
+                            && DRAG_TYPES.includes(hovered.jointType))) {
+          hovered = hovered.parent;
+        }
+        dc.initialGrabPoint.copy(hits[0].point);
+      }
+      if (hovered !== dc.hovered) {
+        if (dc.hovered) { dc.onUnhover(dc.hovered); }
+        dc.hovered = hovered;
+        if (hovered) { dc.onHover(hovered); }
+      }
+    };
   } else {
     if (dc.onHover !== _noopHover && dc.onHover !== _origOnHover) {
       _origOnHover = dc.onHover;
