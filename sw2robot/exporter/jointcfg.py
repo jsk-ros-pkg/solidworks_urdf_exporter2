@@ -91,6 +91,21 @@ sub-assembly one link (see :mod:`sw2robot.exporter.variant`; built with
             joint: {type: revolute, lower: -1.57, upper: 1.57}
         drop_joints: []
 
+Two SolidWorks settings the extraction records are applied only when the
+config asks for them; both are off by default::
+
+    honor_solve_as_rigid: true   # a sub-assembly SolidWorks solves as rigid
+                                 # is kept whole unless expand: names it;
+                                 # expanded, its parts are welded in place
+    honor_lock_rotation: true    # a concentric mate with Lock rotation
+                                 # does not turn
+
+Sub-assemblies are rigid by default in SolidWorks, and Lock rotation is often
+ticked only to hold a part's displayed angle (a servo horn), so reading either
+by default would drop joints.  A graph.json extracted before these settings
+were recorded cannot honour them: the build refuses the switch and asks for a
+re-extraction.
+
 Module interface (robot-compiler / NejiNeji).  The emitted URDF renames the root
 link to ``base_link`` (= input port / ``from_coords``); override or disable::
 
@@ -287,6 +302,63 @@ class ConfigError(ValueError):
 # the joint types a ``joints:`` row (and a variant's ``joint:``) may set
 JOINT_TYPES = URDF_JOINT_TYPES
 
+# Switches that apply a SolidWorks setting the extraction records but the
+# build ignores by default (see the module docstring).
+HONOR_SOLVE_AS_RIGID = "honor_solve_as_rigid"
+HONOR_LOCK_ROTATION = "honor_lock_rotation"
+CAD_SETTING_KEYS = (HONOR_SOLVE_AS_RIGID, HONOR_LOCK_ROTATION)
+
+
+def cad_setting_problems(cfg):
+    """One message per CAD-setting switch of ``cfg`` that is not a boolean.
+
+    Parameters
+    ----------
+    cfg : dict
+        The loaded config.
+
+    Returns
+    -------
+    list of str
+    """
+    if not isinstance(cfg, dict):
+        return []
+    return [f"{key}: {cfg[key]!r} is not true or false"
+            for key in CAD_SETTING_KEYS
+            if key in cfg and cfg[key] is not None
+            and not isinstance(cfg[key], bool)]
+
+
+def honors(cfg, key):
+    """Whether ``cfg`` turns the CAD-setting switch ``key`` on.
+
+    Parameters
+    ----------
+    cfg : dict or None
+        The loaded config.
+    key : str
+        One of :data:`CAD_SETTING_KEYS`.
+
+    Returns
+    -------
+    bool
+        False when the key is absent or null.
+
+    Raises
+    ------
+    ConfigError
+        When the value is not true or false.
+    """
+    if not isinstance(cfg, dict):
+        return False
+    value = cfg.get(key)
+    if value is None:
+        return False
+    if not isinstance(value, bool):
+        raise ConfigError(f"joints.yaml: {key}: {value!r} is not true or "
+                          "false")
+    return value
+
 
 def check_row_values(rows):
     """Refuse a ``joints:`` row whose values the URDF cannot carry.
@@ -399,6 +471,8 @@ TOP_LEVEL_KEYS = {
     "use_limit_joints": "limit mates as joints",
     "weld_fasteners": "fasteners welded to what they hold",
     "hidden_mass": "hidden parts' mass counted in expanded sub-assemblies",
+    HONOR_SOLVE_AS_RIGID: "SolidWorks' Solve as Rigid applied",
+    HONOR_LOCK_ROTATION: "concentric mates' Lock rotation applied",
     "fastener": "parts to treat as fasteners",
     "not_fastener": "parts never treated as fasteners",
     "use_declared_joints": "joints declared in the CAD",
@@ -664,7 +738,9 @@ def validate(cfg, known_joints=None):
     - each key of ``joint_names:`` and each item of ``joint_reviewed:``
       names at most one joint, and no two of them in one section name the
       same joint (``a__b`` and ``b__a`` for one row, say).
-    - every top-level key is one of :data:`TOP_LEVEL_KEYS`.
+    - every top-level key is one of :data:`TOP_LEVEL_KEYS`;
+    - ``honor_solve_as_rigid:`` and ``honor_lock_rotation:`` are true or
+      false.
 
     A ``joint_names:`` key that matches no row is not a problem: fixed joints
     the build adds for unlisted parts, and keys an older editor wrote, have
@@ -748,6 +824,7 @@ def validate(cfg, known_joints=None):
             problems.append(f"joint {row_key!r}: {message}")
     problems += index.section_problems(joint_names, "joint_names")
     problems += unknown_key_problems(cfg)
+    problems += cad_setting_problems(cfg)
     reviewed = cfg.get("joint_reviewed")
     if isinstance(reviewed, list):
         problems += index.section_problems(reviewed, "joint_reviewed",

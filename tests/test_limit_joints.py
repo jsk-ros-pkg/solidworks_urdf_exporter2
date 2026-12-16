@@ -104,7 +104,8 @@ def test_revolute_limit_joint_pivots_on_concentric_axis(mate_state):
     door = _comp("door", (0.2, 0, 0))
     conc = MateGeo(type="CONCENTRIC", etypes=[4, 4],
                    points=[[0.05, 0.0, 0.0], [0.05, 0.0, 0.02]],
-                   dirs=[[0, 0, 1], [0, 0, 1]], radii=[None, None])
+                   dirs=[[0, 0, 1], [0, 0, 1]], radii=[None, None],
+                   lock_rotation=False)
     mates = [conc]
     if mate_state == "locked-first":
         # an offset pin with Lock rotation listed before the hinge
@@ -122,11 +123,11 @@ def test_revolute_limit_joint_pivots_on_concentric_axis(mate_state):
     g = GraphState(robot_name="t", source_assembly="t.SLDASM",
                    components=[base, door], edges=[edge], ground=["base"],
                    limit_joints=[lj])
-    config = None
+    config = {"honor_lock_rotation": True}
     if mate_state == "all-locked-configured":
-        config = {"base": "base", "joints": [
+        config.update({"base": "base", "joints": [
             {"parent": "base", "child": "door", "type": "revolute"},
-        ]}
+        ]})
     model = build_model(g, config=config)
     j = next(jj for jj in model.joints if jj.child == "door")
     assert j.jtype == "revolute"
@@ -135,6 +136,34 @@ def test_revolute_limit_joint_pivots_on_concentric_axis(mate_state):
     np.testing.assert_allclose(j.sw_axis_dir, [0, 0, 1])
     assert (j.lower, j.upper) == (-0.5, 0.5)
     assert not j.axis_for_config
+
+
+def test_locked_pin_listed_first_keeps_its_pivot_by_default():
+    # without honor_lock_rotation the CAD option is not read: the first
+    # concentric mate gives the pivot, as before it was recorded
+    base = _comp("base"); base.fixed = True
+    door = _comp("door", (0.2, 0, 0))
+    hinge = MateGeo(type="CONCENTRIC", etypes=[4, 4],
+                    points=[[0.05, 0.0, 0.0], [0.05, 0.0, 0.02]],
+                    dirs=[[0, 0, 1], [0, 0, 1]], radii=[None, None])
+    pin = hinge.model_copy(update={"lock_rotation": True,
+                                   "points": [[0.15, 0, 0], [0.15, 0, 0.02]]})
+    lj = LimitJoint(a="door", b="base", type="revolute",
+                    axis_point=[0.3, 0.4, 0.1], axis_dir=[0, 0, 1],
+                    lower=-0.5, upper=0.5)
+
+    def pivot(mates):
+        edge = MateEdge(a="base", b="door", types=["CONCENTRIC"] * 2,
+                        axis_point=None, axis_dir=None, mates=mates)
+        g = GraphState(robot_name="t", source_assembly="t.SLDASM",
+                       components=[base, door], edges=[edge],
+                       ground=["base"], limit_joints=[lj])
+        j = next(jj for jj in build_model(g).joints if jj.child == "door")
+        return list(j.sw_axis_point[:2])
+
+    unrecorded = pin.model_copy(update={"lock_rotation": None})
+    assert pivot([pin, hinge]) == pivot([unrecorded, hinge])
+    np.testing.assert_allclose(pivot([pin, hinge]), [0.15, 0.0], atol=1e-6)
 
 
 def test_without_limit_joint_the_distance_mate_fixes_it():
@@ -150,6 +179,8 @@ def test_without_limit_joint_the_distance_mate_fixes_it():
                          ids=["cached", "geometry-only"])
 def test_configured_movable_joint_keeps_locked_concentric_axis(jtype,
                                                                cached_axis):
+    # with honor_lock_rotation the locked mate leaves no turn free, but its
+    # line is still where the configured joint moves
     graph = _graph(None)
     point = [0.05, 0, 0]
     axis = [0, 1, 0]
@@ -161,7 +192,7 @@ def test_configured_movable_joint_keeps_locked_concentric_axis(jtype,
                        points=[point, [0.05, 0.02, 0]], dirs=[axis, axis],
                        radii=[0.01, 0.01], lock_rotation=True)],
     )]
-    config = {"base": "base", "joints": [
+    config = {"base": "base", "honor_lock_rotation": True, "joints": [
         {"parent": "base", "child": "slider", "type": jtype},
     ]}
     joint, = build_model(graph, config=config).joints

@@ -4,8 +4,9 @@ A sub-assembly instance becomes one link (kept whole) or one link per part
 (expanded).  The answer depends on the joint config (``expand:`` and
 ``no_expand:``, a build variant's per-instance modes), on the links an
 embedded SW2URDF configuration holds, on what the graph holds of the
-instance's file, and, when nothing names the instance, on how SolidWorks
-solves it (Solve as Rigid) and whether anything inside it moves.
+instance's file, and, when nothing names the instance, on whether anything
+inside it moves (and, when the joint config asks for it, on whether
+SolidWorks solves it as rigid).
 
 :class:`RepresentationPolicy` gives that answer for an
 :class:`~.instance_tree.InstanceNode`, with the rule that decided it, as a
@@ -20,6 +21,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 
 from .instance_tree import InstanceTree, _field
+from .jointcfg import HONOR_LOCK_ROTATION, HONOR_SOLVE_AS_RIGID, honors
 from .name_index import rule_matches, within
 
 # the rule that decided a representation (Representation.reason)
@@ -56,13 +58,22 @@ def _mate_rules(config):
     Returns
     -------
     dict
-        ``min_radius``, ``use_limit_joints`` and ``fasteners`` for
+        ``min_radius``, ``use_limit_joints``, ``fasteners``,
+        ``solve_as_rigid`` and ``lock_rotation`` for
         :class:`RepresentationPolicy`.
+
+    Raises
+    ------
+    ConfigError
+        When ``honor_solve_as_rigid:`` or ``honor_lock_rotation:`` is not
+        true or false.
     """
     config = config if isinstance(config, Mapping) else {}
     return {"min_radius": config.get("strict_min_radius"),
             "use_limit_joints": config.get("use_limit_joints", True),
-            "fasteners": (config.get("fastener"), config.get("not_fastener"))}
+            "fasteners": (config.get("fastener"), config.get("not_fastener")),
+            "solve_as_rigid": honors(config, HONOR_SOLVE_AS_RIGID),
+            "lock_rotation": honors(config, HONOR_LOCK_ROTATION)}
 
 
 @dataclass(frozen=True)
@@ -87,8 +98,9 @@ class Representation:
         - ``no_internals``: the graph has no sub-graph for its file;
         - ``no_loaded_parts``: every part of it is suppressed or missing;
         - ``expand``: the config expands it;
-        - ``solved_rigid``: nothing names it and SolidWorks solves it, or
-          an instance above it, as rigid (:meth:`RepresentationPolicy.
+        - ``solved_rigid``: nothing names it, the joint config sets
+          ``honor_solve_as_rigid: true`` and SolidWorks solves it, or an
+          instance above it, as rigid (:meth:`RepresentationPolicy.
           solves_rigid`);
         - ``moves``: nothing names it and a mate inside it moves;
         - ``rigid``: nothing names it and nothing inside it moves.
@@ -120,8 +132,8 @@ class RepresentationPolicy:
     6. an instance whose parts are all hidden is kept whole;
     7. an instance ``expand`` names, or whose mode is ``expand``, is
        expanded;
-    8. an instance SolidWorks solves as rigid (:meth:`solves_rigid`) is
-       kept whole;
+    8. with ``solve_as_rigid``, an instance SolidWorks solves as rigid
+       (:meth:`solves_rigid`) is kept whole;
     9. otherwise the instance is expanded when a mate inside it moves
        (:meth:`moves_inside`), and kept whole when none does.
 
@@ -145,6 +157,19 @@ class RepresentationPolicy:
     fasteners : tuple or None
         The ``(fastener, not_fastener)`` rule (None: off).  It decides which
         small bosses inside an instance count as bearings.
+    solve_as_rigid : bool
+        Apply SolidWorks' Solve as Rigid (the joint config's
+        ``honor_solve_as_rigid:``): an instance SolidWorks solves as rigid
+        is kept whole unless something names it, nothing inside a nested
+        rigid one moves, and an expanded rigid one is welded (see
+        :meth:`solves_rigid`).  Off by default: sub-assemblies are rigid by
+        default in SolidWorks, and many keep a mechanism inside one that
+        was never made flexible.
+    lock_rotation : bool
+        Apply the Lock rotation of concentric mates (the joint config's
+        ``honor_lock_rotation:``, see
+        :func:`~.mate_relation.mate_records`).  Off by default: the option
+        is often ticked only to hold a part's displayed angle.
     tree : InstanceTree, optional
         The graph's instance tree; built when not given.
     modes : Mapping of str to str
@@ -161,6 +186,8 @@ class RepresentationPolicy:
     min_radius: float | None = None
     use_limit_joints: bool = True
     fasteners: tuple | None = (None, None)
+    solve_as_rigid: bool = False
+    lock_rotation: bool = False
     tree: InstanceTree | None = None
     modes: Mapping = field(default_factory=dict)
     default: str = MODE_AUTO
@@ -187,8 +214,9 @@ class RepresentationPolicy:
             The extracted graph.
         config : dict or None
             The joint config: its ``expand:``, ``no_expand:``,
-            ``strict_min_radius:``, ``use_limit_joints:``, ``fastener:`` and
-            ``not_fastener:``.
+            ``strict_min_radius:``, ``use_limit_joints:``, ``fastener:``,
+            ``not_fastener:``, ``honor_solve_as_rigid:`` and
+            ``honor_lock_rotation:``.
         hold : iterable of str, optional
             As for the class.
         tree : InstanceTree, optional
@@ -220,7 +248,8 @@ class RepresentationPolicy:
             The extracted graph.
         config : dict or None
             The joint config: its ``strict_min_radius:``,
-            ``use_limit_joints:``, ``fastener:`` and ``not_fastener:``.
+            ``use_limit_joints:``, ``fastener:``, ``not_fastener:``,
+            ``honor_solve_as_rigid:`` and ``honor_lock_rotation:``.
         modes : Mapping of str to str
             The variant's mode per instance.
         default : str
@@ -340,12 +369,13 @@ class RepresentationPolicy:
             for cs in _field(sub, "components", ()))
 
     def solves_rigid(self, node):
-        """Whether SolidWorks solves ``node``, or an instance above it, as
-        rigid (Solve as Rigid).
+        """Whether the build applies SolidWorks' Solve as Rigid to ``node``.
 
-        Nothing inside a rigid sub-assembly moves in its parent assembly,
-        whatever its mates say.  An instance whose mode was not recorded
-        (an older extract, a part) is not rigid.
+        True only with :attr:`solve_as_rigid`, when SolidWorks solves the
+        instance, or an instance above it, as rigid: nothing inside a rigid
+        sub-assembly moves in its parent assembly, whatever its mates say.
+        An instance whose mode was not recorded (an older extract, a part)
+        is not rigid.
 
         Parameters
         ----------
@@ -356,6 +386,8 @@ class RepresentationPolicy:
         -------
         bool
         """
+        if not self.solve_as_rigid:
+            return False
         if isinstance(node, str):
             node = self.node(node)
         while node is not None:
@@ -369,9 +401,10 @@ class RepresentationPolicy:
 
         The mates are judged as the build judges the mates of an expanded
         instance (:func:`~.model._subgraph_is_movable`): in strict mode, with
-        this policy's radius cut-off, limit mates and fastener rule.  A
-        sub-assembly inside it that SolidWorks solves as rigid moves
-        nothing.  The answer is kept per file.
+        this policy's radius cut-off, limit mates and fastener rule, and
+        with :attr:`lock_rotation` the CAD's Lock rotation.  With
+        :attr:`solve_as_rigid`, a sub-assembly inside it that SolidWorks
+        solves as rigid moves nothing.  The answer is kept per file.
 
         Returns
         -------
@@ -390,7 +423,8 @@ class RepresentationPolicy:
                     sub, self._subs, min_radius=self.min_radius,
                     use_limit_joints=self.use_limit_joints,
                     turning=self.turning, part_path=part_path,
-                    fasteners=self.fasteners, solving=True)
+                    fasteners=self.fasteners, solving=self.solve_as_rigid,
+                    lock_rotation=self.lock_rotation)
         return self._movable[part_path]
 
     def decide(self, node, frame_only=False):

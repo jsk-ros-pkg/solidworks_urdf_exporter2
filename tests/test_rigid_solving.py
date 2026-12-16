@@ -1,10 +1,16 @@
-"""Synthetic checks for SolidWorks solving and concentric lock rotation."""
+"""Synthetic checks for SolidWorks solving and concentric lock rotation.
+
+The extraction records both settings; a build applies them only when the
+joint config turns ``honor_solve_as_rigid:`` / ``honor_lock_rotation:`` on.
+"""
 from types import SimpleNamespace
 
 import pytest
 from test_classify_geo import O, Z, coinc_planes, conc, dup
 from test_expand import _comp, _edge, make_graph
 
+from sw2robot.exporter import report
+from sw2robot.exporter.jointcfg import ConfigError, validate
 from sw2robot.exporter.model import (
     build_mate_graph,
     build_model,
@@ -12,7 +18,10 @@ from sw2robot.exporter.model import (
     to_graph_state,
 )
 from sw2robot.exporter.state import GraphState, SubGraph
+from sw2robot.exporter.urdf_writer import write_urdf
 from sw2robot.exporter.variant import build_variant
+
+HONOR = {"honor_solve_as_rigid": True, "honor_lock_rotation": True}
 
 
 def _no_wrap(obj, _iface, **_kw):
@@ -82,28 +91,69 @@ def _graph(solving=None, locked=None):
 
 
 @pytest.mark.parametrize(("solving", "locked", "movable"), [
-    ("rigid", None, False), ("flexible", None, True), ("flexible", True, False),
-    ("flexible", False, True), (None, None, True),
+    ("rigid", False, False), ("flexible", False, True),
+    ("flexible", True, False), ("rigid", True, False),
 ])
 def test_native_and_variant_auto(solving, locked, movable):
     graph = _graph(solving, locked)
-    model = build_model(graph, config={"base": "plate-1"})
+    model = build_model(graph, config={"base": "plate-1", **HONOR})
     assert any(j.jtype == "revolute" for j in model.joints) is movable
     assert any(c.name == "servo-1/horn-1" for c in model.components) is movable
 
     model, _ = build_variant(graph, {
-        "base": "plate-1", "variants": {"v": {"default": "auto"}},
+        "base": "plate-1", "variants": {"v": {"default": "auto"}}, **HONOR,
     }, "v")
     assert any(j.jtype == "revolute" for j in model.joints) is movable
     assert bool(model.lumped_links) is not movable
 
 
+@pytest.mark.parametrize(("solving", "locked"), [
+    ("rigid", True), ("rigid", False), ("flexible", True)])
+def test_switches_off_by_default(tmp_path, solving, locked):
+    # SolidWorks makes sub-assemblies rigid by default and Lock rotation
+    # often only holds a displayed angle: a build applies neither unless
+    # the config asks, and its URDF is the one of a graph without them
+    def urdf(graph, name):
+        path = tmp_path / name
+        write_urdf(build_model(graph, config={"base": "plate-1"}), str(path))
+        return path.read_bytes()
+
+    graph = _graph(solving, locked)
+    model = build_model(graph, config={"base": "plate-1"})
+    assert any(j.jtype == "revolute" for j in model.joints)
+    assert urdf(graph, "flags.urdf") == urdf(make_graph(), "plain.urdf")
+
+
+@pytest.mark.parametrize("key", list(HONOR))
+def test_switch_without_recorded_setting_stops_the_build(key):
+    # a graph from before the settings were recorded has none to apply
+    with pytest.raises(ConfigError, match=key):
+        build_model(make_graph(), config={"base": "plate-1", key: True})
+
+
+def test_switch_with_some_settings_unknown_notes_them():
+    graph = _graph("flexible", True)
+    sub, = graph.subassemblies.values()
+    sub.edges[0].mates[0].lock_rotation = None
+    with report.collecting() as notes:
+        build_model(graph, config={"base": "plate-1", **HONOR})
+    assert any("honor_lock_rotation" in n.message for n in notes)
+
+
+@pytest.mark.parametrize("value", ["yes", 1, [True]])
+def test_switch_must_be_a_boolean(value):
+    cfg = {"base": "plate-1", "honor_lock_rotation": value}
+    assert any("honor_lock_rotation" in p for p in validate(cfg))
+    with pytest.raises(ConfigError, match="honor_lock_rotation"):
+        build_model(_graph("flexible", True), config=cfg)
+
+
 @pytest.mark.parametrize(("solving", "locked"),
-                         [("rigid", None), ("flexible", True)])
+                         [("rigid", False), ("flexible", True)])
 def test_explicit_expansion_keeps_internal_joint_fixed(solving, locked):
     graph = _graph(solving, locked)
     model = build_model(graph, config={"base": "plate-1",
-                                       "expand": ["servo-1"]})
+                                       "expand": ["servo-1"], **HONOR})
     assert any(c.name == "servo-1/horn-1" for c in model.components)
     joint, = [j for j in model.joints if j.child == "servo_1__horn_1"]
     assert joint.jtype == "fixed"
@@ -122,7 +172,8 @@ def test_auto_does_not_look_into_a_nested_rigid_unit(nested, movable):
     graph.components = [plate, _comp("wrapper-1", "wrapper_1", sub=True,
                                      path=wrapper_path)]
     graph.edges = []
-    model = build_model(graph, config={"base": "plate-1"})
+    model = build_model(graph, config={"base": "plate-1",
+                                       "honor_solve_as_rigid": True})
     assert any(j.jtype == "revolute" for j in model.joints) is movable
     assert any(c.name == "wrapper-1/servo-1/horn-1"
                for c in model.components) is movable
@@ -134,7 +185,8 @@ def test_expanded_rigid_unit_can_rotate_at_its_external_mate():
                          dup(conc(O, Z), coinc_planes(O, Z)),
                          owners_of={0: "plate-1", 1: "servo-1/case-1"})]
     model = build_model(graph, config={"base": "plate-1",
-                                       "expand": ["servo-1"]})
+                                       "expand": ["servo-1"],
+                                       "honor_solve_as_rigid": True})
     assert {j.child: j.jtype for j in model.joints} == {
         "servo_1__case_1": "revolute", "servo_1__horn_1": "fixed",
     }
