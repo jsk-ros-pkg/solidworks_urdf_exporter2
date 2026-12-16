@@ -13,6 +13,12 @@ const GIZMO_AXES = {
 const wrap = document.getElementById('viewwrap');
 const menu = document.getElementById('viewmenu');
 const gizmo = document.getElementById('navgizmo');
+const isoButton = document.querySelector('#views button[data-v="iso"]');
+// Let the current camera gesture finish before accepting a preset.
+viewer.controls.addEventListener('start', () => { isoButton.disabled = true; });
+viewer.controls.addEventListener('end', () => { isoButton.disabled = false; });
+isoButton.addEventListener('click', () => setView('iso'));
+
 if (menu) { setupMenu(); }
 if (gizmo) { setupGizmo(); }
 
