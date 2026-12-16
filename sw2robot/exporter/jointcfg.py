@@ -571,6 +571,33 @@ def load(path):
         return loads(f.read())
 
 
+def merge_settings(shared, override):
+    """``shared`` joint settings with ``override`` laid over them.
+
+    A mapping in both merges key by key, recursively; a list or a scalar
+    replaces the shared value whole (a ``joints:`` list is one tree, not
+    rows to append).
+
+    Parameters
+    ----------
+    shared : dict
+        The settings every build reads.
+    override : dict
+        The settings one build replaces.
+
+    Returns
+    -------
+    dict
+        A new mapping; neither argument is changed.
+    """
+    merged = dict(shared)
+    for key, value in override.items():
+        if isinstance(value, dict) and isinstance(shared.get(key), dict):
+            value = merge_settings(shared[key], value)
+        merged[key] = value
+    return merged
+
+
 def _row_ends(row):
     """``(parent, child)`` of a ``joints:`` row, or None for a malformed one.
 
