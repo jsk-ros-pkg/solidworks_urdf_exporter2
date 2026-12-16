@@ -241,8 +241,9 @@ export function jointPanelHtml(j, parentLink, childLink) {
           `<span class="jp-unit">${um.unit}</span>` +
           `<button class="jp-lim-apply">${t('jp.limApply')}</button>` +
         `</div>`;
+    // the pose is view state (data-session): moving it writes nothing
     body =
-      `<div class="jp-row">` +
+      `<div class="jp-row" data-session>` +
         `<input type="range" class="jp-slider" min="${dLo}" max="${dHi}" ` +
           `step="any" value="${cur}">` +
         `<input type="number" class="jp-num" min="${dLo}" max="${dHi}" ` +

@@ -408,19 +408,21 @@ function primEditorHtml(p) {
     sizeFields(p) +
     `<div class="cl-row">${modeBtn('translate')}${modeBtn('rotate')}` +
       `${modeBtn('scale')}</div>` +
-    `<div class="cl-row cl-array">${t('coll.array')} ` +
+    // the array and fit settings below are tool settings (data-session):
+    // what "make" / "fit and add" produce is saved, the settings are not
+    `<div class="cl-row cl-array" data-session>${t('coll.array')} ` +
       sel('cl-akind', [['line', t('coll.arrayLine')], ['arc', t('coll.arrayArc')]],
           a.kind) +
       ` ×<input type="number" min="2" step="1" class="cl-in cl-aval cl-acount" ` +
       `value="${a.count}"></div>` +
     (a.kind === 'line'
-      ? `<div class="cl-row">${t('coll.arrayEnd')} ` +
+      ? `<div class="cl-row" data-session>${t('coll.arrayEnd')} ` +
         a.offsetMm.map((v, i) => `<input type="number" step="any" ` +
           `class="cl-in cl-aval cl-aoff${i}" value="${v}">`).join('') + ' mm</div>'
-      : `<div class="cl-row">${t('coll.arcPoint')} ` +
+      : `<div class="cl-row" data-session>${t('coll.arcPoint')} ` +
         a.pointMm.map((v, i) => `<input type="number" step="any" ` +
           `class="cl-in cl-aval cl-apt${i}" value="${v}">`).join('') + ' mm</div>' +
-        `<div class="cl-row">${t('coll.arcAxis')} ` +
+        `<div class="cl-row" data-session>${t('coll.arcAxis')} ` +
         a.axis.map((v, i) => `<input type="number" step="any" ` +
           `class="cl-in cl-aval cl-aax${i}" value="${v}">`).join('') +
         ` ${t('coll.arcAngle')} <input type="number" step="any" ` +
@@ -436,7 +438,7 @@ function fitHtml() {
   const val = f.by === 'error' ? f.maxErrMm
     : (f.method === 'spheres' ? f.count : f.segments);
   const reg = collState.region;
-  return `<div class="cl-fit"><div class="cl-row">${t('coll.fit')} ` +
+  return `<div class="cl-fit" data-session><div class="cl-row">${t('coll.fit')} ` +
     sel('cl-fmethod', [['spheres', t('coll.fitSpheres')],
                        ['capsules', t('coll.fitCapsules')]], f.method) +
     sel('cl-fby', byOpts, f.by) +

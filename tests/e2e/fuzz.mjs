@@ -11,6 +11,8 @@
 //   http        no 5xx; a 4xx comes with a message the user can see
 //   config      joints.yaml still loads strictly and adds no validate() problem
 //   persist     after a page reload the control shows the value that was set
+//               (controls inside [data-session] hold view / tool state the
+//               editor never saves, so an Apply click does not cover them)
 //   undo        undo restores the file bytes, redo brings the edit back
 //   kinematics  an edit that must not move the robot leaves the link poses
 //   urdf        after a rebuild the viewer's URDF matches the CLI build
@@ -398,6 +400,9 @@ function pageInstrument(DENY_SEL) {
     const nth = Math.max(0, same.indexOf(el));
     const info = { ctx: { type: ctx.type, name: ctx.name }, sig, nth, kind,
                    overlay: el.closest('#renamelist,#masslist,#exclpop')?.id ?? null,
+                   // view or tool state the editor never saves (a pose, a
+                   // fit tool's settings): a reload resets it by design
+                   session: !!el.closest('[data-session]'),
                    container: el.closest('.jpanel') ? 'jpanel'
                      : el.closest('#linkinfo') ? 'linkinfo'
                        : el.closest('#renamelist,#masslist') ? 'overlay'
@@ -1188,7 +1193,11 @@ export async function runSequence({ browser, example, workRoot, oracle, outDir, 
       // remember what the user typed / chose, for the persistence check
       const resolved = a.loc ? await S.eval(l => window.__fz.resolve(l), a.loc).catch(() => null) : null;
       const container = a.loc && a.group ? `${a.loc.ctx.type}:${a.loc.ctx.name}:${a.group}` : null;
+      // (not for session state: a later click in the same block -- the
+      // joint panel's flip, a collision "add" -- does not save a pose or a
+      // tool setting, and nothing is meant to)
       if (a.loc && ['type', 'select', 'color', 'range'].includes(a.kind)
+          && !(resolved ?? a).session
           && container && ['jpanel', 'linkinfo', 'overlay'].includes(a.container)) {
         if (!changed) {
           const m = dirty.get(container) ?? [];
