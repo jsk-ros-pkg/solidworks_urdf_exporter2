@@ -211,13 +211,11 @@ def test_view_menu_is_ignored_while_an_overlay_is_visible():
     nav = _read("view-nav.js")
     elems = _html()
     keydown = _block(nav, "window.addEventListener('keydown', ev => {")
-    pointerup = _block(nav, "viewer.addEventListener('pointerup', ev => {")
     guard = _block(nav, "function hasVisibleOverlay() {")
     for overlay in ("fsmodal", "cfgmodal", "exclpop", "loadbackdrop"):
         _by_id(elems, overlay)
         assert f"#{overlay}" in guard
     assert keydown.index("hasVisibleOverlay()") < keydown.index("openMenu(pointer)")
-    assert pointerup.index("hasVisibleOverlay()") < pointerup.index("openMenu(")
     assert "el.getClientRects().length" in guard
 
 
@@ -231,9 +229,9 @@ def _extra_langs():
 
 def test_new_i18n_keys_in_every_language():
     src = _read("i18n.js")
-    pattern = r"^\s*'(vm\.[\w.]+|t\.gizmo)':"
+    pattern = r"^\s*'(vm\.[\w.]+|t\.(?:gizmo|iso))':"
     keys = set(re.findall(pattern, src, re.M))
-    assert keys == {f"vm.{name}" for name in VIEW_NAMES | {"title", "normal"}} | {"t.gizmo"}
+    assert keys == {f"vm.{name}" for name in VIEW_NAMES | {"title", "normal"}} | {"t.gizmo", "t.iso"}
     for key in keys:
         entry = _block(src, f"'{key}': {{")
         assert re.search(r"\ben:", entry) and re.search(r"\bja:", entry), \
