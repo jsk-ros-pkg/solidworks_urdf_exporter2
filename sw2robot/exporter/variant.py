@@ -66,6 +66,7 @@ from .model import UNDRIVEN, _negated_mimic
 from .name_index import below, rule_matches, within
 from .representation import RepresentationPolicy
 from .rigid_groups import lumped_links, variant_group
+from .state import MULTI_DOF_URDF_JOINT_TYPES, SINGLE_DOF_JOINT_TYPES
 
 VARIANTS_KEY = "variants"
 # the variant the deprecated top-level sub-assembly keys are read as
@@ -75,7 +76,7 @@ LEGACY_KEYS = LEGACY_VARIANT_KEYS
 MODES = ("auto", "expand", "no_expand")
 DEFAULT_MODE = "no_expand"
 ORIGIN_KINDS = ("link", "subassembly_coordinate_system", "coordinate_system")
-MOVABLE = ("revolute", "continuous", "prismatic")
+MOVABLE = (*SINGLE_DOF_JOINT_TYPES, *MULTI_DOF_URDF_JOINT_TYPES)
 # two joints move about (or along) one line within these (metres, |cos|)
 _COAXIAL_TOL = 2e-3
 _COAXIAL_PARALLEL = 0.999
@@ -1244,7 +1245,8 @@ def plan_variant(model, graph, spec, config=None, normal_model=None):
     def same_motion(j, k):
         """``j`` and ``k`` turn about (or slide along) one line."""
         rot = ("revolute", "continuous")
-        if (j.axis is None or k.axis is None or j.jtype not in MOVABLE
+        if (j.axis is None or k.axis is None or j.jtype not in SINGLE_DOF_JOINT_TYPES
+                or k.jtype not in SINGLE_DOF_JOINT_TYPES
                 or (j.jtype in rot) != (k.jtype in rot)):
             return False
         pj, dj = world_axis(j)
@@ -1742,7 +1744,7 @@ def _plan_joints(plan, model, graph, joints):
                "lower": None, "upper": None, "effort": None,
                "velocity": None, "axis_source": None, "reversed": False}
         plan.joints[g] = out
-        if jtype not in MOVABLE:
+        if jtype not in (*SINGLE_DOF_JOINT_TYPES, "planar"):
             continue
         line = None
         if js.axis_reference:
@@ -1759,7 +1761,7 @@ def _plan_joints(plan, model, graph, joints):
         elif js.axis is not None:
             direction = F[:3, :3] @ np.asarray(js.axis, float)
             out["axis_source"] = ("axis", None)
-        elif src.jtype in MOVABLE and src.axis is not None:
+        elif src.jtype in (*SINGLE_DOF_JOINT_TYPES, "planar") and src.axis is not None:
             direction = W[src.child][:3, :3] @ np.asarray(src.axis, float)
             line = W[src.child][:3, 3]
             out["axis_source"] = ("joint", name)
@@ -1784,6 +1786,8 @@ def _plan_joints(plan, model, graph, joints):
                        "axis", link=g, joint=name, distance=off)
                 continue
         out["axis"] = [float(x) for x in F[:3, :3].T @ direction]
+        if jtype == "planar":
+            continue
         same = src.jtype == jtype
         # an axis set against the source joint's turns its range around: a
         # limit taken from the source is then the other one, negated
@@ -1795,7 +1799,7 @@ def _plan_joints(plan, model, graph, joints):
         for key in ("lower", "upper", "effort", "velocity"):
             value = getattr(js, key)
             if value is None and (same or key in ("effort", "velocity")) \
-                    and src.jtype in MOVABLE:
+                    and src.jtype in SINGLE_DOF_JOINT_TYPES:
                 if flipped and key in ("lower", "upper"):
                     other = getattr(src, "upper" if key == "lower"
                                     else "lower")
@@ -1973,7 +1977,7 @@ def variant_model(model, plan, name=None, joint_names=None):
             joints.append(_fixed_joint(f"{g}__lump__{m}", g, m, xyz, rpy))
     lumped = lumped_links(groups, {m: m for m in comp_by_link})
     movable = {plan.boundary[g] for g, j in plan.joints.items()
-               if j["type"] in MOVABLE}
+               if j["type"] in SINGLE_DOF_JOINT_TYPES}
     # the source joints whose coordinate the variant turns to -q
     turned = {plan.boundary[g] for g, j in plan.joints.items()
               if j["reversed"]}
@@ -1986,7 +1990,7 @@ def variant_model(model, plan, name=None, joint_names=None):
         spec = plan.joints[g]
         xyz, rpy = matrix_to_xyz_rpy(
             np.linalg.inv(plan.frames[p]) @ plan.frames[g])
-        mimic = src.mimic if spec["type"] in MOVABLE else None
+        mimic = src.mimic if spec["type"] in SINGLE_DOF_JOINT_TYPES else None
         master = str(mimic.get("joint")) if mimic else None
         if mimic and internal.get(master, master) not in movable:
             print(f"      variant: {src.name} no longer mimics "
@@ -1995,7 +1999,8 @@ def variant_model(model, plan, name=None, joint_names=None):
         if mimic:
             mimic = _turned_mimic(mimic, spec["reversed"],
                                   internal.get(master, master) in turned)
-        movable_src = src.jtype in MOVABLE and spec["type"] in MOVABLE
+        movable_src = (src.jtype in SINGLE_DOF_JOINT_TYPES
+                       and spec["type"] in SINGLE_DOF_JOINT_TYPES)
         safety = src.safety if movable_src else None
         calibration = src.calibration if movable_src else None
         if spec["reversed"]:

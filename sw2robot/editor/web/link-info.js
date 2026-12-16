@@ -69,8 +69,8 @@ export function fillLinkInfo(name) {
     jParentLink = [...(j.urdfNode?.children ?? [])]
       .find(e => e.tagName === 'parent')?.getAttribute('link')
       ?? (j.parent?.name ?? '');
-    if (j.jointType !== 'fixed' && j.axis) {
-      add(t('li.jointAxis'), `(${[...j.axis.toArray()]
+    if (j.axis && j.jointType !== 'fixed' && j.jointType !== 'floating') {
+      add(t(j.jointType === 'planar' ? 'li.planeNormal' : 'li.jointAxis'), `(${[...j.axis.toArray()]
         .map(x => x.toFixed(2)).join(', ')})`);
     }
   } else {

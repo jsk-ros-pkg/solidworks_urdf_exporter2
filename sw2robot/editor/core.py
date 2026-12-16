@@ -28,6 +28,7 @@ import zipfile
 from pathlib import Path
 
 from sw2robot.exporter.geometry import fmt_joint_num
+from sw2robot.exporter.state import MULTI_DOF_URDF_JOINT_TYPES, URDF_JOINT_TYPES
 
 from .state import RobotCompilerState
 
@@ -62,7 +63,7 @@ __all__ = [
     "validate",
 ]
 
-JOINT_TYPES = ("fixed", "revolute", "continuous", "prismatic")
+JOINT_TYPES = URDF_JOINT_TYPES
 _SAFE_NAME = re.compile(r"^[A-Za-z_][0-9A-Za-z_]*$")
 
 
@@ -864,14 +865,19 @@ def build_urdf(state: RobotCompilerState, sanitize: bool = True,
             continue
         if e.jtype:
             je.set("type", e.jtype)
-            if e.jtype in ("fixed", "continuous"):
-                for tag in (("axis", "limit") if e.jtype == "fixed" else ("limit",)):
+            if e.jtype in ("fixed", "continuous", *MULTI_DOF_URDF_JOINT_TYPES):
+                tags = ["limit"]
+                if e.jtype in ("fixed", "floating"):
+                    tags.append("axis")
+                if e.jtype in MULTI_DOF_URDF_JOINT_TYPES:
+                    tags.extend(("mimic", "dynamics", "safety_controller", "calibration"))
+                for tag in tags:
                     el = je.find(tag)
                     if el is not None:
                         je.remove(el)
         # backfill the <axis> BEFORE the flip, so flipping a joint that this same
         # edit just made movable (it had no axis) still takes effect
-        if je.get("type") in ("revolute", "prismatic", "continuous") \
+        if je.get("type") in ("revolute", "prismatic", "continuous", "planar") \
                 and je.find("axis") is None:
             ET.SubElement(je, "axis").set("xyz", "0 0 1")
         if e.flip_axis:
@@ -899,7 +905,7 @@ def build_urdf(state: RobotCompilerState, sanitize: bool = True,
                 lim.set("effort", fmt_joint_num(e.effort))
             if e.velocity is not None:
                 lim.set("velocity", fmt_joint_num(e.velocity))
-        if e.mimic_joint and je.get("type") != "fixed":
+        if e.mimic_joint and je.get("type") not in ("fixed", *MULTI_DOF_URDF_JOINT_TYPES):
             mim = je.find("mimic")
             if mim is None:
                 mim = ET.SubElement(je, "mimic")
@@ -920,11 +926,17 @@ def build_urdf(state: RobotCompilerState, sanitize: bool = True,
         # optional <dynamics>/<safety_controller>/<calibration> from the overlay
         _apply_joint_physics(je, e)
 
-    # repoint any mimic that referenced a now-renamed joint
+    # A scalar mimic cannot follow a joint with several coordinates.
+    multi_dof = {je.get("name") for je in root.findall("joint")
+                 if je.get("type") in MULTI_DOF_URDF_JOINT_TYPES}
     for je in root.findall("joint"):
         mim = je.find("mimic")
-        if mim is not None and mim.get("joint") in renames:
-            mim.set("joint", renames[mim.get("joint")])
+        if mim is not None:
+            master = mim.get("joint")
+            if renames.get(master, master) in multi_dof:
+                je.remove(mim)
+            elif master in renames:
+                mim.set("joint", renames[master])
 
     # per-link overlay: visual colour + inertial (keyed by the base-URDF name,
     # applied before the name sanitize so references stay consistent)

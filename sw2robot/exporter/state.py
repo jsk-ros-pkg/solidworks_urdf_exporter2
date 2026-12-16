@@ -53,6 +53,8 @@ Provenance = Literal["cad", "inferred", "user", "ai"]
 JointType = Literal["fixed", "revolute", "continuous", "prismatic",
                     "cylindrical", "planar", "ball", "floating"]
 SINGLE_DOF_JOINT_TYPES = ("revolute", "continuous", "prismatic")
+MULTI_DOF_URDF_JOINT_TYPES = ("planar", "floating")
+URDF_JOINT_TYPES = ("fixed", *SINGLE_DOF_JOINT_TYPES, *MULTI_DOF_URDF_JOINT_TYPES)
 
 # a point or direction in space
 Vec3 = Annotated[list[float], Field(min_length=3, max_length=3)]

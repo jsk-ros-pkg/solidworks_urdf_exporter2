@@ -785,7 +785,8 @@ def _um_set_axis(state, joints):
     applied, missed = [], []
     # the UI posts CURRENT (effective) joint names; the overlay is keyed by
     # original names, so map each back before flipping (as mimic/rename do)
-    by_effective = {state.effective_name(j["name"]): j["name"] for j in state.joints}
+    by_effective = {state.effective_name(j["name"]): j["name"] for j in state.joints
+                    if state.effective_type(j) != "floating"}
     for jn in joints:
         orig = by_effective.get(jn)
         if orig is None:
@@ -3177,7 +3178,7 @@ def _flip_in_package_yaml(doc, urdf_txt, joint_name, pkg_dir=None,
     tm = re.search(r'\btype="([^"]*)"', head)
     cm = re.search(r'<child\b[^>]*\blink="([^"]*)"', m.group(1))
     if not cm or not tm or tm.group(1) not in ("revolute", "continuous",
-                                                "prismatic"):
+                                                "prismatic", "planar"):
         return
     child = package_names(doc.text, pkg_dir).link_row_refs.get(
         cm.group(1), cm.group(1))
@@ -4698,10 +4699,67 @@ def _run_extract(sldasm, configuration=None):
 # Contacts present at the REST pose and parent/child adjacency are the
 # allowed baseline -- only NEW colliding pairs are reported.
 _coll_lock = threading.Lock()
-_coll = {"key": None, "ctx": None, "building": False, "error": None}
+_coll = {"key": None, "ctx": None, "building": False, "error": None,
+         "multi_dof": {}}
+
+# How many coordinates scikit-robot (>=0.5.4) gives a URDF planar / floating
+# joint (PlanarJoint [u, v, theta], FloatingJoint [x, y, z, rx, ry, rz]).
+_MULTI_DOF_JOINT_DOF = {"planar": 3, "floating": 6}
 
 
-def _build_collision(urdf_path, key, pkg_dir=None):
+def _collision_key(pkg_dir, urdf_rel):
+    # Both editor modes must use the current geometry and joint overrides.
+    urdf_path, _ = _um_live_urdf(pkg_dir, urdf_rel)
+    return urdf_path, os.stat(urdf_path).st_mtime_ns
+
+
+def _select_collision_model(key):
+    """Invalidate any previous pose context under _coll_lock when the URDF
+    changed, and note its planar and floating joints for the build to check."""
+    import xml.etree.ElementTree as ET
+
+    if _coll["key"] == key:
+        return
+    _coll.update(key=key, ctx=None, building=False, error=None, multi_dof={})
+    try:
+        joints = ET.parse(key[0]).getroot().findall("joint")
+        _coll["multi_dof"] = {j.get("name", ""): j.get("type") for j in joints
+                              if j.get("type") in _MULTI_DOF_JOINT_DOF}
+    except (OSError, ET.ParseError) as e:
+        _coll["error"] = str(e)
+
+
+def _set_collision_pose(joints, angles):
+    """Pose the collision model: ``angles`` maps a joint name to its value, a
+    list of coordinates for a planar or floating joint (scikit-robot's order).
+    A joint missing from ``angles`` goes to zero; a value that does not fit
+    the joint leaves it where it was."""
+    import numpy as np
+
+    for name, j in joints.items():
+        value = angles.get(name)
+        try:
+            if j.joint_dof > 1:
+                q = (np.zeros(j.joint_dof) if value is None
+                     else np.asarray(value, dtype=float))
+                if q.shape == (j.joint_dof,) and np.all(np.isfinite(q)):
+                    j.joint_angle(q)
+            else:
+                j.joint_angle(float(0.0 if value is None else value))
+        except Exception:
+            pass
+
+
+def _link_poses(robot, names):
+    """``{link: 4x4 list}``: each named link's pose in the root link's frame."""
+    links = {link.name: link for link in robot.link_list}
+    root_inv = robot.root_link.copy_worldcoords().inverse_transformation()
+    return {n: root_inv.copy_worldcoords().transform(
+                links[n].copy_worldcoords()).T().tolist()
+            for n in names if n in links}
+
+
+def _build_collision(urdf_path, key, pkg_dir=None, multi_dof=None):
     try:
         import numpy as np
         from skrobot.models.urdf import RobotModelFromURDF
@@ -4711,6 +4769,16 @@ def _build_collision(urdf_path, key, pkg_dir=None):
         # the sourced ROS env), so the URDF loads directly -- no pre-resolved
         # temp copy needed.
         robot = RobotModelFromURDF(urdf_file=urdf_path)
+        loaded = {j.name: j for j in robot.joint_list}
+        for name, jtype in (multi_dof or {}).items():
+            # scikit-robot >=0.5.4 loads both types as joints; one that did
+            # not load with all its coordinates is an error, not a
+            # model whose pose would quietly differ from the editor's
+            dof = getattr(loaded.get(name), "joint_dof", None)
+            if dof != _MULTI_DOF_JOINT_DOF[jtype]:
+                raise RuntimeError(
+                    f"scikit-robot loaded {jtype} joint {name!r} with "
+                    f"{dof} coordinates, not {_MULTI_DOF_JOINT_DOF[jtype]}")
         meshes = autoinit.link_meshes(robot)
         # prefer the CoACD convex parts (generated via the export panel) when
         # present: accurate AND convex-fast, so no exact-mesh confirm is needed.
@@ -4738,9 +4806,11 @@ def _build_collision(urdf_path, key, pkg_dir=None):
                 except Exception:
                     pass
                 joints[j.name] = j
+            elif j.name in (multi_dof or {}):
+                joints[j.name] = j
         with _coll_lock:
             if _coll["key"] == key:      # not re-targeted meanwhile
-                _coll.update(ctx={"sc": sc, "joints": joints},
+                _coll.update(ctx={"sc": sc, "joints": joints, "robot": robot},
                              building=False, error=None)
         print(f"[sw2robot.web] collision model ready: "
               f"{len(parts)} CoACD-part links + "
@@ -5555,18 +5625,15 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             if path == "/api/collision/init":
                 if not cls.pkg_dir:
                     return self._send_json({"error": "no package open"}, 400)
-                # URDF-input mode: collide against the live overlay (type/axis
-                # edits included), not the pristine on-disk base
-                urdf_path, _ = _um_live_urdf(cls.pkg_dir, cls.urdf_rel)
-                key = (urdf_path, os.path.getmtime(urdf_path))
+                key = _collision_key(cls.pkg_dir, cls.urdf_rel)
                 with _coll_lock:
-                    if _coll["key"] != key or (
-                            _coll["ctx"] is None and not _coll["building"]
+                    _select_collision_model(key)
+                    if (_coll["ctx"] is None and not _coll["building"]
                             and not _coll["error"]):
-                        _coll.update(key=key, ctx=None, building=True,
-                                     error=None)
+                        _coll["building"] = True
                         threading.Thread(target=_build_collision,
-                                         args=(urdf_path, key, cls.pkg_dir),
+                                         args=(key[0], key, cls.pkg_dir,
+                                               dict(_coll["multi_dof"])),
                                          daemon=True).start()
                     ready = _coll["ctx"] is not None
                     return self._send_json({
@@ -6029,25 +6096,30 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 n = int(self.headers.get("Content-Length", 0))
                 body = json.loads(self.rfile.read(n) or b"{}")
                 angles = body.get("angles") or {}
+                cls = type(self)
+                if not cls.pkg_dir:
+                    return self._send_json({"error": "no package open"}, 400)
+                key = _collision_key(cls.pkg_dir, cls.urdf_rel)
                 _t1 = time.time()
                 with _coll_lock:
+                    _select_collision_model(key)
                     ctx = _coll["ctx"]
                     if ctx is None:
                         return self._send_json({"ready": False})
-                    for name, j in ctx["joints"].items():
-                        try:
-                            j.joint_angle(float(angles.get(name, 0.0)))
-                        except Exception:
-                            pass
+                    _set_collision_pose(ctx["joints"], angles)
                     pairs = sorted(tuple(sorted(p))
                                    for p in ctx["sc"].new_pairs())
+                    # the posed links in the root link's frame, for a
+                    # caller checking that its pose is the one collided
+                    poses = _link_poses(ctx["robot"],
+                                        body.get("link_poses") or ())
                 _t2 = time.time()
                 links = sorted({l for p in pairs for l in p})
                 if os.environ.get("SW2ROBOT_TIME_COLLISION"):
                     print(f"[sw2robot.web] /api/collision read={_t1-_t0:.3f}s "
                           f"compute={_t2-_t1:.3f}s", flush=True)
                 return self._send_json({"ready": True, "pairs": pairs,
-                                        "links": links})
+                                        "links": links, "link_poses": poses})
             if parsed.path == "/api/set_limits":
                 # CAD mode: the range goes into joints.yaml, the package is
                 # rebuilt, and a joint counts as applied when the rebuilt URDF
@@ -6332,6 +6404,13 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 # store each master by its joint key, which a later rename of
                 # the master leaves alone (the build maps it to the URDF name);
                 # masters an older editor stored by URDF name move over too
+                from sw2robot.exporter.state import MULTI_DOF_URDF_JOINT_TYPES
+
+                parsed_urdf = _parse_urdf(cls.pkg_dir, cls.urdf_rel)
+                multi_dof = [j for j in (parsed_urdf or {}).get("joints", [])
+                             if j["type"] in MULTI_DOF_URDF_JOINT_TYPES]
+                multi_names = {j["name"] for j in multi_dof}
+                multi_children = {j["child_link"] for j in multi_dof}
                 jkeys = package_names(txt).stale_joint_displays()
                 doc = _parse_doc(txt)
                 n_old = _repoint_mimic_masters(doc, jkeys)
@@ -6343,7 +6422,9 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                     child = ch.get("child")
                     master = ch.get("master")
                     clear = bool(ch.get("clear"))
-                    if not child or (not clear and not master):
+                    if not child or (not clear and (
+                        not master or master in multi_names or child in multi_children
+                    )):
                         wanted.append((ch, None))
                         continue
                     mult = float(ch.get("multiplier", 1.0))

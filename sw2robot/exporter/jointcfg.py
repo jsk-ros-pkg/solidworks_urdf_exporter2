@@ -17,14 +17,34 @@ Format::
     joints:
       - parent: KRS3300_scale_12
         child:  small_diameter_hornB_2
-        type:   revolute              # fixed | revolute | prismatic | continuous
+        type:   revolute              # fixed | revolute | prismatic | continuous | planar | floating
         # lower: -1.57                 # optional limits (rad/m)
         # upper:  1.57
         # axis_point: [x, y, z]        # optional: override world axis point
-        # axis_dir:   [x, y, z]        # optional: override world axis direction
+        # axis_dir:   [x, y, z]        # optional: world axis / planar normal
         # flip_axis: true              # optional: reverse the + direction (the
         #                              # editor's `f`; lower/upper and mimic
         #                              # here are then in the flipped sense)
+
+A planar joint allows two in-plane translations and rotation about its normal.
+Use ``axis_dir`` for a document-frame normal. It defaults to the CAD mate axis
+or a coincident/distance plane normal when available, and to document +Z
+otherwise. ``axis_point`` sets the plane origin when supplied with the normal.
+A floating joint has six coordinates and uses the child frame. Neither type
+uses scalar limits, mimic or actuators. The web viewer offers individual pose
+inputs for their coordinates, in scikit-robot's order: planar ``[u, v, theta]``
+moves along x and y turned by the shortest rotation taking z onto the normal
+(a half turn about x for a -z normal), then turns about the normal; floating
+``[x, y, z, rx, ry, rz]`` translates in the joint frame, then turns about the
+moved x, y, then z axes (R = Rx Ry Rz, not URDF rpy order).
+
+ROS 2 descriptions preserve both joint types. KDL-based robot_state_publisher
+does not publish their motion: planar is static and floating is skipped.
+Scalar ros2_control controllers
+exclude them, and the generated Gazebo launch reports them as unsupported by
+URDF-to-SDF spawning. The sensor bridge configuration remains available.
+MuJoCo package conversion reports an error for these joints instead of
+welding them. MuJoCo's separate floating-base option still applies to the root.
 
 The root pose composes the ``up_axis`` rotation first, then ``root_rpy``
 (radians), then ``root_xyz`` and ``root_z_offset`` (metres in the rotated
@@ -94,6 +114,7 @@ from sw2robot._text_io import open_lf
 
 from .geometry import fmt_joint_num
 from .jointref import JointIndex, pair_key, row_id
+from .state import URDF_JOINT_TYPES
 
 
 def _yaml_joint_num(value):
@@ -142,7 +163,7 @@ def write_template(model, path):
         "# Joint config -- this IS the kinematic tree.  Edit parent/child to",
         "# re-wire the chain and 'type' per edge, then re-run:",
         "#   uv run python -m sw2robot.exporter.export <asm> --config this_file.yaml",
-        "# type: fixed | revolute | prismatic | continuous",
+        "# type: fixed | revolute | prismatic | continuous | planar | floating",
         "# Sub-assemblies with moving internals expand automatically;",
         "# override with  expand: [name-substr]  /  no_expand: [name-substr]",
         "# Embedded SW2URDF CoordSys/RefAxis config auto-applies when present;",
@@ -264,7 +285,7 @@ class ConfigError(ValueError):
 
 
 # the joint types a ``joints:`` row (and a variant's ``joint:``) may set
-JOINT_TYPES = ("fixed", "revolute", "continuous", "prismatic")
+JOINT_TYPES = URDF_JOINT_TYPES
 
 
 def check_row_values(rows):

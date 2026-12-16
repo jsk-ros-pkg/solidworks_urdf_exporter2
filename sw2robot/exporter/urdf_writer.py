@@ -296,7 +296,7 @@ def _joint_xml(joint, rn=lambda n: n, jn=lambda n: n):
                  f'rpy="{fmt_urdf_vec(joint.rpy)}"/>')
     lines.append(f'    <parent link="{rn(joint.parent)}"/>')
     lines.append(f'    <child link="{rn(joint.child)}"/>')
-    if joint.axis is not None:
+    if joint.axis is not None and joint.jtype != "floating":
         lines.append(f'    <axis xyz="{fmt_urdf_vec(joint.axis)}"/>')
     eff = getattr(joint, "effort", None)
     vel = getattr(joint, "velocity", None)

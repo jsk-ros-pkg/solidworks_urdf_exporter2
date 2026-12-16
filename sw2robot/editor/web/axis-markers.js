@@ -5,7 +5,7 @@ import { THREE } from './three-setup.js';
 // ---- joint axis markers: depth-test OFF so they shine through the meshes;
 // children of the joint Object3D, so they follow FK for free ---------------
 const AXIS_COLORS = { revolute: 0xff5050, continuous: 0xffa050,
-                      prismatic: 0x4090ff, mimic: 0xb38cff };
+                      prismatic: 0x4090ff, planar: 0x55c6a3, mimic: 0xb38cff };
 // rotation-arc accent: same hue family as the axis but brighter, so the joint
 // type stays readable from the axis colour while the + turn direction pops
 const ARC_COLORS  = { revolute: 0xffae1a, continuous: 0xffe000,
@@ -138,7 +138,7 @@ function makeAxisGlyph(j, axis) {
   g.add(cone);
 
   // rotary joints: an arc curling in the positive (right-hand-rule) direction
-  if (j.jointType === 'revolute' || j.jointType === 'continuous') {
+  if (['revolute', 'continuous', 'planar'].includes(j.jointType)) {
     const radius = Math.min(Math.max(girth * 0.32, 0.018), 0.075);
     // (u, v) is a right-handed basis about `axis`: rotating u by +90deg = v, so
     // sweeping angle 0 -> + goes u -> v = the joint's positive rotation.
@@ -182,6 +182,7 @@ export function addAxisMarkers(robot) {
   robot.updateMatrixWorld(true);
   let ghosts = 0;
   for (const j of Object.values(robot.joints)) {
+    if (j.jointType === 'floating') { continue; }
     if (j.jointType !== 'fixed' && j.axis) {
       const ax = j.axis.clone().normalize();
       axisMemory.set(j.name, j.axis.toArray());
@@ -249,6 +250,8 @@ axesBtn.addEventListener('click', () => {
 // binding that is not initialised yet when the cycle is traversed.
 const poseBtn = document.getElementById('posedrag');
 let _origOnHover, _origOnUnhover;     // the element's hover-highlight callbacks
+// the joint types urdf-loader's drag moves (URDFDragControls.moveRay)
+const DRAG_TYPES = ['revolute', 'continuous', 'prismatic'];
 let _origDragControls = null;
 const _noopHover = () => {};
 export function applyPoseDrag() {
@@ -280,6 +283,30 @@ export function applyPoseDrag() {
     _el.removeEventListener('mousedown', _origMouseDown);
     dc._mouseDown = e => { if (e.button === 0) { _origMouseDown(e); } };
     _el.addEventListener('mousedown', dc._mouseDown);
+    // urdf-loader hovers (and so grabs) the nearest NON-FIXED joint above the
+    // part under the pointer, but its drag only moves revolute, continuous
+    // and prismatic joints: a part under a planar or floating joint would be
+    // grabbed and never move.  Hover the nearest joint the drag can move
+    // instead -- the same update() with that one test changed.
+    dc.update = () => {
+      if (dc.manipulating) { return; }
+      let hovered = null;
+      const hits = dc.raycaster.intersectObject(dc.scene, true);
+      if (hits.length !== 0) {
+        dc.hitDistance = hits[0].distance;
+        hovered = hits[0].object;
+        while (hovered && !(hovered.isURDFJoint
+                            && DRAG_TYPES.includes(hovered.jointType))) {
+          hovered = hovered.parent;
+        }
+        dc.initialGrabPoint.copy(hits[0].point);
+      }
+      if (hovered !== dc.hovered) {
+        if (dc.hovered) { dc.onUnhover(dc.hovered); }
+        dc.hovered = hovered;
+        if (hovered) { dc.onHover(hovered); }
+      }
+    };
   } else {
     if (dc.onHover !== _noopHover && dc.onHover !== _origOnHover) {
       _origOnHover = dc.onHover;
