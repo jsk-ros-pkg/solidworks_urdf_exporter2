@@ -1,9 +1,29 @@
+  /* Editor text sizes.  Every panel text size comes from one of these, so
+     the "larger text" setting (text-size.js; the A+ button next to the
+     language bar) only has to swap the values: it sets
+     data-text-size="large" on <html>.  The defaults are the editor's
+     long-standing sizes. */
   html {
     --editor-font: "Segoe UI", system-ui, sans-serif;
+    --text-tick: 8px;          /* slider tick numbers */
+    --text-micro: 9px;         /* the smallest tags and hints */
+    --text-tiny: 10px;         /* tags, chips, compact tool buttons */
+    --text-compact: 11px;      /* secondary labels and small inputs */
+    --text-label: 12px;        /* names and panel text */
+    --text-base: 13px;         /* body text */
+    --text-control: 13.333333px;  /* buttons and form controls (the browser's own size) */
+    --text-title: 14px;        /* dialog titles */
+    --text-heading: 15px;
+  }
+  html[data-text-size="large"] {
     --text-tick: 10px;
+    --text-micro: 12px;
+    --text-tiny: 12px;
     --text-compact: 12px;
     --text-label: 13px;
     --text-base: 14px;
+    --text-control: 13px;
+    --text-title: 15px;
     --text-heading: 16px;
   }
   html:lang(zh-TW), html:lang(zh-Hant) {
@@ -20,9 +40,17 @@
   }
   html, body { margin: 0; height: 100%; background: #1a1c20; color: #ddd;
                font: var(--text-base)/1.5 var(--editor-font); }
-  button, input, select, textarea {
+  /* :where() has no specificity: any rule that sizes a control still wins,
+     as it did over the browser's own control font */
+  :where(button, input, select, textarea) {
+    font-size: var(--text-control);
+  }
+  /* controls take the language's font stack too, so their CJK glyphs match
+     the panel text; English keeps the browser's control font */
+  :where(html:lang(zh-TW), html:lang(zh-Hant), html:lang(zh-CN),
+         html:lang(zh-Hans), html:lang(ja))
+    :where(button, input, select, textarea) {
     font-family: inherit;
-    font-size: var(--text-label);
   }
   #app { display: flex; height: 100%; }
   #viewwrap { flex: 1; position: relative; min-width: 0; }
@@ -85,9 +113,9 @@
                   color: #8a93a3; user-select: none; text-align: center; }
   .joint.root { margin-top: 6px; border-top: 1px solid #333;
                 padding-top: 6px; }
-  .mkroot { font-size: var(--text-compact); padding: 0 5px; opacity: .35; flex-shrink: 0; }
+  .mkroot { font-size: var(--text-tiny); padding: 0 5px; opacity: .35; flex-shrink: 0; }
   .joint:hover .mkroot { opacity: 1; }
-  .eye { font-size: var(--text-compact); padding: 0 3px; opacity: .35; flex-shrink: 0;
+  .eye { font-size: var(--text-tiny); padding: 0 3px; opacity: .35; flex-shrink: 0;
          background: none; border: none; }
   .joint:hover .eye, .eye.off { opacity: 1; }
   .eye.off { filter: grayscale(1); }
@@ -96,12 +124,12 @@
   .geo { flex-shrink: 0; margin: 0 1px 0 2px; width: 11px; height: 11px;
          opacity: .35; cursor: pointer; accent-color: #6a9; }
   .joint:hover .geo, .geo:not(:checked) { opacity: 1; }
-  .joint .frameonlytag { font-size: var(--text-compact); color: #7fb0a0; border: 1px solid #3d5a50;
+  .joint .frameonlytag { font-size: var(--text-micro); color: #7fb0a0; border: 1px solid #3d5a50;
                          border-radius: 3px; padding: 0 3px; flex-shrink: 0; }
   #seleye.off { filter: grayscale(1); opacity: .5; }
   .joint.hiddenlink .jname { opacity: .4; text-decoration: line-through; }
   #linkinfo { border: 1px solid #456; border-radius: 4px; padding: 6px 8px;
-              background: #1c2228cc; font-size: var(--text-compact); display: none;
+              background: #1c2228cc; font-size: calc(var(--text-compact) + .5px); display: none;
               position: absolute; top: calc(var(--views-bottom, 36px) + 40px);
               left: 8px; z-index: 5; width: 280px; overflow-y: auto;
               max-height: calc(100vh - var(--views-bottom, 36px) - 56px);
@@ -123,7 +151,7 @@
   #selbar button { height: 24px; padding: 0 8px; font-size: var(--text-label);
     line-height: 1; display: inline-flex; align-items: center;
     justify-content: center; white-space: nowrap; }
-  .jtype { font-size: var(--text-compact); padding: 0 4px; border-radius: 3px;
+  .jtype { font-size: var(--text-tiny); padding: 0 4px; border-radius: 3px;
            background: #444; color: #ccc; }
   .joint.dirty { background: #2c2a1e; outline: 1px solid #6b5d2a; }
   .joint .row1 { display: flex; align-items: center; gap: 6px; }
@@ -182,12 +210,12 @@
                 font-variant-numeric: tabular-nums; color: #7fd0ff;
                 background: #15171a; border: 1px solid #3a4750; border-radius: 3px;
                 padding: 1px 3px; }
-  .prow .punit { color: #7c8a98; font-size: var(--text-compact); width: 14px; }
+  .prow .punit { color: #7c8a98; font-size: var(--text-tiny); width: 14px; }
   .prow .preset { font-size: var(--text-compact); padding: 0 5px; opacity: .55; }
   .prow:hover .preset { opacity: 1; }
   .prow .pslide { display: flex; align-items: center; gap: 5px; }
   .prow .pslide input[type=range] { flex: 1; }
-  .prow .plim { color: #6b7480; font-size: var(--text-compact); min-width: 30px;
+  .prow .plim { color: #6b7480; font-size: var(--text-micro); min-width: 30px;
                 font-variant-numeric: tabular-nums; }
   .prow .plim.hi { text-align: right; }
   /* in-viewer joint editor (shown when a joint/link is clicked) */
@@ -205,17 +233,17 @@
             text-align: right; font-variant-numeric: tabular-nums; }
   .jp-unit { color: #8a93a3; }
   .jp-snaps { display: flex; gap: 4px; flex-wrap: wrap; margin-top: 4px; }
-  .jp-snaps button { font-size: var(--text-compact); padding: 1px 7px; border-radius: 3px;
+  .jp-snaps button { font-size: var(--text-tiny); padding: 1px 7px; border-radius: 3px;
                      border: 1px solid #3a4750; background: #222a31;
                      color: #cfe3ff; cursor: pointer;
                      font-variant-numeric: tabular-nums; }
   .jp-snaps button:hover { background: #2d4a55; }
   .jp-snaps button.cur { background: #2d6acc; color: #fff;
                          border-color: #2d6acc; }
-  .jp-lim { color: #6b7480; font-size: var(--text-compact); margin-top: 3px; }
+  .jp-lim { color: #6b7480; font-size: var(--text-tiny); margin-top: 3px; }
   .jp-limedit input.jp-num { width: 52px; color: #cdd6e0; }
   .jp-limedit .jp-dash { color: #8a93a3; }
-  .jp-lim-apply { font-size: var(--text-compact); padding: 1px 8px; border-radius: 3px;
+  .jp-lim-apply { font-size: var(--text-tiny); padding: 1px 8px; border-radius: 3px;
     background: #25303c; color: #cfe3ff; border: 1px solid #38516b;
     cursor: pointer; }
   .jp-lim-apply:hover { background: #2d4a55; }
@@ -229,14 +257,14 @@
     margin-right: 4px; transition: transform .12s; color: #6cf; }
   .jp-physics[open] > summary::before { transform: rotate(90deg); }
   .jp-physics > summary:hover { color: #cfe3ff; }
-  .jp-physics .jp-sub { color: #6b7480; font-size: var(--text-compact); margin: 5px 0 1px;
+  .jp-physics .jp-sub { color: #6b7480; font-size: var(--text-tiny); margin: 5px 0 1px;
     text-transform: uppercase; letter-spacing: .04em; }
   .jp-physics .jp-num { width: 64px; color: #cdd6e0; }
   .jp-physics .jp-lbl { min-width: 62px; }
-  .jp-phys-apply { font-size: var(--text-compact); padding: 1px 8px; border-radius: 3px;
+  .jp-phys-apply { font-size: var(--text-tiny); padding: 1px 8px; border-radius: 3px;
     background: #25303c; color: #cfe3ff; border: 1px solid #38516b; cursor: pointer; }
   .jp-phys-apply:hover { background: #2d4a55; }
-  .jp-hint { color: #6b7480; font-size: var(--text-compact); margin-top: 2px; }
+  .jp-hint { color: #6b7480; font-size: var(--text-micro); margin-top: 2px; }
   .jp-name { flex: 1; min-width: 0; color: #cfe3ff; word-break: break-all; }
   /* rename (double-click a name in the tree/panel, or the ≣ 改名 list) */
   .renamable { cursor: text; }
@@ -262,7 +290,7 @@
   .subasm-card .rntable td { white-space: normal; overflow-wrap: anywhere; }
   .subasm-card .subasm-details { color: #6b7480; margin-top: 2px; }
   .subasm-card .subasm-details > summary { cursor: pointer; color: #8a93a3;
-    font-size: var(--text-compact); }
+    font-size: var(--text-tiny); }
   .rntable th, .rntable td { padding: 3px 8px; border-bottom: 1px solid #2a323a;
     text-align: left; white-space: nowrap; }
   .rntable th { color: #8a93a3; font-weight: normal; position: sticky; top: 0;
@@ -287,7 +315,7 @@
     opacity: .4; cursor: not-allowed; text-decoration: line-through; }
   tr.mass-warn td { background: #3a2c17; }        /* default (unset) SW mass */
   .mass-flag { color: #e8b84b; }                  /* ⚠ marker */
-  .mass-note { color: #7a8494; font-size: var(--text-compact); }
+  .mass-note { color: #7a8494; font-size: var(--text-tiny); }
   .mass-summary { font-size: var(--text-compact); margin: 2px 0 8px; }
   .mass-summary.warn { color: #e8b84b; }
   .mass-summary.ok { color: #7bd88f; }
@@ -302,12 +330,12 @@
                 border-radius: 6px; padding: 7px 9px; font-size: var(--text-compact);
                 color: #dde; min-width: 200px; max-width: 320px;
                 box-shadow: 0 4px 16px #0007; pointer-events: auto; }
-  #heatlegend .heattitle { color: #8a93a3; font-size: var(--text-compact); margin-bottom: 3px; }
+  #heatlegend .heattitle { color: #8a93a3; font-size: var(--text-tiny); margin-bottom: 3px; }
   #heatlegend .heatramp { height: 9px; border-radius: 3px;
                           border: 1px solid #39414d; }
   #heatlegend .heatends { display: flex; justify-content: space-between;
-                          color: #8a93a3; font-size: var(--text-compact); margin-top: 2px; }
-  #heatlegend .heatflag { color: #c98fe8; font-size: var(--text-compact); margin-top: 4px; }
+                          color: #8a93a3; font-size: var(--text-tiny); margin-top: 2px; }
+  #heatlegend .heatflag { color: #c98fe8; font-size: var(--text-tiny); margin-top: 4px; }
   #heatlegend .heatrow { display: flex; align-items: center; gap: 5px;
                          cursor: pointer; padding: 1px 2px; border-radius: 3px; }
   #heatlegend .heatrow:hover { background: #262b33; }
@@ -316,29 +344,29 @@
   #heatlegend .heatname { flex: 1; overflow: hidden; text-overflow: ellipsis;
                           white-space: nowrap; }
   #heatlegend .heatval { color: #cfe3ff; }
-  #heatlegend .heatpct { color: #7a8494; font-size: var(--text-compact); }
+  #heatlegend .heatpct { color: #7a8494; font-size: var(--text-tiny); }
   /* metric switch: mass / triangles / density */
   #heatlegend .heatmetric { display: flex; gap: 3px; margin-bottom: 6px; }
-  #heatlegend .heatmetric button { flex: 1; font-size: var(--text-compact); padding: 2px 4px;
+  #heatlegend .heatmetric button { flex: 1; font-size: var(--text-tiny); padding: 2px 4px;
                                    background: #22272e; color: #aab3c0;
                                    border: 1px solid #39414d; border-radius: 3px;
                                    cursor: pointer; }
   #heatlegend .heatmetric button.active { background: #2f4a6b; color: #e6f0ff;
                                           border-color: #4f78a8; }
-  .joint .mimictag { font-size: var(--text-compact); padding: 0 4px; border-radius: 3px;
+  .joint .mimictag { font-size: var(--text-tiny); padding: 0 4px; border-radius: 3px;
                      background: #3d3556; color: #c5b3ff; }
-  .joint .motag { font-size: var(--text-compact); padding: 0 4px; border-radius: 3px;
+  .joint .motag { font-size: var(--text-tiny); padding: 0 4px; border-radius: 3px;
                   background: #4a3d22; color: #d6b36b; }
   /* a joint the classifier GUESSED at: the note says why, and clicking it
      marks the joint reviewed (persisted as joints.yaml `joint_reviewed:`) */
-  .joint .chktag { font-size: var(--text-compact); padding: 0 4px; border-radius: 3px;
+  .joint .chktag { font-size: var(--text-tiny); padding: 0 4px; border-radius: 3px;
                    background: #5a2f2f; color: #ffb3b3; cursor: help;
                    border: 1px solid #7a4141; }
   .joint .chktag:hover { background: #6d3838; }
   .joint .chktag.done { background: #2f4a35; color: #9fe0ad;
                         border-color: #3f6046; }
   /* how likely a motor turns a movable joint (compMeta[...].joint_drive) */
-  .joint .drvtag { font-size: var(--text-compact); padding: 0 4px; border-radius: 3px;
+  .joint .drvtag { font-size: var(--text-tiny); padding: 0 4px; border-radius: 3px;
                    cursor: help; white-space: nowrap; }
   .drvtag.d-motor { background: #23452c; color: #9fe0ad; }
   .drvtag.d-authored { background: #24395a; color: #a9cbff; }
@@ -350,14 +378,14 @@
              border-left: 3px solid #3d5a80; font-size: var(--text-compact); color: #cfe3ff; }
   .drvhead.d-motor { border-left-color: #4f9a62; }
   .drvhead.d-authored { border-left-color: #4f78a8; }
-  .drvhead .drvhelp { color: #8a93a3; font-size: var(--text-compact); flex: 1; }
-  .drvhead button { font-size: var(--text-compact); padding: 0 6px; }
+  .drvhead .drvhelp { color: #8a93a3; font-size: var(--text-tiny); flex: 1; }
+  .drvhead button { font-size: var(--text-tiny); padding: 0 6px; }
   button { background: #3a3f48; color: #ddd; border: 1px solid #555;
            border-radius: 4px; padding: 4px 10px; cursor: pointer; }
   button:hover { background: #474d58; }
   button.btn-ico { display: inline-flex; align-items: center; gap: 4px; }
   button.btn-ico .ico { font-size: .9em; line-height: 1; }
-  #langbar button.active { background: #3d6fb4; border-color: #7db8ff;
+  #langbar button.active, #textsize.active { background: #3d6fb4; border-color: #7db8ff;
                            color: #fff; }
   #hint { color: #666; font-size: var(--text-compact); margin: 8px 0; }
   #log { height: 150px; overflow-y: auto; background: #15171a;
@@ -413,13 +441,13 @@
   #loadbar .lb-stages .lb-stage.done { color: #6ac26a; }
   #loadbar .lb-stages .lb-stage.active { color: #fff; }
   #loadbar .lb-stages .lb-ico { display: inline-block; width: 15px; }
-  /* Keep max-height an exact
+  /* line-height 1.5, so 6 lines are 9 font sizes; keep max-height an exact
      multiple (6 lines) so the tail is clipped ON a line boundary -- never with a
      line sliced in half above the stop button */
   #loadbar .lb-log { display: none; margin-top: 9px; text-align: left;
                      font-family: ui-monospace, Menlo, Consolas, monospace;
-                     font-size: var(--text-compact); color: #6f7885; line-height: 1.5;
-                     max-height: calc(9 * var(--text-compact)); overflow: hidden; }
+                     font-size: var(--text-tiny); color: #6f7885; line-height: 1.5;
+                     max-height: calc(9 * var(--text-tiny)); overflow: hidden; }
   #loadbar .lb-log div { overflow: hidden; overflow-wrap: anywhere;
                      display: -webkit-box; -webkit-box-orient: vertical;
                      -webkit-line-clamp: 2; line-clamp: 2; }
@@ -522,6 +550,6 @@
   #linkinfo .cl-pick { flex: 1; cursor: pointer; color: #ffcf8a; overflow: hidden;
                        text-overflow: ellipsis; white-space: nowrap; }
   #linkinfo .cl-item.on .cl-pick { color: #7fe0ff; }
-  #linkinfo .cl-note { color: #7f8a96; font-size: var(--text-compact); }
+  #linkinfo .cl-note { color: #7f8a96; font-size: calc(var(--text-tiny) + .5px); }
   #linkinfo .cl-edit, #linkinfo .cl-fit { border: 1px solid #2f3b46; border-radius: 4px;
                                           padding: 3px 4px; margin: 4px 0; }

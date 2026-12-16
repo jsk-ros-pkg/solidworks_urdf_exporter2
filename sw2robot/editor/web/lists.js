@@ -21,9 +21,9 @@ function openRenameList(ov = null) {
   card.className = 'card';
   const ttl = t('rename.emptyResetTitle');
   let html =
-    '<div style="font-size:14px;margin-bottom:2px;color:#9fe0a8">' +
+    '<div style="font-size:var(--text-title);margin-bottom:2px;color:#9fe0a8">' +
     t('rename.listTitle') + '</div>' +
-    '<div style="font-size:11px;color:#8a93a3;margin-bottom:8px">' +
+    '<div style="font-size:var(--text-compact);color:#8a93a3;margin-bottom:8px">' +
     t('rename.listHelp') +
     '</div>' +
     '<table class="rntable"><thead><tr><th>' + t('rename.thJoint') +
