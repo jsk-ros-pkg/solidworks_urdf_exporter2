@@ -705,6 +705,28 @@ every joint it fixed and why. Joints an embedded SW2URDF configuration defines
 are left as authored. A joint driven by a wire or by air is fixed
 too; list its parts under `actuators:` to keep it.
 
+**SolidWorks' Solve as Rigid and Lock rotation.** The extraction records how
+SolidWorks solves each sub-assembly (Solve as Rigid / Flexible) and whether a
+concentric mate has Lock rotation ticked, but the build ignores both unless
+`joints.yaml` turns them on:
+
+```yaml
+honor_solve_as_rigid: true   # a rigid sub-assembly stays one link in auto
+honor_lock_rotation: true    # a concentric mate with Lock rotation does not turn
+```
+
+With `honor_solve_as_rigid`, a sub-assembly SolidWorks solves as rigid (or one
+inside a rigid one) is kept whole when `expand:` does not name it; expanded,
+its parts are welded where they sit, and its mates to the parts around it
+still make joints. With `honor_lock_rotation`, a concentric mate with Lock
+rotation holds its pair from turning about the axis, and a limit-angle joint
+takes its pivot from an unlocked concentric mate of the pair when there is
+one. Both are off by default because sub-assemblies are rigid by default in
+SolidWorks, so many keep a mechanism inside one that was never made flexible,
+and Lock rotation is often ticked only to hold a servo horn's displayed angle.
+A `graph.json` extracted before these settings were recorded has nothing to
+apply: the build stops and asks for a re-extraction.
+
 **Collision geometry per link.** By default a link's `<collision>` is the same
 CAD mesh as its `<visual>`, and simulators reduce that mesh to its convex
 hull — so the concave features a robot relies on (the inner arc of a hook it

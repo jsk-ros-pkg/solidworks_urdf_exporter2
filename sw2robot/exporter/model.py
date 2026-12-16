@@ -61,6 +61,7 @@ from .mate_relation import (
     _mate_entities,
     _perp_basis,
     classify_edge,
+    mate_records,
     mate_relation,
 )
 from .mate_relation import _STRICT_MIN_RADIUS as _STRICT_MIN_RADIUS
@@ -885,6 +886,9 @@ class Component:
     # '180cm_wrist_L75') -- sharing one mesh/mass across them renders both as
     # the same variant, so exports must key on (part_path, configuration)
     configuration: str | None = None
+    # a sub-assembly's SolidWorks Solve as mode in its parent assembly
+    # ("rigid" / "flexible"); recorded in graph.json, None for a part
+    solving: str | None = None
     # SolidWorks-native mass properties (part-local frame, SI), preferred over
     # the mesh estimate when present -- see skrobot.utils.inertia.transform_inertial
     sw_mass: float | None = None              # kg
@@ -1987,7 +1991,9 @@ def extract_components(doc, exclude=None, progress=None,
                                sw_mass=sw.get("mass"), sw_com=sw.get("com"),
                                sw_inertia=sw.get("inertia"),
                                sw_mass_overridden=sw.get("overridden", False),
-                               configuration=cfg))
+                               configuration=cfg,
+                               solving=(_component_solving(ct) if is_asm
+                                        else None)))
     if n_skipped or n_excluded:
         print(f"      (skipped {n_skipped} suppressed/unnamed, "
               f"excluded {n_excluded} components)")
@@ -2016,6 +2022,91 @@ def _entity_axis_world(me):
     if n < 1e-9:
         return None
     return (p, d / n)
+
+
+# swComponentSolvingOption_e
+_SOLVING_MODES = {0: "rigid", 1: "flexible"}
+
+
+def _component_solving(component):
+    """A sub-assembly occurrence's Solve as mode, or None.
+
+    Parameters
+    ----------
+    component : IComponent2
+        The occurrence.
+
+    Returns
+    -------
+    str or None
+        ``"rigid"`` or ``"flexible"``; None when SolidWorks does not say.
+    """
+    return _SOLVING_MODES.get(_com_int(safe_prop(component, "Solving")))
+
+
+def _mate_key(owners, points, dirs):
+    """A mate's identity within one document: its entities' components and
+    world geometry, rounded, in a fixed order.  The same mate read through
+    a component's ``GetMates`` and through its feature gets the same key."""
+    return tuple(sorted(
+        (owner or "", tuple(round(float(v), 7) for v in point),
+         tuple(round(float(v), 7) for v in direction))
+        for owner, point, direction in zip(owners, points, dirs)))
+
+
+def _concentric_lock_rotations(doc):
+    """The Lock rotation option of every concentric mate of ``doc``.
+
+    The ``IMate2`` that ``IComponent2.GetMates`` returns has no feature to
+    read the option from, so the mate features are walked instead and
+    matched to those mates by :func:`_mate_key`.
+
+    Parameters
+    ----------
+    doc : IModelDoc2
+        An assembly.
+
+    Returns
+    -------
+    dict
+        :func:`_mate_key` -> bool, for each concentric mate whose option
+        could be read.
+    """
+    out = {}
+    feat = safe_call(doc, "FirstFeature")
+    guard = 0
+    while feat is not None and guard < 100000:
+        guard += 1
+        fi = as_iface(feat, "IFeature")
+        if safe_call(fi, "GetTypeName2") == "MateGroup":
+            sub = safe_call(fi, "GetFirstSubFeature")
+            while sub is not None:
+                sfi = as_iface(sub, "IFeature")
+                if safe_call(sfi, "GetTypeName2") == "MateConcentric":
+                    data = as_iface(safe_call(sfi, "GetDefinition"),
+                                    "IConcentricMateFeatureData")
+                    locked = _com_int(safe_prop(data, "LockRotation"))
+                    mate = as_iface(safe_call(sfi, "GetSpecificFeature2"),
+                                    "IMate2")
+                    if locked is not None and mate is not None:
+                        owners, points, dirs = [], [], []
+                        for i in range(safe_call(mate, "GetMateEntityCount")
+                                       or 0):
+                            me = as_iface(safe_call(mate, "MateEntity", i),
+                                          "IMateEntity2")
+                            rc = as_iface(safe_prop(me, "ReferenceComponent"),
+                                          "IComponent2")
+                            eg = _entity_geo(me)
+                            if eg is not None:
+                                owners.append(safe_prop(rc, "Name2")
+                                              if rc else "")
+                                points.append(eg[1])
+                                dirs.append(eg[2])
+                        out[_mate_key(owners, points, dirs)] = bool(locked)
+                sub = safe_call(sfi, "GetNextSubFeature")
+            break
+        feat = safe_call(fi, "GetNextFeature")
+    return out
 
 
 def _com_int(v):
@@ -2174,6 +2265,7 @@ def build_mate_graph(doc, comps):
     adjacency = {}
     ground = set()
     raw = list(safe_call(doc, "GetComponents", True) or [])
+    locks = _concentric_lock_rotations(doc)
     mate_count = {}        # own_name -> number of mates GetMates returned
     unresolved = {}        # own_name -> {entity refs that are not known comps}
     # No mate de-duplication: each mate is returned by GetMates of BOTH its
@@ -2216,6 +2308,11 @@ def build_mate_graph(doc, comps):
                     geo["dirs"].append(d)
                     geo["radii"].append(r)
                     geo["owners"].append(rn or "")
+            if mtype == CONCENTRIC:
+                locked = locks.get(_mate_key(geo["owners"], geo["points"],
+                                             geo["dirs"]))
+                if locked is not None:
+                    geo["lock_rotation"] = locked
             real = list(dict.fromkeys(t for t in tops if t != "__ground__"))
             # An entity's ReferenceComponent can resolve to the ASSEMBLY
             # itself even though the geometry belongs to the component whose
@@ -6809,7 +6906,8 @@ def _component_states(comps):
             sw_mass_overridden=c.sw_mass_overridden,
             mass_inherited_from=getattr(c, "mass_inherited_from", None),
             mass_target=c.mass_target,
-            configuration=getattr(c, "configuration", None))
+            configuration=getattr(c, "configuration", None),
+            solving=getattr(c, "solving", None))
             for c in comps]
 
 
@@ -6833,7 +6931,8 @@ def to_graph_state(comps, adjacency, ground, robot_name, source_assembly,
                    subassembly_coordinate_systems=None, reference_axes=None,
                    sw2urdf_marker=None, sw2urdf_config_xml=None,
                    part_coordinate_systems=None, configuration=None,
-                   configurations=None, subassembly_limit_joints=None):
+                   configurations=None, subassembly_limit_joints=None,
+                   deep_solving=None):
     subs = {}
     for path, (scomps, sadj, sground) in (subassemblies or {}).items():
         subs[path] = SubGraph(components=_component_states(scomps),
@@ -6859,6 +6958,7 @@ def to_graph_state(comps, adjacency, ground, robot_name, source_assembly,
                       sw2urdf_config_xml=sw2urdf_config_xml,
                       subassemblies=subs,
                       deep_worlds=deep_worlds or {}, hidden=hidden or [],
+                      deep_solving=deep_solving or {},
                       limit_joints=[LimitJoint(**j) for j in
                                     (limit_joints or [])],
                       configuration=configuration,
@@ -6871,7 +6971,7 @@ def _solidworks_source():
     return SourceInfo(cad="solidworks", extractor=f"sw2robot {__version__}")
 
 
-def capture_deep_worlds(doc):
+def capture_deep_worlds(doc, solving_out=None):
     """(worlds, hidden): full Name2 -> 16-float ROOT-frame transform for
     EVERY component at every depth (GetComponents(False) returns the
     flattened tree), plus the names of components that are HIDDEN.  Records
@@ -6879,13 +6979,23 @@ def capture_deep_worlds(doc):
     internal poses.  Hidden components are omitted from the build, like
     SolidWorks omits them from rendering, except a hidden part a visible
     part's only joint hangs on: that one is kept as a frame-only link (see
-    :func:`_hidden_anchors`)."""
+    :func:`_hidden_anchors`).
+
+    ``solving_out``, a dict, receives the Solve as mode of every NESTED
+    sub-assembly as the root assembly solves it (see
+    ``GraphState.deep_solving``): an assembly can set an instance it places
+    apart from the default in the instance's parent document."""
     out, hidden = {}, []
     for c in list(safe_call(doc, "GetComponents", False) or []):
         ct = as_iface(c, "IComponent2")
         name = safe_prop(ct, "Name2")
         if not name:
             continue
+        if solving_out is not None and "/" in name and str(
+                safe_prop(ct, "GetPathName") or "").lower().endswith(".sldasm"):
+            mode = _component_solving(ct)
+            if mode is not None:
+                solving_out[name] = mode
         if not safe_prop(ct, "Visible"):
             hidden.append(name)
         td = safe_prop(ct, "Transform2")
@@ -6990,13 +7100,17 @@ def extract_subgraphs(doc, comps, sw=None, progress=None,
     return out
 
 
-def _edge_rec(e):
-    """MateEdge -> internal adjacency record."""
+def _edge_rec(e, lock_rotation=False):
+    """MateEdge -> internal adjacency record.
+
+    ``lock_rotation`` applies the CAD's Lock rotation of its concentric
+    mates (joint config ``honor_lock_rotation:``, see
+    :func:`~.mate_relation.mate_records`)."""
     ax = None
     if e.axis_point and e.axis_dir:
         ax = (np.asarray(e.axis_point, float), np.asarray(e.axis_dir, float))
     return {"types": list(e.types), "axis": ax,
-            "mates": [g.model_dump() for g in e.mates] if e.mates else [],
+            "mates": mate_records(e.mates, lock_rotation),
             "force_fixed": bool(getattr(e, "force_fixed", False))}
 
 
@@ -7794,7 +7908,7 @@ def _path_to_held(start, allowed, neighbors, held):
 
 def _edge_relation(graph, names, *, strict=False, min_radius=None,
                    hardware=None, fasteners=None, turning=(),
-                   weld_fasteners=False):
+                   weld_fasteners=False, lock_rotation=False):
     """How the build classifies the mate edges of one assembly level.
 
     Parameters
@@ -7803,7 +7917,8 @@ def _edge_relation(graph, names, *, strict=False, min_radius=None,
         The assembly level the edges are in.
     names : set of str
         Component names taking part in the build at this level.
-    strict, min_radius, hardware, fasteners, turning, weld_fasteners
+    strict, min_radius, hardware, fasteners, turning, weld_fasteners, \
+lock_rotation
         As for :func:`_hidden_anchors`.
 
     Returns
@@ -7818,7 +7933,7 @@ def _edge_relation(graph, names, *, strict=False, min_radius=None,
         welded = _hardware_names(graph, fasteners) & names
 
     def relation(edge):
-        rec = _edge_rec(edge)
+        rec = _edge_rec(edge, lock_rotation)
         if strict:
             rec["strict"] = True
             rec["strict_min_radius"] = min_radius
@@ -7833,7 +7948,7 @@ def _edge_relation(graph, names, *, strict=False, min_radius=None,
 
 def _hidden_anchors(graph, names, hidden, use_limit_joints, *, strict=False,
                     min_radius=None, hardware=None, fasteners=None,
-                    turning=(), weld_fasteners=False):
+                    turning=(), weld_fasteners=False, lock_rotation=False):
     """Hidden parts to keep as frame-only links because visible parts hang on
     them.
 
@@ -7880,6 +7995,9 @@ def _hidden_anchors(graph, names, hidden, use_limit_joints, *, strict=False,
         Pairs a placed instance shows turning (strict mode only).
     weld_fasteners : bool
         Whether the build welds edges touching a fastener part fixed.
+    lock_rotation : bool
+        Apply the CAD's Lock rotation of concentric mates (see
+        :func:`~.mate_relation.mate_records`).
 
     Returns
     -------
@@ -7900,7 +8018,7 @@ def _hidden_anchors(graph, names, hidden, use_limit_joints, *, strict=False,
     relation = _edge_relation(
         graph, names, strict=strict, min_radius=min_radius,
         hardware=hardware, fasteners=fasteners, turning=turning,
-        weld_fasteners=weld_fasteners)
+        weld_fasteners=weld_fasteners, lock_rotation=lock_rotation)
 
     def movable(edge):
         return relation(edge).movable
@@ -8017,10 +8135,12 @@ def from_graph(graph, exclude=None, expand=None, no_expand=None,
         else:
             included.append(cs)
     names = {cs.name for cs in included}
+    lock_rotation = policy is not None and policy.lock_rotation
     hidden = names.intersection(getattr(graph, "hidden", None) or [])
     anchors, locks = _hidden_anchors(graph, names, hidden, use_limit_joints,
                                      fasteners=fasteners,
-                                     weld_fasteners=weld_fasteners)
+                                     weld_fasteners=weld_fasteners,
+                                     lock_rotation=lock_rotation)
     if hidden:
         print(f"      excluding {len(hidden - anchors)} hidden top-level components, "
               f"keeping {len(anchors)} as frame-only joint anchors")
@@ -8039,9 +8159,9 @@ def from_graph(graph, exclude=None, expand=None, no_expand=None,
     for e in graph.edges:
         if e.a not in names or e.b not in names:
             if exclude:
-                dropped[frozenset((e.a, e.b))] = _edge_rec(e)
+                dropped[frozenset((e.a, e.b))] = _edge_rec(e, lock_rotation)
             continue
-        adjacency[frozenset((e.a, e.b))] = _edge_rec(e)
+        adjacency[frozenset((e.a, e.b))] = _edge_rec(e, lock_rotation)
     for pair in locks:
         adjacency.setdefault(pair, _lock_record())
     ground = {g for g in graph.ground if g in names}
@@ -8320,7 +8440,9 @@ def observed_turning_pairs(graph, fasteners=(None, None)):
 
 def _subgraph_is_movable(sub, subs, _seen=None, min_radius=None,
                          use_limit_joints=True, turning=None,
-                         part_path=None, fasteners=None):
+                         part_path=None, fasteners=None, solving=False,
+                         lock_rotation=False, instance=None,
+                         deep_solving=None):
     """Does any internal mate edge -- at ANY nesting depth -- classify as a
     movable joint?  Internal edges are judged in strict mode (sub-assembly
     fastener heuristics).  Recurses so a rigid wrapper around a moving unit
@@ -8330,7 +8452,14 @@ def _subgraph_is_movable(sub, subs, _seen=None, min_radius=None,
     ``turning`` is :func:`observed_turning_pairs`' result and ``part_path``
     the key of ``sub`` in it; ``fasteners`` is the ``(extra, keep)`` fastener
     rule (None: off).  Together they decide which small bosses are exempt
-    from the fastener radius cut-off (see :func:`classify_edge_auto`)."""
+    from the fastener radius cut-off (see :func:`classify_edge_auto`).
+    With ``solving``, a nested sub-assembly SolidWorks solves as rigid is
+    not looked into: nothing in it moves in its parent.  Its mode is the one
+    ``deep_solving`` (``GraphState.deep_solving``) records for it under
+    ``instance``, the full nested path of ``sub``'s instance, else the
+    default its parent document saves.  ``lock_rotation``
+    applies the CAD's Lock rotation of concentric mates (see
+    :func:`~.mate_relation.mate_records`)."""
     _seen = _seen if _seen is not None else set()
     turning = turning or {}
     if use_limit_joints and getattr(sub, "limit_joints", None):
@@ -8338,7 +8467,7 @@ def _subgraph_is_movable(sub, subs, _seen=None, min_radius=None,
     seen_turning = turning.get(part_path, ())
     hardware = _hardware_names(sub, fasteners)
     for e in sub.edges:
-        rec = _edge_rec(e)
+        rec = _edge_rec(e, lock_rotation)
         rec["strict"] = True
         rec["strict_min_radius"] = min_radius
         _bearing_evidence(rec, frozenset((e.a, e.b)), hardware, fasteners,
@@ -8347,11 +8476,26 @@ def _subgraph_is_movable(sub, subs, _seen=None, min_radius=None,
             return True
     for cs in sub.components:
         p = instanced_file(cs)
+        if solving:
+            child = f"{instance}/{cs.name}" if instance else None
+            mode = (deep_solving or {}).get(child) or getattr(cs, "solving",
+                                                              None)
+            if mode == "rigid":
+                continue
+            # nested modes differ per instance: guard the walk by the files
+            # on this branch only, not by every file seen so far
+            if p and p in subs and p not in _seen:
+                if _subgraph_is_movable(subs[p], subs, _seen | {p},
+                                        min_radius, use_limit_joints,
+                                        turning, p, fasteners, solving,
+                                        lock_rotation, child, deep_solving):
+                    return True
+            continue
         if p and p in subs and p not in _seen:
             _seen.add(p)
             if _subgraph_is_movable(subs[p], subs, _seen, min_radius,
                                     use_limit_joints, turning, p,
-                                    fasteners):
+                                    fasteners, solving, lock_rotation):
                 return True
     return False
 
@@ -8740,7 +8884,8 @@ def _carry_hidden_mass(inst, view, mass, child_of, dropped, relation):
 
 def _expand_one(inst, view, comps, adjacency, ground, min_radius=None,
                 use_limit_joints=True, limit_specs=None, turning=None,
-                fasteners=None, weld_fasteners=True, mass=None):
+                fasteners=None, weld_fasteners=True, mass=None, rigid=False,
+                lock_rotation=False):
     """Splice the internals of sub-assembly instance ``inst`` into the build.
 
     Parameters
@@ -8759,6 +8904,14 @@ weld_fasteners
         Mass properties of the instance tree: the hidden children's weight
         is carried by the parts kept (see :func:`_carry_hidden_mass`).
         None leaves it out.
+    rigid : bool
+        SolidWorks solves the instance as rigid: every child is welded
+        where it sits, whatever the mates inside say, and no hidden child
+        is kept as a joint anchor.  The mates to parts outside still make
+        joints.
+    lock_rotation : bool
+        Apply the CAD's Lock rotation of concentric mates (see
+        :func:`~.mate_relation.mate_records`).
 
     Returns
     -------
@@ -8770,12 +8923,16 @@ weld_fasteners
     turning = turning or set()
     hardware = _hardware_names(sub, fasteners)
     names = {cs.name for cs in sub.components}
-    supports, locks = _hidden_anchors(
-        sub, names, set(view.hidden), use_limit_joints, strict=True,
-        min_radius=min_radius, hardware=hardware, fasteners=fasteners,
-        turning=turning, weld_fasteners=weld_fasteners)
+    supports, locks = set(), set()
+    if not rigid:
+        supports, locks = _hidden_anchors(
+            sub, names, set(view.hidden), use_limit_joints, strict=True,
+            min_radius=min_radius, hardware=hardware, fasteners=fasteners,
+            turning=turning, weld_fasteners=weld_fasteners,
+            lock_rotation=lock_rotation)
     print(f"      expanding sub-assembly '{inst.name}' "
-          f"({len(sub.components)} children)")
+          f"({len(sub.components)} children"
+          + (", solved as rigid: welded" if rigid else "") + ")")
     used_links = {c.link_name for c in comps}
     children, name_map, local_of, world_of = [], {}, {}, {}
     child_of, dropped = {}, []
@@ -8812,7 +8969,8 @@ weld_fasteners
               f"instance state -- flexible sub-assembly)")
     relation = _edge_relation(
         sub, names, strict=True, min_radius=min_radius, hardware=hardware,
-        fasteners=fasteners, turning=turning, weld_fasteners=weld_fasteners)
+        fasteners=fasteners, turning=turning, weld_fasteners=weld_fasteners,
+        lock_rotation=lock_rotation)
     if mass is not None:
         _carry_hidden_mass(inst, view, mass, child_of, dropped, relation)
     _keep_overridden_mass(inst, children)
@@ -8833,10 +8991,11 @@ weld_fasteners
                 continue
         return T
 
-    for e in sub.edges:
+    for e in (() if rigid else sub.edges):
         if e.a not in name_map or e.b not in name_map:
             continue
-        rec = _transform_rec(_edge_rec(e), sub_to_world(e.a, e.b))
+        rec = _transform_rec(_edge_rec(e, lock_rotation),
+                             sub_to_world(e.a, e.b))
         rec["strict"] = True
         rec["strict_min_radius"] = min_radius
         _bearing_evidence(rec, frozenset((e.a, e.b)), hardware, fasteners,
@@ -8852,7 +9011,7 @@ weld_fasteners
     # is expanded later (see from_graph)
     n_lim = 0
     sub_limits = getattr(sub, "limit_joints", None) or []
-    for lj in (sub_limits if use_limit_joints else []):
+    for lj in (sub_limits if use_limit_joints and not rigid else []):
         if lj.a not in name_map or lj.b not in name_map:
             continue
         spec = _limit_spec(lj, inst.name + "/", sub_to_world(lj.a, lj.b))
@@ -8894,6 +9053,11 @@ weld_fasteners
     # global twist solve sees its rows -- otherwise grounded electronics
     # (RasPi PCB + headers) stay "free" globally despite being grounded.
     grounded = [name_map[g] for g in sub.ground if g in name_map]
+    if rigid and children:
+        # weld every child where it sits, the ones no mate holds included
+        anchor = next((c.name for c in children if c.sub_anchor),
+                      children[0].name)
+        grounded = [anchor] + [c.name for c in children if c.name != anchor]
     for i in range(1, len(grounded)):
         key = frozenset((grounded[0], grounded[i]))
         adjacency.setdefault(key, _lock_record())
@@ -9063,7 +9227,9 @@ def _expand_subassemblies(graph, comps, adjacency, ground,
             use_limit_joints=use_limit_joints, limit_specs=limit_specs,
             turning=turning.get(inst.part_path), fasteners=fasteners,
             weld_fasteners=weld_fasteners,
-            mass=mass if hidden_mass else None)
+            mass=mass if hidden_mass else None,
+            rigid=policy.solves_rigid(view.node),
+            lock_rotation=policy.lock_rotation)
 
 
 # ====================================================================
@@ -9346,6 +9512,59 @@ def _config_link_index(comps, config, base_link, root_link_name):
     return component_index(comps, outputs)
 
 
+def _check_cad_settings_recorded(graph, config):
+    """Refuse a CAD-setting switch the graph has nothing to apply from.
+
+    ``honor_solve_as_rigid:`` reads each sub-assembly's recorded Solve as
+    mode and ``honor_lock_rotation:`` each concentric mate's recorded Lock
+    rotation.  A graph extracted before they were recorded (or by an
+    extractor that does not record them) has none: turning the switch on
+    would change nothing while looking applied, so the build stops and
+    asks for a re-extraction.  When only some are missing (SolidWorks did
+    not say for those), the build notes them and reads them as flexible /
+    free to turn.
+
+    Parameters
+    ----------
+    graph : GraphState
+        The extracted graph.
+    config : dict or None
+        The joint config.
+
+    Raises
+    ------
+    ConfigError
+        When a switch is on and the graph records the setting nowhere.
+    """
+    from .jointcfg import HONOR_LOCK_ROTATION, HONOR_SOLVE_AS_RIGID, honors
+
+    levels = [graph, *(getattr(graph, "subassemblies", None) or {}).values()]
+    checks = []
+    if honors(config, HONOR_SOLVE_AS_RIGID):
+        checks.append((HONOR_SOLVE_AS_RIGID, "sub-assembly's Solve as mode",
+                       "sub-assemblies", "read as flexible",
+                       [cs.solving for level in levels
+                        for cs in level.components if cs.is_subassembly]))
+    if honors(config, HONOR_LOCK_ROTATION):
+        checks.append((HONOR_LOCK_ROTATION,
+                       "concentric mate's Lock rotation",
+                       "concentric mates", "read as free to turn",
+                       [m.lock_rotation for level in levels
+                        for e in level.edges for m in e.mates or ()
+                        if m.type == "CONCENTRIC"]))
+    for key, what, plural, unknown, values in checks:
+        missing = sum(v is None for v in values)
+        if values and missing == len(values):
+            raise _config_error(
+                f"{key}: graph.json records no {what} (it was extracted "
+                "before sw2robot recorded it, or by an extractor that does "
+                "not); re-extract the assembly, or remove the setting")
+        if missing:
+            _report.note("cad", f"{key}: {missing} of {len(values)} "
+                         f"{plural} have no recorded setting; {unknown}",
+                         subject=key)
+
+
 def build_model(graph, robot_name=None, base_hint=None, config=None,
                 exclude=None, meshes_dir=None, variant_modes=None):
     # `variant_modes`: a build variant's ``(modes, default)`` when this is
@@ -9357,6 +9576,7 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
     # a top-level key no reader knows (a typo, a row key out of its row)
     # would be ignored without a word: refuse it, naming it
     check_keys(config)
+    _check_cad_settings_recorded(graph, config)
     robot_name = robot_name or graph.robot_name
     exclude = list(exclude or [])
     if config and config.get("exclude"):

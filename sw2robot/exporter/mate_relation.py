@@ -90,11 +90,48 @@ def _row_rot(u):
     return np.concatenate([u, np.zeros(3)])
 
 
+# The key of a build mate record whose concentric mate keeps the pair from
+# turning about its axis: SolidWorks' Lock rotation, applied when the joint
+# config sets ``honor_lock_rotation: true`` (see mate_records).  The graph
+# records the CAD option itself as ``MateGeo.lock_rotation`` whether or not a
+# build applies it; only this key changes how a pair moves.
+ROTATION_LOCKED = "rotation_locked"
+
+
+def mate_records(mates, lock_rotation=False):
+    """The build's mate records of one graph edge.
+
+    Parameters
+    ----------
+    mates : list of MateGeo or None
+        The edge's mates, as graph.json records them.
+    lock_rotation : bool
+        Apply SolidWorks' Lock rotation: a CONCENTRIC mate the CAD locks
+        gets :data:`ROTATION_LOCKED`, so the pair does not turn about its
+        axis.  False (the default) reads every concentric mate as free to
+        turn, as SolidWorks' option is often ticked only to hold a part's
+        displayed angle.
+
+    Returns
+    -------
+    list of dict
+        One record per mate, without the graph's ``lock_rotation`` field.
+    """
+    out = []
+    for g in mates or ():
+        rec = _as_dict(g).copy()
+        locked = rec.pop("lock_rotation", None)
+        if lock_rotation and locked and rec.get("type") == "CONCENTRIC":
+            rec[ROTATION_LOCKED] = True
+        out.append(rec)
+    return out
+
+
 def _dedup_geo(mates):
     """Drop the duplicate mate records from per-component GetMates iteration."""
     seen = {}
     for m in mates:
-        key = (m["type"], tuple(sorted(
+        key = (m["type"], bool(m.get(ROTATION_LOCKED)), tuple(sorted(
             tuple(round(float(v), 9) for v in (list(p) + list(d)))
             for p, d in zip(m["points"], m["dirs"]))))
         seen.setdefault(key, m)
@@ -178,6 +215,10 @@ def _mate_constraints(m, axes_out, flags):
                 _con_rot(u1, d), _con_rot(u2, d)]
         if t == "HINGE":                      # hinge also blocks axial slide
             rows.append(_con_trans(d, p))
+        if m.get(ROTATION_LOCKED):
+            # Lock rotation: no turn about the axis; the slide along it is
+            # left to the other mates, as in SolidWorks
+            rows.append(_con_dirs(d, u2, u1))
         return rows
 
     if t == "PARALLEL":
@@ -312,7 +353,8 @@ _GEOMETRY_CACHE = OrderedDict()
 _GEOMETRY_CACHE_SIZE = 1 << 16
 # what a mate set's key holds of each mate: everything _mate_constraints and
 # _dedup_geo read
-_GEOMETRY_FIELDS = ("type", "etypes", "points", "dirs", "radii")
+_GEOMETRY_FIELDS = ("type", "etypes", "points", "dirs", "radii",
+                    ROTATION_LOCKED)
 
 
 def _as_dict(m):
@@ -327,7 +369,8 @@ def _geometry_key(mates):
                     tuple(m.get("etypes") or ()),
                     tuple(tuple(float(v) for v in p) for p in m["points"]),
                     tuple(tuple(float(v) for v in d) for d in m["dirs"]),
-                    tuple(m.get("radii") or ())))
+                    tuple(m.get("radii") or ()),
+                    bool(m.get(ROTATION_LOCKED))))
     return tuple(key)
 
 
@@ -552,11 +595,18 @@ def _edge_is_weak(jt_ax_note, types):
 
 
 def _concentric_axis_of(rec):
-    """(point, unit dir) of an edge's concentric/cylinder axis, or None."""
+    """(point, unit dir) of an edge's concentric/cylinder axis, or None.
+
+    A concentric mate whose rotation is locked (:data:`ROTATION_LOCKED`)
+    gives the axis only when no other concentric or hinge mate of the edge
+    does: a locked mate is often a second, offset pin, and a limit-angle
+    joint must turn on the hinge.
+    """
     try:
         recs = _dedup_geo(rec.get("mates") or [])
     except Exception:
         return None
+    locked = None
     for m in recs:
         if m.get("type") in ("CONCENTRIC", "HINGE"):
             pts, dirs = m.get("points") or [], m.get("dirs") or []
@@ -564,8 +614,12 @@ def _concentric_axis_of(rec):
                 d = np.asarray(dirs[0], float)
                 n = float(np.linalg.norm(d))
                 if n > 1e-9:
-                    return np.asarray(pts[0], float), d / n
-    return None
+                    axis = np.asarray(pts[0], float), d / n
+                    if m.get(ROTATION_LOCKED):
+                        locked = locked or axis
+                        continue
+                    return axis
+    return locked
 
 
 # ---------------------------------------------------------------------------
@@ -721,9 +775,17 @@ class MateRelation:
 
     @property
     def mate_axis(self):
-        """The record's concentric axis, else :attr:`free_axis`."""
+        """The record's concentric axis, else :attr:`free_axis`, else the
+        line of a concentric mate with Lock rotation (which leaves no turn
+        free, but is still where a configured joint turns)."""
         axis = self.rec.get("axis")
-        return axis if axis is not None else self.free_axis
+        if axis is not None:
+            return axis
+        axis = self.free_axis
+        if axis is None and any(_as_dict(m).get(ROTATION_LOCKED)
+                                for m in self.rec.get("mates") or ()):
+            axis = self.concentric_axis
+        return axis
 
     @property
     def declared_axis(self):
