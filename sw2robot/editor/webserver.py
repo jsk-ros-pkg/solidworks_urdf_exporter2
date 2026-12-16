@@ -5920,20 +5920,31 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                     _export_cancel.set()
                 return self._send_json({"cancelling": running})
             if path == "/api/export/zip/download":
+                # single-shot: take the bytes before sending them.  Freeing
+                # them only after the write let a request that arrived while
+                # this thread was between the write and the free download
+                # the same zip a second time.
                 with _export_lock:
                     data, fname = _export_out["data"], _export_out["fname"]
+                    _export_out.update(data=None, fname=None)
                 if data is None:
                     return self._send_json(
                         {"error": "no finished export to download"}, 404)
-                self.send_response(200)
-                self.send_header("Content-Type", "application/zip")
-                self.send_header("Content-Disposition",
-                                 f'attachment; filename="{fname}"')
-                self.send_header("Content-Length", str(len(data)))
-                self.end_headers()
-                self.wfile.write(data)
-                with _export_lock:               # single-shot: free the bytes
-                    _export_out.update(data=None, fname=None)
+                try:
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/zip")
+                    self.send_header("Content-Disposition",
+                                     f'attachment; filename="{fname}"')
+                    self.send_header("Content-Length", str(len(data)))
+                    self.end_headers()
+                    self.wfile.write(data)
+                except OSError:
+                    # the client went away mid-download: keep the zip for a
+                    # retry, unless a newer export has replaced it meanwhile
+                    with _export_lock:
+                        if _export_out["data"] is None:
+                            _export_out.update(data=data, fname=fname)
+                    raise
                 return None
             if path == "/api/launch_it.sh":
                 # one-liner build+launch (robot-compiler style):
