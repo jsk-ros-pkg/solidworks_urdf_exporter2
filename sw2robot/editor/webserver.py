@@ -6438,6 +6438,9 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 if mass_add or mass_remove:
                     doc.update_list("mass_only", add=sorted(mass_add),
                                     remove=sorted(mass_remove))
+                if mass_add:
+                    # as /api/set_mass_only: mass-only leaves frame-only
+                    doc.update_list("frame_only", remove=sorted(mass_add))
                 txt = doc.text
                 if applied:
                     err = _commit_and_build(
@@ -7167,6 +7170,11 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 doc = _parse_doc(txt)
                 doc.update_list("mass_only", add=[link] if on else (),
                                 remove=() if on else [link])
+                if on:
+                    # mass-only and frame-only are two ways to drop the
+                    # shape, and the build lets frame-only win: asking for
+                    # the weight back is leaving frame-only, in the same edit
+                    doc.update_list("frame_only", remove=[link])
                 txt = doc.text
                 err = _commit_and_build(
                     cls.pkg_dir, yml, txt, f"mass-only {link[:30]}",
@@ -7300,6 +7308,10 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 doc = _parse_doc(txt)
                 doc.update_list("frame_only", add=[link] if on else (),
                                 remove=() if on else [link])
+                if on:
+                    # a frame has no weight either: drop a mass-only entry the
+                    # build would otherwise keep in the file but ignore
+                    doc.update_list("mass_only", remove=[link])
                 txt = doc.text
                 err = _commit_and_build(
                     cls.pkg_dir, yml, txt, f"frame-only {link[:30]}",

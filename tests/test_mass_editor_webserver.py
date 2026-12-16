@@ -218,6 +218,21 @@ def test_set_mass_only_toggles_on_fixed_child(server):
     assert code == 200 and r["applied"] is False
 
 
+def test_mass_only_and_frame_only_replace_each_other(server):
+    """Both drop the shape and the build lets frame-only win, so turning one
+    on turns the other off: the file never holds a setting the build
+    ignores, and the mass panel shows what was asked for."""
+    base, pkg = server
+    assert _post(base, "/api/set_frame_only", {"link": "guess", "on": True})[0] == 200
+    code, r = _post(base, "/api/set_mass_only", {"link": "guess", "on": True})
+    assert code == 200 and r["applied"] is True
+    assert "frame_only" not in _yaml(pkg)
+    assert _get_json(base, "/api/components")["mass_only"] == ["guess"]
+    assert _post(base, "/api/set_frame_only", {"link": "guess", "on": True})[0] == 200
+    assert _yaml(pkg)["frame_only"] == ["guess"]
+    assert "mass_only" not in _yaml(pkg)
+
+
 # --------------------------------------------------------------- export gate
 
 def _get_code(base, path):

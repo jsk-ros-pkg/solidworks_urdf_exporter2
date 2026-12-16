@@ -717,6 +717,7 @@ jobs:
           node repros/quadruped-root-rotate-then-rename.mjs
           node repros/boxbot-joint-rename-keeps-angle.mjs
           node repros/hook_robot-type-change-moves-frame.mjs
+          node repros/fingertip-mass-only-on-frame-only.mjs
 
       - name: Upload the fuzzer's failure artifacts (on failure)
         if: failure()
