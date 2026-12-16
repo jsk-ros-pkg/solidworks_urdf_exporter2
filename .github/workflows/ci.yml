@@ -391,6 +391,7 @@ jobs:
         # when fixed, a mimic master and follower) every joint of the page
         # is the served URDF's
         run: |
+          node verify_tree_groups.mjs http://localhost:8093 "$RUNNER_TEMP/jefy/jefy.joints.yaml"
           node verify_subassembly_ui.mjs http://localhost:8093
           node verify_type_sync.mjs http://localhost:8093 --mimic \
             --joint body_servo_krs_1__KRS3300_1__small_diameter_hornB_1
@@ -480,6 +481,7 @@ jobs:
           E2E_DIAG_DIR: ${{ runner.temp }}/e2e-diag
           NODE_OPTIONS: --import ./diag.mjs
         run: |
+          node verify_tree_groups.mjs http://localhost:8090
           node run.mjs http://localhost:8090 --collision-preview
           node verify_frameonly.mjs http://localhost:8090
           node verify_logexport.mjs http://localhost:8090
