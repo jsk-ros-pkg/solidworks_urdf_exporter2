@@ -34,6 +34,7 @@
   'common.openFirst': '請先開啟一個套件',
   'common.rebuilding': a => `${a.what}，正在重建 …`,
   'lang.title': '顯示語言',
+  't.textSize': '放大文字（再按一次恢復預設大小）',
   'status.starting': '正在啟動…',
   'status.rebuilding': '⏳ 正在重建 URDF …',
   'status.loadingUrdf': '正在載入 URDF …',

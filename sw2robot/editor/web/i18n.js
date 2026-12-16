@@ -44,6 +44,8 @@
     'common.rebuilding': { en: a => `${a.what} + rebuilding …`, ja: a => `${a.what} ・再ビルド中 …` },
     // language toggle
     'lang.title': { en: 'display language', ja: '表示言語' },
+    't.textSize': { en: 'larger text (click again for the default size)',
+                    ja: '文字を大きく（もう一度押すと標準サイズ）' },
     // status line
     'status.starting': { en: 'starting…', ja: '起動中…' },
     'status.rebuilding': { en: '⏳ rebuilding URDF …', ja: '⏳ URDF を再ビルド中 …' },
@@ -1291,7 +1293,7 @@
     const b = document.createElement('button');
     b.dataset.lang = l.code;
     b.textContent = l.label;
-    b.style.cssText = 'font-size:11px;padding:1px 7px';
+    b.style.cssText = 'font-size:var(--text-compact);padding:1px 7px';
     return b;
   }));
 
