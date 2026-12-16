@@ -2044,24 +2044,69 @@ def _component_solving(component):
     return _SOLVING_MODES.get(_com_int(safe_prop(component, "Solving")))
 
 
-def _concentric_lock_rotation(mate):
-    """A concentric mate's Lock rotation option, or None.
+def _mate_key(owners, points, dirs):
+    """A mate's identity within one document: its entities' components and
+    world geometry, rounded, in a fixed order.  The same mate read through
+    a component's ``GetMates`` and through its feature gets the same key."""
+    return tuple(sorted(
+        (owner or "", tuple(round(float(v), 7) for v in point),
+         tuple(round(float(v), 7) for v in direction))
+        for owner, point, direction in zip(owners, points, dirs)))
+
+
+def _concentric_lock_rotations(doc):
+    """The Lock rotation option of every concentric mate of ``doc``.
+
+    The ``IMate2`` that ``IComponent2.GetMates`` returns has no feature to
+    read the option from, so the mate features are walked instead and
+    matched to those mates by :func:`_mate_key`.
 
     Parameters
     ----------
-    mate : IMate2
-        The mate, as ``IComponent2.GetMates`` returns it.
+    doc : IModelDoc2
+        An assembly.
 
     Returns
     -------
-    bool or None
-        None when the mate's feature data cannot be read.
+    dict
+        :func:`_mate_key` -> bool, for each concentric mate whose option
+        could be read.
     """
-    feature = as_iface(mate, "IFeature", query=True)
-    data = as_iface(safe_call(feature, "GetDefinition"),
-                    "IConcentricMateFeatureData")
-    locked = _com_int(safe_prop(data, "LockRotation"))
-    return None if locked is None else bool(locked)
+    out = {}
+    feat = safe_call(doc, "FirstFeature")
+    guard = 0
+    while feat is not None and guard < 100000:
+        guard += 1
+        fi = as_iface(feat, "IFeature")
+        if safe_call(fi, "GetTypeName2") == "MateGroup":
+            sub = safe_call(fi, "GetFirstSubFeature")
+            while sub is not None:
+                sfi = as_iface(sub, "IFeature")
+                if safe_call(sfi, "GetTypeName2") == "MateConcentric":
+                    data = as_iface(safe_call(sfi, "GetDefinition"),
+                                    "IConcentricMateFeatureData")
+                    locked = _com_int(safe_prop(data, "LockRotation"))
+                    mate = as_iface(safe_call(sfi, "GetSpecificFeature2"),
+                                    "IMate2")
+                    if locked is not None and mate is not None:
+                        owners, points, dirs = [], [], []
+                        for i in range(safe_call(mate, "GetMateEntityCount")
+                                       or 0):
+                            me = as_iface(safe_call(mate, "MateEntity", i),
+                                          "IMateEntity2")
+                            rc = as_iface(safe_prop(me, "ReferenceComponent"),
+                                          "IComponent2")
+                            eg = _entity_geo(me)
+                            if eg is not None:
+                                owners.append(safe_prop(rc, "Name2")
+                                              if rc else "")
+                                points.append(eg[1])
+                                dirs.append(eg[2])
+                        out[_mate_key(owners, points, dirs)] = bool(locked)
+                sub = safe_call(sfi, "GetNextSubFeature")
+            break
+        feat = safe_call(fi, "GetNextFeature")
+    return out
 
 
 def _com_int(v):
@@ -2220,6 +2265,7 @@ def build_mate_graph(doc, comps):
     adjacency = {}
     ground = set()
     raw = list(safe_call(doc, "GetComponents", True) or [])
+    locks = _concentric_lock_rotations(doc)
     mate_count = {}        # own_name -> number of mates GetMates returned
     unresolved = {}        # own_name -> {entity refs that are not known comps}
     # No mate de-duplication: each mate is returned by GetMates of BOTH its
@@ -2241,10 +2287,6 @@ def build_mate_graph(doc, comps):
             axis = None
             geo = {"type": mname, "etypes": [], "points": [], "dirs": [],
                    "radii": [], "owners": []}
-            if mtype == CONCENTRIC:
-                locked = _concentric_lock_rotation(m)
-                if locked is not None:
-                    geo["lock_rotation"] = locked
             for i in range(ne):
                 me = as_iface(safe_call(mate, "MateEntity", i), "IMateEntity2")
                 rc = as_iface(safe_prop(me, "ReferenceComponent"), "IComponent2")
@@ -2266,6 +2308,11 @@ def build_mate_graph(doc, comps):
                     geo["dirs"].append(d)
                     geo["radii"].append(r)
                     geo["owners"].append(rn or "")
+            if mtype == CONCENTRIC:
+                locked = locks.get(_mate_key(geo["owners"], geo["points"],
+                                             geo["dirs"]))
+                if locked is not None:
+                    geo["lock_rotation"] = locked
             real = list(dict.fromkeys(t for t in tops if t != "__ground__"))
             # An entity's ReferenceComponent can resolve to the ASSEMBLY
             # itself even though the geometry belongs to the component whose
