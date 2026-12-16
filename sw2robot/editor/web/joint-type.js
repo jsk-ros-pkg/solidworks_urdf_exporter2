@@ -117,8 +117,14 @@ export function applyTypeChanges(changes) {
   }
   // Reload mass-only changes and multi-DOF transitions from the rebuilt URDF.
   // These can change the geometry, joint frame, or pose coordinates.
-  if (changes.some(ch => ch.type === 'mass_only' || packageState.massOnlyLinks.has(ch.child)
-      || isMultiDof(ch.type) || isMultiDof(viewer.robot.joints[ch.name]?.jointType))) {
+  const massOnly = changes.some(ch => ch.type === 'mass_only'
+      || packageState.massOnlyLinks.has(ch.child));
+  if (massOnly || changes.some(ch => isMultiDof(ch.type)
+      || isMultiDof(viewer.robot.joints[ch.name]?.jointType))) {
+    // a mass-only toggle strips or restores the link's geometry: nothing to
+    // reopen after the reload.  A joint panel that turned a joint planar or
+    // floating reopens, now with its coordinate fields.
+    if (massOnly) { selectionState.reselectAfterLoad = null; }
     log(t('types.applied', { n: changes.length }));
     typePersistChain = typePersistChain
       .then(() => persistTypeChanges(changes, { reload: true }));
