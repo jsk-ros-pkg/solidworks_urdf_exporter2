@@ -73,12 +73,14 @@ const LANG = 'en';
 
 // Controls the fuzzer never touches: they leave the editor (file browser,
 // SolidWorks, downloads of logs, recording), wait on hardware, or only change
-// the display language.  Everything else visible and enabled is fair game.
+// the display language or text size.  Everything else visible and enabled is
+// fair game.
 const DENY = [
   '#fsmodal', '#fsmodal *', '#cfgmodal', '#cfgmodal *', '#fsbrowse', '#picker',
   '#useactive', '#swstat', '#clearmesh', '#bug', '#savelog', '#replay',
   '#record', '#replayfile', '#updateBar', '#updateBar *', '#backendDown',
-  '#backendDown *', '#langbar', '#langbar *', '#lbstop', '#launchitcmd',
+  '#backendDown *', '#langbar', '#langbar *', '#textsize', '#lbstop',
+  '#launchitcmd',
   '#clearview', '#coacdgen', '#log', '#log *', '#hint', '#hint *',
   '#keycast', '#keycast *', 'input[type=file]', '#sw2urdfbtn', '#verChip',
 ];
