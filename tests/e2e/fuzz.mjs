@@ -479,11 +479,17 @@ function pageInstrument(DENY_SEL) {
     if (!v?.robot) { return null; }
     v.robot.updateMatrixWorld(true);
     // each link's frame (f) and where its shape is drawn (v: its first
-    // <visual>, if any) -- see poseDiff for which one is compared
+    // <visual>, if any) -- see poseDiff for which one is compared.  The root
+    // link is the robot object itself, which a root-frame edit re-poses
+    // without a reload: its frame is where the editor draws the current root
+    // frame, the object's frame times window.sw2robot.rootFrame()
+    const Mat = v.robot.matrixWorld.constructor;
+    const root = new Mat().fromArray(window.sw2robot.rootFrame());
     const out = {};
     for (const [n, l] of Object.entries(v.robot.links)) {
       const vis = l.children.find(c => c.isURDFVisual);
-      out[n] = { f: l.matrixWorld.elements.slice(),
+      const f = l === v.robot ? l.matrixWorld.clone().multiply(root) : l.matrixWorld;
+      out[n] = { f: f.elements.slice(),
                  v: vis ? vis.matrixWorld.elements.slice() : null };
     }
     return out;
@@ -932,10 +938,15 @@ async function histButton(S, id) {
   await S.page.keyboard.up('Control');
 }
 
-function poseDiff(before, after) {
+function poseDiff(before, after, { commonOnly = false } = {}) {
   // match every link's pose to one after the edit, ignoring names: a rename
-  // changes the names, not where anything is
-  const a = Object.entries(before), b = Object.entries(after);
+  // changes the names, not where anything is.  `commonOnly` compares just the
+  // links on both sides, by name: the link set itself may change
+  let a = Object.entries(before), b = Object.entries(after);
+  if (commonOnly) {
+    a = a.filter(([n]) => n in after);
+    b = b.filter(([n]) => n in before);
+  }
   if (a.length !== b.length) { return `link count ${a.length} -> ${b.length}`; }
   const used = new Set();
   // compare where the shape is drawn when the link has one on both sides
@@ -1146,7 +1157,12 @@ export async function runSequence({ browser, example, workRoot, oracle, outDir, 
           && modeBefore.merged === mode.merged) {
         const posesAfter = await S.eval(() => window.__fz.poses());
         stats.kinematics += 1;
-        const d = posesAfter ? poseDiff(posesBefore, posesAfter) : 'robot gone';
+        // the merged view lumps a fixed child into its parent only when the
+        // parent has a mesh (mesh-less frames are kept, see the mergeview
+        // button), so a frame-only toggle there changes which links exist
+        const commonOnly = mode.merged && writes.includes('/api/set_frame_only');
+        const d = posesAfter ? poseDiff(posesBefore, posesAfter, { commonOnly })
+          : 'robot gone';
         if (d) {
           fail('kinematics', `moved:${writes.join(',')}`,
             `${writes.join(',')} must not move links, but ${d}`);
