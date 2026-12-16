@@ -452,7 +452,7 @@ def _capture_assembly(sw, assembly_path, pkg_dir, meshes_dir, robot_name,
 
 def extract(assembly_path, out_dir=None, robot_name=None, visible=False,
             progress=None, sw=None, configuration=None, attach=False,
-            scan_part_frames=False, single_configuration=False):
+            scan_part_frames=False, all_configurations=False):
     """SolidWorks -> graph.json (+ per-link 3DXML).  ``progress(msg)`` -- if
     given -- receives short human-readable status strings at each stage and once
     per exported mesh, so a UI can show how far along the (multi-minute) extract
@@ -475,11 +475,13 @@ def extract(assembly_path, out_dir=None, robot_name=None, visible=False,
     ``part_frames_cache.json`` (mtime+size keyed), so a repeat extract into the
     same output dir never re-walks an unchanged part.
 
-    Every top-level configuration of a closed assembly is captured
+    ``all_configurations`` -- also capture every other top-level
+    configuration of the assembly from a disposable copy
     (:mod:`sw2robot.exporter.snapshots`), so the package can switch between
-    them without SolidWorks; ``configuration`` picks the one the package
-    starts on.  ``single_configuration`` (implied by ``attach``, or set with
-    ``SW2ROBOT_SINGLE_CONFIGURATION=1``) captures only that one."""
+    them, and build variants from them, without SolidWorks; ``configuration``
+    picks the one the package starts on.  OFF by default: each configuration
+    costs one more extraction.  Not with ``attach``, which reads the user's
+    open document."""
     _tolerant_console()
     import time as _time
     t_state = {"last": _time.time()}
@@ -518,13 +520,14 @@ def extract(assembly_path, out_dir=None, robot_name=None, visible=False,
     # The job lock is taken BEFORE the session starts, so the spawned-or-shared
     # decision SolidWorks() makes cannot race another job (see
     # swcom.SW_JOB_MUTEX_NAME).
-    single_configuration = (attach or single_configuration
-                            or os.getenv("SW2ROBOT_SINGLE_CONFIGURATION") == "1")
+    if all_configurations and attach:
+        raise ValueError("all_configurations captures each configuration from "
+                         "a copy; it cannot attach to the open document")
 
     def run(session):
         from . import snapshots
 
-        if not single_configuration and doc_type_for(assembly_path) != SW_DOC_PART:
+        if all_configurations and doc_type_for(assembly_path) != SW_DOC_PART:
             names = _assembly_configurations(session, assembly_path)
             if len(names) > 1:
                 def one(dest, name):
@@ -1290,11 +1293,11 @@ def export(assembly_path, out_dir=None, robot_name=None, visible=False,
            mujoco_self_collision=False, mujoco_backemf_damping=True,
            visual_format="dae", isaac=False, isaac_pkg_name=None,
            world_link=None, glb_up="z", variant=None,
-           collision_format="stl", single_configuration=False):
+           collision_format="stl", all_configurations=False):
     pkg_dir = extract(assembly_path, out_dir, robot_name, visible,
                       configuration=configuration, attach=attach,
                       scan_part_frames=scan_part_frames,
-                      single_configuration=single_configuration)
+                      all_configurations=all_configurations)
     return build(pkg_dir, config_path=config_path, base_hint=base_hint,
                  exclude=exclude, ros_pkg=ros_pkg, ros_version=ros_version,
                  ros_pkg_name=ros_pkg_name, ros_urdf_name=ros_urdf_name,
@@ -1386,9 +1389,11 @@ def main():
                     help="extract this ASSEMBLY configuration instead of the "
                          "file's saved-active one (configs can suppress whole "
                          "components, e.g. a bench-mount frame)")
-    ap.add_argument("--single-configuration", action="store_true",
-                    help="capture only the selected or active configuration "
-                         "(implied by --attach)")
+    ap.add_argument("--all-configurations", action="store_true",
+                    help="also capture every other top-level configuration, "
+                         "so the package switches between them (and builds "
+                         "variants from them) without SolidWorks; one more "
+                         "extraction per configuration.  Not with --attach")
     ap.add_argument("--part-frames", action="store_true",
                     help="also scan every PART file for coordinate-system "
                          "features.  OFF by default: that scan walks every "
@@ -1537,7 +1542,7 @@ def main():
 def _export_from_args(args, visual_format, collision_format):
     export(args.assembly, args.out, args.name, args.visible,
            configuration=args.configuration, attach=args.attach,
-           single_configuration=args.single_configuration,
+           all_configurations=args.all_configurations,
            config_path=args.config, base_hint=args.base,
            exclude=_exclude_list(args.exclude),
            ros_pkg=args.ros_pkg or args.ros2,

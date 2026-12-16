@@ -39,7 +39,7 @@ def test_positive_extract_indexes_each_configuration(tmp_path, monkeypatch, name
     settings = out / "demo.joints.yaml"
     original = "joint_names: {a: b}  # keep\r\n".encode()
     settings.write_bytes(original)
-    export.extract("demo.SLDASM", tmp_path, sw=_session(names))
+    export.extract("demo.SLDASM", tmp_path, sw=_session(names), all_configurations=True)
     assert sorted(calls) == sorted(names)
     index = yaml.safe_load((out / "configurations.yaml").read_bytes())
     assert index["active"] == "Default"
@@ -52,7 +52,8 @@ def test_positive_extract_indexes_each_configuration(tmp_path, monkeypatch, name
     (out / "meshes/wheel").write_bytes(b"existing")
     monkeypatch.setattr(snapshots, "write", lambda *_: pytest.fail("index write"))
     with pytest.raises(pytest.fail.Exception, match="index write"):
-        export.extract("demo.SLDASM", tmp_path, sw=_session(names), configuration="三輪")
+        export.extract("demo.SLDASM", tmp_path, sw=_session(names), configuration="三輪",
+                       all_configurations=True)
     assert (out / "configurations.yaml").read_bytes() == before
     assert (out / "meshes/wheel").read_bytes() == b"existing"
     assert (out / index["snapshots"]["Default"] / "meshes/wheel").read_bytes() == b"Default"
@@ -146,46 +147,66 @@ def test_offline_selection_rebuilds_geometry(tmp_path):
         assert not any(cache.exists() for cache in caches)
 
 
-@pytest.mark.parametrize("mode", ["attach", "setting", "environment", "single"])
-def test_selected_only_reads_one_document(monkeypatch, tmp_path, mode):
-    names = ["Default"] if mode == "single" else ["Default", "三輪"]
-    active = SimpleNamespace(Name="Default" if mode == "setting" else names[-1])
-
-    def switch(name):
-        if mode == "single":
-            return False                # SolidWorks refuses an unknown name
-        assert mode == "setting" and name == "三輪"
-        active.Name = name
-        return True
+@pytest.mark.parametrize("names", [["Default"], ["Default", "三輪"]])
+def test_default_extraction_reads_one_document_and_lists_nothing(monkeypatch, tmp_path, names):
+    """Without the opt-in an extraction is what it always was: the closed
+    file's configuration list is never asked for, one document is opened, and
+    no index or snapshot folder is written."""
+    active = SimpleNamespace(Name=names[-1])
     doc = SimpleNamespace(GetTitle="demo", GetConfigurationNames=lambda: names,
-                          ShowConfiguration2=switch,
+                          ShowConfiguration2=pytest.fail,
                           ConfigurationManager=SimpleNamespace(ActiveConfiguration=active))
     opened, captured = [], []
     sw = SimpleNamespace(api_batch=contextlib.nullcontext,
-                         app=SimpleNamespace(GetConfigurationNames=lambda path: names),
+                         app=SimpleNamespace(GetConfigurationNames=pytest.fail),
                          open_copy=lambda path: opened.append(path) or doc,
-                         close_doc=lambda doc: None,
-                         _reused_titles={"demo"} if mode == "attach" else set())
+                         close_doc=lambda doc: None)
     monkeypatch.setattr(export, "solidworks_job_lock", lambda **kw: contextlib.nullcontext())
     monkeypatch.setattr(export, "as_iface", lambda d, _: d)
     monkeypatch.setattr(export, "_capture_assembly", lambda *args: captured.append(args[-1]))
-    monkeypatch.setenv("SW2ROBOT_SINGLE_CONFIGURATION", "1" if mode == "environment" else "0")
-    options = {"single_configuration": True} if mode == "setting" else {}
-    selected = {"single": "missing", "setting": "三輪"}.get(mode)
-    pkg = Path(export.extract("demo.SLDASM", tmp_path, sw=sw, configuration=selected,
-                              attach=mode == "attach", **options))
+    pkg = Path(export.extract("demo.SLDASM", tmp_path, sw=sw))
     assert len(opened) == 1 and captured == [names[-1]]
+    assert sorted(p.name for p in pkg.iterdir()) == ["meshes"]
+
+
+def test_default_extraction_drops_a_stale_index(monkeypatch, tmp_path):
+    """A plain re-extraction replaces the package root, so an index left by an
+    earlier capture no longer describes it."""
+    monkeypatch.setattr(export, "solidworks_job_lock", lambda **kw: contextlib.nullcontext())
+    monkeypatch.setattr(export, "_extract_into", lambda *args, **kw: None)
+    pkg = tmp_path / "demo"
+    pkg.mkdir()
+    (pkg / "configurations.yaml").write_text("active: A\n", encoding="utf-8")
+    export.extract("demo.SLDASM", tmp_path, sw=_session(["A", "B"]))
+    assert not (pkg / "configurations.yaml").exists()
+
+
+def test_all_configurations_refuses_attach(tmp_path):
+    with pytest.raises(ValueError, match="cannot attach"):
+        export.extract("demo.SLDASM", tmp_path, attach=True, all_configurations=True)
+
+
+def test_one_configuration_needs_no_snapshot(monkeypatch, tmp_path):
+    monkeypatch.setattr(export, "solidworks_job_lock", lambda **kw: contextlib.nullcontext())
+    calls = []
+    monkeypatch.setattr(export, "_extract_into",
+                        lambda *args, **kw: calls.append(kw.get("snapshot")))
+    pkg = Path(export.extract("demo.SLDASM", tmp_path, sw=_session(["Default"]),
+                              all_configurations=True))
+    assert calls == [None]
     assert not (pkg / "configurations.yaml").exists()
 
 
 @pytest.mark.parametrize("module", ["extract", "export"])
-def test_single_configuration_cli(monkeypatch, module):
+@pytest.mark.parametrize("flag", [[], ["--all-configurations"]])
+def test_all_configurations_cli(monkeypatch, module, flag):
     import importlib
 
     cli = importlib.import_module("sw2robot.exporter." + module)
     seen = {}
     monkeypatch.setattr(cli, module, lambda *args, **kw: seen.update(kw))
-    monkeypatch.setattr("sys.argv", [module, "demo.SLDASM", "--single-configuration",
+    monkeypatch.setattr("sys.argv", [module, "demo.SLDASM", *flag,
                                      "--configuration", "三輪"])
     cli.main()
-    assert seen["configuration"] == "三輪" and seen["single_configuration"] is True
+    assert seen["configuration"] == "三輪"
+    assert seen["all_configurations"] is bool(flag)
