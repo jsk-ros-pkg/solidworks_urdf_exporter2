@@ -38,6 +38,20 @@ Variants are configured in joints.yaml and never change the normal build::
               upper: 1.57
               axis_reference: <top-level reference axis>   # or axis: [x, y, z]
         drop_joints: [<expanded joint name>]   # break a loop
+        configuration: <SolidWorks configuration>   # build from its snapshot
+        settings:                       # joint-config keys replaced for this
+          joint_names: {...}            #   variant (mappings merge, lists
+          joints: [...]                 #   and scalars replace)
+
+A variant naming a ``configuration`` is built from that SolidWorks
+configuration's saved snapshot (an extraction with
+``--all-configurations``, see :mod:`~.snapshots`) instead of the package's
+active configuration: a configuration can suppress components the normal
+build has.  ``settings`` replaces joint-config keys for the variant alone
+(:func:`~.jointcfg.merge_settings`), e.g. the joint names or limits of the
+configuration it is built from.  Both apply to the expanded model the
+variant is collapsed from, so its sub-assembly modes work as for any
+variant; a robot without sub-assemblies builds the same links either way.
 
 Names: links and joints are named as in the expanded model (internal names,
 before ``link_names`` / ``joint_names`` renames), and a collapsed
@@ -92,7 +106,8 @@ VARIANT_LINK_SETTING_KEYS = ("colors", "materials")
 # the parts a folded-link error lists before "... (N more)"
 _PARTS_SHOWN = 6
 
-_VARIANT_KEYS = ("default", "subassemblies", "links", "drop_joints")
+_VARIANT_KEYS = ("default", "subassemblies", "links", "drop_joints",
+                 "configuration", "settings")
 _LINK_KEYS = ("parent", "origin", "joint")
 _JOINT_KEYS = ("source", "type", "lower", "upper", "effort", "velocity",
                "axis", "axis_reference")
@@ -144,6 +159,10 @@ class VariantSpec:
     subassemblies: dict = field(default_factory=dict)
     links: dict = field(default_factory=dict)
     drop_joints: list = field(default_factory=list)
+    # the SolidWorks configuration it is built from (None: the active one)
+    configuration: str | None = None
+    # joint-config keys it replaces (jointcfg.merge_settings)
+    settings: dict = field(default_factory=dict)
 
 
 def _migration_note(message):
@@ -313,7 +332,33 @@ def parse_variant(name, raw):
     if not isinstance(drops, list):
         raise VariantError(f"{_where(name, 'drop_joints')} must be a list")
     spec.drop_joints = [str(x) for x in drops if x is not None]
+    spec.configuration = _parse_configuration(raw.get("configuration"),
+                                              _where(name, "configuration"))
+    spec.settings = _parse_settings(raw.get("settings"),
+                                    _where(name, "settings"))
     return spec
+
+
+def _parse_configuration(value, where):
+    if value is None:
+        return None
+    if not isinstance(value, str) or not value.strip():
+        raise VariantError(f"{where} must be a SolidWorks configuration name; "
+                           "quote a name YAML reads as a number or a boolean")
+    return value
+
+
+def _parse_settings(value, where):
+    from .jointcfg import unknown_key_problems
+
+    settings = _require_map(value, where)
+    if VARIANTS_KEY in settings:
+        raise VariantError(f"{where} cannot hold {VARIANTS_KEY}:")
+    problems = unknown_key_problems(settings)
+    if problems:
+        raise VariantError(f"{where}: " + "; ".join(
+            p.replace("top-level key", "key") for p in problems))
+    return dict(settings)
 
 
 def unparse_variant(spec):
@@ -341,6 +386,10 @@ def unparse_variant(spec):
         out["links"] = links
     if spec.drop_joints:
         out["drop_joints"] = list(spec.drop_joints)
+    if spec.configuration is not None:
+        out["configuration"] = spec.configuration
+    if spec.settings:
+        out["settings"] = copy.deepcopy(spec.settings)
     return out
 
 
@@ -734,6 +783,115 @@ def source_spec(config, name, graph=None):
     with warnings.catch_warnings(), report.ignoring():
         warnings.simplefilter("ignore", FutureWarning)
         return variant_spec(config, name, graph=graph)
+
+
+def variant_inputs(graph, config, name, pkg_dir=None):
+    """What variant ``name`` is built from: its graph, its joint config and
+    its meshes folder.
+
+    The graph is the package's own unless the variant names a
+    ``configuration`` other than the one the package holds; that one's saved
+    snapshot is read then (:mod:`~.snapshots`), its mesh paths made relative
+    to the package so the URDF written into ``urdf/`` finds them; what the
+    build writes (mirrored limbs, collision meshes) still goes into the
+    package's ``meshes/``.  The joint
+    config has the variant's ``settings`` merged over the shared settings
+    (:func:`~.jointcfg.merge_settings`).  A name ``config`` does not define
+    (a variant the editor has not saved yet) reads as one with neither.
+
+    Parameters
+    ----------
+    graph : GraphState
+        The package's graph (its active configuration).
+    config : dict or None
+        The joint config.
+    name : str
+        The variant.
+    pkg_dir : str, optional
+        The package; needed for a variant that names a configuration.
+
+    Returns
+    -------
+    (GraphState, dict, str or None)
+        The graph, the joint config and the package's meshes folder (None
+        without ``pkg_dir``).
+
+    Raises
+    ------
+    VariantError
+        When the variant's settings are malformed, or it names a
+        configuration the package has no snapshot of.
+    """
+    import os
+
+    from . import snapshots
+    from .jointcfg import merge_settings
+    from .state import GraphState
+
+    cfg = config if isinstance(config, dict) else {}
+    meshes_dir = os.path.join(pkg_dir, "meshes") if pkg_dir else None
+    raw = _variants_map(cfg).get(name)
+    if raw is None:
+        return graph, config, meshes_dir
+    raw = _require_map(raw, _where(name))
+    settings = _parse_settings(raw.get("settings"), _where(name, "settings"))
+    wanted = _parse_configuration(raw.get("configuration"),
+                                  _where(name, "configuration"))
+    if settings:
+        config = merge_settings(cfg, settings)
+    if wanted is None or wanted == getattr(graph, "configuration", None):
+        return graph, config, meshes_dir
+    where = _where(name, "configuration")
+    if not pkg_dir:
+        raise VariantError(f"{where}: {wanted!r} is read from the package's "
+                           "saved configurations; build it from the package")
+    try:
+        index = snapshots.read(pkg_dir)
+    except ValueError as e:
+        raise VariantError(f"{where}: {e}") from e
+    if not index:
+        raise VariantError(
+            f"{where}: the package has no saved configurations; extract it "
+            f"with --all-configurations to build from {wanted!r}")
+    try:
+        source = snapshots.snapshot_dir(pkg_dir, index, wanted)
+        snapshots.load_graph(source, wanted)
+    except ValueError as e:
+        raise VariantError(f"{where}: {e}") from e
+    snapshot = GraphState.load(os.path.join(source, snapshots.GRAPH_FILE))
+    prefix = source.relative_to(pkg_dir).as_posix() + "/"
+    for comp in [*snapshot.components,
+                 *(c for sub in snapshot.subassemblies.values()
+                   for c in sub.components)]:
+        if comp.mesh_file:
+            comp.mesh_file = prefix + comp.mesh_file
+    if snapshot.assembly_mesh:
+        snapshot.assembly_mesh = prefix + snapshot.assembly_mesh
+    return snapshot, config, meshes_dir
+
+
+def check_inputs(graph, config, spec):
+    """Refuse to build ``spec`` from inputs :func:`variant_inputs` did not
+    resolve: the package's own graph or the shared settings would build a
+    variant that only looks like the one asked for.
+
+    Raises
+    ------
+    VariantError
+    """
+    from .jointcfg import merge_settings
+
+    if (spec.configuration is not None
+            and spec.configuration != getattr(graph, "configuration", None)):
+        raise VariantError(
+            f"{_where(spec.name, 'configuration')}: built from "
+            f"{getattr(graph, 'configuration', None)!r} instead of "
+            f"{spec.configuration!r}; resolve it with variant_inputs")
+    cfg = config if isinstance(config, dict) else {}
+    if spec.settings and merge_settings(cfg, spec.settings) != cfg:
+        raise VariantError(
+            f"{_where(spec.name, 'settings')}: not merged into the joint "
+            "config; resolve it with variant_inputs")
 
 
 def _pose_matrix(xyz, rpy):

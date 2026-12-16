@@ -635,9 +635,12 @@ variants:
           axis_reference: hip_axis       # ... or take the axis from a
                                          # top-level reference axis
     drop_joints: [<expanded joint name>] # break a loop
+    configuration: <SolidWorks configuration>  # build from its saved snapshot
+    settings: {joint_names: {...}}       # joints.yaml keys for this variant only
 ```
 
-Names are the expanded model's link and joint names; `link_names:` /
+`configuration` and `settings` are described under **Every SolidWorks
+configuration, switched without SolidWorks** below. Names are the expanded model's link and joint names; `link_names:` /
 `joint_names:` renames apply to the variant's output as they do to the normal
 build's. A `gazebo_sensors:` entry on a part the variant folds into a bigger
 link moves onto that link with its name, at the same place (its `pose` is
@@ -805,6 +808,60 @@ python -m sw2robot.exporter.extract path/to/assembly.sldasm --attach
 # refresh ONLY coordinate systems / reference axes in graph.json (seconds)
 python -m sw2robot.exporter.extract output/<robot> --refresh frames --attach
 ```
+
+**Every SolidWorks configuration, switched without SolidWorks.** An extraction
+reads one configuration of the assembly: the one it was saved on, or the one
+`--configuration NAME` picks. A configuration can suppress whole components (a
+wheel, a bench mount), so another one needs its own geometry. Add
+`--all-configurations` to either extraction CLI (`all_configurations=True`
+from Python) to capture every top-level configuration in the same run:
+
+```bash
+python -m sw2robot.exporter.export path/to/assembly.sldasm --all-configurations
+```
+
+Each configuration is activated and rebuilt on a disposable copy and extracted
+into a numbered folder under `.sw2robot-configurations/`; `configurations.yaml`
+lists them by their exact CAD names and marks the active one, whose graph and
+meshes the package root holds as before. Every configuration costs one more
+extraction, which is why this is off by default; without the flag an
+extraction is exactly what it was. A failed switch or rebuild stops the run,
+names the configuration and leaves the previous snapshots in place. It does
+not combine with `--attach` (the open document is yours, not a copy), and an
+extraction without the flag drops an index an earlier one left.
+
+The editor then shows a picker beside the package name: choosing a
+configuration rebuilds the package from its snapshot, without SolidWorks
+(`POST /api/configuration` with `{"configuration": NAME}`; `GET /api/info`
+lists `offline_configurations`). Editing `active:` in `configurations.yaml`
+and rebuilding does the same from the command line. The joint config is
+shared: a `joints:` row naming a part the configuration lacks is skipped, and a
+part no row names is fixed to its parent, so a configuration that needs its
+own rows, names or limits gets them in a build variant (below).
+
+A build variant can be built from one of these configurations and carry joint
+settings of its own, so one package writes the robot of every configuration
+side by side:
+
+```yaml
+variants:
+  three_wheels:                     # urdf/<robot>_three_wheels.urdf
+    configuration: Three wheels     # the exact SolidWorks configuration name
+    default: auto                   # sub-assembly modes, as for any variant
+    settings:                       # joints.yaml keys replaced for this variant
+      joint_names: {chassis_1__wheel_1: front_wheel}
+      joints: [...]                 # its own tree
+```
+
+`configuration` reads that configuration's snapshot instead of the active one;
+the package must have been extracted with `--all-configurations`, and an
+unknown name fails with the names the package has. `settings` takes any
+top-level `joints.yaml` key except `variants`, merged over the shared ones:
+a mapping (`joint_names:`, `colors:`) merges key by key, a list (`joints:`)
+or a value (`density:`) replaces the shared one whole. Both are ordinary
+variant keys: `build --variant three_wheels`, the editor's variant panels,
+preview and export all read them, and the normal build never does. A
+`joints.yaml` without them builds as before.
 
 ## `graph.json` — the intermediate representation
 

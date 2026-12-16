@@ -37,7 +37,7 @@ def test_positive_extract_indexes_each_configuration(tmp_path, monkeypatch, name
     out = tmp_path / "demo"
     out.mkdir()
     settings = out / "demo.joints.yaml"
-    original = "joint_names: {a: b}  # keep\r\n".encode()
+    original = b"joint_names: {a: b}  # keep\r\n"
     settings.write_bytes(original)
     export.extract("demo.SLDASM", tmp_path, sw=_session(names), all_configurations=True)
     assert sorted(calls) == sorted(names)

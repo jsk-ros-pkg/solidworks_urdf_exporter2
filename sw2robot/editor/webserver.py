@@ -2246,13 +2246,15 @@ def _variant_preview(graph, yml_txt, variant="", pkg_dir=None, urdf_rel=None):
         JOINT_TYPES,
         MOVABLE,
         expanded_model,
+        variant_inputs,
     )
 
     cfg = _yaml_config(yml_txt)
     name = _variant_name(cfg, variant)
-    # as `build --variant` does: `mirror_limbs:` writes its reflected meshes
-    # into the package (reused while fresh, as the normal build does)
-    meshes_dir = os.path.join(pkg_dir, "meshes") if pkg_dir else None
+    # as `build --variant` does: the variant's saved configuration and its
+    # settings, and `mirror_limbs:` writes its reflected meshes into the
+    # package (reused while fresh, as the normal build does)
+    graph, cfg, meshes_dir = variant_inputs(graph, cfg, name, pkg_dir)
     expanded = expanded_model(
         graph, cfg, meshes_dir=meshes_dir,
         spec=_editor_variant_spec(cfg, graph, name, source=True))
@@ -2546,9 +2548,14 @@ def _variant_preview_cached(pkg_dir, graph, yml_path, yml_txt="",
     The panel, the tree and the preview robot ask for the same variant in
     quick succession; graph.json + joints.yaml content + variant name key
     the cache.  Callers get their own copy of the payload."""
+    from sw2robot.exporter.snapshots import INDEX
+
     graph_path = os.path.join(pkg_dir, "graph.json")
     digest = hashlib.sha256((yml_txt or "").encode("utf-8")).hexdigest()
-    key = (_file_signature(graph_path), os.path.abspath(yml_path), digest,
+    # the index too: a variant may be built from a saved configuration
+    key = (_file_signature(graph_path),
+           _file_signature(os.path.join(pkg_dir, INDEX)),
+           os.path.abspath(yml_path), digest,
            str(variant or ""), str(urdf_rel or ""))
     with _VARIANT_PREVIEW_CACHE_LOCK:
         cached = _VARIANT_PREVIEW_CACHE.get(key)

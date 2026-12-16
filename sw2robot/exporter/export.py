@@ -954,6 +954,8 @@ def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
 
     config_bytes = Path(config_path).read_bytes() if config_path else None
     config = jointcfg.loads(config_bytes.decode("utf-8")) if config_bytes is not None else None
+    # a variant reads its own `density:` (its settings may replace the shared one)
+    density_arg = density
     # density (kg/m^3) for the auto-computed link inertias: explicit arg wins,
     # else a top-level `density:` in the joint config, else the writer default.
     if density is None and isinstance(config, dict):
@@ -993,7 +995,7 @@ def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
     if variant is not None:
         return _build_variant(pkg_dir, graph, config, variant, package_opts,
                               base_hint=base_hint, exclude=exclude,
-                              density=density, world_link=world_link)
+                              density=density_arg, world_link=world_link)
     print("[build] model from graph ...")
     from .pipeline import normal_output
     from .ros_export import GZ_SENSORS_SIDECAR, _own_pkg_names
@@ -1251,13 +1253,18 @@ def _build_variant(pkg_dir, graph, config, name, package_opts,
     editor's variant preview and export run as well."""
     from .pipeline import variant_output
     from .ros_export import _own_pkg_names
-    from .variant import variant_robot_name
+    from .variant import variant_inputs, variant_robot_name
 
     stem = variant_robot_name(graph.robot_name, name, config)
+    source, config, meshes_dir = variant_inputs(graph, config, name, pkg_dir)
+    if source is not graph:
+        print(f"[build] variant {name!r} from saved configuration "
+              f"{source.configuration!r}")
+        graph = source
     print(f"[build] variant {name!r} from the expanded model ...")
     urdf_path = os.path.join(pkg_dir, "urdf", stem + ".urdf")
     out = variant_output(graph, config, name, urdf_path=urdf_path,
-                         meshes_dir=os.path.join(pkg_dir, "meshes"),
+                         meshes_dir=meshes_dir,
                          base_hint=base_hint, exclude=exclude,
                          density=density, world_link=world_link,
                          own_pkgs=_own_pkg_names(pkg_dir))
