@@ -29,9 +29,14 @@ Format::
 A planar joint allows two in-plane translations and rotation about its normal.
 Use ``axis_dir`` for a document-frame normal. It defaults to the CAD mate axis
 or a coincident/distance plane normal when available, and to document +Z
-otherwise. ``axis_point`` sets the plane origin when supplied with the normal. A floating joint has six coordinates
-and uses the child frame. Neither type uses scalar limits, mimic or actuators.
-The web viewer offers individual pose inputs for their coordinates.
+otherwise. ``axis_point`` sets the plane origin when supplied with the normal.
+A floating joint has six coordinates and uses the child frame. Neither type
+uses scalar limits, mimic or actuators. The web viewer offers individual pose
+inputs for their coordinates, in scikit-robot's order: planar ``[u, v, theta]``
+moves along x and y turned by the shortest rotation taking z onto the normal
+(a half turn about x for a -z normal), then turns about the normal; floating
+``[x, y, z, rx, ry, rz]`` translates in the joint frame, then turns about the
+moved x, y, then z axes (R = Rx Ry Rz, not URDF rpy order).
 
 ROS 2 descriptions preserve both joint types. KDL-based robot_state_publisher
 does not publish their motion: planar is static and floating is skipped.

@@ -11,9 +11,12 @@ export const isMultiDof = type => type === 'planar' || type === 'floating';
 export function multiDofFields(joint) {
   const labels = joint.jointType === 'planar'
     ? ['U (m)', 'V (m)', t('jointDof.rotation')]
-    : ['X (m)', 'Y (m)', 'Z (m)', t('jointDof.roll'), t('jointDof.pitch'), t('jointDof.yaw')];
+    : ['X (m)', 'Y (m)', 'Z (m)', t('jointDof.rx'), t('jointDof.ry'), t('jointDof.rz')];
+  // scikit-robot's FloatingJoint order, which the viewer uses (three-setup.js)
+  const tip = joint.jointType === 'floating'
+    ? ` title="${t('jointDof.floatingOrder')}"` : '';
   return labels.map((label, i) =>
-    `<label class="jp-row"><span class="jp-lbl">${label}</span>` +
+    `<label class="jp-row"${tip}><span class="jp-lbl">${label}</span>` +
     `<input class="jp-num jp-dof" type="number" step="0.01" value="${joint.jointValue[i]}"></label>`
   ).join('');
 }
