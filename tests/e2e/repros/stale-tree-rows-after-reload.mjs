@@ -41,6 +41,11 @@ try {
   }, link);
   // reload with /api/components answering after the meshes are in
   await page.setRequestInterception(true);
+  // the requests still open, named if the network never goes idle below
+  const open = new Map();
+  page.on('request', r => open.set(r, Date.now()));
+  page.on('requestfinished', r => open.delete(r));
+  page.on('requestfailed', r => open.delete(r));
   page.on('request', r => {
     if (r.url().includes('/api/components')) {
       setTimeout(() => r.continue(), DELAY_MS);
@@ -52,7 +57,14 @@ try {
   await page.waitForFunction(() => document.querySelectorAll('#joints .joint').length);
   await componentsAnswered;
   // the page has the answer now; give it until the next idle network to draw
-  await page.waitForNetworkIdle({ idleTime: 500 });
+  try {
+    await page.waitForNetworkIdle({ idleTime: 500 });
+  } catch (e) {
+    const now = Date.now();
+    console.log(`the network did not go idle (${e.message}); open requests: `
+      + JSON.stringify([...open].map(([r, t]) => `${r.method()} ${r.url()} (${now - t} ms)`)));
+    throw e;
+  }
   const shown = await geo();
   console.log(`frame-only link ${link}: "export shape" checkbox is ${shown ? 'CHECKED (stale)' : 'unchecked'}`);
   code = shown === false ? 0 : 1;

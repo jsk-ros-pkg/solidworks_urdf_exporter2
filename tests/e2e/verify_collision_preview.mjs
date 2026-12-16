@@ -35,9 +35,48 @@ try {
     });
     return attached;
   });
-  const shot = async () => Buffer.from(
-    await page.screenshot({ clip: { x: 300, y: 100, width: 800, height: 600 } }));
-  const redraw = () => page.evaluate(() => document.getElementById('viewer').redraw());
+  // The viewer renders only on demand, so the frame on screen is the last one
+  // it rendered.  Keep a copy of every frame's pixels, read straight after the
+  // render: a page screenshot is not compared, because Chrome's compositor
+  // can present an unchanged canvas over the CSS background one level apart
+  // in some rows (seen on loaded runners, also where the canvas is empty).
+  const recordFrames = on => page.evaluate(on => {
+    const renderer = document.getElementById('viewer').renderer;
+    if (!on) {
+      renderer.render = window.__collPreviewFrame.render;
+      delete window.__collPreviewFrame;
+      return;
+    }
+    const gl = renderer.getContext();
+    const render = renderer.render;
+    window.__collPreviewFrame = { n: 0, pixels: null, render };
+    renderer.render = (...args) => {
+      render.apply(renderer, args);
+      if (renderer.getRenderTarget() !== null) { return; }
+      const frame = window.__collPreviewFrame;
+      frame.pixels = new Uint8Array(gl.drawingBufferWidth * gl.drawingBufferHeight * 4);
+      gl.readPixels(0, 0, gl.drawingBufferWidth, gl.drawingBufferHeight,
+                    gl.RGBA, gl.UNSIGNED_BYTE, frame.pixels);
+      frame.n += 1;
+    };
+  }, on);
+  // Render the unchanged scene once more and count the pixels that differ
+  // from the frame that was on screen.
+  const rerenderDiff = () => page.evaluate(async () => {
+    const frame = window.__collPreviewFrame;
+    const shown = frame.pixels, n = frame.n;
+    document.getElementById('viewer').redraw();
+    while (frame.n === n) { await new Promise(r => requestAnimationFrame(r)); }
+    if (!shown || shown.length !== frame.pixels.length) { return -1; }
+    let differ = 0;
+    for (let i = 0; i < shown.length; i += 4) {
+      if (shown[i] !== frame.pixels[i] || shown[i + 1] !== frame.pixels[i + 1] ||
+          shown[i + 2] !== frame.pixels[i + 2] || shown[i + 3] !== frame.pixels[i + 3]) {
+        differ += 1;
+      }
+    }
+    return differ;
+  });
 
   const generate = async expected => {
     await page.select('#collmode', 'hull');
@@ -50,14 +89,14 @@ try {
     }, { timeout: 45000 }, expected);
     await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
   };
+  await recordFrames(true);
   await generate(3);
   const loaded = await overlays();
   check('overlay parts are attached', loaded > 0, `${loaded}`);
-  const before = await shot();
-  await redraw();
-  await sleep(1000);
-  const after = await shot();
-  check('overlay is on screen without moving the camera', before.equals(after));
+  const differ = await rerenderDiff();
+  await recordFrames(false);
+  check('overlay is on screen without moving the camera', differ === 0,
+        differ ? `${differ < 0 ? 'no frame' : differ + ' pixels'} differ after a redraw` : '');
 
   const reload = async (action = 'reload') => {
     await page.evaluate(async action => {
