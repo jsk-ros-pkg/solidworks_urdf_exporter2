@@ -560,6 +560,8 @@
   'cfg.saved': '（文件保存时的激活配置）',
   'cfg.go': '提取',
   'cfg.chose': a => `配置：${a.c}`,
+  'cfg.offline': '已保存的配置（无需 SolidWorks 即可切换）',
+  'cfg.switched': a => `已切换到配置 ${a.c}（已保存的快照）`,
   'ui.clearmesh': '♻ 丢弃网格并重新提取',
   't.clearmesh': '删除 meshes/ 并从 SolidWorks 重新导出所有网格（关节编辑会保留）',
   'clearmesh.confirm': a => `要从 SolidWorks 重新导出 ${a.name} 的所有网格吗？\n\n${a.src}\n\n耗时与首次提取相同。不会预先删除任何内容 —— 当前网格会保留到新网格写入为止，因此重新提取失败只会浪费时间，不会损坏功能包。graph.json 和 <name>.joints.yaml（关节类型、限位、重命名）不会被修改。\n\n通常无需此操作：当 CAD 发生更改或选择其他配置时，缓存会自动失效。`,

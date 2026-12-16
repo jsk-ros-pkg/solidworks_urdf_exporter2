@@ -291,6 +291,42 @@ function clearViewer() {
 }
 document.getElementById('clearview').addEventListener('click', clearViewer);
 
+// ---- saved configurations -----------------------------------------------
+// A package extracted with --all-configurations lists its saved
+// configurations; picking one rebuilds the package from that snapshot on the
+// server (no SolidWorks) and reloads the robot.
+function syncOfflineConfigurations(info) {
+  const picker = document.getElementById('offline-config');
+  const names = info.offline_configurations || [];
+  picker.hidden = names.length < 2;
+  const warning = document.getElementById('configuration-warning');
+  warning.textContent = info.configuration_warning || '';
+  warning.hidden = !info.configuration_warning;
+  picker.title = t('cfg.offline');
+  picker.setAttribute('aria-label', picker.title);
+  picker.replaceChildren(...names.map(name => new Option(name, name)));
+  picker.value = info.configuration || '';
+  picker.onchange = async () => {
+    picker.disabled = true;
+    try {
+      const response = await fetch('/api/configuration', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ configuration: picker.value }),
+      });
+      const updated = await response.json();
+      if (!response.ok || updated.error) { throw new Error(updated.error || response.status); }
+      log(t('cfg.switched', { c: updated.configuration }), 'ok');
+      loadRobot(updated);
+    } catch (err) {
+      picker.value = info.configuration || '';
+      log(String(err.message || err), 'err');
+      statusEl.textContent = String(err.message || err);
+    } finally {
+      picker.disabled = false;
+    }
+  };
+}
+
 // ---- loading entry points -----------------------------------------------
 export function loadRobot(info, { drop = false, keepPose = false,
                            followCamera = false, previewOnly = false,
@@ -369,6 +405,7 @@ export function loadRobot(info, { drop = false, keepPose = false,
   document.getElementById('selbar').style.display = 'none';
   document.getElementById('linkinfo').style.display = 'none';
   document.getElementById('title').textContent = info.name;
+  syncOfflineConfigurations(info);
   document.title = `${info.name} — sw2robot`;
   if (!drop) {
     refreshRootBox({ resetBaseline: true });

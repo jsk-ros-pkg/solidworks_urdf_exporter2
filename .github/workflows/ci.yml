@@ -494,9 +494,35 @@ jobs:
           # script above ever observes a mid-flip model.
           node verify_shortcuts.mjs http://localhost:8090
 
+      # switching saved SolidWorks configurations without SolidWorks: a
+      # package saved as two configurations, served on a port of its own
+      - name: Build and serve a package with two saved configurations
+        run: |
+          python tests/e2e/configuration_fixture.py "$RUNNER_TEMP/configurations"
+          nohup python -m sw2robot.editor.webserver "$RUNNER_TEMP/configurations" \
+            --port 8094 > server-configurations.log 2>&1 &
+          for i in $(seq 1 60); do
+            if curl -fsS http://localhost:8094/api/info >/dev/null 2>&1; then
+              echo "server up"; exit 0
+            fi
+            sleep 1
+          done
+          echo "server did not come up"; cat server-configurations.log; exit 1
+
+      - name: Run the saved-configuration switch e2e
+        working-directory: tests/e2e
+        env:
+          CHROME_PATH: ${{ steps.chrome.outputs.chrome-path }}
+          CHROME_ARGS: '--no-sandbox,--disable-setuid-sandbox,--enable-unsafe-swiftshader,--use-gl=angle,--use-angle=swiftshader,--host-resolver-rules=MAP unpkg.com ~NOTFOUND,--proxy-server=127.0.0.1:9'
+          E2E_DIAG_DIR: ${{ runner.temp }}/e2e-diag
+          NODE_OPTIONS: --import ./diag.mjs
+        run: node verify_configuration.mjs http://localhost:8094
+
       - name: Server log (on failure)
         if: failure()
-        run: cat server.log
+        run: |
+          cat server.log
+          cat server-configurations.log 2>/dev/null || true
 
       - name: Upload e2e screenshots and console logs (on failure)
         if: failure()

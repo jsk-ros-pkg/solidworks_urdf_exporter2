@@ -123,6 +123,7 @@ _PRELOAD_MODULES = (
     "sw2robot.exporter.model",
     "sw2robot.exporter.pipeline",
     "sw2robot.exporter.ros_export",
+    "sw2robot.exporter.snapshots",
     "sw2robot.exporter.state",
     "sw2robot.exporter.swcom",
     "sw2robot.exporter.validate",
@@ -2245,13 +2246,15 @@ def _variant_preview(graph, yml_txt, variant="", pkg_dir=None, urdf_rel=None):
         JOINT_TYPES,
         MOVABLE,
         expanded_model,
+        variant_inputs,
     )
 
     cfg = _yaml_config(yml_txt)
     name = _variant_name(cfg, variant)
-    # as `build --variant` does: `mirror_limbs:` writes its reflected meshes
-    # into the package (reused while fresh, as the normal build does)
-    meshes_dir = os.path.join(pkg_dir, "meshes") if pkg_dir else None
+    # as `build --variant` does: the variant's saved configuration and its
+    # settings, and `mirror_limbs:` writes its reflected meshes into the
+    # package (reused while fresh, as the normal build does)
+    graph, cfg, meshes_dir = variant_inputs(graph, cfg, name, pkg_dir)
     expanded = expanded_model(
         graph, cfg, meshes_dir=meshes_dir,
         spec=_editor_variant_spec(cfg, graph, name, source=True))
@@ -2545,9 +2548,14 @@ def _variant_preview_cached(pkg_dir, graph, yml_path, yml_txt="",
     The panel, the tree and the preview robot ask for the same variant in
     quick succession; graph.json + joints.yaml content + variant name key
     the cache.  Callers get their own copy of the payload."""
+    from sw2robot.exporter.snapshots import INDEX
+
     graph_path = os.path.join(pkg_dir, "graph.json")
     digest = hashlib.sha256((yml_txt or "").encode("utf-8")).hexdigest()
-    key = (_file_signature(graph_path), os.path.abspath(yml_path), digest,
+    # the index too: a variant may be built from a saved configuration
+    key = (_file_signature(graph_path),
+           _file_signature(os.path.join(pkg_dir, INDEX)),
+           os.path.abspath(yml_path), digest,
            str(variant or ""), str(urdf_rel or ""))
     with _VARIANT_PREVIEW_CACHE_LOCK:
         cached = _VARIANT_PREVIEW_CACHE.get(key)
@@ -4106,6 +4114,8 @@ def _check_yaml(pkg_dir, yml, new_text, urdf_rel=None):
 _job = {"running": False, "log": [], "error": None, "package": None,
         "cancel": False, "cancelled": False}
 _job_lock = threading.Lock()
+# one switch between saved configurations at a time (it rewrites the package)
+_configuration_lock = threading.Lock()
 
 
 # ---- unified progress: ONE live view for the heavy jobs ---------------------
@@ -5273,7 +5283,17 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             return {"name": None, "urdf": None, "mode": None}
         # 'cad' = joints.yaml + build() path; 'urdf' = direct overlay editing
         # (the frontend gates URDF-only controls such as inertial editing on this)
+        from sw2robot.exporter import snapshots
+
         src, cfg = _graph_origin(cls.pkg_dir)   # one graph.json read, not two
+        # the configurations saved for switching without SolidWorks; an
+        # unreadable index keeps the model and says why the picker is gone
+        warning = None
+        try:
+            saved = snapshots.read(cls.pkg_dir) if _cad_mode(cls.pkg_dir) else {}
+        except (ValueError, OSError) as exc:
+            saved = {}
+            warning = f"Offline switching disabled. Cannot read {snapshots.INDEX}: {exc}"
         return {"name": cls.robot_name, "urdf": "/pkg/" + cls.urdf_rel,
                 "mode": "cad" if _cad_mode(cls.pkg_dir) else "urdf",
                 # what a re-extract would re-open, and on which configuration.
@@ -5281,6 +5301,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 # would be nothing to rebuild the meshes from.
                 "source_assembly": src,
                 "configuration": cfg,
+                "offline_configurations": list(saved.get("snapshots", {})),
+                "configuration_warning": warning,
                 "sw2urdf": _sw2urdf_status(cls.pkg_dir, cls.urdf_rel),
                 "variant": cls.default_variant}
 
@@ -6088,8 +6110,49 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             except Exception:
                 pass
 
+    def _switch_configuration(self, body):
+        """Make saved configuration ``body["configuration"]`` the package's
+        active one and rebuild from its snapshot; a failed rebuild puts the
+        previous selection back."""
+        from sw2robot.exporter import snapshots
+        from sw2robot.exporter.ros_export import _atomic_write
+
+        cls = type(self)
+        pkg = cls.pkg_dir
+        with _configuration_lock:
+            index = snapshots.read(pkg) if pkg and _cad_mode(pkg) else {}
+            name = body.get("configuration") if isinstance(body, dict) else None
+            if (not isinstance(name, str) or name not in index.get("snapshots", {})
+                    or set(body) != {"configuration"}):
+                return self._send_json({"error": "unknown offline configuration"}, 400)
+            path = os.path.join(pkg, snapshots.INDEX)
+            with open(path, "rb") as f:
+                previous = f.read()
+            yml = os.path.join(pkg, cls.robot_name + ".joints.yaml")
+            snapshots.write(pkg, {**index, "active": name})
+            done = False
+            try:
+                _rebuild(pkg, yml)
+                done = True
+            finally:
+                if not done:
+                    _atomic_write(path, previous)
+                    snapshots.activate(pkg, index)
+                    _rebuild(pkg, yml)
+        return self._send_json(self._info())
+
     def do_POST(self):
         parsed = urllib.parse.urlparse(self.path)
+        if parsed.path == "/api/configuration":
+            try:
+                n = int(self.headers.get("Content-Length", 0))
+                body = json.loads(self.rfile.read(n) or b"{}")
+            except ValueError as exc:
+                return self._send_json({"error": f"Invalid JSON: {exc}"}, 400)
+            try:
+                return self._switch_configuration(body)
+            except (ValueError, OSError) as exc:
+                return self._send_json({"error": str(exc)}, 500)
         try:
             if parsed.path == "/api/collision":
                 _t0 = time.time()

@@ -36,6 +36,7 @@ from .urdf_writer import render_urdf
 from .variant import (
     VariantPlan,
     VariantSpec,
+    check_inputs,
     expanded_model,
     plan_variant,
     quiet_normal_model,
@@ -229,8 +230,10 @@ def variant_output(graph, config, name, *, urdf_path=None, meshes_dir=None,
     Parameters
     ----------
     graph : GraphState
+        The variant's graph (:func:`~.variant.variant_inputs`).
     config : dict
-        The joint config.
+        The joint config, the variant's ``settings`` merged in
+        (:func:`~.variant.variant_inputs`).
     name : str
         The variant.
     urdf_path : str, optional
@@ -277,6 +280,9 @@ def variant_output(graph, config, name, *, urdf_path=None, meshes_dir=None,
     known = [c.link_name for c in expanded.components]
     if spec is None:
         spec = variant_spec(config, name, graph=graph, known_links=known)
+    # a variant's configuration and settings are resolved by the caller
+    # (variant.variant_inputs), never silently ignored here
+    check_inputs(graph, config, spec)
     built = []
 
     def normal():

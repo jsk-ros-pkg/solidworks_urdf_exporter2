@@ -275,6 +275,10 @@
          they are NOT data-i18n (that would reset them on a language switch);
          their initial localized value is set in JS instead. -->
     <h1 id="title">sw2robot viewer</h1>
+    <!-- the saved configurations (extract --all-configurations): switching
+         rebuilds from a saved snapshot, without SolidWorks -->
+    <select id="offline-config" hidden></select>
+    <div id="configuration-warning" role="status" hidden></div>
     <div id="status">starting…</div>
     <div id="picker">
       <button id="useactive" style="display:none;width:100%;margin:2px 0"
