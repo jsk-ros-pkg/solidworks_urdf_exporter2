@@ -457,11 +457,6 @@ def test_planar_mate_normal_and_flip_survive_rebuild(server):
     assert _joint(_served_urdf(base), REV_JOINT).find("mimic") is None
 
 
-def _skrobot_moves_multi_dof():
-    from sw2robot.editor.webserver import _skrobot_multi_dof_types
-    return _skrobot_multi_dof_types() == {"planar", "floating"}
-
-
 def _wait_collision_ready(base):
     import time
 
@@ -470,51 +465,13 @@ def _wait_collision_ready(base):
         ready = _get_json(base, "/api/collision/init")
         if ready["ready"]:
             return ready
-        assert not ready["error"] and not ready["unsupported_joints"], ready
+        assert not ready["error"], ready
         assert time.monotonic() < deadline, ready
         time.sleep(0.05)
 
 
-@pytest.mark.parametrize("kind", ["planar", "floating"])
-def test_live_collision_rejects_multi_dof_after_type_edit(server, kind):
-    import time
-
-    base, _ = server
-    if _skrobot_moves_multi_dof():
-        pytest.skip("the installed scikit-robot moves planar and floating "
-                    "joints; the refusal is for one that loads them as fixed")
-    deadline = time.monotonic() + 15
-    while True:
-        ready = _get_json(base, "/api/collision/init")
-        if ready["ready"]:
-            break
-        assert not ready["error"] and time.monotonic() < deadline, ready
-        time.sleep(0.05)
-
-    code, result = _post(
-        base, "/api/set_types",
-        {"changes": [{"name": REV_JOINT, "child": TIP_LINK, "type": kind}]},
-    )
-    assert code == 200 and result["applied"] == [REV_JOINT], result
-
-    # A caller can query immediately after the edit, while a previous scalar
-    # collision context is still cached. The same limit applies after init.
-    for initialize in (False, True):
-        if initialize:
-            init = _get_json(base, "/api/collision/init")
-            assert init["ready"] is False and init["building"] is False
-            assert init["unsupported_joints"] == [REV_JOINT]
-        code, result = _post(base, "/api/collision", {"angles": {REV_JOINT: 0.05}})
-        assert code == 200
-        assert result == {"ready": False, "unsupported_joints": [REV_JOINT]}
-
-
 @pytest.mark.parametrize("kind,dof", [("planar", 3), ("floating", 6)])
 def test_live_collision_moves_multi_dof_after_type_edit(server, kind, dof):
-    if not _skrobot_moves_multi_dof():
-        pytest.skip("needs a scikit-robot that loads URDF planar and floating "
-                    "joints as PlanarJoint / FloatingJoint "
-                    "(iory/scikit-robot#1031)")
     base, _ = server
     _wait_collision_ready(base)
     code, result = _post(

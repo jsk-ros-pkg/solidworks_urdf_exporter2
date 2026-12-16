@@ -93,52 +93,39 @@ try {
     assert.ok(pose.positionError < 1e-9, JSON.stringify(pose));
     assert.ok(Math.abs(pose.rotationError) < 1e-12, JSON.stringify(pose));
 
-    // Node's fetch bypasses the page's request interception
-    const init = await (await fetch(base + '/api/collision/init')).json();
-    if (init.unsupported_joints?.length) {
-      // a scikit-robot that loads the joint as fixed: no preview, said so
-      await page.waitForFunction(() => {
-        const status = document.querySelector('#colstat');
-        return status.getClientRects().length > 0 &&
-          status.textContent.includes('Collision preview unavailable');
-      }, {timeout: 5000});
-      console.log(`${type}: scikit-robot loads it as fixed; preview unavailable`);
-    } else {
-      // the collided pose of the child link must be the one shown
-      const tip = await page.evaluate(async name => {
-        const {viewer} = await import('./dom.js');
-        const {THREE} = await import('./three-setup.js');
-        const joint = viewer.robot.joints[name];
-        const child = joint.children.find(c => c.isURDFLink);
-        viewer.robot.updateMatrixWorld(true);
-        const m = new THREE.Matrix4().copy(viewer.robot.matrixWorld).invert()
-          .multiply(child.matrixWorld);
-        return {child: child.name, values: joint.jointValue.slice(),
-                matrix: m.toArray()};
-      }, name);
-      let served;
-      for (const deadline = Date.now() + 60000; !served;) {
-        const r = await (await fetch(base + '/api/collision', {
-          method: 'POST', headers: {'Content-Type': 'application/json'},
-          body: JSON.stringify({angles: {[name]: tip.values},
-                                link_poses: [tip.child]}),
-        })).json();
-        if (r.ready) served = r.link_poses[tip.child];
-        else assert.ok(Date.now() < deadline, JSON.stringify(r));
-        if (!served) await new Promise(resolve => setTimeout(resolve, 200));
-      }
-      // three.js matrices are column-major; the server's rows are rows
-      for (let row = 0; row < 4; row++) {
-        for (let col = 0; col < 4; col++) {
-          assert.ok(Math.abs(tip.matrix[col * 4 + row] - served[row][col]) < 1e-9,
-            JSON.stringify({type, tip, served}));
-        }
-      }
-      assert.equal(await page.evaluate(() =>
-        document.querySelector('#colstat').textContent
-          .includes('Collision preview unavailable')), false);
-      console.log(`${type}: collided child link pose matches the viewer`);
+    // the collided pose of the child link must be the one shown; Node's
+    // fetch bypasses the page's request interception
+    await fetch(base + '/api/collision/init');
+    const tip = await page.evaluate(async name => {
+      const {viewer} = await import('./dom.js');
+      const {THREE} = await import('./three-setup.js');
+      const joint = viewer.robot.joints[name];
+      const child = joint.children.find(c => c.isURDFLink);
+      viewer.robot.updateMatrixWorld(true);
+      const m = new THREE.Matrix4().copy(viewer.robot.matrixWorld).invert()
+        .multiply(child.matrixWorld);
+      return {child: child.name, values: joint.jointValue.slice(),
+              matrix: m.toArray()};
+    }, name);
+    let served;
+    for (const deadline = Date.now() + 60000; !served;) {
+      const r = await (await fetch(base + '/api/collision', {
+        method: 'POST', headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({angles: {[name]: tip.values},
+                              link_poses: [tip.child]}),
+      })).json();
+      if (r.ready) served = r.link_poses[tip.child];
+      else assert.ok(Date.now() < deadline, JSON.stringify(r));
+      if (!served) await new Promise(resolve => setTimeout(resolve, 200));
     }
+    // three.js matrices are column-major; the server's rows are rows
+    for (let row = 0; row < 4; row++) {
+      for (let col = 0; col < 4; col++) {
+        assert.ok(Math.abs(tip.matrix[col * 4 + row] - served[row][col]) < 1e-9,
+          JSON.stringify({type, tip, served}));
+      }
+    }
+    console.log(`${type}: collided child link pose matches the viewer`);
     if (screenshots) await page.screenshot({path: join(screenshots, 'review-' + type + '.png')});
   }
 

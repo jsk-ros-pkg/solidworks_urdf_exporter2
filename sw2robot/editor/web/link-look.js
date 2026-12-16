@@ -169,13 +169,6 @@ function applyCollision(links, pairs) {
   }
 }
 
-function showCollisionUnavailable() {
-  collisionState.colReady = false;
-  applyCollision(new Set(), []);
-  colstatEl.textContent = t('col.multiDof');
-  colstatEl.style.display = 'block';
-}
-
 async function collisionCheck() {
   const robot = viewer.robot;
   if (!collisionState.colReady || !robot) { return; }
@@ -194,9 +187,7 @@ async function collisionCheck() {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ angles }) })).json();
     if (viewer.robot !== robot || !collisionState.colReady) { return; }
-    if (r.unsupported_joints?.length) {
-      showCollisionUnavailable();
-    } else if (r.ready) {
+    if (r.ready) {
       applyCollision(new Set(r.links), r.pairs);
     } else if (r.ready === false) {
       initCollision();
@@ -227,13 +218,10 @@ export async function initCollision() {
   clearTimeout(collisionState.colPoll);
   applyCollision(new Set(), []);
   const robot = viewer.robot;
-  // the server says whether its scikit-robot can move planar / floating
-  // joints (unsupported_joints); the page does not guess
   if (packageState.dropMode) { return; }       // server has no matching model to query
   try {
     const r = await (await fetch('/api/collision/init')).json();
     if (viewer.robot !== robot) { return; }
-    if (r.unsupported_joints?.length) { showCollisionUnavailable(); return; }
     if (r.error) { log(t('col.modelErr', { e: r.error }), 'wrn'); return; }
     if (!r.ready) { collisionState.colPoll = setTimeout(initCollision, 2000); return; }
     collisionState.colReady = true;

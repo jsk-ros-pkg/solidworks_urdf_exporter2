@@ -2,8 +2,7 @@
 
 The editor sends a planar joint's ``[u, v, theta]`` and a floating joint's
 ``[x, y, z, rx, ry, rz]``; the server poses scikit-robot's PlanarJoint /
-FloatingJoint with them.  A scikit-robot that loads both types as fixed joints
-cannot, and the server then answers with ``unsupported_joints`` instead.
+FloatingJoint (scikit-robot >=0.5.4) with them.
 
 The package is a plain URDF of boxes: a slider on a planar joint whose normal
 is the joint frame's x (not z), a free body on a floating joint, and a post
@@ -18,10 +17,6 @@ import urllib.request
 
 import numpy as np
 import pytest
-
-NEEDS_SKROBOT = (
-    "needs a scikit-robot that loads URDF planar and floating joints as "
-    "PlanarJoint / FloatingJoint (iory/scikit-robot#1031)")
 
 SIZE = 0.02
 TILT = 0.3                    # the planar joint's origin roll (rad)
@@ -122,18 +117,13 @@ def server(tmp_path):
         webserver._um["state"] = None
 
 
-def _supported():
-    from sw2robot.editor.webserver import _skrobot_multi_dof_types
-    return _skrobot_multi_dof_types() == {"planar", "floating"}
-
-
 def _ready(base):
     deadline = time.monotonic() + 60
     while True:
         r = _get_json(base, "/api/collision/init")
         if r["ready"]:
             return r
-        assert not r["error"] and not r["unsupported_joints"], r
+        assert not r["error"], r
         assert time.monotonic() < deadline, r
         time.sleep(0.05)
 
@@ -143,20 +133,7 @@ def _query(base, angles, links=()):
                  {"angles": angles, "link_poses": list(links)})
 
 
-def test_unsupported_scikit_robot_reports_the_joints(server):
-    if _supported():
-        pytest.skip("the installed scikit-robot moves planar and floating "
-                    "joints; the unsupported answer is for one that does not")
-    init = _get_json(server, "/api/collision/init")
-    assert init["ready"] is False and init["building"] is False
-    assert init["unsupported_joints"] == ["float", "slide"]
-    assert _query(server, {"slide": [REACH, 0, 0]}) == {
-        "ready": False, "unsupported_joints": ["float", "slide"]}
-
-
 def test_moving_planar_and_floating_joints_makes_new_contacts(server):
-    if not _supported():
-        pytest.skip(NEEDS_SKROBOT)
     _ready(server)
     rest = _query(server, {})
     assert rest["ready"] and rest["pairs"] == [], rest
@@ -175,8 +152,6 @@ def test_collision_pose_follows_the_shared_coordinate_conventions(server):
     the viewer puts them (three-setup.js): planar u, v along x, y turned by
     the shortest rotation taking z onto the normal, theta about the normal;
     floating xyz, then turns about the moved x, y, z axes."""
-    if not _supported():
-        pytest.skip(NEEDS_SKROBOT)
     _ready(server)
     planar = [0.01, -0.02, 0.4]
     floating = [0.01, 0.02, 0.03, 0.2, -0.3, 0.4]

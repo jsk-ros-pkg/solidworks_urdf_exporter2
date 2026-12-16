@@ -4700,50 +4700,11 @@ def _run_extract(sldasm, configuration=None):
 # allowed baseline -- only NEW colliding pairs are reported.
 _coll_lock = threading.Lock()
 _coll = {"key": None, "ctx": None, "building": False, "error": None,
-         "unsupported_joints": [], "multi_dof": {}}
+         "multi_dof": {}}
 
-# How many coordinates scikit-robot gives a URDF planar / floating joint
-# (PlanarJoint [u, v, theta], FloatingJoint [x, y, z, rx, ry, rz]).
+# How many coordinates scikit-robot (>=0.5.4) gives a URDF planar / floating
+# joint (PlanarJoint [u, v, theta], FloatingJoint [x, y, z, rx, ry, rz]).
 _MULTI_DOF_JOINT_DOF = {"planar": 3, "floating": 6}
-_MULTI_DOF_PROBE_URDF = (
-    '<robot name="probe"><link name="base"/><link name="slider"/>'
-    '<link name="free"/>'
-    '<joint name="planar" type="planar"><parent link="base"/>'
-    '<child link="slider"/><axis xyz="0 1 0"/></joint>'
-    '<joint name="floating" type="floating"><parent link="base"/>'
-    '<child link="free"/></joint></robot>')
-_multi_dof_types = None
-
-
-def _skrobot_multi_dof_types():
-    """The URDF joint types of ``_MULTI_DOF_JOINT_DOF`` that the installed
-    scikit-robot loads as joints with all their coordinates.
-
-    An older scikit-robot loads planar and floating joints as fixed ones, so a
-    collision pose cannot move them: the editor then reports them as
-    unsupported.  The answer comes from loading a two-joint URDF, not from a
-    version number, and is kept for the life of the process.
-
-    Returns
-    -------
-    frozenset of str
-    """
-    global _multi_dof_types
-    if _multi_dof_types is None:
-        from skrobot.models.urdf import RobotModelFromURDF
-
-        fd, path = tempfile.mkstemp(suffix=".urdf")
-        try:
-            with open_lf(fd) as f:
-                f.write(_MULTI_DOF_PROBE_URDF)
-            robot = RobotModelFromURDF(urdf_file=path)
-        finally:
-            os.remove(path)
-        loaded = {j.name: j for j in robot.joint_list}
-        _multi_dof_types = frozenset(
-            t for t, dof in _MULTI_DOF_JOINT_DOF.items()
-            if getattr(loaded.get(t), "joint_dof", None) == dof)
-    return _multi_dof_types
 
 
 def _collision_key(pkg_dir, urdf_rel):
@@ -4753,30 +4714,17 @@ def _collision_key(pkg_dir, urdf_rel):
 
 
 def _select_collision_model(key):
-    """Refresh capability and invalidate any previous pose context under _coll_lock.
-
-    A planar or floating joint is unsupported when the installed scikit-robot
-    cannot move it (:func:`_skrobot_multi_dof_types`); the model is then not
-    built and every query answers with ``unsupported_joints``.
-    """
+    """Invalidate any previous pose context under _coll_lock when the URDF
+    changed, and note its planar and floating joints for the build to check."""
     import xml.etree.ElementTree as ET
 
     if _coll["key"] == key:
         return
-    _coll.update(key=key, ctx=None, building=False, error=None,
-                 unsupported_joints=[], multi_dof={})
+    _coll.update(key=key, ctx=None, building=False, error=None, multi_dof={})
     try:
         joints = ET.parse(key[0]).getroot().findall("joint")
-        multi_dof = {j.get("name", ""): j.get("type") for j in joints
-                     if j.get("type") in _MULTI_DOF_JOINT_DOF}
-        try:
-            movable = _skrobot_multi_dof_types() if multi_dof else frozenset()
-        except Exception as e:   # no usable scikit-robot: the build says so too
-            _coll["error"] = repr(e)
-            return
-        _coll["multi_dof"] = multi_dof
-        _coll["unsupported_joints"] = sorted(
-            n for n, t in multi_dof.items() if t not in movable)
+        _coll["multi_dof"] = {j.get("name", ""): j.get("type") for j in joints
+                              if j.get("type") in _MULTI_DOF_JOINT_DOF}
     except (OSError, ET.ParseError) as e:
         _coll["error"] = str(e)
 
@@ -4823,8 +4771,8 @@ def _build_collision(urdf_path, key, pkg_dir=None, multi_dof=None):
         robot = RobotModelFromURDF(urdf_file=urdf_path)
         loaded = {j.name: j for j in robot.joint_list}
         for name, jtype in (multi_dof or {}).items():
-            # the probe said this scikit-robot moves the type; a joint that
-            # still did not load with all its coordinates is an error, not a
+            # scikit-robot >=0.5.4 loads both types as joints; one that did
+            # not load with all its coordinates is an error, not a
             # model whose pose would quietly differ from the editor's
             dof = getattr(loaded.get(name), "joint_dof", None)
             if dof != _MULTI_DOF_JOINT_DOF[jtype]:
@@ -5681,7 +5629,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 with _coll_lock:
                     _select_collision_model(key)
                     if (_coll["ctx"] is None and not _coll["building"]
-                            and not _coll["error"] and not _coll["unsupported_joints"]):
+                            and not _coll["error"]):
                         _coll["building"] = True
                         threading.Thread(target=_build_collision,
                                          args=(key[0], key, cls.pkg_dir,
@@ -5691,7 +5639,6 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                     return self._send_json({
                         "ready": ready, "building": _coll["building"],
                         "error": _coll["error"],
-                        "unsupported_joints": _coll["unsupported_joints"],
                         "baseline": (len(_coll["ctx"]["sc"].baseline)
                                      if ready else None)})
             if path == "/api/auto_limits":
@@ -6156,10 +6103,6 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 _t1 = time.time()
                 with _coll_lock:
                     _select_collision_model(key)
-                    if _coll["unsupported_joints"]:
-                        return self._send_json({
-                            "ready": False, "unsupported_joints": _coll["unsupported_joints"],
-                        })
                     ctx = _coll["ctx"]
                     if ctx is None:
                         return self._send_json({"ready": False})
