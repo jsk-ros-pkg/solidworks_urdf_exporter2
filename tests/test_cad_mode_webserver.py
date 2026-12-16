@@ -457,11 +457,32 @@ def test_planar_mate_normal_and_flip_survive_rebuild(server):
     assert _joint(_served_urdf(base), REV_JOINT).find("mimic") is None
 
 
+def _skrobot_moves_multi_dof():
+    from sw2robot.editor.webserver import _skrobot_multi_dof_types
+    return _skrobot_multi_dof_types() == {"planar", "floating"}
+
+
+def _wait_collision_ready(base):
+    import time
+
+    deadline = time.monotonic() + 30
+    while True:
+        ready = _get_json(base, "/api/collision/init")
+        if ready["ready"]:
+            return ready
+        assert not ready["error"] and not ready["unsupported_joints"], ready
+        assert time.monotonic() < deadline, ready
+        time.sleep(0.05)
+
+
 @pytest.mark.parametrize("kind", ["planar", "floating"])
 def test_live_collision_rejects_multi_dof_after_type_edit(server, kind):
     import time
 
     base, _ = server
+    if _skrobot_moves_multi_dof():
+        pytest.skip("the installed scikit-robot moves planar and floating "
+                    "joints; the refusal is for one that loads them as fixed")
     deadline = time.monotonic() + 15
     while True:
         ready = _get_json(base, "/api/collision/init")
@@ -486,3 +507,27 @@ def test_live_collision_rejects_multi_dof_after_type_edit(server, kind):
         code, result = _post(base, "/api/collision", {"angles": {REV_JOINT: 0.05}})
         assert code == 200
         assert result == {"ready": False, "unsupported_joints": [REV_JOINT]}
+
+
+@pytest.mark.parametrize("kind,dof", [("planar", 3), ("floating", 6)])
+def test_live_collision_moves_multi_dof_after_type_edit(server, kind, dof):
+    if not _skrobot_moves_multi_dof():
+        pytest.skip("needs a scikit-robot that loads URDF planar and floating "
+                    "joints as PlanarJoint / FloatingJoint "
+                    "(iory/scikit-robot#1031)")
+    base, _ = server
+    _wait_collision_ready(base)
+    code, result = _post(
+        base, "/api/set_types",
+        {"changes": [{"name": REV_JOINT, "child": TIP_LINK, "type": kind}]},
+    )
+    assert code == 200 and result["applied"] == [REV_JOINT], result
+    # the scalar model of the old URDF is not used for the new one
+    code, result = _post(base, "/api/collision", {"angles": {REV_JOINT: 0.05}})
+    assert code == 200 and result == {"ready": False}, result
+    _wait_collision_ready(base)
+    pose = [0.001 * (i + 1) for i in range(dof)]
+    code, result = _post(base, "/api/collision", {
+        "angles": {REV_JOINT: pose}, "link_poses": [TIP_LINK]})
+    assert code == 200 and result["ready"] is True, result
+    assert TIP_LINK in result["link_poses"]

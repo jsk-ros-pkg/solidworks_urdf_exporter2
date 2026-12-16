@@ -184,7 +184,10 @@ async function collisionCheck() {
   try {
     const angles = {};
     for (const [n, j] of Object.entries(robot.joints)) {
-      if (j.jointType !== 'fixed') { angles[n] = Number(j.angle); }
+      // a planar / floating joint sends all its coordinates, in the order
+      // the viewer and scikit-robot share (three-setup.js)
+      if (isMultiDof(j.jointType)) { angles[n] = j.jointValue.slice(); }
+      else if (j.jointType !== 'fixed') { angles[n] = Number(j.angle); }
     }
     const r = await (await fetch('/api/collision', {
       method: 'POST',
@@ -224,10 +227,8 @@ export async function initCollision() {
   clearTimeout(collisionState.colPoll);
   applyCollision(new Set(), []);
   const robot = viewer.robot;
-  if (Object.values(robot?.joints ?? {}).some(j => isMultiDof(j.jointType))) {
-    showCollisionUnavailable();
-    return;
-  }
+  // the server says whether its scikit-robot can move planar / floating
+  // joints (unsupported_joints); the page does not guess
   if (packageState.dropMode) { return; }       // server has no matching model to query
   try {
     const r = await (await fetch('/api/collision/init')).json();

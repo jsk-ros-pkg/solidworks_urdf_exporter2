@@ -4700,7 +4700,50 @@ def _run_extract(sldasm, configuration=None):
 # allowed baseline -- only NEW colliding pairs are reported.
 _coll_lock = threading.Lock()
 _coll = {"key": None, "ctx": None, "building": False, "error": None,
-         "unsupported_joints": []}
+         "unsupported_joints": [], "multi_dof": {}}
+
+# How many coordinates scikit-robot gives a URDF planar / floating joint
+# (PlanarJoint [u, v, theta], FloatingJoint [x, y, z, rx, ry, rz]).
+_MULTI_DOF_JOINT_DOF = {"planar": 3, "floating": 6}
+_MULTI_DOF_PROBE_URDF = (
+    '<robot name="probe"><link name="base"/><link name="slider"/>'
+    '<link name="free"/>'
+    '<joint name="planar" type="planar"><parent link="base"/>'
+    '<child link="slider"/><axis xyz="0 1 0"/></joint>'
+    '<joint name="floating" type="floating"><parent link="base"/>'
+    '<child link="free"/></joint></robot>')
+_multi_dof_types = None
+
+
+def _skrobot_multi_dof_types():
+    """The URDF joint types of ``_MULTI_DOF_JOINT_DOF`` that the installed
+    scikit-robot loads as joints with all their coordinates.
+
+    An older scikit-robot loads planar and floating joints as fixed ones, so a
+    collision pose cannot move them: the editor then reports them as
+    unsupported.  The answer comes from loading a two-joint URDF, not from a
+    version number, and is kept for the life of the process.
+
+    Returns
+    -------
+    frozenset of str
+    """
+    global _multi_dof_types
+    if _multi_dof_types is None:
+        from skrobot.models.urdf import RobotModelFromURDF
+
+        fd, path = tempfile.mkstemp(suffix=".urdf")
+        try:
+            with open_lf(fd) as f:
+                f.write(_MULTI_DOF_PROBE_URDF)
+            robot = RobotModelFromURDF(urdf_file=path)
+        finally:
+            os.remove(path)
+        loaded = {j.name: j for j in robot.joint_list}
+        _multi_dof_types = frozenset(
+            t for t, dof in _MULTI_DOF_JOINT_DOF.items()
+            if getattr(loaded.get(t), "joint_dof", None) == dof)
+    return _multi_dof_types
 
 
 def _collision_key(pkg_dir, urdf_rel):
@@ -4710,24 +4753,65 @@ def _collision_key(pkg_dir, urdf_rel):
 
 
 def _select_collision_model(key):
-    """Refresh capability and invalidate any previous pose context under _coll_lock."""
-    import xml.etree.ElementTree as ET
+    """Refresh capability and invalidate any previous pose context under _coll_lock.
 
-    from sw2robot.exporter.state import MULTI_DOF_URDF_JOINT_TYPES
+    A planar or floating joint is unsupported when the installed scikit-robot
+    cannot move it (:func:`_skrobot_multi_dof_types`); the model is then not
+    built and every query answers with ``unsupported_joints``.
+    """
+    import xml.etree.ElementTree as ET
 
     if _coll["key"] == key:
         return
-    _coll.update(key=key, ctx=None, building=False, error=None, unsupported_joints=[])
+    _coll.update(key=key, ctx=None, building=False, error=None,
+                 unsupported_joints=[], multi_dof={})
     try:
         joints = ET.parse(key[0]).getroot().findall("joint")
+        multi_dof = {j.get("name", ""): j.get("type") for j in joints
+                     if j.get("type") in _MULTI_DOF_JOINT_DOF}
+        try:
+            movable = _skrobot_multi_dof_types() if multi_dof else frozenset()
+        except Exception as e:   # no usable scikit-robot: the build says so too
+            _coll["error"] = repr(e)
+            return
+        _coll["multi_dof"] = multi_dof
         _coll["unsupported_joints"] = sorted(
-            j.get("name", "") for j in joints
-            if j.get("type") in MULTI_DOF_URDF_JOINT_TYPES)
+            n for n, t in multi_dof.items() if t not in movable)
     except (OSError, ET.ParseError) as e:
         _coll["error"] = str(e)
 
 
-def _build_collision(urdf_path, key, pkg_dir=None):
+def _set_collision_pose(joints, angles):
+    """Pose the collision model: ``angles`` maps a joint name to its value, a
+    list of coordinates for a planar or floating joint (scikit-robot's order).
+    A joint missing from ``angles`` goes to zero; a value that does not fit
+    the joint leaves it where it was."""
+    import numpy as np
+
+    for name, j in joints.items():
+        value = angles.get(name)
+        try:
+            if j.joint_dof > 1:
+                q = (np.zeros(j.joint_dof) if value is None
+                     else np.asarray(value, dtype=float))
+                if q.shape == (j.joint_dof,) and np.all(np.isfinite(q)):
+                    j.joint_angle(q)
+            else:
+                j.joint_angle(float(0.0 if value is None else value))
+        except Exception:
+            pass
+
+
+def _link_poses(robot, names):
+    """``{link: 4x4 list}``: each named link's pose in the root link's frame."""
+    links = {link.name: link for link in robot.link_list}
+    root_inv = robot.root_link.copy_worldcoords().inverse_transformation()
+    return {n: root_inv.copy_worldcoords().transform(
+                links[n].copy_worldcoords()).T().tolist()
+            for n in names if n in links}
+
+
+def _build_collision(urdf_path, key, pkg_dir=None, multi_dof=None):
     try:
         import numpy as np
         from skrobot.models.urdf import RobotModelFromURDF
@@ -4737,6 +4821,16 @@ def _build_collision(urdf_path, key, pkg_dir=None):
         # the sourced ROS env), so the URDF loads directly -- no pre-resolved
         # temp copy needed.
         robot = RobotModelFromURDF(urdf_file=urdf_path)
+        loaded = {j.name: j for j in robot.joint_list}
+        for name, jtype in (multi_dof or {}).items():
+            # the probe said this scikit-robot moves the type; a joint that
+            # still did not load with all its coordinates is an error, not a
+            # model whose pose would quietly differ from the editor's
+            dof = getattr(loaded.get(name), "joint_dof", None)
+            if dof != _MULTI_DOF_JOINT_DOF[jtype]:
+                raise RuntimeError(
+                    f"scikit-robot loaded {jtype} joint {name!r} with "
+                    f"{dof} coordinates, not {_MULTI_DOF_JOINT_DOF[jtype]}")
         meshes = autoinit.link_meshes(robot)
         # prefer the CoACD convex parts (generated via the export panel) when
         # present: accurate AND convex-fast, so no exact-mesh confirm is needed.
@@ -4764,9 +4858,11 @@ def _build_collision(urdf_path, key, pkg_dir=None):
                 except Exception:
                     pass
                 joints[j.name] = j
+            elif j.name in (multi_dof or {}):
+                joints[j.name] = j
         with _coll_lock:
             if _coll["key"] == key:      # not re-targeted meanwhile
-                _coll.update(ctx={"sc": sc, "joints": joints},
+                _coll.update(ctx={"sc": sc, "joints": joints, "robot": robot},
                              building=False, error=None)
         print(f"[sw2robot.web] collision model ready: "
               f"{len(parts)} CoACD-part links + "
@@ -5588,7 +5684,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                             and not _coll["error"] and not _coll["unsupported_joints"]):
                         _coll["building"] = True
                         threading.Thread(target=_build_collision,
-                                         args=(key[0], key, cls.pkg_dir),
+                                         args=(key[0], key, cls.pkg_dir,
+                                               dict(_coll["multi_dof"])),
                                          daemon=True).start()
                     ready = _coll["ctx"] is not None
                     return self._send_json({
@@ -6066,20 +6163,20 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                     ctx = _coll["ctx"]
                     if ctx is None:
                         return self._send_json({"ready": False})
-                    for name, j in ctx["joints"].items():
-                        try:
-                            j.joint_angle(float(angles.get(name, 0.0)))
-                        except Exception:
-                            pass
+                    _set_collision_pose(ctx["joints"], angles)
                     pairs = sorted(tuple(sorted(p))
                                    for p in ctx["sc"].new_pairs())
+                    # the posed links in the root link's frame, for a
+                    # caller checking that its pose is the one collided
+                    poses = _link_poses(ctx["robot"],
+                                        body.get("link_poses") or ())
                 _t2 = time.time()
                 links = sorted({l for p in pairs for l in p})
                 if os.environ.get("SW2ROBOT_TIME_COLLISION"):
                     print(f"[sw2robot.web] /api/collision read={_t1-_t0:.3f}s "
                           f"compute={_t2-_t1:.3f}s", flush=True)
                 return self._send_json({"ready": True, "pairs": pairs,
-                                        "links": links})
+                                        "links": links, "link_poses": poses})
             if parsed.path == "/api/set_limits":
                 # CAD mode: the range goes into joints.yaml, the package is
                 # rebuilt, and a joint counts as applied when the rebuilt URDF
