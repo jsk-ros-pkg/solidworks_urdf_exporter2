@@ -4,8 +4,8 @@ A sub-assembly instance becomes one link (kept whole) or one link per part
 (expanded).  The answer depends on the joint config (``expand:`` and
 ``no_expand:``, a build variant's per-instance modes), on the links an
 embedded SW2URDF configuration holds, on what the graph holds of the
-instance's file, and, when nothing names the instance, on whether anything
-inside it moves.
+instance's file, and, when nothing names the instance, on how SolidWorks
+solves it (Solve as Rigid) and whether anything inside it moves.
 
 :class:`RepresentationPolicy` gives that answer for an
 :class:`~.instance_tree.InstanceNode`, with the rule that decided it, as a
@@ -32,8 +32,12 @@ NO_LOADED_PARTS = "no_loaded_parts"
 EXPAND = "expand"
 MOVES = "moves"
 RIGID = "rigid"
+SOLVED_RIGID = "solved_rigid"
 REASONS = (FRAME_ONLY, HELD_PART_INSIDE, NO_EXPAND, HELD, NO_INTERNALS,
-           NO_LOADED_PARTS, EXPAND, MOVES, RIGID)
+           NO_LOADED_PARTS, EXPAND, SOLVED_RIGID, MOVES, RIGID)
+
+# IComponent2.Solving as the graph records it (state.SolvingMode)
+_SOLVE_RIGID = "rigid"
 
 # the modes a build variant gives an instance (variant.MODES)
 MODE_AUTO = "auto"
@@ -83,6 +87,9 @@ class Representation:
         - ``no_internals``: the graph has no sub-graph for its file;
         - ``no_loaded_parts``: every part of it is suppressed or missing;
         - ``expand``: the config expands it;
+        - ``solved_rigid``: nothing names it and SolidWorks solves it, or
+          an instance above it, as rigid (:meth:`RepresentationPolicy.
+          solves_rigid`);
         - ``moves``: nothing names it and a mate inside it moves;
         - ``rigid``: nothing names it and nothing inside it moves.
     """
@@ -113,7 +120,9 @@ class RepresentationPolicy:
     6. an instance whose parts are all hidden is kept whole;
     7. an instance ``expand`` names, or whose mode is ``expand``, is
        expanded;
-    8. otherwise the instance is expanded when a mate inside it moves
+    8. an instance SolidWorks solves as rigid (:meth:`solves_rigid`) is
+       kept whole;
+    9. otherwise the instance is expanded when a mate inside it moves
        (:meth:`moves_inside`), and kept whole when none does.
 
     Parameters
@@ -330,13 +339,39 @@ class RepresentationPolicy:
             f"{node.path}/{_field(cs, 'name', '')}" in self._hidden
             for cs in _field(sub, "components", ()))
 
+    def solves_rigid(self, node):
+        """Whether SolidWorks solves ``node``, or an instance above it, as
+        rigid (Solve as Rigid).
+
+        Nothing inside a rigid sub-assembly moves in its parent assembly,
+        whatever its mates say.  An instance whose mode was not recorded
+        (an older extract, a part) is not rigid.
+
+        Parameters
+        ----------
+        node : InstanceNode or str
+            The instance, or its full nested path.
+
+        Returns
+        -------
+        bool
+        """
+        if isinstance(node, str):
+            node = self.node(node)
+        while node is not None:
+            if _field(node.record, "solving") == _SOLVE_RIGID:
+                return True
+            node = node.parent
+        return False
+
     def moves_inside(self, node):
         """Whether a mate inside ``node``'s file, at any depth, moves.
 
         The mates are judged as the build judges the mates of an expanded
         instance (:func:`~.model._subgraph_is_movable`): in strict mode, with
-        this policy's radius cut-off, limit mates and fastener rule.  The
-        answer is kept per file.
+        this policy's radius cut-off, limit mates and fastener rule.  A
+        sub-assembly inside it that SolidWorks solves as rigid moves
+        nothing.  The answer is kept per file.
 
         Returns
         -------
@@ -355,7 +390,7 @@ class RepresentationPolicy:
                     sub, self._subs, min_radius=self.min_radius,
                     use_limit_joints=self.use_limit_joints,
                     turning=self.turning, part_path=part_path,
-                    fasteners=self.fasteners)
+                    fasteners=self.fasteners, solving=True)
         return self._movable[part_path]
 
     def decide(self, node, frame_only=False):
@@ -389,6 +424,8 @@ class RepresentationPolicy:
             return Representation(False, NO_LOADED_PARTS)
         if self.names_expand(node.path):
             return Representation(True, EXPAND)
+        if self.solves_rigid(node):
+            return Representation(False, SOLVED_RIGID)
         if self.moves_inside(node):
             return Representation(True, MOVES)
         return Representation(False, RIGID)

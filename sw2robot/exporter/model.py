@@ -8370,7 +8370,7 @@ def observed_turning_pairs(graph, fasteners=(None, None)):
 
 def _subgraph_is_movable(sub, subs, _seen=None, min_radius=None,
                          use_limit_joints=True, turning=None,
-                         part_path=None, fasteners=None):
+                         part_path=None, fasteners=None, solving=False):
     """Does any internal mate edge -- at ANY nesting depth -- classify as a
     movable joint?  Internal edges are judged in strict mode (sub-assembly
     fastener heuristics).  Recurses so a rigid wrapper around a moving unit
@@ -8380,7 +8380,9 @@ def _subgraph_is_movable(sub, subs, _seen=None, min_radius=None,
     ``turning`` is :func:`observed_turning_pairs`' result and ``part_path``
     the key of ``sub`` in it; ``fasteners`` is the ``(extra, keep)`` fastener
     rule (None: off).  Together they decide which small bosses are exempt
-    from the fastener radius cut-off (see :func:`classify_edge_auto`)."""
+    from the fastener radius cut-off (see :func:`classify_edge_auto`).
+    With ``solving``, a nested sub-assembly SolidWorks solves as rigid is
+    not looked into: nothing in it moves in its parent."""
     _seen = _seen if _seen is not None else set()
     turning = turning or {}
     if use_limit_joints and getattr(sub, "limit_joints", None):
@@ -8397,11 +8399,13 @@ def _subgraph_is_movable(sub, subs, _seen=None, min_radius=None,
             return True
     for cs in sub.components:
         p = instanced_file(cs)
+        if solving and getattr(cs, "solving", None) == "rigid":
+            continue
         if p and p in subs and p not in _seen:
             _seen.add(p)
             if _subgraph_is_movable(subs[p], subs, _seen, min_radius,
                                     use_limit_joints, turning, p,
-                                    fasteners):
+                                    fasteners, solving):
                 return True
     return False
 
@@ -8790,7 +8794,7 @@ def _carry_hidden_mass(inst, view, mass, child_of, dropped, relation):
 
 def _expand_one(inst, view, comps, adjacency, ground, min_radius=None,
                 use_limit_joints=True, limit_specs=None, turning=None,
-                fasteners=None, weld_fasteners=True, mass=None):
+                fasteners=None, weld_fasteners=True, mass=None, rigid=False):
     """Splice the internals of sub-assembly instance ``inst`` into the build.
 
     Parameters
@@ -8809,6 +8813,11 @@ weld_fasteners
         Mass properties of the instance tree: the hidden children's weight
         is carried by the parts kept (see :func:`_carry_hidden_mass`).
         None leaves it out.
+    rigid : bool
+        SolidWorks solves the instance as rigid: every child is welded
+        where it sits, whatever the mates inside say, and no hidden child
+        is kept as a joint anchor.  The mates to parts outside still make
+        joints.
 
     Returns
     -------
@@ -8820,12 +8829,15 @@ weld_fasteners
     turning = turning or set()
     hardware = _hardware_names(sub, fasteners)
     names = {cs.name for cs in sub.components}
-    supports, locks = _hidden_anchors(
-        sub, names, set(view.hidden), use_limit_joints, strict=True,
-        min_radius=min_radius, hardware=hardware, fasteners=fasteners,
-        turning=turning, weld_fasteners=weld_fasteners)
+    supports, locks = set(), []
+    if not rigid:
+        supports, locks = _hidden_anchors(
+            sub, names, set(view.hidden), use_limit_joints, strict=True,
+            min_radius=min_radius, hardware=hardware, fasteners=fasteners,
+            turning=turning, weld_fasteners=weld_fasteners)
     print(f"      expanding sub-assembly '{inst.name}' "
-          f"({len(sub.components)} children)")
+          f"({len(sub.components)} children"
+          + (", solved as rigid: welded" if rigid else "") + ")")
     used_links = {c.link_name for c in comps}
     children, name_map, local_of, world_of = [], {}, {}, {}
     child_of, dropped = {}, []
@@ -8883,7 +8895,7 @@ weld_fasteners
                 continue
         return T
 
-    for e in sub.edges:
+    for e in (() if rigid else sub.edges):
         if e.a not in name_map or e.b not in name_map:
             continue
         rec = _transform_rec(_edge_rec(e), sub_to_world(e.a, e.b))
@@ -8902,7 +8914,7 @@ weld_fasteners
     # is expanded later (see from_graph)
     n_lim = 0
     sub_limits = getattr(sub, "limit_joints", None) or []
-    for lj in (sub_limits if use_limit_joints else []):
+    for lj in (sub_limits if use_limit_joints and not rigid else []):
         if lj.a not in name_map or lj.b not in name_map:
             continue
         spec = _limit_spec(lj, inst.name + "/", sub_to_world(lj.a, lj.b))
@@ -8944,6 +8956,11 @@ weld_fasteners
     # global twist solve sees its rows -- otherwise grounded electronics
     # (RasPi PCB + headers) stay "free" globally despite being grounded.
     grounded = [name_map[g] for g in sub.ground if g in name_map]
+    if rigid and children:
+        # weld every child where it sits, the ones no mate holds included
+        anchor = next((c.name for c in children if c.sub_anchor),
+                      children[0].name)
+        grounded = [anchor] + [c.name for c in children if c.name != anchor]
     for i in range(1, len(grounded)):
         key = frozenset((grounded[0], grounded[i]))
         adjacency.setdefault(key, _lock_record())
@@ -9113,7 +9130,8 @@ def _expand_subassemblies(graph, comps, adjacency, ground,
             use_limit_joints=use_limit_joints, limit_specs=limit_specs,
             turning=turning.get(inst.part_path), fasteners=fasteners,
             weld_fasteners=weld_fasteners,
-            mass=mass if hidden_mass else None)
+            mass=mass if hidden_mass else None,
+            rigid=policy.solves_rigid(view.node))
 
 
 # ====================================================================

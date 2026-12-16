@@ -661,6 +661,7 @@ _ROW_REASONS = {
     representation.EXPAND: "expanded (expand)",
     representation.MOVES: "expanded (auto: moves inside)",
     representation.RIGID: "one link (auto: rigid inside)",
+    representation.SOLVED_RIGID: "one link (auto: solved as rigid in CAD)",
     representation.FRAME_ONLY: "one link (hidden in the CAD)",
     representation.NO_INTERNALS: "one link (no parts extracted)",
     representation.NO_LOADED_PARTS: "one link (no loaded parts)",

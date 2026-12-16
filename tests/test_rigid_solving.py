@@ -2,13 +2,17 @@
 from types import SimpleNamespace
 
 import pytest
+from test_classify_geo import O, Z, coinc_planes, conc, dup
+from test_expand import _comp, _edge, make_graph
 
 from sw2robot.exporter.model import (
     build_mate_graph,
+    build_model,
     extract_components,
     to_graph_state,
 )
-from sw2robot.exporter.state import GraphState
+from sw2robot.exporter.state import GraphState, SubGraph
+from sw2robot.exporter.variant import build_variant
 
 
 def _no_wrap(obj, _iface, **_kw):
@@ -63,3 +67,74 @@ def test_extraction_records_concentric_lock(monkeypatch, tmp_path, locked):
     graph.save(str(path))
     edge, = GraphState.load(str(path)).edges
     assert [m.lock_rotation for m in edge.mates] == [locked] * 2
+
+
+def _graph(solving=None, locked=None):
+    data = make_graph().model_dump()
+    if solving:
+        data["components"][1]["solving"] = solving
+    if locked is not None:
+        sub, = data["subassemblies"].values()
+        for mate in sub["edges"][0]["mates"]:
+            if mate["type"] == "CONCENTRIC":
+                mate["lock_rotation"] = locked
+    return GraphState.model_validate(data)
+
+
+@pytest.mark.parametrize(("solving", "locked", "movable"), [
+    ("rigid", None, False), ("flexible", None, True), ("flexible", True, False),
+    ("flexible", False, True), (None, None, True),
+])
+def test_native_and_variant_auto(solving, locked, movable):
+    graph = _graph(solving, locked)
+    model = build_model(graph, config={"base": "plate-1"})
+    assert any(j.jtype == "revolute" for j in model.joints) is movable
+    assert any(c.name == "servo-1/horn-1" for c in model.components) is movable
+
+    model, _ = build_variant(graph, {
+        "base": "plate-1", "variants": {"v": {"default": "auto"}},
+    }, "v")
+    assert any(j.jtype == "revolute" for j in model.joints) is movable
+    assert bool(model.lumped_links) is not movable
+
+
+@pytest.mark.parametrize(("solving", "locked"),
+                         [("rigid", None), ("flexible", True)])
+def test_explicit_expansion_keeps_internal_joint_fixed(solving, locked):
+    graph = _graph(solving, locked)
+    model = build_model(graph, config={"base": "plate-1",
+                                       "expand": ["servo-1"]})
+    assert any(c.name == "servo-1/horn-1" for c in model.components)
+    joint, = [j for j in model.joints if j.child == "servo_1__horn_1"]
+    assert joint.jtype == "fixed"
+
+
+@pytest.mark.parametrize(("nested", "movable"),
+                         [("rigid", False), ("flexible", True)])
+def test_auto_does_not_look_into_a_nested_rigid_unit(nested, movable):
+    graph = make_graph()
+    plate, servo = graph.components
+    wrapper_path = "wrapper.SLDASM"
+    graph.subassemblies[wrapper_path] = SubGraph(
+        components=[servo.model_copy(update={"solving": nested})],
+        edges=[], ground=[servo.name],
+    )
+    graph.components = [plate, _comp("wrapper-1", "wrapper_1", sub=True,
+                                     path=wrapper_path)]
+    graph.edges = []
+    model = build_model(graph, config={"base": "plate-1"})
+    assert any(j.jtype == "revolute" for j in model.joints) is movable
+    assert any(c.name == "wrapper-1/servo-1/horn-1"
+               for c in model.components) is movable
+
+
+def test_expanded_rigid_unit_can_rotate_at_its_external_mate():
+    graph = _graph(solving="rigid")
+    graph.edges = [_edge("plate-1", "servo-1",
+                         dup(conc(O, Z), coinc_planes(O, Z)),
+                         owners_of={0: "plate-1", 1: "servo-1/case-1"})]
+    model = build_model(graph, config={"base": "plate-1",
+                                       "expand": ["servo-1"]})
+    assert {j.child: j.jtype for j in model.joints} == {
+        "servo_1__case_1": "revolute", "servo_1__horn_1": "fixed",
+    }
