@@ -61,24 +61,6 @@ function setupMenu() {
     menu.querySelector('button').focus({ preventScroll: true });
   }
 
-  // The secondary button also pans the camera. Open the menu on a click only.
-  let rightClick = null;
-  viewer.addEventListener('pointerdown', ev => {
-    if (ev.button === 2) { rightClick = { id: ev.pointerId, x: ev.clientX, y: ev.clientY }; }
-  });
-  viewer.addEventListener('pointermove', ev => {
-    if (rightClick?.id === ev.pointerId &&
-        Math.hypot(ev.clientX - rightClick.x, ev.clientY - rightClick.y) >= 4) {
-      rightClick = null;
-    }
-  });
-  viewer.addEventListener('pointercancel', () => { rightClick = null; });
-  viewer.addEventListener('pointerup', ev => {
-    if (ev.button !== 2 || rightClick?.id !== ev.pointerId) { return; }
-    rightClick = null;
-    if (!hasVisibleOverlay()) { openMenu({ x: ev.clientX, y: ev.clientY }); }
-  });
-
   window.addEventListener('keydown', ev => {
     if (ev.key === 'Escape' && !menu.hidden) {
       ev.preventDefault();

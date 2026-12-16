@@ -605,6 +605,7 @@
   'start.noPkg': '尚未開啟套件 — 按一下檢視器或 🗄 開啟（最近的檔案 / 貼上完整路徑）',
   'ui.title': 'sw2robot 檢視器',
   'vm.title': '視圖方向',
+  't.iso': '等角視',
   'vm.iso': '等角視',
   'vm.front': '前視',
   'vm.back': '後視',

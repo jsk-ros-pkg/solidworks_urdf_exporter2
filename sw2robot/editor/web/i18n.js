@@ -910,6 +910,7 @@
     // ---- static HTML (data-i18n / data-i18n-title) ----
     'ui.title': { en: 'sw2robot viewer', ja: 'sw2robot ビューア' },
     'vm.title': { en: 'View orientation', ja: '表示方向' },
+    't.iso': { en: 'isometric', ja: '等角投影' },
     'vm.iso': { en: 'Isometric', ja: '等角投影' },
     'vm.front': { en: 'Front', ja: '正面' },
     'vm.back': { en: 'Back', ja: '背面' },

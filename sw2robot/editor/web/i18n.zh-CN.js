@@ -605,6 +605,7 @@
   'start.noPkg': '尚未打开功能包 — 单击查看器或 🗄 打开（最近文件 / 粘贴完整路径）',
   'ui.title': 'sw2robot 查看器',
   'vm.title': '视图方向',
+  't.iso': '等轴测',
   'vm.iso': '等轴测',
   'vm.front': '前视图',
   'vm.back': '后视图',
