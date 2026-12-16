@@ -1,0 +1,37 @@
+{
+ "example": "fingertip",
+ "seed": 34500,
+ "oracle": "http",
+ "key": "5xx:/api/set_exclude:rebuild failed, jointsyaml not changed: base names a part this build e",
+ "detail": "500 from POST /api/set_exclude: {\"error\": \"rebuild failed, joints.yaml not changed: base 'screwlock_male_hard_jointbase_v4_1' names a part this build excludes -- the robot cannot be rooted at it; choose another base in the joint config (or --base), or keep the part\"}",
+ "original_length": 16,
+ "reproducible": true,
+ "steps": [
+  "click link:base_link button#selexclude#0  \"exclude from the URDF (adds to yaml excl\""
+ ],
+ "actions": [
+  {
+   "kind": "click",
+   "loc": {
+    "ctx": {
+     "type": "link",
+     "name": "base_link"
+    },
+    "sig": "button#selexclude",
+    "nth": 0
+   },
+   "label": "exclude from the URDF (adds to yaml excl",
+   "container": "linkinfo",
+   "group": null,
+   "overlay": null,
+   "verify": {
+    "undoRedo": true,
+    "persist": true
+   },
+   "dialog": {
+    "prompt": "fzv_36",
+    "confirm": true
+   }
+  }
+ ]
+}

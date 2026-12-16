@@ -15,8 +15,9 @@ export function multiDofFields(joint) {
   // scikit-robot's FloatingJoint order, which the viewer uses (three-setup.js)
   const tip = joint.jointType === 'floating'
     ? ` title="${t('jointDof.floatingOrder')}"` : '';
+  // the pose is view state (data-session): moving it writes nothing
   return labels.map((label, i) =>
-    `<label class="jp-row"${tip}><span class="jp-lbl">${label}</span>` +
+    `<label class="jp-row" data-session${tip}><span class="jp-lbl">${label}</span>` +
     `<input class="jp-num jp-dof" type="number" step="0.01" value="${joint.jointValue[i]}"></label>`
   ).join('');
 }

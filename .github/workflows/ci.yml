@@ -716,6 +716,10 @@ jobs:
           node repros/urdf-input-no-hidden-4xx.mjs
           node repros/quadruped-root-rotate-then-rename.mjs
           node repros/boxbot-joint-rename-keeps-angle.mjs
+          node repros/hook_robot-type-change-moves-frame.mjs
+          node repros/fingertip-mass-only-on-frame-only.mjs
+          node repros/fingertip-acknowledge-all-one-undo.mjs
+          node repros/fingertip-exclude-base-refused.mjs
 
       - name: Upload the fuzzer's failure artifacts (on failure)
         if: failure()

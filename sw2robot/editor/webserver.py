@@ -3887,6 +3887,11 @@ def _restore_yaml(pkg_dir, yml, text, history):
         The joints.yaml text before the edit.
     history : dict
         ``{"undo": [...], "redo": [...]}`` copied before the edit.
+
+    Returns
+    -------
+    bool
+        Whether the restored joints.yaml built.
     """
     with open_lf(yml) as f:
         f.write(text)
@@ -3898,6 +3903,8 @@ def _restore_yaml(pkg_dir, yml, text, history):
     except Exception as e:
         print(f"[sw2robot.web] the restored joints.yaml did not build "
               f"either: {e!r}")
+        return False
+    return True
 
 
 def _rebuilt_joints(pkg_dir, urdf_rel):
@@ -4046,7 +4053,13 @@ def _commit_and_build(pkg_dir, yml, new_text, label, urdf_rel=None,
     Raises
     ------
     JointsYamlRefused
-        As :func:`_commit_yaml`; nothing is written.
+        As :func:`_commit_yaml`; or the build refused the edited config
+        (a ``ConfigError``: a setting it cannot apply as written, such as
+        excluding the part ``base:`` names) while the file before the edit
+        built.  Then the edit is at fault, not the server, so it is
+        answered as a refusal (HTTP 409) with the build's reason.  A
+        ConfigError the file already had is returned like any other build
+        error.  joints.yaml is left as it was either way.
     """
     with open(yml, encoding="utf-8") as f:
         old_text = f.read()
@@ -4058,6 +4071,10 @@ def _commit_and_build(pkg_dir, yml, new_text, label, urdf_rel=None,
             _rebuild(pkg_dir, yml)
         else:
             build()
+    except ConfigError as e:
+        if _restore_yaml(pkg_dir, yml, old_text, history):
+            raise JointsYamlRefused([str(e)]) from e
+        return e
     except Exception as e:
         _restore_yaml(pkg_dir, yml, old_text, history)
         return e
@@ -6438,6 +6455,9 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 if mass_add or mass_remove:
                     doc.update_list("mass_only", add=sorted(mass_add),
                                     remove=sorted(mass_remove))
+                if mass_add:
+                    # as /api/set_mass_only: mass-only leaves frame-only
+                    doc.update_list("frame_only", remove=sorted(mass_add))
                 txt = doc.text
                 if applied:
                     err = _commit_and_build(
@@ -6450,9 +6470,23 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                     _invalidate_preview_parts()
                 print(f"[sw2robot.web] set_types: {len(applied)} applied, "
                       f"{len(missed)} not matched")
+                # every joint's <origin> and <axis> in the rebuilt URDF: a
+                # fixed <-> movable flip can move the child's frame (the build
+                # aligns a moving joint's frame with its axis), and with it
+                # the origins of the joints below; the editor moves the frame
+                # in its live model from these
+                by_name, _ = _rebuilt_joints(cls.pkg_dir, cls.urdf_rel)
+                origins = {}
+                for jn, j in by_name.items():
+                    o, ax = j.find("origin"), j.find("axis")
+                    origins[jn] = {
+                        "xyz": "0 0 0" if o is None else o.get("xyz", "0 0 0"),
+                        "rpy": "0 0 0" if o is None else o.get("rpy", "0 0 0"),
+                        "axis": None if ax is None else ax.get("xyz")}
                 return self._send_json(
                     {"applied": [c.get("name") for c in applied],
-                     "missed": [c.get("name") for c in missed]})
+                     "missed": [c.get("name") for c in missed],
+                     "origins": origins})
             if parsed.path == "/api/set_mimic":
                 # changes: [{child, master, multiplier, offset}] to link a
                 # follower joint to a driver, or {child, clear: true} to unlink.
@@ -7029,13 +7063,17 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 # acknowledge (or un-acknowledge) that a link's default SW mass
                 # has been reviewed -- clears the export gate for it WITHOUT
                 # changing any geometry, so no rebuild is needed.  Stored as a
-                # `mass_reviewed:` list in joints.yaml.
+                # `mass_reviewed:` list in joints.yaml.  {link} or {links:
+                # [...]}: a list is one edit, so one undo takes it back.
                 cls = type(self)
                 n = int(self.headers.get("Content-Length", 0))
                 body = json.loads(self.rfile.read(n) or b"{}")
-                link = body.get("link")
+                links = body.get("links")
+                if links is None:
+                    links = [body.get("link")]
+                links = [x for x in links if x]
                 on = bool(body.get("reviewed", True))
-                if not cls.pkg_dir or not link:
+                if not cls.pkg_dir or not links:
                     return self._send_json({"error": "no package/link"}, 400)
                 if not _cad_mode(cls.pkg_dir):
                     return self._send_json(
@@ -7047,7 +7085,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                         {"error": "joints.yaml not found"}, 400)
                 with open(yml, encoding="utf-8") as f:
                     txt = f.read()
-                link = package_names(txt, cls.pkg_dir).link_keys.get(link, link)
+                keys = package_names(txt, cls.pkg_dir).link_keys
+                links = list(dict.fromkeys(keys.get(x, x) for x in links))
                 if on:
                     from sw2robot.exporter.state import GraphState
 
@@ -7057,25 +7096,32 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                     # sub-assembly's included), the ones the panel reads
                     # the mark back for
                     parts = _link_components(gs, _yaml_config(txt))
-                    if link not in ({c.link_name for c in parts}
-                                    | {c.name for c in parts}):
+                    known = ({c.link_name for c in parts}
+                             | {c.name for c in parts})
+                    unknown = [x for x in links if x not in known]
+                    if unknown:
                         # only a part's SolidWorks mass is judged
                         # (_default_mass_links): a mirror_limbs copy takes
                         # its source's mass, and a port has none
                         return self._send_json(
-                            {"error": f"'{link}' is not a part of the "
-                                      f"assembly (a generated link, a port "
-                                      f"or a frame), so it has no "
-                                      f"SolidWorks mass to review"}, 400)
+                            {"error": f"not a part of the assembly (a "
+                                      f"generated link, a port or a "
+                                      f"frame), so no SolidWorks mass to "
+                                      f"review: "
+                                      f"{', '.join(repr(x) for x in unknown)}"},
+                            400)
                 doc = _parse_doc(txt)
                 reviewed = doc.update_list("mass_reviewed",
-                                           add=[link] if on else (),
-                                           remove=[link])
+                                           add=links if on else (),
+                                           remove=links)
                 txt = doc.text
                 _commit_yaml(cls.pkg_dir, yml, txt,
-                             f"review mass of {link[:30]}", cls.urdf_rel)
-                print(f"[sw2robot.web] set_mass_reviewed: {link} on={on}")
-                return self._send_json({"link": link, "reviewed": on,
+                             f"review mass of {links[0][:30]}"
+                             + (f" +{len(links) - 1}" if len(links) > 1
+                                else ""), cls.urdf_rel)
+                print(f"[sw2robot.web] set_mass_reviewed: {links} on={on}")
+                return self._send_json({"link": links[0], "links": links,
+                                        "reviewed": on,
                                         "mass_reviewed": reviewed})
             if parsed.path == "/api/set_joint_reviewed":
                 # acknowledge that one of the classifier's guesses has been
@@ -7154,6 +7200,11 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 doc = _parse_doc(txt)
                 doc.update_list("mass_only", add=[link] if on else (),
                                 remove=() if on else [link])
+                if on:
+                    # mass-only and frame-only are two ways to drop the
+                    # shape, and the build lets frame-only win: asking for
+                    # the weight back is leaving frame-only, in the same edit
+                    doc.update_list("frame_only", remove=[link])
                 txt = doc.text
                 err = _commit_and_build(
                     cls.pkg_dir, yml, txt, f"mass-only {link[:30]}",
@@ -7287,6 +7338,10 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 doc = _parse_doc(txt)
                 doc.update_list("frame_only", add=[link] if on else (),
                                 remove=() if on else [link])
+                if on:
+                    # a frame has no weight either: drop a mass-only entry the
+                    # build would otherwise keep in the file but ignore
+                    doc.update_list("mass_only", remove=[link])
                 txt = doc.text
                 err = _commit_and_build(
                     cls.pkg_dir, yml, txt, f"frame-only {link[:30]}",

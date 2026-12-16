@@ -109,10 +109,8 @@ export async function applyLinkEdit(fetchArgs, { rebuild, okMsg } = {}) {
     const r = await resp.json();
     if (!resp.ok || r.error) { throw new Error(r.error ?? resp.status); }
     log(okMsg ?? t('mass.setOk'), 'ok');
-    if (rebuild) {
-      loadRobot(packageState.currentInfo, { keepPose: true });
-      refreshHistory();
-    }
+    if (rebuild) { loadRobot(packageState.currentInfo, { keepPose: true }); }
+    refreshHistory();             // every edit, rebuilt or not, can be undone
     await refreshCompMeta();      // repaints the mass popup (see refreshCompMeta)
     // sync the main tree so a mass-only / frame-only toggle shows there too
     if (viewer.robot) { buildJointRows(viewer.robot); }
@@ -265,13 +263,12 @@ function _renderMassList(data) {
   if (flaggedN) {
     const ackAll = document.createElement('button');
     ackAll.textContent = t('mass.ackAll');
-    ackAll.addEventListener('click', async () => {
-      for (const ln of (data.default_mass_links ?? [])) {
-        await fetch(...post('/api/set_mass_reviewed', { link: ln, reviewed: true }));
-      }
-      log(t('mass.setOk'), 'ok');
-      await refreshCompMeta();      // repaints this popup (see refreshCompMeta)
-    });
+    // one request for every flagged link: one edit, so one undo takes the
+    // whole acknowledgement back
+    ackAll.addEventListener('click', () => apply(
+      post('/api/set_mass_reviewed',
+           { links: data.default_mass_links ?? [], reviewed: true }),
+      { rebuild: false }));     // acknowledgement changes no geometry
     bar.appendChild(ackAll);
   }
   const close = document.createElement('button');

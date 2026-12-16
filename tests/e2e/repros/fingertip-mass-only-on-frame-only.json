@@ -1,0 +1,109 @@
+{
+ "example": "fingertip",
+ "seed": 34901,
+ "oracle": "persist",
+ "key": "not-shown:input.mo[type=checkbox]",
+ "detail": "doc:null input.mo[type=checkbox] was set to true and the file changed, but the UI shows false",
+ "original_length": 33,
+ "reproducible": true,
+ "steps": [
+  "click row:fingertip_front_2 button.mkroot#0  \"make this link the root (re-roots the tr\"",
+  "click row:screwlock_male_hard_jointbase_v4_1 input.geo[type=checkbox]#0  \"export this link's shape and weight. Unc\"",
+  "click button#masslistbtn#0  \"edit per-link mass / density; flags defa\"",
+  "click input.mo[type=checkbox]#1"
+ ],
+ "actions": [
+  {
+   "kind": "click",
+   "loc": {
+    "ctx": {
+     "type": "row",
+     "name": "fingertip_front_2"
+    },
+    "sig": "button.mkroot",
+    "nth": 0
+   },
+   "label": "make this link the root (re-roots the tr",
+   "container": "tree",
+   "group": null,
+   "overlay": null,
+   "verify": {
+    "undoRedo": true,
+    "persist": true
+   },
+   "dialog": {
+    "prompt": "fzv_30",
+    "confirm": true
+   }
+  },
+  {
+   "kind": "click",
+   "loc": {
+    "ctx": {
+     "type": "row",
+     "name": "screwlock_male_hard_jointbase_v4_1"
+    },
+    "sig": "input.geo[type=checkbox]",
+    "nth": 0
+   },
+   "label": "export this link's shape and weight. Unc",
+   "container": "tree",
+   "group": null,
+   "overlay": null,
+   "verify": {
+    "undoRedo": true,
+    "persist": false
+   },
+   "dialog": {
+    "prompt": "fzv_58",
+    "confirm": true
+   }
+  },
+  {
+   "kind": "click",
+   "loc": {
+    "ctx": {
+     "type": "doc",
+     "name": null
+    },
+    "sig": "button#masslistbtn",
+    "nth": 0
+   },
+   "label": "edit per-link mass / density; flags defa",
+   "container": "doc",
+   "group": null,
+   "overlay": null,
+   "verify": {
+    "undoRedo": true,
+    "persist": true
+   },
+   "dialog": {
+    "prompt": "fzv_97",
+    "confirm": true
+   }
+  },
+  {
+   "kind": "click",
+   "loc": {
+    "ctx": {
+     "type": "doc",
+     "name": null
+    },
+    "sig": "input.mo[type=checkbox]",
+    "nth": 1
+   },
+   "label": "",
+   "container": "overlay",
+   "group": "tr[link=screwlock_male_hard_jointbase_v4_1]#0",
+   "overlay": "masslist",
+   "verify": {
+    "undoRedo": true,
+    "persist": true
+   },
+   "dialog": {
+    "prompt": "fzv_28",
+    "confirm": false
+   }
+  }
+ ]
+}
