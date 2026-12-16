@@ -49,6 +49,9 @@ def main():
     ap.add_argument("--configuration", default=None, metavar="NAME",
                     help="extract this ASSEMBLY configuration instead of the "
                          "file's saved-active one")
+    ap.add_argument("--single-configuration", action="store_true",
+                    help="capture only the selected or active configuration "
+                         "(implied by --attach)")
     args = ap.parse_args()
     import os
     if args.refresh is None and os.path.isdir(args.assembly):
@@ -63,7 +66,8 @@ def main():
                            attach=args.attach)
         else:
             extract(args.assembly, args.out, args.name, args.visible,
-                    configuration=args.configuration, attach=args.attach)
+                    configuration=args.configuration, attach=args.attach,
+                    single_configuration=args.single_configuration)
     except SolidWorksUnavailable as e:
         print(f"error: {e}", file=sys.stderr)
         return 1
