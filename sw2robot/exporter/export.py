@@ -376,7 +376,8 @@ def _capture_assembly(sw, assembly_path, pkg_dir, meshes_dir, robot_name,
         apply_mirror_mass_inheritance(sw.app, comps, subgraphs))
     ensure_alive(sw, "the mirror mass check")
 
-    deep_worlds, hidden = capture_deep_worlds(doc)
+    deep_solving = {}
+    deep_worlds, hidden = capture_deep_worlds(doc, solving_out=deep_solving)
 
     by_path = {}
     n = export_meshes(
@@ -432,6 +433,7 @@ def _capture_assembly(sw, assembly_path, pkg_dir, meshes_dir, robot_name,
     graph = to_graph_state(comps, adjacency, ground, robot_name,
                            assembly_path, assembly_mesh=whole_rel,
                            subassemblies=subgraphs, deep_worlds=deep_worlds,
+                           deep_solving=deep_solving,
                            hidden=hidden, limit_joints=limit_joints,
                            coordinate_systems=coordinate_systems,
                            reference_axes=reference_axes,

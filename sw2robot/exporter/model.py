@@ -6884,7 +6884,8 @@ def to_graph_state(comps, adjacency, ground, robot_name, source_assembly,
                    subassembly_coordinate_systems=None, reference_axes=None,
                    sw2urdf_marker=None, sw2urdf_config_xml=None,
                    part_coordinate_systems=None, configuration=None,
-                   configurations=None, subassembly_limit_joints=None):
+                   configurations=None, subassembly_limit_joints=None,
+                   deep_solving=None):
     subs = {}
     for path, (scomps, sadj, sground) in (subassemblies or {}).items():
         subs[path] = SubGraph(components=_component_states(scomps),
@@ -6910,6 +6911,7 @@ def to_graph_state(comps, adjacency, ground, robot_name, source_assembly,
                       sw2urdf_config_xml=sw2urdf_config_xml,
                       subassemblies=subs,
                       deep_worlds=deep_worlds or {}, hidden=hidden or [],
+                      deep_solving=deep_solving or {},
                       limit_joints=[LimitJoint(**j) for j in
                                     (limit_joints or [])],
                       configuration=configuration,
@@ -6922,7 +6924,7 @@ def _solidworks_source():
     return SourceInfo(cad="solidworks", extractor=f"sw2robot {__version__}")
 
 
-def capture_deep_worlds(doc):
+def capture_deep_worlds(doc, solving_out=None):
     """(worlds, hidden): full Name2 -> 16-float ROOT-frame transform for
     EVERY component at every depth (GetComponents(False) returns the
     flattened tree), plus the names of components that are HIDDEN.  Records
@@ -6930,13 +6932,23 @@ def capture_deep_worlds(doc):
     internal poses.  Hidden components are omitted from the build, like
     SolidWorks omits them from rendering, except a hidden part a visible
     part's only joint hangs on: that one is kept as a frame-only link (see
-    :func:`_hidden_anchors`)."""
+    :func:`_hidden_anchors`).
+
+    ``solving_out``, a dict, receives the Solve as mode of every NESTED
+    sub-assembly as the root assembly solves it (see
+    ``GraphState.deep_solving``): an assembly can set an instance it places
+    apart from the default in the instance's parent document."""
     out, hidden = {}, []
     for c in list(safe_call(doc, "GetComponents", False) or []):
         ct = as_iface(c, "IComponent2")
         name = safe_prop(ct, "Name2")
         if not name:
             continue
+        if solving_out is not None and "/" in name and str(
+                safe_prop(ct, "GetPathName") or "").lower().endswith(".sldasm"):
+            mode = _component_solving(ct)
+            if mode is not None:
+                solving_out[name] = mode
         if not safe_prop(ct, "Visible"):
             hidden.append(name)
         td = safe_prop(ct, "Transform2")
@@ -8382,7 +8394,8 @@ def observed_turning_pairs(graph, fasteners=(None, None)):
 def _subgraph_is_movable(sub, subs, _seen=None, min_radius=None,
                          use_limit_joints=True, turning=None,
                          part_path=None, fasteners=None, solving=False,
-                         lock_rotation=False):
+                         lock_rotation=False, instance=None,
+                         deep_solving=None):
     """Does any internal mate edge -- at ANY nesting depth -- classify as a
     movable joint?  Internal edges are judged in strict mode (sub-assembly
     fastener heuristics).  Recurses so a rigid wrapper around a moving unit
@@ -8394,7 +8407,10 @@ def _subgraph_is_movable(sub, subs, _seen=None, min_radius=None,
     rule (None: off).  Together they decide which small bosses are exempt
     from the fastener radius cut-off (see :func:`classify_edge_auto`).
     With ``solving``, a nested sub-assembly SolidWorks solves as rigid is
-    not looked into: nothing in it moves in its parent.  ``lock_rotation``
+    not looked into: nothing in it moves in its parent.  Its mode is the one
+    ``deep_solving`` (``GraphState.deep_solving``) records for it under
+    ``instance``, the full nested path of ``sub``'s instance, else the
+    default its parent document saves.  ``lock_rotation``
     applies the CAD's Lock rotation of concentric mates (see
     :func:`~.mate_relation.mate_records`)."""
     _seen = _seen if _seen is not None else set()
@@ -8413,7 +8429,20 @@ def _subgraph_is_movable(sub, subs, _seen=None, min_radius=None,
             return True
     for cs in sub.components:
         p = instanced_file(cs)
-        if solving and getattr(cs, "solving", None) == "rigid":
+        if solving:
+            child = f"{instance}/{cs.name}" if instance else None
+            mode = (deep_solving or {}).get(child) or getattr(cs, "solving",
+                                                              None)
+            if mode == "rigid":
+                continue
+            # nested modes differ per instance: guard the walk by the files
+            # on this branch only, not by every file seen so far
+            if p and p in subs and p not in _seen:
+                if _subgraph_is_movable(subs[p], subs, _seen | {p},
+                                        min_radius, use_limit_joints,
+                                        turning, p, fasteners, solving,
+                                        lock_rotation, child, deep_solving):
+                    return True
             continue
         if p and p in subs and p not in _seen:
             _seen.add(p)

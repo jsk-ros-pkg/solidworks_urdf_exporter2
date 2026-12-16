@@ -202,6 +202,7 @@ class RepresentationPolicy:
         self._ancestors = held_part_ancestors(self.tree, self.hold or ())
         self.hold = frozenset(str(s).lower() for s in self.hold or ())
         self._subs = _field(self.graph, "subassemblies", {})
+        self._deep_solving = _field(self.graph, "deep_solving", None) or {}
         self._hidden = set(_field(self.graph, "hidden", ()))
 
     @classmethod
@@ -391,10 +392,31 @@ class RepresentationPolicy:
         if isinstance(node, str):
             node = self.node(node)
         while node is not None:
-            if _field(node.record, "solving") == _SOLVE_RIGID:
+            if self.solving(node) == _SOLVE_RIGID:
                 return True
             node = node.parent
         return False
+
+    def solving(self, node):
+        """The Solve as mode SolidWorks solves ``node`` with, or None.
+
+        A nested instance's mode is the one the graph recorded in the root
+        assembly (``deep_solving``): the assembly that places an instance
+        can set it apart from the default its parent document saves.  Else
+        it is the mode its own record holds.
+
+        Parameters
+        ----------
+        node : InstanceNode
+            The instance.
+
+        Returns
+        -------
+        str or None
+            ``"rigid"``, ``"flexible"``, or None when it was not recorded.
+        """
+        return (self._deep_solving.get(node.path)
+                or _field(node.record, "solving"))
 
     def moves_inside(self, node):
         """Whether a mate inside ``node``'s file, at any depth, moves.
@@ -404,7 +426,9 @@ class RepresentationPolicy:
         this policy's radius cut-off, limit mates and fastener rule, and
         with :attr:`lock_rotation` the CAD's Lock rotation.  With
         :attr:`solve_as_rigid`, a sub-assembly inside it that SolidWorks
-        solves as rigid moves nothing.  The answer is kept per file.
+        solves as rigid moves nothing, and the answer is kept per instance
+        (the root assembly can set a nested instance's mode); otherwise it
+        is kept per file.
 
         Returns
         -------
@@ -412,20 +436,24 @@ class RepresentationPolicy:
             False when the graph has no sub-graph for the file.
         """
         part_path = node.part_path
-        if part_path not in self._movable:
+        # with Solve as Rigid applied, what moves depends on the nested
+        # instances' modes, which differ per instance
+        key = node.path if self.solve_as_rigid else part_path
+        if key not in self._movable:
             sub = self.subgraph(node)
             if sub is None:
-                self._movable[part_path] = False
+                self._movable[key] = False
             else:
                 from .model import _subgraph_is_movable
 
-                self._movable[part_path] = _subgraph_is_movable(
+                self._movable[key] = _subgraph_is_movable(
                     sub, self._subs, min_radius=self.min_radius,
                     use_limit_joints=self.use_limit_joints,
                     turning=self.turning, part_path=part_path,
                     fasteners=self.fasteners, solving=self.solve_as_rigid,
-                    lock_rotation=self.lock_rotation)
-        return self._movable[part_path]
+                    lock_rotation=self.lock_rotation, instance=node.path,
+                    deep_solving=self._deep_solving)
+        return self._movable[key]
 
     def decide(self, node, frame_only=False):
         """Keep the instance at ``node`` whole, or expand it, and why.

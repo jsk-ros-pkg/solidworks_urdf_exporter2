@@ -387,6 +387,12 @@ class GraphState(BaseModel):
     # instances pose their internals differently per instance; expansion
     # prefers these actual worlds over (instance transform x local layout).
     deep_worlds: dict[str, list[float]] = {}
+    # full nested Name2 of a nested sub-assembly -> its Solve as mode in the
+    # ROOT assembly (SolvingMode).  The assembly that places an instance can
+    # set it apart from the default saved in the instance's parent document,
+    # and that setting is the one SolidWorks solves with.  Empty on older
+    # extracts.
+    deep_solving: dict[str, SolvingMode] = {}
     # full nested Name2 of components that are HIDDEN in the assembly --
     # SolidWorks renders (and exports) without them, so the build drops them
     hidden: list[str] = []

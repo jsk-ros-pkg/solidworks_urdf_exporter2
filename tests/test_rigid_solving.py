@@ -20,6 +20,7 @@ from sw2robot.exporter.mate_relation import (
 from sw2robot.exporter.model import (
     build_mate_graph,
     build_model,
+    capture_deep_worlds,
     extract_components,
     to_graph_state,
 )
@@ -207,3 +208,49 @@ def test_lock_rotation_stops_the_turn_and_leaves_the_slide():
     assert free.dof == LOOSE and free.jtype == "revolute"
     # a slide along a concentric axis alone is read as a face contact
     assert locked.dof == SLIDING and locked.jtype == "fixed"
+
+
+def test_extraction_records_nested_solving_in_root_context(monkeypatch,
+                                                          tmp_path):
+    # the root assembly may solve a nested instance apart from the default
+    # its parent document saves: record what the root says, per instance
+    monkeypatch.setattr("sw2robot.exporter.model.as_iface", _no_wrap)
+    comps = [SimpleNamespace(Name2=name, GetPathName=path, Solving=mode,
+                             Visible=True)
+             for name, path, mode in [
+                 ("a-1/inner-1", "inner.SLDASM", 0),
+                 ("a-2/inner-1", "inner.SLDASM", 1),
+                 ("a-1/inner-1/part-1", "part.SLDPRT", 0),
+                 ("a-1", "a.SLDASM", 1)]]
+    solving = {}
+    capture_deep_worlds(SimpleNamespace(GetComponents=lambda _: comps),
+                        solving_out=solving)
+    graph = to_graph_state([], {}, set(), "test", "t.SLDASM",
+                           deep_solving=solving)
+    path = tmp_path / "graph.json"
+    graph.save(str(path))
+    assert GraphState.load(str(path)).deep_solving == {
+        "a-1/inner-1": "rigid", "a-2/inner-1": "flexible"}
+
+
+def test_root_assembly_mode_of_a_nested_instance_wins():
+    # the servo's parent document saves it rigid; the root assembly solves
+    # one placed instance flexible and leaves the other rigid
+    graph = make_graph()
+    plate, servo = graph.components
+    wrapper_path = "wrapper.SLDASM"
+    graph.subassemblies[wrapper_path] = SubGraph(
+        components=[servo.model_copy(update={"solving": "rigid"})],
+        edges=[], ground=[servo.name])
+    graph.components = [
+        plate,
+        _comp("wrapper-1", "wrapper_1", sub=True, path=wrapper_path),
+        _comp("wrapper-2", "wrapper_2", sub=True, path=wrapper_path)]
+    graph.edges = []
+    graph.deep_solving = {"wrapper-1/servo-1": "flexible",
+                          "wrapper-2/servo-1": "rigid"}
+    model = build_model(graph, config={"base": "plate-1",
+                                       "honor_solve_as_rigid": True})
+    assert [j.child for j in model.joints if j.jtype == "revolute"] == [
+        "wrapper_1__servo_1__horn_1"]
+    assert "wrapper-2" in {c.name for c in model.components}
