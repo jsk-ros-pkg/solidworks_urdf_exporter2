@@ -4046,7 +4046,11 @@ def _commit_and_build(pkg_dir, yml, new_text, label, urdf_rel=None,
     Raises
     ------
     JointsYamlRefused
-        As :func:`_commit_yaml`; nothing is written.
+        As :func:`_commit_yaml`; or the build refused the edited config
+        (a ``ConfigError``: a setting it cannot apply as written, such as
+        excluding the part ``base:`` names).  That is the edit's fault, not
+        the server's, so it is answered as a refusal (HTTP 409) with the
+        build's reason.  joints.yaml is left as it was either way.
     """
     with open(yml, encoding="utf-8") as f:
         old_text = f.read()
@@ -4058,6 +4062,9 @@ def _commit_and_build(pkg_dir, yml, new_text, label, urdf_rel=None,
             _rebuild(pkg_dir, yml)
         else:
             build()
+    except ConfigError as e:
+        _restore_yaml(pkg_dir, yml, old_text, history)
+        raise JointsYamlRefused([str(e)]) from e
     except Exception as e:
         _restore_yaml(pkg_dir, yml, old_text, history)
         return e

@@ -31,6 +31,7 @@ from . import names as _names
 from . import report
 from .collision import collision_xml_lines
 from .geometry import fmt_joint_num, fmt_urdf_vec, matrix_to_xyz_rpy
+from .jointcfg import ConfigError
 from .mass_model import PLACEHOLDER_INERTIAL, link_inertial
 from .model import (
     _up_axis_matrix,
@@ -181,7 +182,7 @@ def _link_xml(comp, ros_pkg=None, rn=lambda n: n, mesh_dir=None, density=None):
                  or getattr(comp, "mass_only", False))
     if shapeless and getattr(comp, "collision", None) is not None:
         which = "frame_only" if comp.frame_only else "mass_only"
-        raise ValueError(
+        raise ConfigError(
             f"collision: link {comp.link_name!r} is {which}, which drops its "
             f"geometry; remove its collision: entry or its {which} setting")
     if getattr(comp, "frame_only", False):

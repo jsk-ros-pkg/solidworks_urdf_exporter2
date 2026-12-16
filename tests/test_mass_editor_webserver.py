@@ -249,6 +249,18 @@ def test_mass_only_and_frame_only_replace_each_other(server):
     assert "mass_only" not in _yaml(pkg)
 
 
+def test_excluding_the_base_part_is_refused(server):
+    """The build cannot root the robot at an excluded part: the edit is
+    refused with the build's reason (a 4xx the panel shows), not a 500."""
+    base, pkg = server
+    yml = pkg / "demo.joints.yaml"
+    before = yml.read_bytes()
+    code, r = _post(base, "/api/set_exclude", {"name": "base", "on": True})
+    assert code == 409, r
+    assert "base 'base' names a part this build excludes" in r["error"]
+    assert yml.read_bytes() == before
+
+
 # --------------------------------------------------------------- export gate
 
 def _get_code(base, path):
