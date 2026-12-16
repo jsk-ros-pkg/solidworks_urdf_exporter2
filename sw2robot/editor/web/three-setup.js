@@ -19,12 +19,18 @@ export function loadLinkFrameDae(url, manager, onLoad, onError) {
 }
 
 // urdf-loader 0.12.7 (and 0.13.x) moves a planar or floating joint in its
-// PARENT frame (premultiply), turns a floating joint's rpy in XYZ order, and
-// slides a planar joint in the origin's x/y whatever its normal is.  A URDF
-// joint moves in its own frame: planar along two directions perpendicular to
-// <axis> and about it, floating by xyz then rpy (URDF's fixed-axis roll,
-// pitch, yaw).  The vendored file is a pinned, hash-checked npm tarball, so
-// the two cases are replaced here; every other type keeps the original code.
+// PARENT frame (premultiply) and slides a planar joint in the origin's x/y
+// whatever its normal is.  A URDF joint moves in its own frame.  The
+// vendored file is a pinned, hash-checked npm tarball, so the two cases are
+// replaced here; every other type keeps the original code.
+// The coordinates are scikit-robot's (PlanarJoint, FloatingJoint), so the
+// pose the server collides is the pose shown:
+//   planar   [u, v, theta]: u, v are x, y turned by the shortest rotation
+//            taking z onto the normal (a half turn about x for -z), theta
+//            turns about the normal;
+//   floating [x, y, z, rx, ry, rz]: a translation, then turns about the
+//            moved x, then y, then z axes (R = Rx Ry Rz, three.js 'XYZ').
+//            URDF's rpy is the other order (R = Rz Ry Rx).
 function patchMultiDofJoints(URDFJoint) {
   const orig = URDFJoint.prototype.setJointValue;
   const origT = new THREE.Matrix4();
@@ -33,8 +39,10 @@ function patchMultiDofJoints(URDFJoint) {
   const euler = new THREE.Euler();
   const pos = new THREE.Vector3();
   const unit = new THREE.Vector3(1, 1, 1);
-  const u = new THREE.Vector3();
-  const v = new THREE.Vector3();
+  const n = new THREE.Vector3();
+  const zAxis = new THREE.Vector3(0, 0, 1);
+  const basis = new THREE.Quaternion();
+  const halfTurnX = new THREE.Quaternion(1, 0, 0, 0);
   URDFJoint.prototype.setJointValue = function setJointValue(...values) {
     const type = this.jointType;
     if (type !== 'planar' && type !== 'floating') {
@@ -52,16 +60,19 @@ function patchMultiDofJoints(URDFJoint) {
     const q = this.jointValue;
     q.forEach((x, i) => { q[i] = values[i] ?? x; });
     if (type === 'planar') {
-      // a right-handed in-plane basis (u, v) with u x v = the normal
-      u.set(Math.abs(this.axis.x) < 0.9 ? 1 : 0,
-            Math.abs(this.axis.x) < 0.9 ? 0 : 1, 0);
-      u.addScaledVector(this.axis, -u.dot(this.axis)).normalize();
-      v.crossVectors(this.axis, u);
-      pos.copy(u).multiplyScalar(q[0]).addScaledVector(v, q[1]);
-      quat.setFromAxisAngle(this.axis, q[2]);
+      n.copy(this.axis).normalize();
+      // skrobot.model.joint._plane_basis: z -> n by the shortest rotation;
+      // for n = -z (no unique one) the half turn about x
+      if (n.x * n.x + n.y * n.y < 1e-24) {
+        basis.copy(n.z > 0 ? quat.identity() : halfTurnX);
+      } else {
+        basis.setFromUnitVectors(zAxis, n);
+      }
+      pos.set(q[0], q[1], 0).applyQuaternion(basis);
+      quat.setFromAxisAngle(n, q[2]);
     } else {
       pos.set(q[0], q[1], q[2]);
-      quat.setFromEuler(euler.set(q[3], q[4], q[5], 'ZYX'));
+      quat.setFromEuler(euler.set(q[3], q[4], q[5], 'XYZ'));
     }
     motion.compose(pos, quat, unit);
     origT.compose(this.origPosition, this.origQuaternion, unit)

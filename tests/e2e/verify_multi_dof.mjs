@@ -78,10 +78,11 @@ try {
         .applyQuaternion(rotation).add(origin);
       const about = (x, y, z, angle) => new THREE.Quaternion()
         .setFromAxisAngle(new THREE.Vector3(x, y, z), angle);
+      // scikit-robot's FloatingJoint: turns about the moved x, y, z axes
       const expectedRotation = rotation.multiply(planar
         ? about(0, 1, 0, values[2])
-        : about(0, 0, 1, values[5]).multiply(about(0, 1, 0, values[4]))
-          .multiply(about(1, 0, 0, values[3])));
+        : about(1, 0, 0, values[3]).multiply(about(0, 1, 0, values[4]))
+          .multiply(about(0, 0, 1, values[5])));
       return {
         axis: joint.axis.toArray(),
         positionError: joint.position.distanceTo(expectedPosition),
