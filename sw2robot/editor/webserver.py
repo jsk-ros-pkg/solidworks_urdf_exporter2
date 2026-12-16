@@ -7045,13 +7045,17 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 # acknowledge (or un-acknowledge) that a link's default SW mass
                 # has been reviewed -- clears the export gate for it WITHOUT
                 # changing any geometry, so no rebuild is needed.  Stored as a
-                # `mass_reviewed:` list in joints.yaml.
+                # `mass_reviewed:` list in joints.yaml.  {link} or {links:
+                # [...]}: a list is one edit, so one undo takes it back.
                 cls = type(self)
                 n = int(self.headers.get("Content-Length", 0))
                 body = json.loads(self.rfile.read(n) or b"{}")
-                link = body.get("link")
+                links = body.get("links")
+                if links is None:
+                    links = [body.get("link")]
+                links = [x for x in links if x]
                 on = bool(body.get("reviewed", True))
-                if not cls.pkg_dir or not link:
+                if not cls.pkg_dir or not links:
                     return self._send_json({"error": "no package/link"}, 400)
                 if not _cad_mode(cls.pkg_dir):
                     return self._send_json(
@@ -7063,7 +7067,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                         {"error": "joints.yaml not found"}, 400)
                 with open(yml, encoding="utf-8") as f:
                     txt = f.read()
-                link = package_names(txt, cls.pkg_dir).link_keys.get(link, link)
+                keys = package_names(txt, cls.pkg_dir).link_keys
+                links = list(dict.fromkeys(keys.get(x, x) for x in links))
                 if on:
                     from sw2robot.exporter.state import GraphState
 
@@ -7073,25 +7078,32 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                     # sub-assembly's included), the ones the panel reads
                     # the mark back for
                     parts = _link_components(gs, _yaml_config(txt))
-                    if link not in ({c.link_name for c in parts}
-                                    | {c.name for c in parts}):
+                    known = ({c.link_name for c in parts}
+                             | {c.name for c in parts})
+                    unknown = [x for x in links if x not in known]
+                    if unknown:
                         # only a part's SolidWorks mass is judged
                         # (_default_mass_links): a mirror_limbs copy takes
                         # its source's mass, and a port has none
                         return self._send_json(
-                            {"error": f"'{link}' is not a part of the "
-                                      f"assembly (a generated link, a port "
-                                      f"or a frame), so it has no "
-                                      f"SolidWorks mass to review"}, 400)
+                            {"error": f"not a part of the assembly (a "
+                                      f"generated link, a port or a "
+                                      f"frame), so no SolidWorks mass to "
+                                      f"review: "
+                                      f"{', '.join(repr(x) for x in unknown)}"},
+                            400)
                 doc = _parse_doc(txt)
                 reviewed = doc.update_list("mass_reviewed",
-                                           add=[link] if on else (),
-                                           remove=[link])
+                                           add=links if on else (),
+                                           remove=links)
                 txt = doc.text
                 _commit_yaml(cls.pkg_dir, yml, txt,
-                             f"review mass of {link[:30]}", cls.urdf_rel)
-                print(f"[sw2robot.web] set_mass_reviewed: {link} on={on}")
-                return self._send_json({"link": link, "reviewed": on,
+                             f"review mass of {links[0][:30]}"
+                             + (f" +{len(links) - 1}" if len(links) > 1
+                                else ""), cls.urdf_rel)
+                print(f"[sw2robot.web] set_mass_reviewed: {links} on={on}")
+                return self._send_json({"link": links[0], "links": links,
+                                        "reviewed": on,
                                         "mass_reviewed": reviewed})
             if parsed.path == "/api/set_joint_reviewed":
                 # acknowledge that one of the classifier's guesses has been

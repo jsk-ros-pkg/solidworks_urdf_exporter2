@@ -207,6 +207,22 @@ def test_set_mass_reviewed_clears_flag_without_changing_mass(server):
     assert _get_json(base, "/api/components")["default_mass_links"] == ["guess"]
 
 
+def test_set_mass_reviewed_list_is_one_undo_step(server):
+    """The panel's "acknowledge all flagged" sends every link at once: one
+    edit, so a single undo takes the whole acknowledgement back."""
+    base, pkg = server
+    yml = pkg / "demo.joints.yaml"
+    before = yml.read_bytes()
+    steps = len(_get_json(base, "/api/history")["undo"])
+    code, r = _post(base, "/api/set_mass_reviewed",
+                    {"links": ["guess", "base_link"], "reviewed": True})
+    assert code == 200, r
+    assert sorted(_yaml(pkg)["mass_reviewed"]) == ["base", "guess"]
+    assert len(_get_json(base, "/api/history")["undo"]) == steps + 1
+    assert _post(base, "/api/undo", {})[0] == 200
+    assert yml.read_bytes() == before
+
+
 # --------------------------------------------------------------- /api/set_mass_only
 
 def test_set_mass_only_toggles_on_fixed_child(server):
