@@ -7,6 +7,7 @@ win: the edge becomes prismatic/revolute with the CAD axis + travel limits, and
 the global solve must NOT lock it back to fixed.
 """
 import numpy as np
+import pytest
 
 from sw2robot.exporter.model import build_model, classify_edge_auto
 from sw2robot.exporter.state import (
@@ -92,7 +93,10 @@ def test_limit_joint_axis_flips_for_the_other_side():
     np.testing.assert_allclose([round(x) for x in j.axis], [0, -1, 0])
 
 
-def test_revolute_limit_joint_pivots_on_concentric_axis():
+@pytest.mark.parametrize("mate_state", [
+    "unlocked", "locked-first", "all-locked-configured", "cad-locked",
+])
+def test_revolute_limit_joint_pivots_on_concentric_axis(mate_state):
     # a LimitAngle mate stores its plane point, which is NOT on the rotation
     # axis; the hinge is the concentric mate.  build_model must pivot the
     # revolute on the concentric axis line, not the (offset) angle point.
@@ -101,19 +105,36 @@ def test_revolute_limit_joint_pivots_on_concentric_axis():
     conc = MateGeo(type="CONCENTRIC", etypes=[4, 4],
                    points=[[0.05, 0.0, 0.0], [0.05, 0.0, 0.02]],
                    dirs=[[0, 0, 1], [0, 0, 1]], radii=[None, None])
-    edge = MateEdge(a="base", b="door", types=["CONCENTRIC"],
-                    axis_point=None, axis_dir=None, mates=[conc])
+    mates = [conc]
+    if mate_state == "locked-first":
+        # an offset pin with Lock rotation listed before the hinge
+        mates.insert(0, conc.model_copy(update={
+            "lock_rotation": True,
+            "points": [[0.15, 0, 0], [0.15, 0, 0.02]],
+        }))
+    elif mate_state in ("all-locked-configured", "cad-locked"):
+        conc.lock_rotation = True
+    edge = MateEdge(a="base", b="door", types=["CONCENTRIC"] * len(mates),
+                    axis_point=None, axis_dir=None, mates=mates)
     lj = LimitJoint(a="door", b="base", type="revolute",
                     axis_point=[0.3, 0.4, 0.1],   # bogus off-axis angle point
                     axis_dir=[0, 0, 1], lower=-0.5, upper=0.5)
     g = GraphState(robot_name="t", source_assembly="t.SLDASM",
                    components=[base, door], edges=[edge], ground=["base"],
                    limit_joints=[lj])
-    model = build_model(g)
+    config = None
+    if mate_state == "all-locked-configured":
+        config = {"base": "base", "joints": [
+            {"parent": "base", "child": "door", "type": "revolute"},
+        ]}
+    model = build_model(g, config=config)
     j = next(jj for jj in model.joints if jj.child == "door")
     assert j.jtype == "revolute"
     # the axis line goes through the concentric point (x=0.05, y=0), NOT (0.3,0.4)
     np.testing.assert_allclose(j.sw_axis_point[:2], [0.05, 0.0], atol=1e-6)
+    np.testing.assert_allclose(j.sw_axis_dir, [0, 0, 1])
+    assert (j.lower, j.upper) == (-0.5, 0.5)
+    assert not j.axis_for_config
 
 
 def test_without_limit_joint_the_distance_mate_fixes_it():
@@ -122,6 +143,31 @@ def test_without_limit_joint_the_distance_mate_fixes_it():
     model = build_model(_graph(None))
     j = next(j for j in model.joints if j.child == "slider")
     assert j.jtype == "fixed"
+
+
+@pytest.mark.parametrize("jtype", ["revolute", "prismatic"])
+@pytest.mark.parametrize("cached_axis", [True, False],
+                         ids=["cached", "geometry-only"])
+def test_configured_movable_joint_keeps_locked_concentric_axis(jtype,
+                                                               cached_axis):
+    graph = _graph(None)
+    point = [0.05, 0, 0]
+    axis = [0, 1, 0]
+    graph.edges = [MateEdge(
+        a="base", b="slider", types=["CONCENTRIC"],
+        axis_point=point if cached_axis else None,
+        axis_dir=axis if cached_axis else None,
+        mates=[MateGeo(type="CONCENTRIC", etypes=[4, 4],
+                       points=[point, [0.05, 0.02, 0]], dirs=[axis, axis],
+                       radii=[0.01, 0.01], lock_rotation=True)],
+    )]
+    config = {"base": "base", "joints": [
+        {"parent": "base", "child": "slider", "type": jtype},
+    ]}
+    joint, = build_model(graph, config=config).joints
+    assert joint.jtype == jtype
+    np.testing.assert_allclose(joint.sw_axis_dir, axis)
+    np.testing.assert_allclose(joint.sw_axis_point, point)
 
 
 def _sub_slider_graph():

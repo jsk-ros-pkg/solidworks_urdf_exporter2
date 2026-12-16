@@ -555,11 +555,17 @@ def _edge_is_weak(jt_ax_note, types):
 
 
 def _concentric_axis_of(rec):
-    """(point, unit dir) of an edge's concentric/cylinder axis, or None."""
+    """(point, unit dir) of an edge's concentric/cylinder axis, or None.
+
+    A concentric mate with Lock rotation gives the axis only when no other
+    concentric or hinge mate of the edge does: a locked mate is often a
+    second, offset pin, and a limit-angle joint must turn on the hinge.
+    """
     try:
         recs = _dedup_geo(rec.get("mates") or [])
     except Exception:
         return None
+    locked = None
     for m in recs:
         if m.get("type") in ("CONCENTRIC", "HINGE"):
             pts, dirs = m.get("points") or [], m.get("dirs") or []
@@ -567,8 +573,12 @@ def _concentric_axis_of(rec):
                 d = np.asarray(dirs[0], float)
                 n = float(np.linalg.norm(d))
                 if n > 1e-9:
-                    return np.asarray(pts[0], float), d / n
-    return None
+                    axis = np.asarray(pts[0], float), d / n
+                    if m.get("lock_rotation"):
+                        locked = locked or axis
+                        continue
+                    return axis
+    return locked
 
 
 # ---------------------------------------------------------------------------
@@ -724,9 +734,17 @@ class MateRelation:
 
     @property
     def mate_axis(self):
-        """The record's concentric axis, else :attr:`free_axis`."""
+        """The record's concentric axis, else :attr:`free_axis`, else the
+        line of a concentric mate with Lock rotation (which leaves no turn
+        free, but is still where a configured joint turns)."""
         axis = self.rec.get("axis")
-        return axis if axis is not None else self.free_axis
+        if axis is not None:
+            return axis
+        axis = self.free_axis
+        if axis is None and any(_as_dict(m).get("lock_rotation")
+                                for m in self.rec.get("mates") or ()):
+            axis = self.concentric_axis
+        return axis
 
     @property
     def declared_axis(self):
