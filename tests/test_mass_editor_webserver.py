@@ -210,9 +210,10 @@ def test_set_mass_reviewed_clears_flag_without_changing_mass(server):
 def test_set_mass_reviewed_list_is_one_undo_step(server):
     """The panel's "acknowledge all flagged" sends every link at once: one
     edit, so a single undo takes the whole acknowledgement back."""
+    # text, not bytes: the editor writes LF, the fixture the platform newline
     base, pkg = server
     yml = pkg / "demo.joints.yaml"
-    before = yml.read_bytes()
+    before = yml.read_text(encoding="utf-8")
     steps = len(_get_json(base, "/api/history")["undo"])
     code, r = _post(base, "/api/set_mass_reviewed",
                     {"links": ["guess", "base_link"], "reviewed": True})
@@ -220,7 +221,7 @@ def test_set_mass_reviewed_list_is_one_undo_step(server):
     assert sorted(_yaml(pkg)["mass_reviewed"]) == ["base", "guess"]
     assert len(_get_json(base, "/api/history")["undo"]) == steps + 1
     assert _post(base, "/api/undo", {})[0] == 200
-    assert yml.read_bytes() == before
+    assert yml.read_text(encoding="utf-8") == before
 
 
 # --------------------------------------------------------------- /api/set_mass_only
@@ -254,11 +255,11 @@ def test_excluding_the_base_part_is_refused(server):
     refused with the build's reason (a 4xx the panel shows), not a 500."""
     base, pkg = server
     yml = pkg / "demo.joints.yaml"
-    before = yml.read_bytes()
+    before = yml.read_text(encoding="utf-8")
     code, r = _post(base, "/api/set_exclude", {"name": "base", "on": True})
     assert code == 409, r
     assert "base 'base' names a part this build excludes" in r["error"]
-    assert yml.read_bytes() == before
+    assert yml.read_text(encoding="utf-8") == before
 
 
 # --------------------------------------------------------------- export gate
