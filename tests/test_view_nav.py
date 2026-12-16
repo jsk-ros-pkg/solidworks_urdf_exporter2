@@ -130,7 +130,7 @@ def test_menu_lists_every_view():
     buttons = {a["data-v"] for t, a, p in elems
                if t == "button" and "views" in p and "data-v" in a}
     assert set(items) - {"normal"} == set(_views())
-    assert not buttons
+    assert buttons == {"iso"}
 
 
 def test_gizmo_element_present():

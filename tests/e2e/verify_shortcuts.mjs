@@ -217,7 +217,7 @@ const layout = await readLayout();
 check('gizmo sits at the top right of the viewer clear of the toolbar',
       layout.top >= 0 && layout.top <= 16 && layout.right >= 0 && layout.right <= 16
       && layout.toolbarGap >= 0, JSON.stringify(layout));
-check('toolbar has no orientation buttons', layout.viewButtons === 0);
+check('toolbar has only one orientation button', layout.viewButtons === 1);
 await page.evaluate(() => document.activeElement?.blur?.());
 await openViewMenu();
 check('Space over the viewer opens the view menu', await menuVisible());
@@ -257,14 +257,40 @@ await page.mouse.move(x, y);
 await page.mouse.down({ button: 'right' });
 await page.mouse.move(x + 40, y + 20, { steps: 4 });
 await page.mouse.up({ button: 'right' });
+const afterPan = await pose();
+const offset = p => p.slice(0, 3).map((v, i) => v - p[i + 3]);
+const direction = p => {
+  const delta = offset(p);
+  return delta.map(v => v / Math.hypot(...delta));
+};
 check('right-drag pans without opening the view menu',
-      far(beforePan, await pose()) && !(await menuVisible()));
+      far(beforePan.slice(3), afterPan.slice(3)) && !far(offset(beforePan), offset(afterPan))
+      && !(await menuVisible()), JSON.stringify({ beforePan, afterPan }));
 
 const iso = await pickMenuView('iso');
 const isoOffset = iso.pose.slice(0, 3).map((v, i) => v - iso.pose[i + 3]);
 const diagonal = Math.hypot(...isoOffset) / Math.sqrt(3);
 check('right-click menu restores the isometric direction',
       iso.clicked && diagonal > 0 && !far(isoOffset, [diagonal, diagonal, -diagonal]));
+
+const isoSelector = '#views button[data-v="iso"]';
+const hasIso = !!await page.$(isoSelector);
+check('Iso is available directly in the toolbar', hasIso);
+if (hasIso) {
+  // Orbit over empty canvas. Dispatch a second activation while the mouse
+  // is captured so the click cannot end the original gesture.
+  await page.mouse.move(x, y / 2);
+  await page.mouse.down();
+  await page.mouse.move(x + 65, y / 2 + 25, { steps: 5 });
+  const orbit = await pose();
+  await page.$eval(isoSelector, el => el.click());
+  const during = await pose();
+  await page.mouse.up();
+  check('Iso does not interrupt an active orbit', far(iso.pose, orbit) && !far(orbit, during));
+  const direct = await clickPose(isoSelector);
+  check('toolbar Iso matches the isometric menu direction after release',
+        direct.clicked && !far(offset(direct.pose), isoOffset), JSON.stringify(offset(direct.pose)));
+}
 
 const inputFocused = await page.evaluate(() => {
   const input = document.createElement('input');
@@ -275,7 +301,8 @@ const inputFocused = await page.evaluate(() => {
 });
 await openViewMenu();
 check('Space in a focused input leaves the view menu closed',
-      inputFocused && !(await menuVisible()));
+      inputFocused && !(await menuVisible()) &&
+      await page.$eval('#shortcut-test-input', el => el.value === ' '));
 await page.$eval('#shortcut-test-input', el => el.remove());
 // Clear any unexpected open menu so the axis checks can still run.
 if (await menuVisible()) { await page.keyboard.press('Escape'); }
@@ -302,6 +329,12 @@ for (const key of ['Enter', 'Space']) {
 }
 
 await page.setViewport({ width: 950, height: 360 });
+if (hasIso) {
+  const compactIso = await clickPose(isoSelector);
+  check('Iso stays reachable after narrowing the window',
+        compactIso.clicked && !far(direction(compactIso.pose), direction(iso.pose)),
+        JSON.stringify(compactIso));
+}
 await page.click('#massheat');
 await page.waitForSelector('#heatlegend', { visible: true });
 const compactLayout = await readLayout();
