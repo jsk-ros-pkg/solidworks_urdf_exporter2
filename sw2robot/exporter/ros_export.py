@@ -350,6 +350,88 @@ def move_gz_sensor(entry, link, offset, collisions=None):
     return moved
 
 
+def _fixed_parents(root):
+    """``{fixed child: (parent, 4x4 child pose in the parent)}`` for the
+    URDF's fixed joints, read before a fold drops them."""
+    up = {}
+    for joint in root.findall("joint"):
+        if joint.get("type") == "fixed":
+            up[joint.find("child").get("link")] = (
+                joint.find("parent").get("link"),
+                urdf_origin_matrix(joint.find("origin")))
+    return up
+
+
+def _folded_into(name, up, kept):
+    """The link ``name`` is part of once its fixed links are folded.
+
+    Parameters
+    ----------
+    name : str
+        A link of the URDF before the fold.
+    up : dict
+        :func:`_fixed_parents` of the URDF before the fold.
+    kept : collection of str
+        The link names left after the fold.
+
+    Returns
+    -------
+    tuple of (str, numpy.ndarray)
+        The surviving link and the 4x4 pose of ``name`` in its frame.
+    """
+    # a link is folded into its fixed parent, up to the one left
+    target, offset = name, np.eye(4)
+    while target not in kept:
+        target, step = up[target]
+        offset = step @ offset
+    return target, offset
+
+
+def fold_loop_closures(closures, links, up, kept):
+    """The loop-closure config with each end on the link it is folded into.
+
+    Merging fixed links (the editor's merge fixed links, or the
+    ``mass_only:`` fold) drops links a closure end may name; the relay
+    (``loop_closure_relay.py``) has to find both ends in the URDF.  A
+    closure's ``point`` and ``axis`` are in the root link's frame, which no
+    fold moves, so only the link names change.
+
+    Parameters
+    ----------
+    closures : dict
+        ``{closures, dependent, independent}`` as build() writes it.
+    links : collection of str
+        The link names before the fold.
+    up : dict
+        :func:`_fixed_parents` of the URDF before the fold.
+    kept : collection of str
+        The link names left after the fold.
+
+    Returns
+    -------
+    dict
+        The config with ``link_a`` / ``link_b`` naming surviving links.
+
+    Raises
+    ------
+    ValueError
+        When a closure end names a link the URDF does not have.
+    """
+    out = []
+    for i, closure in enumerate(closures.get("closures") or []):
+        moved = dict(closure)
+        for end in ("link_a", "link_b"):
+            name = str(closure.get(end))
+            if name not in links:
+                raise ValueError(
+                    f"loop_closures: closure {i} has {end} {name!r}, which "
+                    "the URDF does not have; the relay cannot close the loop "
+                    "on it")
+            moved[end] = _folded_into(name, up, kept)[0]
+        out.append(moved)
+    return dict(closures, closures=out)
+
+
 def fold_gz_sensors(root, entries, fold):
     """Fold the URDF's fixed links, moving the sensors on the links folded
     away onto the links they become part of.
@@ -388,13 +470,7 @@ def fold_gz_sensors(root, entries, fold):
     from .geometry import set_urdf_origin
 
     links = {el.get("name"): el for el in root.findall("link")}
-    # {fixed child: (parent, 4x4 child pose in the parent)} before the fold
-    up = {}
-    for joint in root.findall("joint"):
-        if joint.get("type") == "fixed":
-            up[joint.find("child").get("link")] = (
-                joint.find("parent").get("link"),
-                urdf_origin_matrix(joint.find("origin")))
+    up = _fixed_parents(root)
     own = {name: link.findall("collision") for name, link in links.items()}
     fold()
     kept = {el.get("name"): el for el in root.findall("link")}
@@ -404,11 +480,7 @@ def fold_gz_sensors(root, entries, fold):
         if name not in links:
             out.append(entry)       # _gz_sensor_elements names the mistake
             continue
-        # a link is folded into its fixed parent, up to the one left
-        target, offset = name, np.eye(4)
-        while target not in kept:
-            target, step = up[target]
-            offset = step @ offset
+        target, offset = _folded_into(name, up, kept)
         collisions = None
         mine = own[name]
         shared = ([id(c) for c in kept[target].findall("collision")]
@@ -2410,6 +2482,8 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
             # fold ONLY the mass-only links, leaving the rest of the fixed
             # tree intact
             merge_fixed_links(root, only=mass_only)
+    links_before = {el.get("name") for el in root.findall("link")}
+    fixed_before = _fixed_parents(root)
     if gz_sensors:
         # a sensor on a folded link moves onto the link it becomes part of
         gazebo_sensors = fold_gz_sensors(root, gazebo_sensors, _fold)
@@ -2417,6 +2491,12 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
         gz_placements = gz_sensor_placements(gazebo_sensors)
     else:
         _fold()
+    if loop_closures and ros_version == 2:
+        # a closure end on a folded link moves onto the link it becomes part
+        # of, which the shipped relay finds in the URDF
+        loop_closures = fold_loop_closures(
+            loop_closures, links_before, fixed_before,
+            {el.get("name") for el in root.findall("link")})
     # load each source mesh ONCE and reuse it (size measurement + visual .dae +
     # collision .stl all share one load); disk-cache converted bytes + the size
     # measurement so a re-export of an unchanged model touches no trimesh at all

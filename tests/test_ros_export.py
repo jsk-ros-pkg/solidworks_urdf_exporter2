@@ -806,12 +806,28 @@ _CLOSURES = {
 }
 
 
+def _add_closure_links(pkg_dir, robot, parent="base_link"):
+    """Hang the links ``_CLOSURES`` names (``c``, ``d``) off ``parent``."""
+    path = os.path.join(pkg_dir, "urdf", f"{robot}.urdf")
+    with open(path, encoding="utf-8") as f:
+        urdf = f.read()
+    extra = "".join(
+        f'  <link name="{child}"/>\n'
+        f'  <joint name="{up}__{child}" type="continuous">'
+        f'<parent link="{up}"/><child link="{child}"/>'
+        '<axis xyz="0 0 1"/></joint>\n'
+        for up, child in ((parent, "c"), ("c", "d")))
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(urdf.replace("</robot>", extra + "</robot>"))
+
+
 def test_ros2_loop_closures_ship_ik_relay_and_config(tmp_path):
     # a detected closed loop ships the skrobot IK relay + closure config + a
     # launch wired GUI -> relay -> robot_state_publisher so the loop tracks
     from sw2robot.exporter.ros_export import build_ros_description
 
     pkg_dir = _make_pkg(tmp_path, robot="fb")
+    _add_closure_links(pkg_dir, "fb")
     files = dict(build_ros_description(pkg_dir, "fb", ros_version=2,
                                        loop_closures=_CLOSURES))
     arcs = set(files)
@@ -848,6 +864,7 @@ def test_ros2_loop_closures_autoload_from_sidecar(tmp_path):
     from sw2robot.exporter.ros_export import build_ros_description
 
     pkg_dir = _make_pkg(tmp_path, robot="sc")
+    _add_closure_links(pkg_dir, "sc")
     import yaml
     (tmp_path / "loop_closures.yaml").write_text(
         yaml.safe_dump(_CLOSURES), encoding="utf-8")
@@ -1646,6 +1663,8 @@ def test_ros2_generated_files_load_on_any_locale(tmp_path, loop_closures):
             '<link name="base_link">',
             f'<!-- CAD instance {name} --><link name="{name}">'),
         encoding="utf-8")
+    if loop_closures:
+        _add_closure_links(pkg_dir, "lc", parent=name)
     files = dict(build_ros_description(pkg_dir, "lc", ros_version=2,
                                        loop_closures=loop_closures))
 
