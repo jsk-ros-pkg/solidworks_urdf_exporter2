@@ -588,6 +588,17 @@ export function makeSession({ browser, editor, workDir }) {
     });
     page.on('request', r => { S.reqs.set(r, Date.now()); S.lastReqAt = Date.now(); });
     const fin = r => { S.reqs.delete(r); S.lastReqAt = Date.now(); };
+    // A new document in the main frame ends every request of the one it
+    // replaces, but Chrome does not always report that end: a fetch the old
+    // page sent while the navigation was under way can get neither a
+    // finished nor a failed event, and would stay "in flight" for good
+    // (seen with the collision model poll on a reload).  Forget them here.
+    page.on('framenavigated', f => {
+      if (f !== page.mainFrame()) { return; }
+      for (const r of S.reqs.keys()) {
+        if (!(r.isNavigationRequest() && r.frame() === f)) { S.reqs.delete(r); }
+      }
+    });
     page.on('requestfinished', fin);
     page.on('requestfailed', r => {
       fin(r);
@@ -627,7 +638,6 @@ export function makeSession({ browser, editor, workDir }) {
   };
 
   S.load = async () => {
-    S.reqs.clear();             // a navigation ends the old document's requests
     await S.page.goto(`${editor.url}/?lang=${LANG}`,
       { waitUntil: 'domcontentloaded', timeout: SETTLE_TIMEOUT_MS });
     try {
@@ -637,7 +647,12 @@ export function makeSession({ browser, editor, workDir }) {
       throw new Finding('settle', 'settle:load',
         `the page showed no robot ${SETTLE_TIMEOUT_MS / 1000}s after a load`);
     }
-    await S.settle();
+    // a load that never settles is its own finding, not the next action's
+    if (!await S.settle()) {
+      throw new Finding('settle', 'settle:load',
+        `the UI did not settle within ${SETTLE_TIMEOUT_MS / 1000}s after a load`
+        + ` (${S.lastSettleWhy})`);
+    }
   };
 
   // idle = no request in flight for SETTLE_QUIET_MS, no viewer load running,
@@ -1077,6 +1092,12 @@ export async function runSequence({ browser, example, workRoot, oracle, outDir, 
       try {
         res = await performAction(S, a);
       } catch (e) {
+        // a reload that never settles is a finding, not an action that missed
+        if (e instanceof Finding) {
+          executed.push(a);
+          logLines.push(`${String(i).padStart(3)}    ${describeAction(a)}`);
+          throw e;
+        }
         res = { applied: false, note: `perform: ${String(e.message).split('\n')[0]}` };
       }
       executed.push(a);
