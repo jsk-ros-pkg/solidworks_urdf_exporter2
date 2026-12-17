@@ -735,12 +735,65 @@ def test_excluded_matches_component_or_link_name():
     # the editor's Delete may send the raw component name OR the sanitised link
     # name; both must match (they differ by '.'/'/'/'-' vs '_').  Real vial case.
     from sw2robot.exporter.model import _excluded
+    from sw2robot.exporter.name_index import ExcludeList
     comp = "vial_phi30_all.SLDPRT-2/vial_phi30-1"
     link = "vial_phi30_all_SLDPRT_2__vial_phi30_1"
-    assert _excluded(comp, link, [link.lower()])      # link-name form
-    assert _excluded(comp, link, [comp.lower()])      # component-name form
-    assert not _excluded(comp, link, ["unrelated"])
-    assert not _excluded(comp, link, ["vial_phi30_all_sldprt_1__vial_phi30_1"])
+    full = {comp.lower(), link.lower()}
+
+    def excl(*entries):
+        return ExcludeList.of(entries, full)
+
+    assert _excluded(comp, link, excl(link))          # link-name form
+    assert _excluded(comp, link, excl(comp))          # component-name form
+    assert not _excluded(comp, link, excl("unrelated"))
+    assert not _excluded(comp, link,
+                         excl("vial_phi30_all_sldprt_1__vial_phi30_1"))
+
+
+def _numbered_graph():
+    """Parts Foo-1 and Foo-10 ... Foo-12 on a plate, and two copies of a
+    sub-assembly, Asm-1 and Asm-10, each holding Foo-1 and Foo-10."""
+    sub = SubGraph(components=[_comp("Foo-1", "Foo_1"),
+                               _comp("Foo-10", "Foo_10")],
+                   ground=["Foo-1"])
+    top = [_comp("plate-1", "plate_1")]
+    top += [_comp(f"Foo-{i}", f"Foo_{i}") for i in (1, 10, 11, 12)]
+    top += [_comp(n, n.replace("-", "_"), sub=True,
+                  path="X:/fake/asm.SLDASM") for n in ("Asm-1", "Asm-10")]
+    return GraphState(robot_name="t", source_assembly="t.SLDASM",
+                      components=top, ground=["plate-1"],
+                      subassemblies={"X:/fake/asm.SLDASM": sub})
+
+
+def _kept(exclude):
+    comps, _, _ = from_graph(_numbered_graph(), exclude=exclude,
+                             expand=["Asm"])
+    return {c.name for c in comps}
+
+
+ALL_NUMBERED = {"plate-1", "Foo-1", "Foo-10", "Foo-11", "Foo-12",
+                "Asm-1/Foo-1", "Asm-1/Foo-10", "Asm-10/Foo-1",
+                "Asm-10/Foo-10"}
+
+
+@pytest.mark.parametrize("entry, gone", [
+    # the full name of an instance (what the editor's Delete writes) is
+    # that instance only, never one whose name merely contains it
+    ("Foo-1", {"Foo-1"}),
+    ("foo-1", {"Foo-1"}),
+    ("Foo_1", {"Foo-1"}),
+    ("Asm-1/Foo-1", {"Asm-1/Foo-1"}),
+    ("Asm_1__Foo_1", {"Asm-1/Foo-1"}),
+    # a sub-assembly instance takes what lies inside it, not Asm-10's
+    ("Asm-1", {"Asm-1/Foo-1", "Asm-1/Foo-10"}),
+    ("Asm_1", {"Asm-1/Foo-1", "Asm-1/Foo-10"}),
+    # any other entry keeps matching part of a name
+    ("Foo", ALL_NUMBERED - {"plate-1"}),
+    ("/Foo-1", {"Asm-1/Foo-1", "Asm-1/Foo-10", "Asm-10/Foo-1",
+                "Asm-10/Foo-10"}),
+])
+def test_exclude_names_an_instance_exactly_else_part_of_a_name(entry, gone):
+    assert _kept([entry]) == ALL_NUMBERED - gone
 
 
 def test_snap_not_fooled_by_multi_mate_single_instance():

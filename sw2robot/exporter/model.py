@@ -73,14 +73,15 @@ from .mate_relation import classify_edge_geo as classify_edge_geo
 from .mate_relation import mate_motion_basis as mate_motion_basis
 from .mate_relation import strict_min_radius as strict_min_radius
 from .name_index import (
+    ExcludeList,
     NameIndex,
     below,
     cad_part_names,
     expanded_link_name,
     instance_link,
+    instance_names,
     names_cad_part,
     names_expanded,
-    rule_matches,
     shared_instance_depth,
     unique_link,
     within,
@@ -2038,8 +2039,12 @@ def extract_components(doc, exclude=None, progress=None,
     parts that HAVE a coordinate system, so every part without one -- almost all
     of them -- is re-walked in each document and each referenced configuration
     it appears in."""
-    exclude = [e.lower() for e in (exclude or [])]
     raw = list(safe_call(doc, "GetComponents", True) or [])
+    # an entry naming a top-level instance exactly is that instance only
+    exclude = ExcludeList.of(exclude, {
+        str(n).lower() for n in (
+            safe_prop(as_iface(c, "IComponent2"), "Name2")
+            for c in (raw if exclude else ())) if n})
     comps = []
     used = set()
     n_skipped = 0
@@ -2105,7 +2110,7 @@ def extract_components(doc, exclude=None, progress=None,
             print(f"      skip component: name={name!r} "
                   f"suppression={state} (0=suppressed)")
             continue
-        if rule_matches("exclude", exclude, name):
+        if exclude.names(name):
             n_excluded += 1
             continue
         path = safe_prop(ct, "GetPathName")
@@ -7286,10 +7291,10 @@ def _excluded(name, link_name, exclude):
     -- the raw component name (``vial_phi30_all.SLDPRT-2/vial_phi30-1``) or the
     link name (``vial_phi30_all_SLDPRT_2__vial_phi30_1``) -- and the two differ
     by '.'/'/'/'-' vs '_', so matching only the component name silently missed
-    links whose Delete fell back to the link name."""
-    return (rule_matches("exclude", exclude, name or "")
-            or (bool(link_name)
-                and rule_matches("exclude", exclude, link_name)))
+    links whose Delete fell back to the link name.  ``exclude`` is an
+    :class:`~.name_index.ExcludeList`: an entry that is the full name of an
+    instance names that instance only (and what lies inside it)."""
+    return exclude.names(name, link_name)
 
 
 def frame_link_component(name, link_name, world):
@@ -8282,7 +8287,7 @@ def from_graph(graph, exclude=None, expand=None, no_expand=None,
     automatic) carries a limit from an excluded part only onto a joint it
     fits.  ``excluded_out``, a list, receives the instance path of every
     component ``exclude`` removed."""
-    exclude = [e.lower() for e in (exclude or [])]
+    exclude = ExcludeList.of(exclude, instance_names(graph))
     if excluded_out is None:
         excluded_out = []
     included = []
