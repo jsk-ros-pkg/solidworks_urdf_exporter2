@@ -40,6 +40,7 @@ from .instance_tree import (
     instances_subassembly,
     level_anchors,
 )
+from .jointcfg import CALIBRATION_RANGE, SAFETY_RANGE, turned_range
 from .jointcfg import ConfigError as _ConfigError
 from .jointref import JointIdentity, pair_key
 from .mass_model import (
@@ -5541,6 +5542,7 @@ def _config_tree(comps, adjacency, base, directed, chain, say=print,
         parent_of[child] = parent
         lo = d.get("lower"); up = d.get("upper")
         mimic = d.get("mimic")
+        safety, calibration = d.get("safety"), d.get("calibration")
         # turned around with the axis kept, the same motion is at -q: the
         # row's values are converted as the editor's make-root converts
         # them in the file (JointsDoc.reverse_sense; the followers' mimic
@@ -5551,6 +5553,8 @@ def _config_tree(comps, adjacency, base, directed, chain, say=print,
             lo, up = (None if up is None else -up,
                       None if lo is None else -lo)
             mimic = _negated_mimic(mimic, follower=False)
+            safety = turned_range(safety, SAFETY_RANGE)
+            calibration = turned_range(calibration, CALIBRATION_RANGE)
         limit_source = ("joint config" if lo is not None or up is not None
                         else None)
         # a limit carried here from an excluded part is checked against this
@@ -5600,8 +5604,8 @@ def _config_tree(comps, adjacency, base, directed, chain, say=print,
             "mimic": mimic,
             "sense_reversed": sense_reversed,
             "effort": d.get("effort"), "velocity": d.get("velocity"),
-            "dynamics": d.get("dynamics"), "safety": d.get("safety"),
-            "calibration": d.get("calibration")}
+            "dynamics": d.get("dynamics"), "safety": safety,
+            "calibration": calibration}
     # Mirror / sibling fallback: a joint whose child got no axis (a SolidWorks
     # mirror-feature copy, or a wheel mated only by coincident planes) inherits
     # its mated twin's axis.  The config already supplies the joint TYPE here, so

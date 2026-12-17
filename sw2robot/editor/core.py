@@ -598,12 +598,22 @@ def set_joint_type(state: RobotCompilerState, joint: str, jtype: str) -> None:
 
 def reverse_direction(state: RobotCompilerState, joint: str) -> None:
     """Reverse the joint's rotation sense: flip the axis AND remap the limits to
-    ``[-upper, -lower]`` (negate+swap, so the range stays valid).  The physical
+    ``[-upper, -lower]`` (negate+swap, so the range stays valid), and the
+    overlay's soft limits and calibration edges the same way.  The physical
     motion range is preserved; the sign of the joint command is inverted."""
+    from sw2robot.exporter.jointcfg import CALIBRATION_RANGE, SAFETY_RANGE, turned_range
+
     _require_joint(state, joint)
     e = state.edit_for(joint)
     parsed = next((j for j in state.joints if j["name"] == joint), {})
     e.flip_axis = not e.flip_axis
+    for fields, pair in (
+            (("soft_lower_limit", "soft_upper_limit"), SAFETY_RANGE),
+            (("cal_falling", "cal_rising"), CALIBRATION_RANGE)):
+        turned = turned_range({k: getattr(e, f) for k, f in zip(pair, fields)},
+                              pair)
+        for k, f in zip(pair, fields):
+            setattr(e, f, turned.get(k))
     # only revolute/prismatic joints carry a travel range -- don't fabricate a
     # degenerate [0, 0] limit on a continuous/fixed joint that has none
     if state.effective_type(parsed) in ("revolute", "prismatic"):
