@@ -6779,7 +6779,13 @@ def _warn_unsolved_mates(comps, adjacency, pkg_dir=None):
     levers pinned one through each end), which looks the same.  With
     ``pkg_dir`` the outlier's own mesh decides: when the mate axis passes
     through the part in its saved pose (see :func:`_axis_meets_own_part`),
-    a feature of the part sits on the axis and the instance is not flagged."""
+    a feature of the part sits on the axis and the instance is not flagged.
+
+    Only a mate a component owns itself is judged.  A mate owned by a part
+    inside a sub-assembly instance measures that part, which sits anywhere
+    in the instance: the instance origin's distance to the axis says
+    nothing about whether the mate is solved, and moving the instance would
+    move every part in it."""
     pos = {c.name: c.world[:3, 3] for c in comps}
     by_name = {c.name: c for c in comps}
     meshes = {}
@@ -6797,7 +6803,7 @@ def _warn_unsolved_mates(comps, adjacency, pkg_dir=None):
                                                   g.get("dirs", []))):
                 radius = radii[i] if i < len(radii) else None
                 top = _top_level(owner) if owner else None
-                if top not in pos:
+                if top not in pos or owner != top:
                     continue
                 dvec = np.asarray(d, float)
                 if np.linalg.norm(dvec) < 1e-9:
