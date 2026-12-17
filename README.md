@@ -570,6 +570,11 @@ A key wins over another link's URDF name. A mesh several links share
 whole name no single link: the build warns and applies the entry nowhere.
 There is no partial-name matching, with two exceptions. The selectors
 `base:`, `exclude:`, `expand:` and `no_expand:` keep matching part of a name.
+A `base:` that names a part exactly picks that part, and an `exclude:` entry
+that is the full name of an instance (`Foo-1`, `Asm-1/Foo-1`, or its link
+name `Foo_1`) removes that instance and what lies inside it, never `Foo-10`;
+this is what the editor's Delete writes. `exclude: [Foo]` still removes every
+part whose name contains `Foo`.
 A port `parent:` that names no link but is part of a link's name still lands
 on the first such link for now, with a warning naming the key to write; this
 will stop working in a later release. A `gazebo_sensors:` `link:` is the URDF

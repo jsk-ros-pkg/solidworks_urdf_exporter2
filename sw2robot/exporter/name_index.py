@@ -28,8 +28,10 @@ Each config key matches by its own rule, listed in :data:`RULES`:
   instance path;
 - the SW2URDF hold list (the links of an embedded SW2URDF configuration):
   the full instance path, exactly, in any case;
-- ``exclude:``: a substring, in any case, of the component name or link
-  name;
+- ``exclude:``: :data:`INSTANCE_OR_SUBSTRING` (:class:`ExcludeList`): an
+  entry that is the full name of an instance of the assembly names that
+  instance and what lies inside it; any other entry a substring, in any
+  case, of the component name or link name;
 - ``joints:`` row ends: :data:`ROW_END`; ``base:``: :data:`BASE`;
 - ``force_fixed:`` and ``axis_joints:``: :data:`PAIR_END`;
 - the per-link sections and their references (``colors:``, ports, ...): a
@@ -73,6 +75,12 @@ PAIR_END = "pair end"
 LINK_KEY = "link key"
 # LINK_KEY, else a substring of a link or SolidWorks name, with a note
 LINK_KEY_OR_SUBSTRING = "link key, else substring"
+# an entry that is the full name of an instance of the assembly (its
+# instance path at any depth, or that path's link-name form, in any case)
+# names that instance and what lies inside it, never another instance whose
+# name merely contains it ("Foo-1" is not "Foo-10"); any other entry a
+# substring, in any case (ExcludeList)
+INSTANCE_OR_SUBSTRING = "instance, else substring"
 
 
 @dataclass(frozen=True)
@@ -85,8 +93,8 @@ class Rule:
         The names the reference is compared with.
     how : str
         :data:`EXACT`, :data:`EXACT_NOCASE`, :data:`SUBSTRING_NOCASE`,
-        :data:`ROW_END`, :data:`BASE`, :data:`PAIR_END`, :data:`LINK_KEY` or
-        :data:`LINK_KEY_OR_SUBSTRING`.
+        :data:`ROW_END`, :data:`BASE`, :data:`PAIR_END`, :data:`LINK_KEY`,
+        :data:`LINK_KEY_OR_SUBSTRING` or :data:`INSTANCE_OR_SUBSTRING`.
     """
 
     against: str
@@ -104,7 +112,7 @@ RULES = {
     "expand": Rule(INSTANCE_PATH, SUBSTRING_NOCASE),
     "no_expand": Rule(INSTANCE_PATH, SUBSTRING_NOCASE),
     "sw2urdf_hold": Rule(INSTANCE_PATH, EXACT_NOCASE),
-    "exclude": Rule(COMPONENT, SUBSTRING_NOCASE),
+    "exclude": Rule(COMPONENT, INSTANCE_OR_SUBSTRING),
     "joints": Rule(COMPONENT, ROW_END),
     "base": Rule(COMPONENT, BASE),
     "force_fixed": Rule(COMPONENT, PAIR_END),
@@ -283,19 +291,9 @@ def cad_part_names(graph):
     for sub in subs.values():
         for c in sub.components or []:
             names.update((c.name, getattr(c, "link_name", "") or ""))
-
-    # every path the build could expand, hidden ones too: a row may name
-    # a part the build keeps as a hidden anchor.  The link form falls back
-    # to Name2 where a record has no link name.
-    link_of = {}
     tree = InstanceTree(graph, descend_unflagged=True)
-    for node in tree:
-        own = getattr(node.record, "link_name", "") or node.name
-        if node.parent is None:
-            link_of[node] = own
-            continue
-        link_of[node] = expanded_link_name(link_of[node.parent], own)
-        names.update((node.path, link_of[node]))
+    for pair in _nested_instance_names(tree):
+        names.update(pair)
     names.update(tree.posed_worlds)
     names.update(getattr(graph, "hidden", None) or [])
     out = set()
@@ -303,6 +301,129 @@ def cad_part_names(graph):
         if n:
             out.update((str(n).lower(), _safe_name(n).lower()))
     return out
+
+
+def _nested_instance_names(tree):
+    """``(instance path, link name)`` of every instance below the top level.
+
+    Every path the build could expand, hidden ones too: a row may name a
+    part the build keeps as a hidden anchor.  The link form falls back to
+    Name2 where a record has no link name.
+
+    Parameters
+    ----------
+    tree : InstanceTree
+        Walked with ``descend_unflagged=True``.
+
+    Returns
+    -------
+    list of tuple of str
+    """
+    out = []
+    link_of = {}
+    for node in tree:
+        own = getattr(node.record, "link_name", "") or node.name
+        if node.parent is None:
+            link_of[node] = own
+            continue
+        link_of[node] = expanded_link_name(link_of[node.parent], own)
+        out.append((node.path, link_of[node]))
+    return out
+
+
+def instance_names(graph):
+    """Every full name of an instance of ``graph``, lower-cased: the
+    instance path of each part and sub-assembly instance at every depth, and
+    the link name an expanded build gives it.
+
+    Parameters
+    ----------
+    graph : GraphState
+        The extracted graph.
+
+    Returns
+    -------
+    set of str
+        What :class:`ExcludeList` takes as the full name of an instance.
+    """
+    names = set()
+    for c in graph.components or []:
+        names.update((c.name, getattr(c, "link_name", "") or ""))
+    for pair in _nested_instance_names(
+            InstanceTree(graph, descend_unflagged=True)):
+        names.update(pair)
+    names.update(getattr(graph, "hidden", None) or [])
+    return {str(n).lower() for n in names if n}
+
+
+@dataclass(frozen=True)
+class ExcludeList:
+    """The ``exclude:`` entries, read by :data:`INSTANCE_OR_SUBSTRING`.
+
+    An entry that is the full name of an instance (one of
+    :func:`instance_names`) names that instance and what lies inside it:
+    a component whose name is that path or lies below it, or whose link
+    name is that link name or an expanded part's link name under it.  The
+    editor's Delete writes such names, and ``Foo-1`` must not take
+    ``Foo-10`` with it.  Any other entry keeps the documented part-of-a-name
+    rule: a substring, in any case, of the component name or link name.
+
+    Attributes
+    ----------
+    whole : frozenset of str
+        Lower-cased entries that are the full name of an instance.
+    partial : tuple of str
+        Lower-cased entries matched as part of a name.
+    """
+
+    whole: frozenset = frozenset()
+    partial: tuple = ()
+
+    @classmethod
+    def of(cls, patterns, full_names):
+        """Sort ``patterns`` by whether ``full_names`` holds them.
+
+        Parameters
+        ----------
+        patterns : iterable of str
+            The config's ``exclude:`` entries (and ``--exclude``).
+        full_names : set of str
+            Lower-cased full names of the instances
+            (:func:`instance_names`).
+
+        Returns
+        -------
+        ExcludeList
+        """
+        low = [str(p).lower() for p in patterns or ()]
+        return cls(frozenset(p for p in low if p in full_names),
+                   tuple(p for p in low if p not in full_names))
+
+    def __bool__(self):
+        return bool(self.whole or self.partial)
+
+    def names(self, name, link_name=""):
+        """Whether an entry names the component ``name`` / ``link_name``.
+
+        Parameters
+        ----------
+        name : str
+            The component name (its instance path).
+        link_name : str, optional
+            Its link name.
+
+        Returns
+        -------
+        bool
+        """
+        low = str(name or "").lower()
+        link = str(link_name or "").lower()
+        for e in self.whole:
+            if within(low, e):
+                return True
+            if link and (link == e or link.startswith(e + "__")):
+                return True
+        return any(e in low or (link and e in link) for e in self.partial)
 
 
 def names_cad_part(ref, cad_names):
