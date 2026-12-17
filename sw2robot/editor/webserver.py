@@ -3222,6 +3222,11 @@ def _model_parts(pkg_dir, txt):
     return {c.name for c in parts} | {c.link_name for c in parts}
 
 
+class _MirrorPlaneMoved(ValueError):
+    """No plane of the new root frame is a mirrored limb's plane
+    (:func:`_keep_mirror_planes`)."""
+
+
 # /api/set_root_pose writes root_rpy / root_xyz with 6 significant digits, so
 # a quarter turn comes back as 1.5708, 3.7e-6 rad off: the same plane after a
 # root frame change is the same to this much
@@ -3231,8 +3236,11 @@ _ROOT_POSE_PLANE_ATOL = 1e-4
 def _keep_mirror_planes(graph_path, before, doc, instead="keep the base",
                         atol=1e-6):
     """Keep each ``mirror_limbs:`` limb reflected through the same plane
-    after a re-root (``/api/set_base``) or a root frame change
-    (``/api/set_root_pose``).
+    after a re-root (``/api/set_base``), a root frame change
+    (``/api/set_root_pose``), or an edit that changes the root as a side
+    effect: an SW2URDF mode (``/api/set_sw2urdf_mode``) roots the robot at
+    the add-in's root link in its authored frame, and without a ``base:``
+    an exclusion (``/api/set_exclude``) can move the root to another part.
 
     A limb is reflected through a plane of the base link's frame
     (``plane: xz | yz | xy``, :data:`sw2robot.exporter.limb_mirror.PLANES`).
@@ -3262,8 +3270,10 @@ def _keep_mirror_planes(graph_path, before, doc, instead="keep the base",
 
     Raises
     ------
-    ValueError
+    _MirrorPlaneMoved
         When no plane of the new base link is the limb's plane.
+    ValueError
+        When the joints.yaml before or after the edit does not build.
     """
     import io as _sio
 
@@ -3303,7 +3313,7 @@ def _keep_mirror_planes(graph_path, before, doc, instead="keep the base",
         same = [p for p in sorted(PLANES)
                 if np.allclose(reflection(new, p), want, atol=atol)]
         if not same:
-            raise ValueError(
+            raise _MirrorPlaneMoved(
                 f"mirror_limbs: the limb from '{spec.get('root')}' is "
                 f"reflected through the base link's {plane} plane, and no "
                 f"plane of the new base link '{ma.base_link}' is that "
@@ -6955,6 +6965,23 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                     "exclude", clear=bool(body.get("clear", False)),
                     add=names if body.get("on", True) else (),
                     remove=names, at="start")
+                # without a base: the root is the mate-graph hub, which an
+                # exclusion can move to another part, and a mirrored limb is
+                # reflected through a plane of the root frame
+                planes = []
+                if _cad_mode(cls.pkg_dir):
+                    try:
+                        planes = _keep_mirror_planes(
+                            os.path.join(cls.pkg_dir, "graph.json"),
+                            _yaml_config(txt), doc,
+                            instead="make a part the root first")
+                    except _MirrorPlaneMoved as e:
+                        return self._send_json(
+                            {"error": f"{e}; joints.yaml not changed"}, 409)
+                    except ValueError:
+                        # the edit does not build: the rebuild below
+                        # refuses it with the reason, as without a mirror
+                        planes = []
                 txt = doc.text
                 err = _commit_and_build(
                     cls.pkg_dir, yml, txt, commit_label,
@@ -6966,7 +6993,11 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 _invalidate_preview_parts()
                 print(f"[sw2robot.web] set_exclude: {names} "
                       f"on={body.get('on', True)} clear={body.get('clear')}")
-                return self._send_json({"excluded": excluded})
+                if planes:
+                    print("[sw2robot.web] set_exclude: mirror planes renamed "
+                          "for the new root: " + ", ".join(planes))
+                return self._send_json({"excluded": excluded,
+                                        "mirror_planes_renamed": planes})
             if parsed.path == "/api/set_sw2urdf_mode":
                 # How much of the classic add-in's embedded configuration to
                 # follow (joints.yaml `sw2urdf_config:`).  'sw2urdf_compat'
@@ -7002,6 +7033,23 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                     txt = f.read()
                 doc = _parse_doc(txt)
                 doc.set_section("sw2urdf_config", mode, at="start")
+                # the add-in's configuration roots the robot at its own root
+                # link, in the frame it authored, whatever base: says: a
+                # mirrored limb is reflected through a plane of that frame
+                planes = []
+                if _cad_mode(cls.pkg_dir):
+                    try:
+                        planes = _keep_mirror_planes(
+                            os.path.join(cls.pkg_dir, "graph.json"),
+                            _yaml_config(txt), doc,
+                            instead="keep the SW2URDF mode")
+                    except _MirrorPlaneMoved as e:
+                        return self._send_json(
+                            {"error": f"{e}; joints.yaml not changed"}, 409)
+                    except ValueError:
+                        # the edit does not build: the rebuild below
+                        # refuses it with the reason, as without a mirror
+                        planes = []
                 txt = doc.text
                 err = _commit_and_build(
                     cls.pkg_dir, yml, txt, f"sw2urdf_config: {mode}",
@@ -7011,8 +7059,13 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                         {"error": f"rebuild failed, joints.yaml not "
                                   f"changed: {err}"}, 500)
                 print(f"[sw2robot.web] set_sw2urdf_mode: {mode}")
+                if planes:
+                    print("[sw2robot.web] set_sw2urdf_mode: mirror planes "
+                          "renamed for the new root frame: "
+                          + ", ".join(planes))
                 return self._send_json(
-                    {"sw2urdf": _sw2urdf_status(cls.pkg_dir, cls.urdf_rel)})
+                    {"sw2urdf": _sw2urdf_status(cls.pkg_dir, cls.urdf_rel),
+                     "mirror_planes_renamed": planes})
             if parsed.path == "/api/set_material":
                 cls = type(self)
                 n = int(self.headers.get("Content-Length", 0))

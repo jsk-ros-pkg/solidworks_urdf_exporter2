@@ -406,6 +406,15 @@ def _mirrored_component(comp, source_link, new_name, signs, mesh_file):
     return out
 
 
+def _in_frame(poses, frame):
+    """``poses`` (link -> 4x4 in the root link's frame) in ``frame``,
+    or as they are when ``frame`` is None."""
+    if frame is None:
+        return poses
+    inv = np.linalg.inv(frame)
+    return {link: inv @ pose for link, pose in poses.items()}
+
+
 def _sharing_to_report(joints, anchors, limb_root, plane, attach_to):
     """The shared-actuator warning, or None when there is nothing to say.
 
@@ -428,7 +437,8 @@ def _sharing_to_report(joints, anchors, limb_root, plane, attach_to):
     return {"joint": sh["joint"], "attach_to": mount}
 
 
-def mirror_limbs(model, specs, meshes_dir=None, link_overrides=None):
+def mirror_limbs(model, specs, meshes_dir=None, link_overrides=None,
+                 frame=None):
     """Add a mirrored copy of each limb named in ``specs`` to ``model``.
 
     ``specs`` is the ``mirror_limbs:`` block of joints.yaml::
@@ -456,6 +466,12 @@ def mirror_limbs(model, specs, meshes_dir=None, link_overrides=None):
     :class:`~.linkref.LinkIndex`, as the per-link keys do: the link's key,
     its SolidWorks name, an old key, its URDF name (``link_overrides`` are
     the config's ``link_names:``) or the mesh only it uses.
+
+    ``frame`` (4x4, in the root link's frame) is the frame whose planes
+    ``plane`` names, when that is not the root link's own: a build rooted
+    at another part than the joint config's ``base:`` reflects through the
+    config's plane all the same.  The copy's own frames keep the gauge of
+    ``plane``.
 
     ``model`` is mutated; the return value is a list of report records for
     :func:`print_limb_report`.
@@ -514,6 +530,8 @@ def mirror_limbs(model, specs, meshes_dir=None, link_overrides=None):
         signs = PLANES[plane]
         S = _reflection(signs)
         M = _reflection(signs)
+        if frame is not None:
+            M = frame @ M @ np.linalg.inv(frame)
 
         links = [ln for ln in subtree_links(model.joints, limb_root)
                  if ln in anchors]
@@ -628,8 +646,8 @@ def mirror_limbs(model, specs, meshes_dir=None, link_overrides=None):
                         "names": [names[ln] for ln in links],
                         "attach_to": attach_to,
                         "shared": _sharing_to_report(
-                            model.joints, anchors, limb_root, plane,
-                            attach_to)})
+                            model.joints, _in_frame(anchors, frame),
+                            limb_root, plane, attach_to)})
     return reports
 
 

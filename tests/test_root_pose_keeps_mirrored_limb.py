@@ -6,6 +6,11 @@ moves no link against another, so the copy has to stay against the side it
 mirrors: the plane is renamed to the same plane of the new root frame, as a
 re-root does.  A turn that leaves no plane of the root frame on that plane is
 refused.
+
+Two edits change the root as a side effect, and are held to the same rule:
+an SW2URDF mode change (the add-in's configuration roots the robot in the
+frame it authored) and, in a joints.yaml without ``base:``, an exclusion
+that moves the mate-graph hub to another part.
 """
 
 import urllib.parse
@@ -135,3 +140,141 @@ def test_a_root_turn_no_plane_keeps_is_refused(tmp_path):
     assert "keep the root frame" in reply["error"]
     assert yml.read_bytes() == text
     assert _urdf_path(pkg).read_bytes() == urdf
+
+
+# ------------------------------------------- edits that move the root as well
+def _copy_reflection(pkg):
+    """The reflection of the assembly that carries each mirrored link of
+    ``pkg``'s build onto its source, whatever frame gauge the plane gives
+    the copy.
+
+    A copy's frame is ``M @ W @ S`` for its source's frame ``W``, the
+    reflection ``M`` and the plane's own sign matrix ``S``, so
+    ``W' @ S @ inv(W)`` is ``M``: the plane the copy is reflected through,
+    in CAD world.
+
+    Returns
+    -------
+    numpy.ndarray
+        4x4; every mirrored link gives the same one.
+    """
+    import contextlib
+    import io
+
+    from sw2robot.exporter.limb_mirror import PLANES
+    from sw2robot.exporter.model import build_model
+    from sw2robot.exporter.state import GraphState
+    from sw2robot.exporter.variant import link_frames
+
+    cfg = yaml.safe_load((pkg / f"{pkg.name}.joints.yaml").read_text())
+    with contextlib.redirect_stdout(io.StringIO()):
+        model = build_model(GraphState.load(str(pkg / "graph.json")),
+                            config=cfg, meshes_dir=str(pkg / "meshes"))
+    S = np.diag([*PLANES[cfg["mirror_limbs"][0]["plane"]], 1.0])
+    frames = link_frames(model)
+    found = [frames[c.link_name] @ S @ np.linalg.inv(frames[c.mirrored_from])
+             for c in model.components if getattr(c, "mirrored_from", None)]
+    assert found
+    for m in found[1:]:
+        np.testing.assert_allclose(m, found[0], atol=1e-9)
+    return found[0]
+
+
+def _turned(yaw):
+    m = np.eye(4)
+    c, s = np.cos(yaw), np.sin(yaw)
+    m[:3, :3] = [[c, -s, 0], [s, c, 0], [0, 0, 1]]
+    return m
+
+
+def _package(tmp_path, graph, cfg):
+    from sw2robot.exporter.export import build
+
+    pkg = tmp_path / graph.robot_name
+    (pkg / "meshes").mkdir(parents=True)
+    graph.save(str(pkg / "graph.json"))
+    yml = pkg / f"{pkg.name}.joints.yaml"
+    yml.write_text(yaml.safe_dump(cfg, sort_keys=False))
+    build(str(pkg), config_path=str(yml), check_geometry=False)
+    return pkg, yml
+
+
+def test_an_sw2urdf_mode_change_keeps_a_mirrored_limb(tmp_path):
+    """An embedded SW2URDF configuration roots the robot in the frame it
+    authored for the root link, here turned against the part: turning the
+    mode off roots it in the part's own frame."""
+    from test_sw2urdf_config import _graph
+
+    graph = _graph()
+    origin = next(c for c in graph.coordinate_systems
+                  if c.name == "base_origin")
+    origin.document_from_frame = [float(v)
+                                  for v in _turned(np.pi / 2).flatten()]
+    pkg, yml = _package(tmp_path, graph, {
+        "sw2urdf_config": "auto", "base": "base_link-1",
+        "mirror_limbs": [{"root": "hip_link-1", "plane": "xz",
+                          "prefix": PREFIX}]})
+    before = _copy_reflection(pkg)
+    with _serve(pkg) as base:
+        reply = _ok(base, "/api/set_sw2urdf_mode", {"mode": "off"})
+        off = _copy_reflection(pkg)
+        plane = yaml.safe_load(yml.read_text())["mirror_limbs"][0]["plane"]
+        _ok(base, "/api/set_sw2urdf_mode", {"mode": "auto"})
+        back = yaml.safe_load(yml.read_text())["mirror_limbs"][0]["plane"]
+    assert reply["mirror_planes_renamed"] == ["hip_link-1: xz -> yz"]
+    assert (plane, back) == ("yz", "xz")
+    np.testing.assert_allclose(off, before, atol=1e-9)
+
+
+def _hub_graph(other_at):
+    """Two hubs: ``x`` (three mates, turned a quarter about Z at
+    ``other_at``) and the fixed ``h`` (two).  Without a ``base:`` the root
+    is ``x`` until ``c``, its third mate, is excluded."""
+    from test_classify_geo import Z, coinc_planes, conc, dup
+    from test_expand import _comp, _edge
+
+    from sw2robot.exporter.state import GraphState
+
+    def hinge(a, b, p):
+        return _edge(a, b, dup(conc(p, Z), coinc_planes(p, Z)))
+
+    h = _comp("h-1", "h_1")
+    h.fixed = True
+    x = _comp("x-1", "x_1")
+    w = _turned(np.pi / 2)
+    w[:3, 3] = other_at
+    x.world = [float(v) for v in w.flatten()]
+    parts = [h, x, _comp("a-1", "a_1", xyz=(0.1, 0.05, 0)),
+             _comp("b-1", "b_1", xyz=(0.1, -0.05, 0)),
+             _comp("c-1", "c_1", xyz=(0.3, 0, 0))]
+    return GraphState(
+        robot_name="hubs", source_assembly="hubs.SLDASM", components=parts,
+        edges=[hinge("h-1", "a-1", [0.1, 0.05, 0]),
+               hinge("h-1", "b-1", [0.1, -0.05, 0]),
+               hinge("x-1", "a-1", [0.15, 0.05, 0]),
+               hinge("x-1", "b-1", [0.15, -0.05, 0]),
+               hinge("x-1", "c-1", [0.3, 0, 0])],
+        ground=["h-1"])
+
+
+HUB_CFG = {"mirror_limbs": [{"root": "a_1", "plane": "xz",
+                             "prefix": PREFIX}]}
+
+
+def test_an_exclusion_that_moves_the_root_keeps_a_mirrored_limb(tmp_path):
+    pkg, yml = _package(tmp_path, _hub_graph((0, 0, 0.05)), HUB_CFG)
+    before = _copy_reflection(pkg)
+    with _serve(pkg) as base:
+        reply = _ok(base, "/api/set_exclude", {"name": "c-1"})
+    assert reply["mirror_planes_renamed"] == ["a_1: xz -> yz"]
+    np.testing.assert_allclose(_copy_reflection(pkg), before, atol=1e-9)
+
+
+def test_an_exclusion_no_plane_survives_is_refused(tmp_path):
+    pkg, yml = _package(tmp_path, _hub_graph((0.2, 0, 0)), HUB_CFG)
+    text = yml.read_bytes()
+    with _serve(pkg) as base:
+        code, reply = _post(base, "/api/set_exclude", {"name": "c-1"})
+    assert code == 409, reply
+    assert "make a part the root first" in reply["error"]
+    assert yml.read_bytes() == text
