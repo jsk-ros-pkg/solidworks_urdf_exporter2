@@ -962,6 +962,10 @@ class Component:
     # a hidden part kept (frame-only) only because visible parts hang on it
     # -- see _hidden_anchors; a config row never asked for it
     hidden_support: bool = False
+    # a child of an expanded sub-assembly with nothing that weighs or can be
+    # drawn -- see is_bodiless; build_model makes it frame-only when it sits
+    # on a fixed joint
+    bodiless: bool = False
     # the weight this link carries for parts the build keeps no geometry of:
     # the hidden parts of an expanded sub-assembly (see _carry_hidden_mass),
     # one inertial {'mass', 'com', 'inertia'} in this component's own (mesh)
@@ -983,7 +987,7 @@ class Component:
 
 
 def make_component(record, *, name, link_name, world, nested=False,
-                   sub_anchor=False, hidden_support=False):
+                   sub_anchor=False, hidden_support=False, bodiless=False):
     """The :class:`Component` a graph record becomes in a build.
 
     Every place that turns an extracted ``ComponentState`` into a build
@@ -1013,6 +1017,10 @@ def make_component(record, *, name, link_name, world, nested=False,
     hidden_support : bool
         A hidden part kept, without geometry, because visible parts hang on
         it (see :func:`_hidden_anchors`): it becomes ``frame_only``.
+    bodiless : bool
+        The record has nothing that weighs or can be drawn (see
+        :func:`is_bodiless`); :func:`_frame_bodiless` decides, once the
+        joints are known, whether it becomes ``frame_only``.
 
     Returns
     -------
@@ -1036,8 +1044,70 @@ def make_component(record, *, name, link_name, world, nested=False,
         mass_only=getattr(record, "mass_only", False),
         frame_only=hidden_support,
         hidden_support=hidden_support,
+        bodiless=bodiless,
         sub_anchor=sub_anchor,
         configuration=getattr(record, "configuration", None))
+
+
+def is_bodiless(record, subgraph):
+    """Whether a sub-assembly's child stands for nothing with a body.
+
+    A child with no SolidWorks mass, no mesh and no parts of its own (an
+    empty sub-assembly, one whose internals were not extracted, a part that
+    holds only sketches or reference geometry) has no shape and no weight:
+    SolidWorks weighs it at nothing in the mass of the sub-assembly around
+    it.  Expanding that sub-assembly keeps the child as a bare frame (see
+    :func:`_frame_bodiless`), so the expanded links weigh what the instance
+    kept whole weighs, rather than giving it a made-up inertial.
+
+    Parameters
+    ----------
+    record : ComponentState
+        The component's graph record.
+    subgraph : SubGraph or None
+        The sub-graph of the file the child instances (see
+        :attr:`~.instance_tree.InstanceNode.subgraph`); None for a part, or
+        when the graph has none.
+
+    Returns
+    -------
+    bool
+    """
+    if record.sw_mass is not None or record.mesh_file:
+        return False
+    return not (subgraph is not None and subgraph.components)
+
+
+def _frame_bodiless(comps, joints):
+    """Make each bodiless child on a fixed joint a bare frame.
+
+    A child :func:`is_bodiless` flags weighs nothing in SolidWorks.  On a
+    fixed joint it becomes ``frame_only``: no inertial, visual or collision.
+    One on a movable joint keeps the placeholder inertial, as a simulator
+    needs some mass on a moving body.  One the config gives a mass, a
+    collision or ``mass_only:`` keeps what it was given, and one that
+    carries the weight of hidden parts keeps that weight.
+
+    Parameters
+    ----------
+    comps : list of Component
+        The build's components; changed in place.
+    joints : list of Joint
+        The tree's joints.
+    """
+    parent_jtype = {j.child: j.jtype for j in joints}
+    framed = []
+    for c in comps:
+        if (not c.bodiless or c.frame_only or c.mass_only
+                or c.mass_target is not None or c.inertial_override
+                or c.collision is not None or c.carried_mass
+                or parent_jtype.get(c.link_name) != "fixed"):
+            continue
+        c.frame_only = True
+        framed.append(c.link_name)
+    if framed:
+        print(f"      {len(framed)} link(s) with no SolidWorks mass, no mesh "
+              f"and no parts kept as bare frames: {', '.join(framed)}")
 
 
 @dataclass
@@ -8542,7 +8612,7 @@ def _keep_overridden_mass(inst, children):
     if not inst.sw_mass_overridden or inst.sw_mass is None:
         return
     override = float(inst.sw_mass)
-    carrying = [c for c in children if not c.frame_only]
+    carrying = [c for c in children if not (c.frame_only or c.bodiless)]
     if not carrying:
         return
     unknown = [c.name for c in carrying if c.sw_mass is None]
@@ -8937,6 +9007,7 @@ weld_fasteners
     children, name_map, local_of, world_of = [], {}, {}, {}
     child_of, dropped = {}, []
     flexible = 0
+    kid_nodes = {n.name: n for n in view.node.children}
     for cs in sub.components:
         gname = f"{inst.name}/{cs.name}"
         if cs.name in view.hidden and cs.name not in supports:
@@ -8951,10 +9022,12 @@ weld_fasteners
         if cs.name in view.deep and not np.allclose(world, T @ local,
                                                     atol=1e-6):
             flexible += 1
+        kid = kid_nodes.get(cs.name)
+        empty = is_bodiless(cs, kid.subgraph if kid is not None else None)
         children.append(make_component(
             cs, name=gname, link_name=ln, world=world, nested=True,
             sub_anchor=view.is_anchor(cs.name),
-            hidden_support=cs.name in supports))
+            hidden_support=cs.name in supports, bodiless=empty))
         children[-1].instance_links = {**inst.instance_links,
                                        inst.name: inst.link_name}
         if children[-1].sub_anchor:
@@ -10078,6 +10151,7 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
                     f"mass_only ignored for '{c.link_name}': {why}",
                     subject=c.link_name)
                 c.mass_only = False
+    _frame_bodiless(comps, joints)
 
     name2link = {c.name: c.link_name for c in comps}
     detected = []
