@@ -58,6 +58,13 @@
     let lastInfo = null;
     let pollTimer = null;
 
+    // the banner is fixed over the top of the window: move the editor down by
+    // its height (0 while hidden) so it never covers the view toolbar.  Its
+    // height changes when it wraps or its message changes, so follow it.
+    const syncBarHeight = () => document.documentElement.style
+      .setProperty('--update-bar-h', `${bar.offsetHeight}px`);
+    new ResizeObserver(syncBarHeight).observe(bar);
+
     function showBar(info) {
       msg.textContent = t('update.available', { v: info.latest, cur: info.current });
       nowBtn.textContent = info.frozen ? t('update.now') : t('update.manual');
@@ -66,6 +73,7 @@
       viewLink.href = info.html_url; viewLink.style.display = '';
       laterBtn.textContent = t('update.later'); laterBtn.style.display = '';
       bar.style.display = 'block';
+      syncBarHeight();
     }
 
     function setChip(info) {
@@ -141,7 +149,10 @@
     }
 
     nowBtn.addEventListener('click', apply);
-    laterBtn.addEventListener('click', () => { bar.style.display = 'none'; });
+    laterBtn.addEventListener('click', () => {
+      bar.style.display = 'none';
+      syncBarHeight();
+    });
     if (chip) {
       chip.addEventListener('click', () => { chip.title = t('ver.checking'); check(true); });
     }
