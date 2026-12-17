@@ -6,11 +6,13 @@ import { op } from './session-log.js';
 import { packageState, treeState } from './state.js';
 import { THREE } from './three-setup.js';
 // ---- root frame box: +-90 deg buttons + numeric rpy(deg)/xyz(mm) --------
-// Root-frame edits NEVER reload the robot: the model's internal geometry is
+// Root-frame edits do not reload the robot: the model's internal geometry is
 // unchanged, so we re-pose the robot object so the new root frame sits on
 // the world origin (seatRobot) -- the same picture a rebuild or a reload
 // of the new URDF gives.  The camera stays put.  The server rebuild
-// (persisting the URDF) happens in the background.
+// (persisting the URDF) happens in the background.  The one exception is a
+// mirrored limb whose plane the server renamed for the new root frame (see
+// rootPoseApplied).
 const D2R = Math.PI / 180;
 let rootAtLoad = new THREE.Matrix4();   // yaml root offset when URDF loaded
 export let rootDelta = new THREE.Matrix4();    // load frame -> CURRENT root frame
@@ -77,6 +79,17 @@ export function applyRootPose(rpy, xyz) {
   setRootFields(rpy, xyz);
 }
 
+// After /api/set_root_pose: re-seat the drawn robot.  A mirrored limb is
+// reflected through a plane of the root frame, so the server names the same
+// plane in the new frame to keep the copy in place; the generated links'
+// frames and meshes follow the plane's name, so the robot is read again.
+export function rootPoseApplied(r) {
+  applyRootPose(r.rpy, r.xyz);     // in-place: no reload, no flash
+  if (r.mirror_planes_renamed?.length && packageState.currentInfo) {
+    loadRobot(packageState.currentInfo, { keepPose: true });
+  }
+}
+
 async function postRootPose(body, what) {
   op('rootPose', { what });
   if (!packageState.currentInfo) {
@@ -91,7 +104,7 @@ async function postRootPose(body, what) {
       body: JSON.stringify(body) });
     const r = await resp.json();
     if (!resp.ok || r.error) { throw new Error(r.error ?? resp.status); }
-    applyRootPose(r.rpy, r.xyz);     // in-place: no reload, no flash
+    rootPoseApplied(r);
     refreshHistory();
     log(t('root.ok'), 'ok');
     statusEl.textContent = t('root.okStatus');

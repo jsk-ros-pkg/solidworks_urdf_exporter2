@@ -3222,14 +3222,23 @@ def _model_parts(pkg_dir, txt):
     return {c.name for c in parts} | {c.link_name for c in parts}
 
 
-def _keep_mirror_planes(graph_path, before, doc):
+# /api/set_root_pose writes root_rpy / root_xyz with 6 significant digits, so
+# a quarter turn comes back as 1.5708, 3.7e-6 rad off: the same plane after a
+# root frame change is the same to this much
+_ROOT_POSE_PLANE_ATOL = 1e-4
+
+
+def _keep_mirror_planes(graph_path, before, doc, instead="keep the base",
+                        atol=1e-6):
     """Keep each ``mirror_limbs:`` limb reflected through the same plane
-    after a re-root (``/api/set_base``).
+    after a re-root (``/api/set_base``) or a root frame change
+    (``/api/set_root_pose``).
 
     A limb is reflected through a plane of the base link's frame
     (``plane: xz | yz | xy``, :data:`sw2robot.exporter.limb_mirror.PLANES`).
     A re-root gives the robot another base link, whose frame is that part's
-    own, so the same name would mean another plane and the copy would move.
+    own, and ``root_rpy`` / ``root_xyz`` turn and shift that frame, so the
+    same name would mean another plane and the copy would move.
     Each entry gets the name of the new base link's plane that is the same
     plane in the assembly.
 
@@ -3238,9 +3247,13 @@ def _keep_mirror_planes(graph_path, before, doc):
     graph_path : str
         The package's graph.json.
     before : dict
-        The joint config before the re-root.
+        The joint config before the edit.
     doc : sw2robot.exporter.jointsdoc.JointsDoc
-        The joints.yaml after the re-root; edited in place.
+        The joints.yaml after the edit; edited in place.
+    instead : str
+        What the refusal offers besides turning the limb off.
+    atol : float
+        How close two reflections are to be the same plane.
 
     Returns
     -------
@@ -3288,14 +3301,14 @@ def _keep_mirror_planes(graph_path, before, doc):
             continue       # the build reports it and skips the limb
         want = reflection(old, plane)
         same = [p for p in sorted(PLANES)
-                if np.allclose(reflection(new, p), want, atol=1e-6)]
+                if np.allclose(reflection(new, p), want, atol=atol)]
         if not same:
             raise ValueError(
                 f"mirror_limbs: the limb from '{spec.get('root')}' is "
                 f"reflected through the base link's {plane} plane, and no "
                 f"plane of the new base link '{ma.base_link}' is that "
                 f"plane, so the copy would move.  Turn that mirrored limb "
-                f"off first, or keep the base")
+                f"off first, or {instead}")
         if plane in same:
             continue
         doc.set_value(("mirror_limbs", i, "plane"), same[0])
@@ -6840,6 +6853,22 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                         key, Flow([format_number(x, ".6g") for x in val]),
                         at="start")
                 doc.remove_section("root_z_offset")
+                # a mirrored limb is reflected through a plane of the root
+                # frame: turning or shifting that frame would move the copy
+                # against the side it mirrors, though a root frame change
+                # moves no link against another (the viewer only re-seats
+                # the robot) -- name the same plane in the new frame
+                planes = []
+                if _cad_mode(cls.pkg_dir):
+                    try:
+                        planes = _keep_mirror_planes(
+                            os.path.join(cls.pkg_dir, "graph.json"),
+                            _yaml_config(txt), doc,
+                            instead="keep the root frame",
+                            atol=_ROOT_POSE_PLANE_ATOL)
+                    except ValueError as e:
+                        return self._send_json(
+                            {"error": f"{e}; joints.yaml not changed"}, 409)
                 txt = doc.text
                 err = _commit_and_build(
                     cls.pkg_dir, yml, txt, "root frame change",
@@ -6851,8 +6880,13 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 _invalidate_preview_parts()
                 print(f"[sw2robot.web] set_root_pose: xyz={p.tolist()} "
                       f"zdir={zdir}")
+                if planes:
+                    print("[sw2robot.web] set_root_pose: mirror planes "
+                          "renamed for the new root frame: "
+                          + ", ".join(planes))
                 return self._send_json({"rpy": list(rpy_new),
-                                        "xyz": list(xyz_new)})
+                                        "xyz": list(xyz_new),
+                                        "mirror_planes_renamed": planes})
             if parsed.path == "/api/client_log":
                 n = int(self.headers.get("Content-Length", 0))
                 body = json.loads(self.rfile.read(n) or b"{}")
