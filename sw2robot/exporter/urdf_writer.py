@@ -984,6 +984,7 @@ class _FK:
                                      j.find("child").get("link"),
                                      j.find("parent").get("link"), t, axis)
         self.cj = {v[1]: n for n, v in self.j.items()}
+        self.links = {ln.get("name") for ln in root.findall("link")}
 
     @staticmethod
     def _rot(a, q):
@@ -1007,6 +1008,9 @@ class _FK:
         return t
 
     def world(self, link, q):
+        # a link the URDF lacks would otherwise get the root's pose
+        if link not in self.links:
+            raise ValueError(f"link {link!r} is not in the URDF")
         chain, ln = [], link
         while ln in self.cj:
             n = self.cj[ln]
@@ -1034,7 +1038,12 @@ class LoopClosureRelay(Node):
         self.wit = []
         for c in cfg.get("closures", []):
             la, lb = c["link_a"], c["link_b"]
-            t0a, t0b = self.fk.world(la, {}), self.fk.world(lb, {})
+            missing = [ln for ln in (la, lb) if ln not in self.fk.links]
+            if missing:
+                raise ValueError(
+                    f"loop closure {la!r} - {lb!r} names {missing}, which "
+                    "the URDF does not have; the loop cannot be closed")
+            t0a, t0b =self.fk.world(la, {}), self.fk.world(lb, {})
             p = np.asarray(c["point"], float)
             a = np.asarray(c["axis"], float)
             a = a / (np.linalg.norm(a) or 1.0)
