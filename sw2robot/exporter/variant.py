@@ -74,7 +74,13 @@ from skrobot.coordinates.math import (
 from . import representation
 from .geometry import matrix_to_xyz_rpy
 from .instance_tree import instanced_file, level_anchors
-from .jointcfg import JOINT_TYPES, LEGACY_VARIANT_KEYS
+from .jointcfg import (
+    CALIBRATION_RANGE,
+    JOINT_TYPES,
+    LEGACY_VARIANT_KEYS,
+    SAFETY_RANGE,
+    turned_range,
+)
 from .mass_model import in_frame
 from .model import UNDRIVEN, _negated_mimic
 from .name_index import below, rule_matches, within
@@ -1983,37 +1989,6 @@ def _plan_joints(plan, model, graph, joints):
 # --------------------------------------------------------------- model
 # the <mimic> values URDF assumes when the joint config leaves them out
 _URDF_MIMIC_DEFAULTS = {"multiplier": 1.0, "offset": 0.0}
-# the (low, high) pairs of a joint's values in its own coordinate
-_SAFETY_RANGE = ("soft_lower_limit", "soft_upper_limit")
-_CALIBRATION_RANGE = ("falling", "rising")
-
-
-def _turned_range(values, keys):
-    """``values`` for the joint coordinate turned to ``-q``.
-
-    Parameters
-    ----------
-    values : dict or None
-        A joint's ``safety`` or ``calibration``.
-    keys : tuple of str
-        The two of its keys that turn into each other, negated
-        (:data:`_SAFETY_RANGE`, :data:`_CALIBRATION_RANGE`).
-
-    Returns
-    -------
-    dict or None
-        A new dict, its other keys as they were; None stays None.
-    """
-    if not values:
-        return values
-    out = dict(values)
-    a, b = keys
-    for here, other in ((a, b), (b, a)):
-        out.pop(here, None)
-        if values.get(other) is not None:
-            # + 0.0: a zero is written 0, never -0
-            out[here] = -values[other] + 0.0
-    return out
 
 
 def _turned_mimic(mimic, own, master):
@@ -2163,8 +2138,8 @@ def variant_model(model, plan, name=None, joint_names=None):
         safety = src.safety if movable_src else None
         calibration = src.calibration if movable_src else None
         if spec["reversed"]:
-            safety = _turned_range(safety, _SAFETY_RANGE)
-            calibration = _turned_range(calibration, _CALIBRATION_RANGE)
+            safety = turned_range(safety, SAFETY_RANGE)
+            calibration = turned_range(calibration, CALIBRATION_RANGE)
         joints.append(replace(
             src, parent=p, child=g, jtype=spec["type"],
             xyz=list(xyz), rpy=list(rpy), axis=spec["axis"],

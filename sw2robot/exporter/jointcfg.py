@@ -688,6 +688,46 @@ def _row_ends(row):
     return None
 
 
+#: The (low, high) key pairs of a joint's values in its own coordinate that
+#: turn into each other, negated, when that coordinate turns to ``-q``.
+SAFETY_RANGE = ("soft_lower_limit", "soft_upper_limit")
+CALIBRATION_RANGE = ("falling", "rising")
+#: A joints.yaml row's mappings holding such a pair (``safety`` is the
+#: alias :func:`~sw2robot.exporter.model.physics_from_cfg` accepts).
+SENSE_RANGES = (("safety_controller", SAFETY_RANGE),
+                ("safety", SAFETY_RANGE),
+                ("calibration", CALIBRATION_RANGE))
+
+
+def turned_range(values, keys):
+    """``values`` for the joint coordinate turned to ``-q``.
+
+    Parameters
+    ----------
+    values : dict or None
+        A joint's ``safety`` or ``calibration``.
+    keys : tuple of str
+        The two of its keys that turn into each other, negated
+        (:data:`SAFETY_RANGE`, :data:`CALIBRATION_RANGE`); ``k_position``
+        and ``k_velocity`` stay as they are.
+
+    Returns
+    -------
+    dict or None
+        A new dict, its other keys as they were; None stays None.
+    """
+    if not values:
+        return values
+    out = dict(values)
+    a, b = keys
+    for here, other in ((a, b), (b, a)):
+        out.pop(here, None)
+        if values.get(other) is not None:
+            # + 0.0: a zero is written 0, never -0
+            out[here] = -values[other] + 0.0
+    return out
+
+
 def safety_problem(safety):
     """Why a joint's ``safety_controller`` values make no valid URDF, or None.
 

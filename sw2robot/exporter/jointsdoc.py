@@ -39,7 +39,7 @@ from dataclasses import dataclass, field
 
 import yaml
 
-from sw2robot.exporter.jointcfg import ConfigError, loads
+from sw2robot.exporter.jointcfg import SENSE_RANGES, ConfigError, loads
 from sw2robot.exporter.jointref import pair_key
 
 #: The key of the row list in a joint config.
@@ -1423,7 +1423,9 @@ class JointsDoc:
     def reverse_sense(self, row, master_names=()):
         """Rewrite what a row stores in its joint's + sense for ``-q``.
 
-        The row's ``lower``/``upper`` are swapped and negated, its own
+        The row's ``lower``/``upper``, its ``safety_controller`` soft
+        limits and its ``calibration`` ``rising``/``falling`` are swapped
+        and negated (``(lo, hi)`` becomes ``(-hi, -lo)``), its own
         ``mimic`` multiplier / offset / poly negated, and every other
         row whose ``mimic: joint:`` is one of ``master_names`` re-signed
         (multiplier negated; ``poly`` coefficient of x^k times (-1)^k).
@@ -1459,22 +1461,33 @@ class JointsDoc:
             edits.append((node.start_mark.index, self._content_end(node),
                           _negate_text(t)))
 
-        lo, up = (*p, "lower"), (*p, "upper")
-        if self.has(lo) and self.has(up):
-            ln, lt = num_text(lo)
-            un, ut = num_text(up)
-            edits.append((ln.start_mark.index, self._content_end(ln),
-                          _negate_text(ut)))
-            edits.append((un.start_mark.index, self._content_end(un),
-                          _negate_text(lt)))
-        else:
-            for here, other in ((lo, "upper"), (up, "lower")):
+        def swap_negated(mp, keys):
+            # the (low, high) pair ``keys`` of mapping ``mp`` turned into
+            # (-high, -low); one of them alone is negated under the other key
+            a, b = keys
+            pa, pb = (*mp, a), (*mp, b)
+            if self.has(pa) and self.has(pb):
+                an, at = num_text(pa)
+                bn, bt = num_text(pb)
+                edits.append((an.start_mark.index, self._content_end(an),
+                              _negate_text(bt)))
+                edits.append((bn.start_mark.index, self._content_end(bn),
+                              _negate_text(at)))
+                return
+            for here, other in ((pa, b), (pb, a)):
                 if self.has(here):
                     negate(here)
-                    knode = self._node(p).value[
-                        self._key_index(self._node(p), here[-1])][0]
+                    mnode = self._node(mp)
+                    knode = mnode.value[self._key_index(mnode, here[-1])][0]
                     edits.append((knode.start_mark.index,
                                   self._content_end(knode), other))
+
+        swap_negated(p, ("lower", "upper"))
+        # soft limits and calibration edges, as a build variant turns them
+        # (jointcfg.turned_range); k_position / k_velocity stay
+        for key, pair in SENSE_RANGES:
+            if isinstance(self._node((*p, key)), yaml.MappingNode):
+                swap_negated((*p, key), pair)
 
         def resign_mimic(rp, follower):
             mp = (*rp, "mimic")

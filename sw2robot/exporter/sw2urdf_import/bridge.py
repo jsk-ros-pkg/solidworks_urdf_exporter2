@@ -20,6 +20,7 @@ from __future__ import annotations
 import numpy as np
 
 from ..instance_tree import InstanceTree
+from ..jointcfg import CALIBRATION_RANGE, SAFETY_RANGE, turned_range
 from ..name_index import below, within
 from ._common import (
     _SCOPED_COORDSYS_RE,
@@ -935,22 +936,11 @@ def reconstruct_sw2urdf_config_from_payload(payload, components,
                 # +0.0 snaps IEEE negative zero so URDF text never shows -0
                 j["lower"] = (-up + 0.0) if up is not None else None
                 j["upper"] = (-lo + 0.0) if lo is not None else None
-            safety = j.get("safety")
-            if isinstance(safety, dict):
-                sl = safety.pop("soft_lower_limit", None)
-                su = safety.pop("soft_upper_limit", None)
-                if su is not None:
-                    safety["soft_lower_limit"] = -su
-                if sl is not None:
-                    safety["soft_upper_limit"] = -sl
-            calibration = j.get("calibration")
-            if isinstance(calibration, dict):
-                rising = calibration.pop("rising", None)
-                falling = calibration.pop("falling", None)
-                if falling is not None:
-                    calibration["rising"] = -falling
-                if rising is not None:
-                    calibration["falling"] = -rising
+            if isinstance(j.get("safety"), dict):
+                j["safety"] = turned_range(j["safety"], SAFETY_RANGE)
+            if isinstance(j.get("calibration"), dict):
+                j["calibration"] = turned_range(j["calibration"],
+                                                CALIBRATION_RANGE)
         mimic = j.get("mimic")
         if isinstance(mimic, dict) and mimic.get("joint"):
             s_driver = -1.0 if flipped_by_name.get(mimic["joint"]) else 1.0
