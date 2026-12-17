@@ -51,6 +51,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+import numpy as np
+
 from .instance_tree import InstanceTree
 
 # how a pattern is compared with a name (Rule.how)
@@ -689,6 +691,25 @@ class NameIndex:
                 out.setdefault(inst, []).append(c)
         return out
 
+    def expanded_instance(self, ref):
+        """The instance path of the expanded sub-assembly ``ref`` names.
+
+        Returns
+        -------
+        str or None
+            The deepest instance every member of :meth:`expanded_members`
+            sits in; None when ``ref`` names no expanded sub-assembly.
+        """
+        members = self.expanded_members(ref)
+        if not members:
+            return None
+        parts = members[0].split("/")
+        for k in range(len(parts) - 1, 0, -1):
+            prefix = "/".join(parts[:k])
+            if all(below(m, prefix) for m in members):
+                return prefix
+        return None
+
     def expanded_anchor(self, ref):
         """The part an expanded sub-assembly ``ref`` names is fixed by.
 
@@ -704,19 +725,10 @@ class NameIndex:
             last, then by name); None when ``ref`` names no expanded
             sub-assembly or none of its members is fixed to its frame.
         """
-        members = self.expanded_members(ref)
-        if not members:
-            return None
-        parts = members[0].split("/")
-        inst = None
-        for k in range(len(parts) - 1, 0, -1):
-            prefix = "/".join(parts[:k])
-            if all(below(m, prefix) for m in members):
-                inst = prefix
-                break
+        inst = self.expanded_instance(ref)
         if inst is None:
             return None
-        member_set = set(members)
+        member_set = set(self.expanded_members(ref))
         anchors = [c for c in self.frame_anchors().get(inst, ())
                    if c.name in member_set]
         if not anchors:
@@ -769,6 +781,36 @@ class NameIndex:
                 if c.name == collapsed:
                     return c
         return None
+
+    def base_frame(self, hint):
+        """The component ``base:`` ``hint`` names, with the CAD world frame
+        a build rooted at it has before ``up_axis`` and the ``root_*`` keys
+        turn it.
+
+        That is the component's own frame, except for a sub-assembly the
+        normal build keeps whole and this build expands: :meth:`base` roots
+        at the part it is fixed by (:meth:`expanded_anchor`), and the normal
+        build's root frame is the sub-assembly's own, which that part need
+        not sit at.
+
+        Parameters
+        ----------
+        hint : str
+            The config's ``base:`` (or ``--base``).
+
+        Returns
+        -------
+        tuple of (Component, numpy.ndarray) or None
+            None when ``hint`` names no component.
+        """
+        comp = self.base(hint)
+        if comp is None:
+            return None
+        inst = self.expanded_instance(hint)
+        if (inst is not None and comp is self.expanded_anchor(hint)
+                and inst in comp.frame_anchor_worlds):
+            return comp, np.asarray(comp.frame_anchor_worlds[inst], float)
+        return comp, np.asarray(comp.world, float)
 
     def holder(self, path, top=None):
         """The component a part at instance path ``path`` lands on.

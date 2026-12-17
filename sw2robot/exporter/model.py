@@ -1023,6 +1023,9 @@ class Component:
     # sub-assembly, and each enclosing one whose frame-fixed child was the
     # sub-assembly this child came from -- see _lock_mate_less_children
     frame_anchor_of: tuple = ()
+    # the CAD world frame of each of those instances (path -> 4x4), the
+    # frame a build keeping the instance whole gives its link
+    frame_anchor_worlds: dict = field(default_factory=dict)
     # the expanded instances this part sits in (path -> the link name the
     # instance had while it was kept whole), set by _expand_one: a joints:
     # row naming one of them keeps the id it has when the instance is kept
@@ -6192,6 +6195,74 @@ def _up_axis_matrix(up_axis):
     return rpy2homogeneous(-np.pi / 2, 0, 0) if up_axis == "z" else np.eye(4)
 
 
+def _root_turn(up_axis="y", root_rpy=None, root_xyz=None, root_z_offset=0.0):
+    """The root frame in the base component's frame: ``up_axis``, then
+    ``root_rpy``, then ``root_xyz`` and ``root_z_offset`` in the turned
+    frame.
+
+    Returns
+    -------
+    numpy.ndarray
+        4x4.
+    """
+    turn = _up_axis_matrix(up_axis)
+    if root_rpy:
+        turn = turn @ rpy2homogeneous(*root_rpy)
+    if root_xyz:
+        # full origin shift in the (already re-oriented) root frame --
+        # the generalisation of root_z_offset, used by the web editor's
+        # click-to-align
+        T = np.eye(4)
+        T[:3, 3] = np.asarray(root_xyz, float)
+        turn = turn @ T
+    if root_z_offset:
+        # slide the root origin along its (already-reoriented) +Z, e.g. onto
+        # the connector / protrusion plane so Z=0 sits on that face.
+        T = np.eye(4)
+        T[2, 3] = root_z_offset
+        turn = turn @ T
+    return turn
+
+
+def _mirror_plane_frame(comps, config, base_hint, root_anchor, turn):
+    """The frame the ``mirror_limbs:`` planes are planes of, in the root
+    link's frame; None when it is the root link's frame.
+
+    A plane is a plane of the root frame the joint config's ``base:`` gives
+    the normal build.  A build rooted elsewhere -- ``--base`` naming another
+    part, or a build variant's expanded model rooted at the part a
+    sub-assembly the normal build keeps whole is fixed by
+    (:meth:`~.name_index.NameIndex.base_frame`) -- has another root frame,
+    and the same plane of it would put the copy somewhere else against the
+    limb it mirrors.
+
+    Parameters
+    ----------
+    comps : list of Component
+    config : dict or None
+        The joint config.
+    base_hint : str or None
+        The base this build was asked for (``--base``, else the config's).
+    root_anchor : numpy.ndarray
+        The root link's frame (4x4, CAD world).
+    turn : numpy.ndarray
+        :func:`_root_turn` of the config.
+
+    Returns
+    -------
+    numpy.ndarray or None
+        4x4.
+    """
+    ref = (config or {}).get("base") or base_hint
+    found = NameIndex(comps).base_frame(ref) if ref else None
+    if found is None:
+        return None
+    frame = np.linalg.inv(root_anchor) @ found[1] @ turn
+    if np.allclose(frame, np.eye(4), atol=1e-9):
+        return None
+    return frame
+
+
 def _finalize_tree(comps, adjacency, base, parent_of, edge_info, root_rpy=None,
                    root_z_offset=0.0, root_xyz=None, anchor_frames=None,
                    anchors_out=None, up_axis="y"):
@@ -6210,40 +6281,15 @@ def _finalize_tree(comps, adjacency, base, parent_of, edge_info, root_rpy=None,
     # mesh then sits at the root origin (visual origin = identity).
     # `up_axis: z` turns it Z-up first; an optional root_rpy then re-orients
     # the root frame (e.g. to put the connector axis on +Z per the convention).
-    base_anchor = base.world @ _up_axis_matrix(up_axis)
-    if root_rpy:
-        base_anchor = base_anchor @ rpy2homogeneous(*root_rpy)
-    if root_xyz:
-        # full origin shift in the (already re-oriented) root frame --
-        # the generalisation of root_z_offset, used by the web editor's
-        # click-to-align
-        T = np.eye(4)
-        T[:3, 3] = np.asarray(root_xyz, float)
-        base_anchor = base_anchor @ T
-    if root_z_offset:
-        # slide the root origin along its (already-reoriented) +Z, e.g. onto the
-        # connector / protrusion plane so Z=0 sits on that face.
-        T = np.eye(4)
-        T[2, 3] = root_z_offset
-        base_anchor = base_anchor @ T
+    turn = _root_turn(up_axis, root_rpy, root_xyz, root_z_offset)
+    base_anchor = base.world @ turn
     # A SW2URDF config states each link's frame explicitly (its CoordSys);
     # honour that verbatim -- position AND orientation -- so the tree comes
     # out in the frames the human authored, the way the classic add-in wrote
     # them.  Links without one keep the world-aligned-on-axis convention.
     anchor_frames = anchor_frames or {}
     if base.name in anchor_frames:
-        base_anchor = (np.asarray(anchor_frames[base.name], float)
-                       @ _up_axis_matrix(up_axis))
-        if root_rpy:
-            base_anchor = base_anchor @ rpy2homogeneous(*root_rpy)
-        if root_xyz:
-            T = np.eye(4)
-            T[:3, 3] = np.asarray(root_xyz, float)
-            base_anchor = base_anchor @ T
-        if root_z_offset:
-            T = np.eye(4)
-            T[2, 3] = root_z_offset
-            base_anchor = base_anchor @ T
+        base_anchor = np.asarray(anchor_frames[base.name], float) @ turn
     anchor = {base.name: base_anchor}
     for child, parent in parent_of.items():
         info = edge_info.get((child, parent), {"type": "fixed", "axis": None})
@@ -9125,6 +9171,9 @@ weld_fasteners
         if children[-1].sub_anchor:
             children[-1].frame_anchor_of = (inst.name,) + (
                 tuple(inst.frame_anchor_of) if inst.sub_anchor else ())
+            children[-1].frame_anchor_worlds = {
+                inst.name: np.asarray(T, float).copy(),
+                **(inst.frame_anchor_worlds if inst.sub_anchor else {})}
         name_map[cs.name] = gname
         local_of[cs.name] = local
         world_of[cs.name] = world
@@ -10294,10 +10343,18 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
     if config and config.get("mirror_limbs"):
         from .limb_mirror import mirror_limbs, print_limb_report
 
+        # an SW2URDF configuration roots the robot itself, whatever base:
+        plane_frame = None if sw2cfg is not None else _mirror_plane_frame(
+            comps, config, base_hint, anchors[base.name],
+            _root_turn(up_axis, root_rpy, root_xyz, root_z_offset))
+        if plane_frame is not None:
+            print(f"      mirror_limbs: planes of the root frame of base "
+                  f"'{config.get('base') or base_hint}', not of this "
+                  f"build's root '{base.link_name}'")
         before = len(model.components)
         limb_reports = mirror_limbs(
             model, config["mirror_limbs"], meshes_dir=meshes_dir,
-            link_overrides=config.get("link_names"))
+            link_overrides=config.get("link_names"), frame=plane_frame)
         print_limb_report(limb_reports)
         not_generated = [r for r in limb_reports if r.get("skip")]
         generated = model.components[before:]
