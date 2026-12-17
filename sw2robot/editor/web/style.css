@@ -52,7 +52,12 @@
     :where(button, input, select, textarea) {
     font-family: inherit;
   }
-  #app { display: flex; height: 100%; }
+  /* the update banner (#updateBar) is fixed to the top of the window; while it
+     shows, the editor starts below it instead of under it, or the banner sits
+     on the view toolbar and a click meant for a toolbar button opens the
+     release page.  boot.js keeps --update-bar-h at the banner's height. */
+  #app { display: flex; height: 100%; box-sizing: border-box;
+         padding-top: var(--update-bar-h, 0px); }
   #viewwrap { flex: 1; position: relative; min-width: 0; }
   urdf-manipulator { position: absolute; inset: 0; display: block;
     /* renderer is alpha:0, so this IS the 3D background (SolidWorks-ish) */
@@ -135,7 +140,8 @@
               background: #1c2228cc; font-size: calc(var(--text-compact) + .5px); display: none;
               position: absolute; top: calc(var(--views-bottom, 36px) + 40px);
               left: 8px; z-index: 5; width: 280px; overflow-y: auto;
-              max-height: calc(100vh - var(--views-bottom, 36px) - 56px);
+              max-height: calc(100vh - var(--update-bar-h, 0px)
+                               - var(--views-bottom, 36px) - 56px);
               /* interactive so the card scrolls (a tall per-link panel -- joint
                  editor + colour + inertial -- can exceed the viewport) and all
                  its controls are clickable; orbit/drag still work everywhere
