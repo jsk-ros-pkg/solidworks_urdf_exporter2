@@ -2259,6 +2259,25 @@ class ExportCancelled(Exception):
     rather than a half-built package."""
 
 
+def urdf_root_link(root):
+    """The root link of a parsed URDF: the first ``<link>``, in document
+    order, that no ``<joint>`` has as its child.
+
+    Parameters
+    ----------
+    root : xml.etree.ElementTree.Element
+        The ``<robot>`` element.
+
+    Returns
+    -------
+    str or None
+        None when the URDF has no link, or every link is some joint's child.
+    """
+    children = {c.get("link") for c in root.findall("joint/child")}
+    return next((ln.get("name") for ln in root.findall("link")
+                 if ln.get("name") and ln.get("name") not in children), None)
+
+
 def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
                           ctx_fmt=_CTX_FMT, ros_version=1, pkg_name=None,
                           urdf_name=None, robot_tag=None, colors=None,
@@ -2880,10 +2899,10 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
     files.append((f"{pkg}/urdf/{urdf_stem}.urdf", new_urdf.encode("utf-8")))
 
     if ros_version == 2:
-        # the root (first) link is the natural RViz fixed frame
-        first_link = root.find("link")
-        fixed_frame = (first_link.get("name") if first_link is not None
-                       else "base_link") or "base_link"
+        # RViz draws the robot relative to its fixed frame, so that is the
+        # URDF's root: the link no joint has as its child.  The first link
+        # written is the root only when the base part's name sorts first.
+        fixed_frame = urdf_root_link(root) or "base_link"
         # a detected kinematic loop ships the IK relay node + closure config + a
         # launch wired GUI -> relay -> robot_state_publisher (linear <mimic>
         # alone can't track a loop); a plain robot keeps the simpler GUI -> RSP
