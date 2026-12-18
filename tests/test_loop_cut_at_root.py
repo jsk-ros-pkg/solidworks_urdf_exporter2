@@ -13,7 +13,7 @@ import yaml
 from test_loop_mimic import CYL, PLANE, _comp, _geo, _graph, _hinge_z
 
 from sw2robot.exporter import jointcfg
-from sw2robot.exporter.model import build_model
+from sw2robot.exporter.model import CLOSURE_ROOT_LINK, build_model
 from sw2robot.exporter.state import MateEdge
 
 # a crank-rocker: ground pivots A (crank) and D (rocker), moving pins B, C
@@ -32,14 +32,16 @@ def _bolted(a, b, p, q):
                                                (PLANE, p, [0, 0, 1])])])
 
 
-def _bench(base):
+def _bench(base, loop=LOOP):
     """The four-bar on a fixed ``base`` with a motor bolted to it: a rigid
-    edge makes the tree add the hinges one at a time."""
+    edge makes the tree add the hinges one at a time.  ``loop`` names the
+    crank, coupler and rocker; their order sets where the tree cuts."""
+    crank, coupler, rocker = loop
     comps = [_comp(base, fixed=True), _comp("motor", (0, 0, -0.1)),
-             _comp("crank", A), _comp("coupler", B), _comp("rocker", C)]
+             _comp(crank, A), _comp(coupler, B), _comp(rocker, C)]
     edges = [_bolted(base, "motor", (0.05, 0, 0), (-0.05, 0, 0)),
-             _hinge_z(base, "crank", A), _hinge_z("crank", "coupler", B),
-             _hinge_z("coupler", "rocker", C), _hinge_z("rocker", base, D)]
+             _hinge_z(base, crank, A), _hinge_z(crank, coupler, B),
+             _hinge_z(coupler, rocker, C), _hinge_z(rocker, base, D)]
     return _graph(comps, edges, ground=[base])
 
 
@@ -63,11 +65,10 @@ def test_the_base_name_does_not_decide_whether_the_loop_is_coupled(base):
     assert len(drivers) == 1 and len(followers) == 2
     assert {f.mimic["joint"] for f in followers} == {drivers[0].name}
     assert (drivers[0].parent, drivers[0].child) == (base, "crank")
-    # the driver's travel ends where a follower's gearing runs away, and the
-    # followers are the hinges the tree kept, so the ends may differ a little
+    # the driver's travel is read off all of the linkage's hinges, not only
+    # the ones the tree kept, so the cut does not move its ends
     want = _range_about_z(_coupled(build_model(_bench("base")))[0][0])
-    np.testing.assert_allclose(_range_about_z(drivers[0]), want,
-                               atol=np.radians(1))
+    assert _range_about_z(drivers[0]) == want
     lc = model.loop_closures
     assert lc is not None and len(lc["closures"]) == 1
     assert sorted(lc["dependent"]) == sorted(f.name for f in followers)
@@ -149,3 +150,150 @@ def test_make_root_on_a_loop_part_keeps_the_closure(tmp_path, root):
     lc = model.loop_closures
     assert lc is not None and len(lc["closures"]) == 1
     assert sorted(lc["dependent"]) == sorted(f.name for f in followers)
+
+
+# the crank's travel against the frame, about +Z, with the bench as built
+# from "frame" (the tree keeps the crank and cuts the rocker's pivot)
+def _crank_range(model, base="frame", crank="crank"):
+    """The crank's range against ``base`` about +Z, whichever way its joint
+    crosses the hinge."""
+    j = next(j for j in model.joints
+             if {j.parent, j.child} == {base, crank} and j.jtype == "revolute")
+    lo, hi = _range_about_z(j)
+    return (lo, hi) if j.child == crank else (-hi, -lo)
+
+
+# names whose order makes the tree add the loop's parts differently, so it
+# cuts a different hinge
+NAMINGS = [LOOP, ("a_crank", "c_coupler", "b_rocker"),
+           ("c_crank", "a_coupler", "b_rocker"),
+           ("b_crank", "c_coupler", "a_rocker")]
+
+
+def _cut(model, loop):
+    """The loop hinge (a pair of part names) the tree left out."""
+    crank, coupler, rocker = loop
+    pairs = {frozenset((j.parent, j.child)) for j in model.joints}
+    hinges = [frozenset(p) for p in (("frame", crank), (crank, coupler),
+                                     (coupler, rocker), (rocker, "frame"))]
+    return [h for h in hinges if h not in pairs]
+
+
+def test_the_namings_cut_different_hinges():
+    # the cases below only mean something if the tree really cuts the loop
+    # in more than one place
+    cuts = set()
+    for loop in NAMINGS:
+        cut = _cut(build_model(_bench("frame", loop)), loop)
+        assert len(cut) == 1
+        crank, coupler, rocker = loop
+        names = {crank: "crank", coupler: "coupler", rocker: "rocker",
+                 "frame": "frame"}
+        cuts.add(frozenset(names[n] for n in cut[0]))
+    assert len(cuts) >= 2
+
+
+def _reference():
+    """The crank's travel with the tree cutting the rocker's pivot, and the
+    rocker's with it cutting the crank's (the third naming does)."""
+    crank = _driver_range(build_model(_bench("frame")))
+    rocker = _driver_range(build_model(_bench("frame", NAMINGS[2])))
+    assert (crank[0], rocker[0]) == (LOOP[0], NAMINGS[2][2])
+    return {"crank": crank[1], "rocker": rocker[1]}
+
+
+def _driver_range(model, ground="frame"):
+    """The driver's ground hinge and its range about +Z, read as the moving
+    part against ``ground`` whichever way its joint crosses the hinge."""
+    (j,) = _coupled(model)[0]
+    moving = j.child if j.parent == ground else j.parent
+    lo, hi = _range_about_z(j)
+    return moving, ((lo, hi) if j.child == moving else (-hi, -lo))
+
+
+REFERENCE = {}
+
+
+@pytest.fixture(autouse=True, scope="module")
+def _fill_reference():
+    REFERENCE.update(_reference())
+
+
+@pytest.mark.parametrize("loop", NAMINGS)
+@pytest.mark.parametrize("root", ["frame", "motor", "crank", "coupler",
+                                  "rocker"])
+def test_the_cut_and_the_root_do_not_change_the_driver(loop, root):
+    names = dict(zip(LOOP, loop), frame="frame", motor="motor")
+    model = build_model(_bench("frame", loop), base_hint=names[root])
+    drivers, followers = _coupled(model)
+    assert len(drivers) == 1 and len(followers) == 2
+    # the hinge on the part CAD holds still drives, whatever the root: the
+    # crank's when the tree keeps it, else the rocker's (the tree cut the
+    # crank's pivot, so it is no joint to drive) -- and each with the same
+    # travel however the tree cut the rest of the loop
+    moving, travel = _driver_range(model)
+    crank_kept = frozenset(("frame", loop[0])) not in _cut(model, loop)
+    assert moving == (loop[0] if crank_kept else loop[2])
+    assert travel == REFERENCE["crank" if crank_kept else "rocker"]
+
+
+def _rot(axis, q):
+    a = np.asarray(axis, float)
+    a = a / np.linalg.norm(a)
+    k = np.array([[0, -a[2], a[1]], [a[2], 0, -a[0]], [-a[1], a[0], 0]])
+    return np.eye(3) + np.sin(q) * k + (1 - np.cos(q)) * k @ k
+
+
+def _rpy(r, p, y):
+    return _rot((0, 0, 1), y) @ _rot((0, 1, 0), p) @ _rot((1, 0, 0), r)
+
+
+def _poses(model, q):
+    """Each link's pose in the root frame, with joint values ``q``."""
+    by_child = {j.child: j for j in model.joints}
+    out = {model.base_link: np.eye(4)}
+
+    def pose(link):
+        if link not in out:
+            j = by_child[link]
+            m = np.eye(4)
+            m[:3, :3] = _rpy(*j.rpy)
+            m[:3, 3] = j.xyz
+            turn = np.eye(4)
+            if j.jtype == "revolute":
+                turn[:3, :3] = _rot(j.axis, q.get(j.name, 0.0))
+            out[link] = pose(j.parent) @ m @ turn
+        return out[link]
+    for j in model.joints:
+        pose(j.child)
+    return out
+
+
+@pytest.mark.parametrize("loop", NAMINGS)
+@pytest.mark.parametrize("root", ["frame", "crank", "coupler", "rocker"])
+def test_the_loop_stays_closed_over_the_drivers_travel(loop, root):
+    names = dict(zip(LOOP, loop), frame="frame")
+    model = build_model(_bench("frame", loop), base_hint=names[root])
+    drivers, followers = _coupled(model)
+    (drv,) = drivers
+    (closure,) = model.loop_closures["closures"]
+    # a rocker driving near its toggle gears the coupler up steeply, and the
+    # coupling poly (main's fit, unchanged here) follows it a little less
+    # closely there than a crank's
+    tol = 1e-4 if loop[0] in (drv.parent, drv.child) else 3e-4
+    point = np.array([*closure["point"], 1.0])
+    home = _poses(model, {})
+    ends = [model.base_link if k == CLOSURE_ROOT_LINK else k
+            for k in (closure["link_a"], closure["link_b"])]
+    local = {k: np.linalg.inv(home[k]) @ point for k in ends}
+    for qd in np.linspace(drv.lower, drv.upper, 41):
+        q = {drv.name: qd}
+        for f in followers:
+            q[f.name] = float(np.polyval(f.mimic["poly"], qd))
+            # a follower's limits are the ends of its sampled swing, which
+            # the swing between two samples can pass by a hair
+            assert f.lower - tol <= q[f.name] <= f.upper + tol
+        poses = _poses(model, q)
+        a, b = (poses[k] @ local[k] for k in local)
+        gap = float(np.linalg.norm(a[:3] - b[:3]))
+        assert gap < tol, (qd, gap)
