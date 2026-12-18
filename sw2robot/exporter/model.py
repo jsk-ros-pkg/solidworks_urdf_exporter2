@@ -6341,40 +6341,60 @@ def _root_turn(up_axis="y", root_rpy=None, root_xyz=None, root_z_offset=0.0):
     return turn
 
 
-def _mirror_plane_frame(comps, config, base_hint, root_anchor, turn):
+def _config_root_turn(config):
+    """:func:`_root_turn` of the root keys of joint config ``config``."""
+    cfg = config or {}
+    up_axis = str(cfg.get("up_axis", "y")).lower()
+    if up_axis not in _VALID_UP_AXES:
+        raise ValueError(f"up_axis must be 'y' or 'z', got {up_axis!r}")
+    return _root_turn(up_axis, cfg.get("root_rpy"), cfg.get("root_xyz"),
+                      cfg.get("root_z_offset", 0.0))
+
+
+def _mirror_plane_frame(comps, config, base_hint, root_anchor):
     """The frame the ``mirror_limbs:`` planes are planes of, in the root
     link's frame; None when it is the root link's frame.
 
-    A plane is a plane of the root frame the joint config's ``base:`` gives
-    the normal build.  A build rooted elsewhere -- ``--base`` naming another
-    part, or a build variant's expanded model rooted at the part a
-    sub-assembly the normal build keeps whole is fixed by
-    (:meth:`~.name_index.NameIndex.base_frame`) -- has another root frame,
-    and the same plane of it would put the copy somewhere else against the
-    limb it mirrors.
+    A plane is a plane of the root frame the joint config's ``base:`` and
+    root keys (``up_axis``, ``root_rpy``, ``root_xyz``, ``root_z_offset``)
+    give the normal build.  A build rooted elsewhere -- ``--base`` naming
+    another part, or a build variant whose ``settings:`` replace those keys
+    -- has another root frame, and the same plane of it would put the copy
+    somewhere else against the limb it mirrors.
 
     Parameters
     ----------
     comps : list of Component
     config : dict or None
-        The joint config.
+        The joint config the planes were written for: the normal build's,
+        without a variant's ``settings:``.
     base_hint : str or None
         The base this build was asked for (``--base``, else the config's).
     root_anchor : numpy.ndarray
         The root link's frame (4x4, CAD world).
-    turn : numpy.ndarray
-        :func:`_root_turn` of the config.
 
     Returns
     -------
     numpy.ndarray or None
         4x4.
+
+    Raises
+    ------
+    ConfigError
+        When the config's ``base:`` names no part of this build (an excluded
+        part, with ``--base`` naming another): the planes have no frame.
     """
     ref = (config or {}).get("base") or base_hint
     found = NameIndex(comps).base_frame(ref) if ref else None
     if found is None:
-        return None
-    frame = np.linalg.inv(root_anchor) @ found[1] @ turn
+        if not ref:
+            return None
+        raise _config_error(
+            f"mirror_limbs: its planes are planes of the root frame of base "
+            f"{ref!r}, which this build does not have -- build with that "
+            "base, or root the config at a part this build keeps")
+    frame = (np.linalg.inv(root_anchor) @ found[1]
+             @ _config_root_turn(config))
     if np.allclose(frame, np.eye(4), atol=1e-9):
         return None
     return frame
@@ -9897,11 +9917,18 @@ def _check_cad_settings_recorded(graph, config):
 
 
 def build_model(graph, robot_name=None, base_hint=None, config=None,
-                exclude=None, meshes_dir=None, variant_modes=None):
+                exclude=None, meshes_dir=None, variant_modes=None,
+                plane_config=None, variant_source=False):
     # `variant_modes`: a build variant's ``(modes, default)`` when this is
     # the model the variant is collapsed from; its sub-assemblies follow
     # RepresentationPolicy.for_variant_source in place of `expand:` /
     # `no_expand:`
+    # `plane_config`: the joint config whose root frame the `mirror_limbs:`
+    # planes are planes of, when `config` is a variant's with its
+    # `settings:` merged in (see _mirror_plane_frame); `config` otherwise
+    # `variant_source`: this is the fully expanded model a build variant is
+    # collapsed from (variant.expanded_model), which roots in the normal
+    # build's root frame
     from .jointcfg import check_keys
 
     # a top-level key no reader knows (a typo, a row key out of its row)
@@ -10340,6 +10367,19 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
         if anchor_frames:
             print(f"      SW2URDF config: {len(anchor_frames)} authored link "
                   "frame(s) used as anchors")
+    # a build variant's source model whose base names a sub-assembly the
+    # normal build keeps whole roots at the part it is fixed by -- in the
+    # sub-assembly's own frame, the normal build's root frame, which that
+    # part need not sit at.  A build whose own `expand:` opens the base
+    # sub-assembly has no other build to agree with and keeps the part's
+    # frame.
+    if sw2cfg is None and base_hint and variant_source:
+        found = NameIndex(comps).base_frame(base_hint)
+        if found is not None and found[0] is base and not np.allclose(
+                found[1], base.world, atol=1e-12):
+            anchor_frames = {**(anchor_frames or {}), base.name: found[1]}
+            print(f"      root frame: that of sub-assembly '{base_hint}', "
+                  f"which {base.link_name} is fixed in")
     up_axis = str((config or {}).get("up_axis", "y")).lower()
     if up_axis not in _VALID_UP_AXES:
         raise ValueError(f"up_axis must be 'y' or 'z', got {up_axis!r}")
@@ -10461,13 +10501,13 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
         from .limb_mirror import mirror_limbs, print_limb_report
 
         # an SW2URDF configuration roots the robot itself, whatever base:
+        planes_of = config if plane_config is None else plane_config
         plane_frame = None if sw2cfg is not None else _mirror_plane_frame(
-            comps, config, base_hint, anchors[base.name],
-            _root_turn(up_axis, root_rpy, root_xyz, root_z_offset))
+            comps, planes_of, base_hint, anchors[base.name])
         if plane_frame is not None:
-            print(f"      mirror_limbs: planes of the root frame of base "
-                  f"'{config.get('base') or base_hint}', not of this "
-                  f"build's root '{base.link_name}'")
+            print(f"      mirror_limbs: planes of the normal build's root "
+                  f"frame (base '{planes_of.get('base') or base_hint}'), "
+                  f"not of this build's root '{base.link_name}'")
         before = len(model.components)
         limb_reports = mirror_limbs(
             model, config["mirror_limbs"], meshes_dir=meshes_dir,
