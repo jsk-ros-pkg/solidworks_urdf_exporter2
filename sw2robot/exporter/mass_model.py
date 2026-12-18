@@ -310,4 +310,51 @@ def link_inertial(comp, mesh_dir, density):
     mass_target = getattr(comp, "mass_target", None)
     if mass_target:
         info = rescale_inertial_to_mass(info, mass_target)
-    return info
+    return _without_noise(info)
+
+
+# Below these fractions of the link's own scale an inertial's numbers are the
+# rounding left by its frame transforms: a tensor entry against the largest
+# principal moment, a com coordinate against the link's size (the larger of
+# the com's distance from the link origin and the radius of gyration about
+# the largest principal axis).  Relative, so a small part's real values,
+# 1e-12 kg m^2 and less, are kept.
+_COM_NOISE = 1e-12
+_INERTIA_NOISE = 1e-12
+
+
+def _without_noise(info):
+    """``info`` with its rounding-noise com coordinates and tensor entries 0.
+
+    A product of inertia that is zero comes out of the frame transforms as
+    something like ``+-1e-23``, its sign set by the order the CPU's kernels
+    add in; printed, the same link differed between machines.  An entry is
+    noise only against the link's own scale (see :data:`_INERTIA_NOISE`).
+    An authored inertial (``sw2urdf``) is copied, not computed, and is left
+    as it is.
+
+    Parameters
+    ----------
+    info : dict
+        ``{'mass', 'com', 'inertia', 'method'}``.
+
+    Returns
+    -------
+    dict
+        A new dict with the noise set to 0.
+    """
+    if info.get("method") == "sw2urdf":
+        return info
+    tensor = [float(v) for v in info["inertia"]]
+    ixx, ixy, ixz, iyy, iyz, izz = tensor
+    moment = float(np.max(np.abs(np.linalg.eigvalsh(np.array(
+        [[ixx, ixy, ixz], [ixy, iyy, iyz], [ixz, iyz, izz]])))))
+    com = [float(v) for v in info["com"]]
+    mass = float(info.get("mass") or 0.0)
+    gyration = float(np.sqrt(moment / mass)) if mass > 0.0 else 0.0
+    size = max(float(np.linalg.norm(com)), gyration)
+    return dict(
+        info,
+        com=[0.0 if abs(v) <= _COM_NOISE * size else v for v in com],
+        inertia=tuple(0.0 if abs(v) <= _INERTIA_NOISE * moment else v
+                      for v in tensor))

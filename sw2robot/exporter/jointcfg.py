@@ -141,6 +141,17 @@ def _yaml_joint_num(value):
     return text
 
 
+def _yaml_vec_num(value):
+    """One axis point or direction entry: ``%.9g``, with negative zero as 0.
+
+    A zero a negated direction carries prints as ``-0``, and which zeros come
+    out negative depends on the arithmetic that made them, so the same joint
+    wrote different text on different machines.
+    """
+    value = float(value)
+    return "0" if value == 0.0 else f"{value:.9g}"
+
+
 def _inline_map(d, keys):
     """A YAML flow-mapping ``{k: v, ...}`` for present float keys, or ''."""
     if not isinstance(d, dict):
@@ -252,9 +263,9 @@ def write_template(model, path):
         # with no axis and silently becomes fixed.  Assembly frame, metres.
         if getattr(j, "axis_for_config", False) and j.sw_axis_dir is not None:
             if j.config_axis_point is not None:
-                pt = ", ".join(f"{float(x):.9g}" for x in j.config_axis_point)
+                pt = ", ".join(_yaml_vec_num(x) for x in j.config_axis_point)
                 lines.append(f"    axis_point: [{pt}]")
-            d = ", ".join(f"{float(x):.9g}" for x in j.sw_axis_dir)
+            d = ", ".join(_yaml_vec_num(x) for x in j.sw_axis_dir)
             lines.append(f"    axis_dir: [{d}]")
         # round-trip the mimic coupling: a config rebuild (the editor's path)
         # takes the directed branch, which does NOT re-run the auto four-bar /

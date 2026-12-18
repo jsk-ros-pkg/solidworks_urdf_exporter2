@@ -63,6 +63,7 @@ from .mate_relation import (
     _mate_constraints,
     _mate_entities,
     _perp_basis,
+    canonical_basis,
     classify_edge,
     mate_records,
     mate_relation,
@@ -3477,7 +3478,9 @@ def _lock_moves_beyond_first_order(n, cons, pairs, welded=frozenset()):
     inner = null - rigid @ (rigid.T @ null)
     if inner.size:
         u_in, s_in, _ = np.linalg.svd(inner, full_matrices=False)
-        modes = u_in[:, s_in > 1e-6]
+        # the probe steps along each column and along mixes of them: the
+        # columns must not depend on which basis the machine's SVD returned
+        modes = canonical_basis(u_in[:, s_in > 1e-6])
     else:
         modes = np.zeros((6 * m, 0))
     k = modes.shape[1]

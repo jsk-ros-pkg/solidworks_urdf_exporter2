@@ -314,13 +314,90 @@ def _max_concentric_radius(recs):
     return max(radii) if radii else None
 
 
+# Two entries closer than this count as equal when a canonical basis picks its
+# next pivot or the sign of a vector.  Far above rounding noise (1e-16 on unit
+# vectors), far below any difference a design means.
+_CANONICAL_TIE_TOL = 1e-9
+
+
+def canonical_sign(v, tol=_CANONICAL_TIE_TOL):
+    """``v`` or ``-v``, whichever has its leading entry positive.
+
+    The leading entry is the largest in magnitude; entries within ``tol`` of
+    it are tied and the first of them leads.  An SVD may return a singular
+    vector with either sign, and which one depends on the CPU and the BLAS;
+    this picks one from the vector alone.
+
+    Parameters
+    ----------
+    v : array_like
+        A vector.
+    tol : float
+        How close two magnitudes are to tie.
+
+    Returns
+    -------
+    numpy.ndarray
+        ``v`` or ``-v`` as a float array; a zero vector is returned as it is.
+    """
+    v = np.asarray(v, float)
+    mag = np.abs(v)
+    if not mag.size or mag.max() == 0.0:
+        return v.copy()
+    lead = int(np.argmax(mag >= mag.max() - tol))
+    return -v if v[lead] < 0.0 else v.copy()
+
+
+def canonical_basis(basis, tol=_CANONICAL_TIE_TOL):
+    """An orthonormal basis of the span of ``basis``'s columns, fixed by the span.
+
+    An SVD returns a null space in whatever orthonormal basis its kernels
+    reach, and Intel and AMD kernels reach different ones.  Code that walks
+    the columns (a joint axis read off a one-column null space, a probe
+    stepping along each free motion) then gives a different answer on a
+    different machine.  This basis depends only on the span: it is read off
+    the span's projector, which is the same whatever basis it came from.
+    Pivoted Gram-Schmidt picks the projector column with the largest
+    remaining norm (the first of those within ``tol``), and each column is
+    then given its :func:`canonical_sign`.
+
+    Parameters
+    ----------
+    basis : array_like
+        n x k matrix with orthonormal columns.
+    tol : float
+        How close two norms (or entries) are to tie.
+
+    Returns
+    -------
+    numpy.ndarray
+        n x k matrix with orthonormal columns and the same span.
+    """
+    basis = np.asarray(basis, float)
+    if basis.ndim != 2 or basis.shape[1] == 0:
+        return basis.copy()
+    rest = basis @ basis.T
+    cols = []
+    for _ in range(basis.shape[1]):
+        norms = np.linalg.norm(rest, axis=0)
+        pivot = int(np.argmax(norms >= norms.max() - tol))
+        col = rest[:, pivot] / norms[pivot]
+        cols.append(canonical_sign(col, tol))
+        rest = rest - np.outer(col, col @ rest)
+    return np.column_stack(cols)
+
+
 def _twist_nullspace(rows):
-    """Orthonormal 6 x k basis of the relative twists constraint ``rows`` allow."""
+    """Orthonormal 6 x k basis of the relative twists constraint ``rows`` allow.
+
+    The basis is :func:`canonical_basis`: a joint axis is read off it, so it
+    must not depend on the machine's SVD.
+    """
     A = np.asarray(rows, float)
     _, s, vt = np.linalg.svd(A)
     tol = max(s[0] * 1e-8, 1e-12) if len(s) else 1e-12
     rank = int((s > tol).sum())
-    return vt[rank:].T
+    return canonical_basis(vt[rank:].T)
 
 
 @dataclass(frozen=True, eq=False)
