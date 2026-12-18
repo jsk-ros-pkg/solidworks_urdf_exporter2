@@ -4806,7 +4806,8 @@ def _auto_loop_mimic(comps, adjacency, parent_of, edge_info, base):
         # the ring is walked, so the first hinge's axis sign and the plane
         # basis, and with them the last digits of the fitted coupling.
         a, b = sorted(key)
-        if a not in parent_of or b not in parent_of:
+        if not (_in_tree(parent_of, base, a)
+                and _in_tree(parent_of, base, b)):
             continue
         # fundamental cycle: tree paths to the root, cut at their LCA
         pa, pb = root_path(a), root_path(b)
@@ -5161,7 +5162,8 @@ def _collect_loop_closures(comps, adjacency, parent_of, edge_info, base):
         # ``key`` is a frozenset, iterated in string-hash order (which
         # changes from process to process): sort for a stable link_a / link_b
         a, b = sorted(key)
-        if a not in parent_of or b not in parent_of:
+        if not (_in_tree(parent_of, base, a)
+                and _in_tree(parent_of, base, b)):
             continue
         pa, pb = root_path(a), root_path(b)
         sb = set(pb)
@@ -5194,6 +5196,17 @@ def _collect_loop_closures(comps, adjacency, parent_of, edge_info, base):
     movable_all = {jname(te) for te in movable_tree}
     return {"closures": closures, "dependent": sorted(dependent),
             "independent": sorted(movable_all - dependent)}
+
+
+def _in_tree(parent_of, base, name):
+    """Whether ``name`` is in the joint tree: a part with a parent, or the
+    root itself, which has none.
+
+    A loop the tree cuts at the root (its dropped hinge on the root part) is
+    a loop like any other: which hinge the tree leaves out depends only on
+    the order it adds the parts in, down to their names.
+    """
+    return name in parent_of or name == base.name
 
 
 def _parent_chain(parent_of, name):
