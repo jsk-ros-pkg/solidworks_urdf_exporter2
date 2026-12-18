@@ -3983,6 +3983,18 @@ def _demote_coaxial_duplicates(edge, adjacency):
                 kept.append((p, d))
 
 
+def _shared_instances(a, b):
+    """How many enclosing sub-assembly instances the component names ``a``
+    and ``b`` (``inst-1/inner-2/part-1``) have in common."""
+    pa, pb = a.split("/")[:-1], b.split("/")[:-1]
+    n = 0
+    for x, y in zip(pa, pb):
+        if x != y:
+            break
+        n += 1
+    return n
+
+
 def _mirror_axis_fallback(comps, edge_info, inherit_type=False):
     """Give a mate-less child the joint of its mated twin.
 
@@ -4023,9 +4035,16 @@ def _mirror_axis_fallback(comps, edge_info, inherit_type=False):
         if info.get("type") == "fixed" and pR is not None \
                 and pR.part_path == cR.part_path:
             continue
-        sibs = [ch for ch in axis_by_child
-                if ch != child and by_name.get(ch)
-                and by_name[ch].part_path == cR.part_path]
+        # the nearest twin first: the one sharing the most of the child's
+        # instance path (the other finger of the same gripper), then by name.
+        # Twins that agree only up to sign give the sign of the first, so
+        # their order must not depend on which other instances are
+        # expanded; dict order did, and keeping one sub-assembly whole
+        # turned joints in another one around.
+        sibs = sorted((ch for ch in axis_by_child
+                       if ch != child and by_name.get(ch)
+                       and by_name[ch].part_path == cR.part_path),
+                      key=lambda ch: (-_shared_instances(child, ch), ch))
         cands = []
         WR = np.asarray(cR.world, float)
         for s in sibs:
