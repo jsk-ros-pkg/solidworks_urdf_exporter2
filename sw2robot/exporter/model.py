@@ -9497,7 +9497,8 @@ def _weigh_whole_instances(comps, tree, mass):
       mass and inertia, at the parts' poses in it;
     * a flexible instance, whose parts the robot poses apart from the
       document: the record's centre of mass and tensor belong to the
-      document's pose, so the parts' share moves to where they are.
+      document's pose, so the parts' share moves to where they are.  A
+      record that matches no arrangement of its parts is kept, with a note.
 
     Both are :class:`~.mass_model.MassModel`'s; an instance kept whole
     inside an expanded one is weighed the same way, so expanding an
@@ -9521,6 +9522,12 @@ def _weigh_whole_instances(comps, tree, mass):
         if node is None or not node.children:
             continue
         unweighed = c.sw_mass is None
+        if not unweighed and mass.unmatched(node):
+            print(f"      sub-assembly '{c.name}' is posed apart from its "
+                  "document, but its SolidWorks mass properties match no "
+                  "arrangement of its parts; kept whole, it keeps them as "
+                  "recorded")
+            continue
         if not unweighed and not mass.moved(node):
             continue
         info = whole_instance_inertial(node, mass, c.world)

@@ -204,17 +204,37 @@ def test_a_rigid_instance_keeps_its_record_exactly():
     assert list(info["inertia"]) == module.sw_inertia
 
 
-def test_what_the_record_holds_beyond_its_parts_stays_put():
-    """A record heavier than its parts (a part the tree lacks): the parts'
-    share moves with them, the rest stays where the record puts it."""
-    extra = (0.01, (0.0, 0.05, 0.0))
-    graph = _module(servo=FLEXIBLE["outer flexible"]["servo"], extra=extra)
+def test_a_record_matching_no_arrangement_is_kept():
+    """A record heavier than its parts (a part the tree lacks) matches none
+    of their arrangements: it does not say where its parts were, so it is
+    kept as recorded and the model says so."""
+    graph = _module(servo=FLEXIBLE["outer flexible"]["servo"],
+                    extra=(0.01, (0.0, 0.05, 0.0)))
     tree = InstanceTree(graph)
-    module = tree.find(MODULE)
-    info = in_frame(MassModel(tree).inertial(module), module.world)
-    point = {"mass": extra[0], "inertia": (0.0,) * 6,
-             "com": list((module.world @ np.append(extra[1], 1.0))[:3])}
-    _close(info, combine(_parts_as_posed(graph), point))
+    mass = MassModel(tree)
+    node = tree.find(MODULE)
+    module = graph.components[1]
+    assert mass.inertial(node)["com"] == module.sw_com
+    assert mass.unmatched(node) and not mass.moved(node)
+
+
+def test_a_record_a_rebuild_away_from_its_parts_still_moves():
+    """SolidWorks' figures for one arrangement differ slightly between
+    rebuilds: a record a tenth of a millimetre from its parts at the
+    document pose is still that arrangement, and moves with its parts,
+    keeping the tenth of a millimetre."""
+    graph = _module(**FLEXIBLE["outer flexible"])
+    shift = np.array([1e-4, 0.0, 0.0])
+    module = graph.components[1]
+    module.sw_com = list(np.add(module.sw_com, shift))
+    tree = InstanceTree(graph)
+    mass = MassModel(tree)
+    node = tree.find(MODULE)
+    posed = in_frame(_parts_as_posed(graph), np.linalg.inv(node.world))
+    np.testing.assert_allclose(
+        np.subtract(mass.inertial(node)["com"], posed["com"]), shift,
+        atol=1e-12)
+    assert mass.moved(node) and not mass.unmatched(node)
 
 
 def test_an_overridden_instance_spreads_its_mass_over_its_posed_parts():

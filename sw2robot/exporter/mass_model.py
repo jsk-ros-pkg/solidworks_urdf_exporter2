@@ -166,6 +166,15 @@ def scale_mass(mass, inertia, factor):
 # the as-posed worlds are composed in floating point.
 POSE_TOL = 1e-7
 
+# A record agrees with an arrangement of its children when its centre of
+# mass is this close to theirs (m).  SolidWorks' own figures for the same
+# arrangement differ by a few tenths of a millimetre when they were taken at
+# another rebuild of the document; a record that is millimetres from every
+# arrangement (a mirrored copy whose parts are placed another way, a typed
+# centre of mass, a part the tree lacks) does not say which arrangement it
+# was taken in.
+AGREE_TOL = 5e-4
+
 
 class MassModel:
     """Mass properties of the parts of an instance tree, hidden ones included,
@@ -197,14 +206,15 @@ class MassModel:
     document places them, each child's insides as its own document has
     them (the child is rigid there and flexes only higher up) or as the
     robot poses them (it is flexible there); and some records were taken
-    with the children already where the robot has them.  The record's
-    centre of mass is compared with each of these arrangements, and the
-    nearest is the one replaced by the robot's: the record is left as it
-    is when that is the robot's own.  The result is then as near the
-    children as posed as the record allows, and an instance weighs the
-    same whether a build keeps it whole or expands it and keeps an
-    instance inside it whole, whenever the record agrees with one of the
-    arrangements.
+    with the children already where the robot has them.  The arrangement
+    whose centre of mass the record's matches (:data:`AGREE_TOL`) is the
+    one replaced by the robot's, and a record that is already the robot's
+    stays as it is.  An instance then weighs the same whether a build keeps
+    it whole or expands it and keeps an instance inside it whole.
+
+    A record that matches none of them is kept as it is: what it holds
+    beyond its children cannot be told from where they were (see
+    :meth:`unmatched`).
     """
 
     def __init__(self, tree):
@@ -212,6 +222,7 @@ class MassModel:
         self._posed = {}
         self._document = {}
         self._moved = {}
+        self._unmatched = {}
 
     def inertial(self, node):
         """Everything ``node`` stands for, in the node's own frame, with its
@@ -257,6 +268,22 @@ class MassModel:
         self.inertial(node)
         return self._moved.get(id(node), False)
 
+    def unmatched(self, node):
+        """Whether the robot places ``node``'s children apart from its
+        document, yet its record matches none of their arrangements, so it
+        is kept as recorded.
+
+        Parameters
+        ----------
+        node : InstanceNode
+
+        Returns
+        -------
+        bool
+        """
+        self.inertial(node)
+        return self._unmatched.get(id(node), False)
+
     def document_inertial(self, node):
         """What SolidWorks weighs ``node`` at in its own document: the
         record, or, without one, the parts at their document poses.
@@ -301,8 +328,15 @@ class MassModel:
         shares = [now, combine(*own_documents), combine(*insides_posed)]
         if any(share is None for share in shares):
             return own
-        then = min(shares, key=lambda share: np.linalg.norm(
-            np.subtract(share["com"], own["com"])))
+        if all(_same(share, now) for share in shares):
+            return own
+        gaps = [np.linalg.norm(np.subtract(share["com"], own["com"]))
+                for share in shares]
+        best = int(np.argmin(gaps))
+        if gaps[best] > AGREE_TOL:
+            self._unmatched[id(node)] = True
+            return own
+        then = shares[best]
         if then is now or _same(then, now):
             return own
         scale = 1.0
