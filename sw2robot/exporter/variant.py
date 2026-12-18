@@ -753,7 +753,7 @@ def expanded_config(config):
 
 
 def expanded_model(graph, config=None, meshes_dir=None, base_hint=None,
-                   exclude=None, spec=None):
+                   exclude=None, spec=None, plane_config=None):
     """The model with every CAD sub-assembly expanded.
 
     ``base_hint`` / ``exclude`` / ``meshes_dir`` are passed to
@@ -762,14 +762,18 @@ def expanded_model(graph, config=None, meshes_dir=None, base_hint=None,
     collapsed from: an instance an embedded SW2URDF configuration holds is
     kept whole, as in the normal build, unless the variant's mode for it is
     ``expand`` (:meth:`~.representation.RepresentationPolicy.
-    for_variant_source`).
+    for_variant_source`).  ``plane_config`` is the joint config without
+    the variant's ``settings:`` (what :func:`variant_inputs` was given): the
+    ``mirror_limbs:`` planes are planes of its root frame, whatever root the
+    variant's settings give it.
     """
     from .model import build_model
 
     modes = None if spec is None else (spec.subassemblies, spec.default)
     return build_model(graph, base_hint=base_hint,
                        config=expanded_config(config), exclude=exclude,
-                       meshes_dir=meshes_dir, variant_modes=modes)
+                       meshes_dir=meshes_dir, variant_modes=modes,
+                       plane_config=plane_config, variant_source=True)
 
 
 def source_spec(config, name, graph=None):

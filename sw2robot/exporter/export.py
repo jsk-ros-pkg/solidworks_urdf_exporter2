@@ -1258,6 +1258,7 @@ def _build_variant(pkg_dir, graph, config, name, package_opts,
     from .variant import variant_inputs, variant_robot_name
 
     stem = variant_robot_name(graph.robot_name, name, config)
+    shared = config
     source, config, meshes_dir = variant_inputs(graph, config, name, pkg_dir)
     if source is not graph:
         print(f"[build] variant {name!r} from saved configuration "
@@ -1269,7 +1270,8 @@ def _build_variant(pkg_dir, graph, config, name, package_opts,
                          meshes_dir=meshes_dir,
                          base_hint=base_hint, exclude=exclude,
                          density=density, world_link=world_link,
-                         own_pkgs=_own_pkg_names(pkg_dir))
+                         own_pkgs=_own_pkg_names(pkg_dir),
+                         plane_config=shared)
     model, plan = out.model, out.plan
     for issue in plan.issues:
         print(f"      {issue['severity']}: {issue['message']}")

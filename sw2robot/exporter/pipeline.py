@@ -224,7 +224,7 @@ def variant_output(graph, config, name, *, urdf_path=None, meshes_dir=None,
                    base_hint=None, exclude=None, density=None,
                    world_link=None, spec=None, own_pkgs=(), collect=False,
                    normal_model: Callable[[], RobotModel] | None = None,
-                   expanded=None, place_sensors=True):
+                   expanded=None, place_sensors=True, plane_config=None):
     """Make variant ``name`` of ``config``, as every caller writes it.
 
     Parameters
@@ -259,6 +259,10 @@ def variant_output(graph, config, name, *, urdf_path=None, meshes_dir=None,
     place_sensors : bool
         False leaves the config's Gazebo sensors out (``sensors`` stays
         empty, no frame link is added): the model alone.
+    plane_config : dict, optional
+        The joint config before the variant's ``settings:`` were merged
+        in; the ``mirror_limbs:`` planes are planes of its root frame
+        (:func:`~.variant.expanded_model`).  ``config`` when omitted.
 
     Returns
     -------
@@ -276,7 +280,7 @@ def variant_output(graph, config, name, *, urdf_path=None, meshes_dir=None,
                                                            graph)
         expanded = expanded_model(graph, config, base_hint=base_hint,
                                   exclude=exclude, meshes_dir=meshes_dir,
-                                  spec=source)
+                                  spec=source, plane_config=plane_config)
     known = [c.link_name for c in expanded.components]
     if spec is None:
         spec = variant_spec(config, name, graph=graph, known_links=known)

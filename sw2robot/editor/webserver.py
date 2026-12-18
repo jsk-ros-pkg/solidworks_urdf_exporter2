@@ -2254,10 +2254,12 @@ def _variant_preview(graph, yml_txt, variant="", pkg_dir=None, urdf_rel=None):
     # as `build --variant` does: the variant's saved configuration and its
     # settings, and `mirror_limbs:` writes its reflected meshes into the
     # package (reused while fresh, as the normal build does)
+    shared = cfg
     graph, cfg, meshes_dir = variant_inputs(graph, cfg, name, pkg_dir)
     expanded = expanded_model(
         graph, cfg, meshes_dir=meshes_dir,
-        spec=_editor_variant_spec(cfg, graph, name, source=True))
+        spec=_editor_variant_spec(cfg, graph, name, source=True),
+        plane_config=shared)
     known = [c.link_name for c in expanded.components]
     spec = _editor_variant_spec(cfg, graph, name, known)
     # the sequence `build --variant` runs (exporter.pipeline), its failures
