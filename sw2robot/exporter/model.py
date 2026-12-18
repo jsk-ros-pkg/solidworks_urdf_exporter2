@@ -5199,6 +5199,73 @@ def _planar_mate_axis(rec):
     return None
 
 
+# How far (m) a joints.yaml ``axis_point:`` written without ``axis_dir:`` may
+# sit from the hinge line the mates give: a point typed to the millimetre.
+AXIS_POINT_TOL = 5e-4
+
+
+def _rounded(v):
+    """A vector for a message: micrometre digits, no negative zeros."""
+    return [round(float(x), 6) + 0.0 for x in v]
+
+
+def _row_axis_point(d, ax, jtype, child, parent):
+    """The axis of a row that writes ``axis_point:`` but no ``axis_dir:``.
+
+    The point is the joint origin and the direction stays the mates'.  A
+    hinge turns about one line, so the point must lie on it (within
+    :data:`AXIS_POINT_TOL`, then placed on it exactly); a point further off
+    would make a joint that turns about a line no mate allows, and is
+    refused rather than used.  A slide moves along a direction, so any point
+    serves.
+
+    Parameters
+    ----------
+    d : dict
+        The row.
+    ax : tuple or None
+        ``(point, direction)`` from the mates.
+    jtype : str
+    child, parent : str
+        The ends, for the message.
+
+    Returns
+    -------
+    tuple
+        ``(point, direction)``.
+
+    Raises
+    ------
+    ConfigError
+        When the mates give no axis, or a hinge's point is off its line.
+    """
+    point = np.asarray(d["axis_point"], float)
+    if point.shape != (3,) or not np.all(np.isfinite(point)):
+        raise _config_error(
+            f"{parent}->{child}: axis_point must be [x, y, z], got "
+            f"{d['axis_point']!r}")
+    if ax is None:
+        raise _config_error(
+            f"{parent}->{child}: axis_point is set but the mates give this "
+            f"{jtype} joint no axis; add axis_dir: [x, y, z] to the row")
+    line_point, direction = (np.asarray(v, float) for v in ax)
+    if jtype != "prismatic":
+        unit = direction / np.linalg.norm(direction)
+        off = point - line_point
+        distance = float(np.linalg.norm(off - (off @ unit) * unit))
+        if distance > AXIS_POINT_TOL:
+            raise _config_error(
+                f"{parent}->{child}: axis_point {_rounded(point)} is "
+                f"{distance * 1000:.3g} mm off the hinge axis the mates give "
+                f"(through {_rounded(line_point)} along {_rounded(unit)}); "
+                "put the point on that line, or add axis_dir: to set the "
+                "axis yourself")
+        # the rounding a typed point carries is taken off, so the joint
+        # turns about the mates' line exactly
+        point = line_point + (off @ unit) * unit
+    return point, direction
+
+
 def _row_axis(rec, jtype, child, parent):
     """The axis a joints.yaml row with no ``axis_dir`` gets from its edge.
 
@@ -5678,6 +5745,8 @@ def _config_tree(comps, adjacency, base, directed, chain, say=print,
                 # an end bound to an expanded sub-assembly whose parts
                 # carry the joint only together (_bind_expanded)
                 ax = d.get("bound_axis")
+            if d.get("axis_point") and jtype in _MOVABLE_TYPES:
+                ax = _row_axis_point(d, ax, jtype, child, parent)
         if jtype == "planar":
             if ax is None:
                 ax = _planar_mate_axis(rec)
@@ -5749,7 +5818,8 @@ def _config_tree(comps, adjacency, base, directed, chain, say=print,
             "axis_follows_child": follows_child,
             "row": d.get("row"),
             # a point the user wrote is where the frame goes, verbatim
-            "axis_point_given": bool(d.get("axis_dir") and d.get("axis_point")),
+            "axis_point_given": bool(d.get("axis_point") and (
+                d.get("axis_dir") or jtype in _MOVABLE_TYPES)),
             "flip_axis": bool(d.get("flip_axis")),
             "limits_given": (d.get("lower") is not None
                              or d.get("upper") is not None),

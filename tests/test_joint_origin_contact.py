@@ -88,3 +88,24 @@ def test_a_configured_axis_point_is_used_as_written(tmp_path):
         "    axis_dir: [0.0, -1.0, 0.0]\n")
     assert slid[1] == pytest.approx(-0.002)
     assert pinned[1] == pytest.approx(0.0015)
+
+
+def test_an_axis_point_alone_moves_the_origin_along_the_mates_axis(tmp_path):
+    # the tutorial's way: axis_point with no axis_dir keeps the mates'
+    # direction and puts the origin at the point, as if both were written
+    alone = _hinge_origin(tmp_path / "a",
+                          "    axis_point: [0.0, -0.017, 0.01]\n")
+    both = _hinge_origin(
+        tmp_path / "b",
+        "    axis_point: [0.0, -0.017, 0.01]\n"
+        "    axis_dir: [0.0, -1.0, 0.0]\n")
+    assert alone == pytest.approx(both)
+
+
+def test_an_axis_point_off_the_hinge_line_is_refused(tmp_path):
+    from sw2robot.exporter.jointcfg import ConfigError
+
+    # 3 mm beside the hinge: a joint there would turn about a line no mate
+    # allows, so the build stops instead of using it
+    with pytest.raises(ConfigError, match="off the hinge axis"):
+        _hinge_origin(tmp_path, "    axis_point: [0.003, -0.017, 0.01]\n")
