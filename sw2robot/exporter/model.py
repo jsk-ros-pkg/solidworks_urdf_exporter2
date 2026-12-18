@@ -3983,6 +3983,11 @@ def _demote_coaxial_duplicates(edge, adjacency):
                 kept.append((p, d))
 
 
+# Mirror twins whose reflected axes pass farther apart than this (m) turn
+# about different lines of the part.
+_MIRROR_LINE_TOL = 1e-4
+
+
 def _shared_instances(a, b):
     """How many enclosing sub-assembly instances the component names ``a``
     and ``b`` (``inst-1/inner-2/part-1``) have in common."""
@@ -4003,9 +4008,11 @@ def _mirror_axis_fallback(comps, edge_info, inherit_type=False):
     the SAME part is a real joint on the original side: the axis is a feature of
     that part, identical in the part's own frame, so reflect each twin's axis
     into this child's pose -- ``ax = W_child . W_twin^-1 . ax_twin`` -- and
-    accept it when every same-part twin AGREES up to sign (four identical wheels
-    share one spin axis; a part used in unrelated roles stays ambiguous and is
-    left untouched).  With ``inherit_type`` the twin's joint TYPE is copied too
+    accept it when every same-part twin AGREES up to sign -- and, for a turn,
+    on the axis LINE too (four identical wheels share one spin axis; a part
+    used in unrelated roles, or turning about a different line in each, stays
+    ambiguous and is left untouched).  The nearest twin gives the sign.  With
+    ``inherit_type`` the twin's joint TYPE is copied too
     (the auto tree has no mate to type the copy, so a mirrored revolute would
     otherwise weld as a fixed link)."""
     by_name = {c.name: c for c in comps}
@@ -4060,9 +4067,17 @@ def _mirror_axis_fallback(comps, edge_info, inherit_type=False):
                 cands.append((pt, d / nrm))
         if not cands:
             continue
-        d0 = cands[0][1]
+        p0, d0 = cands[0]
         if not all(abs(float(d0 @ d)) > 0.99 for _, d in cands):
             continue                      # siblings disagree -> truly ambiguous
+        # a turn is about a LINE: twins turning about different lines of the
+        # part (the same bracket hinged at either end) do not say which one
+        # this copy turns about.  A slide's position does not matter.
+        turns = any(type_by_child.get(s) != "prismatic" for s in sibs)
+        if turns and not all(
+                np.linalg.norm(np.cross(p - p0, d0)) < _MIRROR_LINE_TOL
+                for p, _ in cands):
+            continue
         info["axis"] = cands[0]
         info["mirrored_axis"] = True
         if inherit_type and info.get("type") not in _MOVABLE_TYPES:
