@@ -50,7 +50,7 @@ def _servo_with_hidden_cover(horn_degrees=None, override=None):
     """The flexible servo with a hidden cover, weighed as SolidWorks does.
 
     The servo's record gets the mass and centre of mass of all its parts,
-    the hidden cover included, as posed in the robot.
+    the hidden cover included, where the sub-assembly document puts them.
 
     Parameters
     ----------
@@ -81,9 +81,7 @@ def _servo_with_hidden_cover(horn_degrees=None, override=None):
     graph["deep_worlds"][path] = _flat(inst @ _pose(COVER_AT))
     total, moment = 0.0, np.zeros(3)
     for c in sub["components"]:
-        world = np.array(graph["deep_worlds"][f"{FLEX_INSTANCE}/{c['name']}"],
-                         float).reshape(4, 4)
-        local = np.linalg.inv(inst) @ world
+        local = np.array(c["world"], float).reshape(4, 4)
         total += c["sw_mass"]
         moment += c["sw_mass"] * (local @ np.append(c["sw_com"], 1.0))[:3]
     servo["sw_mass"], servo["sw_com"] = total, (moment / total).tolist()

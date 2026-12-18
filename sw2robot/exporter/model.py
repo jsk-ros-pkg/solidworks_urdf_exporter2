@@ -9483,16 +9483,26 @@ weld_fasteners
 
 
 def _weigh_whole_instances(comps, tree, mass):
-    """Weigh a sub-assembly kept whole whose record has no mass by its parts.
+    """Weigh each sub-assembly kept whole as its parts sit in the robot.
 
-    The extract reads a sub-assembly's mass properties from its document;
-    when that failed the record has no ``sw_mass`` and the link would fall
-    back to a mesh estimate or a placeholder, while the same instance
-    expanded weighs its parts.  SolidWorks' mass properties of a
-    sub-assembly are its parts' (hidden ones included), so when every part
-    has a SolidWorks mass the instance takes their total, centre of mass
-    and inertia, at the parts' poses in it (see
-    :class:`~.mass_model.MassModel`).
+    The extract reads a sub-assembly's mass properties from its document,
+    with its parts where that document puts them.  Two kinds of instance
+    kept whole need more than that record:
+
+    * a record with no ``sw_mass`` (reading it failed): the link would fall
+      back to a mesh estimate or a placeholder, while the same instance
+      expanded weighs its parts.  SolidWorks' mass properties of a
+      sub-assembly are its parts' (hidden ones included), so when every
+      part has a SolidWorks mass the instance takes their total, centre of
+      mass and inertia, at the parts' poses in it;
+    * a flexible instance, whose parts the robot poses apart from the
+      document: the record's centre of mass and tensor belong to the
+      document's pose, so the parts' share moves to where they are.  A
+      record that matches no arrangement of its parts is kept, with a note.
+
+    Both are :class:`~.mass_model.MassModel`'s; an instance kept whole
+    inside an expanded one is weighed the same way, so expanding an
+    instance or keeping it whole leaves its weight where it was.
 
     Parameters
     ----------
@@ -9505,19 +9515,37 @@ def _weigh_whole_instances(comps, tree, mass):
         Mass properties of that tree.
     """
     for c in comps:
-        if (not instances_subassembly(c) or c.sw_mass is not None
-                or c.frame_only or c.inertial_override):
+        if (not instances_subassembly(c) or c.frame_only
+                or c.inertial_override):
             continue
         node = tree.find(c.name)
         if node is None or not node.children:
             continue
+        unweighed = c.sw_mass is None
+        if not unweighed and mass.unmatched(node):
+            print(f"      sub-assembly '{c.name}' is posed apart from its "
+                  "document, but its SolidWorks mass properties match no "
+                  "arrangement of its parts; kept whole, it keeps them as "
+                  "recorded")
+            continue
+        if not unweighed and not mass.moved(node):
+            continue
         info = whole_instance_inertial(node, mass, c.world)
         if info is None or not info["mass"] > 0:
             continue
+        before = None if unweighed else np.asarray(c.sw_com, float)
         c.sw_mass, c.sw_com = info["mass"], list(info["com"])
         c.sw_inertia = list(info["inertia"])
-        print(f"      sub-assembly '{c.name}' has no SolidWorks mass; kept "
-              f"whole, it weighs its parts: {c.sw_mass:.6g} kg")
+        if unweighed:
+            print(f"      sub-assembly '{c.name}' has no SolidWorks mass; kept "
+                  f"whole, it weighs its parts: {c.sw_mass:.6g} kg")
+            continue
+        shift = np.linalg.norm(np.asarray(c.sw_com) - before) * 1000
+        kept = (", its tensor kept: the record disagrees with its parts"
+                if info.get("method", "").endswith("+posed-com") else "")
+        print(f"      sub-assembly '{c.name}' is posed apart from its "
+              f"document; kept whole, its centre of mass moves {shift:.3g} mm "
+              f"with its parts{kept}")
 
 
 def _expand_subassemblies(graph, comps, adjacency, ground,
