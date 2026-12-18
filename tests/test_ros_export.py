@@ -785,7 +785,7 @@ def test_build_ros2_description_layout(tmp_path):
 
     rviz = files["fing_description/rviz/fing_description.rviz"].decode()
     assert "RobotModel" in rviz
-    assert "Fixed Frame: base_link" in rviz   # the urdf's first link
+    assert "Fixed Frame: base_link" in rviz   # the urdf's root link
 
 
 def test_invalid_ros_version_rejected(tmp_path):
@@ -1682,3 +1682,26 @@ def test_ros2_generated_files_load_on_any_locale(tmp_path, loop_closures):
         assert "lc_description/scripts/loop_closure_relay.py" in sources
     for arc in sources:
         assert _opens_without_encoding(files[arc].decode("utf-8")) == [], arc
+
+
+def test_rviz_fixed_frame_is_the_root_not_the_first_link(tmp_path):
+    """Links are written in part-name order, so the first one can sit behind
+    a joint; RViz must still be fixed to the root."""
+    from sw2robot.exporter.ros_export import build_ros_description
+
+    pkg_dir = _make_pkg(tmp_path, robot="arm")
+    urdf = (
+        '<?xml version="1.0"?>\n<robot name="arm">\n'
+        '  <link name="arm_1"/>\n'
+        '  <link name="base_link"><visual><geometry>'
+        '<mesh filename="../meshes/part.3dxml"/></geometry></visual></link>\n'
+        '  <joint name="base_link__arm_1" type="revolute">\n'
+        '    <parent link="base_link"/><child link="arm_1"/>\n'
+        '    <axis xyz="0 0 1"/>\n'
+        '    <limit lower="-1" upper="1" effort="1" velocity="1"/>\n'
+        '  </joint>\n</robot>\n')
+    (tmp_path / "urdf" / "arm.urdf").write_text(urdf, encoding="utf-8")
+    files = dict(build_ros_description(pkg_dir, "arm", ros_version=2))
+    rviz = files["arm_description/rviz/arm_description.rviz"].decode()
+    assert "Fixed Frame: base_link" in rviz
+    assert "Fixed Frame: arm_1" not in rviz
