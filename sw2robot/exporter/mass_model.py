@@ -28,6 +28,7 @@ from skrobot.utils.inertia import (
     combine_inertials,
     rescale_inertial_to_mass,
     transform_inertial,
+    validate_inertia,
 )
 
 from .inertia import link_inertial as mesh_inertial
@@ -160,8 +161,15 @@ def scale_mass(mass, inertia, factor):
             None if inertia is None else [float(v) * factor for v in inertia])
 
 
+# A child sits where its document puts it when its pose in the instance
+# differs from that by less than this (metres, and rotation-matrix entries):
+# the as-posed worlds are composed in floating point.
+POSE_TOL = 1e-7
+
+
 class MassModel:
-    """Mass properties of the parts of an instance tree, hidden ones included.
+    """Mass properties of the parts of an instance tree, hidden ones included,
+    as the robot poses them.
 
     Parameters
     ----------
@@ -174,13 +182,40 @@ class MassModel:
     sub-assembly instance whose record has none weighs its parts, every
     one of them, hidden or not, as SolidWorks' mass properties of the
     sub-assembly would.
+
+    SolidWorks takes a sub-assembly's mass properties in the sub-assembly's
+    own document, with its children where that document places them.  A
+    flexible instance places them elsewhere in the robot, so the record's
+    centre of mass and tensor are those of a pose the robot is not in.
+    Such an instance keeps the record's mass and whatever the record holds
+    beyond its children (a typed value, a part the tree lacks), and moves
+    its children's share from their document placements to their
+    placements in the robot (see :meth:`moved`).
+
+    The graph does not say which arrangement a record was taken in; the
+    record does.  SolidWorks may have weighed the children where the
+    document places them, each child's insides as its own document has
+    them (the child is rigid there and flexes only higher up) or as the
+    robot poses them (it is flexible there); and some records were taken
+    with the children already where the robot has them.  The record's
+    centre of mass is compared with each of these arrangements, and the
+    nearest is the one replaced by the robot's: the record is left as it
+    is when that is the robot's own.  The result is then as near the
+    children as posed as the record allows, and an instance weighs the
+    same whether a build keeps it whole or expands it and keeps an
+    instance inside it whole, whenever the record agrees with one of the
+    arrangements.
     """
 
     def __init__(self, tree):
         self.tree = tree
+        self._posed = {}
+        self._document = {}
+        self._moved = {}
 
     def inertial(self, node):
-        """Everything ``node`` stands for, in the node's own frame.
+        """Everything ``node`` stands for, in the node's own frame, with its
+        parts where the robot poses them.
 
         Parameters
         ----------
@@ -193,19 +228,147 @@ class MassModel:
             The inertial; None when the node's record has no mass and it
             is not an instance whose every part has one.
         """
+        key = id(node)
+        if key not in self._posed:
+            self._posed[key] = self._inertial(node)
+        return self._posed[key]
+
+    def moved(self, node):
+        """Whether ``node`` weighs other than its record says because the
+        robot poses its parts apart from its document.
+
+        False for a part, for an instance with no record mass, for one
+        whose parts all sit where the document the record was taken in put
+        them, and for one with a part of unknown mass (nothing to move it
+        by).
+
+        An instance whose mass was overridden in SolidWorks moves its parts
+        scaled to that mass, as expanding it scales them (see
+        ``model._keep_overridden_mass``).
+
+        Parameters
+        ----------
+        node : InstanceNode
+
+        Returns
+        -------
+        bool
+        """
+        self.inertial(node)
+        return self._moved.get(id(node), False)
+
+    def document_inertial(self, node):
+        """What SolidWorks weighs ``node`` at in its own document: the
+        record, or, without one, the parts at their document poses.
+
+        Parameters
+        ----------
+        node : InstanceNode
+
+        Returns
+        -------
+        dict or None
+        """
+        key = id(node)
+        if key not in self._document:
+            own = record_inertial(node.record)
+            if own is None and node.children:
+                own = self._lumped(node, self.document_inertial,
+                                   lambda child: child.local)
+            self._document[key] = own
+        return self._document[key]
+
+    def _inertial(self, node):
         own = record_inertial(node.record)
-        if own is not None or not node.children:
+        if not node.children:
             return own
         to_node = np.linalg.inv(node.world)
+        if own is None:
+            return self._lumped(node, self.inertial,
+                                lambda child: to_node @ child.world)
+        if not own["mass"] > 0:
+            return own
+        own_documents, insides_posed, posed = [], [], []
+        for child in node.children:
+            then = self.document_inertial(child)
+            now = self.inertial(child)
+            if then is None or now is None:
+                return own
+            own_documents.append(in_frame(then, child.local))
+            insides_posed.append(in_frame(now, child.local))
+            posed.append(in_frame(now, to_node @ child.world))
+        now = combine(*posed)
+        shares = [now, combine(*own_documents), combine(*insides_posed)]
+        if any(share is None for share in shares):
+            return own
+        then = min(shares, key=lambda share: np.linalg.norm(
+            np.subtract(share["com"], own["com"])))
+        if then is now or _same(then, now):
+            return own
+        scale = 1.0
+        if _field(node.record, "sw_mass_overridden"):
+            scale = own["mass"] / then["mass"]
+        self._moved[id(node)] = True
+        return _repose(own, then, now, scale)
+
+    @staticmethod
+    def _lumped(node, inertial_of, pose_of):
         parts = []
         for child in node.children:
-            info = self.inertial(child)
+            info = inertial_of(child)
             if info is None:
                 return None
-            parts.append(in_frame(info, to_node @ child.world))
+            parts.append(in_frame(info, pose_of(child)))
         return combine(*parts) or {
             "mass": 0.0, "com": [0.0, 0.0, 0.0], "inertia": (0.0,) * 6,
             "method": "solidworks"}
+
+
+def _same(a, b):
+    """Whether two inertials in one frame are the same body, up to the
+    rounding of composed poses (:data:`POSE_TOL`)."""
+    return (abs(a["mass"] - b["mass"]) <= 1e-12 * max(a["mass"], 1.0)
+            and np.allclose(a["com"], b["com"], rtol=0.0, atol=POSE_TOL)
+            and np.allclose(_tensor(a["inertia"]), _tensor(b["inertia"]),
+                            rtol=1e-6, atol=1e-15))
+
+
+def _moments(info):
+    """Mass, first moment and tensor about the frame origin of an inertial
+    (zeros for None)."""
+    if info is None:
+        return 0.0, np.zeros(3), np.zeros((3, 3))
+    m = float(info["mass"])
+    c = np.asarray(info["com"], float)
+    origin = _tensor(info["inertia"]) + m * (c @ c * np.eye(3)
+                                             - np.outer(c, c))
+    return m, m * c, origin
+
+
+def _repose(own, then, now, scale=1.0):
+    """``own`` with the share ``then`` replaced by ``now``: the same parts,
+    first where a document put them and then where the robot poses them.
+
+    All three are in one frame.  The mass is ``own``'s; ``then`` and
+    ``now`` count ``scale`` times (an overridden mass spread over the
+    parts).  When the record and the parts disagree so far that the result
+    is not a physical body, only the centre of mass moves and the record's
+    tensor about it is kept (its ``method`` then ends in ``+posed-com``).
+    """
+    m, first, origin = _moments(own)
+    _, first_then, origin_then = _moments(then)
+    _, first_now, origin_now = _moments(now)
+    first = first + scale * (first_now - first_then)
+    com = first / m
+    about_com = (origin + scale * (origin_now - origin_then)
+                 - m * (com @ com * np.eye(3) - np.outer(com, com)))
+    inertia = _six((about_com + about_com.T) / 2.0)
+    method = own.get("method", "solidworks")
+    if validate_inertia(m, inertia):
+        inertia = tuple(own["inertia"])
+        method += "+posed-com"
+    return {"mass": m, "com": [float(v) for v in com], "inertia": inertia,
+            "method": method}
 
 
 def link_inertial(comp, mesh_dir, density):
