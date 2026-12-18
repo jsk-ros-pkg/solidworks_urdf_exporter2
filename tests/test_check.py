@@ -241,3 +241,86 @@ def test_unknown_base_is_an_error():
     graph = _graph()
     graph.base = "ghost"
     assert _codes(check.check_graph(graph))["base-unknown"].severity == "error"
+
+
+# -- where the weights come from, and what they load the joints with --------
+
+_ARM_URDF = """<robot name="r">
+  <link name="base">
+    <inertial><origin xyz="0 0 0"/><mass value="3"/>
+      <inertia ixx="1" ixy="0" ixz="0" iyy="1" iyz="0" izz="1"/></inertial>
+  </link>
+  <link name="arm">
+    <inertial><origin xyz="0.2 0 0"/><mass value="1"/>
+      <inertia ixx="1" ixy="0" ixz="0" iyy="1" iyz="0" izz="1"/></inertial>
+  </link>
+  <link name="slider">
+    <inertial><origin xyz="0 0 0"/><mass value="0.5"/>
+      <inertia ixx="1" ixy="0" ixz="0" iyy="1" iyz="0" izz="1"/></inertial>
+  </link>
+  <joint name="shoulder" type="revolute">
+    <parent link="base"/><child link="arm"/>
+    <origin xyz="0 0 0.1" rpy="0 0 0"/><axis xyz="0 1 0"/>
+    <limit lower="-1" upper="1" effort="1.5" velocity="1"/>
+  </joint>
+  <joint name="rail" type="prismatic">
+    <parent link="arm"/><child link="slider"/>
+    <origin xyz="0.4 0 0" rpy="0 0 0"/><axis xyz="1 0 0"/>
+    <limit lower="0" upper="0.1" effort="100" velocity="1"/>
+  </joint>
+</robot>"""
+
+
+def test_gravity_load_is_weight_times_lever():
+    found = _codes(check.gravity_findings(_ARM_URDF))
+    loads = found["gravity-load"].data["joints"]
+    g = check.GRAVITY
+    # beyond the shoulder: 1 kg at 0.2 m and 0.5 kg at 0.4 m from its axis
+    assert loads["shoulder"]["held"] == pytest.approx(g * (0.2 + 0.5 * 0.4))
+    assert loads["shoulder"]["held_mass"] == pytest.approx(1.5)
+    # the base's 3 kg sits on the axis line's offset of 0.1 m
+    assert loads["shoulder"]["supporting"] == pytest.approx(g * 3 * 0.1)
+    assert loads["rail"]["held"] == pytest.approx(g * 0.5)
+    assert loads["rail"]["unit"] == "N"
+    low = found["joint-effort-below-gravity"]
+    assert low.subjects == ["shoulder"]
+
+
+def test_only_a_declared_effort_is_held_against_the_load():
+    # an effort the writer filled in is no declaration
+    found = _codes(check.gravity_findings(_ARM_URDF, declared_effort={}))
+    assert "joint-effort-below-gravity" not in found
+    found = _codes(check.gravity_findings(_ARM_URDF,
+                                          declared_effort={"rail": 1.0}))
+    assert found["joint-effort-below-gravity"].subjects == ["rail"]
+
+
+def test_parts_weighed_without_a_material_are_named():
+    from sw2robot.exporter.model import build_model
+
+    comps = [_comp("base", fixed=True, material="Aluminum", sw_mass=1.0),
+             _comp("arm", PIN, sw_mass=0.2),
+             _comp("cover", PIN, sw_mass=0.1, sw_mass_overridden=True)]
+    edges = [_hinge_edge(), MateEdge(a="arm", b="cover", types=["LOCK"])]
+    graph = _graph(components=comps, edges=edges)
+    model = build_model(graph)
+    found = _codes(check.material_findings(model, graph))
+    assert found["material-missing"].subjects == ["arm"]
+    assert found["material-missing"].data == {"parts": 1, "of": 3}
+    assert found["mass-overridden"].subjects == ["cover"]
+    # a global density weighs every link from it; no material is used
+    assert check.material_findings(model, graph, density=1200.0) == []
+
+
+def test_the_package_check_reports_the_loads(tmp_path):
+    report = check.check_package(_package(tmp_path, _graph()),
+                                 screw_check=False)
+    codes = {f["code"] for f in report["findings"]}
+    assert "gravity-load" in codes
+    assert "gravity-check-failed" not in codes
+
+
+def test_a_zero_effort_is_unknown_not_too_weak():
+    found = _codes(check.gravity_findings(_ARM_URDF,
+                                          declared_effort={"rail": 0.0}))
+    assert "joint-effort-below-gravity" not in found
