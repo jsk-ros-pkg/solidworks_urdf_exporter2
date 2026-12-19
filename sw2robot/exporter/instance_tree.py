@@ -120,6 +120,69 @@ def level_anchors(level):
         or _field(record, "fixed", False))
 
 
+# Two poses of a part are the same when no entry of their matrices (metres,
+# and rotation-matrix entries) differs by more than this: the as-posed worlds
+# are composed in floating point.
+POSE_TOL = 1e-7
+
+
+@dataclass(frozen=True, eq=False)
+class PlacedPart:
+    """Where one part of a sub-assembly instance sits in the instance.
+
+    Attributes
+    ----------
+    node : InstanceNode
+        The part (or the nested instance) in the tree: its file, its
+        configuration and its record.
+    document : numpy.ndarray
+        4x4 pose in the instance's frame that the sub-assembly documents
+        put it at.
+    posed : numpy.ndarray
+        4x4 pose in the instance's frame that the robot has it at.  A
+        flexible instance poses its parts apart from its document.
+    """
+
+    node: InstanceNode
+    document: np.ndarray
+    posed: np.ndarray
+
+    @property
+    def part_path(self):
+        """str or None : The file the part is."""
+        return self.node.part_path
+
+    @property
+    def configuration(self):
+        """str or None : The configuration of that file it references."""
+        return _field(self.node.record, "configuration")
+
+    @property
+    def mesh_file(self):
+        """str or None : Its mesh, relative to the package, in its own
+        frame."""
+        return _field(self.node.record, "mesh_file")
+
+    @property
+    def hidden(self):
+        """bool : It, or an instance it sits in, is hidden."""
+        return self.node.effective_hidden
+
+    def moved(self, tol=POSE_TOL):
+        """Whether the robot has the part elsewhere than its documents do.
+
+        Parameters
+        ----------
+        tol : float
+            Largest difference of a matrix entry that is no move.
+
+        Returns
+        -------
+        bool
+        """
+        return bool(np.abs(self.posed - self.document).max() > tol)
+
+
 @dataclass(eq=False)
 class InstanceNode:
     """One component of the instance tree, at any depth.
@@ -233,6 +296,56 @@ class InstanceNode:
     def is_instance(self):
         """bool : The tree walked this node's internals."""
         return self.subgraph is not None
+
+    def placements(self):
+        """Where each of the node's own children sits in it.
+
+        Returns
+        -------
+        list of PlacedPart
+            In the sub-graph's order, hidden children included; empty for a
+            part.
+        """
+        if not self.children:
+            return []
+        to_node = np.linalg.inv(self.world)
+        return [PlacedPart(child, child.local, to_node @ child.world)
+                for child in self.children]
+
+    def placed_parts(self, whole=None):
+        """Which parts a kept-whole instance stands for, in which
+        configuration, and where each sits in the instance.
+
+        The one list its shape and its mass are made from.
+
+        Parameters
+        ----------
+        whole : callable, optional
+            ``whole(node)``: whether a nested instance is listed as one
+            part instead of its own parts.
+
+        Returns
+        -------
+        list of PlacedPart
+            The leaves below the node in pre-order, hidden ones included: a
+            part, or an instance whose internals the graph does not hold.
+            Empty for a part.
+        """
+        to_node = np.linalg.inv(self.world)
+        out = []
+
+        def walk(node, document):
+            for child in node.children:
+                pose = document @ child.local
+                if child.children and not (whole is not None
+                                           and whole(child)):
+                    walk(child, pose)
+                else:
+                    out.append(PlacedPart(child, pose,
+                                          to_node @ child.world))
+
+        walk(self, np.eye(4))
+        return out
 
 
 @dataclass(eq=False)
