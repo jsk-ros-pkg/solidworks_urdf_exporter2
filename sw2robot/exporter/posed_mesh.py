@@ -161,6 +161,8 @@ def pose_whole_instances(comps, tree, mass, meshes_dir):
     :meth:`~.mass_model.MassModel.opposite_hand`).  One nested in an
     instance that has moved is placed as a whole for the same reason.
 
+    The parts the robot hides are left out, unless it hides them all.
+
     Parameters
     ----------
     comps : list of Component
@@ -180,8 +182,10 @@ def pose_whole_instances(comps, tree, mass, meshes_dir):
         node = tree.find(c.name)
         if node is None or not node.children or mass.opposite_hand(node):
             continue
-        parts = [p for p in node.placed_parts(whole=mass.opposite_hand)
-                 if not p.hidden]
+        placed = node.placed_parts(whole=mass.opposite_hand)
+        # a shown instance whose parts are all hidden is still drawn, with
+        # every part, as its file's mesh has them
+        parts = [p for p in placed if not p.hidden] or placed
         moved = [p for p in parts if p.mesh_file and p.moved(SHAPE_TOL)]
         if not moved:
             continue

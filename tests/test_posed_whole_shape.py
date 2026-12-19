@@ -185,6 +185,15 @@ def test_a_hidden_part_is_not_drawn(tmp_path):
                  _corners(BENT))
 
 
+def test_an_instance_with_every_part_hidden_is_drawn_bent(tmp_path):
+    """The build draws a shown instance whose parts the robot all hides (its
+    file's mesh holds them), so the bent shape holds them too."""
+    graph, meshes = _package(tmp_path)
+    graph.hidden = ["arm-1/upper-1", "arm-1/fore-1"]
+    _same_points(_vertices(meshes, _build(graph, meshes)[0]["arm-1"]),
+                 np.vstack([_corners(_at()), _corners(BENT)]))
+
+
 @pytest.mark.parametrize("fore, second, why", [
     (BENT, {"mesh_file": None}, "no mesh"),
     (_at(x=90.0), {}, "90 m away"),
