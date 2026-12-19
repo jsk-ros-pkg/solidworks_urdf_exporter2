@@ -104,6 +104,7 @@ from .rigid_groups import (
     whole_instance_inertial,
 )
 from .state import (
+    SW_MATE_TYPES,
     ComponentState,
     CoordinateSystemState,
     GraphState,
@@ -124,14 +125,9 @@ from .sw2urdf_import import (
 from .sw2urdf_import._common import _axis_line
 from .swcom import as_iface, raise_if_dead, safe_call, safe_prop
 
-MATE_TYPES = {0: "COINCIDENT", 1: "CONCENTRIC", 2: "PERPENDICULAR",
-              3: "PARALLEL", 4: "TANGENT", 5: "DISTANCE", 6: "ANGLE",
-              7: "UNIVERSALJOINT", 8: "SYMMETRIC", 9: "CAMFOLLOWER",
-              10: "GEAR", 11: "WIDTH", 12: "LOCKTOSKETCH", 13: "RACKPINION",
-              14: "SCREW", 15: "LINEARCOUPLER", 16: "PROFILECENTER",
-              17: "SLOT", 18: "PATH", 19: "HINGE", 20: "LOCK"}
+MATE_TYPES = SW_MATE_TYPES
 CONCENTRIC = 1
-LOCK = 20
+LOCK = 16
 # Two parts whose distances to 'Origin_global' differ by no more than this are a
 # tie, so neither is taken as the base from the SW2URDF marker.
 SW2URDF_BASE_TIE_TOLERANCE = 1e-5
