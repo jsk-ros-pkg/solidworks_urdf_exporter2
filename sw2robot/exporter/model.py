@@ -3949,7 +3949,11 @@ def _demote_coaxial_duplicates(edge, adjacency):
     the same physical axis (output bearing + far-side flange of a servo).
     Only one of them is the joint; the rest are support bearings -- left
     movable they add phantom DOF and half the unit (servo body included)
-    spins.  Keep the largest-radius edge per axis line, fix the others."""
+    spins.  Keep the largest-radius edge per axis line, fix the others.
+
+    Returns {key: the axis it had} for the edges it fixed."""
+    demoted = {}
+
     def prefix(name):
         return name.rsplit("/", 1)[0] if "/" in name else None
 
@@ -3982,8 +3986,10 @@ def _demote_coaxial_duplicates(edge, adjacency):
                 edge[key] = ("fixed", None,
                              (note or "geo:") + "; coaxial support bearing "
                              "of an existing joint -> fixed")
+                demoted[key] = ax
             else:
                 kept.append((p, d))
+    return demoted
 
 
 # Mirror twins whose reflected axes pass farther apart than this (m) turn
@@ -4081,6 +4087,20 @@ def _mirror_axis_fallback(comps, edge_info, inherit_type=False):
                 np.linalg.norm(np.cross(p - p0, d0)) < _MIRROR_LINE_TOL
                 for p, _ in cands):
             continue
+        # a support bearing fixed by _demote_coaxial_duplicates still has the
+        # axis its own mates gave it.  When the twins turn about that same
+        # line, the sign is its own: the first twin's sign changes when
+        # another instance is kept whole and that twin goes with it.
+        own = info.get("own_axis")
+        if own is not None:
+            po = np.asarray(own[0], float)
+            do = np.asarray(own[1], float)
+            do = do / float(np.linalg.norm(do))
+            if abs(float(do @ d0)) > 0.99 and (
+                    not turns
+                    or np.linalg.norm(np.cross(po - p0, d0))
+                    < _MIRROR_LINE_TOL):
+                cands[0] = (po, do)
         info["axis"] = cands[0]
         info["mirrored_axis"] = True
         if inherit_type and info.get("type") not in _MOVABLE_TYPES:
@@ -4222,7 +4242,7 @@ def _auto_parent_map(comps, adjacency, base):
                 ("fastener", "axial slide", "fully constrained",
                  "force_fixed", "welded")):
             rigid.add(key)
-    _demote_coaxial_duplicates(edge, adjacency)
+    support = _demote_coaxial_duplicates(edge, adjacency)
     weak = set()
     for key, rec in adjacency.items():
         if key in edge and _edge_is_weak(edge[key], rec.get("types")):
@@ -4489,7 +4509,9 @@ def _auto_parent_map(comps, adjacency, base):
                                           lj and jt == lj["type"]
                                           and lj.get("ref")),
                                       "rigid": frozenset((child, parent))
-                                      in rigid}
+                                      in rigid,
+                                      "own_axis": support.get(
+                                          frozenset((child, parent)))}
         if declared and lj.get("name"):
             edge_info[(child, parent)]["name"] = safe_name(lj["name"])
         # a declared joint (movable, or welded by declaration) is the source's
