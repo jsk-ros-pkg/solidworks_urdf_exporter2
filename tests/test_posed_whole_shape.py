@@ -186,8 +186,8 @@ def test_a_hidden_part_is_not_drawn(tmp_path):
 
 
 def test_an_instance_with_every_part_hidden_is_drawn_bent(tmp_path):
-    """The build draws a shown instance whose parts the robot all hides (its
-    file's mesh holds them), so the bent shape holds them too."""
+    """The build draws a shown instance whose parts the robot all hides, so
+    its shape is bent too."""
     graph, meshes = _package(tmp_path)
     graph.hidden = ["arm-1/upper-1", "arm-1/fore-1"]
     _same_points(_vertices(meshes, _build(graph, meshes)[0]["arm-1"]),

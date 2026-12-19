@@ -193,8 +193,9 @@ def pose_whole_instances(comps, tree, mass, meshes_dir):
         if node is None or not node.children or mass.opposite_hand(node):
             continue
         placed = node.placed_parts(whole=mass.opposite_hand)
-        # a shown instance whose parts are all hidden is still drawn, with
-        # every part, as its file's mesh has them
+        # a shown instance whose parts are all hidden is still drawn, from
+        # every part: the graph does not tell which of them its own document
+        # hides, and so leaves out of the file's mesh
         parts = [p for p in placed if not p.hidden] or placed
         moved = [p for p in parts if p.mesh_file and p.moved(SHAPE_TOL)]
         if not moved:
