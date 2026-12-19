@@ -62,7 +62,7 @@ from skrobot.coordinates.math import rpy2homogeneous
 
 from . import report
 from .geometry import matrix_to_xyz_rpy
-from .jointref import JointIdentity
+from .jointref import JointIdentity, JointIndex
 from .mirror import reflect_inertial
 from .state import package_path
 
@@ -437,8 +437,97 @@ def _sharing_to_report(joints, anchors, limb_root, plane, attach_to):
     return {"joint": sh["joint"], "attach_to": mount}
 
 
+def _mirror_mimics(new_joints, joint_ids, index):
+    """Point each generated joint's ``<mimic>`` at its master's twin.
+
+    A joint copied from a follower carries the follower's mimic, which names
+    the SOURCE limb's master: the copy would then turn with the other side.
+    When the master is one of the limb's own joints the copy follows the
+    master's copy instead, with the same multiplier, offset and polynomial
+    (the two sides share one joint convention, see the module docstring).
+    A master outside the limb is kept as it is.
+
+    Parameters
+    ----------
+    new_joints : list of Joint
+        The limb's generated joints; a remapped ``mimic`` dict is replaced,
+        never mutated (the source joint shares it).
+    joint_ids : dict
+        ``{source joint id: generated joint id}`` for the limb's joints.
+    index : JointIndex
+        The index of the model's joints before the copy, so a master named
+        by its display name or by its pair the other way round resolves to
+        the id ``joint_ids`` is keyed by.
+    """
+    for joint in new_joints:
+        mimic = joint.mimic
+        if not isinstance(mimic, dict) or not mimic.get("joint"):
+            continue
+        master = str(mimic["joint"])
+        if master not in joint_ids:
+            master = index.match(master).key
+        if master in joint_ids:
+            joint.mimic = dict(mimic, joint=joint_ids[master])
+
+
+def _mirror_loop_closures(closures, names, joint_ids, M, base_link):
+    """``loop_closures`` with the closed loops of a mirrored limb added.
+
+    A loop whose closing hinge joins two links of the limb is closed on the
+    copy as well: its hinge point and axis reflected through the plane, its
+    ends the copy's links.  The copy's joints take the source joints' roles
+    (dependent or independent).  A loop that leaves the limb is not copied:
+    which link its copy would close to is not known.
+
+    Parameters
+    ----------
+    closures : dict or None
+        :attr:`RobotModel.loop_closures`; not mutated.
+    names : dict
+        ``{source link: generated link}`` for the limb's links.
+    joint_ids : dict
+        ``{source joint id: generated joint id}`` for the limb's joints.
+    M : numpy.ndarray
+        The 4x4 reflection in the root link's frame (the closures' frame).
+    base_link : str
+        The model's root link.
+
+    Returns
+    -------
+    dict or None
+        The closures to keep; None when there were none.
+    """
+    if not closures:
+        return closures
+    from .model import loop_closure_link_name
+
+    closure_names = {loop_closure_link_name(src, base_link):
+                     loop_closure_link_name(new, base_link)
+                     for src, new in names.items()}
+    added = []
+    for closure in closures.get("closures") or ():
+        a = closure_names.get(closure["link_a"])
+        b = closure_names.get(closure["link_b"])
+        if a is None or b is None:
+            continue
+        point = M @ np.append(np.asarray(closure["point"], float), 1.0)
+        axis = M[:3, :3] @ np.asarray(closure["axis"], float)
+        added.append(dict(closure, link_a=a, link_b=b,
+                          point=[round(float(x), 8) for x in point[:3]],
+                          axis=[round(float(x), 8) for x in axis]))
+
+    def with_twins(ids):
+        return sorted(set(ids) | {joint_ids[i] for i in ids
+                                  if i in joint_ids})
+
+    return dict(closures,
+                closures=list(closures.get("closures") or ()) + added,
+                dependent=with_twins(closures.get("dependent") or ()),
+                independent=with_twins(closures.get("independent") or ()))
+
+
 def mirror_limbs(model, specs, meshes_dir=None, link_overrides=None,
-                 frame=None):
+                 frame=None, joint_names=None):
     """Add a mirrored copy of each limb named in ``specs`` to ``model``.
 
     ``specs`` is the ``mirror_limbs:`` block of joints.yaml::
@@ -472,6 +561,12 @@ def mirror_limbs(model, specs, meshes_dir=None, link_overrides=None,
     at another part than the joint config's ``base:`` reflects through the
     config's plane all the same.  The copy's own frames keep the gauge of
     ``plane``.
+
+    A ``<mimic>`` inside the limb follows the generated twin of its master
+    (``joint_names`` is the config's ``joint_names:``, so a master named by
+    its display name is found too), and a closed loop inside the limb gets a
+    closure of its own in ``model.loop_closures``: a four-bar's copy is
+    driven by the copy's driver.  A master outside the limb is kept.
 
     ``model`` is mutated; the return value is a list of report records for
     :func:`print_limb_report`.
@@ -610,6 +705,11 @@ def mirror_limbs(model, specs, meshes_dir=None, link_overrides=None,
             if getattr(comp, "carried_mass", None):
                 added_mass += float(comp.carried_mass["mass"])
 
+        # the limb's own joints, source id -> generated id: a coupling inside
+        # the limb (a four-bar's <mimic> followers, its loop closure) couples
+        # the copy to the copy, not to the side it was reflected from
+        joint_ids = {}
+        new_joints = []
         for link in links:
             joint = parent_of[link]
             parent_anchor = mirrored_anchors.get(joint.parent)
@@ -639,7 +739,15 @@ def mirror_limbs(model, specs, meshes_dir=None, link_overrides=None,
             new_joint.sw_axis_point = None
             new_joint.sw_axis_dir = None
             new_joint.geo_note = f"mirrored from {joint.name}"
-            model.joints.append(new_joint)
+            joint_ids[joint.name] = new_joint.name
+            new_joints.append(new_joint)
+        _mirror_mimics(new_joints, joint_ids,
+                       JointIndex.from_joints(
+                           model.joints, joint_names
+                           if isinstance(joint_names, dict) else None))
+        model.joints.extend(new_joints)
+        model.loop_closures = _mirror_loop_closures(
+            model.loop_closures, names, joint_ids, M, model.base_link)
 
         reports.append({"root": limb_root, "plane": plane, "links": len(links),
                         "mass": added_mass,
