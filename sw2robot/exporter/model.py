@@ -58,6 +58,9 @@ from .mass_model import (
 from .mate_relation import (
     _BEARING_RADIAL_TOL,
     _COUPLING_MATES,
+    _ET_CIRCLE,
+    _ET_CYL,
+    _ET_LINE,
     _ET_PLANE,
     _ORIENTATION_ONLY_MATES,
     MERGED_INTO,
@@ -3786,6 +3789,9 @@ def _weld_idle_spinners(edge, adjacency, idx, A, N, cons, row_keys, welded,
     return count
 
 
+# Mate entities that carry an axis line: a line, a circle, a cylinder.
+_AXIS_ENTITY_TYPES = (_ET_LINE, _ET_CIRCLE, _ET_CYL)
+
 # A pair's relative motion in the global solve counts a direction as one of
 # its own when the singular value along it passes this; the same cut the lock
 # probe takes its modes at.
@@ -3834,7 +3840,31 @@ def _twist_in_span(basis, xi):
     return float(np.linalg.norm(r)) < 1e-6 * float(np.linalg.norm(xi))
 
 
-def _slide_turn_blocked_hinges(edge, adjacency, idx, N):
+def _round_axis_mates(geo):
+    """True when every concentric mate of ``geo`` pairs two round axes.
+
+    A concentric mate between spheres (or points) pins a centre, not a line:
+    the direction it is read with is a placeholder, and the turn and slide
+    "along" it are not motions of the mate.
+
+    Parameters
+    ----------
+    geo : _Geometry
+        The twist analysis of one pair's mates.
+
+    Returns
+    -------
+    bool
+        True when the pair has a concentric mate and every entity of every
+        one is a line, a circle or a cylinder.
+    """
+    conc = [m for m in geo.recs if m.get("type") in ("CONCENTRIC", "HINGE")]
+    return bool(conc) and all(
+        m.get("etypes") and all(et in _AXIS_ENTITY_TYPES for et in m["etypes"])
+        for m in conc)
+
+
+def _slide_turn_blocked_hinges(edge, adjacency, idx, N, row_keys):
     """Make a prismatic of a hinge the assembly lets slide but not turn.
 
     A pair held only by a concentric mate is a hinge to the pairwise
@@ -3846,6 +3876,12 @@ def _slide_turn_blocked_hinges(edge, adjacency, idx, N):
     not it can slide too; so does one that can do neither but still moves
     some other way.
 
+    Only an edge whose own mates say both motions are there is judged: its
+    mates are all modelled (no unmodelled or coupling mate that could hold
+    the slide), they are in the global system, every concentric mate pairs
+    two round axes, and on their own they leave both the turn about and the
+    slide along the hinge axis.
+
     Parameters
     ----------
     edge : dict
@@ -3856,32 +3892,41 @@ def _slide_turn_blocked_hinges(edge, adjacency, idx, N):
         Part name -> its index in ``N``.
     N : numpy.ndarray
         ``(6n, k)`` first-order motions of the assembly.
+    row_keys : list of frozenset
+        The edge each row of the global system comes from.
 
     Returns
     -------
     int
         The number of hinges made prismatic.
     """
+    in_system = set(row_keys)
     count = 0
     for key in sorted(edge, key=lambda k: tuple(sorted(k))):
         jt, ax, note = edge[key]
         if jt not in ("revolute", "continuous") or ax is None:
             continue
+        if key not in in_system:
+            continue                # the global solve never saw its mates
         rec = adjacency.get(key, {})
         if rec.get("limit_joint") or rec.get("reference_axis"):
             continue                # authoritative: the author said hinge
+        geo = mate_relation(rec).geometry
+        if geo is None or geo.flags or not _round_axis_mates(geo):
+            continue
         a, b = tuple(key)
         if a not in idx or b not in idx:
-            continue
-        rel = N[6 * idx[b]:6 * idx[b] + 6, :] - N[6 * idx[a]:6 * idx[a] + 6, :]
-        basis = _relative_motion_span(rel)
-        if basis.shape[1] == 0:
             continue
         p = np.asarray(ax[0], float)
         d = np.asarray(ax[1], float)
         d = d / np.linalg.norm(d)
         turn = np.concatenate([d, -np.cross(d, p)])
         slide = np.concatenate([np.zeros(3), d])
+        if not (_twist_in_span(geo.basis, turn)
+                and _twist_in_span(geo.basis, slide)):
+            continue                # its own mates do not leave both
+        rel = N[6 * idx[b]:6 * idx[b] + 6, :] - N[6 * idx[a]:6 * idx[a] + 6, :]
+        basis = _relative_motion_span(rel)
         if _twist_in_span(basis, turn) or not _twist_in_span(basis, slide):
             continue
         edge[key] = ("prismatic", (p, d),
@@ -4019,7 +4064,7 @@ def _demote_globally_locked(comps, adjacency, edge):
     if spun:
         print(f"      global solve: {spun} part(s) only spin about their own "
               f"axis between parts the assembly holds together -> fixed")
-    slides = _slide_turn_blocked_hinges(edge, adjacency, idx, N)
+    slides = _slide_turn_blocked_hinges(edge, adjacency, idx, N, row_keys)
     if slides:
         print(f"      global solve: {slides} hinge(s) cannot turn in the "
               f"assembly, only slide along their axis -> prismatic")
@@ -4098,7 +4143,8 @@ def _demote_coaxial_duplicates(edge, adjacency):
     movable they add phantom DOF and half the unit (servo body included)
     spins.  Keep the largest-radius edge per axis line, fix the others.
 
-    Returns {key: the axis it had} for the edges it fixed."""
+    Returns {key: (the joint type, the axis) it had} for the edges it
+    fixed."""
     demoted = {}
 
     def prefix(name):
@@ -4133,7 +4179,7 @@ def _demote_coaxial_duplicates(edge, adjacency):
                 edge[key] = ("fixed", None,
                              (note or "geo:") + "; coaxial support bearing "
                              "of an existing joint -> fixed")
-                demoted[key] = ax
+                demoted[key] = (jt, ax)
             else:
                 kept.append((p, d))
     return demoted
@@ -4233,6 +4279,14 @@ def _mirror_axis_fallback(comps, edge_info, inherit_type=False):
         if turns and not all(
                 np.linalg.norm(np.cross(p - p0, d0)) < _MIRROR_LINE_TOL
                 for p, _ in cands):
+            continue
+        # a support bearing's own mates gave it its joint type too: a twin
+        # moving another way (a slide where it turns) is another role, not a
+        # copy of this joint
+        own_type = info.get("own_type")
+        if own_type is not None and any(
+                type_by_child.get(s) in _MOVABLE_TYPES
+                and type_by_child[s] != own_type for s in sibs):
             continue
         # a support bearing fixed by _demote_coaxial_duplicates still has the
         # axis its own mates gave it.  When the twins turn about that same
@@ -4832,6 +4886,7 @@ def _auto_parent_map(comps, adjacency, base):
         # inherit a movable axis from the mirror fallback below
         jt, ax, note = tree_edge(child, parent)
         rec = adjacency.get(frozenset((child, parent)), {})
+        own = support.get(frozenset((child, parent)))
         lj = rec.get("limit_joint")
         declared = bool(lj and lj.get("declared"))
         lo, hi = (-0.05, 0.05) if jt == "prismatic" else (-3.141592, 3.141592)
@@ -4849,8 +4904,8 @@ def _auto_parent_map(comps, adjacency, base):
                                           and lj.get("ref")),
                                       "rigid": frozenset((child, parent))
                                       in rigid,
-                                      "own_axis": support.get(
-                                          frozenset((child, parent)))}
+                                      "own_axis": own[1] if own else None,
+                                      "own_type": own[0] if own else None}
         if declared and lj.get("name"):
             edge_info[(child, parent)]["name"] = safe_name(lj["name"])
         # a declared joint (movable, or welded by declaration) is the source's
@@ -5191,12 +5246,13 @@ def _auto_loop_mimic(comps, adjacency, parent_of, edge_info, base):
             elif (v, u) in movable_tree:
                 info, tedge = movable_tree[(v, u)], (v, u)
             elif frozenset((u, v)) == key:
-                info, tedge = {"axis": ax}, None      # the dropped closure
+                info, tedge = {"axis": ax, "type": jt}, None  # the closure
             else:
                 continue                              # fixed edge -> collapses
             pt, d = info["axis"]
             hinges.append({"pt": np.asarray(pt, float),
                            "d": np.asarray(d, float),
+                           "type": info.get("type"),
                            "tedge": tedge, "gu": find(u), "gv": find(v),
                            "names": tuple(sorted((link_of[u], link_of[v])))})
         groups = []
@@ -5219,6 +5275,10 @@ def _auto_loop_mimic(comps, adjacency, parent_of, edge_info, base):
         if len(groups) != 4 or len(hinges) != 4:
             continue
         if sum(1 for h in hinges if h["tedge"] is None) != 1:
+            continue
+        # a four-bar of hinges: a slide in the loop (a slider-crank) moves
+        # by a length, which a turn's multiplier does not give
+        if any(h["type"] not in ("revolute", "continuous") for h in hinges):
             continue
         if ground not in groups:
             continue                          # a free-floating loop -- skip

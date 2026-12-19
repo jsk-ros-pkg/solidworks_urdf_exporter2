@@ -161,3 +161,33 @@ def test_carriage_on_one_round_rod_still_turns():
     model = build_model(g)
     j = next(j for j in model.joints if j.child == "carriage")
     assert j.jtype == "revolute"
+
+
+def _two_rod_stage_with(bore_mates):
+    """The two-rod stage with each bore's mates replaced by ``bore_mates(p)``."""
+    g = _two_rod_stage()
+    for e in g.edges:
+        if "carriage" in (e.a, e.b):
+            p = e.axis_point
+            e.mates = bore_mates(p)
+            e.types = [m.type for m in e.mates]
+    return g
+
+
+def test_ball_joints_on_two_rods_do_not_slide():
+    # a concentric mate between spheres pins a centre: the direction it is
+    # read with is a placeholder, and the slide "along" it is not a motion
+    sphere = 5
+    g = _two_rod_stage_with(lambda p: [
+        _geo("CONCENTRIC", [(sphere, p, [0, 1, 0]), (sphere, p, [0, 1, 0])])])
+    model = build_model(g)
+    assert all(j.jtype != "prismatic" for j in model.joints)
+
+
+def test_an_unmodelled_mate_on_a_bore_keeps_it_from_sliding():
+    # a mate the analysis does not model may be what holds the slide
+    g = _two_rod_stage_with(lambda p: [
+        _geo("CONCENTRIC", [(CYL, p, [0, 0, 1]), (CYL, p, [0, 0, 1])]),
+        _geo("PROFILECENTER", [(6, p, [1, 0, 0]), (6, p, [1, 0, 0])])])
+    model = build_model(g)
+    assert all(j.jtype != "prismatic" for j in model.joints)
