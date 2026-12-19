@@ -1031,9 +1031,13 @@ def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
     # answers a question about the EXTRACTION and the `expand:` config -- neither
     # of which a per-link edit can change -- so the interactive editor turns it
     # off and it runs when a package is exported instead (webserver._export_zip).
+    tmpl = os.path.join(pkg_dir, robot_name + ".joints.yaml")
     if not check_geometry:
+        # name the package's joint config: a build without --config writes a
+        # fresh template over it, dropping every edit the editor saved there
         print("      (dropped-geometry check skipped -- it runs on export; "
-              "`python -m sw2robot.exporter.build <pkg>` runs it now)")
+              f"`python -m sw2robot.exporter.build \"{pkg_dir}\" "
+              f"--config \"{tmpl}\"` runs it now)")
     else:
         try:
             import json as _json
@@ -1051,7 +1055,6 @@ def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
         except Exception as _e:
             print(f"      (dropped-geometry check skipped: {_e!r})")
     write_ros_package(model, pkg_dir)
-    tmpl = os.path.join(pkg_dir, robot_name + ".joints.yaml")
     if not config_path:
         jointcfg.write_template(model, tmpl)
     elif not os.path.exists(tmpl):
