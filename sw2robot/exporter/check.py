@@ -37,6 +37,7 @@ import numpy as np
 from skrobot.utils.inertia import validate_inertia
 
 from . import jointcfg, screws
+from .instance_tree import find_subgraph
 from .model import build_model, mate_motion_basis
 from .state import (
     MULTI_DOF_URDF_JOINT_TYPES,
@@ -315,7 +316,7 @@ def _unweighed_parts(c, graph, prefix="", seen=()):
         return [], []
     if not c.is_subassembly:
         return ([] if c.material else [path]), []
-    sub = graph.subassemblies.get(c.part_path or "")
+    sub = find_subgraph(graph.subassemblies, c)
     if sub is None or c.part_path in seen:
         return [], []
     unweighed, overridden = [], []
@@ -387,7 +388,7 @@ def _part_count(c, graph, seen=()):
     """How many weighed parts component ``c`` stands for."""
     if c.is_fastener or getattr(c, "frame_only", False):
         return 0
-    sub = graph.subassemblies.get(c.part_path or "") if c.is_subassembly \
+    sub = find_subgraph(graph.subassemblies, c) if c.is_subassembly \
         else None
     if sub is None or c.part_path in seen or _weight_is_stated(c):
         return 1

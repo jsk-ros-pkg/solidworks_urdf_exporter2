@@ -45,7 +45,11 @@ import os
 
 import numpy as np
 
-from .instance_tree import instanced_file, instances_subassembly
+from .instance_tree import (
+    instanced_file,
+    instances_subassembly,
+    subgraph_key_of,
+)
 from .swcom import (
     as_iface,
     doc_type_for,
@@ -556,7 +560,7 @@ def apply_mirror_mass_inheritance(app, comps, subassemblies=None):
     * a link that is a rigid sub-assembly CONTAINING one, whose document total
       SolidWorks summed from the wrong child density.
 
-    ``subassemblies`` is :func:`extract_subgraphs`' ``{path: (components, ...)}``
+    ``subassemblies`` is :func:`extract_subgraphs`' ``{key: (components, ...)}``
     -- those children are corrected too, because a movable sub-assembly is
     expanded at build time and its children become the links.  Sub-assemblies
     are repaired deepest-first, so a nested one contributes its already-fixed
@@ -568,6 +572,13 @@ def apply_mirror_mass_inheritance(app, comps, subassemblies=None):
     """
     subassemblies = subassemblies or {}
     sub_by_key = {(k or "").lower(): v for k, v in subassemblies.items()}
+
+    def key_of(component):
+        """The file, and the configuration when its internals were read
+        apart, that ``component`` instances: a total is per document AND
+        configuration."""
+        return ((subgraph_key_of(subassemblies, component)
+                 or component.part_path) or "").lower()
 
     # Documents the session already holds must NOT be closed by this pass:
     # OpenDoc6 on an open document hands back the SAME one, and closing it would
@@ -617,8 +628,7 @@ def apply_mirror_mass_inheritance(app, comps, subassemblies=None):
     own_totals = {}
     for component in every:
         if instanced_file(component):
-            own_totals.setdefault((component.part_path or "").lower(),
-                                  _own_total(component))
+            own_totals.setdefault(key_of(component), _own_total(component))
 
     fixed_subs = {}
     solving = set()
@@ -628,8 +638,8 @@ def apply_mirror_mass_inheritance(app, comps, subassemblies=None):
         if not child.part_path:
             return None
         if instances_subassembly(child):
-            right = fixed_sub(child.part_path)
-            wrong = own_totals.get((child.part_path or "").lower())
+            right = fixed_sub(key_of(child))
+            wrong = own_totals.get(key_of(child))
             return None if (right is None or wrong is None) else (wrong, right)
         plan = plan_for(child.part_path)
         if not plan or plan.get("skip"):
@@ -640,9 +650,8 @@ def apply_mirror_mass_inheritance(app, comps, subassemblies=None):
         return ((wrong["mass"], wrong["com"], wrong["inertia"]),
                 (plan["mass"], plan["com"], plan["inertia"]))
 
-    def fixed_sub(path):
-        """The corrected total of one sub-assembly FILE, or None if untouched."""
-        key = (path or "").lower()
+    def fixed_sub(key):
+        """The corrected total of one sub-assembly, or None if untouched."""
         if key in fixed_subs:
             return fixed_subs[key]
         if key in solving or key not in sub_by_key:
@@ -659,13 +668,13 @@ def apply_mirror_mass_inheritance(app, comps, subassemblies=None):
         solving.discard(key)
         return fixed_subs[key]
 
-    def sources_inside(path):
+    def sources_inside(key):
         """Source part basenames behind a sub-assembly's correction."""
-        entry = sub_by_key.get((path or "").lower())
+        entry = sub_by_key.get(key)
         out = set()
         for child in (entry[0] if entry else []):
             if instances_subassembly(child):
-                out |= sources_inside(child.part_path)
+                out |= sources_inside(key_of(child))
                 continue
             plan = plan_for(child.part_path) if child.part_path else None
             if plan and not plan.get("skip"):
@@ -702,8 +711,8 @@ def apply_mirror_mass_inheritance(app, comps, subassemblies=None):
         for component in every:
             if not instanced_file(component):
                 continue
-            fixed = fixed_sub(component.part_path)
-            sources = sorted(sources_inside(component.part_path))
+            fixed = fixed_sub(key_of(component))
+            sources = sorted(sources_inside(key_of(component)))
             if fixed is None:
                 # it DOES hold a corrected copy, but its own total could not be
                 # rebuilt (no inertia tensor on the assembly document): say so,

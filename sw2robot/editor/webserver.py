@@ -40,7 +40,7 @@ import time
 import urllib.parse
 
 from sw2robot._text_io import open_lf
-from sw2robot.exporter.instance_tree import instanced_file
+from sw2robot.exporter.instance_tree import find_subgraph, instanced_file
 from sw2robot.exporter.jointcfg import ConfigError
 from sw2robot.exporter.names import (
     config_link_index,
@@ -2334,7 +2334,7 @@ def _variant_preview(graph, yml_txt, variant="", pkg_dir=None, urdf_rel=None):
             continue
         kind, fname = ls.origin if ls is not None and ls.origin else ("", "")
         inst = instances.get(info["subassembly"] or "")
-        sub = subs.get(inst.part_path) if inst is not None else None
+        sub = find_subgraph(subs, inst)
         used = plan.origins.get(g)
         error = _issue_text(plan, g, _FRAME_ISSUES)
         if used is None:

@@ -20,7 +20,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 
-from .instance_tree import InstanceTree, _field
+from .instance_tree import InstanceTree, _field, find_subgraph
 from .jointcfg import HONOR_LOCK_ROTATION, HONOR_SOLVE_AS_RIGID, honors
 from .name_index import rule_matches, within
 
@@ -358,8 +358,7 @@ class RepresentationPolicy:
     def subgraph(self, node):
         """The sub-graph of ``node``'s file, or None when the graph has
         none."""
-        part_path = node.part_path
-        return self._subs.get(part_path) if part_path else None
+        return find_subgraph(self._subs, node)
 
     def loaded_parts(self, node):
         """bool : Some part of ``node``'s sub-graph is neither suppressed
@@ -428,17 +427,17 @@ class RepresentationPolicy:
         :attr:`solve_as_rigid`, a sub-assembly inside it that SolidWorks
         solves as rigid moves nothing, and the answer is kept per instance
         (the root assembly can set a nested instance's mode); otherwise it
-        is kept per file.
+        is kept per file and configuration.
 
         Returns
         -------
         bool
             False when the graph has no sub-graph for the file.
         """
-        part_path = node.part_path
+        file_key = self.tree.subgraph_key(node)
         # with Solve as Rigid applied, what moves depends on the nested
         # instances' modes, which differ per instance
-        key = node.path if self.solve_as_rigid else part_path
+        key = node.path if self.solve_as_rigid else file_key
         if key not in self._movable:
             sub = self.subgraph(node)
             if sub is None:
@@ -449,7 +448,7 @@ class RepresentationPolicy:
                 self._movable[key] = _subgraph_is_movable(
                     sub, self._subs, min_radius=self.min_radius,
                     use_limit_joints=self.use_limit_joints,
-                    turning=self.turning, part_path=part_path,
+                    turning=self.turning, part_path=file_key,
                     fasteners=self.fasteners, solving=self.solve_as_rigid,
                     lock_rotation=self.lock_rotation, instance=node.path,
                     deep_solving=self._deep_solving)

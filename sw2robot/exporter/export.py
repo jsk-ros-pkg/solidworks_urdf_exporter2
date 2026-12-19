@@ -28,8 +28,10 @@ from pathlib import Path
 from sw2robot._text_io import open_lf
 
 from . import jointcfg
+from .instance_tree import split_subgraph_key
 from .mesh import (
     _SAVE_OPTS,
+    _show_config,
     _unique_part_names,
     export_meshes,
     export_part_mesh,
@@ -353,10 +355,12 @@ def _capture_assembly(sw, assembly_path, pkg_dir, meshes_dir, robot_name,
     _say("reading sub-assembly internals ...")
     subassembly_coordinate_systems = {}
     subassembly_limit_joints = {}
+    subassembly_configurations = {}
     subgraphs = extract_subgraphs(
         doc, comps, sw=sw, progress=_part,
         coordinate_systems_out=subassembly_coordinate_systems,
         limit_joints_out=subassembly_limit_joints,
+        configurations_out=subassembly_configurations,
         part_coordinate_systems_out=frames_out,
         part_frames_scanned=part_frames_scanned)
 
@@ -442,6 +446,8 @@ def _capture_assembly(sw, assembly_path, pkg_dir, meshes_dir, robot_name,
                            subassembly_coordinate_systems=
                            subassembly_coordinate_systems,
                            subassembly_limit_joints=subassembly_limit_joints,
+                           subassembly_configurations=
+                           subassembly_configurations,
                            part_coordinate_systems=part_coordinate_systems,
                            configuration=used_cfg, configurations=cfgs)
     graph.sw2urdf_pid_names = sw2urdf_pid_names
@@ -683,13 +689,19 @@ def refresh_frames(target, out_dir=None, robot_name=None, visible=False,
                 doc, graph.sw2urdf_config_xml)
             if graph.subassemblies:
                 live = _live_subassembly_docs(doc)
-                for path, sub in graph.subassemblies.items():
+                several = {split_subgraph_key(key)[0]
+                           for key in graph.subassemblies
+                           if split_subgraph_key(key)[1]}
+                for key, sub in graph.subassemblies.items():
+                    path = split_subgraph_key(key)[0]
                     md = live.get(_file_key(path))
                     if md is None:
                         print(f"      WARN: {os.path.basename(path)} is not "
                               f"loaded in this session; keeping its cached "
                               f"coordinate systems")
                         continue
+                    if path in several:
+                        _show_config(md, sub.configuration)
                     sub.coordinate_systems = extract_coordinate_systems(
                         md, owners=True)
             # frames drawn inside PART files: re-read from the loaded part

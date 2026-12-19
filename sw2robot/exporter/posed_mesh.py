@@ -70,11 +70,12 @@ def _why_not(node, parts, tree, mass):
     if distance > MAX_REACH:
         return (f"the CAD poses its part '{far.node.path}' {distance:.4g} m "
                 "away from it")
-    if mass.unmatched(node) and len(tree.configurations(node.part_path)) > 1:
+    if mass.unmatched(node) and not tree.in_recorded_configuration(node):
         return ("its file is used in several configurations and its "
                 "SolidWorks mass properties match no arrangement of the "
                 "parts the extract recorded for the file, so they are "
-                "another configuration's")
+                "another configuration's; extract the assembly again to "
+                "record each configuration")
     missing = [p.node.path for p in parts
                if not p.mesh_file and p.node.record_mass != 0.0]
     if missing:
