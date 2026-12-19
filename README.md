@@ -978,7 +978,8 @@ sw2robot-sim output/<robot>_mjcf/mjcf/<robot>.xml --seconds 2 --json
 `sw2robot-mcp` serves these checks, the build, and the schema as MCP tools
 (`check_package`, `build_package`, `simulate_package`, `graph_schema`). It runs
 over stdio and needs `pip install "sw2robot[mcp]"`, plus `[sim]` for
-`simulate_package`.
+`simulate_package`. Without `config_path` the tools use the package's own
+`<robot>.joints.yaml` (the file the editor saves to) and leave it as it is.
 
 ## Several agents on one PC
 
