@@ -164,6 +164,26 @@ def test_instances_share_a_shape_only_when_posed_alike(tmp_path):
     _same_points(_vertices(meshes, comps["arm-2"]), _corners(_at(), other))
 
 
+@pytest.mark.parametrize("base", ["arm-1", "arm-2"])
+def test_each_instance_of_a_file_is_drawn_in_its_own_pose(tmp_path, base):
+    """Through to the URDF, where the root is named ``base_link`` and no
+    longer tells its instance: its neighbour's pose does."""
+    poses = {"arm-1": BENT, "arm-2": _at(x=0.2, yaw=-np.pi / 2)}
+    graph, meshes = _package(tmp_path, arms=poses.items())
+    graph.ground, graph.base = [base], base
+    with contextlib.redirect_stdout(io.StringIO()):
+        out = normal_output(graph, dict(KEEP), meshes_dir=meshes,
+                            urdf_path=str(tmp_path / "urdf" / "r.urdf"))
+    links = {el.get("name"): el for el in ET.fromstring(out.urdf).iter("link")}
+    other, = set(poses) - {base}
+    for name, link in (("base_link", base), (other.replace("-", "_"), other)):
+        for shape in ("visual", "collision"):
+            mesh = links[name].find(f"{shape}/geometry/mesh").get("filename")
+            points = trimesh.load(os.path.join(
+                meshes, os.path.basename(mesh)), force="mesh").vertices
+            _same_points(points, _corners(_at(), poses[link]))
+
+
 def test_a_changed_part_is_not_drawn_from_the_old_shape(tmp_path):
     """The shape's name follows the part meshes' content, whatever their
     modification times say."""
