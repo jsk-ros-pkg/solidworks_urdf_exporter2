@@ -155,7 +155,7 @@ class PlacedPart:
     @property
     def configuration(self):
         """str or None : The configuration of that file it references."""
-        return _field(self.node.record, "configuration")
+        return self.node.configuration
 
     @property
     def mesh_file(self):
@@ -280,6 +280,16 @@ class InstanceNode:
     def part_path(self):
         """str or None : The file the component instances."""
         return _field(self.record, "part_path")
+
+    @property
+    def record_mass(self):
+        """float or None : The record's SolidWorks mass (kg)."""
+        return _field(self.record, "sw_mass")
+
+    @property
+    def configuration(self):
+        """str or None : The configuration of the file it references."""
+        return _field(self.record, "configuration")
 
     @property
     def is_subassembly(self):
@@ -510,6 +520,7 @@ class InstanceTree:
         self._subs = _field(graph, "subassemblies", {})
         self._deep = _field(graph, "deep_worlds", {})
         self._hidden = set(_field(graph, "hidden", ()))
+        self._configurations = None
         self.nodes = []
         self.roots = []
         for record in _field(graph, "components", ()):
@@ -651,6 +662,24 @@ class InstanceTree:
             anchors=level_anchors(sub),
             deep={n: self._deep[f"{path}/{n}"] for n in names
                   if f"{path}/{n}" in self._deep})
+
+    def configurations(self, part_path):
+        """The configurations the tree's instances of a file reference.
+
+        Parameters
+        ----------
+        part_path : str
+
+        Returns
+        -------
+        frozenset of (str or None)
+        """
+        if self._configurations is None:
+            self._configurations = {}
+            for node in self.nodes:
+                self._configurations.setdefault(
+                    node.part_path, set()).add(node.configuration)
+        return frozenset(self._configurations.get(part_path, ()))
 
     def visible(self):
         """Every node neither hidden nor under a hidden instance.

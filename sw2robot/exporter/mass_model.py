@@ -312,6 +312,23 @@ class MassModel:
         self.inertial(node)
         return self._mirrored.get(id(node), False)
 
+    def opposite_hand(self, node):
+        """Whether ``node``'s parts are posed, and its record weighed, as
+        an opposite-hand configuration of the arrangement the graph holds.
+
+        :meth:`mirrored` without the question whether the weight would
+        change: a body that weighs the same either way is told too.
+
+        Parameters
+        ----------
+        node : InstanceNode
+
+        Returns
+        -------
+        bool
+        """
+        return self._mirror_plane(node) is not None
+
     def document_inertial(self, node):
         """What SolidWorks weighs ``node`` at in its own document: the
         record, or, without one, the parts at their document poses.
