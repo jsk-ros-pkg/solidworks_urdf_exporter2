@@ -1478,6 +1478,17 @@ def _bind_expanded(comps, members, others, adjacency, movable, ref,
                 f"'{anchor.name}', which holds the sub-assembly's frame -- "
                 "name the part in joints.yaml to choose another")
             return anchor.name, None
+    if not hits and movable:
+        locks = [(m, o) for m in mated for o in others
+                 if _cad_lock(adjacency.get(frozenset((m, o))) or {})]
+        if locks:
+            raise _config_error(
+                f"joint config '{ref}' makes a movable joint to "
+                f"'{other_ref}', but a LOCK mate holds "
+                + "; ".join(f"'{m}' and '{o}'" for m, o in locks)
+                + " rigid in the CAD, so no mate gives the joint an axis -- "
+                "remove the row, make it fixed, or give an explicit axis_dir "
+                "to override the LOCK on purpose")
     if not hits:
         need = "a mate with an axis" if movable else "a mate"
         why = ""
@@ -6029,6 +6040,8 @@ def _config_tree(comps, adjacency, base, directed, chain, say=print,
                 ax = d.get("bound_axis")
             if d.get("axis_point") and jtype in _MOVABLE_TYPES:
                 ax = _row_axis_point(d, ax, jtype, child, parent)
+        if jtype in _MOVABLE_TYPES and _cad_lock(rec):
+            _say_lock_override(d, jtype, ax, parent, child, say)
         if jtype == "planar":
             if ax is None:
                 ax = _planar_mate_axis(rec)
@@ -6169,6 +6182,50 @@ def _config_tree(comps, adjacency, base, directed, chain, say=print,
     _carry_limits(adjacency, parent_of, edge_info, by_name, say=say)
     _say_defaulted_axes(edge_info, say)
     return parent_of, edge_info
+
+
+def _say_lock_override(d, jtype, ax, parent, child, say):
+    """Stop or warn on a movable row across a pair a CAD LOCK mate holds.
+
+    The LOCK leaves the pair no motion, so its mates give no axis: without
+    an ``axis_dir`` the joint would turn or slide about the world +Z
+    default, which nothing in the CAD says.  With one, or with an axis from
+    the pair's other mates, the row overrides the LOCK, and the build says
+    so in the report.
+
+    Parameters
+    ----------
+    d : dict
+        The row.
+    jtype : str
+        Its movable joint type.
+    ax : tuple or None
+        The axis the row got so far.
+    parent, child : str
+        The ends, as the tree has them.
+    say : callable
+        The tree's ``print``; :func:`_quiet` in a probe build.
+
+    Raises
+    ------
+    ConfigError
+        When the row has no axis of its own and the mates give none.
+    """
+    if d.get("reversed"):
+        parent, child = child, parent
+    held = (f"joint config '{parent}->{child}' makes a {jtype} joint, but a "
+            f"LOCK mate holds '{parent}' and '{child}' rigid in the CAD")
+    if ax is None:
+        raise _config_error(
+            f"{held}, so no mate gives the joint an axis -- remove the row, "
+            "make it fixed, or give an explicit axis_dir to override the "
+            "LOCK on purpose")
+    if say is _quiet:
+        return
+    source = ("the row's axis_dir" if d.get("axis_dir")
+              else "the axis of the pair's other mates")
+    _report.note("cad", f"{held}; the LOCK is overridden: the joint takes "
+                 f"{source}", subject=f"{parent}->{child}")
 
 
 def _say_defaulted_axes(edge_info, say):
@@ -7694,13 +7751,33 @@ def _edge_rec(e, lock_rotation=False):
             "force_fixed": bool(getattr(e, "force_fixed", False))}
 
 
+# The key that marks a LOCK record the build made (see _lock_record), not one
+# read from a LOCK mate in the CAD (see _cad_lock).
+_SYNTHETIC_LOCK = "synthetic_lock"
+
+
 def _lock_record():
     """Adjacency record of a synthetic LOCK between two parts.  It carries a
     mate record, not just a type string, so the global twist solve sees its
     rows."""
-    return {"types": ["LOCK"], "axis": None,
+    return {"types": ["LOCK"], "axis": None, _SYNTHETIC_LOCK: True,
             "mates": [{"type": "LOCK", "etypes": [], "points": [],
                        "dirs": [], "radii": [], "owners": []}]}
+
+
+def _cad_lock(rec):
+    """Whether a LOCK mate of the CAD holds a pair (not one the build made).
+
+    Parameters
+    ----------
+    rec : dict
+        The pair's adjacency record.
+
+    Returns
+    -------
+    bool
+    """
+    return "LOCK" in (rec.get("types") or []) and not rec.get(_SYNTHETIC_LOCK)
 
 
 def _excluded(name, link_name, exclude):
@@ -8852,6 +8929,7 @@ def _lock_mate_less_children(comps, adjacency, ground):
                                             m.count("/"), m))
         adjacency[frozenset((anchor, member))] = {
             "types": ["LOCK"], "axis": None, "mate_less_lock": True,
+            _SYNTHETIC_LOCK: True,
             "mates": [{"type": "LOCK", "etypes": [], "points": [],
                        "dirs": [], "radii": [], "owners": []}]}
 
