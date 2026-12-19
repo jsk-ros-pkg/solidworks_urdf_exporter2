@@ -84,6 +84,10 @@ def _why_not(node, parts, tree, mass):
     return None
 
 
+class _Unreadable(Exception):
+    """A part's mesh file that no reader takes."""
+
+
 class _PartMeshes:
     """The part meshes of one package, each read once."""
 
@@ -103,14 +107,20 @@ class _PartMeshes:
                     f, "sha256").digest()
         return self._digests[mesh_file]
 
-    def placed(self, mesh_file, pose):
-        """A copy of the mesh (metres) at ``pose``."""
+    def placed(self, part):
+        """A copy of the part's mesh (metres) at its pose in the instance."""
         from .ros_export import _load_mesh_metres
 
-        if mesh_file not in self._meshes:
-            self._meshes[mesh_file] = _load_mesh_metres(self.path(mesh_file))
-        mesh = self._meshes[mesh_file].copy()
-        mesh.apply_transform(pose)
+        if part.mesh_file not in self._meshes:
+            try:
+                self._meshes[part.mesh_file] = _load_mesh_metres(
+                    self.path(part.mesh_file))
+            except Exception as e:      # each format's reader has its own
+                raise _Unreadable(
+                    f"the mesh of its part '{part.node.name}' cannot be read "
+                    f"({type(e).__name__}: {e})") from e
+        mesh = self._meshes[part.mesh_file].copy()
+        mesh.apply_transform(part.posed)
         return mesh
 
 
@@ -141,7 +151,7 @@ def _posed_mesh(mesh_file, parts, meshes, meshes_dir):
         meshes_dir, f"{stem}{_POSED}{key.hexdigest()[:_DIGEST_CHARS]}", ".glb")
     if not os.path.exists(out):
         whole = trimesh.util.concatenate(
-            [meshes.placed(p.mesh_file, p.posed) for p in parts])
+            [meshes.placed(p) for p in parts])
         whole.units = "meter"
         os.makedirs(meshes_dir, exist_ok=True)
         tmp = f"{out}.{os.getpid()}.part"
@@ -195,8 +205,10 @@ def pose_whole_instances(comps, tree, mass, meshes_dir):
             try:
                 c.mesh_file = _posed_mesh(c.mesh_file, drawn, meshes,
                                           meshes_dir)
-            except (OSError, ValueError) as e:
-                why = f"a part's mesh cannot be read ({e})"
+            except _Unreadable as e:
+                why = str(e)
+            except OSError as e:
+                why = f"its shape could not be written ({e})"
         if why is not None:
             report.note(
                 "cad",

@@ -209,6 +209,16 @@ def test_a_shape_that_cannot_be_made_is_reported(tmp_path, fore, second, why):
     assert why in note.message and note.subject == "arm_1"
 
 
+def test_a_part_mesh_that_cannot_be_read_is_reported(tmp_path):
+    """Each format's reader fails in its own way: a 3DXML is a zip."""
+    graph, meshes = _package(tmp_path, mesh_file="meshes/fore.3dxml")
+    (tmp_path / "meshes" / "fore.3dxml").touch()
+    comps, notes = _build(graph, meshes)
+    assert comps["arm-1"].mesh_file == "meshes/arm.stl"
+    note, = [n for n in notes if "drawn as its own document" in n.message]
+    assert "'fore-1'" in note.message and "cannot be read" in note.message
+
+
 def test_an_opposite_hand_configuration_keeps_the_files_mesh(tmp_path):
     """Its file's mesh is exported in that configuration; the graph's parts
     are those of the configuration it mirrors and only look posed apart."""
