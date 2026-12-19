@@ -579,10 +579,25 @@ def classify_edge_auto(rec):
 _FASTENER_WELDED = "fastener welded fixed"
 
 
+# Keys the tree builder writes on the edges between one pair of rigid groups
+# whose mates it read as one relation (see model._merge_group_edges): the
+# edge that carries the joint holds it under MERGED_JOINT, the others name
+# that edge under MERGED_INTO.
+MERGED_JOINT = "merged_joint"
+MERGED_INTO = "merged_into"
+
+
 def _auto_joint(rec):
     """(jtype, axis, note) the build infers for one edge record."""
     if rec.get("force_fixed"):
         return "fixed", None, rec.get("declared_note") or "config: force_fixed"
+    into = rec.get(MERGED_INTO)
+    if into:
+        return "fixed", None, (
+            f"merged: its mates are part of the joint between the same two "
+            f"rigid groups, carried by {' -- '.join(into)}")
+    if rec.get(MERGED_JOINT):
+        return rec[MERGED_JOINT]
     lj = rec.get("limit_joint")
     if lj:                  # declared joint, or SolidWorks LimitDistance/Angle
         return lj["type"], lj["axis"], \

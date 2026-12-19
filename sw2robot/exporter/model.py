@@ -57,9 +57,13 @@ from .mate_relation import (
     _COUPLING_MATES,
     _ET_PLANE,
     _ORIENTATION_ONLY_MATES,
+    MERGED_INTO,
+    MERGED_JOINT,
     RIGID,
+    _classify_geometry,
     _dedup_geo,
     _edge_is_weak,
+    _geometry,
     _mate_constraints,
     _mate_entities,
     _perp_basis,
@@ -4201,6 +4205,196 @@ def apply_reference_axis_overrides(comps, adjacency, reference_axes,
 # comparison would let that noise -- not the tie-break -- pick the host.
 _HOST_TIE_DISTANCE = 1e-9
 
+# Two joint axes are one when their directions agree to this (1 - |cos|), and
+# for a hinge each point lies this close (m) to the other line.
+_SAME_JOINT_DIR_TOL = 1e-6
+_SAME_JOINT_OFFSET_TOL = 1e-4
+
+
+def _same_joint(j1, j2):
+    """Whether two ``(jtype, axis, note)`` joints move the same way.
+
+    Parameters
+    ----------
+    j1, j2 : tuple
+        ``(jtype, axis, note)``; ``axis`` is ``(point, direction)`` or None.
+
+    Returns
+    -------
+    bool
+        True for one type about (revolute) or along (prismatic) one axis.
+    """
+    if j1[0] != j2[0] or j1[1] is None or j2[1] is None:
+        return False
+    p1, d1 = (np.asarray(v, float) for v in j1[1])
+    p2, d2 = (np.asarray(v, float) for v in j2[1])
+    d1 = d1 / np.linalg.norm(d1)
+    d2 = d2 / np.linalg.norm(d2)
+    if abs(float(d1 @ d2)) < 1.0 - _SAME_JOINT_DIR_TOL:
+        return False
+    if j1[0] == "prismatic":
+        return True
+    return float(np.linalg.norm(np.cross(p2 - p1, d1))) \
+        <= _SAME_JOINT_OFFSET_TOL
+
+
+def _motion_in_basis(basis, jtype, axis, tol=1e-6):
+    """Whether the free-motion ``basis`` holds the motion of a joint.
+
+    Parameters
+    ----------
+    basis : numpy.ndarray
+        ``(6, k)`` orthonormal free relative twists (wx, wy, wz, vx, vy, vz).
+    jtype : str
+        ``revolute``, ``continuous`` or ``prismatic``.
+    axis : tuple
+        ``(point, direction)``.
+    tol : float
+        Relative residual below which the motion counts as free.
+
+    Returns
+    -------
+    bool
+    """
+    p = np.asarray(axis[0], float)
+    d = np.asarray(axis[1], float)
+    d = d / np.linalg.norm(d)
+    if jtype == "prismatic":
+        xi = np.concatenate([np.zeros(3), d])
+    else:
+        xi = np.concatenate([d, -np.cross(d, p)])
+    r = xi - basis @ (basis.T @ xi)
+    return float(np.linalg.norm(r)) < tol * float(np.linalg.norm(xi))
+
+
+def _merge_group_edges(edge, adjacency, tied):
+    """Read the edges between one pair of rigid groups as one relation.
+
+    The tree builder joins rigid groups (parts the ``tied`` edges hold
+    together) by movable edges, and takes one edge per pair of groups; each
+    is classified from its own mates.  When several edges join the same two
+    groups, each sees only part of what holds the groups: a rod on a
+    concentric pair turns and slides, and the flat on another part of the
+    rod, held parallel to another part of the body, is what stops the turn.
+    Read alone, the concentric pair is a hinge and the slide's limit mate a
+    loop closure.
+
+    For every pair of groups joined by two or more edges, one of them movable
+    or a limit mate, the mates of all of them are analysed as one set (a
+    limit mate's own rows left out, as the global solve leaves them out:
+    they set the range, not the motion).  When that set leaves exactly one
+    motion and some movable edge has a different joint, the pair becomes one
+    joint:
+
+    - with one limit mate among the edges whose motion is that one motion,
+      the limit mate's edge carries it, with its range;
+    - without one, the edge with the most concentric mates carries the joint
+      the set classifies to, when that joint moves.
+
+    The other movable edges are marked as merged into it, so they make no
+    joint and no loop closure.  Anything else -- more than one motion left,
+    none, a declared joint or a CAD reference axis among the edges, an edge
+    without mate geometry -- leaves the edges as they are.
+
+    Parameters
+    ----------
+    edge : dict
+        ``frozenset((a, b)) -> (jtype, axis, note)``; updated in place.
+    adjacency : dict
+        ``frozenset((a, b)) -> mate record``; the merged edges' records get
+        :data:`MERGED_JOINT` or :data:`MERGED_INTO`.
+    tied : set of frozenset
+        The edges that hold parts together into rigid groups.
+
+    Returns
+    -------
+    int
+        The number of pairs of groups read as one joint.
+    """
+    root = {n: n for key in edge for n in key}
+
+    def find(n):
+        while root[n] != n:
+            root[n] = root[root[n]]
+            n = root[n]
+        return n
+    for key in tied:
+        if key in edge:
+            a, b = tuple(key)
+            root[find(a)] = find(b)
+    between = {}
+    for key in edge:
+        a, b = tuple(key)
+        ga, gb = find(a), find(b)
+        if ga != gb:
+            between.setdefault(frozenset((ga, gb)), []).append(key)
+    merged = 0
+    for keys in between.values():
+        if len(keys) < 2:
+            continue
+        keys = sorted(keys, key=lambda k: tuple(sorted(k)))
+        recs = {k: adjacency.get(k, {}) for k in keys}
+        movable = [k for k in keys if edge[k][0] in _MOVABLE_TYPES]
+        limits = [k for k in keys if recs[k].get("limit_joint")]
+        if not (movable or limits):
+            continue
+        if any(rec.get("reference_axis")
+               or (rec.get("limit_joint") or {}).get("declared")
+               or rec.get("force_fixed") for rec in recs.values()):
+            continue
+        if len(limits) > 1:
+            continue
+        mates, readable = [], True
+        for k in keys:
+            rec = recs[k]
+            types = rec.get("types") or []
+            if rec.get("limit_joint") or (
+                    types and all(t in _COUPLING_MATES for t in types)):
+                continue
+            ms = rec.get("mates") or []
+            if not ms or _geometry(ms) is None:
+                readable = False
+                break
+            mates.extend(ms)
+        if not readable or not mates:
+            continue
+        geo = _geometry(mates)
+        if geo is None or geo.basis.shape[1] != 1:
+            continue
+        if limits:
+            carrier = limits[0]
+            joint = edge[carrier]
+            if joint[0] not in _MOVABLE_TYPES or joint[1] is None \
+                    or not _motion_in_basis(geo.basis, joint[0], joint[1]):
+                continue
+        else:
+            joint = _classify_geometry(geo)
+            if joint[0] not in _MOVABLE_TYPES or joint[1] is None:
+                continue
+            carrier = max(movable, key=lambda k: (
+                _same_joint(edge[k], joint),
+                sum(1 for t in recs[k].get("types") or []
+                    if t == "CONCENTRIC"),
+                len(recs[k].get("types") or [])))
+        if all(_same_joint(edge[k], joint) for k in movable):
+            continue                  # every movable edge already says so
+        if not limits:
+            joint = (joint[0], joint[1],
+                     f"{joint[2]}; merged: the mates of the {len(keys)} "
+                     f"edges between the same two rigid groups")
+            recs[carrier][MERGED_JOINT] = joint
+            edge[carrier] = joint
+        into = tuple(sorted(carrier))
+        for k in movable:
+            if k != carrier:
+                recs[k][MERGED_INTO] = into
+                edge[k] = mate_relation(recs[k]).joint
+        merged += 1
+        print(f"      merged mates: the {len(keys)} edges between the rigid "
+              f"groups of {' -- '.join(into)} leave one motion -> one "
+              f"{joint[0]} on that edge")
+    return merged
+
 
 def _auto_parent_map(comps, adjacency, base):
     """Spanning forest rooted at base -> (parent_of, edge_info).
@@ -4240,12 +4434,22 @@ def _auto_parent_map(comps, adjacency, base):
                  "force_fixed", "welded")):
             rigid.add(key)
     support = _demote_coaxial_duplicates(edge, adjacency)
+    forced = {key for key, rec in adjacency.items()
+              if rec.get("force_fixed") and key in edge}
+    # Synthetic LOCK edges tie a sub-assembly's grounded children (fixed to its
+    # frame) rigidly together.  They carry no mate geometry, so the global twist
+    # solve cannot see them as rigid and they fall to the weak tier -- then a
+    # grounded part reachable ALSO through a revolute joint (a wheel unit fixed
+    # to the movebase frame but spun by its motor) gets attached through the
+    # joint, inverting the hierarchy.  Treat a LOCK as the rigid tie it is.
+    locked = {key for key, rec in adjacency.items()
+              if key in edge and "LOCK" in (rec.get("types") or [])}
+    if rigid:
+        _merge_group_edges(edge, adjacency, rigid | forced | locked)
     weak = set()
     for key, rec in adjacency.items():
         if key in edge and _edge_is_weak(edge[key], rec.get("types")):
             weak.add(key)
-    forced = {key for key, rec in adjacency.items()
-              if rec.get("force_fixed") and key in edge}
     # A FIXED edge whose BOTH ends are independently driven (each carries its
     # own movable joint) is a loop closure / alignment tie -- e.g. two motorised
     # mecanum wheels barrel-mated to each other -- never a structural parent.
@@ -4263,14 +4467,6 @@ def _auto_parent_map(comps, adjacency, base):
     loop_closure = {key for key, (jt, _ax, _n) in edge.items()
                     if jt == "fixed" and key not in rigid
                     and all(n in driven for n in key)}
-    # Synthetic LOCK edges tie a sub-assembly's grounded children (fixed to its
-    # frame) rigidly together.  They carry no mate geometry, so the global twist
-    # solve cannot see them as rigid and they fall to the weak tier -- then a
-    # grounded part reachable ALSO through a revolute joint (a wheel unit fixed
-    # to the movebase frame but spun by its motor) gets attached through the
-    # joint, inverting the hierarchy.  Treat a LOCK as the rigid tie it is.
-    locked = {key for key, rec in adjacency.items()
-              if key in edge and "LOCK" in (rec.get("types") or [])}
 
     # An author-drawn reference axis is an explicit statement that these two
     # bodies MOVE relative to each other.  Without this the BFS often reaches
