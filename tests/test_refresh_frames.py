@@ -150,6 +150,38 @@ def test_refresh_updates_frames_only(tmp_path, monkeypatch):
         ["keep_me"]
 
 
+def test_refresh_reads_only_the_configuration_a_document_shows(
+        tmp_path, monkeypatch, capsys):
+    """Returning a document to a configuration can ruin its geometry, and an
+    attached session's documents are the user's: none is switched."""
+    from types import SimpleNamespace
+
+    pkg, _ = _make_package(tmp_path)
+    graph = GraphState.load(pkg / "graph.json")
+    path = r"C:\cad\sub.sldasm"
+    graph.subassemblies[path].configuration = "left"
+    graph.subassemblies[f"{path}|right"] = SubGraph(
+        configuration="right", coordinate_systems=[CoordinateSystemState(
+            name="right_stale", document_from_frame=_EYE)])
+    graph.save(pkg / "graph.json")
+    _patch_readers(monkeypatch)
+    shown = []
+    sub = SimpleNamespace(
+        ConfigurationManager=SimpleNamespace(
+            ActiveConfiguration=SimpleNamespace(Name="right")),
+        ShowConfiguration2=shown.append)
+    monkeypatch.setattr(export_mod, "_live_subassembly_docs",
+                        lambda doc: {"sub.sldasm": sub})
+    monkeypatch.setattr("sw2robot.exporter.mesh.as_iface",
+                        lambda obj, iface, **kw: obj)
+    export_mod.refresh_frames(str(pkg), sw=FakeSW())
+    subs = GraphState.load(pkg / "graph.json").subassemblies
+    assert shown == []
+    assert subs[path].coordinate_systems[0].name == "sub_stale"
+    assert subs[f"{path}|right"].coordinate_systems[0].name == "fresh"
+    assert "does not show its configuration 'left'" in capsys.readouterr().out
+
+
 def test_refresh_accepts_assembly_path(tmp_path, monkeypatch):
     # the extract-style calling convention: assembly + out dir -> same pkg dir
     pkg, asm = _make_package(tmp_path)

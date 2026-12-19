@@ -31,8 +31,8 @@ from . import jointcfg
 from .instance_tree import split_subgraph_key
 from .mesh import (
     _SAVE_OPTS,
-    _show_config,
     _unique_part_names,
+    active_config,
     export_meshes,
     export_part_mesh,
     export_subgraph_meshes,
@@ -759,8 +759,16 @@ def refresh_frames(target, out_dir=None, robot_name=None, visible=False,
                               f"loaded in this session; keeping its cached "
                               f"coordinate systems")
                         continue
-                    if path in several:
-                        _show_config(md, sub.configuration)
+                    # not switched to it: returning a document to a
+                    # configuration can ruin its geometry, and an attached
+                    # session's documents are the user's
+                    if (path in several
+                            and active_config(md) != sub.configuration):
+                        print(f"      WARN: {os.path.basename(path)} does not "
+                              f"show its configuration {sub.configuration!r}; "
+                              f"keeping that one's cached coordinate systems "
+                              f"(extract again to read them)")
+                        continue
                     sub.coordinate_systems = extract_coordinate_systems(
                         md, owners=True)
             # frames drawn inside PART files: re-read from the loaded part
