@@ -810,8 +810,14 @@ jobs:
           path: artifacts
 
       - name: Install catkin_tools + urdf checker
-        # retries, then the Azure mirror: archive.ubuntu.com outages failed this step
-        run: bash .github/scripts/apt-install.sh python3-catkin-tools liburdfdom-tools
+        # The image's only ROS source, snapshots.ros.org/noetic/final, answers every request
+        # with 403, so it is dropped: urdfdom comes from Ubuntu focal and catkin_tools from
+        # PyPI. apt-install.sh retries, then the Azure mirror: archive.ubuntu.com outages
+        # failed this step.
+        run: |
+          grep -l snapshots.ros.org /etc/apt/sources.list.d/*.list | xargs -r rm -v
+          bash .github/scripts/apt-install.sh python3-pip liburdfdom-tools
+          pip3 install --no-cache-dir catkin_tools
 
       - name: catkin build + install + check_urdf
         shell: bash
