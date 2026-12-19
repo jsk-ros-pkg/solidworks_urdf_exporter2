@@ -98,3 +98,66 @@ def test_twin_rails_collapse_to_one_carriage_one_dof():
     other = next(j for j in model.joints if j.child in ("rail-1", "rail-2")
                  and j.jtype != "prismatic")
     assert other.jtype == "fixed"
+
+
+def _bolted_z(a, b, holes, face_z):
+    """``b`` screwed to ``a``: two concentric screw holes and a face."""
+    mates = [_geo("CONCENTRIC", [(CYL, h, [0, 0, 1]), (CYL, h, [0, 0, 1])])
+             for h in holes]
+    mates.append(_geo("COINCIDENT", [(PLANE, [*holes[0][:2], face_z],
+                                      [0, 0, 1]),
+                                     (PLANE, [*holes[0][:2], face_z],
+                                      [0, 0, 1])]))
+    return MateEdge(a=a, b=b, types=["CONCENTRIC"] * len(holes)
+                    + ["COINCIDENT"], axis_point=None, axis_dir=None,
+                    mates=mates)
+
+
+def _bore_z(a, b, p):
+    """``b``'s bore concentric to ``a``'s round rod, and nothing else."""
+    return MateEdge(a=a, b=b, types=["CONCENTRIC"],
+                    axis_point=list(map(float, p)), axis_dir=[0.0, 0.0, 1.0],
+                    mates=[_geo("CONCENTRIC", [(CYL, p, [0, 0, 1]),
+                                              (CYL, p, [0, 0, 1])])])
+
+
+def _two_rod_stage():
+    """A base, two rods bolted to it 60 mm apart, a carriage on both."""
+    base = _comp("base", fixed=True)
+    rods = [_comp("rod-1", (-0.03, 0.0, 0.0), part_path="rod.SLDPRT"),
+            _comp("rod-2", (0.03, 0.0, 0.0), part_path="rod.SLDPRT")]
+    car = _comp("carriage", (0.0, 0.0, 0.08))
+    edges = []
+    for rod, x in zip(("rod-1", "rod-2"), (-0.03, 0.03)):
+        edges.append(_bolted_z("base", rod, [[x - 0.008, 0.0, 0.0],
+                                             [x + 0.008, 0.0, 0.0]], 0.0))
+        edges.append(_bore_z(rod, "carriage", [x, 0.0, 0.08]))
+    return _graph([base, *rods, car], edges, ground=["base"])
+
+
+def test_carriage_on_two_round_rods_slides_along_them():
+    # each bore alone lets the carriage turn about and slide along its rod;
+    # together the two rods block the turn and leave only the slide
+    model = build_model(_two_rod_stage())
+    joints = [j for j in model.joints if j.child == "carriage"]
+    assert len(joints) == 1
+    j = joints[0]
+    assert j.jtype == "prismatic"
+    assert np.allclose(j.axis, [0, 0, 1]) or np.allclose(j.axis, [0, 0, -1])
+    assert [jj.jtype for jj in model.joints].count("revolute") == 0
+
+
+def test_carriage_on_one_round_rod_still_turns():
+    # one rod alone: the carriage can turn about it (and slide), so the
+    # pair keeps its hinge
+    base = _comp("base", fixed=True)
+    rod = _comp("rod-1", (-0.03, 0.0, 0.0))
+    car = _comp("carriage", (0.0, 0.0, 0.08))
+    g = _graph([base, rod, car],
+               [_bolted_z("base", "rod-1", [[-0.038, 0.0, 0.0],
+                                            [-0.022, 0.0, 0.0]], 0.0),
+                _bore_z("rod-1", "carriage", [-0.03, 0.0, 0.08])],
+               ground=["base"])
+    model = build_model(g)
+    j = next(j for j in model.joints if j.child == "carriage")
+    assert j.jtype == "revolute"

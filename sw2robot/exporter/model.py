@@ -3786,6 +3786,112 @@ def _weld_idle_spinners(edge, adjacency, idx, A, N, cons, row_keys, welded,
     return count
 
 
+# A pair's relative motion in the global solve counts a direction as one of
+# its own when the singular value along it passes this; the same cut the lock
+# probe takes its modes at.
+_RELATIVE_MOTION_TOL = 1e-6
+
+
+def _relative_motion_span(rel):
+    """Orthonormal basis of the relative twists a pair can make.
+
+    Parameters
+    ----------
+    rel : numpy.ndarray
+        ``(6, k)`` relative twist of the pair (rows wx, wy, wz, vx, vy, vz)
+        in each of the assembly's first-order motions.
+
+    Returns
+    -------
+    numpy.ndarray
+        ``(6, r)`` orthonormal basis of the span of ``rel``'s columns, ``r``
+        its rank; :func:`canonical_basis`, so it does not depend on which
+        basis the machine's SVD returned.
+    """
+    if rel.shape[1] == 0:
+        return np.zeros((6, 0))
+    u, s, _ = np.linalg.svd(rel, full_matrices=False)
+    return canonical_basis(u[:, s > _RELATIVE_MOTION_TOL])
+
+
+def _twist_in_span(basis, xi):
+    """True when the relative twist ``xi`` is one of the motions of ``basis``.
+
+    Parameters
+    ----------
+    basis : numpy.ndarray
+        ``(6, r)`` orthonormal basis (see :func:`_relative_motion_span`).
+    xi : numpy.ndarray
+        ``(6,)`` twist (rows wx, wy, wz, vx, vy, vz).
+
+    Returns
+    -------
+    bool
+        True when ``xi`` lies in the span, to the tolerance the pairwise
+        classifier uses for a free axis.
+    """
+    r = xi - basis @ (basis.T @ xi)
+    return float(np.linalg.norm(r)) < 1e-6 * float(np.linalg.norm(xi))
+
+
+def _slide_turn_blocked_hinges(edge, adjacency, idx, N):
+    """Make a prismatic of a hinge the assembly lets slide but not turn.
+
+    A pair held only by a concentric mate is a hinge to the pairwise
+    classifier: alone it can turn about the axis and slide along it.  The
+    rest of the assembly may take the turn away (a carriage on two parallel
+    round rods, each bore concentric to its rod, cannot turn about one rod
+    without leaving the other) and leave the slide.  Then the slide is the
+    joint.  An edge whose turn the assembly allows stays a hinge, whether or
+    not it can slide too; so does one that can do neither but still moves
+    some other way.
+
+    Parameters
+    ----------
+    edge : dict
+        ``frozenset((a, b)) -> (joint_type, axis, note)``; updated in place.
+    adjacency : dict
+        ``frozenset((a, b)) -> mate record``.
+    idx : dict
+        Part name -> its index in ``N``.
+    N : numpy.ndarray
+        ``(6n, k)`` first-order motions of the assembly.
+
+    Returns
+    -------
+    int
+        The number of hinges made prismatic.
+    """
+    count = 0
+    for key in sorted(edge, key=lambda k: tuple(sorted(k))):
+        jt, ax, note = edge[key]
+        if jt not in ("revolute", "continuous") or ax is None:
+            continue
+        rec = adjacency.get(key, {})
+        if rec.get("limit_joint") or rec.get("reference_axis"):
+            continue                # authoritative: the author said hinge
+        a, b = tuple(key)
+        if a not in idx or b not in idx:
+            continue
+        rel = N[6 * idx[b]:6 * idx[b] + 6, :] - N[6 * idx[a]:6 * idx[a] + 6, :]
+        basis = _relative_motion_span(rel)
+        if basis.shape[1] == 0:
+            continue
+        p = np.asarray(ax[0], float)
+        d = np.asarray(ax[1], float)
+        d = d / np.linalg.norm(d)
+        turn = np.concatenate([d, -np.cross(d, p)])
+        slide = np.concatenate([np.zeros(3), d])
+        if _twist_in_span(basis, turn) or not _twist_in_span(basis, slide):
+            continue
+        edge[key] = ("prismatic", (p, d),
+                     (note or "geo:") + "; the assembly blocks the turn "
+                     "about the axis and leaves the slide along it "
+                     "-> prismatic")
+        count += 1
+    return count
+
+
 def _demote_globally_locked(comps, adjacency, edge):
     """Replicate SolidWorks' GLOBAL drag solve.
 
@@ -3913,6 +4019,10 @@ def _demote_globally_locked(comps, adjacency, edge):
     if spun:
         print(f"      global solve: {spun} part(s) only spin about their own "
               f"axis between parts the assembly holds together -> fixed")
+    slides = _slide_turn_blocked_hinges(edge, adjacency, idx, N)
+    if slides:
+        print(f"      global solve: {slides} hinge(s) cannot turn in the "
+              f"assembly, only slide along their axis -> prismatic")
     if demoted:
         print(f"      global solve: {demoted} pairwise-movable edge(s) "
               f"are locked by the rest of the assembly")
