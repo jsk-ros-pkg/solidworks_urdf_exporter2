@@ -64,6 +64,7 @@ from .mate_relation import (
     _mate_entities,
     _perp_basis,
     canonical_basis,
+    canonical_sign,
     classify_edge,
     mate_records,
     mate_relation,
@@ -4817,6 +4818,9 @@ def _auto_loop_mimic(comps, adjacency, parent_of, edge_info, base):
             uf[find(child)] = find(par)
 
     tree_pairs = {frozenset((c, p)) for c, p in parent_of.items()}
+    # the groups CAD holds still: a loop's ground bar, whichever part the
+    # tree is rooted at
+    fixed_groups = {find(c.name) for c in comps if c.fixed}
 
     def root_path(n):
         return [n, *_parent_chain(parent_of, n)]
@@ -4840,11 +4844,6 @@ def _auto_loop_mimic(comps, adjacency, parent_of, edge_info, base):
         lca = next((x for x in pa if x in sb), None)
         if lca is None:
             continue
-        # the loop's GROUND bar is the rigid group where its two branches rejoin
-        # the tree toward the root (the LCA) -- NOT necessarily the URDF root, so
-        # the four-bar is still found when the part is rooted elsewhere (e.g. at
-        # a module-mount connector reached through an extra joint)
-        ground = find(lca)
         ring = pa[:pa.index(lca) + 1] + list(reversed(pb[:pb.index(lca)]))
         # the four real hinges around the loop, in ring order
         hinges = []
@@ -4860,7 +4859,8 @@ def _auto_loop_mimic(comps, adjacency, parent_of, edge_info, base):
             pt, d = info["axis"]
             hinges.append({"pt": np.asarray(pt, float),
                            "d": np.asarray(d, float),
-                           "tedge": tedge, "gu": find(u), "gv": find(v)})
+                           "tedge": tedge, "gu": find(u), "gv": find(v),
+                           "names": tuple(sorted((link_of[u], link_of[v])))})
         groups = []
         for n in ring:
             g = find(n)
@@ -4868,6 +4868,15 @@ def _auto_loop_mimic(comps, adjacency, parent_of, edge_info, base):
                 groups.append(g)
         if groups and groups[0] == groups[-1]:
             groups.pop()
+        # the loop's GROUND bar: the one group of the loop CAD holds fixed,
+        # so the same hinge drives the linkage whichever part is the root.
+        # With none (or more than one) it is the group where the loop's two
+        # branches rejoin the tree toward the root (the LCA) -- not
+        # necessarily the URDF root, so the four-bar is still found when the
+        # part is rooted elsewhere (e.g. at a module-mount connector reached
+        # through an extra joint)
+        held = [g for g in groups if g in fixed_groups]
+        ground = held[0] if len(held) == 1 else find(lca)
         # one 1-DOF loop = 4 distinct rigid groups, 4 hinges (3 tree + closure)
         if len(groups) != 4 or len(hinges) != 4:
             continue
@@ -4876,7 +4885,10 @@ def _auto_loop_mimic(comps, adjacency, parent_of, edge_info, base):
         if ground not in groups:
             continue                          # a free-floating loop -- skip
         # all hinge axes must be parallel (a planar single-DOF linkage)
-        n_hat = hinges[0]["d"] / (np.linalg.norm(hinges[0]["d"]) or 1.0)
+        # the common axis, signed from itself rather than from whichever
+        # hinge the ring starts at
+        n_hat = canonical_sign(hinges[0]["d"]
+                               / (np.linalg.norm(hinges[0]["d"]) or 1.0))
         if any(abs(abs(h["d"] @ n_hat /
                        (np.linalg.norm(h["d"]) or 1.0)) - 1.0) > 1e-3
                for h in hinges):
@@ -4892,9 +4904,6 @@ def _auto_loop_mimic(comps, adjacency, parent_of, edge_info, base):
         if not drivers:
             continue                          # both ground pivots dropped (rare)
 
-        def depth(h):
-            return len(root_path(h["tedge"][0]))
-
         def moving_group(h):
             return h["gu"] if h["gv"] == ground else h["gv"]
 
@@ -4906,10 +4915,10 @@ def _auto_loop_mimic(comps, adjacency, parent_of, edge_info, base):
                     if h2 is not None else float("inf"))
         # driver = the most crank-like grounded hinge: the shorter its moving
         # bar, the more it swings per unit linkage travel, so it is the natural
-        # input (and the best-conditioned to drive).  Ties by depth then name.
-        driver = min(drivers, key=lambda h: (round(moving_bar(h), 9), depth(h),
-                                             f"{link_of[h['tedge'][1]]}__"
-                                             f"{link_of[h['tedge'][0]]}"))
+        # input (and the best-conditioned to drive).  Ties by the names of the
+        # links it joins, not by the tree around it.
+        driver = min(drivers, key=lambda h: (round(moving_bar(h), 9),
+                                             h["names"]))
         other_ground = next(h for h in ground_h if h is not driver)
         g_in = moving_group(driver)
         g_out = moving_group(other_ground)
@@ -4964,9 +4973,17 @@ def _auto_loop_mimic(comps, adjacency, parent_of, edge_info, base):
         # solve() has no solution.  Walk out from the home pose in each
         # direction until it binds -> the reachable driver arc.  This is the
         # real servo travel; the default +-pi is physically unreachable.
-        sdrv = 1.0 if (driver["d"] @ n_hat) >= 0 else -1.0
+        # driver value q = sdrv * dphi: the hinge axis's sign against the
+        # common axis, and which way the tree edge crosses the hinge (the
+        # moving bar may be the joint's parent when the root is a loop part)
+        sdrv = ((1.0 if (driver["d"] @ n_hat) >= 0 else -1.0)
+                * (1.0 if find(driver["tedge"][0]) == g_in else -1.0))
         followers = [h for h in (h_ic, h_oc, other_ground)
                      if h is not driver and h["tedge"] is not None]
+        # the linkage's own hinges, whichever of them the tree kept: the
+        # gearing that bounds the driver is read off all three, so the cut
+        # does not move the driver's ends
+        passive = [h for h in hinges if h is not driver]
         step = np.radians(0.5)
         d0, d1, dm1 = solve(0.0), solve(step), solve(-step)
         # one side may bind within a step (saved at a toggle); the other
@@ -4975,8 +4992,9 @@ def _auto_loop_mimic(comps, adjacency, parent_of, edge_info, base):
             continue
 
         def frate(da, db):
-            return max((abs(jval(f, da) - jval(f, db)) / step
-                        for f in followers), default=0.0)
+            return max((abs((da[h["gu"]] - da[h["gv"]])
+                            - (db[h["gu"]] - db[h["gv"]])) / step
+                        for h in passive), default=0.0)
         # near a toggle the follower velocity ratio diverges; bound the usable
         # arc to where it stays well-conditioned (<= 4x the home gearing) so the
         # driver gets a real, drivable limit and the coupling fit stays accurate
