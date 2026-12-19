@@ -175,6 +175,11 @@ POSE_TOL = 1e-7
 # was taken in.
 AGREE_TOL = 5e-4
 
+# The reference planes a sub-assembly's opposite-hand configuration is
+# mirrored through, as reflections of the instance's own frame.
+MIRROR_PLANES = tuple(np.diag(signs) for signs in (
+    (-1.0, 1.0, 1.0, 1.0), (1.0, -1.0, 1.0, 1.0), (1.0, 1.0, -1.0, 1.0)))
+
 
 class MassModel:
     """Mass properties of the parts of an instance tree, hidden ones included,
@@ -212,6 +217,16 @@ class MassModel:
     stays as it is.  An instance then weighs the same whether a build keeps
     it whole or expands it and keeps an instance inside it whole.
 
+    An opposite-hand (mirrored) configuration of a sub-assembly is weighed
+    in its own document, but the graph's parts and document placements are
+    those of the configuration it mirrors.  Its record is then that
+    arrangement reflected through one of the instance's reference planes
+    (:data:`MIRROR_PLANES`), and the robot places each child at its
+    document placement reflected through that plane and through a plane of
+    the child's own (the child is the opposite-hand copy of the part).
+    Nothing has moved: the record already stands for the instance as the
+    robot poses it (see :meth:`mirrored`).
+
     A record that matches none of them is kept as it is: what it holds
     beyond its children cannot be told from where they were (see
     :meth:`unmatched`).
@@ -223,6 +238,8 @@ class MassModel:
         self._document = {}
         self._moved = {}
         self._unmatched = {}
+        self._mirrored = {}
+        self._planes = {}
 
     def inertial(self, node):
         """Everything ``node`` stands for, in the node's own frame, with its
@@ -284,6 +301,21 @@ class MassModel:
         self.inertial(node)
         return self._unmatched.get(id(node), False)
 
+    def mirrored(self, node):
+        """Whether ``node`` is an opposite-hand configuration whose parts
+        sit where its own document puts them, so it keeps its record.
+
+        Parameters
+        ----------
+        node : InstanceNode
+
+        Returns
+        -------
+        bool
+        """
+        self.inertial(node)
+        return self._mirrored.get(id(node), False)
+
     def document_inertial(self, node):
         """What SolidWorks weighs ``node`` at in its own document: the
         record, or, without one, the parts at their document poses.
@@ -330,6 +362,9 @@ class MassModel:
             return own
         if all(_same(share, now) for share in shares):
             return own
+        if self._mirror_plane(node) is not None:
+            self._mirrored[id(node)] = True
+            return own
         gaps = [np.linalg.norm(np.subtract(share["com"], own["com"]))
                 for share in shares]
         best = int(np.argmin(gaps))
@@ -345,6 +380,50 @@ class MassModel:
         self._moved[id(node)] = True
         return _repose(own, then, now, scale)
 
+    def _mirror_plane(self, node):
+        """The reference plane (a 4x4 reflection of the node's frame) an
+        opposite-hand configuration's record and children mirror its
+        document arrangement through, or None.
+
+        The record must be the document arrangement reflected: its centre
+        of mass within :data:`AGREE_TOL` of the reflected arrangement's, and
+        the reflected arrangement closer to it than the arrangement itself
+        (by centre of mass, then tensor), so a body that looks the same
+        either way is not taken for a mirror.  Every child must sit at its
+        document placement reflected through the plane and through a plane
+        of its own (:func:`_placed_through`); children all at their
+        document placements say nothing.
+        """
+        key = id(node)
+        if key not in self._planes:
+            self._planes[key] = self._find_plane(node)
+        return self._planes[key]
+
+    def _find_plane(self, node):
+        own = record_inertial(node.record)
+        if not node.children or own is None or not own["mass"] > 0:
+            return None
+        to_node = np.linalg.inv(node.world)
+        if all(np.allclose(to_node @ child.world, child.local, rtol=0.0,
+                           atol=POSE_TOL) for child in node.children):
+            return None
+        documents = []
+        for child in node.children:
+            info = self.document_inertial(child)
+            if info is None:
+                return None
+            documents.append(in_frame(info, child.local))
+        document = combine(*documents)
+        if document is None:
+            return None
+        plain = _misfit(document, own)
+        for plane in MIRROR_PLANES:
+            mirrored = _misfit(in_frame(document, plane), own)
+            if (mirrored[0] <= AGREE_TOL and mirrored < plain
+                    and _placed_through(node.children, to_node, plane)):
+                return plane
+        return None
+
     @staticmethod
     def _lumped(node, inertial_of, pose_of):
         parts = []
@@ -356,6 +435,49 @@ class MassModel:
         return combine(*parts) or {
             "mass": 0.0, "com": [0.0, 0.0, 0.0], "inertia": (0.0,) * 6,
             "method": "solidworks"}
+
+
+def _placed_through(children, to_node, mirror):
+    """Whether every child sits at its document placement mapped by
+    ``mirror`` and then reflected through a plane of its own frame.
+
+    ``local^-1 mirror^-1 posed`` must be a reflection through a plane
+    through the child's origin (determinant -1, its own inverse, no
+    translation): the child is the opposite-hand copy of its part, and no
+    motion is left over.  A reflection through an offset plane would hide a
+    slide along its normal.
+
+    Parameters
+    ----------
+    children : list of InstanceNode
+    to_node : numpy.ndarray
+        4x4 inverse of the instance's world pose.
+    mirror : numpy.ndarray
+        4x4 reflection of the instance's frame (a reference plane).
+
+    Returns
+    -------
+    bool
+    """
+    back = np.linalg.inv(mirror)
+    for child in children:
+        rest = np.linalg.inv(child.local) @ back @ to_node @ child.world
+        if (abs(np.linalg.det(rest[:3, :3]) + 1.0) > POSE_TOL
+                or np.linalg.norm(rest[:3, 3]) > POSE_TOL
+                or not np.allclose(rest @ rest, np.eye(4), rtol=0.0,
+                                   atol=POSE_TOL)):
+            return False
+    return True
+
+
+def _misfit(info, record):
+    """How far an arrangement is from a record: the centre-of-mass gap
+    (m), then the largest tensor difference relative to the record's
+    largest component."""
+    gap = float(np.linalg.norm(np.subtract(info["com"], record["com"])))
+    tensor = _tensor(record["inertia"])
+    scale = float(np.abs(tensor).max()) or 1.0
+    return gap, float(np.abs(_tensor(info["inertia"]) - tensor).max()) / scale
 
 
 def _same(a, b):
