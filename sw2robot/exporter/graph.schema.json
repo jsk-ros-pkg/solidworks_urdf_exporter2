@@ -324,7 +324,7 @@
           }
         }
       ],
-      "description": "A joint the source stated outright, rather than one to infer from mates.\n\nA CAD joint feature (Inventor/Fusion Assembly Joint), a user edit, or an AI\nagent's proposal.  The build uses its type/axis/limits for the ``parent``--\n``child`` pair instead of classifying that pair's mates.\n\n``axis_dir`` is the direction in which ``child`` moves positively relative\nto ``parent`` (right-handed for rotation).  The build may still root the\ntree the other way round; it then flips the axis so the joint moves the same\nway.  ``lower``/``upper`` are travel from the extracted pose; None keeps the\nbuild's default range (and is the only valid value for ``continuous``).\n\nUnknown keys are refused: a misspelt ``soruce`` would otherwise vanish and\nleave the default provenance in its place.",
+      "description": "A joint the source stated outright, rather than one to infer from mates.\n\nA CAD joint feature (Inventor/Fusion Assembly Joint), a user edit, or an AI\nagent's proposal.  The build uses its type/axis/limits for the ``parent``--\n``child`` pair instead of classifying that pair's mates.\n\n``axis_dir`` is the direction in which ``child`` moves positively relative\nto ``parent`` (right-handed for rotation).  The build may still root the\ntree the other way round; it then flips the axis so the joint moves the same\nway.  ``lower``/``upper`` are travel from the extracted pose; None keeps the\nbuild's default range (and is the only valid value for ``continuous``).\n\n``effort``/``velocity`` are the actuator limits of URDF's ``<limit>`` and\n``mimic`` its ``<mimic>``, with the meaning a joint config's ``effort:``,\n``velocity:`` and ``mimic:`` give them; all three are for a single-DOF\njoint only.  A joint config row that sets one of them wins over the\ndeclared value, as its ``lower:``/``upper:`` win over the declared range.\n\nUnknown keys are refused: a misspelt ``soruce`` would otherwise vanish and\nleave the default provenance in its place.",
       "properties": {
         "axis_dir": {
           "anyOf": [
@@ -364,6 +364,19 @@
           "title": "Child",
           "type": "string"
         },
+        "effort": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Effort"
+        },
         "lower": {
           "anyOf": [
             {
@@ -375,6 +388,17 @@
           ],
           "default": null,
           "title": "Lower"
+        },
+        "mimic": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DeclaredMimic"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         },
         "name": {
           "anyOf": [
@@ -440,6 +464,19 @@
           ],
           "default": null,
           "title": "Upper"
+        },
+        "velocity": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Velocity"
         }
       },
       "required": [
@@ -448,6 +485,32 @@
         "type"
       ],
       "title": "DeclaredJoint",
+      "type": "object"
+    },
+    "DeclaredMimic": {
+      "additionalProperties": false,
+      "description": "A declared joint's ``<mimic>``: it moves as\n``multiplier * <joint> + offset``.\n\n``joint`` is the ``name`` of another declared joint.  ``offset`` is in the\nfollower's unit (m for a prismatic joint, rad otherwise), and\n``multiplier`` in the follower's unit per the master's.",
+      "properties": {
+        "joint": {
+          "minLength": 1,
+          "title": "Joint",
+          "type": "string"
+        },
+        "multiplier": {
+          "default": 1.0,
+          "title": "Multiplier",
+          "type": "number"
+        },
+        "offset": {
+          "default": 0.0,
+          "title": "Offset",
+          "type": "number"
+        }
+      },
+      "required": [
+        "joint"
+      ],
+      "title": "DeclaredMimic",
       "type": "object"
     },
     "LimitJoint": {

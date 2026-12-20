@@ -250,6 +250,12 @@ def write_template(model, path):
         lines.append(f"  - parent: {j.parent}")
         lines.append(f"    child:  {j.child}")
         lines.append(f"    type:   {j.jtype}{hint}")
+        # a joint named apart from its ends (a declared joint's name): the
+        # row keeps it, or a rebuild from this file names the joint
+        # parent__child and a mimic of the name finds no joint
+        ident = getattr(j, "identity", None)
+        if ident is not None and ident.name:
+            lines.append(f"    name:   {ident.name}")
         # round-trip the travel range so re-running --config keeps it -- a joint
         # WITHOUT a SolidWorks limit mate (a promoted concentric slide) has no
         # other home for its limits, so omitting them here silently reset it to
