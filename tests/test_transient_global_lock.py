@@ -186,7 +186,7 @@ def _bolt_screws(count):
 
 
 def _bolt_plates(count):
-    """Plates held to the base by two pins each: rigid, but solved for."""
+    """Plates held to the base by two pins each: one body with it."""
     def plated(a, c, comps, edges):
         for i in range(count):
             p = [0.01 * i, 0.1, 0.0]
@@ -195,6 +195,16 @@ def _bolt_plates(count):
             edges.append(_edge("base-1", f"plate-{i + 1}",
                                dup(conc(p, Z), conc(q, Z),
                                    coinc_planes(p, Z))))
+    return plated
+
+
+def _hinge_plates(count):
+    """Plates on one pin each: free to turn, so each is solved for."""
+    def plated(a, c, comps, edges):
+        for i in range(count):
+            p = [0.01 * i, 0.1, 0.0]
+            comps.append(_comp(f"plate-{i + 1}", p))
+            edges.append(_pin("base-1", f"plate-{i + 1}", p))
     return plated
 
 
@@ -212,9 +222,46 @@ def test_welded_screws_do_not_count_toward_the_probe_cost(monkeypatch):
     assert not _locked(model)
 
 
-def test_probe_over_its_cost_bound_says_so_and_locks(monkeypatch, capsys):
+def test_parts_held_by_their_own_mates_do_not_count_toward_the_probe_cost(
+        monkeypatch):
     monkeypatch.setattr(model_mod, "_LOCK_PROBE_MAX_COST", _SMALL_COST)
     model = build_model(four_bar(0, extra=_bolt_plates(30)))
+    types = _types(model)
+    assert {t for n, t in types.items() if "plate" in n} == {"fixed"}
+    assert sorted(t for n, t in types.items() if "plate" not in n) \
+        == ["revolute"] * 3
+    assert not _locked(model)
+
+
+def _pin_forms(p):
+    """The five finite forms of a hinge along Z at ``p``."""
+    x, y, z = np.eye(3)
+    p = np.asarray(p, float)
+    return [("t", x, p), ("t", y, p), ("t", z, p), ("r", x, z), ("r", y, z)]
+
+
+def test_only_six_held_freedoms_make_one_body():
+    body = model_mod._lock_probe_rigid_bodies
+    one = [(0, 1, f) for f in _pin_forms([0, 0, 0])]
+    two = one + [(0, 1, f) for f in _pin_forms([0.05, 0, 0])]
+    again = one + [(0, 1, f) for f in _pin_forms([0, 0, 0.05])]
+    assert len(set(body(one).values())) == 2
+    assert len(set(body(two).values())) == 1
+    assert len(set(body(again).values())) == 2      # the same line twice
+
+
+def test_a_body_holds_a_part_none_of_its_members_holds_alone():
+    # part 2 hinges on 0 and on 1 along two lines; 0 and 1 are one body
+    cons = [(0, 1, f) for p in ([0, 0, 0], [0.05, 0, 0])
+            for f in _pin_forms(p)]
+    cons += [(0, 2, f) for f in _pin_forms([0, 0.1, 0])]
+    cons += [(1, 2, f) for f in _pin_forms([0.1, 0.1, 0])]
+    assert len(set(model_mod._lock_probe_rigid_bodies(cons).values())) == 1
+
+
+def test_probe_over_its_cost_bound_says_so_and_locks(monkeypatch, capsys):
+    monkeypatch.setattr(model_mod, "_LOCK_PROBE_MAX_COST", _SMALL_COST)
+    model = build_model(four_bar(0, extra=_hinge_plates(30)))
     out = capsys.readouterr().out
     assert "cannot tell whether" in out and "cost bound" in out
     assert "treating it as locked" in out

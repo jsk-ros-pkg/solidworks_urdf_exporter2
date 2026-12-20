@@ -3422,6 +3422,61 @@ def _lock_probe_hold_welded(cons, welded):
     return out
 
 
+# A pair whose own mates hold all six freedoms is one body.  Smallest singular
+# value of its unit rows (lengths over the spread of its mate points) that
+# counts as holding one: two directions a hair apart must not.
+_LOCK_PROBE_HOLDS = 1e-3
+
+
+def _lock_probe_rigid_bodies(cons):
+    """The body each part belongs to once the pairs that the mates between
+    them hold in all six freedoms are one body.
+
+    Six independent rows leave a pair no motion of any order, so the probe
+    loses nothing by solving for the body alone.  A body formed this way can
+    hold a part that none of its members holds by itself.
+
+    Parameters
+    ----------
+    cons : list of tuple
+        ``(ia, ib, form)`` finite mate forms (see
+        :func:`_lock_moves_beyond_first_order`).
+
+    Returns
+    -------
+    dict
+        Part index -> index of the part standing for its body, for every
+        part in ``cons``.
+    """
+    body = {i: i for ia, ib, _ in cons for i in (ia, ib)}
+    while True:
+        between = {}
+        for ia, ib, form in cons:
+            a, b = body[ia], body[ib]
+            if a != b:
+                between.setdefault((min(a, b), max(a, b)), []).append(form)
+        joined = {}
+        for (a, b), forms in sorted(between.items()):
+            if len(forms) < 6 or a in joined or b in joined:
+                continue
+            pts = np.array([f[2] for f in forms if f[0] == "t"])
+            if len(pts) < 3:
+                continue                # nothing holds all three shifts
+            centre = pts.mean(axis=0)
+            spread = float(np.max(np.linalg.norm(pts - centre, axis=1)))
+            spread = spread if spread > 1e-9 else 1.0
+            rows = [np.concatenate([np.cross((f[2] - centre) / spread, f[1]),
+                                    f[1]]) if f[0] == "t"
+                    else np.concatenate([np.cross(f[1], f[2]), np.zeros(3)])
+                    for f in forms]
+            held = np.linalg.svd(np.array(rows), compute_uv=False)
+            if held[-1] > _LOCK_PROBE_HOLDS:
+                joined[a] = joined[b] = a
+        if not joined:
+            return body
+        body = {i: joined.get(b, b) for i, b in body.items()}
+
+
 def _lock_moves_beyond_first_order(n, cons, pairs, welded=frozenset()):
     """Tell a pair locked by the assembly from one that only stops at the
     saved pose.
@@ -3436,8 +3491,10 @@ def _lock_moves_beyond_first_order(n, cons, pairs, welded=frozenset()):
     The ``welded`` parts ride the part they are welded to
     (:func:`_lock_probe_hold_welded`): the build welds them, so their own
     motions (a screw spinning in its hole) cannot move a pair, and they add
-    nothing to solve.  The linear algebra stops at
-    :data:`_LOCK_PROBE_MAX_COST`; a factorisation that fails is reported.
+    nothing to solve.  Parts whose own mates hold them together are solved
+    as one body (:func:`_lock_probe_rigid_bodies`).  The linear algebra
+    stops at :data:`_LOCK_PROBE_MAX_COST`; a factorisation that fails is
+    reported.
 
     Parameters
     ----------
@@ -3460,6 +3517,39 @@ def _lock_moves_beyond_first_order(n, cons, pairs, welded=frozenset()):
         ``why`` says why for None, else is empty.
     """
     cons = _lock_probe_hold_welded(cons, welded)
+    body = _lock_probe_rigid_bodies(cons)
+    own_pts = {key: [f[2] for a, b, f in cons if f[0] == "t"
+                     and {a, b} == set(pair)] for key, pair in pairs.items()}
+    cons = [(body[a], body[b], f) for a, b, f in cons if body[a] != body[b]]
+    pairs = {key: (body.get(a, a), body.get(b, b))
+             for key, (a, b) in pairs.items()}
+    still = {key: (False, "") for key, (a, b) in pairs.items() if a == b}
+    pairs = {key: pair for key, pair in pairs.items() if key not in still}
+    if not pairs:
+        return still
+    return {**still, **_lock_probe_steps(n, cons, pairs, own_pts)}
+
+
+def _lock_probe_steps(n, cons, pairs, own_pts):
+    """The stepping of :func:`_lock_moves_beyond_first_order`, on bodies.
+
+    Parameters
+    ----------
+    n : int
+        Number of bodies ``cons`` and ``pairs`` may index.
+    cons : list of tuple
+        ``(ia, ib, form)`` finite mate forms between bodies.
+    pairs : dict
+        ``key -> (ia, ib)``, two bodies, for the pairs to judge.
+    own_pts : dict
+        ``key ->`` the mate points of the pair itself, where its shift is
+        measured.
+
+    Returns
+    -------
+    dict
+        ``key -> (moves, why)`` as in :func:`_lock_moves_beyond_first_order`.
+    """
     # Only the parts tied by mates to a pair matter.
     root = list(range(n))
 
@@ -3488,11 +3578,8 @@ def _lock_moves_beyond_first_order(n, cons, pairs, welded=frozenset()):
         else:
             local.append((sub[ia], sub[ib],
                           ("r", form[1], form[2], float(form[1] @ form[2]))))
-    pair_pt = {}
-    for key, (ia, ib) in pairs.items():
-        own = [f[2] for a, b, f in local if f[0] == "t"
-               and {a, b} == {sub[ia], sub[ib]}]
-        pair_pt[key] = np.mean(own, axis=0) if own else np.zeros(3)
+    pair_pt = {key: np.mean(own_pts[key], axis=0) - centre if own_pts[key]
+               else np.zeros(3) for key in pairs}
 
     # one factorisation of the mate Jacobian, in rows * columns**2
     factor_cost = float(len(local)) * (6.0 * m) ** 2
