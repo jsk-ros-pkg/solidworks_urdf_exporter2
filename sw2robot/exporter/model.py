@@ -4990,6 +4990,8 @@ def _auto_parent_map(comps, adjacency, base):
                                       "own_type": own[0] if own else None}
         if declared and lj.get("name"):
             edge_info[(child, parent)]["name"] = safe_name(lj["name"])
+        if declared and jt == lj["type"]:
+            edge_info[(child, parent)].update(_declared_physics(lj))
         # a declared joint (movable, or welded by declaration) is the source's
         # word: the mirror fallback below must not retype or re-axis it
         if declared or rec.get("declared_note"):
@@ -5018,6 +5020,24 @@ def _oriented_limit(lj, child_comp, parent_comp):
     if lj.get("ref") and child_comp.name != lj["ref"]:
         d = -d
     return (np.asarray(pt, float), d), lj["lower"], lj["upper"]
+
+
+def _declared_mimic(dj):
+    """A declared joint's ``mimic`` as a joint config row spells it, the
+    master named by the id its declared name becomes; None without one."""
+    if dj.mimic is None:
+        return None
+    return {"joint": safe_name(dj.mimic.joint),
+            "multiplier": dj.mimic.multiplier, "offset": dj.mimic.offset}
+
+
+def _declared_physics(lj):
+    """The ``effort``/``velocity``/``mimic`` a declared joint's limit-joint
+    record carries, as ``edge_info`` keys; empty for any other record."""
+    if not (lj and lj.get("declared")):
+        return {}
+    return {k: lj[k] for k in ("effort", "velocity", "mimic")
+            if lj.get(k) is not None}
 
 
 def apply_declared_joints(comps, adjacency, declared):
@@ -5053,7 +5073,9 @@ def apply_declared_joints(comps, adjacency, declared):
             rec["limit_joint"] = {
                 "type": dj.type, "ref": dj.child, "axis": (pt, d),
                 "lower": dj.lower, "upper": dj.upper,
-                "declared": True, "name": dj.name, "note": note}
+                "declared": True, "name": dj.name, "note": note,
+                "effort": dj.effort, "velocity": dj.velocity,
+                "mimic": _declared_mimic(dj)}
         else:
             rec.pop("limit_joint", None)
             rec["force_fixed"] = True
@@ -6353,6 +6375,7 @@ def _config_tree(comps, adjacency, base, directed, chain, say=print,
             calibration = turned_range(calibration, CALIBRATION_RANGE)
         limit_source = ("joint config" if lo is not None or up is not None
                         else None)
+        effort, velocity = d.get("effort"), d.get("velocity")
         # a limit carried here from an excluded part is checked against this
         # joint's axis by _carry_limits, like one from a folded part
         if lj and jtype == lj["type"] and not lj.get("carried"):
@@ -6362,6 +6385,13 @@ def _config_tree(comps, adjacency, base, directed, chain, say=print,
                                 + f"limit mate {lj.get('mate') or ''}".strip())
             lo = olo if lo is None else lo
             up = ohi if up is None else up
+            # a declared joint's actuator limits and mimic fill what the row
+            # leaves out, as its range does
+            declared = _declared_physics(lj)
+            effort = declared.get("effort") if effort is None else effort
+            velocity = declared.get("velocity") if velocity is None \
+                else velocity
+            mimic = declared.get("mimic") if mimic is None else mimic
         # Carry the classifier's reason through even though the CONFIG decided
         # the type: the editor uses it to flag the joints a human should still
         # look at, and without it a configured build (which is every build once
@@ -6400,7 +6430,7 @@ def _config_tree(comps, adjacency, base, directed, chain, say=print,
             "upper": 3.141592 if up is None else up,
             "mimic": mimic,
             "sense_reversed": sense_reversed,
-            "effort": d.get("effort"), "velocity": d.get("velocity"),
+            "effort": effort, "velocity": velocity,
             "dynamics": d.get("dynamics"), "safety": safety,
             "calibration": calibration}
     # Mirror / sibling fallback: a joint whose child got no axis (a SolidWorks

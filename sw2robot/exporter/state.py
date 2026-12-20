@@ -253,6 +253,19 @@ class LimitJoint(BaseModel):
     b_owner: str | None = None
 
 
+class DeclaredMimic(BaseModel):
+    """A declared joint's ``<mimic>``: it moves as
+    ``multiplier * <joint> + offset``.
+
+    ``joint`` is the ``name`` of another declared joint.  ``offset`` is in the
+    follower's unit (m for a prismatic joint, rad otherwise), and
+    ``multiplier`` in the follower's unit per the master's."""
+    model_config = ConfigDict(extra="forbid")
+    joint: str = Field(min_length=1)
+    multiplier: float = 1.0
+    offset: float = 0.0
+
+
 class DeclaredJoint(BaseModel):
     """A joint the source stated outright, rather than one to infer from mates.
 
@@ -265,6 +278,12 @@ class DeclaredJoint(BaseModel):
     tree the other way round; it then flips the axis so the joint moves the same
     way.  ``lower``/``upper`` are travel from the extracted pose; None keeps the
     build's default range (and is the only valid value for ``continuous``).
+
+    ``effort``/``velocity`` are the actuator limits of URDF's ``<limit>`` and
+    ``mimic`` its ``<mimic>``, with the meaning a joint config's ``effort:``,
+    ``velocity:`` and ``mimic:`` give them; all three are for a single-DOF
+    joint only.  A joint config row that sets one of them wins over the
+    declared value, as its ``lower:``/``upper:`` win over the declared range.
 
     Unknown keys are refused: a misspelt ``soruce`` would otherwise vanish and
     leave the default provenance in its place."""
@@ -282,12 +301,26 @@ class DeclaredJoint(BaseModel):
     # the source's own name for the joint kind (e.g. "INVENTOR_ROTATIONAL"),
     # so a report can say what the CAD called it
     source_type: str | None = None
+    # actuator limits: N (N m for a rotation), m/s or rad/s.  None leaves the
+    # build's default.
+    effort: Annotated[float, Field(gt=0)] | None = None
+    velocity: Annotated[float, Field(gt=0)] | None = None
+    mimic: DeclaredMimic | None = None
 
     @model_validator(mode="after")
     def _check(self):
         if self.parent == self.child:
             raise ValueError(f"joint {self.name!r}: parent and child are both "
                              f"{self.parent!r}")
+        given = [k for k in ("effort", "velocity", "mimic")
+                 if getattr(self, k) is not None]
+        if given and self.type not in SINGLE_DOF_JOINT_TYPES:
+            raise ValueError(f"joint {self.name!r}: a {self.type} joint has "
+                             f"no {'/'.join(given)}; only a single-DOF joint "
+                             "does")
+        if self.mimic is not None and self.name is not None \
+                and self.mimic.joint == self.name:
+            raise ValueError(f"joint {self.name!r} mimics itself")
         if self.type in SINGLE_DOF_JOINT_TYPES:
             if self.axis_dir is None \
                     or not any(abs(float(x)) > 1e-12 for x in self.axis_dir):
@@ -441,6 +474,11 @@ class GraphState(BaseModel):
     configuration: str | None = None
     configurations: list[str] = []
 
+    @model_validator(mode="after")
+    def _check_mimics(self):
+        check_declared_mimics(self.joints)
+        return self
+
     def save(self, path):
         with open_lf(path) as f:
             f.write(self.model_dump_json(indent=2))
@@ -465,6 +503,60 @@ class GraphState(BaseModel):
             _sw_mate_type_names(data)
         data["schema_version"] = SCHEMA_VERSION
         return cls.model_validate(data)
+
+
+def check_declared_mimics(joints):
+    """Refuse a declared ``mimic`` the build could not honour.
+
+    Each ``mimic.joint`` must be the ``name`` of exactly one other declared
+    single-DOF joint, and following the masters from any joint must not come
+    back to it.
+
+    Parameters
+    ----------
+    joints : list of DeclaredJoint
+
+    Raises
+    ------
+    ValueError
+        Naming the follower and what is wrong with its master.
+    """
+    by_name = {}
+    for j in joints:
+        if j.name is not None:
+            by_name.setdefault(j.name, []).append(j)
+    master_of = {}
+    for j in joints:
+        if j.mimic is None:
+            continue
+        label = j.name or f"{j.parent}--{j.child}"
+        target = j.mimic.joint
+        found = by_name.get(target, [])
+        if not found:
+            names = ", ".join(sorted(by_name)) or "none"
+            raise ValueError(f"joint {label!r} mimics {target!r}, which names "
+                             f"no declared joint (declared names: {names})")
+        if len(found) > 1:
+            raise ValueError(f"joint {label!r} mimics {target!r}, which "
+                             f"{len(found)} declared joints are named")
+        if found[0].type not in SINGLE_DOF_JOINT_TYPES:
+            raise ValueError(f"joint {label!r} mimics {target!r}, a "
+                             f"{found[0].type} joint; a mimic needs a "
+                             "single-DOF master")
+        if j.name is not None:
+            master_of[j.name] = target
+    for start in master_of:
+        seen = [start]
+        cur = master_of.get(start)
+        while cur is not None:
+            if cur == start:
+                ring = " -> ".join([*seen, start])
+                raise ValueError(f"declared mimics form a cycle ({ring}); "
+                                 "one joint on it must move on its own")
+            if cur in seen:
+                break
+            seen.append(cur)
+            cur = master_of.get(cur)
 
 
 def _urdf_products(data):

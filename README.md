@@ -937,9 +937,23 @@ g = GraphBuilder("arm", unit="mm", cad="build123d")
 g.add_part("base", base_shape, fixed=True, density=1200, color="#3b4252")
 g.add_part("link1", link_shape, pose=T_link1, mass=0.12, color="#d08770")
 g.add_joint("base", "link1", "revolute", axis_dir=[0, 0, 1],
-            axis_point=[0, 0, 40], lower=-1.57, upper=1.57)
+            axis_point=[0, 0, 40], lower=-1.57, upper=1.57,
+            name="shoulder", effort=2.0, velocity=3.0)
+g.add_part("link2", link_shape, pose=T_link2, mass=0.12)
+g.add_joint("base", "link2", "revolute", axis_dir=[0, 0, 1],
+            axis_point=[0, 60, 40], lower=-1.57, upper=1.57,
+            mimic=dict(joint="shoulder", multiplier=-1.0, offset=0.0))
 pkg_dir = g.write("output")      # then sw2robot-check / build as usual
 ```
+
+`effort`/`velocity` become the joint's `<limit effort= velocity=>` and
+`mimic` its `<mimic>`, with the meaning the joint config's keys of the same
+names have; `mimic.joint` is another declared joint's `name`. For a
+prismatic joint, `velocity` and a mimic's `offset` are in `unit` and are
+converted to metres. A joint config row that sets any of them wins over the
+declared value, as its `lower`/`upper` do. The joints.yaml the build writes
+carries each declared joint's `name:`, so a `mimic:` added to it by hand can
+name the joint.
 
 When exactly one part is fixed, it becomes the graph's `base`, the root of the
 tree. A graph without a `base` roots the tree at the part the most others
