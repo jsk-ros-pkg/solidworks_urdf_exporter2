@@ -162,7 +162,7 @@ def test_graph_without_the_fields_loads_and_builds_the_same(tmp_path):
         data = json.load(f)
     for j in data["joints"]:
         for k in ("effort", "velocity", "mimic"):
-            j.pop(k)
+            j.pop(k, None)
     old_pkg = str(tmp_path / "old" / "hand")
     os.makedirs(old_pkg)
     os.symlink(os.path.join(pkg, "meshes"), os.path.join(old_pkg, "meshes"))
@@ -217,3 +217,31 @@ def test_rebuild_from_template_keeps_declared_values_and_a_row_wins(
     assert _limit(joints["finger_joint"]) == pytest.approx((30.0, 0.1))
     follower = next(n for n in joints if n.endswith("finger2"))
     assert _mimic(joints[follower]) == ("finger_joint", 0.5, 0.004)
+
+
+def test_unset_fields_are_not_written(tmp_path):
+    """An sw2robot from before these fields refuses unknown joint keys, so a
+    graph that does not use them must not carry them, not even as null."""
+    keys = ("effort", "velocity", "mimic")
+    pkg = _hand(mimics=False).write(str(tmp_path / "plain"))
+    with open(os.path.join(pkg, "graph.json"), encoding="utf-8") as f:
+        joints = json.load(f)["joints"]
+    unused = [j for j in joints if j["name"] in ("arm2_joint", None)]
+    assert len(unused) == 2
+    assert not any(k in j for j in unused for k in keys)
+    used = next(j for j in joints if j["name"] == "arm_joint")
+    assert (used["effort"], used["velocity"]) == (2.5, 4.0)
+    assert "mimic" not in used
+
+    g = GraphBuilder("plain", cad="trimesh")
+    box = trimesh.creation.box(extents=[0.01] * 3)
+    g.add_part("base", box, fixed=True)
+    g.add_part("arm", box, pose=_pose([0.02, 0, 0]))
+    g.add_joint("base", "arm", "revolute", axis_dir=[0, 0, 1], name="a")
+    pkg = g.write(str(tmp_path / "bare"))
+    with open(os.path.join(pkg, "graph.json"), encoding="utf-8") as f:
+        (joint,) = json.load(f)["joints"]
+    assert not any(k in joint for k in keys)
+    # what such a file holds is the key set the class had before them
+    assert set(joint) == {"parent", "child", "type", "axis_point", "axis_dir",
+                          "lower", "upper", "name", "source", "source_type"}

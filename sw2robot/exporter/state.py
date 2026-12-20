@@ -32,7 +32,14 @@ import os
 from typing import Annotated, Literal
 
 import numpy as np
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    field_validator,
+    model_serializer,
+    model_validator,
+)
 
 from sw2robot._text_io import open_lf
 
@@ -253,6 +260,10 @@ class LimitJoint(BaseModel):
     b_owner: str | None = None
 
 
+# DeclaredJoint keys written only when set (see its serializer)
+_DECLARED_JOINT_LATER_KEYS = ("effort", "velocity", "mimic")
+
+
 class DeclaredMimic(BaseModel):
     """A declared joint's ``<mimic>``: it moves as
     ``multiplier * <joint> + offset``.
@@ -306,6 +317,17 @@ class DeclaredJoint(BaseModel):
     effort: Annotated[float, Field(gt=0)] | None = None
     velocity: Annotated[float, Field(gt=0)] | None = None
     mimic: DeclaredMimic | None = None
+
+    @model_serializer(mode="wrap")
+    def _drop_unset_later_keys(self, handler):
+        # keys added after the class first shipped are left out while unset,
+        # so an sw2robot from before them (extra="forbid") still loads a
+        # file that does not use them
+        data = handler(self)
+        for key in _DECLARED_JOINT_LATER_KEYS:
+            if data.get(key) is None:
+                data.pop(key, None)
+        return data
 
     @model_validator(mode="after")
     def _check(self):
