@@ -568,6 +568,9 @@ def mirror_limbs(model, specs, meshes_dir=None, link_overrides=None,
     closure of its own in ``model.loop_closures``: a four-bar's copy is
     driven by the copy's driver.  A master outside the limb is kept.
 
+    Parts the limb lumps into one link (``model.lumped_links``) are lumped on
+    the copy as well, so both sides come out with the same links.
+
     ``model`` is mutated; the return value is a list of report records for
     :func:`print_limb_report`.
     """
@@ -748,6 +751,14 @@ def mirror_limbs(model, specs, meshes_dir=None, link_overrides=None,
         model.joints.extend(new_joints)
         model.loop_closures = _mirror_loop_closures(
             model.loop_closures, names, joint_ids, M, model.base_link)
+
+        # a part folded into its parent's link is folded on the copy too.  A
+        # limb rooted at such a part hangs outside itself: its copy keeps its
+        # own link
+        lumped = set(model.lumped_links)
+        model.lumped_links = [*model.lumped_links, *(
+            names[ln] for ln in links
+            if ln in lumped and parent_of[ln].parent in names)]
 
         reports.append({"root": limb_root, "plane": plane, "links": len(links),
                         "mass": added_mass,
