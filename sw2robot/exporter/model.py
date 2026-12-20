@@ -3864,17 +3864,29 @@ def _round_axis_mates(geo):
         for m in conc)
 
 
-def _slide_turn_blocked_hinges(edge, adjacency, idx, N, row_keys):
-    """Make a prismatic of a hinge the assembly lets slide but not turn.
+def _slide_turn_blocked_hinges(edge, adjacency, idx, A, N, cons, row_keys,
+                               held_out, welded, rigid):
+    """Settle a hinge the assembly does not let turn by whether it slides.
 
     A pair held only by a concentric mate is a hinge to the pairwise
     classifier: alone it can turn about the axis and slide along it.  The
     rest of the assembly may take the turn away (a carriage on two parallel
     round rods, each bore concentric to its rod, cannot turn about one rod
-    without leaving the other) and leave the slide.  Then the slide is the
-    joint.  An edge whose turn the assembly allows stays a hinge, whether or
-    not it can slide too; so does one that can do neither but still moves
-    some other way.
+    without leaving the other).  Then the slide decides:
+
+    - the slide is free with every mate of the assembly counted, the ones
+      the global solve leaves out included (``held_out``): the slide is the
+      joint -> prismatic;
+    - those left-out mates hold the slide (two plates screwed together: each
+      screw hole concentric to the other, the faces in contact by a mate
+      the solve leaves out as a resting contact), and no finite step of the
+      assembly moves the pair: nothing moves it -> fixed.
+
+    The solve leaves those mates out so that they cannot lock a joint that
+    turns; here the turn is gone without them, so they only judge the slide.
+    An edge whose turn the assembly allows stays a hinge, whether or not it
+    can slide too; so does one that can do neither but still moves some
+    other way.
 
     Only an edge whose own mates say both motions are there is judged: its
     mates are all modelled (no unmodelled or coupling mate that could hold
@@ -3890,18 +3902,31 @@ def _slide_turn_blocked_hinges(edge, adjacency, idx, N, row_keys):
         ``frozenset((a, b)) -> mate record``.
     idx : dict
         Part name -> its index in ``N``.
+    A : numpy.ndarray
+        ``(m, 6n)`` linearised mate rows of the global system.
     N : numpy.ndarray
         ``(6n, k)`` first-order motions of the assembly.
+    cons : list of tuple
+        The finite mate forms of the rows of ``A`` (see
+        :func:`_lock_moves_beyond_first_order`).
     row_keys : list of frozenset
         The edge each row of the global system comes from.
+    held_out : list of tuple
+        ``(row, finite form)`` of every mate of the edges the global system
+        leaves out (see :func:`_demote_globally_locked`); ``cons``' part
+        indices.
+    welded : set of int
+        Parts the build welds as fasteners on every pair.
+    rigid : set of frozenset
+        Edges the global solve holds rigid; the fixed hinges are added.
 
     Returns
     -------
-    int
-        The number of hinges made prismatic.
+    tuple of int
+        The number of hinges made prismatic, and the number fixed.
     """
     in_system = set(row_keys)
-    count = 0
+    slides = {}                     # key -> (p, d, slide twist, note)
     for key in sorted(edge, key=lambda k: tuple(sorted(k))):
         jt, ax, note = edge[key]
         if jt not in ("revolute", "continuous") or ax is None:
@@ -3929,12 +3954,55 @@ def _slide_turn_blocked_hinges(edge, adjacency, idx, N, row_keys):
         basis = _relative_motion_span(rel)
         if _twist_in_span(basis, turn) or not _twist_in_span(basis, slide):
             continue
-        edge[key] = ("prismatic", (p, d),
-                     (note or "geo:") + "; the assembly blocks the turn "
-                     "about the axis and leaves the slide along it "
-                     "-> prismatic")
-        count += 1
-    return count
+        slides[key] = (p, d, slide, note)
+    if not slides:
+        return 0, 0
+    # the same motions with the left-out mates counted
+    if held_out:
+        _, s, vt = np.linalg.svd(np.vstack([A] + [r for r, _ in held_out]),
+                                 full_matrices=True)
+        tol = max(s[0] * 1e-8, 1e-12)
+        n_all = vt[int((s > tol).sum()):].T
+    else:
+        n_all = N
+    held = {}
+    n_slide = 0
+    for key, (p, d, slide, note) in slides.items():
+        a, b = tuple(key)
+        rel = n_all[6 * idx[b]:6 * idx[b] + 6, :] \
+            - n_all[6 * idx[a]:6 * idx[a] + 6, :]
+        if _twist_in_span(_relative_motion_span(rel), slide):
+            edge[key] = ("prismatic", (p, d),
+                         (note or "geo:") + "; the assembly blocks the turn "
+                         "about the axis and leaves the slide along it "
+                         "-> prismatic")
+            n_slide += 1
+        elif np.linalg.norm(rel) < 1e-6:
+            held[key] = (idx[a], idx[b])
+    # a pair with no first-order motion may still move a finite step (a
+    # closed loop at a stationary pose): only one no step moves is fixed
+    verdict = {}
+    if held:
+        judged = {i for pair in held.values() for i in pair}
+        verdict = _lock_moves_beyond_first_order(
+            len(idx), list(cons) + [c for _, c in held_out], held,
+            set(welded) - judged)
+    n_fixed = 0
+    for key in sorted(held, key=lambda k: tuple(sorted(k))):
+        moves, why = verdict[key]
+        if moves:
+            continue
+        if moves is None:
+            print(f"      global solve: cannot tell whether "
+                  f"{' -- '.join(sorted(key))} is locked or only stops at "
+                  f"the saved pose ({why}); treating it as locked")
+        edge[key] = ("fixed", None,
+                     (slides[key][3] or "geo:") + "; the assembly blocks "
+                     "the turn about the axis, and the mates the global "
+                     "solve leaves out hold the slide along it -> fixed")
+        rigid.add(key)
+        n_fixed += 1
+    return n_slide, n_fixed
 
 
 def _demote_globally_locked(comps, adjacency, edge):
@@ -3963,6 +4031,10 @@ def _demote_globally_locked(comps, adjacency, edge):
     rows = []
     cons = []                                # finite forms of the rows
     row_keys = []                            # the edge of each row
+    # (row, finite form) of the edges left out below as clocking mates or
+    # resting contacts: SolidWorks counts them, so they still judge a slide
+    # the rest of the assembly leaves a hinge (_slide_turn_blocked_hinges)
+    held_out = []
     for key, rec in adjacency.items():
         a, b = tuple(key)
         if a not in idx or b not in idx:
@@ -3983,11 +4055,12 @@ def _demote_globally_locked(comps, adjacency, edge):
         #    arm held parallel to the cover).
         # Keep both out of the global system so they cannot lock joints.
         types = set(rec.get("types") or [])
+        left_out = False
         if path_of.get(a) and path_of.get(a) == path_of.get(b) \
                 and "CONCENTRIC" not in types:
-            continue
+            left_out = True
         if types and types <= {"PARALLEL", "ANGLE"}:
-            continue
+            left_out = True
         # pure plane-on-plane edges (COINCIDENT and nothing else) BETWEEN
         # different sub-assembly instances are resting contacts, not
         # structure; through a loop they freeze real hinges (vial gripper:
@@ -3998,7 +4071,7 @@ def _demote_globally_locked(comps, adjacency, edge):
             inst_a = a.rsplit("/", 1)[0] if "/" in a else None
             inst_b = b.rsplit("/", 1)[0] if "/" in b else None
             if inst_a != inst_b:
-                continue
+                left_out = True
         try:
             recs = _dedup_geo(rec.get("mates") or [])
         except Exception:
@@ -4009,6 +4082,9 @@ def _demote_globally_locked(comps, adjacency, edge):
                 row = np.zeros(6 * len(names))
                 row[6 * idx[a]:6 * idx[a] + 6] = -r6
                 row[6 * idx[b]:6 * idx[b] + 6] = r6
+                if left_out:
+                    held_out.append((row, (idx[a], idx[b], form)))
+                    continue
                 rows.append(row)
                 cons.append((idx[a], idx[b], form))
                 row_keys.append(key)
@@ -4064,10 +4140,16 @@ def _demote_globally_locked(comps, adjacency, edge):
     if spun:
         print(f"      global solve: {spun} part(s) only spin about their own "
               f"axis between parts the assembly holds together -> fixed")
-    slides = _slide_turn_blocked_hinges(edge, adjacency, idx, N, row_keys)
+    slides, stilled = _slide_turn_blocked_hinges(
+        edge, adjacency, idx, A, N, cons, row_keys, held_out,
+        {idx[n] for n in welded if n in idx}, rigid)
     if slides:
         print(f"      global solve: {slides} hinge(s) cannot turn in the "
               f"assembly, only slide along their axis -> prismatic")
+    if stilled:
+        print(f"      global solve: {stilled} hinge(s) can neither turn nor "
+              f"slide once the mates the solve leaves out are counted "
+              f"-> fixed")
     if demoted:
         print(f"      global solve: {demoted} pairwise-movable edge(s) "
               f"are locked by the rest of the assembly")

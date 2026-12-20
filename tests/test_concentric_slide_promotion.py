@@ -191,3 +191,50 @@ def test_an_unmodelled_mate_on_a_bore_keeps_it_from_sliding():
         _geo("PROFILECENTER", [(6, p, [1, 0, 0]), (6, p, [1, 0, 0])])])
     model = build_model(g)
     assert all(j.jtype != "prismatic" for j in model.joints)
+
+
+def _stop_on_carriage(g, n_rods=2):
+    """Put a stop under the carriage: a block bolted to the base, the same
+    part as the carriage, whose top face meets the carriage's bottom face.
+
+    The face mate joins two instances of one part and has no concentric, so
+    the global solve leaves it out as a clocking mate; SolidWorks counts it.
+    """
+    car = next(c for c in g.components if c.name == "carriage")
+    car.part_path = "block.SLDPRT"
+    g.components.append(_comp("stop", (0.0, 0.05, 0.0),
+                              part_path="block.SLDPRT"))
+    g.edges.append(_bolted_z("base", "stop", [[-0.005, 0.05, 0.0],
+                                              [0.005, 0.05, 0.0]], 0.0))
+    g.edges.append(MateEdge(
+        a="stop", b="carriage", types=["COINCIDENT"], axis_point=None,
+        axis_dir=None,
+        mates=[_geo("COINCIDENT", [(PLANE, [0.0, 0.05, 0.06], [0, 0, 1]),
+                                   (PLANE, [0.0, 0.05, 0.06], [0, 0, -1])])]))
+    return g
+
+
+def test_carriage_on_two_rods_held_by_a_left_out_face_is_fixed():
+    # the rods block the turn; the face on the stop, a mate the global solve
+    # leaves out, holds the slide: nothing moves the carriage
+    model = build_model(_stop_on_carriage(_two_rod_stage()))
+    assert all(j.jtype not in ("prismatic", "revolute", "continuous")
+               for j in model.joints)
+    j = next(j for j in model.joints if j.child == "carriage")
+    assert j.jtype == "fixed"
+
+
+def test_carriage_on_one_rod_with_a_left_out_face_still_turns():
+    # one rod: nothing blocks the turn, so the left-out face does not decide
+    # anything and the pair keeps its hinge
+    base = _comp("base", fixed=True)
+    rod = _comp("rod-1", (-0.03, 0.0, 0.0))
+    car = _comp("carriage", (0.0, 0.0, 0.08))
+    g = _graph([base, rod, car],
+               [_bolted_z("base", "rod-1", [[-0.038, 0.0, 0.0],
+                                            [-0.022, 0.0, 0.0]], 0.0),
+                _bore_z("rod-1", "carriage", [-0.03, 0.0, 0.08])],
+               ground=["base"])
+    model = build_model(_stop_on_carriage(g))
+    j = next(j for j in model.joints if j.child == "carriage")
+    assert j.jtype == "revolute"
