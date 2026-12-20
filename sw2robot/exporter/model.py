@@ -1031,6 +1031,10 @@ class Component:
     # sub-assembly, and each enclosing one whose frame-fixed child was the
     # sub-assembly this child came from -- see _lock_mate_less_children
     frame_anchor_of: tuple = ()
+    # the expanded sub-assemblies this part is Fixed in (SolidWorks' own
+    # flag, not a mate to the origin), innermost first: parts that share one
+    # cannot move against each other
+    fixed_in: tuple = ()
     # the CAD world frame of each of those instances (path -> 4x4), the
     # frame a build keeping the instance whole gives its link
     frame_anchor_worlds: dict = field(default_factory=dict)
@@ -5187,6 +5191,15 @@ def _auto_parent_map(comps, adjacency, base):
                    key=lambda name: host_key(name, root), default=None)
         return host if host in visited else None
 
+    def _fixed_host(root):
+        """The placed part the CAD fixes in the same sub-assembly as ``root``
+        (the innermost such one, the nearest part in it), or None."""
+        for unit in by_name[root].fixed_in:
+            there = [n for n in visited if unit in by_name[n].fixed_in]
+            if there:
+                return min(there, key=lambda name: host_key(name, root))
+        return None
+
     def _depth(name):
         d = 0
         while name in parent_of and d <= len(comps):
@@ -5247,9 +5260,18 @@ def _auto_parent_map(comps, adjacency, base):
         # first lets a whole mirrored limb cascade in tree order -- shoulder
         # before elbow before wrist -- instead of a child being reached before
         # its parent and welding to whatever sits closest.
-        mirrorable = [(r, _twin_host(r)) for r in rem]
+        # A part fixed in its sub-assembly comes before that: the CAD itself
+        # says what it stays still against.
+        held = [(r, _fixed_host(r)) for r in rem]
+        held = [(r, h) for r, h in held if h is not None]
+        mirrorable = [(r, _twin_host(r)) for r in rem] if not held else []
         mirrorable = [(r, h) for r, h in mirrorable if h is not None]
-        if mirrorable:
+        if held:
+            root, host = min(held, key=lambda rh: (dist2(rh[0]), rh[0]))
+            print(f"      note: '{root}' has no usable mates; it is fixed in "
+                  f"its sub-assembly, so attaching it to '{host}', fixed "
+                  "there too")
+        elif mirrorable:
             root, host = min(mirrorable, key=lambda rh: (dist2(rh[0]), rh[0]))
             print(f"      note: '{root}' has no mates; mirroring its mated "
                   f"twin's connection -> '{host}'")
@@ -10387,6 +10409,8 @@ weld_fasteners
             children[-1].frame_anchor_worlds = {
                 inst.name: np.asarray(T, float).copy(),
                 **(inst.frame_anchor_worlds if inst.sub_anchor else {})}
+        if cs.fixed:
+            children[-1].fixed_in = (inst.name, *inst.fixed_in)
         name_map[cs.name] = gname
         local_of[cs.name] = local
         world_of[cs.name] = world
@@ -10522,6 +10546,12 @@ weld_fasteners
                 target = child_of_owner(o)
                 if target:
                     break
+            if target is None and g.get("type") == "LOCK" \
+                    and not g.get("owners"):
+                # a lock the build put on the whole unit holds the child
+                # that is fixed in it, not one that moves inside
+                target = min((c.name for c in children if c.fixed_in),
+                             default=None)
             (groups.setdefault(target, []) if target else leftovers) \
                 .append(g)
         if leftovers:
@@ -10545,7 +10575,27 @@ weld_fasteners
                     if np.linalg.norm(d) > 1e-9:
                         rec2["axis"] = (np.asarray(g["points"][0], float), d)
 
+    # Two parts FIXED in the sub-assembly document (`ground` lists only those
+    # mated to its origin) cannot move against each other whatever else joins
+    # them: the lock goes on top of their mates, which alone may make them a
+    # hinge.  Done once the outside mates are on the children, which may be
+    # the only ones a fixed part has.  One without any mate stays out: it
+    # only makes the global solve larger, and the tree hangs it from the
+    # others (see _fixed_host).
     comps = [c for c in comps if c.name != inst.name] + children
+    mated = {n for key in adjacency for n in key}
+    for unit in (inst.name, *inst.fixed_in):
+        fixed = sorted(c.name for c in comps
+                       if unit in c.fixed_in and c.name in mated)
+        for other in fixed[1:]:
+            rec = adjacency.setdefault(frozenset((fixed[0], other)),
+                                       _lock_record())
+            if "LOCK" not in rec["types"] and not (
+                    rec.get("limit_joint") or rec.get("reference_axis")):
+                lock = _lock_record()
+                rec["types"] = [*rec["types"], *lock["types"]]
+                rec["mates"] = [*(rec.get("mates") or []), *lock["mates"]]
+
     if inst.name in ground:
         # the instance was grounded as a whole; what stays put inside it is
         # the child fixed to its frame, which need not be the nearest one
