@@ -259,3 +259,46 @@ def test_declared_base_beats_the_hub_heuristic():
     graph.base = "base"
     assert build_model(graph).base_link == "base"
     assert build_model(graph, config={"base": "hand"}).base_link == "hand"
+
+
+def _locked_slide_v3(cad="solidworks"):
+    """A version-3 graph.json in which two face mates leave ``arm`` a slide
+    along Z and a LOCK mate holds it, as the extractor named the LOCK before
+    version 4: PROFILECENTER, on whole-component entities."""
+    def face(normal):
+        return MateGeo(type="COINCIDENT", etypes=[3, 3],
+                       points=[[0.0, 0.0, 0.0], [0.0, 0.0, 0.0]],
+                       dirs=[list(normal), [-v for v in normal]])
+    lock = MateGeo(type="PROFILECENTER", etypes=[6, 6],
+                   points=[[0.0, 0.0, 0.0], [0.0, 0.0, 0.0]],
+                   dirs=[[1.0, 0.0, 0.0], [1.0, 0.0, 0.0]])
+    mates = [face((1.0, 0.0, 0.0)), face((0.0, 1.0, 0.0)), lock]
+    data = json.loads(_graph([], [MateEdge(
+        a="arm", b="base", types=[m.type for m in mates] + ["24"],
+        mates=mates)]).model_dump_json())
+    data["schema_version"] = 3
+    data["source"] = {"cad": cad}
+    return data
+
+
+def test_an_older_solidworks_graph_names_a_lock_mate_lock(tmp_path):
+    """Before version 4 a LOCK mate was written PROFILECENTER (and a real
+    profile-center mate as its number): it loads as the LOCK it is, so the
+    pair it holds is fixed, not a slide."""
+    path = tmp_path / "graph.json"
+    path.write_text(json.dumps(_locked_slide_v3()), encoding="utf-8")
+    graph = GraphState.load(str(path))
+    assert graph.edges[0].types == ["COINCIDENT", "COINCIDENT", "LOCK",
+                                    "PROFILECENTER"]
+    assert [m.type for m in graph.edges[0].mates][-1] == "LOCK"
+    assert _joint(build_model(graph), "arm").jtype == "fixed"
+    graph.save(str(path))
+    assert GraphState.load(str(path)).edges[0].types == graph.edges[0].types
+
+
+def test_an_older_graph_of_another_cad_keeps_its_mate_names(tmp_path):
+    path = tmp_path / "graph.json"
+    path.write_text(json.dumps(_locked_slide_v3(cad="inventor")),
+                    encoding="utf-8")
+    graph = GraphState.load(str(path))
+    assert graph.edges[0].types[2:] == ["PROFILECENTER", "24"]

@@ -40,9 +40,30 @@ from sw2robot._text_io import open_lf
 # Files written before the field existed load as version 1.
 # 3: a component's sw_inertia holds URDF's products of inertia (-int xy dm);
 #    before, SolidWorks' (+int xy dm), which load() turns around.
-SCHEMA_VERSION = 3
+# 4: a SolidWorks mate's type is named by swMateType_e as SolidWorks documents
+#    it; before, from 7 up by a table off by several places (a LOCK mate was
+#    written PROFILECENTER), which load() renames.
+SCHEMA_VERSION = 4
 # the products of inertia in an (ixx, ixy, ixz, iyy, iyz, izz) tensor
 _PRODUCTS = (1, 2, 4)
+
+# swMateType_e: the name a SolidWorks mate's IMate2.Type is stored under
+SW_MATE_TYPES = {0: "COINCIDENT", 1: "CONCENTRIC", 2: "PERPENDICULAR",
+                 3: "PARALLEL", 4: "TANGENT", 5: "DISTANCE", 6: "ANGLE",
+                 7: "UNKNOWN", 8: "SYMMETRIC", 9: "CAMFOLLOWER", 10: "GEAR",
+                 11: "WIDTH", 12: "LOCKTOSKETCH", 13: "RACKPINION",
+                 14: "MAXMATES", 15: "PATH", 16: "LOCK", 17: "SCREW",
+                 18: "LINEARCOUPLER", 19: "UNIVERSALJOINT", 20: "COORDINATE",
+                 21: "SLOT", 22: "HINGE", 23: "SLIDER", 24: "PROFILECENTER",
+                 25: "MAGNETIC"}
+# The table the extractor named mate types by before version 4; a type it
+# did not list was written as its number.
+_SW_MATE_TYPES_BEFORE_4 = {
+    0: "COINCIDENT", 1: "CONCENTRIC", 2: "PERPENDICULAR", 3: "PARALLEL",
+    4: "TANGENT", 5: "DISTANCE", 6: "ANGLE", 7: "UNIVERSALJOINT",
+    8: "SYMMETRIC", 9: "CAMFOLLOWER", 10: "GEAR", 11: "WIDTH",
+    12: "LOCKTOSKETCH", 13: "RACKPINION", 14: "SCREW", 15: "LINEARCOUPLER",
+    16: "PROFILECENTER", 17: "SLOT", 18: "PATH", 19: "HINGE", 20: "LOCK"}
 
 # Who asserted a declared joint.  Kept so a consumer can decide how far to trust
 # it: a joint an AI agent proposed deserves a check a CAD joint feature may not.
@@ -431,7 +452,9 @@ class GraphState(BaseModel):
                 f"this sw2robot understands ({SCHEMA_VERSION}); upgrade sw2robot")
         if version < 3:
             _urdf_products(data)
-            data["schema_version"] = SCHEMA_VERSION
+        if version < 4:
+            _sw_mate_type_names(data)
+        data["schema_version"] = SCHEMA_VERSION
         return cls.model_validate(data)
 
 
@@ -449,6 +472,43 @@ def _urdf_products(data):
         if t and len(t) == 6:
             c["sw_inertia"] = [-v if k in _PRODUCTS else v
                                for k, v in enumerate(t)]
+
+
+def _sw_mate_type_names(data):
+    """Rename, in place, the mate types of a SolidWorks graph.json written
+    before version 4 to the names :data:`SW_MATE_TYPES` gives them.
+
+    The extractor named ``IMate2.Type`` by a table that was right up to 6 and
+    off from 7 up (a LOCK mate came out as PROFILECENTER, a coordinate mate as
+    LOCK), and wrote a type beyond its table as the number.  Every SolidWorks
+    file of that age was named by that one table, so each name maps back to
+    the number it stood for.  A graph another source wrote (its ``source.cad``
+    not SolidWorks) named its mates itself and is left as it is.
+
+    Parameters
+    ----------
+    data : dict
+        The parsed graph.json, changed in place.
+    """
+    cad = (data.get("source") or {}).get("cad")
+    if cad not in (None, "solidworks"):
+        return
+    number = {name: k for k, name in _SW_MATE_TYPES_BEFORE_4.items()}
+    number.update({str(k): k for k in SW_MATE_TYPES})
+
+    def rename(name):
+        k = number.get(name)
+        return name if k is None else SW_MATE_TYPES[k]
+
+    edges = list(data.get("edges") or [])
+    for sub in (data.get("subassemblies") or {}).values():
+        edges += (sub or {}).get("edges") or []
+    for e in edges:
+        if isinstance(e.get("types"), list):
+            e["types"] = [rename(t) for t in e["types"]]
+        for m in e.get("mates") or []:
+            if "type" in m:
+                m["type"] = rename(m["type"])
 
 
 def graph_json_schema():
