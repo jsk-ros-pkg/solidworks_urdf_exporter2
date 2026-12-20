@@ -387,6 +387,55 @@ def _folded_into(name, up, kept):
     return target, offset
 
 
+def root_loop_closures(closures, root):
+    """The loop-closure config with each ``point`` and ``axis`` in the frame
+    of the URDF's root link.
+
+    build() gives them in the frame of the model's base link, named by the
+    config's ``frame``; the relay (``loop_closure_relay.py``) reads them in
+    the frame its forward kinematics start from, the root.  The two differ
+    under a ``world_link:`` root.  The root is no fixed child, so neither a
+    fold nor the re-centring of fixed links (:func:`_bake_origins`) moves
+    it, and the result holds for the URDF as shipped.  Without ``frame``
+    they are taken to be in the root's frame already.
+
+    Parameters
+    ----------
+    closures : dict
+        ``{closures, dependent, independent, frame}`` as build() writes it.
+    root : xml.etree.ElementTree.Element
+        The ``<robot>`` element, before any fold or re-centring.
+
+    Returns
+    -------
+    dict
+        The config with ``frame`` the root link.
+
+    Raises
+    ------
+    ValueError
+        When ``frame`` names a link the URDF does not have.
+    """
+    top = urdf_root_link(root)
+    frame = closures.get("frame") or top
+    poses = urdf_link_world_poses(root)
+    if frame not in poses:
+        raise ValueError(
+            f"loop_closures: frame {frame!r} is no link of the URDF; the "
+            "relay cannot place the closures")
+    M = np.linalg.inv(np.asarray(poses[top], float)) @ np.asarray(
+        poses[frame], float)
+    out = []
+    for closure in closures.get("closures") or []:
+        point = M @ np.append(np.asarray(closure["point"], float), 1.0)
+        axis = M[:3, :3] @ np.asarray(closure["axis"], float)
+        # + 0.0 writes a rounded -0.0 as 0.0
+        out.append(dict(closure,
+                        point=[round(float(x), 8) + 0.0 for x in point[:3]],
+                        axis=[round(float(x), 8) + 0.0 for x in axis]))
+    return dict(closures, closures=out, frame=top)
+
+
 def fold_loop_closures(closures, links, up, kept):
     """The loop-closure config with each end on the link it is folded into.
 
@@ -2501,6 +2550,10 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
             # fold ONLY the mass-only links, leaving the rest of the fixed
             # tree intact
             merge_fixed_links(root, only=mass_only)
+    if loop_closures and ros_version == 2:
+        # the relay reads each closure from the root, which neither the fold
+        # nor the re-centring below moves
+        loop_closures = root_loop_closures(loop_closures, root)
     links_before = {el.get("name") for el in root.findall("link")}
     fixed_before = _fixed_parents(root)
     if gz_sensors:
