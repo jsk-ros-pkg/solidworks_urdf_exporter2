@@ -33,6 +33,7 @@ from skrobot.utils.inertia import (
 
 from .inertia import link_inertial as mesh_inertial
 from .inertia import scale_to_density, solidworks_solid_volume
+from .instance_tree import POSE_TOL
 from .state import package_path
 
 # Fallback inertial when no mesh is available / its volume is unusable.
@@ -160,11 +161,6 @@ def scale_mass(mass, inertia, factor):
     return (float(mass) * factor,
             None if inertia is None else [float(v) * factor for v in inertia])
 
-
-# A child sits where its document puts it when its pose in the instance
-# differs from that by less than this (metres, and rotation-matrix entries):
-# the as-posed worlds are composed in floating point.
-POSE_TOL = 1e-7
 
 # A record agrees with an arrangement of its children when its centre of
 # mass is this close to theirs (m).  SolidWorks' own figures for the same
@@ -332,8 +328,8 @@ class MassModel:
         if key not in self._document:
             own = record_inertial(node.record)
             if own is None and node.children:
-                own = self._lumped(node, self.document_inertial,
-                                   lambda child: child.local)
+                own = self._lumped((self.document_inertial(p.node),
+                                    p.document) for p in node.placements())
             self._document[key] = own
         return self._document[key]
 
@@ -341,21 +337,21 @@ class MassModel:
         own = record_inertial(node.record)
         if not node.children:
             return own
-        to_node = np.linalg.inv(node.world)
+        placements = node.placements()
         if own is None:
-            return self._lumped(node, self.inertial,
-                                lambda child: to_node @ child.world)
+            return self._lumped((self.inertial(p.node), p.posed)
+                                for p in placements)
         if not own["mass"] > 0:
             return own
         own_documents, insides_posed, posed = [], [], []
-        for child in node.children:
-            then = self.document_inertial(child)
-            now = self.inertial(child)
+        for part in placements:
+            then = self.document_inertial(part.node)
+            now = self.inertial(part.node)
             if then is None or now is None:
                 return own
-            own_documents.append(in_frame(then, child.local))
-            insides_posed.append(in_frame(now, child.local))
-            posed.append(in_frame(now, to_node @ child.world))
+            own_documents.append(in_frame(then, part.document))
+            insides_posed.append(in_frame(now, part.document))
+            posed.append(in_frame(now, part.posed))
         now = combine(*posed)
         shares = [now, combine(*own_documents), combine(*insides_posed)]
         if any(share is None for share in shares):
@@ -403,16 +399,15 @@ class MassModel:
         own = record_inertial(node.record)
         if not node.children or own is None or not own["mass"] > 0:
             return None
-        to_node = np.linalg.inv(node.world)
-        if all(np.allclose(to_node @ child.world, child.local, rtol=0.0,
-                           atol=POSE_TOL) for child in node.children):
+        placements = node.placements()
+        if not any(part.moved() for part in placements):
             return None
         documents = []
-        for child in node.children:
-            info = self.document_inertial(child)
+        for part in placements:
+            info = self.document_inertial(part.node)
             if info is None:
                 return None
-            documents.append(in_frame(info, child.local))
+            documents.append(in_frame(info, part.document))
         document = combine(*documents)
         if document is None:
             return None
@@ -420,24 +415,25 @@ class MassModel:
         for plane in MIRROR_PLANES:
             mirrored = _misfit(in_frame(document, plane), own)
             if (mirrored[0] <= AGREE_TOL and mirrored < plain
-                    and _placed_through(node.children, to_node, plane)):
+                    and _placed_through(placements, plane)):
                 return plane
         return None
 
     @staticmethod
-    def _lumped(node, inertial_of, pose_of):
+    def _lumped(placed):
+        """The sum of ``(inertial, pose)`` pairs; None when one inertial
+        is."""
         parts = []
-        for child in node.children:
-            info = inertial_of(child)
+        for info, pose in placed:
             if info is None:
                 return None
-            parts.append(in_frame(info, pose_of(child)))
+            parts.append(in_frame(info, pose))
         return combine(*parts) or {
             "mass": 0.0, "com": [0.0, 0.0, 0.0], "inertia": (0.0,) * 6,
             "method": "solidworks"}
 
 
-def _placed_through(children, to_node, mirror):
+def _placed_through(placements, mirror):
     """Whether every child sits at its document placement mapped by
     ``mirror`` and then reflected through a plane of its own frame.
 
@@ -449,9 +445,8 @@ def _placed_through(children, to_node, mirror):
 
     Parameters
     ----------
-    children : list of InstanceNode
-    to_node : numpy.ndarray
-        4x4 inverse of the instance's world pose.
+    placements : list of PlacedPart
+        The instance's children.
     mirror : numpy.ndarray
         4x4 reflection of the instance's frame (a reference plane).
 
@@ -460,8 +455,8 @@ def _placed_through(children, to_node, mirror):
     bool
     """
     back = np.linalg.inv(mirror)
-    for child in children:
-        rest = np.linalg.inv(child.local) @ back @ to_node @ child.world
+    for part in placements:
+        rest = np.linalg.inv(part.document) @ back @ part.posed
         if (abs(np.linalg.det(rest[:3, :3]) + 1.0) > POSE_TOL
                 or np.linalg.norm(rest[:3, 3]) > POSE_TOL
                 or not np.allclose(rest @ rest, np.eye(4), rtol=0.0,
