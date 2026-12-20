@@ -91,6 +91,93 @@ def instanced_file(record):
     return path if path and instances_subassembly(record) else None
 
 
+# between a file and a configuration in a ``subassemblies`` key; no Windows
+# file name can hold it
+_CONFIGURATION_MARK = "|"
+
+
+def subgraph_key(part_path, configuration=None):
+    """The ``subassemblies`` key of a file's internals in a configuration.
+
+    Parameters
+    ----------
+    part_path : str
+    configuration : str, optional
+        None for the configuration of the file's first instance, the one an
+        extract stores under the path alone.
+
+    Returns
+    -------
+    str
+    """
+    if not configuration:
+        return part_path
+    return f"{part_path}{_CONFIGURATION_MARK}{configuration}"
+
+
+def split_subgraph_key(key):
+    """The file and the configuration a :func:`subgraph_key` names.
+
+    Parameters
+    ----------
+    key : str
+
+    Returns
+    -------
+    tuple
+        ``(part_path, configuration)``; the configuration is None for a key
+        that is the path alone.
+    """
+    part_path, _mark, configuration = key.partition(_CONFIGURATION_MARK)
+    return part_path, configuration or None
+
+
+def subgraph_key_of(subassemblies, record):
+    """The ``subassemblies`` key holding a component's internals.
+
+    Parameters
+    ----------
+    subassemblies : Mapping
+        The graph's ``subassemblies``, or another mapping with its keys.
+    record : object or Mapping
+        Anything with a ``part_path`` and a ``configuration``.
+
+    Returns
+    -------
+    str or None
+        The key of the component's own configuration when there is one, else
+        its file's; None when neither is a key.
+    """
+    part_path = _field(record, "part_path")
+    if not part_path:
+        return None
+    own = subgraph_key(part_path, _field(record, "configuration"))
+    if own in subassemblies:
+        return own
+    return part_path if part_path in subassemblies else None
+
+
+def find_subgraph(subassemblies, record):
+    """The internals of the file a component instances, in the component's
+    configuration.
+
+    Parameters
+    ----------
+    subassemblies : Mapping
+        The graph's ``subassemblies``.
+    record : object or Mapping
+        Anything with a ``part_path`` and a ``configuration``.
+
+    Returns
+    -------
+    SubGraph or dict or None
+        An extract that did not read this configuration (an older one) gives
+        the one it read; None when it read none.
+    """
+    key = subgraph_key_of(subassemblies, record)
+    return None if key is None else subassemblies[key]
+
+
 def level_anchors(level):
     """The parts that hold one assembly level in place.
 
@@ -559,7 +646,7 @@ class InstanceTree:
         flagged = instances_subassembly(record)
         sub = None
         if part_path and (flagged or self.descend_unflagged):
-            sub = self._subs.get(part_path)
+            sub = find_subgraph(self._subs, record)
         if sub is not None and part_path in branch:
             node.cyclic = True
         elif sub is not None:
@@ -650,8 +737,8 @@ class InstanceTree:
         if node is None:
             return None
         sub = node.subgraph
-        if sub is None and node.part_path:
-            sub = self._subs.get(node.part_path)
+        if sub is None:
+            sub = find_subgraph(self._subs, node)
         if sub is None:
             return None
         names = [_field(cs, "name", "") for cs in _field(sub, "components", ())]
@@ -662,6 +749,31 @@ class InstanceTree:
             anchors=level_anchors(sub),
             deep={n: self._deep[f"{path}/{n}"] for n in names
                   if f"{path}/{n}" in self._deep})
+
+    def subgraph_key(self, node):
+        """The ``subassemblies`` key of ``node``'s internals (see
+        :func:`subgraph_key_of`)."""
+        return subgraph_key_of(self._subs, node)
+
+    def in_recorded_configuration(self, node):
+        """Whether the graph's internals of ``node`` are its own.
+
+        Parameters
+        ----------
+        node : InstanceNode
+            A sub-assembly instance.
+
+        Returns
+        -------
+        bool
+            False when they were read in another configuration of its file,
+            or in an unrecorded one while the file's instances reference
+            several.
+        """
+        recorded = _field(node.subgraph, "configuration")
+        if recorded is not None:
+            return recorded == node.configuration
+        return len(self.configurations(node.part_path)) < 2
 
     def configurations(self, part_path):
         """The configurations the tree's instances of a file reference.

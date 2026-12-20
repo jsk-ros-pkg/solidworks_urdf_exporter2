@@ -21,7 +21,7 @@ from xml.sax.saxutils import escape as xml_escape
 
 from sw2robot._text_io import open_lf
 
-from .instance_tree import instances_subassembly
+from .instance_tree import instances_subassembly, split_subgraph_key
 from .swcom import (
     SW_OPEN_SILENT,
     SW_SAVEAS_COPY,
@@ -833,13 +833,20 @@ def export_part_mesh(md, comp, meshes_dir):
     return 0
 
 
-def export_subgraph_meshes(app, subgraphs, meshes_dir, by_path=None):
+def export_subgraph_meshes(app, subgraphs, meshes_dir, by_path=None,
+                           used=None, settled=()):
     """Meshes for every sub-assembly-internal component, so a build-time
     expansion has per-child visuals.  ``subgraphs`` is
-    ``{part_path: (comps, adjacency, ground)}``; fills each child's
-    ``mesh_file``.  Mesh names are unique per (sub-assembly file, child).
+    ``{key: (comps, adjacency, ground)}``, a key being the file's path, or
+    the path and another configuration of it
+    (:func:`~.instance_tree.subgraph_key`); fills each child's
+    ``mesh_file``.  Mesh names are unique per (key, child).
     Unique part files shared with the top level (via
-    ``by_path``) are not exported twice."""
+    ``by_path``) are not exported twice.
+
+    For a call per configuration, ``used`` carries the mesh name prefixes
+    taken so far, and ``settled`` holds the :func:`_mkey` of the files whose
+    record is not to be read again."""
     os.makedirs(meshes_dir, exist_ok=True)
     if by_path is None:
         by_path = {}
@@ -854,13 +861,23 @@ def export_subgraph_meshes(app, subgraphs, meshes_dir, by_path=None):
     from .model import safe_name, unique_name
 
     n = 0
-    used = set()
+    if used is None:
+        used = set()
     manifest = _manifest_load(meshes_dir)
-    paths = sorted(subgraphs or {},
-                   key=lambda path: (os.path.normcase(os.path.abspath(path)), path))
-    for path in paths:
-        scomps, _adj, _ground = subgraphs[path]
+
+    def order(key):
+        # a file's other configurations last, so that they never change the
+        # names the files themselves get
+        path, config = split_subgraph_key(key)
+        return (config is not None, os.path.normcase(os.path.abspath(path)),
+                path, config or "")
+
+    for sub_key in sorted(subgraphs or {}, key=order):
+        scomps, _adj, _ground = subgraphs[sub_key]
+        path, config = split_subgraph_key(sub_key)
         stem = os.path.splitext(os.path.basename(path))[0]
+        if config is not None:
+            stem = f"{stem}_{config}"
         # case-folded: the prefix names mesh files, and Windows file names
         # ignore case, so `Arm` and `arm` would overwrite each other
         prefix = unique_name(safe_name(stem), used, case_sensitive=False)
@@ -872,7 +889,8 @@ def export_subgraph_meshes(app, subgraphs, meshes_dir, by_path=None):
                 continue
             if key in by_path:
                 sc.mesh_file = by_path[key]
-                if p in divergent and not instances_subassembly(sc):
+                if (p in divergent and key not in settled
+                        and not instances_subassembly(sc)):
                     _refresh_mass_with_config(app, sc)
                 n += 1
                 continue

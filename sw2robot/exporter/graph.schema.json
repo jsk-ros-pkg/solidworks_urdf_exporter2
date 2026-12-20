@@ -756,7 +756,7 @@
       "type": "object"
     },
     "SubGraph": {
-      "description": "Internal structure of ONE sub-assembly part file, in ITS OWN frame.\n\nStored once per unique .SLDASM path; every instance of that sub-assembly\nreuses it (compose with the instance transform).  Lets the build phase\nexpand sub-assemblies whose internals actually move.",
+      "description": "Internal structure of ONE sub-assembly part file, in ITS OWN frame.\n\nStored once per unique .SLDASM path and configuration; every instance of\nthat sub-assembly in that configuration reuses it (compose with the\ninstance transform).  Lets the build phase expand sub-assemblies whose\ninternals actually move.",
       "properties": {
         "components": {
           "default": [],
@@ -765,6 +765,18 @@
           },
           "title": "Components",
           "type": "array"
+        },
+        "configuration": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Configuration"
         },
         "coordinate_systems": {
           "default": [],

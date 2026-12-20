@@ -41,6 +41,9 @@ from .instance_tree import (
     instanced_file,
     instances_subassembly,
     level_anchors,
+    split_subgraph_key,
+    subgraph_key,
+    subgraph_key_of,
 )
 from .jointcfg import CALIBRATION_RANGE, SAFETY_RANGE, turned_range
 from .jointcfg import ConfigError as _ConfigError
@@ -1769,7 +1772,9 @@ def _top_level(full_name):
 
 def _instances(graph, tree=None):
     """``(sub-assemblies, nested parts)``: both ``{path: [(name, world)]}``,
-    the second the parts INSIDE sub-assemblies at every depth
+    the first keyed as the graph's ``subassemblies`` (a file's other
+    configurations apart, see :func:`~.instance_tree.subgraph_key_of`), the
+    second the parts INSIDE sub-assemblies at every depth
     (``a-1/b-1/c-1``), posed the same way.  Hidden components are listed
     too: a frame authored in one still has a place.  A frame authored in a
     sub-assembly document belongs to every instance of that sub-assembly, so
@@ -1779,13 +1784,15 @@ def _instances(graph, tree=None):
     chain.  ``tree`` is the graph's :class:`InstanceTree` when the caller
     already walked it."""
     out, parts = {}, {}
-    for node in (tree if tree is not None else InstanceTree(graph)):
+    tree = tree if tree is not None else InstanceTree(graph)
+    for node in tree:
         if not node.instanced_file:
             if node.parent is not None and node.part_path:
                 parts.setdefault(node.part_path, []).append(
                     (node.path, node.world))
             continue
-        out.setdefault(node.part_path, []).append((node.path, node.world))
+        out.setdefault(tree.subgraph_key(node) or node.part_path, []).append(
+            (node.path, node.world))
     return out, parts
 
 
@@ -2033,9 +2040,23 @@ def coordinate_system_ports(graph, comps, joints, anchors, base,
     return ports
 
 
+def _props_key(path, config):
+    """What a document's mass properties belong to.  The CONFIGURATION is in
+    it: mass, centre of mass and inertia are per-configuration."""
+    return (path.lower(), config or None)
+
+
+def _props_of(comp):
+    """A component's record as :func:`_read_part_props` gives it."""
+    sw = None if comp.sw_mass is None else {
+        "mass": comp.sw_mass, "com": comp.sw_com, "inertia": comp.sw_inertia,
+        "overridden": comp.sw_mass_overridden}
+    return comp.material, comp.density, sw, comp.appearance
+
+
 def extract_components(doc, exclude=None, progress=None,
                        part_coordinate_systems_out=None,
-                       part_frames_scanned=None):
+                       part_frames_scanned=None, known_props=None):
     """``progress(link_name)`` -- if given -- is called as each component is
     about to be read (its material/mass-property lookup is the per-part cost),
     so a UI can show WHICH part the (multi-minute) load is on, not just a stage.
@@ -2054,7 +2075,11 @@ def extract_components(doc, exclude=None, progress=None,
     falls back to ``path in part_coordinate_systems_out``, which only records
     parts that HAVE a coordinate system, so every part without one -- almost all
     of them -- is re-walked in each document and each referenced configuration
-    it appears in."""
+    it appears in.
+
+    ``known_props`` -- ``{_props_key(path, configuration): _props_of(...)}`` of
+    documents read before: they are not shown in that configuration and read
+    again."""
     raw = list(safe_call(doc, "GetComponents", True) or [])
     # an entry naming a top-level instance exactly is that instance only
     exclude = ExcludeList.of(exclude, {
@@ -2070,12 +2095,12 @@ def extract_components(doc, exclude=None, progress=None,
     # per-configuration (a part saved on 'variant_b' weighs 18.7 g where the
     # 'Default' the assembly references weighs 10.2 g), and the shared document
     # opens on the file's saved-active config, not this instance's.
-    matcache = {}
+    matcache = dict(known_props or {})
 
     def _material_of(ct, path, config, is_asm=False):
         from .mesh import _show_config  # lazy: mesh imports model back
 
-        key = (path.lower(), config or None)
+        key = _props_key(path, config)
         if key in matcache:
             return matcache[key]
         props = (None, None, None, None)
@@ -7569,10 +7594,12 @@ def to_graph_state(comps, adjacency, ground, robot_name, source_assembly,
                    sw2urdf_marker=None, sw2urdf_config_xml=None,
                    part_coordinate_systems=None, configuration=None,
                    configurations=None, subassembly_limit_joints=None,
-                   deep_solving=None):
+                   deep_solving=None, subassembly_configurations=None):
     subs = {}
     for path, (scomps, sadj, sground) in (subassemblies or {}).items():
-        subs[path] = SubGraph(components=_component_states(scomps),
+        subs[path] = SubGraph(configuration=(subassembly_configurations or {})
+                              .get(path),
+                              components=_component_states(scomps),
                               edges=_mate_edges(sadj),
                               ground=sorted(sground),
                               coordinate_systems=list(
@@ -7646,21 +7673,92 @@ def capture_deep_worlds(doc, solving_out=None):
     return out, hidden
 
 
+def _subgraph_doc(ct, path, sw, opened_docs):
+    """The document of a sub-assembly: the one the parent resolved, else a
+    throwaway copy (added to ``opened_docs``); None, with a warning, when
+    there is neither."""
+    md = safe_call(ct, "GetModelDoc2") if ct is not None else None
+    if md is None and sw is not None:
+        try:
+            md = sw.open_copy(path)
+            opened_docs.append(md)
+        except Exception as e:
+            raise_if_dead(e, "opening a sub-assembly", path)
+            print(f"      WARN: cannot open sub-assembly "
+                  f"{os.path.basename(path)}: {e!r}")
+            return None
+    if md is None:
+        print(f"      WARN: no document for sub-assembly "
+              f"{os.path.basename(path)}; internals not extracted")
+    return md
+
+
+def _show_subgraph_config(md, path, cfg):
+    """Show the configuration an instance references; whether it was asked
+    for without an error.
+
+    The file may be SAVED on a different one, where the children reference
+    other configs of their own parts (a hinge clevis plate becomes a 22 mm
+    spacer) or are suppressed -- reading the saved-active state then extracts
+    the wrong internals."""
+    try:
+        as_iface(md, "IModelDoc2").ShowConfiguration2(cfg)
+    except Exception as e:
+        raise_if_dead(e, f"switching to configuration {cfg!r}", path)
+        print(f"      WARN: could not switch {os.path.basename(path)} to "
+              f"configuration {cfg!r}: {e!r}")
+        return False
+    return True
+
+
+def _read_subgraph(md, key, out, progress=None, coordinate_systems_out=None,
+                   part_coordinate_systems_out=None, part_frames_scanned=None,
+                   limit_joints_out=None, known_props=None):
+    """Read the internals ``md`` shows into ``out[key]``; return the
+    sub-assemblies among them, as ``(part_path, component, configuration)``."""
+    path, config = split_subgraph_key(key)
+    subcomps = extract_components(
+        md, progress=progress,
+        part_coordinate_systems_out=part_coordinate_systems_out,
+        part_frames_scanned=part_frames_scanned, known_props=known_props)
+    subadj, subground = build_mate_graph(md, subcomps)
+    out[key] = (subcomps, subadj, subground)
+    if coordinate_systems_out is not None:
+        coordinate_systems_out[key] = extract_coordinate_systems(
+            md, owners=True)
+    if limit_joints_out is not None:
+        limit_joints_out[key] = extract_limit_joints(md, subcomps)
+    print(f"      sub-assembly {os.path.basename(path)}"
+          f"{f' ({config})' if config else ''}: "
+          f"{len(subcomps)} children, {len(subadj)} internal mate pairs")
+    live = {}
+    for c in list(safe_call(md, "GetComponents", True) or []):
+        ct = as_iface(c, "IComponent2")
+        live[safe_prop(ct, "Name2")] = ct
+    return [(sc.part_path, live.get(sc.name),
+             getattr(sc, "configuration", None))
+            for sc in subcomps if instanced_file(sc)]
+
+
 def extract_subgraphs(doc, comps, sw=None, progress=None,
                       coordinate_systems_out=None,
                       part_coordinate_systems_out=None,
                       part_frames_scanned=None,
-                      limit_joints_out=None):
+                      limit_joints_out=None, configurations_out=None,
+                      others_out=None):
     """{part_path: (comps, adjacency, ground)} for every unique sub-assembly
     appearing in ``comps``, RECURSIVELY (each sub-assembly's own internals in
-    its own local frame).  Prefers the in-memory doc the parent resolved;
-    falls back to opening a throwaway copy.  Yields the open ModelDoc to the
-    optional ``on_doc(path, md, subcomps)`` hook... (kept simple: caller may
-    re-open for meshes via the returned part paths).  ``progress(link_name)`` is
+    its own local frame), each in the configuration its first instance
+    references.  Prefers the in-memory doc the parent resolved;
+    falls back to opening a throwaway copy.  ``progress(link_name)`` is
     forwarded per child component (see :func:`extract_components`) so the load
     indicator shows which part is being read.  ``limit_joints_out``, when
     given, receives ``{part_path: [limit joint spec, ...]}`` for the limit
-    mates authored inside each sub-assembly (see :func:`extract_limit_joints`)."""
+    mates authored inside each sub-assembly (see :func:`extract_limit_joints`);
+    ``configurations_out`` receives ``{part_path: configuration}``, and
+    ``others_out`` the ``(part_path, component, configuration)`` of each
+    instance in another configuration, for
+    :func:`extract_other_configurations`."""
     live = {}
     for c in list(safe_call(doc, "GetComponents", True) or []):
         ct = as_iface(c, "IComponent2")
@@ -7677,64 +7775,126 @@ def extract_subgraphs(doc, comps, sw=None, progress=None,
         if not path:
             continue
         if path in out:
-            if cfg and out_cfg.get(path) and out_cfg[path] != cfg:
-                print(f"      WARN: {os.path.basename(path)} is used with "
-                      f"configurations {out_cfg[path]!r} AND {cfg!r}; its "
-                      f"internals were extracted as {out_cfg[path]!r}")
+            if (others_out is not None and cfg and out_cfg.get(path)
+                    and out_cfg[path] != cfg):
+                others_out.append((path, ct, cfg))
             continue
-        md = safe_call(ct, "GetModelDoc2") if ct is not None else None
-        if md is None and sw is not None:
-            try:
-                md = sw.open_copy(path)
-                opened_docs.append(md)
-            except Exception as e:
-                raise_if_dead(e, "opening a sub-assembly", path)
-                print(f"      WARN: cannot open sub-assembly "
-                      f"{os.path.basename(path)}: {e!r}")
-                continue
+        md = _subgraph_doc(ct, path, sw, opened_docs)
         if md is None:
-            print(f"      WARN: no document for sub-assembly "
-                  f"{os.path.basename(path)}; internals not extracted")
             continue
-        # The instance references a specific CONFIGURATION of this
-        # sub-assembly.  The file may be SAVED on a different one, where the
-        # children reference other configs of their own parts (a hinge clevis
-        # plate becomes a 22 mm spacer) or are suppressed -- reading the
-        # saved-active state then extracts the wrong internals.  Switch first.
-        if cfg:
-            try:
-                as_iface(md, "IModelDoc2").ShowConfiguration2(cfg)
-                out_cfg[path] = cfg
-            except Exception as e:
-                raise_if_dead(e, f"switching to configuration {cfg!r}", path)
-                print(f"      WARN: could not switch "
-                      f"{os.path.basename(path)} to configuration "
-                      f"{cfg!r}: {e!r}")
-        subcomps = extract_components(
-            md, progress=progress,
+        if cfg and _show_subgraph_config(md, path, cfg):
+            out_cfg[path] = cfg
+        work += _read_subgraph(
+            md, path, out, progress=progress,
+            coordinate_systems_out=coordinate_systems_out,
             part_coordinate_systems_out=part_coordinate_systems_out,
-            part_frames_scanned=part_frames_scanned)
-        subadj, subground = build_mate_graph(md, subcomps)
-        out[path] = (subcomps, subadj, subground)
-        if coordinate_systems_out is not None:
-            coordinate_systems_out[path] = extract_coordinate_systems(
-                md, owners=True)
-        if limit_joints_out is not None:
-            limit_joints_out[path] = extract_limit_joints(md, subcomps)
-        print(f"      sub-assembly {os.path.basename(path)}: "
-              f"{len(subcomps)} children, {len(subadj)} internal mate pairs")
-        live2 = {}
-        for c2 in list(safe_call(md, "GetComponents", True) or []):
-            ct2 = as_iface(c2, "IComponent2")
-            live2[safe_prop(ct2, "Name2")] = ct2
-        for sc in subcomps:
-            if instanced_file(sc):
-                work.append((sc.part_path, live2.get(sc.name),
-                             getattr(sc, "configuration", None)))
+            part_frames_scanned=part_frames_scanned,
+            limit_joints_out=limit_joints_out)
     if sw is not None:
         for md in opened_docs:
             sw.close_doc(md)
+    if configurations_out is not None:
+        configurations_out.update(out_cfg)
     return out
+
+
+def extract_other_configurations(others, subgraphs, configurations, on_read,
+                                 sw=None, comps=(), progress=None,
+                                 coordinate_systems_out=None,
+                                 part_coordinate_systems_out=None,
+                                 part_frames_scanned=None,
+                                 limit_joints_out=None):
+    """Add to ``subgraphs`` the internals in each further configuration an
+    instance references: the children's configurations, poses and suppression
+    differ between them.
+
+    Run it when everything else has been read AND exported.  Showing a
+    configuration again after another one can rebuild a part without some of
+    its features, so what was read in the first configuration must not need it
+    again.  For the same reason each configuration is finished (``on_read``
+    exports its meshes) before the next one is shown, and a file whose record
+    is known in a configuration is not read in it again.
+
+    Parameters
+    ----------
+    others : list of tuple
+        ``others_out`` of :func:`extract_subgraphs`.
+    subgraphs : dict
+        Its result; gets ``{key: (comps, adjacency, ground)}`` with the keys
+        of :func:`~.instance_tree.subgraph_key`.
+    configurations : dict
+        Its ``configurations_out``; gets the configuration of each new key.
+    on_read : callable
+        Called with each new key once ``subgraphs`` holds it, and with the
+        components in it whose record was read for it.
+    sw : SolidWorks, optional
+        Opens a copy of a file whose document the parent does not give.
+    comps : list of Component
+        The top-level components, whose records are known too.
+    progress, coordinate_systems_out, part_coordinate_systems_out, \
+    part_frames_scanned, limit_joints_out
+        As for :func:`extract_subgraphs`.
+    """
+    from .mesh import active_config  # lazy: mesh imports model back
+
+    known = {}
+
+    def remember(components):
+        for c in components:
+            if c.part_path:
+                known.setdefault(_props_key(c.part_path, c.configuration), c)
+
+    remember(comps)
+    for scomps, _adj, _ground in subgraphs.values():
+        remember(scomps)
+    opened_docs = []
+    unread = set()          # keys whose configuration could not be shown
+    work = list(others)
+    while work:
+        path, ct, cfg = work.pop(0)
+        if not path or (path in subgraphs
+                        and (not cfg or configurations.get(path) in (None, cfg))):
+            continue
+        # a file met only inside another configuration has no first one yet
+        key = subgraph_key(path, cfg) if path in subgraphs else path
+        if key in subgraphs or key in unread:
+            continue
+        md = _subgraph_doc(ct, path, sw, opened_docs)
+        if md is None:
+            unread.add(key)
+            continue
+        if cfg:
+            shown = _show_subgraph_config(md, path, cfg)
+            if key != path and not (shown and active_config(md) == str(cfg)):
+                # internals read now would be another configuration's
+                unread.add(key)
+                print(f"      WARN: {os.path.basename(path)} does not show "
+                      f"its configuration {cfg!r}; its instances in it get "
+                      f"the internals of {configurations[path]!r}")
+                continue
+            if shown:
+                configurations[key] = cfg
+        work += _read_subgraph(
+            md, key, subgraphs, progress=progress,
+            coordinate_systems_out=coordinate_systems_out,
+            part_coordinate_systems_out=part_coordinate_systems_out,
+            part_frames_scanned=part_frames_scanned,
+            limit_joints_out=limit_joints_out,
+            known_props={k: _props_of(c) for k, c in known.items()})
+        scomps = subgraphs[key][0]
+        fresh = []
+        for c in scomps:
+            same = known.get(_props_key(c.part_path, c.configuration)) \
+                if c.part_path else None
+            if same is None:
+                fresh.append(c)
+            else:
+                c.mass_inherited_from = same.mass_inherited_from
+        on_read(key, fresh)
+        remember(scomps)
+    if sw is not None:
+        for md in opened_docs:
+            sw.close_doc(md)
 
 
 def _edge_rec(e, lock_rotation=False):
@@ -9054,7 +9214,7 @@ def observed_turning_pairs(graph, fasteners=(None, None)):
     Returns
     -------
     dict
-        ``part_path`` of the sub-assembly -> set of ``frozenset((a, b))``
+        The sub-assembly's key in ``graph.subassemblies`` -> set of ``frozenset((a, b))``
         child-name pairs observed turning.
     """
     subs = getattr(graph, "subassemblies", None) or {}
@@ -9133,7 +9293,7 @@ def _subgraph_is_movable(sub, subs, _seen=None, min_radius=None,
         if mate_relation(rec).movable:
             return True
     for cs in sub.components:
-        p = instanced_file(cs)
+        p = subgraph_key_of(subs, cs) if instances_subassembly(cs) else None
         if solving:
             child = f"{instance}/{cs.name}" if instance else None
             mode = (deep_solving or {}).get(child) or getattr(cs, "solving",
@@ -9925,7 +10085,8 @@ def _expand_subassemblies(graph, comps, adjacency, ground,
         comps, adjacency, ground = _expand_one(
             inst, view, comps, adjacency, ground, min_radius=min_radius,
             use_limit_joints=use_limit_joints, limit_specs=limit_specs,
-            turning=turning.get(inst.part_path), fasteners=fasteners,
+            turning=turning.get(tree.subgraph_key(view.node)),
+            fasteners=fasteners,
             weld_fasteners=weld_fasteners,
             mass=mass if hidden_mass else None,
             rigid=policy.solves_rigid(view.node),

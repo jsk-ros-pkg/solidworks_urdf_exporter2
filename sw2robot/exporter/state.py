@@ -350,9 +350,14 @@ class ReferenceAxisState(BaseModel):
 class SubGraph(BaseModel):
     """Internal structure of ONE sub-assembly part file, in ITS OWN frame.
 
-    Stored once per unique .SLDASM path; every instance of that sub-assembly
-    reuses it (compose with the instance transform).  Lets the build phase
-    expand sub-assemblies whose internals actually move."""
+    Stored once per unique .SLDASM path and configuration; every instance of
+    that sub-assembly in that configuration reuses it (compose with the
+    instance transform).  Lets the build phase expand sub-assemblies whose
+    internals actually move."""
+    # the configuration these internals were read in.  None on older
+    # extracts, which read a file once, in the configuration of whichever
+    # instance came first.
+    configuration: str | None = None
     components: list[ComponentState] = []
     edges: list[MateEdge] = []
     ground: list[str] = []
@@ -401,7 +406,11 @@ class GraphState(BaseModel):
     # now (full nested Name2), so a renamed or replaced component still
     # matches.  Empty on older extracts and when nothing could be resolved.
     sw2urdf_pid_names: dict[str, str] = {}
-    # part_path -> internals (newer extracts; empty on graphs from older ones)
+    # part_path -> internals (newer extracts; empty on graphs from older ones),
+    # in the configuration of the file's first instance.  The internals in
+    # another configuration an instance references are under
+    # ``<part_path>|<configuration>`` (instance_tree.subgraph_key); read
+    # them with instance_tree.find_subgraph.
     subassemblies: dict[str, SubGraph] = {}
     # full nested Name2 ("inst-1/child-2/...") -> row-major 4x4 in the ROOT
     # frame, for EVERY component at every depth.  Flexible sub-assembly

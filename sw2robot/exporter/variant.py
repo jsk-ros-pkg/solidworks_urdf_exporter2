@@ -73,7 +73,7 @@ from skrobot.coordinates.math import (
 
 from . import representation
 from .geometry import matrix_to_xyz_rpy
-from .instance_tree import instanced_file, level_anchors
+from .instance_tree import find_subgraph, instanced_file, level_anchors
 from .jointcfg import (
     CALIBRATION_RANGE,
     JOINT_TYPES,
@@ -718,7 +718,7 @@ def subassembly_rows(graph, spec, config=None, hold=None):
     for c in getattr(graph, "components", None) or []:
         if c.name not in names:
             continue
-        sub = subs.get(c.part_path)
+        sub = find_subgraph(subs, c)
         mode = spec.subassemblies.get(c.name)
         source = "saved" if mode else "default"
         mode = mode or spec.default
@@ -1740,8 +1740,7 @@ def _ground_links(model, graph, name):
         parts); empty when the graph records none.
     """
     inst = _instance(graph, name)
-    sub = (getattr(graph, "subassemblies", None) or {}).get(
-        getattr(inst, "part_path", None))
+    sub = find_subgraph(getattr(graph, "subassemblies", None) or {}, inst)
     ground = level_anchors(sub) if sub is not None else ()
     out = set()
     for c in model.components:
@@ -1870,7 +1869,7 @@ def _plan_frames(plan, model, graph, comp_by_link):
             plan.frames[g] = W[name]
         elif kind == "subassembly_coordinate_system":
             inst = _instance(graph, info["subassembly"] or "")
-            sub = subs.get(inst.part_path) if inst is not None else None
+            sub = find_subgraph(subs, inst)
             frame = next((f for f in (getattr(sub, "coordinate_systems", None)
                                       or []) if f.name == name), None)
             if frame is None:

@@ -28,9 +28,11 @@ from pathlib import Path
 from sw2robot._text_io import open_lf
 
 from . import jointcfg
+from .instance_tree import split_subgraph_key
 from .mesh import (
     _SAVE_OPTS,
     _unique_part_names,
+    active_config,
     export_meshes,
     export_part_mesh,
     export_subgraph_meshes,
@@ -43,6 +45,7 @@ from .model import (
     extract_coordinate_systems,
     extract_graph,
     extract_limit_joints,
+    extract_other_configurations,
     extract_part_graph,
     extract_reference_axes,
     extract_reference_geometry,
@@ -127,6 +130,49 @@ def _stamp_headers(pkg_dir, _say):
 
 
 # ---------------------------------------------------------------- extract
+def read_other_configurations(sw, others, comps, subgraphs, configurations,
+                              meshes_dir, by_path, mesh_prefixes, **read):
+    """Read and export the sub-assemblies' further configurations, one after
+    the other, once the rest of the extract is done with the documents.
+
+    Parameters
+    ----------
+    sw : SolidWorks
+        The session.
+    others, configurations : list, dict
+        ``others_out`` and ``configurations_out`` of
+        :func:`~.model.extract_subgraphs`.
+    comps, subgraphs : list, dict
+        The top-level components and the sub-graphs read so far; the new ones
+        are added to ``subgraphs``.
+    meshes_dir : str
+        The package's ``meshes`` folder.
+    by_path, mesh_prefixes : dict, set
+        The meshes and mesh name prefixes of the exports so far.
+    **read
+        Passed to :func:`~.model.extract_other_configurations`.
+
+    Returns
+    -------
+    int
+        How many meshes were exported or shared.
+    """
+    counts = []
+
+    def finish(key, fresh):
+        # only the records read now: the mirror check reads a part in the
+        # configuration its document shows at the moment
+        print_mirror_report(apply_mirror_mass_inheritance(
+            sw.app, [], {key: (fresh, *subgraphs[key][1:])}))
+        counts.append(export_subgraph_meshes(
+            sw.app, {key: subgraphs[key]}, meshes_dir, by_path=by_path, used=mesh_prefixes,
+            settled=frozenset(by_path)))
+
+    extract_other_configurations(others, subgraphs, configurations, finish,
+                                 sw=sw, comps=comps, **read)
+    return sum(counts)
+
+
 def _extract_part_into(sw, part_path, pkg_dir, meshes_dir, robot_name, _say):
     """Extraction body for a single ``.SLDPRT``: one link, no joints.
 
@@ -353,10 +399,14 @@ def _capture_assembly(sw, assembly_path, pkg_dir, meshes_dir, robot_name,
     _say("reading sub-assembly internals ...")
     subassembly_coordinate_systems = {}
     subassembly_limit_joints = {}
+    subassembly_configurations = {}
+    other_configurations = []
     subgraphs = extract_subgraphs(
         doc, comps, sw=sw, progress=_part,
         coordinate_systems_out=subassembly_coordinate_systems,
         limit_joints_out=subassembly_limit_joints,
+        configurations_out=subassembly_configurations,
+        others_out=other_configurations,
         part_coordinate_systems_out=frames_out,
         part_frames_scanned=part_frames_scanned)
 
@@ -380,6 +430,7 @@ def _capture_assembly(sw, assembly_path, pkg_dir, meshes_dir, robot_name,
     deep_worlds, hidden = capture_deep_worlds(doc, solving_out=deep_solving)
 
     by_path = {}
+    mesh_prefixes = set()
     n = export_meshes(
         sw.app, doc, comps, meshes_dir,
         progress=lambda i, total, name: _say(
@@ -388,7 +439,7 @@ def _capture_assembly(sw, assembly_path, pkg_dir, meshes_dir, robot_name,
     if subgraphs:
         _say("exporting sub-assembly internal meshes ...")
         n += export_subgraph_meshes(sw.app, subgraphs, meshes_dir,
-                                    by_path=by_path)
+                                    by_path=by_path, used=mesh_prefixes)
     ensure_alive(sw, "mesh export")
     _say("exporting full assembly mesh ...")
     whole_rel = None
@@ -413,6 +464,18 @@ def _capture_assembly(sw, assembly_path, pkg_dir, meshes_dir, robot_name,
     except Exception as e:
         raise_if_dead(e, "the full-assembly mesh export", assembly_path)
         print(f"      assembly 3dxml raised {e!r}")
+
+    if other_configurations:
+        _say("reading sub-assemblies in their other configurations ...")
+        n += read_other_configurations(
+            sw, other_configurations, comps, subgraphs,
+            subassembly_configurations, meshes_dir, by_path, mesh_prefixes,
+            progress=_part,
+            coordinate_systems_out=subassembly_coordinate_systems,
+            limit_joints_out=subassembly_limit_joints,
+            part_coordinate_systems_out=frames_out,
+            part_frames_scanned=part_frames_scanned)
+        ensure_alive(sw, "reading the other configurations")
 
     # Read every mesh back and compare it with what the file says it holds.
     # An export that hands geometry to a loader and never checks it can be
@@ -442,6 +505,8 @@ def _capture_assembly(sw, assembly_path, pkg_dir, meshes_dir, robot_name,
                            subassembly_coordinate_systems=
                            subassembly_coordinate_systems,
                            subassembly_limit_joints=subassembly_limit_joints,
+                           subassembly_configurations=
+                           subassembly_configurations,
                            part_coordinate_systems=part_coordinate_systems,
                            configuration=used_cfg, configurations=cfgs)
     graph.sw2urdf_pid_names = sw2urdf_pid_names
@@ -683,12 +748,26 @@ def refresh_frames(target, out_dir=None, robot_name=None, visible=False,
                 doc, graph.sw2urdf_config_xml)
             if graph.subassemblies:
                 live = _live_subassembly_docs(doc)
-                for path, sub in graph.subassemblies.items():
+                several = {split_subgraph_key(key)[0]
+                           for key in graph.subassemblies
+                           if split_subgraph_key(key)[1]}
+                for key, sub in graph.subassemblies.items():
+                    path = split_subgraph_key(key)[0]
                     md = live.get(_file_key(path))
                     if md is None:
                         print(f"      WARN: {os.path.basename(path)} is not "
                               f"loaded in this session; keeping its cached "
                               f"coordinate systems")
+                        continue
+                    # not switched to it: returning a document to a
+                    # configuration can ruin its geometry, and an attached
+                    # session's documents are the user's
+                    if (path in several
+                            and active_config(md) != sub.configuration):
+                        print(f"      WARN: {os.path.basename(path)} does not "
+                              f"show its configuration {sub.configuration!r}; "
+                              f"keeping that one's cached coordinate systems "
+                              f"(extract again to read them)")
                         continue
                     sub.coordinate_systems = extract_coordinate_systems(
                         md, owners=True)
