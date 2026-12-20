@@ -10817,6 +10817,11 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
                 if cs.name == c.name:
                     c.mesh_file = cs.mesh_file
                     break
+    if meshes_dir:
+        from .posed_mesh import pose_whole_instances
+
+        pose_whole_instances(comps, policy.tree, MassModel(policy.tree),
+                             meshes_dir)
     n_ports = ", ".join(p.name for p in ports)
     if ports:
         print(f"      output ports: {n_ports}")

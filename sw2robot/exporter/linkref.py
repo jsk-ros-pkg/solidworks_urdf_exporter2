@@ -35,6 +35,8 @@ import os
 import posixpath
 from dataclasses import dataclass, field
 
+from .posed_mesh import file_mesh_stem
+
 MATCH_KINDS = ("key", "sw_name", "alias", "output", "mesh", "ambiguous",
                "none")
 
@@ -81,6 +83,10 @@ class LinkEntry:
 def _mesh_base(filename):
     """The base name of a mesh reference, without directory or extension.
 
+    A sub-assembly's mesh redrawn with its parts posed
+    (:mod:`~.posed_mesh`) goes by the name of the mesh it stands in for, so
+    a config entry naming that mesh keeps its link.
+
     Parameters
     ----------
     filename : str
@@ -90,7 +96,7 @@ def _mesh_base(filename):
     str
     """
     rel = str(filename).replace("\\", "/")
-    return posixpath.splitext(posixpath.basename(rel))[0]
+    return file_mesh_stem(posixpath.splitext(posixpath.basename(rel))[0])
 
 
 def link_key(link):
