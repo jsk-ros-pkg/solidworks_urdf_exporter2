@@ -113,3 +113,17 @@ def test_a_twin_on_another_line_still_decides_alone():
     rec = info[("servo-1/flange-1", "servo-1/case-1")]
     np.testing.assert_allclose(np.asarray(rec["axis"][1], float), [0, 0, -1],
                                atol=1e-12)
+
+
+def test_a_sliding_twin_does_not_make_a_turning_bearing_slide():
+    # the bearing's own mates made it a hinge; a twin that slides is the same
+    # part in another role, so the bearing stays fixed
+    comps = [_unit("servo-1/flange-1"), _unit("arm-1/flange-1"),
+             _unit("servo-1/case-1", "case.SLDPRT"),
+             _unit("plate-1", "plate.SLDPRT")]
+    info = _info([("arm-1/flange-1", 1.0)])
+    info[("servo-1/flange-1", "servo-1/case-1")]["own_type"] = "revolute"
+    info[("arm-1/flange-1", "plate-1")]["type"] = "prismatic"
+    _mirror_axis_fallback(comps, info, inherit_type=True)
+    rec = info[("servo-1/flange-1", "servo-1/case-1")]
+    assert rec["type"] == "fixed" and rec["axis"] is None
