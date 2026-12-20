@@ -3449,6 +3449,7 @@ def _lock_probe_rigid_bodies(cons):
         part in ``cons``.
     """
     body = {i: i for ia, ib, _ in cons for i in (ia, ib)}
+    loose = {}                          # pair -> how many forms did not hold it
     while True:
         between = {}
         for ia, ib, form in cons:
@@ -3457,7 +3458,8 @@ def _lock_probe_rigid_bodies(cons):
                 between.setdefault((min(a, b), max(a, b)), []).append(form)
         joined = {}
         for (a, b), forms in sorted(between.items()):
-            if len(forms) < 6 or a in joined or b in joined:
+            if len(forms) < 6 or a in joined or b in joined \
+                    or loose.get((a, b)) == len(forms):
                 continue
             pts = np.array([f[2] for f in forms if f[0] == "t"])
             if len(pts) < 3:
@@ -3472,6 +3474,8 @@ def _lock_probe_rigid_bodies(cons):
             held = np.linalg.svd(np.array(rows), compute_uv=False)
             if held[-1] > _LOCK_PROBE_HOLDS:
                 joined[a] = joined[b] = a
+            else:
+                loose[(a, b)] = len(forms)
         if not joined:
             return body
         body = {i: joined.get(b, b) for i, b in body.items()}
@@ -3705,7 +3709,7 @@ _SPIN_AXIS_OFFSET_TOL = 1e-4
 
 
 def _weld_idle_spinners(edge, adjacency, idx, A, N, cons, row_keys, welded,
-                        rigid):
+                        rigid, fasteners=frozenset()):
     """Fix the hinges of a part that only spins between parts held together.
 
     A round standoff meets the frame and the plate by a pin-like pair each,
@@ -3752,19 +3756,24 @@ def _weld_idle_spinners(edge, adjacency, idx, A, N, cons, row_keys, welded,
         Parts the build welds as fasteners on every pair.
     rigid : set of frozenset
         Edges the global solve holds rigid; the fixed hinges are added.
+    fasteners : set of str
+        The same parts as ``welded``, by name: one may share the number of
+        the part it is welded to, or be outside this system.
 
     Returns
     -------
     int
         The number of parts whose hinges were fixed.
     """
+    if len(set(idx.values())) < 3:
+        return 0                         # nothing to spin between
     near = {}
     for key in edge:
         a, b = tuple(key)
         near.setdefault(a, []).append(b)
         near.setdefault(b, []).append(a)
     # parts joined by edges that are not movable
-    root = {n: n for n in idx}
+    root = {n: n for n in near}
 
     def find(n):
         while root[n] != n:
@@ -3781,13 +3790,17 @@ def _weld_idle_spinners(edge, adjacency, idx, A, N, cons, row_keys, welded,
 
     spinners = {}                     # part -> the parts it joins
     pairs = {}                        # (part, i, j) -> pair of part indices
-    for x in sorted(near):
-        if idx[x] in welded:
+    for x in sorted(idx):
+        if idx[x] in welded or x in fasteners:
             continue
         held, line = [], None
-        for y in near[x]:
+        for y in near.get(x, ()):
             key = frozenset((x, y))
             jt, ax, _note = edge[key]
+            if jt == "fixed" and y in fasteners:
+                continue
+            if y not in idx:
+                break                    # it joins another system as well
             if jt == "fixed" and idx[y] in welded:
                 continue
             rec = adjacency.get(key, {})
@@ -3848,7 +3861,7 @@ def _weld_idle_spinners(edge, adjacency, idx, A, N, cons, row_keys, welded,
             keep.append(i)
         if not keep:
             continue
-        _, s, vt = np.linalg.svd(A[keep], full_matrices=True)
+        _, s, vt = _svd_rows(A[keep])
         tol = max(s[0] * 1e-8, 1e-12) if len(s) else 1e-12
         n_red = vt[int((s > tol).sum()):].T
         sub = {k: v for k, v in pairs.items() if k[0] in members
@@ -4046,8 +4059,7 @@ def _slide_turn_blocked_hinges(edge, adjacency, idx, A, N, cons, row_keys,
         return 0, 0
     # the same motions with the left-out mates counted
     if held_out:
-        _, s, vt = np.linalg.svd(np.vstack([A] + [r for r, _ in held_out]),
-                                 full_matrices=True)
+        _, s, vt = _svd_rows(np.vstack([A] + [r for r, _ in held_out]))
         tol = max(s[0] * 1e-8, 1e-12)
         n_all = vt[int((s > tol).sum()):].T
     else:
@@ -4092,6 +4104,281 @@ def _slide_turn_blocked_hinges(edge, adjacency, idx, A, N, cons, row_keys,
     return n_slide, n_fixed
 
 
+# The global solve factors a matrix of six columns a body: the most bodies it
+# takes on, to keep builds bounded.
+_GLOBAL_SOLVE_MAX_BODIES = 400
+
+
+def _svd_rows(A):
+    """Singular values and ALL right singular vectors of ``A``.
+
+    Parameters
+    ----------
+    A : numpy.ndarray
+        ``(m, n)`` matrix.
+
+    Returns
+    -------
+    tuple
+        As :func:`numpy.linalg.svd`, ``vt`` always ``(n, n)``.  A matrix with
+        more rows than columns is not given its ``(m, m)`` left vectors,
+        which nothing reads and which a large assembly cannot hold.
+    """
+    if not len(A):
+        return None, np.zeros(0), np.eye(A.shape[1])
+    return np.linalg.svd(A, full_matrices=A.shape[0] < A.shape[1])
+
+
+def _global_solve_bodies(idx, forms):
+    """Number the parts of a large assembly by the body they belong to.
+
+    Parts whose own mates hold them together cannot move against each other,
+    so the global solve loses no motion by giving them one set of columns.  A
+    screw is not one with the part it is welded to: it may spin in its hole,
+    and the solve must see that it holds no turn.
+
+    Parameters
+    ----------
+    idx : dict
+        Part name -> its own number.
+    forms : dict
+        Edge -> ``(row, finite form)`` of each mate in the global system.
+
+    Returns
+    -------
+    dict
+        Part name -> the number of its body.
+    """
+    cons = []
+    for key, own in forms.items():
+        a, b = tuple(key)
+        cons += [(idx[a], idx[b], form) for _, form in own]
+    body = _lock_probe_rigid_bodies(cons)
+    return {n: body.get(i, i) for n, i in idx.items()}
+
+
+def _blocks(pairs):
+    """Split a graph where a single node holds two sides together.
+
+    Parameters
+    ----------
+    pairs : iterable of tuple
+        ``(a, b)`` edges between sortable nodes, ``a != b``.
+
+    Returns
+    -------
+    list of list
+        The nodes of each biconnected component, sorted; two components share
+        at most one node, and the ends of every edge share one component.
+    """
+    near = {}
+    for a, b in pairs:
+        near.setdefault(a, set()).add(b)
+        near.setdefault(b, set()).add(a)
+    order, low, out = {}, {}, []
+    for start in sorted(near):
+        if start in order:
+            continue
+        order[start] = low[start] = len(order)
+        path, passed = [(start, None, iter(sorted(near[start])))], [start]
+        while path:
+            node, parent, rest = path[-1]
+            for nb in rest:
+                if nb == parent:
+                    continue
+                if nb in order:
+                    low[node] = min(low[node], order[nb])
+                    continue
+                order[nb] = low[nb] = len(order)
+                passed.append(nb)
+                path.append((nb, node, iter(sorted(near[nb]))))
+                break
+            else:
+                path.pop()
+                if parent is None:
+                    continue
+                low[parent] = min(low[parent], low[node])
+                if low[node] >= order[parent]:
+                    cut = passed.index(node)
+                    out.append(sorted([parent, *passed[cut:]]))
+                    del passed[cut:]
+    return out
+
+
+def _globally_locked(note):
+    """The joint of a pair that moves by its own mates but not in the assembly."""
+    return ("fixed", None,
+            (note or "geo:") + "; globally locked (pairwise "
+            "free, but no assembly-wide motion moves this "
+            "pair -- matches the SolidWorks drag solve)")
+
+
+def _global_solve_systems(body, adjacency, edge):
+    """Cut a large assembly into systems that can be solved one by one.
+
+    Two sides that meet in a single body put no condition on each other, so
+    the motions of each side are those it has alone.
+
+    Parameters
+    ----------
+    body : dict
+        Part name -> the number of its body.
+    adjacency : dict
+        ``frozenset((a, b)) -> mate record``.
+    edge : dict
+        ``frozenset((a, b)) -> (joint_type, axis, note)``.
+
+    Returns
+    -------
+    tuple of list
+        ``(part name -> number, edges)`` of the systems to solve, and
+        ``(number of parts, number of bodies, edges)`` of those with too many
+        bodies.
+    """
+    between = {}
+    for key in edge:
+        a, b = (body[n] for n in key)
+        rec = adjacency.get(key, {})
+        if a != b and not (rec.get("limit_joint") or rec.get("reference_axis")):
+            between.setdefault((min(a, b), max(a, b)), []).append(key)
+    members = {}
+    for n in sorted(body):
+        members.setdefault(body[n], []).append(n)
+    inside = {}                              # body -> the systems it is in
+    blocks = _blocks(between)
+    for i, block in enumerate(blocks):
+        for b in block:
+            inside.setdefault(b, set()).add(i)
+    keys_of = [[] for _ in blocks]
+    for (a, b), keys in between.items():
+        keys_of[min(inside[a] & inside[b])].extend(keys)
+    systems, skipped = [], []
+    for block, keys in zip(blocks, keys_of):
+        part = {n: i for i, b in enumerate(block) for n in members[b]}
+        if len(block) > _GLOBAL_SOLVE_MAX_BODIES:
+            skipped.append((len(part), len(block), keys))
+        else:
+            systems.append((part, keys))
+    return systems, skipped
+
+
+def _solve_globally(idx, keys, forms, out_forms, welded, adjacency, edge,
+                    rigid, count):
+    """Judge the edges of one system by the motions it has as a whole.
+
+    Parameters
+    ----------
+    idx : dict
+        Part name -> the number of its body in this system.
+    keys : list of frozenset
+        The edges to judge.
+    forms, out_forms : dict
+        Edge -> ``(row, finite form)`` of each of its mates: the mates of the
+        assembly, and those left out of the solve.
+    welded : set of str
+        Parts the build welds as fasteners on every pair.
+    adjacency : dict
+        ``frozenset((a, b)) -> mate record``.
+    edge : dict
+        ``frozenset((a, b)) -> (joint_type, axis, note)``; updated in place.
+    rigid : set of frozenset
+        The edges that cannot move; added to.
+    count : dict
+        How many edges each rule changed; added to.
+    """
+    n_body = len(set(idx.values()))
+    fasteners = welded
+    loose = {idx[n] for n in idx if n not in welded}
+    welded = {n for n in welded if n in idx and idx[n] not in loose}
+
+    def system(group):
+        """The rows of the whole system, and their finite forms."""
+        for key in keys:
+            a, b = tuple(key)
+            for r6, form in group.get(key, ()):
+                row = np.zeros(6 * n_body)
+                row[6 * idx[a]:6 * idx[a] + 6] = -r6
+                row[6 * idx[b]:6 * idx[b] + 6] = r6
+                yield key, row, (idx[a], idx[b], form)
+    solved = list(system(forms))
+    held_out = [(row, con) for _, row, con in system(out_forms)]
+    row_keys = [key for key, _, _ in solved]
+    cons = [con for _, _, con in solved]     # finite forms of the rows
+    A = np.asarray([row for _, row, _ in solved]).reshape(-1, 6 * n_body)
+    _, s, vt = _svd_rows(A)
+    tol = max(s[0] * 1e-8, 1e-12) if len(s) else 1e-12
+    rank = int((s > tol).sum())
+    N = vt[rank:].T                          # (6n) x k, includes 6 rigid modes
+    candidates = {}
+    for key in keys:
+        a, b = tuple(key)
+        arec = adjacency.get(key, {})
+        if arec.get("limit_joint") or arec.get("reference_axis"):
+            continue                # authoritative: a limit mate or an
+                                    # author-drawn reference axis
+        rel = N[6 * idx[b]:6 * idx[b] + 6, :] - N[6 * idx[a]:6 * idx[a] + 6, :]
+        if np.linalg.norm(rel) < 1e-6:
+            if edge[key][0] in _MOVABLE_TYPES:
+                candidates[key] = (idx[a], idx[b])
+            else:
+                rigid.add(key)
+    # The nullspace above is first order: a pair at a stationary pose of a
+    # closed loop has no first-order motion either, yet moves on both sides
+    # of it.  Only a pair that a finite step of the assembly leaves still is
+    # locked.
+    judged = {i for pair in candidates.values() for i in pair}
+    welded_idx = {idx[n] for n in welded if n in idx} - judged
+    verdict = _lock_moves_beyond_first_order(
+        n_body, cons, candidates, welded_idx) if candidates else {}
+    for key in candidates:
+        moves, why = verdict[key]
+        if moves:
+            count["stationary"] += 1
+            continue
+        if moves is None:
+            print(f"      global solve: cannot tell whether "
+                  f"{' -- '.join(sorted(key))} is locked or only stops at "
+                  f"the saved pose ({why}); treating it as locked")
+        rigid.add(key)
+        edge[key] = _globally_locked(edge[key][2])
+        count["demoted"] += 1
+    spun = _weld_idle_spinners(edge, adjacency, idx, A, N, cons, row_keys,
+                               {idx[n] for n in welded if n in idx}, rigid,
+                               fasteners)
+    count["spun"] += spun
+    slides, stilled = _slide_turn_blocked_hinges(
+        edge, adjacency, idx, A, N, cons, row_keys, held_out,
+        {idx[n] for n in welded if n in idx}, rigid)
+    count["slides"] += slides
+    count["stilled"] += stilled
+    # The reverse of demotion: classify_edge_geo welds a lone concentric-axis
+    # slide to fixed because, edge-on-its-own, it cannot tell a linear guide
+    # from a bolt's unmodelled face contact.  The assembly-wide solve CAN -- if
+    # the pair still slides freely along that axis with EVERY mate accounted
+    # for, it is a real prismatic (the Z gantry rides its rails), so promote it
+    # back.  Tagged fasteners never reach here (their edge is already "fastener
+    # welded fixed", a different note), so this won't resurrect the bolt forest.
+    for key in keys:
+        jt, _ax, note = edge[key]
+        if jt != "fixed" or not note or "only axial slide" not in note:
+            continue
+        if key in rigid:
+            continue                          # global solve says it's locked
+        a, b = tuple(key)
+        if a not in idx or b not in idx:
+            continue
+        cax = mate_relation(adjacency.get(key, {})).concentric_axis
+        if cax is None:
+            continue
+        rel = N[6 * idx[b]:6 * idx[b] + 6, :] - N[6 * idx[a]:6 * idx[a] + 6, :]
+        if not _axis_translation_is_free(rel, cax[1]):
+            continue
+        edge[key] = ("prismatic", cax,
+                     "geo: concentric slide the global solve proves FREE "
+                     "(linear guide, not a fastener) -> prismatic")
+        count["promoted"] += 1
+
+
 def _demote_globally_locked(comps, adjacency, edge):
     """Replicate SolidWorks' GLOBAL drag solve.
 
@@ -4103,7 +4390,7 @@ def _demote_globally_locked(comps, adjacency, edge):
     keep a movable edge only if the system's nullspace contains a motion in
     which that pair actually moves relative to each other."""
     names = sorted({n for key in edge for n in key})
-    if not names or len(names) > 400:        # keep builds bounded
+    if not names:
         return
     idx = {n: i for i, n in enumerate(names)}
     path_of = {c.name: c.part_path for c in comps}
@@ -4115,13 +4402,11 @@ def _demote_globally_locked(comps, adjacency, edge):
         if not mate_relation(rec).welded_fastener:
             held |= key
     welded = mated - held
-    rows = []
-    cons = []                                # finite forms of the rows
-    row_keys = []                            # the edge of each row
-    # (row, finite form) of the edges left out below as clocking mates or
+    forms = {}                    # edge -> (its row of 6, finite form)
+    # the same of the edges left out below as clocking mates or
     # resting contacts: SolidWorks counts them, so they still judge a slide
     # the rest of the assembly leaves a hinge (_slide_turn_blocked_hinges)
-    held_out = []
+    out_forms = {}
     for key, rec in adjacency.items():
         a, b = tuple(key)
         if a not in idx or b not in idx:
@@ -4166,111 +4451,60 @@ def _demote_globally_locked(comps, adjacency, edge):
         axes, flags = [], set()
         for m in recs:
             for r6, form in _mate_constraints(m, axes, flags):
-                row = np.zeros(6 * len(names))
-                row[6 * idx[a]:6 * idx[a] + 6] = -r6
-                row[6 * idx[b]:6 * idx[b] + 6] = r6
-                if left_out:
-                    held_out.append((row, (idx[a], idx[b], form)))
-                    continue
-                rows.append(row)
-                cons.append((idx[a], idx[b], form))
-                row_keys.append(key)
-    if not rows:
+                (out_forms if left_out else forms).setdefault(
+                    key, []).append((r6, form))
+    if not forms:
         return
-    A = np.asarray(rows)
-    _, s, vt = np.linalg.svd(A, full_matrices=True)
-    tol = max(s[0] * 1e-8, 1e-12) if len(s) else 1e-12
-    rank = int((s > tol).sum())
-    N = vt[rank:].T                          # (6n) x k, includes 6 rigid modes
-    demoted = 0
+    # (part -> number, edges to judge) of each system solved by itself
+    systems = [(idx, list(edge))]
     rigid = set()
-    candidates = {}
-    for key in list(edge.keys()):
-        a, b = tuple(key)
-        arec = adjacency.get(key, {})
-        if arec.get("limit_joint") or arec.get("reference_axis"):
-            continue                # authoritative: a limit mate or an
-                                    # author-drawn reference axis
-        rel = N[6 * idx[b]:6 * idx[b] + 6, :] - N[6 * idx[a]:6 * idx[a] + 6, :]
-        if np.linalg.norm(rel) < 1e-6:
+    demoted = 0
+    if len(names) > _GLOBAL_SOLVE_MAX_BODIES:
+        body = _global_solve_bodies(idx, forms)
+        for key in edge:
+            a, b = tuple(key)
+            arec = adjacency.get(key, {})
+            if body[a] != body[b] or arec.get("limit_joint") \
+                    or arec.get("reference_axis"):
+                continue
+            rigid.add(key)
             if edge[key][0] in _MOVABLE_TYPES:
-                candidates[key] = (idx[a], idx[b])
-            else:
-                rigid.add(key)
-    # The nullspace above is first order: a pair at a stationary pose of a
-    # closed loop has no first-order motion either, yet moves on both sides
-    # of it.  Only a pair that a finite step of the assembly leaves still is
-    # locked.
-    judged = {i for pair in candidates.values() for i in pair}
-    welded_idx = {idx[n] for n in welded if n in idx} - judged
-    verdict = _lock_moves_beyond_first_order(
-        len(names), cons, candidates, welded_idx) if candidates else {}
-    stationary = 0
-    for key in candidates:
-        moves, why = verdict[key]
-        if moves:
-            stationary += 1
-            continue
-        if moves is None:
-            print(f"      global solve: cannot tell whether "
-                  f"{' -- '.join(sorted(key))} is locked or only stops at "
-                  f"the saved pose ({why}); treating it as locked")
-        rigid.add(key)
-        jt, ax, note = edge[key]
-        edge[key] = ("fixed", None,
-                     (note or "geo:") + "; globally locked (pairwise "
-                     "free, but no assembly-wide motion moves this "
-                     "pair -- matches the SolidWorks drag solve)")
-        demoted += 1
-    spun = _weld_idle_spinners(edge, adjacency, idx, A, N, cons, row_keys,
-                               {idx[n] for n in welded if n in idx}, rigid)
-    if spun:
-        print(f"      global solve: {spun} part(s) only spin about their own "
-              f"axis between parts the assembly holds together -> fixed")
-    slides, stilled = _slide_turn_blocked_hinges(
-        edge, adjacency, idx, A, N, cons, row_keys, held_out,
-        {idx[n] for n in welded if n in idx}, rigid)
-    if slides:
-        print(f"      global solve: {slides} hinge(s) cannot turn in the "
-              f"assembly, only slide along their axis -> prismatic")
-    if stilled:
-        print(f"      global solve: {stilled} hinge(s) can neither turn nor "
-              f"slide once the mates the solve leaves out are counted "
+                edge[key] = _globally_locked(edge[key][2])
+                demoted += 1
+        systems, skipped = _global_solve_systems(body, adjacency, edge)
+        for parts, n_body, keys in skipped:
+            # nothing is proven here: what the pair's own mates say stands
+            rigid.update(k for k in keys if edge[k][0] not in _MOVABLE_TYPES
+                         and not _edge_is_weak(
+                             edge[k], adjacency.get(k, {}).get("types")))
+            print(f"      WARNING: global solve skipped for {parts} parts: "
+                  f"they make {n_body} bodies in one loop, more than the "
+                  f"{_GLOBAL_SOLVE_MAX_BODIES} it solves; a joint the rest "
+                  f"of the assembly locks may stay movable")
+    count = {"demoted": demoted, "stationary": 0, "spun": 0, "slides": 0,
+             "stilled": 0, "promoted": 0}
+    for part, keys in systems:
+        _solve_globally(part, keys, forms, out_forms, welded, adjacency, edge,
+                        rigid, count)
+    if count["spun"]:
+        print(f"      global solve: {count['spun']} part(s) only spin about "
+              f"their own axis between parts the assembly holds together "
               f"-> fixed")
-    if demoted:
-        print(f"      global solve: {demoted} pairwise-movable edge(s) "
-              f"are locked by the rest of the assembly")
-    if stationary:
-        print(f"      global solve: {stationary} pairwise-movable edge(s) "
-              f"only stop at the saved pose and move on either side of it "
-              f"-> kept movable")
-    # The reverse of demotion: classify_edge_geo welds a lone concentric-axis
-    # slide to fixed because, edge-on-its-own, it cannot tell a linear guide
-    # from a bolt's unmodelled face contact.  The assembly-wide solve CAN -- if
-    # the pair still slides freely along that axis with EVERY mate accounted
-    # for, it is a real prismatic (the Z gantry rides its rails), so promote it
-    # back.  Tagged fasteners never reach here (their edge is already "fastener
-    # welded fixed", a different note), so this won't resurrect the bolt forest.
-    promoted = 0
-    for key in list(edge.keys()):
-        jt, _ax, note = edge[key]
-        if jt != "fixed" or not note or "only axial slide" not in note:
-            continue
-        if key in rigid:
-            continue                          # global solve says it's locked
-        a, b = tuple(key)
-        if a not in idx or b not in idx:
-            continue
-        cax = mate_relation(adjacency.get(key, {})).concentric_axis
-        if cax is None:
-            continue
-        rel = N[6 * idx[b]:6 * idx[b] + 6, :] - N[6 * idx[a]:6 * idx[a] + 6, :]
-        if not _axis_translation_is_free(rel, cax[1]):
-            continue
-        edge[key] = ("prismatic", cax,
-                     "geo: concentric slide the global solve proves FREE "
-                     "(linear guide, not a fastener) -> prismatic")
-        promoted += 1
+    if count["slides"]:
+        print(f"      global solve: {count['slides']} hinge(s) cannot turn in "
+              f"the assembly, only slide along their axis -> prismatic")
+    if count["stilled"]:
+        print(f"      global solve: {count['stilled']} hinge(s) can neither "
+              f"turn nor slide once the mates the solve leaves out are "
+              f"counted -> fixed")
+    if count["demoted"]:
+        print(f"      global solve: {count['demoted']} pairwise-movable "
+              f"edge(s) are locked by the rest of the assembly")
+    if count["stationary"]:
+        print(f"      global solve: {count['stationary']} pairwise-movable "
+              f"edge(s) only stop at the saved pose and move on either side "
+              f"of it -> kept movable")
+    promoted = count["promoted"]
     if promoted:
         print(f"      global solve: {promoted} concentric slide(s) are FREE in "
               f"the assembly -> prismatic (linear guide, not a fastener)")
