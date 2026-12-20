@@ -526,8 +526,59 @@ def _mirror_loop_closures(closures, names, joint_ids, M, base_link):
                 independent=with_twins(closures.get("independent") or ()))
 
 
+def _mirror_frames(ports, names, anchors, mirrored_anchors, M, rules, prefix):
+    """The frame links of a limb, reflected onto its copy.
+
+    The copy of a frame sits at the reflected point with its x and z axes
+    reflected; y is the one turned around to keep it right-handed.  +Z is
+    the direction a frame points in (a camera's view, a tool's approach), so
+    it has to come out as the mirror image whichever plane is used.
+
+    Parameters
+    ----------
+    ports : list of Port
+        The frames that may be copied; those on other links are left out.
+    names : dict
+        ``{source link: generated link}`` for the limb's links.
+    anchors, mirrored_anchors : dict
+        ``{source link: 4x4}`` of the source links and of their copies, in
+        the root link's frame.
+    M : numpy.ndarray
+        The 4x4 reflection in the root link's frame.
+    rules, prefix
+        The spec's renaming, see :func:`_rename`.
+
+    Returns
+    -------
+    list of Port
+    """
+    from dataclasses import replace
+
+    flip_y = _reflection(PLANES["xz"])
+    out = []
+    for port in ports:
+        link = port.parent_link
+        if link not in names:
+            continue
+        pose = M @ anchors[link] @ origin_matrix(port.xyz, port.rpy) @ flip_y
+        xyz, rpy = matrix_to_xyz_rpy(
+            np.linalg.inv(mirrored_anchors[link]) @ pose)
+        name = _rename(port.name, rules, prefix)
+        joint_name = _rename(port.joint_name, rules, prefix) \
+            if port.joint_name else ""
+        out.append(replace(
+            port, parent_link=names[link], xyz=list(xyz), rpy=list(rpy),
+            name=name if name != port.name else f"{name}__mirrored",
+            joint_name=joint_name if joint_name != port.joint_name
+            or not joint_name else f"{joint_name}__mirrored",
+            # another frame than the source's, as its component is
+            cad_frame=(f"{port.cad_frame[0]}__mirrored", port.cad_frame[1])
+            if port.cad_frame else ()))
+    return out
+
+
 def mirror_limbs(model, specs, meshes_dir=None, link_overrides=None,
-                 frame=None, joint_names=None):
+                 frame=None, joint_names=None, config_ports=0):
     """Add a mirrored copy of each limb named in ``specs`` to ``model``.
 
     ``specs`` is the ``mirror_limbs:`` block of joints.yaml::
@@ -570,6 +621,12 @@ def mirror_limbs(model, specs, meshes_dir=None, link_overrides=None,
 
     Parts the limb lumps into one link (``model.lumped_links``) are lumped on
     the copy as well, so both sides come out with the same links.
+
+    The frame links the CAD gives the limb (named coordinate systems, an
+    SW2URDF configuration's links without parts) are copied with it.  The
+    first ``config_ports`` of ``model.ports`` are the config's own
+    ``ports:`` entries and are not: the config names every one it wants,
+    on a generated link too.
 
     ``model`` is mutated; the return value is a list of report records for
     :func:`print_limb_report`.
@@ -759,6 +816,10 @@ def mirror_limbs(model, specs, meshes_dir=None, link_overrides=None,
         model.lumped_links = [*model.lumped_links, *(
             names[ln] for ln in links
             if ln in lumped and parent_of[ln].parent in names)]
+
+        model.ports = [*model.ports, *_mirror_frames(
+            model.ports[config_ports:], names, anchors, mirrored_anchors, M,
+            rules, prefix)]
 
         reports.append({"root": limb_root, "plane": plane, "links": len(links),
                         "mass": added_mass,
