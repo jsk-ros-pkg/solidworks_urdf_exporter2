@@ -11027,7 +11027,8 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
         limb_reports = mirror_limbs(
             model, config["mirror_limbs"], meshes_dir=meshes_dir,
             link_overrides=config.get("link_names"), frame=plane_frame,
-            joint_names=config.get("joint_names"))
+            joint_names=config.get("joint_names"),
+            config_ports=len(port_positions))
         print_limb_report(limb_reports)
         not_generated = [r for r in limb_reports if r.get("skip")]
         generated = model.components[before:]
