@@ -3320,6 +3320,18 @@ _LOCK_PROBE_STILL = 1e-7
 # and the Gauss-Newton iterations allowed to reach it.
 _LOCK_PROBE_RESIDUAL = 1e-10
 _LOCK_PROBE_ITERS = 30
+# Times a careful Gauss-Newton update is halved when it does not lower the
+# residual.
+# Near a pose where the mates' Jacobian loses rank, the full update can throw
+# the parts far off; whether it does then hangs on the last bits of the
+# least-squares solution, which differ between machines.
+_LOCK_PROBE_HALVINGS = 20
+# How a step is tried, in turn, until the mates are put back together: the
+# fraction of _LOCK_PROBE_STEP, and whether each update must lower the
+# residual.  Plain Gauss-Newton first: it may pass through a larger residual
+# on its way to the mates, which a careful update would stop short of.
+_LOCK_PROBE_TRIES = ((1.0, False), (1.0, True), (0.5, True), (0.25, True),
+                     (0.125, True))
 # More first-order motions than this and the probe is not run (cost bound).
 # Welded fasteners ride their holder in the probe, so a screw spinning in its
 # hole is not one of them.
@@ -3659,25 +3671,49 @@ def _lock_probe_steps(n, cons, pairs, own_pts):
         mag = max(max(float(np.linalg.norm(d[6 * i:6 * i + 3])),
                       float(np.linalg.norm(d[6 * i + 3:6 * i + 6])) / size)
                   for i in range(m))
-        step = sign * _LOCK_PROBE_STEP * d / mag
-        rots, trans = list(eye), list(zero)
-        _lock_probe_apply(rots, trans, step)
-        solved = False
-        for _ in range(_LOCK_PROBE_ITERS):
+        # a step the mates cannot be put back from (Gauss-Newton stalls
+        # short of them where the loop is near a singular pose) is taken
+        # again, smaller; what the pair moves then is scaled up as the
+        # square of the step, the order of a motion the first-order
+        # solve does not see
+        for scale, careful in _LOCK_PROBE_TRIES:
+            step = scale * sign * _LOCK_PROBE_STEP * d / mag
+            rots, trans = list(eye), list(zero)
+            _lock_probe_apply(rots, trans, step)
+            solved = False
             g, jac = _lock_probe_residual(local, rots, trans, size)
-            if float(np.max(np.abs(g))) < _LOCK_PROBE_RESIDUAL:
-                solved = True
+            for _ in range(_LOCK_PROBE_ITERS):
+                if float(np.max(np.abs(g))) < _LOCK_PROBE_RESIDUAL:
+                    solved = True
+                    break
+                if spent + factor_cost > _LOCK_PROBE_MAX_COST:
+                    over_budget = True
+                    break
+                spent += factor_cost
+                try:
+                    dx = np.linalg.lstsq(jac, -g, rcond=None)[0]
+                except np.linalg.LinAlgError as e:
+                    failed.append(str(e))
+                    break
+                if not careful:
+                    _lock_probe_apply(rots, trans, dx)
+                    g, jac = _lock_probe_residual(local, rots, trans, size)
+                    continue
+                # take the update, or the largest half of it that lowers
+                # the residual; none does only where Gauss-Newton stalls
+                before = float(g @ g)
+                for _half in range(_LOCK_PROBE_HALVINGS + 1):
+                    r2, t2 = list(rots), list(trans)
+                    _lock_probe_apply(r2, t2, dx)
+                    g2, jac2 = _lock_probe_residual(local, r2, t2, size)
+                    if float(g2 @ g2) < before:
+                        break
+                    dx = 0.5 * dx
+                else:
+                    break
+                rots, trans, g, jac = r2, t2, g2, jac2
+            if solved or over_budget or failed:
                 break
-            if spent + factor_cost > _LOCK_PROBE_MAX_COST:
-                over_budget = True
-                break
-            spent += factor_cost
-            try:
-                dx = np.linalg.lstsq(jac, -g, rcond=None)[0]
-            except np.linalg.LinAlgError as e:
-                failed.append(str(e))
-                break
-            _lock_probe_apply(rots, trans, dx)
         if over_budget:
             break
         if not solved:
@@ -3694,7 +3730,8 @@ def _lock_probe_steps(n, cons, pairs, own_pts):
             p = pair_pt[key]
             shift = float(np.linalg.norm(
                 (rots[jb] @ p + trans[jb]) - (rots[ja] @ p + trans[ja])))
-            moved[key] = max(moved[key], turn, shift / size)
+            moved[key] = max(moved[key], turn / scale ** 2,
+                             shift / size / scale ** 2)
     out = {}
     moves_at = _LOCK_PROBE_MOVES * _LOCK_PROBE_STEP ** 2
     for key in pairs:

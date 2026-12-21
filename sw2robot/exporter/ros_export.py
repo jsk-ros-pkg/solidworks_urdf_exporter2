@@ -2999,9 +2999,16 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
                 ET.SubElement(geometry, "mesh", filename=_mesh_url(name))
                 set_urdf_origin(block, np.eye(4))
                 if ctx == "visual" and fmt == "stl":
-                    rgba = _hex_to_rgba(parts[0][2])
-                    if rgba is None:
-                        rgba = _DEFAULT_VISUAL_RGBA
+                    rgbas = [_hex_to_rgba(part[2]) for part in parts]
+                    rgbas = [_DEFAULT_VISUAL_RGBA if c is None else c
+                             for c in rgbas]
+                    rgba = rgbas[0]
+                    if any(not np.array_equal(c, rgba) for c in rgbas[1:]):
+                        # one <material> per <visual>: an STL carries no colour
+                        print(f"      WARN: link {link.get('name')!r}: its parts "
+                              f"have different colours, but a combined STL "
+                              f"visual takes the first part's; use dae, obj "
+                              f"or glb to keep them")
                     stem = name.rsplit(".", 1)[0]
                     mat = ET.SubElement(block, "material", name=f"{stem}_material")
                     ET.SubElement(mat, "color", rgba=_rgba_attr(rgba))

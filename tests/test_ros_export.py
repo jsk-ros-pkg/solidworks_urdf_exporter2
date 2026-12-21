@@ -1662,6 +1662,69 @@ def test_default_package_bytes_match_combining_disabled(tmp_path, example):
     assert default == disabled
 
 
+def _make_two_part_link_pkg(tmp_path, colours, robot="tp"):
+    """A link 'base' of two placed parts (visual + collision each), coloured
+    ``colours``, beside a one-part link 'arm'."""
+    if not os.path.exists(_SAMPLE_MESH):
+        pytest.skip("sample .3dxml mesh not present")
+    (tmp_path / "meshes").mkdir()
+    (tmp_path / "urdf").mkdir()
+    shutil.copy(_SAMPLE_MESH, tmp_path / "meshes" / "part.3dxml")
+    mesh = '<geometry><mesh filename="../meshes/part.3dxml"/></geometry>'
+    parts = "".join(
+        f'<visual><origin xyz="{0.1 * i} 0 0" rpy="0 0 0"/>{mesh}'
+        f'<material name="c{i}"><color rgba="{rgba}"/></material></visual>'
+        f'<collision><origin xyz="{0.1 * i} 0 0" rpy="0 0 0"/>{mesh}</collision>'
+        for i, rgba in enumerate(colours))
+    urdf = (
+        f'<?xml version="1.0"?>\n<robot name="{robot}">\n'
+        f'  <link name="base">{parts}</link>\n'
+        '  <joint name="base__arm" type="revolute">\n'
+        '    <origin xyz="0 0 0.1" rpy="0 0 0"/><axis xyz="0 0 1"/>\n'
+        '    <limit lower="-1" upper="1" effort="1" velocity="1"/>\n'
+        '    <parent link="base"/><child link="arm"/>\n  </joint>\n'
+        f'  <link name="arm"><visual>{mesh}'
+        '<material name="c9"><color rgba="0 0 1 1"/></material></visual>'
+        f'<collision>{mesh}</collision></link>\n'
+        '</robot>\n')
+    (tmp_path / "urdf" / f"{robot}.urdf").write_text(urdf, encoding="utf-8")
+    return str(tmp_path)
+
+
+@pytest.mark.parametrize("vfmt, colours, warned", [
+    ("stl", ["1 0 0 1", "0 1 0 1"], True),
+    ("stl", ["1 0 0 1", "1 0 0 1"], False),
+    ("dae", ["1 0 0 1", "0 1 0 1"], False),
+    ("obj", ["1 0 0 1", "0 1 0 1"], False),
+    ("glb", ["1 0 0 1", "0 1 0 1"], False),
+])
+def test_combined_stl_visual_warns_once_when_part_colours_differ(
+        tmp_path, capsys, vfmt, colours, warned):
+    """A combined STL <visual> has one <material>, the first part's colour:
+    say so once for the link whose parts differ, and only for an STL visual
+    (the collision STL carries no colour)."""
+    import xml.etree.ElementTree as ET
+
+    from sw2robot.exporter.ros_export import build_ros_description
+
+    pkg_dir = _make_two_part_link_pkg(tmp_path, colours)
+    files = dict(build_ros_description(
+        pkg_dir, "tp", ctx_fmt=(("visual", vfmt), ("collision", "stl")),
+        combine_link_meshes=True))
+    out = capsys.readouterr().out
+    warnings = [line for line in out.splitlines() if "WARN" in line]
+    if warned:
+        assert len(warnings) == 1
+        assert "'base'" in warnings[0]
+        assert "dae, obj or glb" in warnings[0]
+    else:
+        assert warnings == []
+    link = ET.fromstring(
+        files["tp_description/urdf/tp_description.urdf"].decode()).find("link")
+    assert len(link.findall("visual")) == 1
+    assert len(link.findall("collision")) == 1
+
+
 def test_ros2_package_xacro_expands_with_cp950(tmp_path, monkeypatch):
     from xml.etree import ElementTree as ET
 
