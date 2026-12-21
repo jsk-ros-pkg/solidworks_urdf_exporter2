@@ -796,7 +796,7 @@ jobs:
     name: catkin build (ROS 1 Noetic)
     needs: ros-pkg-generate
     runs-on: ubuntu-latest
-    timeout-minutes: 3
+    timeout-minutes: 10   # about 1 min; the rest lets apt-install.sh try another mirror
     container: ros:noetic-ros-base
     steps:
       # checkout first: it cleans the workspace, which would delete the artifacts
@@ -840,7 +840,7 @@ jobs:
     name: colcon build (ROS 2 Humble)
     needs: ros-pkg-generate
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10   # about 1 min; the rest lets apt-install.sh try another mirror
     container: ros:humble-ros-base
     steps:
       # checkout first: it cleans the workspace, which would delete the artifacts
