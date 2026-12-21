@@ -156,6 +156,10 @@ def _gz_placement(entry, where):
 SENSOR_FRAME_ROTATION_TOLERANCE = 1e-9
 # the frame link a rotated sensor gets is named <sensor name><suffix>
 SENSOR_FRAME_SUFFIX = "_frame"
+# the <inertial> a link with none gets on a moving joint (kg, kg m^2): a
+# simulator needs some mass on a moving body (see _weigh_moving_frames)
+NEGLIGIBLE_MASS = 1e-6
+NEGLIGIBLE_INERTIA = 1e-9
 # Gazebo sensor types that report readings in a frame (their gz_frame_id)
 _FRAMED_SENSOR_TYPES = ("imu",)
 
@@ -360,6 +364,31 @@ def _fixed_parents(root):
                 joint.find("parent").get("link"),
                 urdf_origin_matrix(joint.find("origin")))
     return up
+
+
+def _weigh_moving_frames(root):
+    """Give each link with no ``<inertial>`` on a moving joint a negligible
+    one (:data:`NEGLIGIBLE_MASS`, :data:`NEGLIGIBLE_INERTIA`).
+
+    A ``frame_only:`` link (or a hidden part kept as a frame) has no
+    ``<inertial>`` by request.  On a fixed joint that is fine, but on a
+    moving one MuJoCo refuses the model (``mjMINVAL``) and Gazebo's
+    URDF-to-SDF converter drops the link and every link below it.  Returns
+    the names of the links given one."""
+    moving = {joint.find("child").get("link") for joint in root.findall("joint")
+              if joint.get("type") != "fixed"}
+    weighed = []
+    for link in root.findall("link"):
+        if link.get("name") not in moving or link.find("inertial") is not None:
+            continue
+        inertial = ET.SubElement(link, "inertial")
+        ET.SubElement(inertial, "origin", xyz="0 0 0", rpy="0 0 0")
+        ET.SubElement(inertial, "mass", value=f"{NEGLIGIBLE_MASS:g}")
+        i = f"{NEGLIGIBLE_INERTIA:g}"
+        ET.SubElement(inertial, "inertia", ixx=i, ixy="0", ixz="0", iyy=i,
+                      iyz="0", izz=i)
+        weighed.append(link.get("name"))
+    return weighed
 
 
 def _folded_into(name, up, kept):
@@ -2563,6 +2592,11 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
         gz_placements = gz_sensor_placements(gazebo_sensors)
     else:
         _fold()
+    weighed = _weigh_moving_frames(root)
+    if weighed:
+        print(f"note: {len(weighed)} link(s) with no <inertial> on a moving "
+              f"joint given a negligible one ({NEGLIGIBLE_MASS:g} kg): "
+              f"{', '.join(weighed)}")
     if loop_closures and ros_version == 2:
         # a closure end on a folded link moves onto the link it becomes part
         # of, which the shipped relay finds in the URDF
