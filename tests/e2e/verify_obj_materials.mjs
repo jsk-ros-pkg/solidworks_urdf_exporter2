@@ -152,7 +152,8 @@ try {
     });
     return { selected, restored, recoloured, shared, reloaded: palette() };
   });
-  assert.deepEqual(edited.selected, ['0e5d80', '0e5d80']);
+  // the selection's glow: a share of its cyan highlight (SEL_GLOW in frames.js)
+  assert.deepEqual(edited.selected, ['146189', '146189']);
   assert.deepEqual(edited.restored, colours.palette);
   assert.deepEqual(edited.recoloured, ['00ff00', '00ff00']);
   assert.deepEqual(edited.shared, colours.palette);
