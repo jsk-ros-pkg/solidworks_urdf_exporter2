@@ -390,7 +390,8 @@ expLinks.forEach(a => a.addEventListener('click', async ev => {
     : `ros=${ros}&meshes=${vfmt}&colfmt=${cfmt}`
       + (robot ? `&robotname=${encodeURIComponent(robot)}` : '')
       + (meshdir ? `&meshdir=${encodeURIComponent(meshdir)}` : '')
-      + (mergeFixed ? '&mergefixed=1' : ''))
+      + (mergeFixed ? '&mergefixed=1' : '')
+      + (document.getElementById('combinelinkmeshes')?.checked ? '&combine_link_meshes=1' : ''))
     + (name ? `&name=${encodeURIComponent(name)}` : '')
     + (urdf ? `&urdf=${encodeURIComponent(urdf)}` : '')
     + (collMode !== 'copy' ? `&collision=${collMode}` : '')

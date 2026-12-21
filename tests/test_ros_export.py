@@ -1587,6 +1587,144 @@ def test_build_ros_description_cancels_during_collision_warm(tmp_path):
                               should_cancel=lambda: True)
 
 
+@pytest.mark.parametrize("fmt", ["stl", "obj", "dae", "glb"])
+@pytest.mark.parametrize("zero_origins", [False, True])
+def test_combined_link_meshes_on_fingertip(tmp_path, fmt, zero_origins):
+    from pathlib import Path
+    from xml.etree import ElementTree as ET
+
+    import numpy as np
+    import trimesh
+
+    from sw2robot.exporter.export import build
+    from sw2robot.exporter.geometry import urdf_origin_matrix
+    from sw2robot.exporter.ros_export import build_ros_description
+
+    shutil.copytree("examples/fingertip", tmp_path / "source")
+    source = tmp_path / "source"
+    robot = Path(build(str(source))).stem
+    options = {
+        "merge_fixed": True,
+        "ros_version": 2,
+        "zero_origins": zero_origins,
+        "ctx_fmt": (("visual", fmt), ("collision", "stl")),
+    }
+    baseline = dict(build_ros_description(str(source), robot, **options))
+    combined = dict(build_ros_description(
+        str(source), robot, **options, combine_link_meshes=True))
+    urdf = next(path for path in baseline if path.endswith(".urdf"))
+    before, after = [ET.fromstring(files[urdf]) for files in (baseline, combined)]
+    assert [link.get("name") for link in before.findall("link")] == [
+        link.get("name") for link in after.findall("link")]
+    assert [ET.tostring(el) for el in before.findall("link/inertial")] == [
+        ET.tostring(el) for el in after.findall("link/inertial")]
+    assert any(len(link.findall("visual")) > 1 for link in before.findall("link"))
+
+    def vertices(files, block):
+        mesh = block.find("geometry/mesh")
+        ref = mesh.get("filename").removeprefix("package://")
+        path = tmp_path / ref
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(files[ref])
+        if ref.endswith(".obj"):
+            path.with_suffix(".mtl").write_bytes(files[ref[:-4] + ".mtl"])
+        loaded = trimesh.load(path, force="mesh")
+        return trimesh.transform_points(
+            loaded.vertices, urdf_origin_matrix(block.find("origin")))
+
+    for old, new in zip(before.findall("link"), after.findall("link")):
+        for context in ("visual", "collision"):
+            parts = old.findall(context)
+            if not parts:
+                assert new.find(context) is None
+                continue
+            block, = new.findall(context)
+            np.testing.assert_allclose(urdf_origin_matrix(block.find("origin")), np.eye(4))
+            union = np.vstack([vertices(baseline, part) for part in parts])
+            actual = vertices(combined, block)
+            np.testing.assert_allclose([actual.min(0), actual.max(0)],
+                                       [union.min(0), union.max(0)], atol=1e-8)
+
+
+
+@pytest.mark.parametrize("example", ["fingertip", "hook_robot", "jefy", "quadruped"])
+def test_default_package_bytes_match_combining_disabled(tmp_path, example):
+    from pathlib import Path
+
+    from sw2robot.exporter.export import build
+    from sw2robot.exporter.ros_export import build_ros_description
+
+    source = tmp_path / example
+    shutil.copytree(Path("examples") / example, source)
+    robot = Path(build(str(source))).stem
+    default = dict(build_ros_description(str(source), robot))
+    disabled = dict(build_ros_description(str(source), robot, combine_link_meshes=False))
+    assert default == disabled
+
+
+def _make_two_part_link_pkg(tmp_path, colours, robot="tp"):
+    """A link 'base' of two placed parts (visual + collision each), coloured
+    ``colours``, beside a one-part link 'arm'."""
+    if not os.path.exists(_SAMPLE_MESH):
+        pytest.skip("sample .3dxml mesh not present")
+    (tmp_path / "meshes").mkdir()
+    (tmp_path / "urdf").mkdir()
+    shutil.copy(_SAMPLE_MESH, tmp_path / "meshes" / "part.3dxml")
+    mesh = '<geometry><mesh filename="../meshes/part.3dxml"/></geometry>'
+    parts = "".join(
+        f'<visual><origin xyz="{0.1 * i} 0 0" rpy="0 0 0"/>{mesh}'
+        f'<material name="c{i}"><color rgba="{rgba}"/></material></visual>'
+        f'<collision><origin xyz="{0.1 * i} 0 0" rpy="0 0 0"/>{mesh}</collision>'
+        for i, rgba in enumerate(colours))
+    urdf = (
+        f'<?xml version="1.0"?>\n<robot name="{robot}">\n'
+        f'  <link name="base">{parts}</link>\n'
+        '  <joint name="base__arm" type="revolute">\n'
+        '    <origin xyz="0 0 0.1" rpy="0 0 0"/><axis xyz="0 0 1"/>\n'
+        '    <limit lower="-1" upper="1" effort="1" velocity="1"/>\n'
+        '    <parent link="base"/><child link="arm"/>\n  </joint>\n'
+        f'  <link name="arm"><visual>{mesh}'
+        '<material name="c9"><color rgba="0 0 1 1"/></material></visual>'
+        f'<collision>{mesh}</collision></link>\n'
+        '</robot>\n')
+    (tmp_path / "urdf" / f"{robot}.urdf").write_text(urdf, encoding="utf-8")
+    return str(tmp_path)
+
+
+@pytest.mark.parametrize("vfmt, colours, warned", [
+    ("stl", ["1 0 0 1", "0 1 0 1"], True),
+    ("stl", ["1 0 0 1", "1 0 0 1"], False),
+    ("dae", ["1 0 0 1", "0 1 0 1"], False),
+    ("obj", ["1 0 0 1", "0 1 0 1"], False),
+    ("glb", ["1 0 0 1", "0 1 0 1"], False),
+])
+def test_combined_stl_visual_warns_once_when_part_colours_differ(
+        tmp_path, capsys, vfmt, colours, warned):
+    """A combined STL <visual> has one <material>, the first part's colour:
+    say so once for the link whose parts differ, and only for an STL visual
+    (the collision STL carries no colour)."""
+    import xml.etree.ElementTree as ET
+
+    from sw2robot.exporter.ros_export import build_ros_description
+
+    pkg_dir = _make_two_part_link_pkg(tmp_path, colours)
+    files = dict(build_ros_description(
+        pkg_dir, "tp", ctx_fmt=(("visual", vfmt), ("collision", "stl")),
+        combine_link_meshes=True))
+    out = capsys.readouterr().out
+    warnings = [line for line in out.splitlines() if "WARN" in line]
+    if warned:
+        assert len(warnings) == 1
+        assert "'base'" in warnings[0]
+        assert "dae, obj or glb" in warnings[0]
+    else:
+        assert warnings == []
+    link = ET.fromstring(
+        files["tp_description/urdf/tp_description.urdf"].decode()).find("link")
+    assert len(link.findall("visual")) == 1
+    assert len(link.findall("collision")) == 1
+
+
 def test_ros2_package_xacro_expands_with_cp950(tmp_path, monkeypatch):
     from xml.etree import ElementTree as ET
 
@@ -1889,3 +2027,94 @@ def test_shared_part_meshes_keep_every_part_in_place(tmp_path, fmt, fold):
                         d for n, d in shared.items() if n.endswith(".urdf")))
                          .findall("link") if el.get("name") == link)).decode():
                 assert np.allclose(got[link][0], verts, atol=1e-5), (context, link)
+
+
+@pytest.mark.parametrize("fold", [False, True])
+def test_combined_and_shared_part_meshes_together(tmp_path, fold):
+    # with both options every link has one visual and one collision mesh, each
+    # part on the same vertices with the same colour as in the default export;
+    # the contact-sensor collisions, left out of the combined mesh, share the
+    # repeated part's file
+    from pathlib import Path
+    from xml.etree import ElementTree as ET
+
+    import numpy as np
+    import trimesh
+
+    from sw2robot.exporter.export import build
+    from sw2robot.exporter.ros_export import build_ros_description
+    from sw2robot.exporter.state import ComponentState, DeclaredJoint, GraphState
+
+    (tmp_path / "meshes").mkdir()
+    box = trimesh.creation.box(extents=[0.1, 0.2, 0.3])
+    box.apply_translation([0.04, 0.06, 0.08])
+    box.export(tmp_path / "meshes/part.stl")
+    components = []
+    for name, angle, x, color in [("base", 0.0, 0.0, None),
+                                  ("arm", 1.0, 0.5, None),
+                                  ("hand", 2.0, 0.9, [1.0, 0.0, 0.0, 1.0])]:
+        world = trimesh.transformations.rotation_matrix(angle, [0, 0, 1])
+        world[:3, 3] = [x, 0.1, 0.2]
+        components.append(ComponentState(
+            name=name, link_name=name, world=world.ravel().tolist(),
+            mesh_file="meshes/part.stl", part_path=f"{name}.sldprt",
+            configuration="Default", color=color))
+    GraphState(robot_name="repeat", source_assembly="repeat.sldasm", base="base",
+               components=components,
+               joints=[DeclaredJoint(parent="base", child="arm", type="revolute",
+                                     axis_point=[0.5, 0.1, 0.2],
+                                     axis_dir=[0, 0, 1], lower=-1, upper=1),
+                       DeclaredJoint(parent="arm", child="hand", type="fixed")],
+               ).save(tmp_path / "graph.json")
+    urdf = Path(build(str(tmp_path)))
+    root = ET.fromstring(urdf.read_text())
+    touched = [root.find("link").get("name"), "arm"]
+    for link in root.findall("link"):
+        if link.get("name") in touched:
+            link.find("collision").set("name", f"{link.get('name')}_pad")
+    sensors = [{"name": f"{link}_touch", "type": "contact", "link": link,
+                "topic": f"touch/{link}", "collisions": [f"{link}_pad"]}
+               for link in touched]
+    kw = {"merge_fixed": fold, "ros_version": 2, "gazebo_sensors": sensors,
+          "urdf_text": ET.tostring(root, encoding="unicode")}
+    default = dict(build_ros_description(str(tmp_path), urdf.stem, **kw))
+    both = dict(build_ros_description(str(tmp_path), urdf.stem,
+                                      combine_link_meshes=True,
+                                      share_part_meshes=True, **kw))
+    out = ET.fromstring(next(d for n, d in both.items() if n.endswith(".urdf")))
+
+    def colours(files):
+        # {link: set of the RGBA colours its visual meshes show}
+        tree = ET.fromstring(next(d for n, d in files.items()
+                                  if n.endswith(".urdf")))
+        found = {}
+        for link in tree.findall("link"):
+            for mesh in link.findall("visual/geometry/mesh"):
+                ref = mesh.get("filename").rsplit("/meshes/", 1)[1]
+                data = next(d for n, d in files.items() if n.endswith("/" + ref))
+                scene = trimesh.load(io.BytesIO(data), file_type="dae",
+                                     force="scene", process=False)
+                for geo in scene.geometry.values():
+                    if geo.visual.kind == "texture":
+                        rows = [geo.visual.material.main_color]
+                    else:
+                        rows = np.unique(geo.visual.face_colors, axis=0)
+                    found.setdefault(link.get("name"), set()).update(
+                        tuple(int(c) for c in row) for row in rows)
+        return found
+
+    for link in out.findall("link"):
+        assert len(link.findall("visual")) == 1, link.get("name")
+        pads = [c for c in link.findall("collision") if c.get("name")]
+        assert len(link.findall("collision")) - len(pads) <= 1, link.get("name")
+    pads = {c.get("name"): c.find("geometry/mesh").get("filename")
+            for c in out.iter("collision") if c.get("name", "").endswith("_pad")}
+    assert len(pads) == 2 and len(set(pads.values())) == 1, pads
+    for context in ("visual", "collision"):
+        want, got = _placed_parts(default, context), _placed_parts(both, context)
+        assert want.keys() == got.keys()
+        for link, (verts, _) in want.items():
+            assert np.allclose(got[link][0], verts, atol=1e-5), (context, link)
+    assert colours(both) == colours(default)
+    if fold:
+        assert len(colours(both)["arm"]) == 2      # grey arm, red hand

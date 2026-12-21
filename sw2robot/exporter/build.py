@@ -89,7 +89,8 @@ def main():
           mujoco_armature=args.mujoco_armature,
           mujoco_self_collision=args.mujoco_self_collision,
           mujoco_backemf_damping=not args.mujoco_no_backemf_damping,
-          variant=args.variant, share_part_meshes=args.share_part_meshes)
+          variant=args.variant, combine_link_meshes=args.combine_link_meshes,
+          share_part_meshes=args.share_part_meshes)
 
 
 if __name__ == "__main__":

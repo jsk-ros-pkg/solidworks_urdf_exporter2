@@ -276,7 +276,11 @@ python -m sw2robot.exporter.build examples/quadruped \
 The editor's **Export** panel has the same as buttons (**⬇ ROS2 package**,
 **⬇ MuJoCo (MJCF)**).
 
+Use `--combine-link-meshes` with `--ros-pkg` or `--ros2`, or select **one mesh per link** in the editor. HTTP ZIP export accepts `combine_link_meshes=1`. This combines each link's visual meshes and its copied collision meshes. Primitives and contact-sensor collisions keep their own blocks. An STL visual holds one colour: a link whose parts have different colours takes the first part's colour, and the export prints a warning for it. Use `--visual-format dae`, `obj` or `glb` to keep each part's colour.
+
 Use `--share-part-meshes` with `--ros-pkg` or `--ros2` to reuse compatible repeated part meshes. Their URDF origins place each instance. The default still bakes mesh origins to zero.
+
+With both options, `--combine-link-meshes` decides the meshes: every link gets one visual mesh (and one collision mesh in copy mode), each part placed and coloured as with `--combine-link-meshes` alone. `--share-part-meshes` then only reuses files for the meshes that keep their own blocks, such as contact-sensor collisions.
 
 ### See it in RViz2
 

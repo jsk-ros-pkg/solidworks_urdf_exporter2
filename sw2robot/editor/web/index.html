@@ -578,6 +578,12 @@ colour-coded) on top of the visual meshes.">
           <input id="mergefixed" type="checkbox">
           <span data-i18n="ui.mergefixed">merge fixed links</span>
         </label>
+        <label style="display:flex;gap:4px;align-items:center;color:#8a93a3;cursor:pointer"
+               data-i18n-title="t.combinelinkmeshes"
+               title="Bake one visual mesh per link and one collision mesh in Mesh copy mode. Applies to ROS 1 and ROS 2 packages. An STL visual holds one colour: a link whose parts differ takes the first part's colour, so use dae, obj or glb to keep them.">
+          <input id="combinelinkmeshes" type="checkbox">
+          <span data-i18n="ui.combinelinkmeshes">one mesh per link</span>
+        </label>
       </div>
       <div style="display:flex;gap:6px;align-items:center;margin-bottom:4px;flex-wrap:wrap">
         <span style="color:#8a93a3;min-width:54px" data-i18n="ui.expvisfmt">visual</span>
