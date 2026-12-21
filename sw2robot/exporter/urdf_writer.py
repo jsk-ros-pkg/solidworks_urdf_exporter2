@@ -940,7 +940,8 @@ general: any single-DOF-per-loop linkage, planar or spatial.  Needs only rclpy,
 sensor_msgs, numpy and yaml -- no extra install.
 
 Config (config/loop_closures.yaml): {independent:[...], dependent:[...],
-closures:[{link_a, link_b, point:[xyz in base_link], axis:[xyz]}]}.
+closures:[{link_a, link_b, point:[xyz], axis:[xyz]}], frame}, point and axis
+in the frame of the link `frame`, the URDF's root.
 """
 import xml.etree.ElementTree as ET
 
