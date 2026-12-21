@@ -1009,7 +1009,8 @@ def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
           mujoco_kp=50.0, mujoco_armature=0.0, mujoco_self_collision=False,
           mujoco_backemf_damping=True, visual_format="dae", isaac=False,
           isaac_pkg_name=None, world_link=None, glb_up="z", variant=None,
-          collision_format="stl", combine_link_meshes=False):
+          collision_format="stl", combine_link_meshes=False,
+          share_part_meshes=False):
     """Build the URDF (and the requested packages) from ``pkg_dir``.
 
     With ``variant`` (a name under the joint config's ``variants:``), the
@@ -1073,6 +1074,7 @@ def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
         "visual_format": visual_format,
         "collision_format": collision_format,
         "combine_link_meshes": combine_link_meshes,
+        "share_part_meshes": share_part_meshes,
         "isaac": isaac,
         "isaac_pkg_name": isaac_pkg_name,
         "glb_up": glb_up,
@@ -1226,7 +1228,8 @@ def _write_packages(pkg_dir, stem, config, closures, *, ros_pkg, ros_version,
                     mujoco_actuator, mujoco_kp, mujoco_armature,
                     mujoco_self_collision, mujoco_backemf_damping,
                     visual_format, isaac, isaac_pkg_name, glb_up,
-                    mass_only=None, gazebo_sensors=None, collision_format="stl", combine_link_meshes=False):
+                    mass_only=None, gazebo_sensors=None, collision_format="stl", combine_link_meshes=False,
+                    share_part_meshes=False):
     """Write the requested ROS / Isaac Sim / MuJoCo packages for the URDF
     ``urdf/<stem>.urdf`` of ``pkg_dir``; return their directories (None for
     the ones not asked for).  ``mass_only`` / ``gazebo_sensors`` of None read
@@ -1251,7 +1254,8 @@ def _write_packages(pkg_dir, stem, config, closures, *, ros_pkg, ros_version,
             loop_closures=closures,
             ctx_fmt=(("visual", visual_format), ("collision", collision_format)),
             materials=materials, glb_up=glb_up, gazebo_sensors=gazebo_sensors,
-            mass_only=mass_only, combine_link_meshes=combine_link_meshes)
+            mass_only=mass_only, combine_link_meshes=combine_link_meshes,
+            share_part_meshes=share_part_meshes)
 
     isaac_dir = None
     if isaac:
@@ -1391,7 +1395,7 @@ def export(assembly_path, out_dir=None, robot_name=None, visible=False,
            visual_format="dae", isaac=False, isaac_pkg_name=None,
            world_link=None, glb_up="z", variant=None,
            collision_format="stl", combine_link_meshes=False,
-           all_configurations=False):
+           all_configurations=False, share_part_meshes=False):
     pkg_dir = extract(assembly_path, out_dir, robot_name, visible,
                       configuration=configuration, attach=attach,
                       scan_part_frames=scan_part_frames,
@@ -1412,7 +1416,8 @@ def export(assembly_path, out_dir=None, robot_name=None, visible=False,
                  visual_format=visual_format, collision_format=collision_format,
                  isaac=isaac,
                  isaac_pkg_name=isaac_pkg_name, world_link=world_link,
-                 glb_up=glb_up, variant=variant, combine_link_meshes=combine_link_meshes)
+                 glb_up=glb_up, variant=variant, combine_link_meshes=combine_link_meshes,
+                 share_part_meshes=share_part_meshes)
 
 
 def _exclude_list(s):
@@ -1422,6 +1427,8 @@ def _exclude_list(s):
 def _add_ros_mesh_format_args(parser):
     parser.add_argument("--combine-link-meshes", action="store_true",
                         help="write one visual mesh and one mesh-copy collision mesh per link in ROS packages")
+    parser.add_argument("--share-part-meshes", action="store_true",
+                        help="reuse repeated part meshes and retain their URDF origins in ROS packages")
     parser.add_argument("--visual-format", choices=("dae", "stl", "glb", "obj"),
                         help="<visual> mesh format of the --ros-pkg/--ros2 "
                              "package: 'dae' (default, RViz-loadable, colours) "
@@ -1663,7 +1670,8 @@ def _export_from_args(args, visual_format, collision_format):
            isaac=args.isaac,
            isaac_pkg_name=args.isaac_pkg_name, world_link=args.world_link,
            glb_up=args.glb_up, variant=args.variant,
-           combine_link_meshes=args.combine_link_meshes)
+           combine_link_meshes=args.combine_link_meshes,
+           share_part_meshes=args.share_part_meshes)
 
 
 if __name__ == "__main__":
