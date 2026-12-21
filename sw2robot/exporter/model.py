@@ -704,10 +704,22 @@ def keep_actuated_joints(joints, comps, adjacency, extra=None, keep=None,
     joints those are.  Returns the names of the joints made fixed."""
     decisions, n_motors, n_lines = _actuated_decisions(
         joints, comps, adjacency, extra=extra, keep=keep, authored=authored)
+    undriven = {n for n, (cls, _) in decisions.items() if cls in UNDRIVEN}
+    # a <mimic> follower of a joint that stays (a four-bar's other hinges,
+    # moved by the crank's motor through the linkage) is driven too
+    by_name = {j.name: j for j in joints}
+    changed = True
+    while changed:
+        changed = False
+        for n in sorted(undriven):
+            master = (by_name[n].mimic or {}).get("joint")
+            if master in by_name and master not in undriven:
+                undriven.discard(n)
+                changed = True
     fixed = []
     for j in joints:
         cls, why = decisions.get(j.name, (None, None))
-        if cls in UNDRIVEN:
+        if j.name in undriven:
             _fix_joint(j)
             fixed.append((j.name, why))
     kept = sum(j.jtype in ("revolute", "continuous", "prismatic")
@@ -11590,10 +11602,13 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
                         keep=(config or {}).get("not_actuator"),
                         authored=authored)
     if config and config.get("actuated_joints_only"):
-        keep_actuated_joints(joints, comps, adjacency,
-                             extra=config.get("actuators"),
-                             keep=config.get("not_actuator"),
-                             authored=authored)
+        made_fixed = set(keep_actuated_joints(
+            joints, comps, adjacency, extra=config.get("actuators"),
+            keep=config.get("not_actuator"), authored=authored))
+        # the relay can move no fixed joint: name none in the closures
+        for lc in closures_out:
+            for side in ("dependent", "independent"):
+                lc[side] = [n for n in lc[side] if n not in made_fixed]
 
     print(f"      joint types: {_joint_type_summary(joints)}")
 

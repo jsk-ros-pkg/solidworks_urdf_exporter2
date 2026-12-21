@@ -164,3 +164,27 @@ def test_review_tags_every_movable_joint_and_changes_nothing():
     # a review only: every joint keeps its type
     assert [j.jtype for j in joints] == [
         "revolute", "revolute", "continuous", "continuous", "revolute"]
+
+
+def test_a_mimic_follower_of_a_kept_joint_stays_movable():
+    # a servo on the base turns the crank; the rocker and coupler hinges
+    # follow it through the linkage, and a spacer spins free on a bolt
+    comps = [_comp(n) for n in ("base-1", "XL430-1", "crank-1", "rocker-1",
+                                "coupler-1", "spacer-1")]
+    adjacency = {frozenset({"XL430-1", "crank-1"}):
+                 {"types": ["CONCENTRIC"], "axis": ([0, 0, 0], [0, 0, 1])}}
+    joints = [
+        _joint("XL430_1", "crank_1", [0, 0, 0], [0, 0, 1]),
+        _joint("base_1", "rocker_1", [0.1, 0, 0], [0, 0, 1]),
+        _joint("crank_1", "coupler_1", [0, 0.05, 0], [0, 0, 1]),
+        _joint("base_1", "spacer_1", [0.3, 0, 0], [0, 0, 1]),
+    ]
+    joints[1].mimic = {"joint": "XL430_1__crank_1", "multiplier": 0.09,
+                       "offset": 0.0}
+    joints[2].mimic = {"joint": "XL430_1__crank_1", "multiplier": -1.6,
+                       "offset": 0.0}
+    fixed = keep_actuated_joints(joints, comps, adjacency)
+    assert fixed == ["base_1__spacer_1"]
+    assert [j.jtype for j in joints] == [
+        "revolute", "revolute", "revolute", "fixed"]
+    assert joints[1].mimic["joint"] == "XL430_1__crank_1"
