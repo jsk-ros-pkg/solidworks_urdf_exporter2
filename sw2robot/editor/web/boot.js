@@ -168,14 +168,13 @@
     if (isNetErr(e.reason)) { setBackendDown(true); e.preventDefault(); return; }
     log(t('boot.promiseRejected', { reason: e.reason }), 'err');
   });
-  // translate the static chrome + reflect the active language button now
+  // translate the static chrome + show the current language in the select now
   applyStaticI18n();
   // #title / #status are dynamic (set from JS), so localize their placeholders
   // here rather than via data-i18n (which would clobber them on a lang switch)
   document.getElementById('title').textContent = t('ui.title');
   statusEl.textContent = t('status.starting');
-  document.querySelectorAll('#langbar button').forEach(b =>
-    b.classList.toggle('active', b.dataset.lang === window.__lang));
+  document.getElementById('langbar').value = window.__lang;
   // the view-button row wraps to more rows on a narrow viewer or with long
   // labels (a language switch re-labels it); the overlays below it are placed
   // from --views-bottom (see style.css #views)

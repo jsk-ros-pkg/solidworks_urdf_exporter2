@@ -40,7 +40,7 @@ async function open(page, params) {
 
 function measure() {
   const panel = document.querySelector('#panel');
-  const langButton = document.querySelector('#langbar button.active');
+  const langButton = document.querySelector('#langbar');
   const px = el => parseFloat(getComputedStyle(el).fontSize);
   return {
     lang: document.documentElement.lang,
@@ -75,7 +75,7 @@ try {
     for (const size of ['default', 'large']) {
       await open(page, { textsize: size });
       for (const [lang, family] of FAMILIES) {
-        await page.click(`#langbar button[data-lang="${lang}"]`);
+        await page.select('#langbar', lang);
         const r = await page.evaluate(measure);
         check(`${viewport.width} ${size} ${lang}`, () => {
           assert.equal(r.lang, lang);
@@ -100,7 +100,7 @@ try {
   const clicked = await page.evaluate(measure);
   const pressed = await page.$eval('#textsize', b => b.getAttribute('aria-pressed'));
   await page.goto(new URL(base).href, { waitUntil: 'domcontentloaded' });
-  await page.waitForSelector('#langbar button');
+  await page.waitForSelector('#langbar option');
   const reloaded = await page.evaluate(measure);
   await page.click('#textsize');
   const back = await page.evaluate(measure);

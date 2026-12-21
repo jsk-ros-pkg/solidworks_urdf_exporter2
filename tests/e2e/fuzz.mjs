@@ -86,7 +86,7 @@ const DENY = [
   '#fsmodal', '#fsmodal *', '#cfgmodal', '#cfgmodal *', '#fsbrowse', '#picker',
   '#useactive', '#swstat', '#clearmesh', '#bug', '#savelog', '#replay',
   '#record', '#replayfile', '#updateBar', '#updateBar *', '#backendDown',
-  '#backendDown *', '#langbar', '#langbar *', '#textsize', '#lbstop',
+  '#backendDown *', '#langbar', '#langbar *', 'label[for=langbar]', '#textsize', '#lbstop',
   '#launchitcmd',
   '#clearview', '#coacdgen', '#log', '#log *', '#hint', '#hint *',
   '#keycast', '#keycast *', 'input[type=file]', '#sw2urdfbtn', '#verChip',

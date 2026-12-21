@@ -108,10 +108,10 @@ _VIEW_JS = r"""
   return {
     lang: window.__lang,
     htmlLang: document.documentElement.lang,
-    options: [...bar.querySelectorAll('button')]
-      .map(b => [b.dataset.lang, b.textContent]),
-    active: bar.querySelector('button.active')?.dataset.lang,
+    options: [...bar.options].map(o => [o.value, o.textContent]),
+    active: bar.value,
     title: bar.title,
+    label: bar.labels[0]?.textContent.trim(),
     useactive: text('[data-i18n="ui.useactive"]'),
     fsbrowse: text('[data-i18n="ui.fsbrowse"]'),
     asm: text('[data-i18n="t.fsTypeAsm"]'),
@@ -128,7 +128,7 @@ _PAGE_STATE_JS = r"""
 JSON.stringify({
   href: location.href, readyState: document.readyState,
   leftPage: !!window.__sw2LeftPage, lang: window.__lang ?? null,
-  buttons: document.querySelectorAll('#langbar button').length,
+  options: document.querySelectorAll('#langbar option').length,
   i18n: typeof window.t,
   // [file, HTTP status, body bytes] of each classic script the page fetched
   scripts: performance.getEntriesByType('resource')
@@ -189,7 +189,7 @@ async def _session(base, browser):
                     try:
                         if await cdp.eval(
                                 "!window.__sw2LeftPage"
-                                " && !!document.querySelector('#langbar button')"
+                                " && !!document.querySelector('#langbar option')"
                                 " && !!window.__lang"):
                             return
                     except RuntimeError:
@@ -270,6 +270,7 @@ def test_selecting_zh_tw_renders_traditional_chinese(seen):
     assert v["lang"] == "zh-TW" and v["htmlLang"] == "zh-TW"
     assert v["active"] == "zh-TW"
     assert v["title"] == "顯示語言"
+    assert v["label"] == "語言"
     # SolidWorks Traditional Chinese UI terms
     assert "組合件" in v["asm"], v["asm"]
     assert "零件" in v["prt"], v["prt"]

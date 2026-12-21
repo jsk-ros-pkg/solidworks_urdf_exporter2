@@ -72,22 +72,45 @@ const logText = await page.evaluate(() =>
 check('load: camera fitted', logText.includes('カメラを調整しました'));
 check('load: no page errors', pageErrors.length === 0, pageErrors[0] ?? '');
 
-// language bar: one button per language; switching re-labels the static
-// chrome from that language's catalogue, and switching back restores it
+// language select: one option per language, named in its own language;
+// switching re-labels the static chrome from that language's catalogue, and
+// switching back restores it
 const langs = await page.evaluate(() =>
-  [...document.querySelectorAll('#langbar button')].map(b => b.dataset.lang));
-check('lang: one button per language', langs.join(',') === 'en,ja,zh-TW,zh-CN',
+  [...document.querySelectorAll('#langbar option')]
+    .map(o => `${o.value}=${o.textContent}`));
+check('lang: one option per language',
+      langs.join(',') === 'en=English,ja=日本語,zh-TW=繁體中文,zh-CN=简体中文',
       langs.join(','));
+// the select is labelled, and the label follows the language
+const langLabel = () => page.evaluate(() =>
+  document.getElementById('langbar').labels[0]?.textContent.trim());
+check('lang: labelled select', (await langLabel()) === '言語', await langLabel());
+// keyboard: arrow keys on the focused select switch the language, and the
+// editor shortcuts stay quiet meanwhile
+await page.focus('#langbar');
+await page.keyboard.press('ArrowUp');
+const kb = await page.evaluate(() => ({
+  lang: document.documentElement.lang,
+  value: document.getElementById('langbar').value,
+  focused: document.activeElement?.id }));
+check('lang: keyboard switches', kb.lang === 'en' && kb.value === 'en'
+      && kb.focused === 'langbar', JSON.stringify(kb));
+check('lang: label follows', (await langLabel()) === 'Language', await langLabel());
+await page.select('#langbar', 'ja');
+await page.evaluate(() => document.activeElement?.blur());
 const switched = await page.evaluate(() => {
   const bar = document.getElementById('langbar');
-  const click = code => bar.querySelector(`button[data-lang="${code}"]`).click();
+  const click = code => {
+    bar.value = code;
+    bar.dispatchEvent(new Event('change', { bubbles: true }));
+  };
   click('zh-CN');
   const zh = { lang: document.documentElement.lang, title: bar.title,
-               active: bar.querySelector('button.active')?.dataset.lang };
+               active: bar.value };
   click('zh-TW');
   const tw = { lang: document.documentElement.lang, title: bar.title,
-               active: bar.querySelector('button.active')?.dataset.lang,
-               label: bar.querySelector('button[data-lang="zh-TW"]').textContent };
+               active: bar.value,
+               label: bar.selectedOptions[0]?.textContent };
   click('ja');
   return { zh, tw, ja: { lang: document.documentElement.lang, title: bar.title } };
 });
