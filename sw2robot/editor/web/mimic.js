@@ -2,7 +2,7 @@ import { boxSelected, clearBoxSelection } from './box-select.js';
 import { pickAxis, pickLink } from './camera-reroot.js';
 import { bulkbarEl, mimicBar } from './dom.js';
 import { _tintLink, baseTint } from './frames.js';
-import { rows } from './joint-rows.js';
+import { isMultiDof, rows } from './joint-rows.js';
 import { applyTypeChanges } from './joint-type.js';
 import { loadRobot } from './load.js';
 import { refreshHistory } from './root-frame.js';
@@ -25,6 +25,7 @@ export function enterMimicMode() {
     log(t('mimic.needMaster'), 'wrn');
     return;
   }
+  if (isMultiDof(rec.joint.jointType)) { log(t('mimic.scalarOnly'), 'wrn'); return; }
   mimicState.mimicMode = true;
   mimicState.mimicMaster = rec.joint.name;
   mimicState.mimicMasterChild = rec.child;
@@ -44,6 +45,7 @@ export function mimicPick(ev) {
     log(t('mimic.followerFixed'), 'wrn');
     return;
   }
+  if (isMultiDof(rec.joint.jointType)) { log(t('mimic.scalarOnly'), 'wrn'); return; }
   if (mimicFollowers.has(child)) {
     mimicFollowers.delete(child);
     _tintLink(child, baseTint(child));

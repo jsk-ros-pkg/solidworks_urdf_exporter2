@@ -50,6 +50,9 @@ def test_the_flag_skips_the_check_and_says_so(tmp_path, capsys):
     out = capsys.readouterr().out
     assert "dropped-geometry check skipped" in out
     assert "runs on export" in out, "a silent skip is the thing to avoid"
+    # the command it names must keep the package's joint config: without
+    # --config the build writes a fresh template over the editor's edits
+    assert f'--config "{cfg}"' in out
 
 
 def test_it_runs_by_default(tmp_path, capsys):

@@ -1,0 +1,62 @@
+{
+ "example": "hook_robot",
+ "seed": 34700,
+ "oracle": "kinematics",
+ "key": "moved:/api/set_frame_only",
+ "detail": "/api/set_frame_only must not move links, but link arm_2 moved (max element diff 2.00e+0)",
+ "original_length": 19,
+ "reproducible": true,
+ "steps": [
+  "select row:arm_2 select.jtypesel#0 = \"fixed\"  \"revolutecontinuousprismaticfixedmass-onl\"",
+  "click row:arm_2 input.geo[type=checkbox]#0  \"export this link's shape and weight. Unc\""
+ ],
+ "actions": [
+  {
+   "kind": "select",
+   "loc": {
+    "ctx": {
+     "type": "row",
+     "name": "arm_2"
+    },
+    "sig": "select.jtypesel",
+    "nth": 0
+   },
+   "label": "revolutecontinuousprismaticfixedmass-onl",
+   "container": "tree",
+   "group": null,
+   "overlay": null,
+   "verify": {
+    "undoRedo": false,
+    "persist": false
+   },
+   "value": "fixed",
+   "dialog": {
+    "prompt": "fzv_82",
+    "confirm": true
+   }
+  },
+  {
+   "kind": "click",
+   "loc": {
+    "ctx": {
+     "type": "row",
+     "name": "arm_2"
+    },
+    "sig": "input.geo[type=checkbox]",
+    "nth": 0
+   },
+   "label": "export this link's shape and weight. Unc",
+   "container": "tree",
+   "group": null,
+   "overlay": null,
+   "verify": {
+    "undoRedo": true,
+    "persist": true
+   },
+   "dialog": {
+    "prompt": "fzv_95",
+    "confirm": true
+   }
+  }
+ ]
+}

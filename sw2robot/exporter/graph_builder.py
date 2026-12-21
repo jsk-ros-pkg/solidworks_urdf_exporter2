@@ -10,7 +10,12 @@ the author knows them.  So they are declared::
     g.add_part("base", base_shape, fixed=True, density=1200)
     g.add_part("link1", link_shape, pose=T_link1, mass=0.12)
     g.add_joint("base", "link1", "revolute", axis_dir=[0, 0, 1],
-                axis_point=[0, 0, 40], lower=-1.57, upper=1.57)
+                axis_point=[0, 0, 40], lower=-1.57, upper=1.57,
+                name="shoulder", effort=2.0, velocity=3.0)
+    g.add_part("link2", link_shape, pose=T_link2)
+    g.add_joint("base", "link2", "revolute", axis_dir=[0, 0, 1],
+                axis_point=[0, 60, 40], lower=-1.57, upper=1.57,
+                mimic=dict(joint="shoulder", multiplier=-1.0, offset=0.0))
     pkg_dir = g.write("output")
 
 ``unit`` applies to meshes, poses and axis points alike; the package is
@@ -32,6 +37,7 @@ from .state import (
     DeclaredJoint,
     GraphState,
     SourceInfo,
+    check_declared_mimics,
 )
 
 GRAPH_FILE = "graph.json"
@@ -153,13 +159,32 @@ class GraphBuilder:
 
     def add_joint(self, parent, child, joint_type, axis_dir=None,
                   axis_point=None, lower=None, upper=None, name=None,
-                  source="user"):
+                  source="user", *, effort=None, velocity=None, mimic=None):
         """Declare the joint between two added parts.
 
         ``axis_dir`` is the direction ``child`` moves positively relative to
         ``parent``; ``lower``/``upper`` are travel from the poses given (radians,
         or ``unit`` for a prismatic joint).  See
         :class:`sw2robot.exporter.state.DeclaredJoint`.
+
+        Parameters
+        ----------
+        effort : float | None
+            URDF ``<limit effort=>``: N for a prismatic joint, N m otherwise.
+        velocity : float | None
+            URDF ``<limit velocity=>``: ``unit`` per second for a prismatic
+            joint, rad/s otherwise.
+        mimic : dict | None
+            ``{'joint': <name of another declared joint>, 'multiplier': 1.0,
+            'offset': 0.0}`` -- URDF ``<mimic>``, the keys a joint config's
+            ``mimic:`` takes.  ``offset`` is in this joint's unit (``unit`` for
+            a prismatic joint) and ``multiplier`` in this joint's unit per the
+            master's; both are converted to metres when the graph is written.
+
+        A joint config (``--config``) row that sets ``effort``, ``velocity``
+        or ``mimic`` wins over the value declared here, as its ``lower`` and
+        ``upper`` win over the declared range; the generated joints.yaml
+        carries the declared values, so a rebuild from it keeps them.
         """
         for part in (parent, child):
             if part not in self._parts:
@@ -168,12 +193,38 @@ class GraphBuilder:
         if joint_type == "prismatic":
             lower = None if lower is None else lower * self.scale
             upper = None if upper is None else upper * self.scale
+            velocity = None if velocity is None else velocity * self.scale
         point = (None if axis_point is None
                  else [float(x) * self.scale for x in axis_point])
+        # the mimic stays in the caller's unit until write(): its multiplier
+        # depends on the master's type, which may be declared later
         self._joints.append(DeclaredJoint(
             parent=parent, child=child, type=joint_type, axis_dir=axis_dir,
             axis_point=point, lower=lower, upper=upper, name=name,
-            source=source))
+            source=source, effort=effort, velocity=velocity,
+            mimic=mimic))
+
+    def _joints_in_metres(self):
+        """The declared joints with every mimic converted from ``unit`` to
+        metres, after checking each names a declared master."""
+        check_declared_mimics(self._joints)
+        if self.scale == 1.0:
+            return list(self._joints)
+        type_of = {j.name: j.type for j in self._joints if j.name is not None}
+        out = []
+        for j in self._joints:
+            if j.mimic is None:
+                out.append(j)
+                continue
+            follower = j.type == "prismatic"
+            master = type_of[j.mimic.joint] == "prismatic"
+            # metres per (follower unit) over metres per (master unit)
+            mult = j.mimic.multiplier * ((self.scale if follower else 1.0)
+                                         / (self.scale if master else 1.0))
+            offset = j.mimic.offset * (self.scale if follower else 1.0)
+            out.append(j.model_copy(update={"mimic": j.mimic.model_copy(
+                update={"multiplier": mult, "offset": offset})}))
+        return out
 
     def write(self, out_dir):
         """Write ``<out_dir>/<robot_name>/`` and return that directory."""
@@ -197,7 +248,7 @@ class GraphBuilder:
             robot_name=self.robot_name,
             source_assembly=f"{self.cad}:{self.robot_name}",
             source=SourceInfo(cad=self.cad, extractor=f"sw2robot {__version__}"),
-            components=components, joints=list(self._joints),
+            components=components, joints=self._joints_in_metres(),
             ground=ground, base=ground[0] if len(ground) == 1 else None)
         graph.save(os.path.join(pkg_dir, GRAPH_FILE))
         return pkg_dir

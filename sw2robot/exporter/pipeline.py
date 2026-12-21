@@ -36,9 +36,11 @@ from .urdf_writer import render_urdf
 from .variant import (
     VariantPlan,
     VariantSpec,
+    check_inputs,
     expanded_model,
     plan_variant,
     quiet_normal_model,
+    source_spec,
     variant_gz_sensors,
     variant_model,
     variant_ports,
@@ -210,7 +212,8 @@ def normal_output(graph, config, *, urdf_path=None, meshes_dir=None,
     sensors = place_sensor_frames(model, sensors, cfg.get("link_names"),
                                   model.joint_names)
     out = RobotOutput(model=model, settings=settings, sensors=sensors,
-                      closures=_loop_closures_cfg(model, model.joint_names)
+                      closures=_loop_closures_cfg(model, model.joint_names,
+                                                  cfg.get("link_names"))
                       or {})
     if urdf_path is not None:
         render_output(out, urdf_path, settings, own_pkgs)
@@ -221,14 +224,16 @@ def variant_output(graph, config, name, *, urdf_path=None, meshes_dir=None,
                    base_hint=None, exclude=None, density=None,
                    world_link=None, spec=None, own_pkgs=(), collect=False,
                    normal_model: Callable[[], RobotModel] | None = None,
-                   expanded=None, place_sensors=True):
+                   expanded=None, place_sensors=True, plane_config=None):
     """Make variant ``name`` of ``config``, as every caller writes it.
 
     Parameters
     ----------
     graph : GraphState
+        The variant's graph (:func:`~.variant.variant_inputs`).
     config : dict
-        The joint config.
+        The joint config, the variant's ``settings`` merged in
+        (:func:`~.variant.variant_inputs`).
     name : str
         The variant.
     urdf_path : str, optional
@@ -254,6 +259,10 @@ def variant_output(graph, config, name, *, urdf_path=None, meshes_dir=None,
     place_sensors : bool
         False leaves the config's Gazebo sensors out (``sensors`` stays
         empty, no frame link is added): the model alone.
+    plane_config : dict, optional
+        The joint config before the variant's ``settings:`` were merged
+        in; the ``mirror_limbs:`` planes are planes of its root frame
+        (:func:`~.variant.expanded_model`).  ``config`` when omitted.
 
     Returns
     -------
@@ -267,11 +276,17 @@ def variant_output(graph, config, name, *, urdf_path=None, meshes_dir=None,
     """
     cfg = config if isinstance(config, dict) else {}
     if expanded is None:
+        source = spec if spec is not None else source_spec(config, name,
+                                                           graph)
         expanded = expanded_model(graph, config, base_hint=base_hint,
-                                  exclude=exclude, meshes_dir=meshes_dir)
+                                  exclude=exclude, meshes_dir=meshes_dir,
+                                  spec=source, plane_config=plane_config)
     known = [c.link_name for c in expanded.components]
     if spec is None:
         spec = variant_spec(config, name, graph=graph, known_links=known)
+    # a variant's configuration and settings are resolved by the caller
+    # (variant.variant_inputs), never silently ignored here
+    check_inputs(graph, config, spec)
     built = []
 
     def normal():
@@ -319,7 +334,8 @@ def variant_output(graph, config, name, *, urdf_path=None, meshes_dir=None,
     except ValueError as e:
         return failed("gazebo_sensor", e)
     out.model, out.sensors = model, sensors
-    out.closures = _loop_closures_cfg(model, model.joint_names) or {}
+    out.closures = _loop_closures_cfg(model, model.joint_names,
+                                      cfg.get("link_names")) or {}
     if urdf_path is None:
         return out
     try:

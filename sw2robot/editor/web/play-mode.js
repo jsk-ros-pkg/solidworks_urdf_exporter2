@@ -1,11 +1,14 @@
 import { highlightJoint } from './bulk-edit.js';
 import { viewer } from './dom.js';
 import { highlightLink } from './frames.js';
-import { fmt, playRows, previewJoint, rows } from './joint-rows.js';
+import {
+  fmt, isMultiDof, multiDofFields, playRows, previewJoint, rows, wireJointSliderKeys,
+  wireMultiDofFields,
+} from './joint-rows.js';
 import { selectLink } from './link-info.js';
 import { _jointLimits, _jointUnit } from './selection.js';
 import { op } from './session-log.js';
-import { treeState } from './state.js';
+import { selectionState, treeState } from './state.js';
 // ---- "move" mode: a clean slider list of ONLY the movable joints ----------
 // Same kinematic order as the edit tree (base -> tip) but stripped to one
 // slider per movable, non-mimic joint -- so a 300-link assembly is reduced to
@@ -15,6 +18,20 @@ const playCountEl = document.getElementById('playcount');
 const playEmptyEl = document.getElementById('playempty');
 
 function addPlayRow(j, child) {
+  if (isMultiDof(j.jointType)) {
+    const row = document.createElement('div');
+    row.className = 'prow';
+    const name = document.createElement('button');
+    name.className = 'pname';
+    name.textContent = child;
+    name.addEventListener('click', () => selectLink(child));
+    row.appendChild(name);
+    row.insertAdjacentHTML('beforeend', multiDofFields(j));
+    wireMultiDofFields(row, j);
+    playRows.set(j.name, { joint: j, row, child });
+    playRowsEl.appendChild(row);
+    return;
+  }
   const um = _jointUnit(j.jointType);
   const [lo, hi] = _jointLimits(j);
   const fmt = v => {
@@ -34,7 +51,7 @@ function addPlayRow(j, child) {
     `</div>` +
     `<div class="pslide">` +
       `<span class="plim">${fmt(lo)}</span>` +
-      `<input type="range" min="${lo}" max="${hi}" step="0.005" ` +
+      `<input type="range" min="${lo}" max="${hi}" step="any" ` +
       `value="${Number(j.angle) || 0}">` +
       `<span class="plim hi">${fmt(hi)}</span>` +
     `</div>`;
@@ -42,18 +59,11 @@ function addPlayRow(j, child) {
   const valIn = row.querySelector('.pval');
   valIn.value = fmt(Number(j.angle) || 0);
   const drive = v => previewJoint(j.name, clamp(v));
+  wireJointSliderKeys(slider, 0.005, drive, (hi - lo) / 20);
   slider.addEventListener('input', () => drive(parseFloat(slider.value)));
   valIn.addEventListener('change', () => {
     const d = parseFloat(valIn.value);
     if (!Number.isNaN(d)) { drive(um.toNat(d)); }
-  });
-  // Shift+←/→ = coarse nudge (the native arrow keys already do a fine step)
-  slider.addEventListener('keydown', ev => {
-    if (ev.shiftKey && (ev.key === 'ArrowLeft' || ev.key === 'ArrowRight')) {
-      ev.preventDefault();
-      drive(parseFloat(slider.value)
-        + (hi - lo) / 20 * (ev.key === 'ArrowRight' ? 1 : -1));
-    }
   });
   row.querySelector('.preset').addEventListener('click', () => drive(0));
   row.querySelector('.pname').addEventListener('click', () => selectLink(child));
@@ -115,7 +125,11 @@ document.getElementById('playhome').addEventListener('click', () => {
   let n = 0;
   withJointOpSuppressed(() => {
     for (const [name, r] of playRows) {
-      previewJoint(name, Math.min(r.hi, Math.max(r.lo, 0)));
+      if (isMultiDof(r.joint.jointType)) {
+        viewer.setJointValue(name, ...r.joint.jointValue.map(() => 0));
+      } else {
+        previewJoint(name, Math.min(r.hi, Math.max(r.lo, 0)));
+      }
       n += 1;
     }
   });
@@ -131,12 +145,21 @@ viewer.addEventListener('angle-change', e => {
       : fmt(Number(rec.joint.angle));
   }
   const pr = playRows.get(e.detail);
-  if (pr) {
+  if (pr?.slider) {
     const a = Number(pr.joint.angle);
     pr.slider.value = a;
     pr.val.value = pr.fmt(a);
   }
-  _recordJointEdit(e.detail);
+  const joint = viewer.robot?.joints[e.detail];
+  if (joint && isMultiDof(joint.jointType)) {
+    const panels = [pr?.row, selectionState.selectedLink === rec?.child
+      ? document.querySelector('.jpanel') : null];
+    panels.forEach(panel => panel?.querySelectorAll('.jp-dof').forEach((input, i) => {
+      input.value = joint.jointValue[i];
+    }));
+  } else {
+    _recordJointEdit(e.detail);
+  }
 });
 
 // ---- record a joint move as ONE semantic op per settle --------------------

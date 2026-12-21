@@ -161,3 +161,23 @@ def test_the_generated_config_reads_back_an_axis_the_mates_lack(tmp_path):
     np.testing.assert_allclose(j1.xyz, j0.xyz, atol=1e-9)
     # an axis the mates do give back is not written
     assert path.read_text(encoding="utf-8").count("axis_dir:") == 1
+
+
+def test_a_revolute_row_turns_about_the_assigned_axis():
+    # a joints: row made revolute for a pair named in axis_joints: turns about
+    # the drawn axis, not the first concentric (a screw hole 10 mm off it)
+    g = _welded_graph()
+    g.edges[0].axis_point = [0.01, 0.0, 0.0]    # the first screw hole
+    g.reference_axes = [AXIS]
+    axis_joints = [{"axis": "elbow_axis", "parent": "frame-1",
+                    "child": "arm-1"}]
+    only = _joint(build_model(g, config={"axis_joints": axis_joints}),
+                  "arm_1")
+    model = build_model(g, config={
+        "base": "frame_1", "axis_joints": axis_joints,
+        "joints": [{"parent": "frame_1", "child": "arm_1",
+                    "type": "revolute"}]})
+    j = _joint(model, "arm_1")
+    assert j.jtype == "revolute"
+    np.testing.assert_allclose(j.xyz, only.xyz, atol=1e-9)
+    np.testing.assert_allclose(j.xyz[:2], [0, 0], atol=1e-9)

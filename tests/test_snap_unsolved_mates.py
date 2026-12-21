@@ -143,3 +143,31 @@ def test_copies_pinned_through_different_holes_keep_their_poses(tmp_path):
     assert joint_x == pytest.approx(0.30)
     # the lever's origin, 60 mm back from the pinned hole
     assert joint_x + visual_x == pytest.approx(0.24)
+
+
+def test_a_mate_owned_inside_a_sub_assembly_moves_no_instance():
+    """Two instances of one sub-assembly, each mated through a part inside
+    it: the first through a pin at its origin, the second through a pin
+    50 mm from its origin.  Both mates are solved; the instance origin is
+    simply not the part that owns the mate, so neither instance moves."""
+    def unit(name, xyz):
+        c = _part(name, "unit.SLDASM", xyz)
+        c.is_subassembly = True
+        return c
+
+    first = unit("unit-1", [0.0, 0.0, 0.0])
+    second = unit("unit-2", [0.10, 0.05, 0.0])
+    comps = [first, second,
+             _part("partner_a", "B.SLDPRT", [0.0, 0.0, 0.0]),
+             _part("partner_b", "B.SLDPRT", [0.0, 0.0, 0.0])]
+    adjacency = {
+        frozenset(("unit-1", "partner_a")):
+            {"mates": [dict(_AXIS, owners=["unit-1/pin-1"])]},
+        frozenset(("unit-2", "partner_b")):
+            {"mates": [dict(_AXIS, owners=["unit-2/pin-2"])]},
+    }
+
+    _snap_unsolved_mates(comps, adjacency)
+
+    np.testing.assert_allclose(first.world[:3, 3], [0.0, 0.0, 0.0])
+    np.testing.assert_allclose(second.world[:3, 3], [0.10, 0.05, 0.0])

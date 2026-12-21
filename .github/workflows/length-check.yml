@@ -1,15 +1,15 @@
-name: Flag long issues and PRs
+name: Flag long issues
 
-# Non-blocking nudge: when an issue or PR description is long *on prose*, add a
+# Non-blocking nudge: when an issue description is long *on prose*, add a
 # `needs-condensing` label and a friendly comment asking the author to trim it.
 # Code blocks, logs, blockquotes (citations), images, and URLs are excluded from
 # the count, so a detailed bug report with logs is not penalised — only verbose
 # prose is. Editing the description to shorten it clears the label automatically.
+# Issues only: GitHub blocks pull_request_target on public repositories by
+# default, so the PR trigger never started.
 
 on:
   issues:
-    types: [opened, edited]
-  pull_request_target:
     types: [opened, edited]
 
 permissions:

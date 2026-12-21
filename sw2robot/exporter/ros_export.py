@@ -39,6 +39,8 @@ from skrobot.utils.convex_decomposition import (
     is_coacd_available,
 )
 
+from sw2robot._text_io import open_lf
+
 from . import pbr as _pbr
 from .collision import is_configured_collision
 from .geometry import (
@@ -50,6 +52,7 @@ from .geometry import (
 )
 from .inertia import mesh_scale_to_metres
 from .linkref import LinkIndex, graph_components, link_key
+from .state import MULTI_DOF_URDF_JOINT_TYPES, SINGLE_DOF_JOINT_TYPES
 from .urdf_writer import (
     CMAKELISTS,
     CMAKELISTS_ROS2,
@@ -153,6 +156,10 @@ def _gz_placement(entry, where):
 SENSOR_FRAME_ROTATION_TOLERANCE = 1e-9
 # the frame link a rotated sensor gets is named <sensor name><suffix>
 SENSOR_FRAME_SUFFIX = "_frame"
+# the <inertial> a link with none gets on a moving joint (kg, kg m^2): a
+# simulator needs some mass on a moving body (see _weigh_moving_frames)
+NEGLIGIBLE_MASS = 1e-6
+NEGLIGIBLE_INERTIA = 1e-9
 # Gazebo sensor types that report readings in a frame (their gz_frame_id)
 _FRAMED_SENSOR_TYPES = ("imu",)
 
@@ -204,8 +211,7 @@ def place_sensor_frames(model, entries, link_overrides=None,
     out = []
     for entry in entries or []:
         pose = entry.get("pose")
-        needs_frame = (entry.get("type") in _FRAMED_SENSOR_TYPES and pose
-                       and _rotation_angle(pose[3:]) > SENSOR_FRAME_ROTATION_TOLERANCE)
+        needs_frame = _needs_sensor_frame(entry)
         ref = entry.get("link")
         ports = list(model.ports)
         links, joints = emitted_names(model, ports, link_overrides or {},
@@ -248,13 +254,8 @@ def place_sensor_frames(model, entries, link_overrides=None,
             raise ValueError(
                 f"gazebo_sensors: {entry.get('name')!r} is on link "
                 f"{entry.get('link')!r}, which the model does not have")
-        frame = f"{entry['name']}{SENSOR_FRAME_SUFFIX}"
-        joint = f"{frame}_joint"
-        if frame in links.values() or joint in joints.values():
-            raise ValueError(
-                f"gazebo_sensors: {entry['name']!r} needs a frame link "
-                f"{frame!r} (joint {joint!r}) for its rotated pose, and the "
-                "model already has that name; rename the sensor")
+        frame, joint = _sensor_frame_names(entry, links.values(),
+                                           joints.values())
         xyz, rpy = matrix_to_xyz_rpy(
             offset @ _xyz_rpy_matrix(pose[:3], pose[3:]))
         model.ports.append(Port(name=frame, parent_link=carrier,
@@ -262,6 +263,330 @@ def place_sensor_frames(model, entries, link_overrides=None,
                                 joint_name=joint))
         moved = {k: v for k, v in entry.items() if k != "pose"}
         moved["link"] = frame
+        out.append(moved)
+    return out
+
+
+def _needs_sensor_frame(entry):
+    """Whether ``entry`` is a sensor reporting in a frame (an IMU) that its
+    ``pose`` turns relative to its link, so it needs a frame link of its own
+    (see :func:`place_sensor_frames`).
+
+    Parameters
+    ----------
+    entry : dict
+        A ``gazebo_sensors:`` entry.
+
+    Returns
+    -------
+    bool
+    """
+    pose = entry.get("pose")
+    return bool(entry.get("type") in _FRAMED_SENSOR_TYPES and pose
+                and _rotation_angle(pose[3:]) > SENSOR_FRAME_ROTATION_TOLERANCE)
+
+
+def _sensor_frame_names(entry, links, joints):
+    """The frame link and joint names a turned sensor gets.
+
+    Parameters
+    ----------
+    entry : dict
+        A ``gazebo_sensors:`` entry.
+    links, joints : iterable of str
+        The link and joint names already taken.
+
+    Returns
+    -------
+    tuple of str
+        ``(<name>_frame, <name>_frame_joint)``.
+
+    Raises
+    ------
+    ValueError
+        When either name is already taken.
+    """
+    frame = f"{entry['name']}{SENSOR_FRAME_SUFFIX}"
+    joint = f"{frame}_joint"
+    if frame in set(links) or joint in set(joints):
+        raise ValueError(
+            f"gazebo_sensors: {entry['name']!r} needs a frame link "
+            f"{frame!r} (joint {joint!r}) for its rotated pose, and the "
+            "model already has that name; rename the sensor")
+    return frame, joint
+
+
+def move_gz_sensor(entry, link, offset, collisions=None):
+    """A ``gazebo_sensors:`` entry moved onto the link its link is part of.
+
+    The sensor keeps its name; its ``pose`` becomes the sensor's frame in
+    ``link``: ``offset`` composed with the sensor's own pose.  An entry
+    already on ``link`` at the identity keeps its pose as it is.
+
+    Parameters
+    ----------
+    entry : dict
+        A ``gazebo_sensors:`` entry.
+    link : str
+        The URDF name of the link the sensor moves onto.
+    offset : numpy.ndarray
+        4x4 pose of the entry's link in ``link``'s frame.
+    collisions : list of str, optional
+        The URDF ``name`` of the collisions a contact sensor reports there;
+        replaces the entry's ``collisions``.
+
+    Returns
+    -------
+    dict
+        The moved entry (a new dict).
+    """
+    from .geometry import matrix_to_xyz_rpy
+
+    moved = dict(entry)
+    if link != entry.get("link") or not np.allclose(offset, np.eye(4)):
+        own = entry.get("pose") or [0.0] * _GZ_POSE_SIZE
+        xyz, rpy = matrix_to_xyz_rpy(
+            offset @ _xyz_rpy_matrix(own[:3], own[3:]))
+        moved["link"] = link
+        moved["pose"] = [float(v) for v in (*xyz, *rpy)]
+    if collisions is not None:
+        moved["collisions"] = list(collisions)
+    return moved
+
+
+def _fixed_parents(root):
+    """``{fixed child: (parent, 4x4 child pose in the parent)}`` for the
+    URDF's fixed joints, read before a fold drops them."""
+    up = {}
+    for joint in root.findall("joint"):
+        if joint.get("type") == "fixed":
+            up[joint.find("child").get("link")] = (
+                joint.find("parent").get("link"),
+                urdf_origin_matrix(joint.find("origin")))
+    return up
+
+
+def _weigh_moving_frames(root):
+    """Give each link with no ``<inertial>`` on a moving joint a negligible
+    one (:data:`NEGLIGIBLE_MASS`, :data:`NEGLIGIBLE_INERTIA`).
+
+    A ``frame_only:`` link (or a hidden part kept as a frame) has no
+    ``<inertial>`` by request.  On a fixed joint that is fine, but on a
+    moving one MuJoCo refuses the model (``mjMINVAL``) and Gazebo's
+    URDF-to-SDF converter drops the link and every link below it.  Returns
+    the names of the links given one."""
+    moving = {joint.find("child").get("link") for joint in root.findall("joint")
+              if joint.get("type") != "fixed"}
+    weighed = []
+    for link in root.findall("link"):
+        if link.get("name") not in moving or link.find("inertial") is not None:
+            continue
+        inertial = ET.SubElement(link, "inertial")
+        ET.SubElement(inertial, "origin", xyz="0 0 0", rpy="0 0 0")
+        ET.SubElement(inertial, "mass", value=f"{NEGLIGIBLE_MASS:g}")
+        i = f"{NEGLIGIBLE_INERTIA:g}"
+        ET.SubElement(inertial, "inertia", ixx=i, ixy="0", ixz="0", iyy=i,
+                      iyz="0", izz=i)
+        weighed.append(link.get("name"))
+    return weighed
+
+
+def _folded_into(name, up, kept):
+    """The link ``name`` is part of once its fixed links are folded.
+
+    Parameters
+    ----------
+    name : str
+        A link of the URDF before the fold.
+    up : dict
+        :func:`_fixed_parents` of the URDF before the fold.
+    kept : collection of str
+        The link names left after the fold.
+
+    Returns
+    -------
+    tuple of (str, numpy.ndarray)
+        The surviving link and the 4x4 pose of ``name`` in its frame.
+    """
+    # a link is folded into its fixed parent, up to the one left
+    target, offset = name, np.eye(4)
+    while target not in kept:
+        target, step = up[target]
+        offset = step @ offset
+    return target, offset
+
+
+def root_loop_closures(closures, root):
+    """The loop-closure config with each ``point`` and ``axis`` in the frame
+    of the URDF's root link.
+
+    build() gives them in the frame of the model's base link, named by the
+    config's ``frame``; the relay (``loop_closure_relay.py``) reads them in
+    the frame its forward kinematics start from, the root.  The two differ
+    under a ``world_link:`` root.  The root is no fixed child, so neither a
+    fold nor the re-centring of fixed links (:func:`_bake_origins`) moves
+    it, and the result holds for the URDF as shipped.  Without ``frame``
+    they are taken to be in the root's frame already.
+
+    Parameters
+    ----------
+    closures : dict
+        ``{closures, dependent, independent, frame}`` as build() writes it.
+    root : xml.etree.ElementTree.Element
+        The ``<robot>`` element, before any fold or re-centring.
+
+    Returns
+    -------
+    dict
+        The config with ``frame`` the root link.
+
+    Raises
+    ------
+    ValueError
+        When ``frame`` names a link the URDF does not have.
+    """
+    top = urdf_root_link(root)
+    frame = closures.get("frame") or top
+    poses = urdf_link_world_poses(root)
+    if frame not in poses:
+        raise ValueError(
+            f"loop_closures: frame {frame!r} is no link of the URDF; the "
+            "relay cannot place the closures")
+    M = np.linalg.inv(np.asarray(poses[top], float)) @ np.asarray(
+        poses[frame], float)
+    out = []
+    for closure in closures.get("closures") or []:
+        point = M @ np.append(np.asarray(closure["point"], float), 1.0)
+        axis = M[:3, :3] @ np.asarray(closure["axis"], float)
+        # + 0.0 writes a rounded -0.0 as 0.0
+        out.append(dict(closure,
+                        point=[round(float(x), 8) + 0.0 for x in point[:3]],
+                        axis=[round(float(x), 8) + 0.0 for x in axis]))
+    return dict(closures, closures=out, frame=top)
+
+
+def fold_loop_closures(closures, links, up, kept):
+    """The loop-closure config with each end on the link it is folded into.
+
+    Merging fixed links (the editor's merge fixed links, or the
+    ``mass_only:`` fold) drops links a closure end may name; the relay
+    (``loop_closure_relay.py``) has to find both ends in the URDF.  A
+    closure's ``point`` and ``axis`` are in the root link's frame, which no
+    fold moves, so only the link names change.
+
+    Parameters
+    ----------
+    closures : dict
+        ``{closures, dependent, independent}`` as build() writes it.
+    links : collection of str
+        The link names before the fold.
+    up : dict
+        :func:`_fixed_parents` of the URDF before the fold.
+    kept : collection of str
+        The link names left after the fold.
+
+    Returns
+    -------
+    dict
+        The config with ``link_a`` / ``link_b`` naming surviving links.
+
+    Raises
+    ------
+    ValueError
+        When a closure end names a link the URDF does not have.
+    """
+    out = []
+    for i, closure in enumerate(closures.get("closures") or []):
+        moved = dict(closure)
+        for end in ("link_a", "link_b"):
+            name = str(closure.get(end))
+            if name not in links:
+                raise ValueError(
+                    f"loop_closures: closure {i} has {end} {name!r}, which "
+                    "the URDF does not have; the relay cannot close the loop "
+                    "on it")
+            moved[end] = _folded_into(name, up, kept)[0]
+        out.append(moved)
+    return dict(closures, closures=out)
+
+
+def fold_gz_sensors(root, entries, fold):
+    """Fold the URDF's fixed links, moving the sensors on the links folded
+    away onto the links they become part of.
+
+    ``fold`` merges fixed children into their parents (the editor's merge
+    fixed links, or the ``mass_only:`` fold), which drops their links.  A
+    sensor on one moves onto the surviving ancestor it was folded into, at
+    the same place (:func:`move_gz_sensor`), as a build variant moves a
+    sensor on a part it folds (:func:`~.variant.variant_gz_sensors`).  A
+    contact sensor whose link shares a link with other collisions once
+    folded reports only its own link's collisions: they get its link's name
+    when they have none.  An IMU the move turns gets a frame link
+    ``<name>_frame`` (:func:`place_sensor_frames`).
+
+    Parameters
+    ----------
+    root : xml.etree.ElementTree.Element
+        The ``<robot>`` element, modified in place.
+    entries : list of dict
+        The ``gazebo_sensors:`` entries; ``link`` is a URDF link name.
+    fold : callable
+        Zero-argument callable folding ``root`` in place.
+
+    Returns
+    -------
+    list of dict
+        The entries as placed on the folded URDF.
+
+    Raises
+    ------
+    ValueError
+        For a contact sensor on a link with no collision of its own whose
+        link is folded or receives others' collisions, or a turned IMU whose
+        frame link name is taken.
+    """
+    from .geometry import set_urdf_origin
+
+    links = {el.get("name"): el for el in root.findall("link")}
+    up = _fixed_parents(root)
+    own = {name: link.findall("collision") for name, link in links.items()}
+    fold()
+    kept = {el.get("name"): el for el in root.findall("link")}
+    out = []
+    for entry in entries or []:
+        name = str(entry.get("link"))
+        if name not in links:
+            out.append(entry)       # _gz_sensor_elements names the mistake
+            continue
+        target, offset = _folded_into(name, up, kept)
+        collisions = None
+        mine = own[name]
+        shared = ([id(c) for c in kept[target].findall("collision")]
+                  != [id(c) for c in mine])
+        if entry.get("type") == "contact" and shared \
+                and not entry.get("collisions"):
+            if not mine:
+                raise ValueError(
+                    f"gazebo_sensors: contact sensor {entry.get('name')!r} "
+                    f"is on {name!r}, which has no collision to report once "
+                    f"folded into {target!r}")
+            for block in mine:
+                if not block.get("name"):
+                    block.set("name", name)
+            collisions = list(dict.fromkeys(b.get("name") for b in mine))
+        moved = move_gz_sensor(entry, target, offset, collisions)
+        if target != name and _needs_sensor_frame(moved):
+            frame, joint_name = _sensor_frame_names(
+                moved, [el.get("name") for el in root.findall("link")],
+                [el.get("name") for el in root.findall("joint")])
+            pose = moved.pop("pose")
+            ET.SubElement(root, "link", name=frame)
+            joint = ET.SubElement(root, "joint", name=joint_name,
+                                  type="fixed")
+            ET.SubElement(joint, "parent", link=target)
+            ET.SubElement(joint, "child", link=frame)
+            set_urdf_origin(joint, _xyz_rpy_matrix(pose[:3], pose[3:]))
+            moved["link"] = frame
         out.append(moved)
     return out
 
@@ -597,7 +922,7 @@ def _ros2_control_files(urdf_text, root, pkg, urdf_stem, spawn_z=0.0,
     urdf_text, root_origin = _detach_world_root(urdf_text)
     fd, tmp = tempfile.mkstemp(suffix=".urdf")
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
+        with open_lf(fd) as f:
             f.write(urdf_text)
         xacro_root, _name = transform_urdf_to_macro(
             tmp, find_root_link(tmp), no_prefix=False, macro_name=macro)
@@ -609,7 +934,7 @@ def _ros2_control_files(urdf_text, root, pkg, urdf_stem, spawn_z=0.0,
                                  xml_declaration=True, encoding="utf-8")
 
     driven = [j for j in parse_urdf_content(urdf_text)["joints"]
-              if j["type"] in ("revolute", "continuous", "prismatic")
+              if j["type"] in SINGLE_DOF_JOINT_TYPES
               and not j["is_mimic"]]
     joints = [j["name"] for j in driven]
     # every name is ${prefix}-ed and the plugin is a xacro parameter, so the
@@ -632,16 +957,24 @@ def _ros2_control_files(urdf_text, root, pkg, urdf_stem, spawn_z=0.0,
         [{"name": "joint_trajectory_controller", "joints": joints}]
         if joints else [])
     spawn = ', "joint_trajectory_controller"' if joints else ""
-    gz_launch = generate_gz_sim_launch(
-        package_name=pkg, robot_name=urdf_stem,
-        description_file=f"urdf/{urdf_stem}_control.urdf.xacro",
-        xacro_args={"plugin": GZ_HARDWARE_PLUGIN},
-        spawn_pose=(0.0, 0.0, spawn_z, 0.0, 0.0, 0.0),
-        controllers=["joint_state_broadcaster"]
-        + (["joint_trajectory_controller"] if joints else []),
-        bridge_config=_GZ_BRIDGE_YAML,
-        rviz_config=f"rviz/{urdf_stem}.rviz")
-    return [
+    unsupported = [f"{j.get('name')} ({j.get('type')})"
+                   for j in root.findall("joint")
+                   if j.get("type") in MULTI_DOF_URDF_JOINT_TYPES]
+    if unsupported:
+        # URDF-to-SDF conversion can silently weld these joints.
+        message = "Gazebo URDF spawning cannot preserve these joints: " + ", ".join(unsupported)
+        gz_launch = f"def generate_launch_description():\n    raise RuntimeError({message!r})\n"
+    else:
+        gz_launch = generate_gz_sim_launch(
+            package_name=pkg, robot_name=urdf_stem,
+            description_file=f"urdf/{urdf_stem}_control.urdf.xacro",
+            xacro_args={"plugin": GZ_HARDWARE_PLUGIN},
+            spawn_pose=(0.0, 0.0, spawn_z, 0.0, 0.0, 0.0),
+            controllers=["joint_state_broadcaster"]
+            + (["joint_trajectory_controller"] if joints else []),
+            bridge_config=_GZ_BRIDGE_YAML,
+            rviz_config=f"rviz/{urdf_stem}.rviz")
+    files = [
         (f"{pkg}/urdf/{urdf_stem}.urdf.xacro", robot_xacro),
         (f"{pkg}/urdf/{urdf_stem}.ros2_control.xacro",
          ROS2_CONTROL_XACRO.format(
@@ -661,6 +994,14 @@ def _ros2_control_files(urdf_text, root, pkg, urdf_stem, spawn_z=0.0,
         (f"{pkg}/{_GZ_BRIDGE_YAML}",
          generate_ros_gz_bridge_yaml(gz_sensor_bridge_topics(gz_sensors))
          .encode("utf-8")),
+    ]
+    # xacro opens entry points and includes with the locale's default encoding.
+    # Character references preserve Unicode in XML attributes and text while
+    # keeping diagnostic comments readable as ASCII.
+    return [
+        (name, data.decode("utf-8").encode("ascii", "xmlcharrefreplace")
+         if name.endswith(".xacro") else data)
+        for name, data in files
     ]
 
 
@@ -1332,7 +1673,7 @@ def _coacd_part_stls(src, quality, cache_dir, overrides=None):
                 f.write(data)
             out.append(data)
             names.append(name)
-        with open(manifest, "w") as f:
+        with open_lf(manifest) as f:
             json.dump(names, f)
         return out
 
@@ -2024,6 +2365,25 @@ class ExportCancelled(Exception):
     rather than a half-built package."""
 
 
+def urdf_root_link(root):
+    """The root link of a parsed URDF: the first ``<link>``, in document
+    order, that no ``<joint>`` has as its child.
+
+    Parameters
+    ----------
+    root : xml.etree.ElementTree.Element
+        The ``<robot>`` element.
+
+    Returns
+    -------
+    str or None
+        None when the URDF has no link, or every link is some joint's child.
+    """
+    children = {c.get("link") for c in root.findall("joint/child")}
+    return next((ln.get("name") for ln in root.findall("link")
+                 if ln.get("name") and ln.get("name") not in children), None)
+
+
 def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
                           ctx_fmt=_CTX_FMT, ros_version=1, pkg_name=None,
                           urdf_name=None, robot_tag=None, colors=None,
@@ -2238,14 +2598,42 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
     colors = index.resolve_map(colors, "colors")
     materials = index.resolve_map(materials, "materials")
     from skrobot.urdf import merge_fixed_links
-    if merge_fixed:
-        # lump ALL fixed-joint children with geometry into their parents (and the
-        # mass-only ones too) BEFORE the mesh conversion / collision loop runs;
-        # each folded part's blocks keep its name and finish for the loop below
-        _pbr.fold_keeping_parts(root, force_merge=mass_only)
-    elif mass_only:
-        # fold ONLY the mass-only links, leaving the rest of the fixed tree intact
-        merge_fixed_links(root, only=mass_only)
+
+    def _fold():
+        if merge_fixed:
+            # lump ALL fixed-joint children with geometry into their parents
+            # (and the mass-only ones too) BEFORE the mesh conversion /
+            # collision loop runs; each folded part's blocks keep its name and
+            # finish for the loop below
+            _pbr.fold_keeping_parts(root, force_merge=mass_only)
+        elif mass_only:
+            # fold ONLY the mass-only links, leaving the rest of the fixed
+            # tree intact
+            merge_fixed_links(root, only=mass_only)
+    if loop_closures and ros_version == 2:
+        # the relay reads each closure from the root, which neither the fold
+        # nor the re-centring below moves
+        loop_closures = root_loop_closures(loop_closures, root)
+    links_before = {el.get("name") for el in root.findall("link")}
+    fixed_before = _fixed_parents(root)
+    if gz_sensors:
+        # a sensor on a folded link moves onto the link it becomes part of
+        gazebo_sensors = fold_gz_sensors(root, gazebo_sensors, _fold)
+        gz_sensors = gz_sensors_from_config(gazebo_sensors)
+        gz_placements = gz_sensor_placements(gazebo_sensors)
+    else:
+        _fold()
+    weighed = _weigh_moving_frames(root)
+    if weighed:
+        print(f"note: {len(weighed)} link(s) with no <inertial> on a moving "
+              f"joint given a negligible one ({NEGLIGIBLE_MASS:g} kg): "
+              f"{', '.join(weighed)}")
+    if loop_closures and ros_version == 2:
+        # a closure end on a folded link moves onto the link it becomes part
+        # of, which the shipped relay finds in the URDF
+        loop_closures = fold_loop_closures(
+            loop_closures, links_before, fixed_before,
+            {el.get("name") for el in root.findall("link")})
     # load each source mesh ONCE and reuse it (size measurement + visual .dae +
     # collision .stl all share one load); disk-cache converted bytes + the size
     # measurement so a re-export of an unchanged model touches no trimesh at all
@@ -2686,10 +3074,10 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
     files.append((f"{pkg}/urdf/{urdf_stem}.urdf", new_urdf.encode("utf-8")))
 
     if ros_version == 2:
-        # the root (first) link is the natural RViz fixed frame
-        first_link = root.find("link")
-        fixed_frame = (first_link.get("name") if first_link is not None
-                       else "base_link") or "base_link"
+        # RViz draws the robot relative to its fixed frame, so that is the
+        # URDF's root: the link no joint has as its child.  The first link
+        # written is the root only when the base part's name sorts first.
+        fixed_frame = urdf_root_link(root) or "base_link"
         # a detected kinematic loop ships the IK relay node + closure config + a
         # launch wired GUI -> relay -> robot_state_publisher (linear <mimic>
         # alone can't track a loop); a plain robot keeps the simpler GUI -> RSP
@@ -2710,7 +3098,12 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
                       RVIZ_CONFIG_ROS2.format(fixed_frame=fixed_frame,
                                               tf_scale=tf_scale, **rviz_view)
                       .encode("utf-8")))
-        spawn_z = _gz_spawn_z(files, f"{pkg}/urdf/{urdf_stem}.urdf", pkg)
+        # Multi-DOF travel is unbounded and this package cannot spawn it in
+        # Gazebo. Still emit the description and the non-Gazebo launch files.
+        supports_gz = not any(j.get("type") in MULTI_DOF_URDF_JOINT_TYPES
+                              for j in root.findall("joint"))
+        spawn_z = (_gz_spawn_z(files, f"{pkg}/urdf/{urdf_stem}.urdf", pkg)
+                   if supports_gz else 0.0)
         files.extend(_ros2_control_files(new_urdf, root, pkg, urdf_stem,
                                          spawn_z=spawn_z, gz_sensors=gz_sensors,
                                          gz_placements=gz_placements))

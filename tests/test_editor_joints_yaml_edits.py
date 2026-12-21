@@ -21,6 +21,7 @@ from pathlib import Path
 
 import pytest
 
+from sw2robot.exporter.jointcfg import SENSE_RANGES, turned_range
 from sw2robot.exporter.names import package_names, rename_inverse
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -207,6 +208,9 @@ def _reverse_row(cfg, i, followers=()):
     row = cfg["joints"][i]
     if "lower" in row and "upper" in row:
         row["lower"], row["upper"] = -row["upper"], -row["lower"]
+    for key, pair in SENSE_RANGES:
+        if isinstance(row.get(key), dict):
+            row[key] = turned_range(row[key], pair)
     m = row.get("mimic")
     if isinstance(m, dict):
         for k in ("multiplier", "offset"):

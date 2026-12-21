@@ -226,6 +226,117 @@ def test_frame_in_a_kept_nested_subassembly_lands_on_that_subassembly():
     assert np.allclose(ports["tcp_top"].xyz, [0.15, 0, 0], atol=1e-9)
 
 
+# ------------------------------------------- frames on a flexible sub-assembly
+
+def _rotz_about(angle, x=0.0, y=0.0, z=0.0):
+    """A turn of ``angle`` about z, then a shift by ``(x, y, z)``."""
+    m = np.eye(4)
+    c, s = np.cos(angle), np.sin(angle)
+    m[:2, :2] = [[c, -s], [s, c]]
+    m[:3, 3] = [x, y, z]
+    return m
+
+
+def _pan_graph(arm_turn, instances=("pan-1",), expand=True):
+    """A base carrying flexible pan sub-assemblies whose arm the robot turns
+    ``arm_turn`` rad about the shaft, away from the pan file's own pose.
+
+    The arm (``bracket-1``) is saved along +x in pan.SLDASM.  ``camera`` is
+    drawn in pan.SLDASM on the arm's seat and owned by the arm;
+    ``camera_part`` is the same frame drawn in the arm's own document."""
+    from sw2robot.exporter.state import ComponentState, SubGraph
+    shaft_z = 0.05
+    seat = (0.1, 0.0, 0.02)
+    comps = _parts(("base", _eye(), "base.SLDPRT"),
+                   *[(name, _xlate(0, 0.5 * k, shaft_z), "pan.SLDASM")
+                     for k, name in enumerate(instances)])
+    for c in comps[1:]:
+        c.is_subassembly = True
+    mass = {"sw_mass": 1.0, "sw_com": [0, 0, 0],
+            "sw_inertia": [1, 0, 0, 1, 0, 1]}
+    arm_in_file = np.eye(4)
+    camera = _frame("camera", list(_rotz_about(0.0, *seat).flatten()))
+    camera.owner_component = "bracket-1"
+    sub = SubGraph(
+        components=[
+            ComponentState(name="case-1", link_name="case",
+                           part_path="case.SLDPRT", world=_eye(), fixed=True,
+                           **mass),
+            ComponentState(name="bracket-1", link_name="bracket",
+                           part_path="bracket.SLDPRT",
+                           world=list(arm_in_file.flatten()), **mass)],
+        coordinate_systems=[camera])
+    deep = {}
+    for c in comps[1:]:
+        inst = np.array(c.world, float).reshape(4, 4)
+        deep[c.name] = c.world
+        deep[f"{c.name}/case-1"] = c.world
+        deep[f"{c.name}/bracket-1"] = list(
+            (inst @ _rotz_about(arm_turn)).flatten())
+    seat_in_part = np.linalg.inv(arm_in_file) @ camera.document_from_frame_matrix()
+    graph = _graph(comps, subassemblies={"pan.SLDASM": sub}, deep_worlds=deep,
+                   part_coordinate_systems={"bracket.SLDPRT": [
+                       _frame("camera_part", list(seat_in_part.flatten()))]})
+    joints = []
+    for name in instances:
+        if expand:
+            joints += [
+                {"parent": "base", "child": f"{name}/case-1",
+                 "type": "fixed"},
+                {"parent": f"{name}/case-1", "child": f"{name}/bracket-1",
+                 "type": "revolute"}]
+        else:
+            joints.append({"parent": "base", "child": name, "type": "fixed"})
+    config = {"base": "base", "joints": joints}
+    if expand:
+        config["expand"] = list(instances)
+    return graph, config
+
+
+def test_subassembly_frame_follows_its_owner_part_turned_by_the_robot():
+    """A frame drawn in a flexible sub-assembly on a part the robot poses
+    away from the sub-assembly file's pose rides with that part, exactly as
+    the same frame drawn in the part's own document does."""
+    from sw2robot.exporter.model import build_model
+    graph, config = _pan_graph(np.pi / 2)
+    ports = _ports(build_model(graph, config=config))
+    assert ports["camera"].parent_link == ports["camera_part"].parent_link
+    assert np.allclose(ports["camera"].xyz, ports["camera_part"].xyz,
+                       atol=1e-9)
+    assert np.allclose(ports["camera"].rpy, ports["camera_part"].rpy,
+                       atol=1e-9)
+    # the arm's link keeps the case's axes; the seat turned a quarter about z
+    assert np.allclose(ports["camera"].xyz, [0, 0.1, 0.02], atol=1e-9)
+    assert np.allclose(ports["camera"].rpy, [0, 0, np.pi / 2], atol=1e-9)
+
+
+def test_subassembly_frame_on_a_part_at_its_file_pose_is_unchanged():
+    """When the robot leaves the part where the sub-assembly file has it, the
+    frame lands where the sub-assembly instance places it, as before."""
+    from sw2robot.exporter.model import build_model
+    graph, config = _pan_graph(0.0)
+    model = build_model(graph, config=config)
+    ports = _ports(model)
+    assert np.allclose(ports["camera"].xyz, [0.1, 0, 0.02], atol=1e-9)
+    assert np.allclose(ports["camera"].rpy, [0, 0, 0], atol=1e-9)
+    assert np.allclose(ports["camera"].xyz, ports["camera_part"].xyz,
+                       atol=1e-9)
+
+
+def test_owned_frame_of_a_rigid_subassembly_used_twice_is_unchanged():
+    """A sub-assembly kept whole and used twice gives each instance its own
+    frame at the instance's place, the owner part at its file pose."""
+    from sw2robot.exporter.model import build_model
+    graph, config = _pan_graph(0.0, instances=("pan-1", "pan-2"),
+                               expand=False)
+    ports = _ports(build_model(graph, config=config))
+    assert ports["pan_1_camera"].parent_link == "pan-1"
+    assert ports["pan_2_camera"].parent_link == "pan-2"
+    for name in ("pan_1_camera", "pan_2_camera"):
+        assert np.allclose(ports[name].xyz, [0.1, 0, 0.02], atol=1e-9), name
+        assert np.allclose(ports[name].rpy, [0, 0, 0], atol=1e-9), name
+
+
 # ------------------------------------------------------------ config switch
 
 def test_coordinate_system_links_off_emits_nothing():

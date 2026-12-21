@@ -17,6 +17,11 @@ When the package has fasteners, the ``screw-*`` findings come from
 another part or does not match its own name or holes, the size of hole pairs no
 screw fills, and the fewest screw types that would do (``--no-screws`` skips
 them).
+
+Most CAD robots are never load-checked, so the build's own numbers are put to
+work: ``material-missing`` names the parts whose weight is a guess, and
+``gravity-load`` / ``joint-effort-below-gravity`` give the static torque each
+joint takes from the links beyond it, against the effort it declares.
 """
 from __future__ import annotations
 
@@ -32,8 +37,14 @@ import numpy as np
 from skrobot.utils.inertia import validate_inertia
 
 from . import jointcfg, screws
+from .instance_tree import find_subgraph
 from .model import build_model, mate_motion_basis
-from .state import SINGLE_DOF_JOINT_TYPES, GraphState, package_path
+from .state import (
+    MULTI_DOF_URDF_JOINT_TYPES,
+    SINGLE_DOF_JOINT_TYPES,
+    GraphState,
+    package_path,
+)
 
 Severity = Literal["error", "warning", "info"]
 
@@ -47,6 +58,20 @@ MOTION_TOL = 1e-6
 # (model._auto_parent_map); a joint still carrying one was never given a range.
 DEFAULT_RANGES = {"revolute": (-3.141592, 3.141592),
                   "prismatic": (-0.05, 0.05)}
+
+# Standard gravity (m/s^2) for the static load estimates.
+GRAVITY = 9.80665
+
+# A centre of mass closer than this to a hinge's axis line (m) is on it: the
+# remainder is rounding in the poses, not a lever.
+LEVER_TOL = 1e-9
+
+# How many joints the gravity-load note names in its message; the data holds
+# every joint.
+GRAVITY_NOTE_TOP = 3
+
+# How many parts a material note names in its message; ``subjects`` holds all.
+MATERIAL_NOTE_NAMES = 5
 
 
 @dataclass
@@ -230,6 +255,20 @@ def check_model(model):
     """
     out = []
     for j in model.joints:
+        if j.jtype in MULTI_DOF_URDF_JOINT_TYPES:
+            axis = np.asarray(j.axis, dtype=float)
+            if j.jtype == "planar" and (
+                axis.shape != (3,) or not np.all(np.isfinite(axis))
+                or not np.isclose(np.linalg.norm(axis), 1.0)
+            ):
+                out.append(Finding(
+                    "joint-invalid-plane-normal", "error",
+                    f"{j.name}: planar joint needs a unit plane normal", [j.name]))
+            out.append(Finding(
+                "joint-scalar-control-unsupported", "info",
+                f"{j.name}: {j.jtype} has multiple coordinates and is excluded "
+                "from scalar joint control and limit sweeps", [j.name],
+                {"type": j.jtype}))
         default = DEFAULT_RANGES.get(j.jtype)
         if default and (j.lower, j.upper) == default:
             out.append(Finding(
@@ -244,6 +283,276 @@ def check_model(model):
             "the loop-closing edges are recorded separately",
             data={"loop_closures": model.loop_closures}))
     return out
+
+
+def _weight_is_stated(c):
+    """Whether something other than a material gives part ``c`` its weight:
+    a SolidWorks mass override, a config density or target mass, or an
+    authored inertial."""
+    return bool(c.sw_mass_overridden or getattr(c, "density_override", False)
+                or getattr(c, "mass_target", None) is not None
+                or getattr(c, "inertial_override", None) is not None)
+
+
+def _unweighed_parts(c, graph, prefix="", seen=()):
+    """The parts at or below component ``c`` weighed without a material.
+
+    An unexpanded sub-assembly is one link, its weight the sum of its parts',
+    so its parts are looked up in ``graph.subassemblies``.
+
+    Returns
+    -------
+    tuple[list[str], list[str]]
+        ``(unweighed, overridden)``: instance paths of the parts with no
+        material and nothing else stating their weight, and of the parts
+        whose mass was overridden in SolidWorks.
+    """
+    path = f"{prefix}{c.name}"
+    if c.is_fastener or getattr(c, "frame_only", False):
+        return [], []
+    if c.sw_mass_overridden:
+        return [], [path]
+    if _weight_is_stated(c):
+        return [], []
+    if not c.is_subassembly:
+        return ([] if c.material else [path]), []
+    sub = find_subgraph(graph.subassemblies, c)
+    if sub is None or c.part_path in seen:
+        return [], []
+    unweighed, overridden = [], []
+    for child in sub.components:
+        u, o = _unweighed_parts(child, graph, f"{path}/",
+                                (*seen, c.part_path))
+        unweighed += u
+        overridden += o
+    return unweighed, overridden
+
+
+def _named(paths):
+    shown = ", ".join(paths[:MATERIAL_NOTE_NAMES])
+    more = len(paths) - MATERIAL_NOTE_NAMES
+    return shown + (f" and {more} more" if more > 0 else "")
+
+
+def material_findings(model, graph, density=None):
+    """Findings about where the links' weights come from.
+
+    ``material-missing``: parts with no SolidWorks material, no mass override
+    and no config ``densities:`` / ``masses:`` entry.  Their weight is
+    SolidWorks' guess for an unassigned material, not the real part's, so the
+    links' masses, centres of mass and every load computed from them are off.
+
+    ``mass-overridden``: parts whose mass was typed into SolidWorks.  Often a
+    weighed value, sometimes a stale one; listed so somebody can tell which.
+
+    Parameters
+    ----------
+    model : RobotModel
+    graph : GraphState
+        For the parts of sub-assemblies the build keeps as one link.
+    density : float | None
+        The config's global ``density:``; with it every link is weighed from
+        that density, and no part's material is used.
+
+    Returns
+    -------
+    list[Finding]
+    """
+    if density is not None:
+        return []
+    unweighed, overridden, total = [], [], 0
+    for c in model.components:
+        u, o = _unweighed_parts(c, graph)
+        unweighed += u
+        overridden += o
+    for c in model.components:
+        total += _part_count(c, graph)
+    out = []
+    if unweighed:
+        out.append(Finding(
+            "material-missing", "warning",
+            f"{len(unweighed)} of {total} parts have no material and no "
+            f"stated mass, so their weight is a guess: {_named(unweighed)}; "
+            "set a material in the CAD, or a density or mass in the config",
+            unweighed, {"parts": len(unweighed), "of": total}))
+    if overridden:
+        out.append(Finding(
+            "mass-overridden", "info",
+            f"{len(overridden)} part(s) carry a mass typed into SolidWorks "
+            f"rather than one from their material: {_named(overridden)}",
+            overridden, {"parts": len(overridden), "of": total}))
+    return out
+
+
+def _part_count(c, graph, seen=()):
+    """How many weighed parts component ``c`` stands for."""
+    if c.is_fastener or getattr(c, "frame_only", False):
+        return 0
+    sub = find_subgraph(graph.subassemblies, c) if c.is_subassembly \
+        else None
+    if sub is None or c.part_path in seen or _weight_is_stated(c):
+        return 1
+    return sum(_part_count(child, graph, (*seen, c.part_path))
+               for child in sub.components)
+
+
+def _urdf_tree(urdf):
+    """Links' masses and world centres of mass, and the movable joints'
+    world axes, at the zero pose of URDF text ``urdf``.
+
+    Returns
+    -------
+    tuple[dict, dict, dict]
+        ``links``: ``{name: (mass, com_world)}``;
+        ``joints``: ``{name: dict(type, child, point, axis, effort)}``;
+        ``children``: ``{link: [child link, ...]}``.
+    """
+    import xml.etree.ElementTree as ET
+
+    from .geometry import urdf_link_world_poses, urdf_origin_matrix
+
+    root = ET.fromstring(urdf)
+    poses = urdf_link_world_poses(root)
+    links = {}
+    for ln in root.findall("link"):
+        name = ln.get("name")
+        inertial = ln.find("inertial")
+        mass_el = inertial.find("mass") if inertial is not None else None
+        if not name or mass_el is None:
+            continue
+        mass = float(mass_el.get("value") or 0.0)
+        com = urdf_origin_matrix(inertial.find("origin"), strict=False)
+        world = poses.get(name, np.eye(4)) @ com
+        links[name] = (mass, world[:3, 3])
+    joints, children = {}, {}
+    for j in root.findall("joint"):
+        parent = j.find("parent").get("link")
+        child = j.find("child").get("link")
+        children.setdefault(parent, []).append(child)
+        jtype = j.get("type")
+        if jtype not in ("revolute", "continuous", "prismatic"):
+            continue
+        frame = (poses.get(parent, np.eye(4))
+                 @ urdf_origin_matrix(j.find("origin"), strict=False))
+        axis_el = j.find("axis")
+        axis = np.array([float(x) for x in (
+            axis_el.get("xyz") if axis_el is not None else "1 0 0").split()])
+        axis = frame[:3, :3] @ axis
+        limit = j.find("limit")
+        effort = (float(limit.get("effort")) if limit is not None
+                  and limit.get("effort") is not None else None)
+        joints[j.get("name")] = {
+            "type": jtype, "child": child, "point": frame[:3, 3],
+            "axis": axis / np.linalg.norm(axis), "effort": effort}
+    return links, joints, children
+
+
+def _load(links, names, point, axis, prismatic):
+    """Worst static gravity load of the links ``names`` on a joint: the
+    torque about the axis (N m) in the worst orientation of gravity, or the
+    force along a slide (N) when it is vertical."""
+    mass = sum(links[n][0] for n in names if n in links)
+    if mass <= 0:
+        return 0.0, 0.0, 0.0
+    com = sum(links[n][0] * links[n][1] for n in names if n in links) / mass
+    if prismatic:
+        return mass * GRAVITY, mass, 0.0
+    lever = float(np.linalg.norm(np.cross(axis, com - point)))
+    if lever < LEVER_TOL:
+        lever = 0.0
+    return mass * GRAVITY * lever, mass, lever
+
+
+def gravity_findings(urdf, declared_effort=None):
+    """Static gravity loads on the movable joints of URDF text ``urdf``.
+
+    For each joint the load is taken at the zero pose two ways:
+
+    * ``held``: the links beyond the joint hang off it (an arm held out);
+    * ``supporting``: the rest of the robot rests on it (a leg standing).
+
+    Each is the worst over the direction of gravity: for a hinge, the weight
+    times the distance of the centre of mass from the axis line; for a
+    slide, the whole weight.  Other joints are left at zero, so a pose that
+    reaches further loads the joint more than this.
+
+    ``joint-effort-below-gravity`` (warning) is a joint whose declared effort
+    cannot hold the links beyond it still, at the zero pose.
+    ``gravity-load`` (info) lists every joint's loads.
+
+    Parameters
+    ----------
+    urdf : str
+        URDF XML text with ``<inertial>`` masses.
+    declared_effort : dict | None
+        ``{URDF joint name: effort}`` for the joints whose effort somebody
+        set (the config, a servo profile).  The URDF's own ``effort`` is
+        used when None; a writer default is no declaration, so pass the
+        declared ones when the URDF may carry defaults.  An effort of 0
+        or less is taken as unknown.
+
+    Returns
+    -------
+    list[Finding]
+    """
+    links, joints, children = _urdf_tree(urdf)
+    everything = set(links)
+    loads, out = {}, []
+    for name, j in joints.items():
+        beyond, todo = set(), [j["child"]]
+        while todo:
+            n = todo.pop()
+            if n not in beyond:
+                beyond.add(n)
+                todo += children.get(n, [])
+        prismatic = j["type"] == "prismatic"
+        held, held_mass, lever = _load(links, beyond, j["point"], j["axis"],
+                                       prismatic)
+        supporting, _, _ = _load(links, everything - beyond, j["point"],
+                                 j["axis"], prismatic)
+        effort = (j["effort"] if declared_effort is None
+                  else declared_effort.get(name))
+        if effort is not None and effort <= 0:
+            # SW2URDF and other writers put 0 for "not known"
+            effort = None
+        unit = "N" if prismatic else "N m"
+        loads[name] = {"held": held, "supporting": supporting,
+                       "held_mass": held_mass, "lever": lever,
+                       "effort": effort, "unit": unit}
+        if effort is not None and held > effort:
+            out.append(Finding(
+                "joint-effort-below-gravity", "warning",
+                f"{name}: holding the {held_mass:.3g} kg beyond it still "
+                f"takes {held:.3g} {unit} at the zero pose, more than its "
+                f"effort {effort:.3g} {unit}", [name],
+                {"held": held, "effort": effort, "unit": unit}))
+    if loads:
+        top = sorted(loads, key=lambda n: -loads[n]["held"])[
+            :GRAVITY_NOTE_TOP]
+        shown = ", ".join(
+            f"{n} {loads[n]['held']:.3g} {loads[n]['unit']}" for n in top)
+        out.append(Finding(
+            "gravity-load", "info",
+            "static gravity load at the zero pose, for the links beyond "
+            f"each joint (largest: {shown}); 'supporting' in the data is "
+            "the load when the rest of the robot rests on the joint",
+            top, {"joints": loads}))
+    return out
+
+
+def _model_gravity_findings(model, graph, config, pkg_dir):
+    """:func:`gravity_findings` for the URDF the build would write."""
+    from .pipeline import urdf_settings
+    from .urdf_writer import render_urdf
+
+    emitted = {}
+    urdf_path = os.path.join(pkg_dir, "urdf", f"{model.name}.urdf")
+    text, _ = render_urdf(model, urdf_path, emitted_names=emitted,
+                          **urdf_settings(graph, config))
+    names = emitted.get("joints", {})
+    declared = {names.get(j.name, j.name): float(j.effort)
+                for j in model.joints if j.effort is not None}
+    return gravity_findings(text, declared)
 
 
 def _screw_findings(result):
@@ -481,6 +790,14 @@ def check_package(path, config_path=None, screw_check=True, stock=None):
                                 f"{type(e).__name__}: {e}", [graph_path]))
     if model is not None:
         findings += check_model(model)
+        density = (config or {}).get("density")
+        findings += material_findings(
+            model, graph, None if density is None else float(density))
+        try:
+            findings += _model_gravity_findings(model, graph, config, pkg_dir)
+        except Exception as e:
+            findings.append(Finding("gravity-check-failed", "warning",
+                                    f"{type(e).__name__}: {e}", [graph_path]))
     return _report(graph_path, graph, findings, model, extra_counts)
 
 
@@ -492,7 +809,8 @@ def _report(graph_path, graph, findings, model, extra_counts=None):
         counts["links"] = len(model.components)
         counts["joints"] = len(model.joints)
         counts["movable_joints"] = sum(
-            j.jtype in SINGLE_DOF_JOINT_TYPES for j in model.joints)
+            j.jtype in (*SINGLE_DOF_JOINT_TYPES, *MULTI_DOF_URDF_JOINT_TYPES)
+            for j in model.joints)
     counts.update(extra_counts or {})
     return {
         "ok": counts["error"] == 0,

@@ -80,8 +80,9 @@ def _flex(horn_degrees=None, slide_mm=None, override=None):
     The vendored graph was written by hand, not extracted: its servo has no
     mesh and its centre of mass is not its parts'.  The servo gets a mesh
     (so a whole servo's link shows where it is) and the centre of mass of
-    its parts as posed in the robot, which is what the instance's mass
-    properties are.
+    its parts where the sub-assembly document puts them: SolidWorks takes
+    a sub-assembly's mass properties in its own document, however a
+    flexible instance poses it in the robot.
 
     Parameters
     ----------
@@ -115,12 +116,9 @@ def _flex(horn_degrees=None, slide_mm=None, override=None):
     servo = next(c for c in graph["components"]
                  if c["name"] == FLEX_INSTANCE)
     servo["mesh_file"] = "meshes/servo.stl"
-    inst = np.array(servo["world"], float).reshape(4, 4)
     total, moment = 0.0, np.zeros(3)
     for c in sub["components"]:
-        world = np.array(deep[f"{FLEX_INSTANCE}/{c['name']}"],
-                         float).reshape(4, 4)
-        local = np.linalg.inv(inst) @ world
+        local = np.array(c["world"], float).reshape(4, 4)
         total += c["sw_mass"]
         moment += c["sw_mass"] * (local @ np.append(c["sw_com"], 1.0))[:3]
     servo["sw_com"] = (moment / total).tolist()

@@ -301,3 +301,38 @@ def test_default_mass_links_empty_without_graph(tmp_path):
     from sw2robot.editor.webserver import _default_mass_links
     assert _default_mass_links(str(tmp_path), "urdf/demo.urdf") == set()
     assert _default_mass_links(None, None) == set()
+
+
+def test_default_mass_links_judges_expanded_subassembly_parts_as_links(tmp_path):
+    """A sub-assembly the build expanded is no URDF link: its own name is not
+    flagged; its parts are, by their link names, and each part's own
+    ``mass_reviewed`` / ``masses`` / ``densities`` entry clears it."""
+    from sw2robot.editor.webserver import _default_mass_links
+    from sw2robot.exporter.instance_tree import InstanceTree
+    from sw2robot.exporter.state import ComponentState, GraphState, SubGraph
+
+    def part(name, **kw):
+        return ComponentState(name=name, link_name=name, world=_eye(), **kw)
+
+    subs = {"arm.SLDASM": SubGraph(components=[
+        part("plate", material="ABS", density=1040.0),
+        part("screw", density=1000.0), part("pin"), part("nut")])}
+    comps = [part("base", material="ABS", density=1040.0),
+             ComponentState(name="arm", link_name="arm", world=_eye(),
+                            part_path="arm.SLDASM", is_subassembly=True)]
+    gs = GraphState(robot_name="demo", source_assembly="x.SLDASM",
+                    components=comps, subassemblies=subs)
+    names = {n.name: n.link_name for n in InstanceTree(gs)}
+    links = [names[n] for n in ("base", "plate", "screw", "pin", "nut")]
+    inertial = ('<inertial><mass value="0.1"/><inertia ixx="1" ixy="0" '
+                'ixz="0" iyy="1" iyz="0" izz="1"/></inertial>')
+    pkg = _write_pkg(tmp_path, comps,
+                     {"mass_reviewed": [names["pin"]],
+                      "masses": {names["nut"]: 0.2}})
+    gs.save(str(pkg / "graph.json"))
+    (pkg / "urdf").mkdir()
+    (pkg / "urdf" / "demo.urdf").write_text(
+        '<robot name="demo">' + "".join(
+            f'<link name="{n}">{inertial}</link>' for n in links) + '</robot>')
+    flagged = _default_mass_links(str(pkg), "urdf/demo.urdf")
+    assert flagged == {names["screw"]}

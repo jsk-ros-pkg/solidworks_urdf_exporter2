@@ -5,11 +5,12 @@ import { buildGrid, fitView } from './batch-look.js';
 import { clearBoxSelection } from './box-select.js';
 import { setView } from './camera-reroot.js';
 import {
-  hideLoadbar, meshStats, refreshCompMeta, showLoadbar,
+  applyGroupVisualColors, hideLoadbar, meshStats, refreshCompMeta, showLoadbar,
 } from './capture-progress.js';
 import {
   alignBtn, jointsEl, mimicBar, portBtn, tfBtn, viewer,
 } from './dom.js';
+import { collPreviewClearOverlay, collPreviewReattach } from './coacd-preview.js';
 import { cancelEndcoords, ecTool } from './endcoords-gizmo.js';
 import { cancelExtraction, extracting } from './export-box.js';
 import { refreshExportName } from './export-names.js';
@@ -18,7 +19,7 @@ import {
   addOriginTriad, addPortMarkers, clearPortMarkers, savedMats, setTF, tfOn,
   undimAll,
 } from './frames.js';
-import { rows } from './joint-rows.js';
+import { isMultiDof, rows } from './joint-rows.js';
 import { selectLink } from './link-info.js';
 import {
   applyLinkVisibility, applyPersistedColors, hiddenLinks, initCollision,
@@ -52,7 +53,7 @@ function captureJointAngles(robot) {
   const angles = {};
   for (const [n, j] of Object.entries(robot?.joints ?? {})) {
     if (j.jointType !== 'fixed' && !j.mimicJoint) {
-      angles[n] = Number(j.angle);
+      angles[n] = { type: j.jointType, values: j.jointValue.slice() };
     }
   }
   return angles;
@@ -65,9 +66,17 @@ function captureAnglesByChild(robot) {
   const byChild = {};
   for (const j of Object.values(robot?.joints ?? {})) {
     const c = childLinkOf(j);
-    if (c && j.jointType !== 'fixed' && !j.mimicJoint) { byChild[c] = Number(j.angle); }
+    if (c && j.jointType !== 'fixed' && !j.mimicJoint) {
+      byChild[c] = { type: j.jointType, values: j.jointValue.slice() };
+    }
   }
   return byChild;
+}
+
+// a captured pose fits a joint of the same type, or one scalar joint another
+function poseFits(j, pose) {
+  return j.jointType !== 'fixed' && !j.mimicJoint && (j.jointType === pose.type
+    || (!isMultiDof(j.jointType) && !isMultiDof(pose.type)));
 }
 
 function removeLoadCover() {
@@ -79,6 +88,7 @@ function removeLoadCover() {
 }
 
 viewer.addEventListener('geometry-loaded', () => {
+  applyGroupVisualColors(viewer.robot);
   hideLoadbar();
   document.getElementById('loadbackdrop').style.display = 'none';  // new model in
   log(t('mesh.allLoaded'), 'ok');
@@ -135,24 +145,24 @@ function setUpLoadedRobot(restore) {
   refreshMassHeat();             // ...then re-apply the heat view over them
   collisionState.collisionLinks = new Set();    // fresh meshes wear no stale red
   initCollision();
+  collPreviewReattach();
   if (tfOn()) { setTF(true); }
   if (restore) {
     // joint edit reload: keep the camera, put the pose back
     let n = 0;
     withJointOpSuppressed(() => {
-      for (const [name, v] of Object.entries(restore.angles)) {
+      for (const [name, pose] of Object.entries(restore.angles)) {
         const j = viewer.robot.joints[name];
-        if (j && j.jointType !== 'fixed' && !j.mimicJoint) {
-          viewer.setJointValue(name, v);
+        if (j && poseFits(j, pose)) {
+          viewer.setJointValue(name, ...pose.values);
           n += 1;
         }
       }
       // joints the names above missed (renamed): find them by child link
       for (const [name, j] of Object.entries(viewer.robot.joints)) {
-        const v = restore.byChild?.[childLinkOf(j)];
-        if (!(name in restore.angles) && v !== undefined
-            && j.jointType !== 'fixed' && !j.mimicJoint) {
-          viewer.setJointValue(name, v);
+        const pose = restore.byChild?.[childLinkOf(j)];
+        if (!(name in restore.angles) && pose !== undefined && poseFits(j, pose)) {
+          viewer.setJointValue(name, ...pose.values);
           n += 1;
         }
       }
@@ -203,7 +213,7 @@ export function resetPose() {
   withJointOpSuppressed(() => {
     for (const j of Object.values(viewer.robot?.joints ?? {})) {
       if (j.jointType !== 'fixed' && !j.mimicJoint) {
-        viewer.setJointValue(j.name, 0);
+        viewer.setJointValue(j.name, ...j.jointValue.map(() => 0));
         n += 1;
       }
     }
@@ -246,6 +256,7 @@ function clearViewer() {
   clearBoxSelection();
   clearFaceOverlay();
   clearPortMarkers();
+  collPreviewClearOverlay();
   alignBtn.classList.remove('active');
   portBtn.classList.remove('active');
   undimAll();                                    // restore TF-dimmed materials
@@ -254,7 +265,8 @@ function clearViewer() {
   axisMarkers.clear();                           // gone with the robot tree
   axisGlyphs.clear();                            // gone with the robot tree
   clearTimeout(collisionState.colPoll); collisionState.colPoll = 0;            // stop self-collision polling
-  collisionState.colReady = false; collisionState.colBusy = false; collisionState.colQueued = false;
+  // The in-flight collision request releases its slot when it completes.
+  collisionState.colReady = false; collisionState.colQueued = false;
   removeLoadCover();
   const r = viewer.robot;
   if (r && r.parent) { r.parent.remove(r); }
@@ -279,6 +291,42 @@ function clearViewer() {
 }
 document.getElementById('clearview').addEventListener('click', clearViewer);
 
+// ---- saved configurations -----------------------------------------------
+// A package extracted with --all-configurations lists its saved
+// configurations; picking one rebuilds the package from that snapshot on the
+// server (no SolidWorks) and reloads the robot.
+function syncOfflineConfigurations(info) {
+  const picker = document.getElementById('offline-config');
+  const names = info.offline_configurations || [];
+  picker.hidden = names.length < 2;
+  const warning = document.getElementById('configuration-warning');
+  warning.textContent = info.configuration_warning || '';
+  warning.hidden = !info.configuration_warning;
+  picker.title = t('cfg.offline');
+  picker.setAttribute('aria-label', picker.title);
+  picker.replaceChildren(...names.map(name => new Option(name, name)));
+  picker.value = info.configuration || '';
+  picker.onchange = async () => {
+    picker.disabled = true;
+    try {
+      const response = await fetch('/api/configuration', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ configuration: picker.value }),
+      });
+      const updated = await response.json();
+      if (!response.ok || updated.error) { throw new Error(updated.error || response.status); }
+      log(t('cfg.switched', { c: updated.configuration }), 'ok');
+      loadRobot(updated);
+    } catch (err) {
+      picker.value = info.configuration || '';
+      log(String(err.message || err), 'err');
+      statusEl.textContent = String(err.message || err);
+    } finally {
+      picker.disabled = false;
+    }
+  };
+}
+
 // ---- loading entry points -----------------------------------------------
 export function loadRobot(info, { drop = false, keepPose = false,
                            followCamera = false, previewOnly = false,
@@ -286,6 +334,9 @@ export function loadRobot(info, { drop = false, keepPose = false,
   // a keepPose reload is the SAME session (edit rebuild); anything else is a
   // fresh package -> drop the old actions/camera so they can't replay onto it
   if (!keepPose) { _resetSessionLogs(); }
+  // a fresh package must not inherit another robot's collision overlay (it
+  // would be reattached by link name); only keepPose reloads reattach it
+  if (!keepPose) { collPreviewClearOverlay(); }
   op('loadRobot', { name: info?.name, keepPose, drop, previewOnly });
   treeState.pendingRobotViewMode = previewOnly ? 'collapsed_preview' : 'normal';
   cancelEndcoords();        // a rebuild invalidates any open placement session
@@ -354,6 +405,7 @@ export function loadRobot(info, { drop = false, keepPose = false,
   document.getElementById('selbar').style.display = 'none';
   document.getElementById('linkinfo').style.display = 'none';
   document.getElementById('title').textContent = info.name;
+  syncOfflineConfigurations(info);
   document.title = `${info.name} — sw2robot`;
   if (!drop) {
     refreshRootBox({ resetBaseline: true });

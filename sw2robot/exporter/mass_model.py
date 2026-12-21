@@ -28,10 +28,12 @@ from skrobot.utils.inertia import (
     combine_inertials,
     rescale_inertial_to_mass,
     transform_inertial,
+    validate_inertia,
 )
 
 from .inertia import link_inertial as mesh_inertial
 from .inertia import scale_to_density, solidworks_solid_volume
+from .instance_tree import POSE_TOL
 from .state import package_path
 
 # Fallback inertial when no mesh is available / its volume is unusable.
@@ -160,8 +162,24 @@ def scale_mass(mass, inertia, factor):
             None if inertia is None else [float(v) * factor for v in inertia])
 
 
+# A record agrees with an arrangement of its children when its centre of
+# mass is this close to theirs (m).  SolidWorks' own figures for the same
+# arrangement differ by a few tenths of a millimetre when they were taken at
+# another rebuild of the document; a record that is millimetres from every
+# arrangement (a mirrored copy whose parts are placed another way, a typed
+# centre of mass, a part the tree lacks) does not say which arrangement it
+# was taken in.
+AGREE_TOL = 5e-4
+
+# The reference planes a sub-assembly's opposite-hand configuration is
+# mirrored through, as reflections of the instance's own frame.
+MIRROR_PLANES = tuple(np.diag(signs) for signs in (
+    (-1.0, 1.0, 1.0, 1.0), (1.0, -1.0, 1.0, 1.0), (1.0, 1.0, -1.0, 1.0)))
+
+
 class MassModel:
-    """Mass properties of the parts of an instance tree, hidden ones included.
+    """Mass properties of the parts of an instance tree, hidden ones included,
+    as the robot poses them.
 
     Parameters
     ----------
@@ -174,13 +192,54 @@ class MassModel:
     sub-assembly instance whose record has none weighs its parts, every
     one of them, hidden or not, as SolidWorks' mass properties of the
     sub-assembly would.
+
+    SolidWorks takes a sub-assembly's mass properties in the sub-assembly's
+    own document, with its children where that document places them.  A
+    flexible instance places them elsewhere in the robot, so the record's
+    centre of mass and tensor are those of a pose the robot is not in.
+    Such an instance keeps the record's mass and whatever the record holds
+    beyond its children (a typed value, a part the tree lacks), and moves
+    its children's share from their document placements to their
+    placements in the robot (see :meth:`moved`).
+
+    The graph does not say which arrangement a record was taken in; the
+    record does.  SolidWorks may have weighed the children where the
+    document places them, each child's insides as its own document has
+    them (the child is rigid there and flexes only higher up) or as the
+    robot poses them (it is flexible there); and some records were taken
+    with the children already where the robot has them.  The arrangement
+    whose centre of mass the record's matches (:data:`AGREE_TOL`) is the
+    one replaced by the robot's, and a record that is already the robot's
+    stays as it is.  An instance then weighs the same whether a build keeps
+    it whole or expands it and keeps an instance inside it whole.
+
+    An opposite-hand (mirrored) configuration of a sub-assembly is weighed
+    in its own document, but the graph's parts and document placements are
+    those of the configuration it mirrors.  Its record is then that
+    arrangement reflected through one of the instance's reference planes
+    (:data:`MIRROR_PLANES`), and the robot places each child at its
+    document placement reflected through that plane and through a plane of
+    the child's own (the child is the opposite-hand copy of the part).
+    Nothing has moved: the record already stands for the instance as the
+    robot poses it (see :meth:`mirrored`).
+
+    A record that matches none of them is kept as it is: what it holds
+    beyond its children cannot be told from where they were (see
+    :meth:`unmatched`).
     """
 
     def __init__(self, tree):
         self.tree = tree
+        self._posed = {}
+        self._document = {}
+        self._moved = {}
+        self._unmatched = {}
+        self._mirrored = {}
+        self._planes = {}
 
     def inertial(self, node):
-        """Everything ``node`` stands for, in the node's own frame.
+        """Everything ``node`` stands for, in the node's own frame, with its
+        parts where the robot poses them.
 
         Parameters
         ----------
@@ -193,19 +252,291 @@ class MassModel:
             The inertial; None when the node's record has no mass and it
             is not an instance whose every part has one.
         """
+        key = id(node)
+        if key not in self._posed:
+            self._posed[key] = self._inertial(node)
+        return self._posed[key]
+
+    def moved(self, node):
+        """Whether ``node`` weighs other than its record says because the
+        robot poses its parts apart from its document.
+
+        False for a part, for an instance with no record mass, for one
+        whose parts all sit where the document the record was taken in put
+        them, and for one with a part of unknown mass (nothing to move it
+        by).
+
+        An instance whose mass was overridden in SolidWorks moves its parts
+        scaled to that mass, as expanding it scales them (see
+        ``model._keep_overridden_mass``).
+
+        Parameters
+        ----------
+        node : InstanceNode
+
+        Returns
+        -------
+        bool
+        """
+        self.inertial(node)
+        return self._moved.get(id(node), False)
+
+    def unmatched(self, node):
+        """Whether the robot places ``node``'s children apart from its
+        document, yet its record matches none of their arrangements, so it
+        is kept as recorded.
+
+        Parameters
+        ----------
+        node : InstanceNode
+
+        Returns
+        -------
+        bool
+        """
+        self.inertial(node)
+        return self._unmatched.get(id(node), False)
+
+    def mirrored(self, node):
+        """Whether ``node`` is an opposite-hand configuration whose parts
+        sit where its own document puts them, so it keeps its record.
+
+        Parameters
+        ----------
+        node : InstanceNode
+
+        Returns
+        -------
+        bool
+        """
+        self.inertial(node)
+        return self._mirrored.get(id(node), False)
+
+    def opposite_hand(self, node):
+        """Whether ``node``'s parts are posed, and its record weighed, as
+        an opposite-hand configuration of the arrangement the graph holds.
+
+        :meth:`mirrored` without the question whether the weight would
+        change: a body that weighs the same either way is told too.
+
+        Parameters
+        ----------
+        node : InstanceNode
+
+        Returns
+        -------
+        bool
+        """
+        return self._mirror_plane(node) is not None
+
+    def document_inertial(self, node):
+        """What SolidWorks weighs ``node`` at in its own document: the
+        record, or, without one, the parts at their document poses.
+
+        Parameters
+        ----------
+        node : InstanceNode
+
+        Returns
+        -------
+        dict or None
+        """
+        key = id(node)
+        if key not in self._document:
+            own = record_inertial(node.record)
+            if own is None and node.children:
+                own = self._lumped((self.document_inertial(p.node),
+                                    p.document) for p in node.placements())
+            self._document[key] = own
+        return self._document[key]
+
+    def _inertial(self, node):
         own = record_inertial(node.record)
-        if own is not None or not node.children:
+        if not node.children:
             return own
-        to_node = np.linalg.inv(node.world)
-        parts = []
-        for child in node.children:
-            info = self.inertial(child)
+        placements = node.placements()
+        if own is None:
+            return self._lumped((self.inertial(p.node), p.posed)
+                                for p in placements)
+        if not own["mass"] > 0:
+            return own
+        own_documents, insides_posed, posed = [], [], []
+        for part in placements:
+            then = self.document_inertial(part.node)
+            now = self.inertial(part.node)
+            if then is None or now is None:
+                return own
+            own_documents.append(in_frame(then, part.document))
+            insides_posed.append(in_frame(now, part.document))
+            posed.append(in_frame(now, part.posed))
+        now = combine(*posed)
+        shares = [now, combine(*own_documents), combine(*insides_posed)]
+        if any(share is None for share in shares):
+            return own
+        if all(_same(share, now) for share in shares):
+            return own
+        if self._mirror_plane(node) is not None:
+            self._mirrored[id(node)] = True
+            return own
+        gaps = [np.linalg.norm(np.subtract(share["com"], own["com"]))
+                for share in shares]
+        best = int(np.argmin(gaps))
+        if gaps[best] > AGREE_TOL:
+            self._unmatched[id(node)] = True
+            return own
+        then = shares[best]
+        if then is now or _same(then, now):
+            return own
+        scale = 1.0
+        if _field(node.record, "sw_mass_overridden"):
+            scale = own["mass"] / then["mass"]
+        self._moved[id(node)] = True
+        return _repose(own, then, now, scale)
+
+    def _mirror_plane(self, node):
+        """The reference plane (a 4x4 reflection of the node's frame) an
+        opposite-hand configuration's record and children mirror its
+        document arrangement through, or None.
+
+        The record must be the document arrangement reflected: its centre
+        of mass within :data:`AGREE_TOL` of the reflected arrangement's, and
+        the reflected arrangement closer to it than the arrangement itself
+        (by centre of mass, then tensor), so a body that looks the same
+        either way is not taken for a mirror.  Every child must sit at its
+        document placement reflected through the plane and through a plane
+        of its own (:func:`_placed_through`); children all at their
+        document placements say nothing.
+        """
+        key = id(node)
+        if key not in self._planes:
+            self._planes[key] = self._find_plane(node)
+        return self._planes[key]
+
+    def _find_plane(self, node):
+        own = record_inertial(node.record)
+        if not node.children or own is None or not own["mass"] > 0:
+            return None
+        placements = node.placements()
+        if not any(part.moved() for part in placements):
+            return None
+        documents = []
+        for part in placements:
+            info = self.document_inertial(part.node)
             if info is None:
                 return None
-            parts.append(in_frame(info, to_node @ child.world))
+            documents.append(in_frame(info, part.document))
+        document = combine(*documents)
+        if document is None:
+            return None
+        plain = _misfit(document, own)
+        for plane in MIRROR_PLANES:
+            mirrored = _misfit(in_frame(document, plane), own)
+            if (mirrored[0] <= AGREE_TOL and mirrored < plain
+                    and _placed_through(placements, plane)):
+                return plane
+        return None
+
+    @staticmethod
+    def _lumped(placed):
+        """The sum of ``(inertial, pose)`` pairs; None when one inertial
+        is."""
+        parts = []
+        for info, pose in placed:
+            if info is None:
+                return None
+            parts.append(in_frame(info, pose))
         return combine(*parts) or {
             "mass": 0.0, "com": [0.0, 0.0, 0.0], "inertia": (0.0,) * 6,
             "method": "solidworks"}
+
+
+def _placed_through(placements, mirror):
+    """Whether every child sits at its document placement mapped by
+    ``mirror`` and then reflected through a plane of its own frame.
+
+    ``local^-1 mirror^-1 posed`` must be a reflection through a plane
+    through the child's origin (determinant -1, its own inverse, no
+    translation): the child is the opposite-hand copy of its part, and no
+    motion is left over.  A reflection through an offset plane would hide a
+    slide along its normal.
+
+    Parameters
+    ----------
+    placements : list of PlacedPart
+        The instance's children.
+    mirror : numpy.ndarray
+        4x4 reflection of the instance's frame (a reference plane).
+
+    Returns
+    -------
+    bool
+    """
+    back = np.linalg.inv(mirror)
+    for part in placements:
+        rest = np.linalg.inv(part.document) @ back @ part.posed
+        if (abs(np.linalg.det(rest[:3, :3]) + 1.0) > POSE_TOL
+                or np.linalg.norm(rest[:3, 3]) > POSE_TOL
+                or not np.allclose(rest @ rest, np.eye(4), rtol=0.0,
+                                   atol=POSE_TOL)):
+            return False
+    return True
+
+
+def _misfit(info, record):
+    """How far an arrangement is from a record: the centre-of-mass gap
+    (m), then the largest tensor difference relative to the record's
+    largest component."""
+    gap = float(np.linalg.norm(np.subtract(info["com"], record["com"])))
+    tensor = _tensor(record["inertia"])
+    scale = float(np.abs(tensor).max()) or 1.0
+    return gap, float(np.abs(_tensor(info["inertia"]) - tensor).max()) / scale
+
+
+def _same(a, b):
+    """Whether two inertials in one frame are the same body, up to the
+    rounding of composed poses (:data:`POSE_TOL`)."""
+    return (abs(a["mass"] - b["mass"]) <= 1e-12 * max(a["mass"], 1.0)
+            and np.allclose(a["com"], b["com"], rtol=0.0, atol=POSE_TOL)
+            and np.allclose(_tensor(a["inertia"]), _tensor(b["inertia"]),
+                            rtol=1e-6, atol=1e-15))
+
+
+def _moments(info):
+    """Mass, first moment and tensor about the frame origin of an inertial
+    (zeros for None)."""
+    if info is None:
+        return 0.0, np.zeros(3), np.zeros((3, 3))
+    m = float(info["mass"])
+    c = np.asarray(info["com"], float)
+    origin = _tensor(info["inertia"]) + m * (c @ c * np.eye(3)
+                                             - np.outer(c, c))
+    return m, m * c, origin
+
+
+def _repose(own, then, now, scale=1.0):
+    """``own`` with the share ``then`` replaced by ``now``: the same parts,
+    first where a document put them and then where the robot poses them.
+
+    All three are in one frame.  The mass is ``own``'s; ``then`` and
+    ``now`` count ``scale`` times (an overridden mass spread over the
+    parts).  When the record and the parts disagree so far that the result
+    is not a physical body, only the centre of mass moves and the record's
+    tensor about it is kept (its ``method`` then ends in ``+posed-com``).
+    """
+    m, first, origin = _moments(own)
+    _, first_then, origin_then = _moments(then)
+    _, first_now, origin_now = _moments(now)
+    first = first + scale * (first_now - first_then)
+    com = first / m
+    about_com = (origin + scale * (origin_now - origin_then)
+                 - m * (com @ com * np.eye(3) - np.outer(com, com)))
+    inertia = _six((about_com + about_com.T) / 2.0)
+    method = own.get("method", "solidworks")
+    if validate_inertia(m, inertia):
+        inertia = tuple(own["inertia"])
+        method += "+posed-com"
+    return {"mass": m, "com": [float(v) for v in com], "inertia": inertia,
+            "method": method}
 
 
 def link_inertial(comp, mesh_dir, density):
@@ -310,4 +641,51 @@ def link_inertial(comp, mesh_dir, density):
     mass_target = getattr(comp, "mass_target", None)
     if mass_target:
         info = rescale_inertial_to_mass(info, mass_target)
-    return info
+    return _without_noise(info)
+
+
+# Below these fractions of the link's own scale an inertial's numbers are the
+# rounding left by its frame transforms: a tensor entry against the largest
+# principal moment, a com coordinate against the link's size (the larger of
+# the com's distance from the link origin and the radius of gyration about
+# the largest principal axis).  Relative, so a small part's real values,
+# 1e-12 kg m^2 and less, are kept.
+_COM_NOISE = 1e-12
+_INERTIA_NOISE = 1e-12
+
+
+def _without_noise(info):
+    """``info`` with its rounding-noise com coordinates and tensor entries 0.
+
+    A product of inertia that is zero comes out of the frame transforms as
+    something like ``+-1e-23``, its sign set by the order the CPU's kernels
+    add in; printed, the same link differed between machines.  An entry is
+    noise only against the link's own scale (see :data:`_INERTIA_NOISE`).
+    An authored inertial (``sw2urdf``) is copied, not computed, and is left
+    as it is.
+
+    Parameters
+    ----------
+    info : dict
+        ``{'mass', 'com', 'inertia', 'method'}``.
+
+    Returns
+    -------
+    dict
+        A new dict with the noise set to 0.
+    """
+    if info.get("method") == "sw2urdf":
+        return info
+    tensor = [float(v) for v in info["inertia"]]
+    ixx, ixy, ixz, iyy, iyz, izz = tensor
+    moment = float(np.max(np.abs(np.linalg.eigvalsh(np.array(
+        [[ixx, ixy, ixz], [ixy, iyy, iyz], [ixz, iyz, izz]])))))
+    com = [float(v) for v in info["com"]]
+    mass = float(info.get("mass") or 0.0)
+    gyration = float(np.sqrt(moment / mass)) if mass > 0.0 else 0.0
+    size = max(float(np.linalg.norm(com)), gyration)
+    return dict(
+        info,
+        com=[0.0 if abs(v) <= _COM_NOISE * size else v for v in com],
+        inertia=tuple(0.0 if abs(v) <= _INERTIA_NOISE * moment else v
+                      for v in tensor))

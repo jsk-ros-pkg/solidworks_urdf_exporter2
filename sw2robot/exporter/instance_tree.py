@@ -91,6 +91,93 @@ def instanced_file(record):
     return path if path and instances_subassembly(record) else None
 
 
+# between a file and a configuration in a ``subassemblies`` key; no Windows
+# file name can hold it
+_CONFIGURATION_MARK = "|"
+
+
+def subgraph_key(part_path, configuration=None):
+    """The ``subassemblies`` key of a file's internals in a configuration.
+
+    Parameters
+    ----------
+    part_path : str
+    configuration : str, optional
+        None for the configuration of the file's first instance, the one an
+        extract stores under the path alone.
+
+    Returns
+    -------
+    str
+    """
+    if not configuration:
+        return part_path
+    return f"{part_path}{_CONFIGURATION_MARK}{configuration}"
+
+
+def split_subgraph_key(key):
+    """The file and the configuration a :func:`subgraph_key` names.
+
+    Parameters
+    ----------
+    key : str
+
+    Returns
+    -------
+    tuple
+        ``(part_path, configuration)``; the configuration is None for a key
+        that is the path alone.
+    """
+    part_path, _mark, configuration = key.partition(_CONFIGURATION_MARK)
+    return part_path, configuration or None
+
+
+def subgraph_key_of(subassemblies, record):
+    """The ``subassemblies`` key holding a component's internals.
+
+    Parameters
+    ----------
+    subassemblies : Mapping
+        The graph's ``subassemblies``, or another mapping with its keys.
+    record : object or Mapping
+        Anything with a ``part_path`` and a ``configuration``.
+
+    Returns
+    -------
+    str or None
+        The key of the component's own configuration when there is one, else
+        its file's; None when neither is a key.
+    """
+    part_path = _field(record, "part_path")
+    if not part_path:
+        return None
+    own = subgraph_key(part_path, _field(record, "configuration"))
+    if own in subassemblies:
+        return own
+    return part_path if part_path in subassemblies else None
+
+
+def find_subgraph(subassemblies, record):
+    """The internals of the file a component instances, in the component's
+    configuration.
+
+    Parameters
+    ----------
+    subassemblies : Mapping
+        The graph's ``subassemblies``.
+    record : object or Mapping
+        Anything with a ``part_path`` and a ``configuration``.
+
+    Returns
+    -------
+    SubGraph or dict or None
+        An extract that did not read this configuration (an older one) gives
+        the one it read; None when it read none.
+    """
+    key = subgraph_key_of(subassemblies, record)
+    return None if key is None else subassemblies[key]
+
+
 def level_anchors(level):
     """The parts that hold one assembly level in place.
 
@@ -118,6 +205,69 @@ def level_anchors(level):
         for record in _field(level, "components", ())
         if _field(record, "name", "") in ground
         or _field(record, "fixed", False))
+
+
+# Two poses of a part are the same when no entry of their matrices (metres,
+# and rotation-matrix entries) differs by more than this: the as-posed worlds
+# are composed in floating point.
+POSE_TOL = 1e-7
+
+
+@dataclass(frozen=True, eq=False)
+class PlacedPart:
+    """Where one part of a sub-assembly instance sits in the instance.
+
+    Attributes
+    ----------
+    node : InstanceNode
+        The part (or the nested instance) in the tree: its file, its
+        configuration and its record.
+    document : numpy.ndarray
+        4x4 pose in the instance's frame that the sub-assembly documents
+        put it at.
+    posed : numpy.ndarray
+        4x4 pose in the instance's frame that the robot has it at.  A
+        flexible instance poses its parts apart from its document.
+    """
+
+    node: InstanceNode
+    document: np.ndarray
+    posed: np.ndarray
+
+    @property
+    def part_path(self):
+        """str or None : The file the part is."""
+        return self.node.part_path
+
+    @property
+    def configuration(self):
+        """str or None : The configuration of that file it references."""
+        return self.node.configuration
+
+    @property
+    def mesh_file(self):
+        """str or None : Its mesh, relative to the package, in its own
+        frame."""
+        return _field(self.node.record, "mesh_file")
+
+    @property
+    def hidden(self):
+        """bool : It, or an instance it sits in, is hidden."""
+        return self.node.effective_hidden
+
+    def moved(self, tol=POSE_TOL):
+        """Whether the robot has the part elsewhere than its documents do.
+
+        Parameters
+        ----------
+        tol : float
+            Largest difference of a matrix entry that is no move.
+
+        Returns
+        -------
+        bool
+        """
+        return bool(np.abs(self.posed - self.document).max() > tol)
 
 
 @dataclass(eq=False)
@@ -219,6 +369,16 @@ class InstanceNode:
         return _field(self.record, "part_path")
 
     @property
+    def record_mass(self):
+        """float or None : The record's SolidWorks mass (kg)."""
+        return _field(self.record, "sw_mass")
+
+    @property
+    def configuration(self):
+        """str or None : The configuration of the file it references."""
+        return _field(self.record, "configuration")
+
+    @property
     def is_subassembly(self):
         """bool : The record is flagged as a sub-assembly instance."""
         return instances_subassembly(self.record)
@@ -233,6 +393,56 @@ class InstanceNode:
     def is_instance(self):
         """bool : The tree walked this node's internals."""
         return self.subgraph is not None
+
+    def placements(self):
+        """Where each of the node's own children sits in it.
+
+        Returns
+        -------
+        list of PlacedPart
+            In the sub-graph's order, hidden children included; empty for a
+            part.
+        """
+        if not self.children:
+            return []
+        to_node = np.linalg.inv(self.world)
+        return [PlacedPart(child, child.local, to_node @ child.world)
+                for child in self.children]
+
+    def placed_parts(self, whole=None):
+        """Which parts a kept-whole instance stands for, in which
+        configuration, and where each sits in the instance.
+
+        The one list its shape and its mass are made from.
+
+        Parameters
+        ----------
+        whole : callable, optional
+            ``whole(node)``: whether a nested instance is listed as one
+            part instead of its own parts.
+
+        Returns
+        -------
+        list of PlacedPart
+            The leaves below the node in pre-order, hidden ones included: a
+            part, or an instance whose internals the graph does not hold.
+            Empty for a part.
+        """
+        to_node = np.linalg.inv(self.world)
+        out = []
+
+        def walk(node, document):
+            for child in node.children:
+                pose = document @ child.local
+                if child.children and not (whole is not None
+                                           and whole(child)):
+                    walk(child, pose)
+                else:
+                    out.append(PlacedPart(child, pose,
+                                          to_node @ child.world))
+
+        walk(self, np.eye(4))
+        return out
 
 
 @dataclass(eq=False)
@@ -319,6 +529,49 @@ class InstanceView:
             return _matrix(self.deep[name])
         return instance_world @ local
 
+    def rigid_holder(self, name, keep, rigid):
+        """The part that holds child ``name`` rigidly through hidden children.
+
+        A breadth-first walk from ``name`` over the sub-graph's edges,
+        each node's edges in the sub-graph's order, along the edges
+        ``rigid`` accepts only and through hidden children only.
+
+        Parameters
+        ----------
+        name : str
+            A child's name within the sub-graph.
+        keep : collection of str
+            Names of the children that can hold it.
+        rigid : callable
+            ``rigid(edge)``: whether a mate edge holds its two parts
+            together.
+
+        Returns
+        -------
+        tuple
+            ``(holder, edge)``: the first child of ``keep`` reached and the
+            edge the walk reached it by (its mates say which part inside
+            the holder takes the hold), or ``(None, None)`` when a rigid
+            walk through hidden children reaches none.
+        """
+        edges = list(_field(self.subgraph, "edges", ()) or ())
+        seen, todo = {name}, deque([name])
+        while todo:
+            node = todo.popleft()
+            for edge in edges:
+                a, b = _field(edge, "a"), _field(edge, "b")
+                if node not in (a, b) or a == b:
+                    continue
+                other = b if a == node else a
+                if other in seen or not rigid(edge):
+                    continue
+                if other in keep:
+                    return other, edge
+                seen.add(other)
+                if other in self.hidden:
+                    todo.append(other)
+        return None, None
+
 
 class InstanceTree:
     """The sub-assembly instance tree of a graph, walked once.
@@ -354,6 +607,7 @@ class InstanceTree:
         self._subs = _field(graph, "subassemblies", {})
         self._deep = _field(graph, "deep_worlds", {})
         self._hidden = set(_field(graph, "hidden", ()))
+        self._configurations = None
         self.nodes = []
         self.roots = []
         for record in _field(graph, "components", ()):
@@ -392,7 +646,7 @@ class InstanceTree:
         flagged = instances_subassembly(record)
         sub = None
         if part_path and (flagged or self.descend_unflagged):
-            sub = self._subs.get(part_path)
+            sub = find_subgraph(self._subs, record)
         if sub is not None and part_path in branch:
             node.cyclic = True
         elif sub is not None:
@@ -483,8 +737,8 @@ class InstanceTree:
         if node is None:
             return None
         sub = node.subgraph
-        if sub is None and node.part_path:
-            sub = self._subs.get(node.part_path)
+        if sub is None:
+            sub = find_subgraph(self._subs, node)
         if sub is None:
             return None
         names = [_field(cs, "name", "") for cs in _field(sub, "components", ())]
@@ -495,6 +749,49 @@ class InstanceTree:
             anchors=level_anchors(sub),
             deep={n: self._deep[f"{path}/{n}"] for n in names
                   if f"{path}/{n}" in self._deep})
+
+    def subgraph_key(self, node):
+        """The ``subassemblies`` key of ``node``'s internals (see
+        :func:`subgraph_key_of`)."""
+        return subgraph_key_of(self._subs, node)
+
+    def in_recorded_configuration(self, node):
+        """Whether the graph's internals of ``node`` are its own.
+
+        Parameters
+        ----------
+        node : InstanceNode
+            A sub-assembly instance.
+
+        Returns
+        -------
+        bool
+            False when they were read in another configuration of its file,
+            or in an unrecorded one while the file's instances reference
+            several.
+        """
+        recorded = _field(node.subgraph, "configuration")
+        if recorded is not None:
+            return recorded == node.configuration
+        return len(self.configurations(node.part_path)) < 2
+
+    def configurations(self, part_path):
+        """The configurations the tree's instances of a file reference.
+
+        Parameters
+        ----------
+        part_path : str
+
+        Returns
+        -------
+        frozenset of (str or None)
+        """
+        if self._configurations is None:
+            self._configurations = {}
+            for node in self.nodes:
+                self._configurations.setdefault(
+                    node.part_path, set()).add(node.configuration)
+        return frozenset(self._configurations.get(part_path, ()))
 
     def visible(self):
         """Every node neither hidden nor under a hidden instance.

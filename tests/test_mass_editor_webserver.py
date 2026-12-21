@@ -126,6 +126,19 @@ def test_components_exposes_mass_fields_and_default_flag(server):
     assert np.isclose(guess_l["current_mass"], 0.2)      # from the built URDF
 
 
+def test_components_excludes_frame_only_link_from_default_mass_review(server):
+    base, _pkg = server
+    assert _get_json(base, "/api/components")["default_mass_links"] == ["guess"]
+
+    code, response = _post(base, "/api/set_frame_only", {"link": "guess", "on": True})
+    assert code == 200, response
+    links = {link.get("name"): link for link in _served_urdf(base).findall("link")}
+    assert links["base_link"].find("inertial") is not None
+    assert links["guess"].find("inertial") is None
+
+    assert _get_json(base, "/api/components")["default_mass_links"] == []
+
+
 # --------------------------------------------------------------- /api/set_masses
 
 def test_set_masses_sets_urdf_mass_and_resolves_flag(server):
@@ -194,6 +207,23 @@ def test_set_mass_reviewed_clears_flag_without_changing_mass(server):
     assert _get_json(base, "/api/components")["default_mass_links"] == ["guess"]
 
 
+def test_set_mass_reviewed_list_is_one_undo_step(server):
+    """The panel's "acknowledge all flagged" sends every link at once: one
+    edit, so a single undo takes the whole acknowledgement back."""
+    # text, not bytes: the editor writes LF, the fixture the platform newline
+    base, pkg = server
+    yml = pkg / "demo.joints.yaml"
+    before = yml.read_text(encoding="utf-8")
+    steps = len(_get_json(base, "/api/history")["undo"])
+    code, r = _post(base, "/api/set_mass_reviewed",
+                    {"links": ["guess", "base_link"], "reviewed": True})
+    assert code == 200, r
+    assert sorted(_yaml(pkg)["mass_reviewed"]) == ["base", "guess"]
+    assert len(_get_json(base, "/api/history")["undo"]) == steps + 1
+    assert _post(base, "/api/undo", {})[0] == 200
+    assert yml.read_text(encoding="utf-8") == before
+
+
 # --------------------------------------------------------------- /api/set_mass_only
 
 def test_set_mass_only_toggles_on_fixed_child(server):
@@ -203,6 +233,33 @@ def test_set_mass_only_toggles_on_fixed_child(server):
     assert "guess" in (_yaml(pkg).get("mass_only") or [])
     code, r = _post(base, "/api/set_mass_only", {"link": "guess", "on": False})
     assert code == 200 and r["applied"] is False
+
+
+def test_mass_only_and_frame_only_replace_each_other(server):
+    """Both drop the shape and the build lets frame-only win, so turning one
+    on turns the other off: the file never holds a setting the build
+    ignores, and the mass panel shows what was asked for."""
+    base, pkg = server
+    assert _post(base, "/api/set_frame_only", {"link": "guess", "on": True})[0] == 200
+    code, r = _post(base, "/api/set_mass_only", {"link": "guess", "on": True})
+    assert code == 200 and r["applied"] is True
+    assert "frame_only" not in _yaml(pkg)
+    assert _get_json(base, "/api/components")["mass_only"] == ["guess"]
+    assert _post(base, "/api/set_frame_only", {"link": "guess", "on": True})[0] == 200
+    assert _yaml(pkg)["frame_only"] == ["guess"]
+    assert "mass_only" not in _yaml(pkg)
+
+
+def test_excluding_the_base_part_is_refused(server):
+    """The build cannot root the robot at an excluded part: the edit is
+    refused with the build's reason (a 4xx the panel shows), not a 500."""
+    base, pkg = server
+    yml = pkg / "demo.joints.yaml"
+    before = yml.read_text(encoding="utf-8")
+    code, r = _post(base, "/api/set_exclude", {"name": "base", "on": True})
+    assert code == 409, r
+    assert "base 'base' names a part this build excludes" in r["error"]
+    assert yml.read_text(encoding="utf-8") == before
 
 
 # --------------------------------------------------------------- export gate

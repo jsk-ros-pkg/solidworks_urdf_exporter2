@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "sw2robot"
-version = "0.5.15"
+version = "0.5.19"
 description = "SolidWorks assembly -> URDF exporter with a browser-based editor"
 readme = "README.md"
 requires-python = ">=3.12"
@@ -72,8 +72,10 @@ dependencies = [
     # home_base_height='auto', which sw2robot asks it for by name.
     #
     # >=0.5.2 is validate_urdf_structure(parser_rules=True), the check the
-    # build runs on a URDF before it writes it.
-    "scikit-robot>=0.5.2",
+    # build runs on a URDF before it writes it; >=0.5.4 loads URDF planar and
+    # floating joints as PlanarJoint / FloatingJoint, which the live collision
+    # preview poses.
+    "scikit-robot>=0.5.4",
     # only the EXTRACT step (driving SolidWorks COM) needs this, and only on Windows
     "pywin32>=306; sys_platform == 'win32'",
 ]

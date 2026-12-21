@@ -14,6 +14,8 @@ import numpy as np
 import pytest
 import yaml
 
+from sw2robot.exporter.state import SCHEMA_VERSION
+
 EYE = np.eye(4).flatten().tolist()
 
 
@@ -54,7 +56,7 @@ def _hinge(point, owners, radius=0.004):
 
 
 def _graph(components, edges, subassemblies, name="rig"):
-    return {"schema_version": 3, "robot_name": name,
+    return {"schema_version": SCHEMA_VERSION, "robot_name": name,
             "source_assembly": f"{name}.SLDASM", "components": components,
             "edges": edges, "ground": [], "subassemblies": subassemblies,
             "deep_worlds": {}, "hidden": [], "limit_joints": [],

@@ -3,7 +3,7 @@ import {
   hideLoadbar, pollProgress, refreshCompMeta, setProgressStop, showLoadbar,
 } from './capture-progress.js';
 import { viewer } from './dom.js';
-import { playRows, rows } from './joint-rows.js';
+import { isMultiDof, playRows, rows } from './joint-rows.js';
 import { selectLink } from './link-info.js';
 import { loadRobot } from './load.js';
 import { buildPlayRows, withJointOpSuppressed } from './play-mode.js';
@@ -17,6 +17,8 @@ import { buildJointRows } from './tree.js';
 // exporter even writes a ghost <axis> on fixed joints), so we apply it INSTANTLY
 // in the live model and persist (patch joints.yaml + rebuild URDF) in the
 // BACKGROUND -- no full reload / mesh re-parse on the happy path, hence no lag.
+// The rebuild can still move the child's frame; once it is saved the live
+// model takes the rebuilt frame in place too (see moveChildFrame).
 // Same trust-the-client pattern as root-frame edits.  The sidebar dropdown /
 // box-select / panel all funnel through here.
 
@@ -74,6 +76,85 @@ function refreshAfterTypeChange() {
   viewer.redraw();
 }
 
+// A fixed <-> movable flip keeps the links and joints, but the build aligns a
+// moving joint's frame with its axis and a fixed one's with the part, so the
+// child's frame can move -- and with it the offsets of everything the child
+// link carries.  The live model takes the rebuilt frame in place, without a
+// reload (a reload would drop the robot for a moment and lose edits made
+// meanwhile): the joint ends D further on, everything the child link carries
+// is re-expressed by D^-1, so no shape moves on screen.
+const FRAME_TOL = 1e-6;
+const ONE = new THREE.Vector3(1, 1, 1);
+const three = s => {
+  const a = String(s ?? '').trim().split(/\s+/).filter(Boolean).map(Number);
+  return [0, 1, 2].map(i => a[i] ?? 0);
+};
+const kidEl = (j, tag) => [...(j.urdfNode?.children ?? [])].find(e => e.tagName === tag);
+// URDF <origin>: rotate by rpy (R = Rz Ry Rx), translate by xyz
+function originMatrix(xyz, rpy) {
+  const [r, p, y] = three(rpy);
+  return new THREE.Matrix4().compose(new THREE.Vector3(...three(xyz)),
+    new THREE.Quaternion().setFromEuler(new THREE.Euler(r, p, y, 'ZYX')), ONE);
+}
+function setOriginAttrs(j, origin) {
+  let el = kidEl(j, 'origin');
+  if (!el && j.urdfNode) {
+    el = j.urdfNode.ownerDocument.createElement('origin');
+    j.urdfNode.prepend(el);
+  }
+  el?.setAttribute('xyz', origin.xyz);
+  el?.setAttribute('rpy', origin.rpy);
+}
+// premultiply an object's local transform (and a joint's rest frame) by m
+function premultiply(obj, m) {
+  obj.updateMatrix();
+  const s = obj.scale.clone();
+  obj.matrix.premultiply(m).decompose(obj.position, obj.quaternion, obj.scale);
+  obj.scale.copy(s);
+  if (obj.isURDFJoint && obj.origPosition && obj.origQuaternion) {
+    new THREE.Matrix4().compose(obj.origPosition, obj.origQuaternion, ONE)
+      .premultiply(m).decompose(obj.origPosition, obj.origQuaternion, new THREE.Vector3());
+  }
+}
+// move joint `j`'s child frame to where the rebuilt URDF has it; `origins` is
+// /api/set_types' joint name -> {xyz, rpy, axis}.  Returns whether it moved.
+function moveChildFrame(j, origins) {
+  const built = origins[j.name];
+  const el = kidEl(j, 'origin');
+  if (!built) { return false; }
+  const live = [...three(el?.getAttribute('xyz')), ...three(el?.getAttribute('rpy'))];
+  const want = [...three(built.xyz), ...three(built.rpy)];
+  if (live.every((v, i) => Math.abs(v - want[i]) <= FRAME_TOL)) { return false; }
+  const D = originMatrix(el?.getAttribute('xyz'), el?.getAttribute('rpy')).invert()
+    .multiply(originMatrix(built.xyz, built.rpy));
+  const Dinv = D.clone().invert();
+  if (!j.origPosition || !j.origQuaternion) {
+    j.origPosition = j.position.clone();
+    j.origQuaternion = j.quaternion.clone();
+  }
+  // the joint: its rest frame and its current pose both end D further on,
+  // and its axis (in its own frame) turns back by D
+  new THREE.Matrix4().compose(j.origPosition, j.origQuaternion, ONE).multiply(D)
+    .decompose(j.origPosition, j.origQuaternion, new THREE.Vector3());
+  j.updateMatrix();
+  j.matrix.multiply(D).decompose(j.position, j.quaternion, new THREE.Vector3());
+  if (j.axis) {
+    if (built.axis) { j.axis.set(...three(built.axis)).normalize(); }
+    else { j.axis.applyQuaternion(new THREE.Quaternion().setFromRotationMatrix(Dinv)); }
+  }
+  setOriginAttrs(j, built);
+  kidEl(j, 'axis')?.setAttribute('xyz', built.axis ?? j.axis.toArray().join(' '));
+  // what the child link carries keeps its place on screen
+  const link = j.children.find(c => c.isURDFLink);
+  for (const c of link?.children ?? []) {
+    if (!(c.isURDFVisual || c.isURDFCollider || c.isURDFJoint)) { continue; }
+    premultiply(c, Dinv);
+    if (c.isURDFJoint && origins[c.name]) { setOriginAttrs(c, origins[c.name]); }
+  }
+  j.matrixWorldNeedsUpdate = true;
+  return true;
+}
+
 // serialize the background persists: the editor server is threaded, so two
 // overlapping /api/set_types calls would race the shared joints.yaml + build()
 export let typePersistChain = Promise.resolve();
@@ -98,7 +179,14 @@ async function persistTypeChanges(changes, { reload = false } = {}) {
       if (reload && packageState.currentInfo) {
         await refreshCompMeta();
         loadRobot(packageState.currentInfo, { keepPose: true });
+        return;
       }
+      // the in-place patch kept each joint's old frame: take the rebuilt
+      // one where the rebuild moved it
+      const origins = r.origins ?? {};
+      const moved = r.applied.map(n => viewer.robot?.joints[n])
+        .filter(j => j && moveChildFrame(j, origins));
+      if (moved.length) { refreshAfterTypeChange(); }
       return;
     }
     // anything the optimistic view changed but the file did NOT accept -> resync
@@ -115,11 +203,16 @@ export function applyTypeChanges(changes) {
     selectionState.reselectAfterLoad = null;
     return false;
   }
-  // mass-only toggles (to OR away from) change the built link set -- geometry is
-  // stripped and the link folds into its parent -- which the optimistic in-place
-  // patch can't represent.  Persist and reload the whole batch instead.
-  if (changes.some(ch => ch.type === 'mass_only' || packageState.massOnlyLinks.has(ch.child))) {
-    selectionState.reselectAfterLoad = null;
+  // Reload mass-only changes and multi-DOF transitions from the rebuilt URDF.
+  // These can change the geometry, joint frame, or pose coordinates.
+  const massOnly = changes.some(ch => ch.type === 'mass_only'
+      || packageState.massOnlyLinks.has(ch.child));
+  if (massOnly || changes.some(ch => isMultiDof(ch.type)
+      || isMultiDof(viewer.robot.joints[ch.name]?.jointType))) {
+    // a mass-only toggle strips or restores the link's geometry: nothing to
+    // reopen after the reload.  A joint panel that turned a joint planar or
+    // floating reopens, now with its coordinate fields.
+    if (massOnly) { selectionState.reselectAfterLoad = null; }
     log(t('types.applied', { n: changes.length }));
     typePersistChain = typePersistChain
       .then(() => persistTypeChanges(changes, { reload: true }));
@@ -232,7 +325,7 @@ export function flipTargetJointAxis() {
     rec = rows.get(selectionState.hoveredAxis);
   }
   if (!rec) { log(t('flip.noTarget'), 'wrn'); return; }
-  if (rec.joint.jointType === 'fixed') { log(t('flip.notMovable'), 'wrn'); return; }
+  if (['fixed', 'floating'].includes(rec.joint.jointType)) { log(t('flip.notMovable'), 'wrn'); return; }
   applyAxisFlip(rec.joint.name, rec.child);
 }
 

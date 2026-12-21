@@ -119,7 +119,7 @@ export function validationIssuesHtml(validation, nm) {
     : '';
   return `<div style="border:1px solid #6b5730;background:#2b251b;` +
     `color:#f0d49a;border-radius:4px;padding:6px 8px;margin:8px 0;` +
-    `font-size:11px">` +
+    `font-size:var(--text-compact)">` +
     `<div>${t('subasm.validationTitle', { n: issues.length })}</div>` +
     rows + more + `</div>`;
 }
@@ -158,7 +158,7 @@ export function parentChoicesHtml(parentChoices, nm) {
       opts + `</select>${detailsHtml(joints)}</div></div>`;
   }).join('');
   return `<div style="border:1px solid #3c4654;background:#1f242c;` +
-    `border-radius:4px;padding:6px 8px;margin:8px 0;font-size:11px">` +
+    `border-radius:4px;padding:6px 8px;margin:8px 0;font-size:var(--text-compact)">` +
     `<div style="color:#9fb7de">${t('subasm.parentChoicesTitle')}</div>` +
     rows + `</div>`;
 }
@@ -300,7 +300,7 @@ export function subassemblyFrameChoicesHtml(frameChoices, nm) {
       `${subassemblyFrameDiagnosticsHtml(choice, nm)}</div></div></div>`;
   }).join('');
   return `<div style="border:1px solid #4d4536;background:#24231d;` +
-    `border-radius:4px;padding:6px 8px;margin:8px 0;font-size:11px">` +
+    `border-radius:4px;padding:6px 8px;margin:8px 0;font-size:var(--text-compact)">` +
     `<div style="color:#d6c18c">${htmlEsc(t('subasm.frameChoicesTitle'))}</div>` +
     `<div style="color:#8a93a3;margin:2px 0 5px">` +
     `${htmlEsc(t('subasm.frameChoicesHelp'))}</div>${rows}</div>`;
@@ -447,7 +447,7 @@ export function driverJointChoicesHtml(driverChoices, nm) {
       `${shown}${detailsHtml(folded + details + more)}</div></div>`;
   }).join('');
   return `<div style="border:1px solid #3d5244;background:#1f2a25;` +
-    `border-radius:4px;padding:6px 8px;margin:8px 0;font-size:11px">` +
+    `border-radius:4px;padding:6px 8px;margin:8px 0;font-size:var(--text-compact)">` +
     `<div style="color:#9bd6ad">${t('subasm.driverJointChoicesTitle')}</div>` +
     `<div style="color:#8a93a3;margin:2px 0 5px">` +
     `${htmlEsc(t('subasm.driverJointChoicesHelp'))}</div>` +
@@ -527,7 +527,7 @@ export function collapsedJointAxisChoicesHtml(axisChoices, nm) {
       `${nameOptions.join('')}</select>${diagnostics}</div></div>`;
   }).join('');
   return `<div style="border:1px solid #46506a;background:#20242d;` +
-    `border-radius:4px;padding:6px 8px;margin:8px 0;font-size:11px">` +
+    `border-radius:4px;padding:6px 8px;margin:8px 0;font-size:var(--text-compact)">` +
     `<div style="color:#aebfe8">${htmlEsc(t('subasm.axisChoicesTitle'))}</div>` +
     `<div style="color:#8a93a3;margin:2px 0 5px">` +
     `${htmlEsc(t('subasm.axisChoicesHelp'))}</div>${rows}</div>`;
@@ -716,7 +716,7 @@ export function jointTypeChoicesHtml(typeChoices, nm) {
       `</div></div>`;
   }).join('');
   return `<div style="border:1px solid #4a4458;background:#221f29;` +
-    `border-radius:4px;padding:6px 8px;margin:8px 0;font-size:11px">` +
+    `border-radius:4px;padding:6px 8px;margin:8px 0;font-size:var(--text-compact)">` +
     `<div style="color:#c6b4e8">${htmlEsc(t('subasm.typeChoicesTitle'))}</div>` +
     `<div style="color:#8a93a3;margin:2px 0 5px">` +
     `${htmlEsc(t('subasm.typeChoicesHelp'))}</div>${rows}</div>`;

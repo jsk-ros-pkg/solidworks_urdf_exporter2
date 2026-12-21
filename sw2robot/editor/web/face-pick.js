@@ -2,7 +2,7 @@ import { markHelper } from './bootstrap.js';
 import { alignBtn, portBtn, viewer } from './dom.js';
 import { cancelEndcoords } from './endcoords-gizmo.js';
 import { loadRobot } from './load.js';
-import { applyRootPose, refreshHistory, rootDelta } from './root-frame.js';
+import { refreshHistory, rootDelta, rootPoseApplied } from './root-frame.js';
 import { op } from './session-log.js';
 import { packageState } from './state.js';
 import { THREE } from './three-setup.js';
@@ -495,7 +495,7 @@ export async function alignRootTo(hit) {
     const r = await resp.json();
     if (!resp.ok || r.error) { throw new Error(r.error ?? resp.status); }
     log(t('align.ok'), 'ok');
-    applyRootPose(r.rpy, r.xyz);     // in-place: no reload, no flash
+    rootPoseApplied(r);
     refreshHistory();
   } catch (e) {
     log(t('align.fail', { e: e.message ?? e }), 'err');

@@ -102,6 +102,99 @@ def _served_urdf(base):
     return ET.fromstring(_get(base, _get_json(base, "/api/info")["urdf"]))
 
 
+# ------------------------------------------------- saved configurations
+def test_package_without_saved_configurations_offers_no_switch(server):
+    base, _pkg = server
+    info = _get_json(base, "/api/info")
+    assert info["offline_configurations"] == []
+    assert info["configuration_warning"] is None
+    status, result = _post(base, "/api/configuration", {"configuration": "Default"})
+    assert status == 400 and "unknown offline configuration" in result["error"]
+
+
+@pytest.mark.parametrize("bad", ["snapshots: [", "active: A\nsnapshots: {A: a, a: b}"])
+def test_offline_abnormal_index_keeps_model_available(server, bad):
+    base, pkg = server
+    (pkg / "configurations.yaml").write_text(bad, encoding="utf-8")
+    info = _get_json(base, "/api/info")
+    assert info["offline_configurations"] == []
+    assert "configurations.yaml" in info["configuration_warning"]
+    assert _served_urdf(base).tag == "robot"
+    status, result = _post(base, "/api/configuration", {"configuration": "A"})
+    assert status >= 400 and result["error"] in info["configuration_warning"]
+
+
+def _two_snapshots(pkg):
+    """Save the package's graph as two configurations, the second without
+    the last component."""
+    from sw2robot.exporter import snapshots
+
+    graph = json.loads((pkg / "graph.json").read_bytes())
+    for component in graph["components"]:
+        if component.get("mesh_file"):
+            component["mesh_file"] = component["mesh_file"].replace("\\", "/")
+    paths = {"Default": f"{snapshots.STORE}/0", "三輪": f"{snapshots.STORE}/1"}
+    for name, rel in paths.items():
+        shutil.copytree(pkg / "meshes", pkg / rel / "meshes")
+        state = dict(graph, configuration=name, configurations=list(paths))
+        if name == "三輪":
+            state["components"] = graph["components"][:-1]
+        (pkg / rel / "graph.json").write_text(json.dumps(state), encoding="utf-8")
+    index = {"active": "Default", "snapshots": paths}
+    snapshots.write(pkg, index)
+    snapshots.activate(pkg, index)
+    return index, paths, len(graph["components"])
+
+
+def test_offline_switch_rebuilds_from_the_saved_snapshot(server):
+    base, pkg = server
+    _index, _paths, n = _two_snapshots(pkg)
+    info = _get_json(base, "/api/info")
+    assert info["offline_configurations"] == ["Default", "三輪"]
+    links = len(_served_urdf(base).findall("link"))
+    status, result = _post(base, "/api/configuration", {"configuration": "三輪"})
+    assert status == 200 and result["configuration"] == "三輪"
+    assert len(_served_urdf(base).findall("link")) == links - 1
+    status, result = _post(base, "/api/configuration", {"configuration": "Default"})
+    assert status == 200 and result["configuration"] == "Default"
+    assert len(_served_urdf(base).findall("link")) == links
+
+
+@pytest.mark.parametrize("broken, cause", [(None, "graph.json"), (b"{", "Expecting"),
+                                            (b"{}", "mismatched"),
+                                            ('{"configuration":"三輪"}'.encode(), "robot_name")])
+def test_offline_switch_error_and_recovery(server, broken, cause):
+    from sw2robot.exporter import snapshots
+
+    base, pkg = server
+    index, paths, _n = _two_snapshots(pkg)
+    target = pkg / paths["三輪"] / "graph.json"
+    original = target.read_bytes()
+    target.unlink()
+    if broken is not None:
+        target.write_bytes(broken)
+    assert _post(base, "/api/configuration", {"configuration": "default"})[0] == 400
+    status, result = _post(base, "/api/configuration", {"configuration": "三輪"})
+    assert status == 500 and cause in result["error"]
+    assert "三輪" in result["error"] and "graph.json" in result["error"]
+    assert snapshots.read(pkg) == index
+    assert _get_json(base, "/api/info")["configuration"] == "Default"
+    target.write_bytes(original)
+    status, result = _post(base, "/api/configuration", {"configuration": "三輪"})
+    assert status == 200 and result["configuration"] == "三輪"
+
+
+def test_offline_switch_rejects_malformed_json(server):
+    base, _pkg = server
+    req = urllib.request.Request(base + "/api/configuration", data=b"{",
+                                 headers={"Content-Type": "application/json"},
+                                 method="POST")
+    with pytest.raises(urllib.error.HTTPError) as err:
+        urllib.request.urlopen(req)
+    assert err.value.code == 400
+    assert "Invalid JSON" in json.loads(err.value.read())["error"]
+
+
 def _joint(root, name):
     return next(j for j in root.findall("joint") if j.get("name") == name)
 
@@ -349,3 +442,142 @@ def test_components_carry_the_build_report(server):
     notes = _get_json(base, "/api/components")["build_report"]
     assert any(n["subject"] == SCREW_LINK and n["kind"] == "inferred"
                for n in notes), notes
+
+
+@pytest.mark.parametrize("joint_type", ["planar", "floating"])
+def test_cad_multi_dof_joint_round_trip(server, joint_type):
+    import yaml
+
+    from sw2robot.exporter.export import build
+
+    base, pkg = server
+    before = _joint(_served_urdf(base), REV_JOINT)
+    code, response = _post(
+        base, "/api/set_types",
+        {"changes": [{"name": REV_JOINT, "child": TIP_LINK, "type": joint_type}]},
+    )
+    assert code == 200, response
+    assert response["applied"], response
+    assert any(row["type"] == joint_type and row["child"] == TIP_LINK
+               for row in yaml.safe_load(_joints_yaml(pkg))["joints"])
+    for rebuild in (False, True):
+        if rebuild:
+            build(str(pkg), config_path=str(pkg / "fingertip.joints.yaml"))
+        joint = _joint(_served_urdf(base), REV_JOINT)
+        assert joint.get("type") == joint_type
+        assert joint.find("limit") is None
+        if joint_type == "planar":
+            normal = tuple(map(float, joint.find("axis").get("xyz").split()))
+            expected = tuple(map(float, before.find("axis").get("xyz").split()))
+            assert normal == pytest.approx(expected)
+        else:
+            assert joint.find("axis") is None
+
+
+def test_multi_dof_ros_description_and_simulator_limits(server):
+    from sw2robot.exporter.check import check_package
+    from sw2robot.exporter.mjcf_export import write_mjcf_package
+    from sw2robot.exporter.ros_export import build_ros_description
+
+    base, pkg = server
+    code, response = _post(
+        base, "/api/set_types",
+        {"changes": [
+            {"name": REV_JOINT, "child": TIP_LINK, "type": "planar"},
+            {"name": FIXED_JOINT, "child": SCREW_LINK, "type": "floating"},
+        ]},
+    )
+    assert code == 200 and response["applied"] == [REV_JOINT, FIXED_JOINT], response
+    report = check_package(str(pkg), config_path=pkg / "fingertip.joints.yaml",
+                           screw_check=False)
+    assert {f["subjects"][0] for f in report["findings"]
+            if f["code"] == "joint-scalar-control-unsupported"} == {
+                REV_JOINT, FIXED_JOINT}
+
+    files = dict(build_ros_description(str(pkg), "fingertip", ros_version=2))
+    prefix = "fingertip_description/"
+    root = ET.fromstring(files[prefix + "urdf/fingertip_description.urdf.xacro"])
+    for name, kind in ((REV_JOINT, "planar"), (FIXED_JOINT, "floating")):
+        assert any(j.get("name") == "${prefix}" + name and j.get("type") == kind
+                   for j in root.iter("joint"))
+        assert name.encode() not in files[prefix + "config/ros2_controllers.yaml"]
+    assert b"/clock" in files[prefix + "config/ros_gz_bridge.yaml"]
+    namespace = {}
+    exec(files[prefix + "launch/gz_sim.launch.py"], namespace)
+    with pytest.raises(RuntimeError, match=r"Gazebo.*(planar.*floating|floating.*planar)"):
+        namespace["generate_launch_description"]()
+    with pytest.raises(ValueError, match=r"MuJoCo.*(planar.*floating|floating.*planar)"):
+        write_mjcf_package(str(pkg), "fingertip", str(pkg / "mjcf-test"))
+
+
+def test_planar_mate_normal_and_flip_survive_rebuild(server):
+    from test_classify_geo import O, X, coinc_planes, dup
+    from test_expand import _edge
+
+    from sw2robot.exporter.export import build
+    from sw2robot.exporter.state import GraphState
+
+    base, pkg = server
+    graph_path = pkg / "graph.json"
+    graph = GraphState.load(str(graph_path))
+    index = next(i for i, edge in enumerate(graph.edges)
+                 if {edge.a, edge.b} == {"fingertip_back-1", "fingertip_front-2"})
+    edge = graph.edges[index]
+    graph.edges[index] = _edge(edge.a, edge.b, dup(coinc_planes(O, X)))
+    graph.save(str(graph_path))
+    code, result = _post(
+        base, "/api/set_types",
+        {"changes": [{"name": REV_JOINT, "child": TIP_LINK, "type": "planar"}]},
+    )
+    assert code == 200 and result["applied"] == [REV_JOINT], result
+
+    def normal():
+        joint = _joint(_served_urdf(base), REV_JOINT)
+        return tuple(map(float, joint.find("axis").get("xyz").split()))
+
+    assert normal() == pytest.approx([1, 0, 0])
+    code, result = _post(base, "/api/set_axis", {"joints": [REV_JOINT]})
+    assert code == 200 and result["applied"] == [REV_JOINT], result
+    assert normal() == pytest.approx([-1, 0, 0])
+    build(str(pkg), config_path=str(pkg / "fingertip.joints.yaml"))
+    assert normal() == pytest.approx([-1, 0, 0])
+
+    code, result = _post(base, "/api/set_mimic", {
+        "changes": [{"child": TIP_LINK, "master": FIXED_JOINT},
+                    {"child": SCREW_LINK, "master": REV_JOINT}],
+    })
+    assert code == 200 and result["missed"] == [TIP_LINK, SCREW_LINK], result
+    assert _joint(_served_urdf(base), REV_JOINT).find("mimic") is None
+
+
+def _wait_collision_ready(base):
+    import time
+
+    deadline = time.monotonic() + 30
+    while True:
+        ready = _get_json(base, "/api/collision/init")
+        if ready["ready"]:
+            return ready
+        assert not ready["error"], ready
+        assert time.monotonic() < deadline, ready
+        time.sleep(0.05)
+
+
+@pytest.mark.parametrize("kind,dof", [("planar", 3), ("floating", 6)])
+def test_live_collision_moves_multi_dof_after_type_edit(server, kind, dof):
+    base, _ = server
+    _wait_collision_ready(base)
+    code, result = _post(
+        base, "/api/set_types",
+        {"changes": [{"name": REV_JOINT, "child": TIP_LINK, "type": kind}]},
+    )
+    assert code == 200 and result["applied"] == [REV_JOINT], result
+    # the scalar model of the old URDF is not used for the new one
+    code, result = _post(base, "/api/collision", {"angles": {REV_JOINT: 0.05}})
+    assert code == 200 and result == {"ready": False}, result
+    _wait_collision_ready(base)
+    pose = [0.001 * (i + 1) for i in range(dof)]
+    code, result = _post(base, "/api/collision", {
+        "angles": {REV_JOINT: pose}, "link_poses": [TIP_LINK]})
+    assert code == 200 and result["ready"] is True, result
+    assert TIP_LINK in result["link_poses"]

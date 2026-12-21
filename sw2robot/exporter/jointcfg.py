@@ -17,14 +17,34 @@ Format::
     joints:
       - parent: KRS3300_scale_12
         child:  small_diameter_hornB_2
-        type:   revolute              # fixed | revolute | prismatic | continuous
+        type:   revolute              # fixed | revolute | prismatic | continuous | planar | floating
         # lower: -1.57                 # optional limits (rad/m)
         # upper:  1.57
         # axis_point: [x, y, z]        # optional: override world axis point
-        # axis_dir:   [x, y, z]        # optional: override world axis direction
+        # axis_dir:   [x, y, z]        # optional: world axis / planar normal
         # flip_axis: true              # optional: reverse the + direction (the
         #                              # editor's `f`; lower/upper and mimic
         #                              # here are then in the flipped sense)
+
+A planar joint allows two in-plane translations and rotation about its normal.
+Use ``axis_dir`` for a document-frame normal. It defaults to the CAD mate axis
+or a coincident/distance plane normal when available, and to document +Z
+otherwise. ``axis_point`` sets the plane origin when supplied with the normal.
+A floating joint has six coordinates and uses the child frame. Neither type
+uses scalar limits, mimic or actuators. The web viewer offers individual pose
+inputs for their coordinates, in scikit-robot's order: planar ``[u, v, theta]``
+moves along x and y turned by the shortest rotation taking z onto the normal
+(a half turn about x for a -z normal), then turns about the normal; floating
+``[x, y, z, rx, ry, rz]`` translates in the joint frame, then turns about the
+moved x, y, then z axes (R = Rx Ry Rz, not URDF rpy order).
+
+ROS 2 descriptions preserve both joint types. KDL-based robot_state_publisher
+does not publish their motion: planar is static and floating is skipped.
+Scalar ros2_control controllers
+exclude them, and the generated Gazebo launch reports them as unsupported by
+URDF-to-SDF spawning. The sensor bridge configuration remains available.
+MuJoCo package conversion reports an error for these joints instead of
+welding them. MuJoCo's separate floating-base option still applies to the root.
 
 The root pose composes the ``up_axis`` rotation first, then ``root_rpy``
 (radians), then ``root_xyz`` and ``root_z_offset`` (metres in the rotated
@@ -71,6 +91,21 @@ sub-assembly one link (see :mod:`sw2robot.exporter.variant`; built with
             joint: {type: revolute, lower: -1.57, upper: 1.57}
         drop_joints: []
 
+Two SolidWorks settings the extraction records are applied only when the
+config asks for them; both are off by default::
+
+    honor_solve_as_rigid: true   # a sub-assembly SolidWorks solves as rigid
+                                 # is kept whole unless expand: names it;
+                                 # expanded, its parts are welded in place
+    honor_lock_rotation: true    # a concentric mate with Lock rotation
+                                 # does not turn
+
+Sub-assemblies are rigid by default in SolidWorks, and Lock rotation is often
+ticked only to hold a part's displayed angle (a servo horn), so reading either
+by default would drop joints.  A graph.json extracted before these settings
+were recorded cannot honour them: the build refuses the switch and asks for a
+re-extraction.
+
 Module interface (robot-compiler / NejiNeji).  The emitted URDF renames the root
 link to ``base_link`` (= input port / ``from_coords``); override or disable::
 
@@ -90,8 +125,11 @@ from __future__ import annotations
 
 import yaml
 
+from sw2robot._text_io import open_lf
+
 from .geometry import fmt_joint_num
 from .jointref import JointIndex, pair_key, row_id
+from .state import URDF_JOINT_TYPES
 
 
 def _yaml_joint_num(value):
@@ -101,6 +139,17 @@ def _yaml_joint_num(value):
     if exponent_separator and "." not in mantissa:
         return f"{mantissa}.0e{exponent}"
     return text
+
+
+def _yaml_vec_num(value):
+    """One axis point or direction entry: ``%.9g``, with negative zero as 0.
+
+    A zero a negated direction carries prints as ``-0``, and which zeros come
+    out negative depends on the arithmetic that made them, so the same joint
+    wrote different text on different machines.
+    """
+    value = float(value)
+    return "0" if value == 0.0 else f"{value:.9g}"
 
 
 def _inline_map(d, keys):
@@ -140,7 +189,7 @@ def write_template(model, path):
         "# Joint config -- this IS the kinematic tree.  Edit parent/child to",
         "# re-wire the chain and 'type' per edge, then re-run:",
         "#   uv run python -m sw2robot.exporter.export <asm> --config this_file.yaml",
-        "# type: fixed | revolute | prismatic | continuous",
+        "# type: fixed | revolute | prismatic | continuous | planar | floating",
         "# Sub-assemblies with moving internals expand automatically;",
         "# override with  expand: [name-substr]  /  no_expand: [name-substr]",
         "# Embedded SW2URDF CoordSys/RefAxis config auto-applies when present;",
@@ -201,6 +250,12 @@ def write_template(model, path):
         lines.append(f"  - parent: {j.parent}")
         lines.append(f"    child:  {j.child}")
         lines.append(f"    type:   {j.jtype}{hint}")
+        # a joint named apart from its ends (a declared joint's name): the
+        # row keeps it, or a rebuild from this file names the joint
+        # parent__child and a mimic of the name finds no joint
+        ident = getattr(j, "identity", None)
+        if ident is not None and ident.name:
+            lines.append(f"    name:   {ident.name}")
         # round-trip the travel range so re-running --config keeps it -- a joint
         # WITHOUT a SolidWorks limit mate (a promoted concentric slide) has no
         # other home for its limits, so omitting them here silently reset it to
@@ -214,9 +269,9 @@ def write_template(model, path):
         # with no axis and silently becomes fixed.  Assembly frame, metres.
         if getattr(j, "axis_for_config", False) and j.sw_axis_dir is not None:
             if j.config_axis_point is not None:
-                pt = ", ".join(f"{float(x):.9g}" for x in j.config_axis_point)
+                pt = ", ".join(_yaml_vec_num(x) for x in j.config_axis_point)
                 lines.append(f"    axis_point: [{pt}]")
-            d = ", ".join(f"{float(x):.9g}" for x in j.sw_axis_dir)
+            d = ", ".join(_yaml_vec_num(x) for x in j.sw_axis_dir)
             lines.append(f"    axis_dir: [{d}]")
         # round-trip the mimic coupling: a config rebuild (the editor's path)
         # takes the directed branch, which does NOT re-run the auto four-bar /
@@ -252,7 +307,7 @@ def write_template(model, path):
     for e in sorted(model.detected_edges, key=lambda x: x["between"]):
         a, b = e["between"]
         lines.append(f"#   {a}  <->  {b}   ({', '.join(e['mates'])})")
-    with open(path, "w", encoding="utf-8") as f:
+    with open_lf(path) as f:
         f.write("\n".join(lines) + "\n")
     return path
 
@@ -262,7 +317,64 @@ class ConfigError(ValueError):
 
 
 # the joint types a ``joints:`` row (and a variant's ``joint:``) may set
-JOINT_TYPES = ("fixed", "revolute", "continuous", "prismatic")
+JOINT_TYPES = URDF_JOINT_TYPES
+
+# Switches that apply a SolidWorks setting the extraction records but the
+# build ignores by default (see the module docstring).
+HONOR_SOLVE_AS_RIGID = "honor_solve_as_rigid"
+HONOR_LOCK_ROTATION = "honor_lock_rotation"
+CAD_SETTING_KEYS = (HONOR_SOLVE_AS_RIGID, HONOR_LOCK_ROTATION)
+
+
+def cad_setting_problems(cfg):
+    """One message per CAD-setting switch of ``cfg`` that is not a boolean.
+
+    Parameters
+    ----------
+    cfg : dict
+        The loaded config.
+
+    Returns
+    -------
+    list of str
+    """
+    if not isinstance(cfg, dict):
+        return []
+    return [f"{key}: {cfg[key]!r} is not true or false"
+            for key in CAD_SETTING_KEYS
+            if key in cfg and cfg[key] is not None
+            and not isinstance(cfg[key], bool)]
+
+
+def honors(cfg, key):
+    """Whether ``cfg`` turns the CAD-setting switch ``key`` on.
+
+    Parameters
+    ----------
+    cfg : dict or None
+        The loaded config.
+    key : str
+        One of :data:`CAD_SETTING_KEYS`.
+
+    Returns
+    -------
+    bool
+        False when the key is absent or null.
+
+    Raises
+    ------
+    ConfigError
+        When the value is not true or false.
+    """
+    if not isinstance(cfg, dict):
+        return False
+    value = cfg.get(key)
+    if value is None:
+        return False
+    if not isinstance(value, bool):
+        raise ConfigError(f"joints.yaml: {key}: {value!r} is not true or "
+                          "false")
+    return value
 
 
 def check_row_values(rows):
@@ -376,6 +488,8 @@ TOP_LEVEL_KEYS = {
     "use_limit_joints": "limit mates as joints",
     "weld_fasteners": "fasteners welded to what they hold",
     "hidden_mass": "hidden parts' mass counted in expanded sub-assemblies",
+    HONOR_SOLVE_AS_RIGID: "SolidWorks' Solve as Rigid applied",
+    HONOR_LOCK_ROTATION: "concentric mates' Lock rotation applied",
     "fastener": "parts to treat as fasteners",
     "not_fastener": "parts never treated as fasteners",
     "use_declared_joints": "joints declared in the CAD",
@@ -548,6 +662,33 @@ def load(path):
         return loads(f.read())
 
 
+def merge_settings(shared, override):
+    """``shared`` joint settings with ``override`` laid over them.
+
+    A mapping in both merges key by key, recursively; a list or a scalar
+    replaces the shared value whole (a ``joints:`` list is one tree, not
+    rows to append).
+
+    Parameters
+    ----------
+    shared : dict
+        The settings every build reads.
+    override : dict
+        The settings one build replaces.
+
+    Returns
+    -------
+    dict
+        A new mapping; neither argument is changed.
+    """
+    merged = dict(shared)
+    for key, value in override.items():
+        if isinstance(value, dict) and isinstance(shared.get(key), dict):
+            value = merge_settings(shared[key], value)
+        merged[key] = value
+    return merged
+
+
 def _row_ends(row):
     """``(parent, child)`` of a ``joints:`` row, or None for a malformed one.
 
@@ -562,6 +703,46 @@ def _row_ends(row):
     if isinstance(between, (list, tuple)) and len(between) == 2:
         return between[0], between[1]
     return None
+
+
+#: The (low, high) key pairs of a joint's values in its own coordinate that
+#: turn into each other, negated, when that coordinate turns to ``-q``.
+SAFETY_RANGE = ("soft_lower_limit", "soft_upper_limit")
+CALIBRATION_RANGE = ("falling", "rising")
+#: A joints.yaml row's mappings holding such a pair (``safety`` is the
+#: alias :func:`~sw2robot.exporter.model.physics_from_cfg` accepts).
+SENSE_RANGES = (("safety_controller", SAFETY_RANGE),
+                ("safety", SAFETY_RANGE),
+                ("calibration", CALIBRATION_RANGE))
+
+
+def turned_range(values, keys):
+    """``values`` for the joint coordinate turned to ``-q``.
+
+    Parameters
+    ----------
+    values : dict or None
+        A joint's ``safety`` or ``calibration``.
+    keys : tuple of str
+        The two of its keys that turn into each other, negated
+        (:data:`SAFETY_RANGE`, :data:`CALIBRATION_RANGE`); ``k_position``
+        and ``k_velocity`` stay as they are.
+
+    Returns
+    -------
+    dict or None
+        A new dict, its other keys as they were; None stays None.
+    """
+    if not values:
+        return values
+    out = dict(values)
+    a, b = keys
+    for here, other in ((a, b), (b, a)):
+        out.pop(here, None)
+        if values.get(other) is not None:
+            # + 0.0: a zero is written 0, never -0
+            out[here] = -values[other] + 0.0
+    return out
 
 
 def safety_problem(safety):
@@ -614,7 +795,9 @@ def validate(cfg, known_joints=None):
     - each key of ``joint_names:`` and each item of ``joint_reviewed:``
       names at most one joint, and no two of them in one section name the
       same joint (``a__b`` and ``b__a`` for one row, say).
-    - every top-level key is one of :data:`TOP_LEVEL_KEYS`.
+    - every top-level key is one of :data:`TOP_LEVEL_KEYS`;
+    - ``honor_solve_as_rigid:`` and ``honor_lock_rotation:`` are true or
+      false.
 
     A ``joint_names:`` key that matches no row is not a problem: fixed joints
     the build adds for unlisted parts, and keys an older editor wrote, have
@@ -698,6 +881,7 @@ def validate(cfg, known_joints=None):
             problems.append(f"joint {row_key!r}: {message}")
     problems += index.section_problems(joint_names, "joint_names")
     problems += unknown_key_problems(cfg)
+    problems += cad_setting_problems(cfg)
     reviewed = cfg.get("joint_reviewed")
     if isinstance(reviewed, list):
         problems += index.section_problems(reviewed, "joint_reviewed",

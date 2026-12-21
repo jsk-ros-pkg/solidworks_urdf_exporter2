@@ -58,7 +58,7 @@ function cycleBreakChoicesHtml(cycleChoices, nm) {
       `</select>${detailsHtml(path + joints)}</div></div>`;
   }).join('');
   return `<div style="border:1px solid #5a3940;background:#271e22;` +
-    `border-radius:4px;padding:6px 8px;margin:8px 0;font-size:11px">` +
+    `border-radius:4px;padding:6px 8px;margin:8px 0;font-size:var(--text-compact)">` +
     `<div style="color:#e2a6b1">${t('subasm.cycleBreakChoicesTitle')}</div>` +
     rows + `</div>`;
 }
@@ -142,7 +142,7 @@ function variantPickerHtml(r) {
   const opts = names.map(n => `<option value="${htmlEsc(n)}"` +
     `${n === r.variant ? ' selected' : ''}>${htmlEsc(n)}</option>`).join('');
   return `<div style="display:flex;gap:6px;align-items:center;` +
-    `margin-bottom:8px;font-size:12px">` +
+    `margin-bottom:8px;font-size:var(--text-label)">` +
     `<span style="color:#cfe3ff">${htmlEsc(t('subasm.variantLabel'))}</span>` +
     `<select class="subasm-variant">${opts}</select>` +
     `<button class="subasm-variant-new">${htmlEsc(t('subasm.variantNew'))}` +
@@ -226,9 +226,9 @@ export async function openSubassemblyList(ov) {
     card.className = 'card subasm-card';
     card.dataset.subasmView = 'list';
     let html =
-      '<div style="font-size:14px;margin-bottom:2px;color:#9fe0a8">' +
+      '<div style="font-size:var(--text-title);margin-bottom:2px;color:#9fe0a8">' +
       t('subasm.title') + '</div>' +
-      '<div style="font-size:11px;color:#8a93a3;margin-bottom:8px">' +
+      '<div style="font-size:var(--text-compact);color:#8a93a3;margin-bottom:8px">' +
       t('subasm.help') + '</div>' + variantPickerHtml(r);
     const rows = r.subassemblies || [];
     if (r.mode === 'urdf') {
@@ -330,9 +330,9 @@ export async function openSubassemblyPreview(ov, preparedPayload = null) {
     const cc = r.canonical_counts || {};
     const pc = r.preview_counts || {};
     let html =
-      '<div style="font-size:14px;margin-bottom:2px;color:#9fe0a8">' +
+      '<div style="font-size:var(--text-title);margin-bottom:2px;color:#9fe0a8">' +
       t('subasm.previewTitle') + '</div>' +
-      '<div style="font-size:11px;color:#8a93a3;margin-bottom:8px">' +
+      '<div style="font-size:var(--text-compact);color:#8a93a3;margin-bottom:8px">' +
       t('subasm.previewHelp') + '</div>' +
       '<div style="margin-bottom:8px;color:#cfe3ff">' +
       t('subasm.previewCounts', {

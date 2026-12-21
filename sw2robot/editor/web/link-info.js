@@ -69,8 +69,8 @@ export function fillLinkInfo(name) {
     jParentLink = [...(j.urdfNode?.children ?? [])]
       .find(e => e.tagName === 'parent')?.getAttribute('link')
       ?? (j.parent?.name ?? '');
-    if (j.jointType !== 'fixed' && j.axis) {
-      add(t('li.jointAxis'), `(${[...j.axis.toArray()]
+    if (j.axis && j.jointType !== 'fixed' && j.jointType !== 'floating') {
+      add(t(j.jointType === 'planar' ? 'li.planeNormal' : 'li.jointAxis'), `(${[...j.axis.toArray()]
         .map(x => x.toFixed(2)).join(', ')})`);
     }
   } else {
@@ -99,7 +99,7 @@ export function fillLinkInfo(name) {
     const ii = im.inertia
       || { ixx: 1e-4, ixy: 0, ixz: 0, iyy: 1e-4, iyz: 0, izz: 1e-4 };
     const niSt = 'width:62px;background:#15171a;color:#ddd;border:1px solid #444;'
-      + 'border-radius:3px;font-size:11px';
+      + 'border-radius:3px;font-size:var(--text-compact)';
     const ni = (id, v) =>
       `<input type="number" step="any" id="${id}" value="${v}" style="${niSt}">`;
     add(t('li.editMass'), `${ni('li_mass', im.mass)} kg`);
@@ -110,7 +110,7 @@ export function fillLinkInfo(name) {
       + `<br>ixy${ni('li_ixy', ii.ixy)} ixz${ni('li_ixz', ii.ixz)} `
       + `iyz${ni('li_iyz', ii.iyz)}`);
     rowsHtml.push('<tr><td></td><td><button id="li_inertial_apply" '
-      + 'style="font-size:11px;background:#15171a;color:#ddd;border:1px solid #444;'
+      + 'style="font-size:var(--text-compact);background:#15171a;color:#ddd;border:1px solid #444;'
       + `border-radius:3px;padding:2px 10px;cursor:pointer">${t('li.inertialApply')}`
       + '</button></td></tr>');
   }
@@ -127,7 +127,7 @@ export function fillLinkInfo(name) {
     `background:#15171a;border:1px solid #444;border-radius:3px;` +
     `cursor:pointer">` +
     ` <button id="li_color_reset" title="${t('li.colorResetTitle')}" ` +
-    `style="font-size:10px;background:#15171a;color:#bbb;border:1px solid #444;` +
+    `style="font-size:var(--text-tiny);background:#15171a;color:#bbb;border:1px solid #444;` +
     `border-radius:3px;padding:1px 6px;cursor:pointer"` +
     `${ov ? '' : ' disabled'}>${t('li.colorReset')}</button>` +
     (ov ? ` <span style="color:#e8c468">${t('li.override')}</span>` : '') +
@@ -182,7 +182,7 @@ export function fillLinkInfo(name) {
       `<input id="li_masst" type="number" step="any" min="0" ` +
       `placeholder="${meta?.current_mass != null ? meta.current_mass.toFixed(3) : ''}" ` +
       `value="${meta?.mass ?? ''}" style="width:80px;background:#15171a;color:#ddd;` +
-      `border:1px solid #444;border-radius:3px;font-size:11px"> kg</td></tr>`);
+      `border:1px solid #444;border-radius:3px;font-size:var(--text-compact)"> kg</td></tr>`);
   } else {
     rowsHtml.push(
       `<tr><td>${t('li.setMaterial')}</td><td>` +
