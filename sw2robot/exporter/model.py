@@ -6239,6 +6239,11 @@ def _row_axis(rec, jtype, child, parent):
         # falls back to the world +Z default), oriented parent -> child
         ax, _lo, _hi = _oriented_limit(lj, child, parent)
         return ax
+    ra = rec.get("reference_axis")
+    if ra and jtype in ("revolute", "continuous"):
+        # a CAD reference axis assigned via axis_joints says where the hinge
+        # is; the mates' first concentric may be a screw hole off that line
+        return ra["axis"]
     # No CONCENTRIC mate axis -- e.g. a MIRRORED part whose hinge is
     # constrained by an ANGLE + coincident-plane mate set rather than a
     # concentric cylinder: the rotation axis the full mate geometry leaves
@@ -7431,9 +7436,13 @@ def _finalize_tree(comps, adjacency, base, parent_of, edge_info, root_rpy=None,
                 # an axis the pair's own edge would not give back (a
                 # closed-loop slide, a sign the inference flipped): the
                 # joints.yaml template must carry it, or reading it back
-                # loses or turns the joint
+                # loses or turns the joint.  A CAD reference axis counts
+                # only through axis_joints:, which the template does not
+                # write, so the row is judged without it
+                mates_rec = {k: v for k, v in rec.items()
+                             if k != "reference_axis"}
                 axis_for_config = not _same_axis(
-                    _row_axis(rec, jtype, ch, pa), info["axis"], jtype)
+                    _row_axis(mates_rec, jtype, ch, pa), info["axis"], jtype)
                 pt, d = info["axis"]
                 d = np.asarray(d, float)
                 sw_dir = [round(float(x), 8) for x in d]
