@@ -13,7 +13,7 @@ import { selectLink } from './link-info.js';
 import { hiddenLinks, toggleLinkVisible } from './link-look.js';
 import { applyLinkEdit, postArgs } from './mass-editor.js';
 import { _jointLimits, _jointUnit, typeOptionsHtml } from './selection.js';
-import { packageState, treeState } from './state.js';
+import { packageState, selectionState, treeState } from './state.js';
 import { htmlEsc, variantQuery } from './subassembly-choices.js';
 import { openSubassemblyPreview } from './subassembly-preview.js';
 export function syncTreeModeControls() {
@@ -129,6 +129,9 @@ function collapsedPreviewSlidersHtml(plan) {
       joint, row: item, slider, val, fmtDisp,
       child: jointLinkOf(joint, 'child') || row.child,
     });
+    // a rebuilt list keeps the selected link's row marked
+    item.classList.toggle('selected', !!selectionState.selectedLink
+      && rows.get(joint.name).child === selectionState.selectedLink);
     card.appendChild(item);
   }
   return card;
@@ -454,6 +457,8 @@ export function buildJointRows(robot) {
       highlightLink(child, false);
     });
     rows.set(j.name, rec);
+    // a rebuilt list keeps the selected link's row marked
+    row.classList.toggle('selected', !!child && child === selectionState.selectedLink);
     jointsEl.appendChild(row);
     const caret = row.querySelector('.caret');
     if (!flat && kids.length) {
