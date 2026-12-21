@@ -25,10 +25,14 @@ import os
 import sys
 from pathlib import Path
 
+from sw2robot._text_io import open_lf
+
 from . import jointcfg
+from .instance_tree import split_subgraph_key
 from .mesh import (
     _SAVE_OPTS,
     _unique_part_names,
+    active_config,
     export_meshes,
     export_part_mesh,
     export_subgraph_meshes,
@@ -41,6 +45,7 @@ from .model import (
     extract_coordinate_systems,
     extract_graph,
     extract_limit_joints,
+    extract_other_configurations,
     extract_part_graph,
     extract_reference_axes,
     extract_reference_geometry,
@@ -125,6 +130,49 @@ def _stamp_headers(pkg_dir, _say):
 
 
 # ---------------------------------------------------------------- extract
+def read_other_configurations(sw, others, comps, subgraphs, configurations,
+                              meshes_dir, by_path, mesh_prefixes, **read):
+    """Read and export the sub-assemblies' further configurations, one after
+    the other, once the rest of the extract is done with the documents.
+
+    Parameters
+    ----------
+    sw : SolidWorks
+        The session.
+    others, configurations : list, dict
+        ``others_out`` and ``configurations_out`` of
+        :func:`~.model.extract_subgraphs`.
+    comps, subgraphs : list, dict
+        The top-level components and the sub-graphs read so far; the new ones
+        are added to ``subgraphs``.
+    meshes_dir : str
+        The package's ``meshes`` folder.
+    by_path, mesh_prefixes : dict, set
+        The meshes and mesh name prefixes of the exports so far.
+    **read
+        Passed to :func:`~.model.extract_other_configurations`.
+
+    Returns
+    -------
+    int
+        How many meshes were exported or shared.
+    """
+    counts = []
+
+    def finish(key, fresh):
+        # only the records read now: the mirror check reads a part in the
+        # configuration its document shows at the moment
+        print_mirror_report(apply_mirror_mass_inheritance(
+            sw.app, [], {key: (fresh, *subgraphs[key][1:])}))
+        counts.append(export_subgraph_meshes(
+            sw.app, {key: subgraphs[key]}, meshes_dir, by_path=by_path, used=mesh_prefixes,
+            settled=frozenset(by_path)))
+
+    extract_other_configurations(others, subgraphs, configurations, finish,
+                                 sw=sw, comps=comps, **read)
+    return sum(counts)
+
+
 def _extract_part_into(sw, part_path, pkg_dir, meshes_dir, robot_name, _say):
     """Extraction body for a single ``.SLDPRT``: one link, no joints.
 
@@ -216,26 +264,43 @@ def _part_frames_cache_save(pkg_dir, frames, scanned):
             "frames": [cs.model_dump() for cs in (frames.get(src) or [])],
         }
     try:
-        with open(os.path.join(pkg_dir, PART_FRAMES_CACHE), "w",
-                  encoding="utf-8") as f:
+        with open_lf(os.path.join(pkg_dir, PART_FRAMES_CACHE)) as f:
             json.dump({"version": 1, "parts": parts}, f, indent=1)
     except OSError as e:
         print(f"      note: part-frame cache not written ({e!r})")
 
 
 def _extract_into(sw, assembly_path, pkg_dir, meshes_dir, robot_name, _say,
-                  _part=None, configuration=None, scan_part_frames=False):
+                  _part=None, configuration=None, scan_part_frames=False,
+                  snapshot=False):
     """Extraction body against an already-running SolidWorks session.  ``_part``
     (optional) reports the part currently being read, for the load indicator.
     ``configuration`` -- extract THIS assembly configuration instead of the
     file's saved-active one (configs can suppress whole components, e.g. a
-    bench-mount frame present in one variant only)."""
+    bench-mount frame present in one variant only).  ``snapshot`` -- one
+    capture of several (:func:`sw2robot.exporter.snapshots.capture`): the
+    configuration must be activated and rebuilt on a copy, or nothing is
+    extracted."""
     if doc_type_for(assembly_path) == SW_DOC_PART:
         return _extract_part_into(sw, assembly_path, pkg_dir, meshes_dir,
                                   robot_name, _say)
     _say(f"opening copy of {os.path.basename(assembly_path)} "
          f"(loading the assembly) ...")
     doc = sw.open_copy(assembly_path)
+    if snapshot:
+        try:
+            md = as_iface(doc, "IModelDoc2")
+            cfgs = [str(c) for c in (safe_call(md, "GetConfigurationNames") or [])]
+            used_cfg = configuration or str(
+                md.ConfigurationManager.ActiveConfiguration.Name)
+            _activate_configuration(sw, doc, md, cfgs, used_cfg)
+            _say(f"extracting configuration {used_cfg!r}")
+        except BaseException:
+            sw.close_doc(doc)
+            raise
+        return _capture_assembly(sw, assembly_path, pkg_dir, meshes_dir,
+                                 robot_name, _say, _part, scan_part_frames,
+                                 doc, cfgs, used_cfg)
     # surface the choice: extracts silently follow the file's SAVED-ACTIVE
     # configuration, which is not necessarily the one on the user's screen
     cfgs, used_cfg = [], None
@@ -259,7 +324,28 @@ def _extract_into(sw, assembly_path, pkg_dir, meshes_dir, robot_name, _say,
     except Exception as e:
         if configuration:
             print(f"      WARN: could not switch configuration ({e!r})")
+    return _capture_assembly(sw, assembly_path, pkg_dir, meshes_dir,
+                             robot_name, _say, _part, scan_part_frames, doc,
+                             cfgs, used_cfg)
 
+
+def _activate_configuration(sw, doc, md, names, name):
+    """Activate and rebuild configuration ``name`` of ``doc``, a disposable
+    copy, or raise: a snapshot must never hold another configuration."""
+    if str(safe_prop(doc, "GetTitle")) in getattr(sw, "_reused_titles", set()):
+        raise ValueError("Close the open assembly to extract configurations from a copy")
+    active = str(md.ConfigurationManager.ActiveConfiguration.Name)
+    if name not in names or (active != name and not md.ShowConfiguration2(name)):
+        raise ValueError(f"cannot activate configuration {name!r}")
+    if not md.EditRebuild3():
+        raise ValueError(f"cannot rebuild configuration {name!r}")
+    if str(md.ConfigurationManager.ActiveConfiguration.Name) != name:
+        raise ValueError(f"SolidWorks did not activate configuration {name!r}")
+
+
+def _capture_assembly(sw, assembly_path, pkg_dir, meshes_dir, robot_name,
+                      _say, _part, scan_part_frames, doc, cfgs, used_cfg):
+    """Read the open ``doc`` into ``pkg_dir`` (graph.json + meshes)."""
     _say("reading components + mates ...")
     # frames authored INSIDE part files, collected during the per-part
     # mass-property read (no extra document loads).  Seeded from the disk cache
@@ -313,10 +399,14 @@ def _extract_into(sw, assembly_path, pkg_dir, meshes_dir, robot_name, _say,
     _say("reading sub-assembly internals ...")
     subassembly_coordinate_systems = {}
     subassembly_limit_joints = {}
+    subassembly_configurations = {}
+    other_configurations = []
     subgraphs = extract_subgraphs(
         doc, comps, sw=sw, progress=_part,
         coordinate_systems_out=subassembly_coordinate_systems,
         limit_joints_out=subassembly_limit_joints,
+        configurations_out=subassembly_configurations,
+        others_out=other_configurations,
         part_coordinate_systems_out=frames_out,
         part_frames_scanned=part_frames_scanned)
 
@@ -336,9 +426,11 @@ def _extract_into(sw, assembly_path, pkg_dir, meshes_dir, robot_name, _say,
         apply_mirror_mass_inheritance(sw.app, comps, subgraphs))
     ensure_alive(sw, "the mirror mass check")
 
-    deep_worlds, hidden = capture_deep_worlds(doc)
+    deep_solving = {}
+    deep_worlds, hidden = capture_deep_worlds(doc, solving_out=deep_solving)
 
     by_path = {}
+    mesh_prefixes = set()
     n = export_meshes(
         sw.app, doc, comps, meshes_dir,
         progress=lambda i, total, name: _say(
@@ -347,7 +439,7 @@ def _extract_into(sw, assembly_path, pkg_dir, meshes_dir, robot_name, _say,
     if subgraphs:
         _say("exporting sub-assembly internal meshes ...")
         n += export_subgraph_meshes(sw.app, subgraphs, meshes_dir,
-                                    by_path=by_path)
+                                    by_path=by_path, used=mesh_prefixes)
     ensure_alive(sw, "mesh export")
     _say("exporting full assembly mesh ...")
     whole_rel = None
@@ -373,6 +465,18 @@ def _extract_into(sw, assembly_path, pkg_dir, meshes_dir, robot_name, _say,
         raise_if_dead(e, "the full-assembly mesh export", assembly_path)
         print(f"      assembly 3dxml raised {e!r}")
 
+    if other_configurations:
+        _say("reading sub-assemblies in their other configurations ...")
+        n += read_other_configurations(
+            sw, other_configurations, comps, subgraphs,
+            subassembly_configurations, meshes_dir, by_path, mesh_prefixes,
+            progress=_part,
+            coordinate_systems_out=subassembly_coordinate_systems,
+            limit_joints_out=subassembly_limit_joints,
+            part_coordinate_systems_out=frames_out,
+            part_frames_scanned=part_frames_scanned)
+        ensure_alive(sw, "reading the other configurations")
+
     # Read every mesh back and compare it with what the file says it holds.
     # An export that hands geometry to a loader and never checks it can be
     # silently WRONG -- two configuration variants of one part collapsing into
@@ -392,6 +496,7 @@ def _extract_into(sw, assembly_path, pkg_dir, meshes_dir, robot_name, _say,
     graph = to_graph_state(comps, adjacency, ground, robot_name,
                            assembly_path, assembly_mesh=whole_rel,
                            subassemblies=subgraphs, deep_worlds=deep_worlds,
+                           deep_solving=deep_solving,
                            hidden=hidden, limit_joints=limit_joints,
                            coordinate_systems=coordinate_systems,
                            reference_axes=reference_axes,
@@ -400,6 +505,8 @@ def _extract_into(sw, assembly_path, pkg_dir, meshes_dir, robot_name, _say,
                            subassembly_coordinate_systems=
                            subassembly_coordinate_systems,
                            subassembly_limit_joints=subassembly_limit_joints,
+                           subassembly_configurations=
+                           subassembly_configurations,
                            part_coordinate_systems=part_coordinate_systems,
                            configuration=used_cfg, configurations=cfgs)
     graph.sw2urdf_pid_names = sw2urdf_pid_names
@@ -412,7 +519,7 @@ def _extract_into(sw, assembly_path, pkg_dir, meshes_dir, robot_name, _say,
 
 def extract(assembly_path, out_dir=None, robot_name=None, visible=False,
             progress=None, sw=None, configuration=None, attach=False,
-            scan_part_frames=False):
+            scan_part_frames=False, all_configurations=False):
     """SolidWorks -> graph.json (+ per-link 3DXML).  ``progress(msg)`` -- if
     given -- receives short human-readable status strings at each stage and once
     per exported mesh, so a UI can show how far along the (multi-minute) extract
@@ -433,7 +540,15 @@ def extract(assembly_path, out_dir=None, robot_name=None, visible=False,
     needs no full re-extract; the skip is announced through ``progress`` so it
     is never a silent loss.  Either way results are cached per part file in
     ``part_frames_cache.json`` (mtime+size keyed), so a repeat extract into the
-    same output dir never re-walks an unchanged part."""
+    same output dir never re-walks an unchanged part.
+
+    ``all_configurations`` -- also capture every other top-level
+    configuration of the assembly from a disposable copy
+    (:mod:`sw2robot.exporter.snapshots`), so the package can switch between
+    them, and build variants from them, without SolidWorks; ``configuration``
+    picks the one the package starts on.  OFF by default: each configuration
+    costs one more extraction.  Not with ``attach``, which reads the user's
+    open document."""
     _tolerant_console()
     import time as _time
     t_state = {"last": _time.time()}
@@ -472,23 +587,61 @@ def extract(assembly_path, out_dir=None, robot_name=None, visible=False,
     # The job lock is taken BEFORE the session starts, so the spawned-or-shared
     # decision SolidWorks() makes cannot race another job (see
     # swcom.SW_JOB_MUTEX_NAME).
+    if all_configurations and attach:
+        raise ValueError("all_configurations captures each configuration from "
+                         "a copy; it cannot attach to the open document")
+
+    def run(session):
+        from . import snapshots
+
+        if all_configurations and doc_type_for(assembly_path) != SW_DOC_PART:
+            names = _assembly_configurations(session, assembly_path)
+            if len(names) > 1:
+                def one(dest, name):
+                    _extract_into(session, assembly_path, str(dest),
+                                  str(dest / "meshes"), robot_name, _say,
+                                  _part, configuration=name,
+                                  scan_part_frames=scan_part_frames,
+                                  snapshot=True)
+
+                return snapshots.capture(pkg_dir, names, configuration, one, _say)
+        _extract_into(session, assembly_path, pkg_dir, meshes_dir, robot_name,
+                      _say, _part, configuration=configuration,
+                      scan_part_frames=scan_part_frames)
+        # the saved configurations no longer match the package root
+        Path(pkg_dir, snapshots.INDEX).unlink(missing_ok=True)
+
     if sw is not None:
         with solidworks_job_lock(progress=_say), sw.api_batch():
-            _extract_into(sw, assembly_path, pkg_dir, meshes_dir, robot_name,
-                          _say, _part, configuration=configuration,
-                          scan_part_frames=scan_part_frames)
+            run(sw)
     else:
         with solidworks_job_lock(progress=_say):
             sw_ctx = (SolidWorks(attach=True) if attach
                       else SolidWorks(visible=visible))
             with sw_ctx as sw_own, sw_own.api_batch():
-                _extract_into(sw_own, assembly_path, pkg_dir, meshes_dir,
-                              robot_name, _say, _part,
-                              configuration=configuration,
-                              scan_part_frames=scan_part_frames)
+                run(sw_own)
 
     print(f"  graph: {os.path.join(pkg_dir, GRAPH_FILE)}")
     return pkg_dir
+
+
+def _assembly_configurations(sw, assembly_path):
+    """The top-level configurations of the closed ``assembly_path``, checked
+    (:func:`sw2robot.exporter.snapshots.validate`)."""
+    from . import snapshots
+
+    names = [str(n) for n in (safe_call(sw.app, "GetConfigurationNames",
+                                        assembly_path) or [])]
+    if not names:
+        # some sessions only list them on the opened document
+        doc = sw.open_copy(assembly_path)
+        try:
+            md = as_iface(doc, "IModelDoc2")
+            names = [str(n) for n in (safe_call(md, "GetConfigurationNames") or [])]
+        finally:
+            sw.close_doc(doc)
+    snapshots.validate(names)
+    return names
 
 
 # ---------------------------------------------------------------- refresh
@@ -536,8 +689,11 @@ def refresh_frames(target, out_dir=None, robot_name=None, visible=False,
     ``graph.json``) or the source assembly path (the package dir is then
     derived exactly like :func:`extract` does from ``out_dir``/``robot_name``).
     The frames are read from whatever configuration the document opens with
-    (in attach mode: the one on the user's screen).  Requires a prior full
-    extract -- there is deliberately NO fallback to one."""
+    (in attach mode: the one on the user's screen); a package holding saved
+    configurations (:mod:`sw2robot.exporter.snapshots`) has its active one
+    activated on a copy, and that configuration's snapshot is updated too.
+    Requires a prior full extract -- there is deliberately NO fallback to
+    one."""
     _tolerant_console()
     import time as _time
     t0 = _time.time()
@@ -559,7 +715,12 @@ def refresh_frames(target, out_dir=None, robot_name=None, visible=False,
         raise FileNotFoundError(
             f"{graph_path} not found -- '--refresh frames' only updates an "
             f"existing extraction; run a full extract once first")
+    from . import snapshots
+
     graph = GraphState.load(graph_path)
+    index = snapshots.read(pkg_dir)
+    if index and index["active"] != graph.configuration:
+        raise ValueError("Build the selected configuration before refreshing its frames")
     if assembly_path is None:
         assembly_path = graph.source_assembly
     if not os.path.exists(assembly_path):
@@ -571,6 +732,12 @@ def refresh_frames(target, out_dir=None, robot_name=None, visible=False,
              f"already open in an attached SolidWorks) ...")
         doc = sw_sess.open_copy(assembly_path)
         try:
+            if index:
+                md = as_iface(doc, "IModelDoc2")
+                _activate_configuration(
+                    sw_sess, doc, md,
+                    [str(c) for c in (safe_call(md, "GetConfigurationNames") or [])],
+                    graph.configuration)
             _say("re-reading coordinate systems + reference axes ...")
             graph.coordinate_systems = extract_coordinate_systems(
                 doc, owners=True)
@@ -581,12 +748,26 @@ def refresh_frames(target, out_dir=None, robot_name=None, visible=False,
                 doc, graph.sw2urdf_config_xml)
             if graph.subassemblies:
                 live = _live_subassembly_docs(doc)
-                for path, sub in graph.subassemblies.items():
+                several = {split_subgraph_key(key)[0]
+                           for key in graph.subassemblies
+                           if split_subgraph_key(key)[1]}
+                for key, sub in graph.subassemblies.items():
+                    path = split_subgraph_key(key)[0]
                     md = live.get(_file_key(path))
                     if md is None:
                         print(f"      WARN: {os.path.basename(path)} is not "
                               f"loaded in this session; keeping its cached "
                               f"coordinate systems")
+                        continue
+                    # not switched to it: returning a document to a
+                    # configuration can ruin its geometry, and an attached
+                    # session's documents are the user's
+                    if (path in several
+                            and active_config(md) != sub.configuration):
+                        print(f"      WARN: {os.path.basename(path)} does not "
+                              f"show its configuration {sub.configuration!r}; "
+                              f"keeping that one's cached coordinate systems "
+                              f"(extract again to read them)")
                         continue
                     sub.coordinate_systems = extract_coordinate_systems(
                         md, owners=True)
@@ -648,6 +829,9 @@ def refresh_frames(target, out_dir=None, robot_name=None, visible=False,
                 _refresh_into(sw_own)
 
     graph.save(graph_path)
+    if index:
+        graph.save(str(snapshots.snapshot_dir(pkg_dir, index, graph.configuration)
+                       / GRAPH_FILE))
     n_sub = sum(len(s.coordinate_systems)
                 for s in graph.subassemblies.values())
     n_part = sum(len(v) for v in graph.part_coordinate_systems.values())
@@ -660,38 +844,104 @@ def refresh_frames(target, out_dir=None, robot_name=None, visible=False,
     return pkg_dir
 
 
-def _loop_closures_cfg(model, joint_overrides):
-    """The runtime-IK relay config from ``model.loop_closures``, with dependent/
-    independent joint names mapped to the SAME final names the URDF emits (the
-    closures' link names are already final)."""
+def _loop_closures_cfg(model, joint_overrides, link_overrides=None):
+    """The runtime-IK relay config from ``model.loop_closures``, its links and
+    joints named as the URDF names them, and ``frame`` the URDF name of the
+    base link, the frame of each closure's ``point`` and ``axis``.
+
+    Parameters
+    ----------
+    model : RobotModel
+    joint_overrides : dict
+        The model's ``joint_names`` (keyed by joint id).
+    link_overrides : dict, optional
+        The config's ``link_names:``.
+
+    Returns
+    -------
+    dict or None
+        ``{closures, dependent, independent, frame}``; None without a
+        closed loop.
+
+    Raises
+    ------
+    ValueError
+        When a closure names a link the model does not have.
+    """
     lc = getattr(model, "loop_closures", None)
     if not lc:
         return None
-    from .model import safe_name
+    from .model import CLOSURE_ROOT_LINK, loop_closure_link_keys, safe_name
+    from .names import component_output_names
     jo = joint_overrides or {}
 
     def jn(n):
         return safe_name(jo.get(n, n))
 
+    keys = loop_closure_link_keys(model)
+    urdf_links = component_output_names(
+        model.components, model.base_link,
+        getattr(model, "root_link_name", "") or model.base_link,
+        link_overrides)
+
+    def ln(n):
+        key = keys.get(n)
+        if key not in urdf_links:
+            raise ValueError(
+                f"closed loop names link {n!r}, which the model does not "
+                "have")
+        return urdf_links[key]
+
     return {
-        "closures": lc["closures"],
+        "closures": [dict(c, link_a=ln(c["link_a"]), link_b=ln(c["link_b"]))
+                     for c in lc["closures"]],
         "dependent": [jn(n) for n in lc["dependent"]],
         "independent": [jn(n) for n in lc["independent"]],
+        "frame": ln(CLOSURE_ROOT_LINK),
     }
 
 
 # ---------------------------------------------------------------- build
-def dropped_geometry_exempt(model):
+def dropped_geometry_exempt(model, graph=None):
     """Component names whose geometry is missing from the URDF ON PURPOSE.
 
-    A ``frame_only:`` / ``mass_only:`` link has no shape by request, so the
-    dropped-geometry check must not report it as an accidentally lost part.
-    Shared with the editor's export path: the two callers have to agree on this
-    or one of them starts warning about links the user deliberately stripped.
+    A ``frame_only:`` / ``mass_only:`` link has no shape by request, and a
+    component the build removed with ``exclude:`` is not in the model at all,
+    so the dropped-geometry check must not report either as an accidentally
+    lost part.  Shared with the editor's export path: the two callers have to
+    agree on this or one of them starts warning about links the user
+    deliberately stripped.
+
+    Parameters
+    ----------
+    model : RobotModel
+        The built model.  Its ``excluded`` lists the instance paths the build
+        removed, matched there by name or by the component's own link name.
+    graph : dict or GraphState, optional
+        The extract.  Every path of its ``deep_worlds`` at or below an
+        excluded path is exempt too (an excluded sub-assembly takes its
+        parts with it).  A part inside a sub-assembly kept whole is never
+        removed by ``exclude:``, so it is not exempt even when its name holds
+        the pattern.
+
+    Returns
+    -------
+    set of str
+        Component names and instance paths to leave out of the check.
     """
-    return {c.name for c in model.components
-            if getattr(c, "frame_only", False)
-            or getattr(c, "mass_only", False)}
+    from .name_index import within
+
+    exempt = {c.name for c in model.components
+              if getattr(c, "frame_only", False)
+              or getattr(c, "mass_only", False)}
+    excluded = list(model.excluded)
+    exempt.update(excluded)
+    if excluded and graph is not None:
+        worlds = (graph.get("deep_worlds") if isinstance(graph, dict)
+                  else getattr(graph, "deep_worlds", None)) or {}
+        exempt.update(key for key in worlds
+                      if any(within(key, path) for path in excluded))
+    return exempt
 
 
 def world_link_kwargs(graph, config, world_link=None):
@@ -767,14 +1017,29 @@ def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
     the packages are made from it and named after it.  A variant build
     leaves the normal URDF, the joint template and the sidecar files beside
     the package untouched.
+
+    A package holding saved configurations (:mod:`~.snapshots`) builds the
+    one its index marks active, copying its graph and meshes into the
+    package first when another one is there.
     """
     _tolerant_console()
+    from . import snapshots
+
+    index = snapshots.read(pkg_dir)
     graph = GraphState.load(os.path.join(pkg_dir, GRAPH_FILE))
+    if index and index["active"] != graph.configuration:
+        source = snapshots.snapshot_dir(pkg_dir, index, index["active"])
+        with snapshots.publication(Path(pkg_dir), source):
+            snapshots.activate(pkg_dir, index)
+        print(f"[build] configuration {index['active']!r} from its saved snapshot")
+        graph = GraphState.load(os.path.join(pkg_dir, GRAPH_FILE))
     robot_name = graph.robot_name
     urdf_path = os.path.join(pkg_dir, "urdf", robot_name + ".urdf")
 
     config_bytes = Path(config_path).read_bytes() if config_path else None
     config = jointcfg.loads(config_bytes.decode("utf-8")) if config_bytes is not None else None
+    # a variant reads its own `density:` (its settings may replace the shared one)
+    density_arg = density
     # density (kg/m^3) for the auto-computed link inertias: explicit arg wins,
     # else a top-level `density:` in the joint config, else the writer default.
     if density is None and isinstance(config, dict):
@@ -815,7 +1080,7 @@ def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
     if variant is not None:
         return _build_variant(pkg_dir, graph, config, variant, package_opts,
                               base_hint=base_hint, exclude=exclude,
-                              density=density, world_link=world_link)
+                              density=density_arg, world_link=world_link)
     print("[build] model from graph ...")
     from .pipeline import normal_output
     from .ros_export import GZ_SENSORS_SIDECAR, _own_pkg_names
@@ -849,9 +1114,13 @@ def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
     # answers a question about the EXTRACTION and the `expand:` config -- neither
     # of which a per-link edit can change -- so the interactive editor turns it
     # off and it runs when a package is exported instead (webserver._export_zip).
+    tmpl = os.path.join(pkg_dir, robot_name + ".joints.yaml")
     if not check_geometry:
+        # name the package's joint config: a build without --config writes a
+        # fresh template over it, dropping every edit the editor saved there
         print("      (dropped-geometry check skipped -- it runs on export; "
-              "`python -m sw2robot.exporter.build <pkg>` runs it now)")
+              f"`python -m sw2robot.exporter.build \"{pkg_dir}\" "
+              f"--config \"{tmpl}\"` runs it now)")
     else:
         try:
             import json as _json
@@ -861,7 +1130,7 @@ def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
                 _graph = _json.load(_f)
             _dropped = warn_dropped_geometry(
                 pkg_dir, urdf_path, _graph,
-                skip_components=dropped_geometry_exempt(model))
+                skip_components=dropped_geometry_exempt(model, _graph))
             if _dropped:
                 print("      -> add the parent sub-assembly to the joint "
                       "config's `expand:` list to bring these parts into the "
@@ -869,7 +1138,6 @@ def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
         except Exception as _e:
             print(f"      (dropped-geometry check skipped: {_e!r})")
     write_ros_package(model, pkg_dir)
-    tmpl = os.path.join(pkg_dir, robot_name + ".joints.yaml")
     if not config_path:
         jointcfg.write_template(model, tmpl)
     elif not os.path.exists(tmpl):
@@ -896,7 +1164,7 @@ def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
     closures = out.closures
     cside = os.path.join(pkg_dir, "loop_closures.yaml")
     if closures:
-        with open(cside, "w", encoding="utf-8") as f:
+        with open_lf(cside) as f:
             f.write("# Closed-loop closures for loop_closure_relay (runtime IK).\n")
             _yaml.safe_dump(closures, f, sort_keys=False, default_flow_style=None)
     elif os.path.exists(cside):
@@ -909,7 +1177,7 @@ def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
     # (emitted) URDF link names, so they match the on-disk URDF directly.
     mside = os.path.join(pkg_dir, "mass_only.yaml")
     if out.mass_only:
-        with open(mside, "w", encoding="utf-8") as f:
+        with open_lf(mside) as f:
             f.write("# Mass-only links: weight kept, geometry dropped; folded "
                     "into their fixed parent on export.\n")
             _yaml.safe_dump(sorted(out.mass_only), f)
@@ -922,7 +1190,7 @@ def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
     # sensor names its frame link (placed above).
     sside = os.path.join(pkg_dir, GZ_SENSORS_SIDECAR)
     if out.sensors:
-        with open(sside, "w", encoding="utf-8") as f:
+        with open_lf(sside) as f:
             f.write("# Gazebo sensors for the ROS 2 export (joint config "
                     "`gazebo_sensors:`).\n")
             _yaml.safe_dump(out.sensors, f, sort_keys=False)
@@ -1073,16 +1341,23 @@ def _build_variant(pkg_dir, graph, config, name, package_opts,
     editor's variant preview and export run as well."""
     from .pipeline import variant_output
     from .ros_export import _own_pkg_names
-    from .variant import variant_robot_name
+    from .variant import variant_inputs, variant_robot_name
 
     stem = variant_robot_name(graph.robot_name, name, config)
+    shared = config
+    source, config, meshes_dir = variant_inputs(graph, config, name, pkg_dir)
+    if source is not graph:
+        print(f"[build] variant {name!r} from saved configuration "
+              f"{source.configuration!r}")
+        graph = source
     print(f"[build] variant {name!r} from the expanded model ...")
     urdf_path = os.path.join(pkg_dir, "urdf", stem + ".urdf")
     out = variant_output(graph, config, name, urdf_path=urdf_path,
-                         meshes_dir=os.path.join(pkg_dir, "meshes"),
+                         meshes_dir=meshes_dir,
                          base_hint=base_hint, exclude=exclude,
                          density=density, world_link=world_link,
-                         own_pkgs=_own_pkg_names(pkg_dir))
+                         own_pkgs=_own_pkg_names(pkg_dir),
+                         plane_config=shared)
     model, plan = out.model, out.plan
     for issue in plan.issues:
         print(f"      {issue['severity']}: {issue['message']}")
@@ -1115,10 +1390,12 @@ def export(assembly_path, out_dir=None, robot_name=None, visible=False,
            mujoco_self_collision=False, mujoco_backemf_damping=True,
            visual_format="dae", isaac=False, isaac_pkg_name=None,
            world_link=None, glb_up="z", variant=None,
-           collision_format="stl", share_part_meshes=False):
+           collision_format="stl", all_configurations=False,
+           share_part_meshes=False):
     pkg_dir = extract(assembly_path, out_dir, robot_name, visible,
                       configuration=configuration, attach=attach,
-                      scan_part_frames=scan_part_frames)
+                      scan_part_frames=scan_part_frames,
+                      all_configurations=all_configurations)
     return build(pkg_dir, config_path=config_path, base_hint=base_hint,
                  exclude=exclude, ros_pkg=ros_pkg, ros_version=ros_version,
                  ros_pkg_name=ros_pkg_name, ros_urdf_name=ros_urdf_name,
@@ -1212,6 +1489,11 @@ def main():
                     help="extract this ASSEMBLY configuration instead of the "
                          "file's saved-active one (configs can suppress whole "
                          "components, e.g. a bench-mount frame)")
+    ap.add_argument("--all-configurations", action="store_true",
+                    help="also capture every other top-level configuration, "
+                         "so the package switches between them (and builds "
+                         "variants from them) without SolidWorks; one more "
+                         "extraction per configuration.  Not with --attach")
     ap.add_argument("--part-frames", action="store_true",
                     help="also scan every PART file for coordinate-system "
                          "features.  OFF by default: that scan walks every "
@@ -1360,6 +1642,7 @@ def main():
 def _export_from_args(args, visual_format, collision_format):
     export(args.assembly, args.out, args.name, args.visible,
            configuration=args.configuration, attach=args.attach,
+           all_configurations=args.all_configurations,
            config_path=args.config, base_hint=args.base,
            exclude=_exclude_list(args.exclude),
            ros_pkg=args.ros_pkg or args.ros2,

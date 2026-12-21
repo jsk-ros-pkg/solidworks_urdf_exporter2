@@ -62,7 +62,7 @@ from skrobot.coordinates.math import rpy2homogeneous
 
 from . import report
 from .geometry import matrix_to_xyz_rpy
-from .jointref import JointIdentity
+from .jointref import JointIdentity, JointIndex
 from .mirror import reflect_inertial
 from .state import package_path
 
@@ -394,6 +394,9 @@ def _mirrored_component(comp, source_link, new_name, signs, mesh_file):
             carried["mass"], carried["com"], carried["inertia"], signs)
         out.carried_mass = {"mass": carried["mass"], "com": com,
                             "inertia": inertia}
+    # the pieces only steer an expansion, which a mirrored copy is past;
+    # left in place they would sit on the unmirrored side
+    out.carried_pieces = None
     if isinstance(getattr(comp, "inertial_override", None), dict):
         ov = comp.inertial_override
         _mass, com, inertia = reflect_inertial(
@@ -401,6 +404,15 @@ def _mirrored_component(comp, source_link, new_name, signs, mesh_file):
         out.inertial_override = {"mass": ov["mass"], "com": com,
                                  "inertia": inertia}
     return out
+
+
+def _in_frame(poses, frame):
+    """``poses`` (link -> 4x4 in the root link's frame) in ``frame``,
+    or as they are when ``frame`` is None."""
+    if frame is None:
+        return poses
+    inv = np.linalg.inv(frame)
+    return {link: inv @ pose for link, pose in poses.items()}
 
 
 def _sharing_to_report(joints, anchors, limb_root, plane, attach_to):
@@ -425,7 +437,148 @@ def _sharing_to_report(joints, anchors, limb_root, plane, attach_to):
     return {"joint": sh["joint"], "attach_to": mount}
 
 
-def mirror_limbs(model, specs, meshes_dir=None, link_overrides=None):
+def _mirror_mimics(new_joints, joint_ids, index):
+    """Point each generated joint's ``<mimic>`` at its master's twin.
+
+    A joint copied from a follower carries the follower's mimic, which names
+    the SOURCE limb's master: the copy would then turn with the other side.
+    When the master is one of the limb's own joints the copy follows the
+    master's copy instead, with the same multiplier, offset and polynomial
+    (the two sides share one joint convention, see the module docstring).
+    A master outside the limb is kept as it is.
+
+    Parameters
+    ----------
+    new_joints : list of Joint
+        The limb's generated joints; a remapped ``mimic`` dict is replaced,
+        never mutated (the source joint shares it).
+    joint_ids : dict
+        ``{source joint id: generated joint id}`` for the limb's joints.
+    index : JointIndex
+        The index of the model's joints before the copy, so a master named
+        by its display name or by its pair the other way round resolves to
+        the id ``joint_ids`` is keyed by.
+    """
+    for joint in new_joints:
+        mimic = joint.mimic
+        if not isinstance(mimic, dict) or not mimic.get("joint"):
+            continue
+        master = str(mimic["joint"])
+        if master not in joint_ids:
+            master = index.match(master).key
+        if master in joint_ids:
+            joint.mimic = dict(mimic, joint=joint_ids[master])
+
+
+def _mirror_loop_closures(closures, names, joint_ids, M, base_link):
+    """``loop_closures`` with the closed loops of a mirrored limb added.
+
+    A loop whose closing hinge joins two links of the limb is closed on the
+    copy as well: its hinge point and axis reflected through the plane, its
+    ends the copy's links.  The copy's joints take the source joints' roles
+    (dependent or independent).  A loop that leaves the limb is not copied:
+    which link its copy would close to is not known.
+
+    Parameters
+    ----------
+    closures : dict or None
+        :attr:`RobotModel.loop_closures`; not mutated.
+    names : dict
+        ``{source link: generated link}`` for the limb's links.
+    joint_ids : dict
+        ``{source joint id: generated joint id}`` for the limb's joints.
+    M : numpy.ndarray
+        The 4x4 reflection in the root link's frame (the closures' frame).
+    base_link : str
+        The model's root link.
+
+    Returns
+    -------
+    dict or None
+        The closures to keep; None when there were none.
+    """
+    if not closures:
+        return closures
+    from .model import loop_closure_link_name
+
+    closure_names = {loop_closure_link_name(src, base_link):
+                     loop_closure_link_name(new, base_link)
+                     for src, new in names.items()}
+    added = []
+    for closure in closures.get("closures") or ():
+        a = closure_names.get(closure["link_a"])
+        b = closure_names.get(closure["link_b"])
+        if a is None or b is None:
+            continue
+        point = M @ np.append(np.asarray(closure["point"], float), 1.0)
+        axis = M[:3, :3] @ np.asarray(closure["axis"], float)
+        added.append(dict(closure, link_a=a, link_b=b,
+                          point=[round(float(x), 8) for x in point[:3]],
+                          axis=[round(float(x), 8) for x in axis]))
+
+    def with_twins(ids):
+        return sorted(set(ids) | {joint_ids[i] for i in ids
+                                  if i in joint_ids})
+
+    return dict(closures,
+                closures=list(closures.get("closures") or ()) + added,
+                dependent=with_twins(closures.get("dependent") or ()),
+                independent=with_twins(closures.get("independent") or ()))
+
+
+def _mirror_frames(ports, names, anchors, mirrored_anchors, M, rules, prefix):
+    """The frame links of a limb, reflected onto its copy.
+
+    The copy of a frame sits at the reflected point with its x and z axes
+    reflected; y is the one turned around to keep it right-handed.  +Z is
+    the direction a frame points in (a camera's view, a tool's approach), so
+    it has to come out as the mirror image whichever plane is used.
+
+    Parameters
+    ----------
+    ports : list of Port
+        The frames that may be copied; those on other links are left out.
+    names : dict
+        ``{source link: generated link}`` for the limb's links.
+    anchors, mirrored_anchors : dict
+        ``{source link: 4x4}`` of the source links and of their copies, in
+        the root link's frame.
+    M : numpy.ndarray
+        The 4x4 reflection in the root link's frame.
+    rules, prefix
+        The spec's renaming, see :func:`_rename`.
+
+    Returns
+    -------
+    list of Port
+    """
+    from dataclasses import replace
+
+    flip_y = _reflection(PLANES["xz"])
+    out = []
+    for port in ports:
+        link = port.parent_link
+        if link not in names:
+            continue
+        pose = M @ anchors[link] @ origin_matrix(port.xyz, port.rpy) @ flip_y
+        xyz, rpy = matrix_to_xyz_rpy(
+            np.linalg.inv(mirrored_anchors[link]) @ pose)
+        name = _rename(port.name, rules, prefix)
+        joint_name = _rename(port.joint_name, rules, prefix) \
+            if port.joint_name else ""
+        out.append(replace(
+            port, parent_link=names[link], xyz=list(xyz), rpy=list(rpy),
+            name=name if name != port.name else f"{name}__mirrored",
+            joint_name=joint_name if joint_name != port.joint_name
+            or not joint_name else f"{joint_name}__mirrored",
+            # another frame than the source's, as its component is
+            cad_frame=(f"{port.cad_frame[0]}__mirrored", port.cad_frame[1])
+            if port.cad_frame else ()))
+    return out
+
+
+def mirror_limbs(model, specs, meshes_dir=None, link_overrides=None,
+                 frame=None, joint_names=None, config_ports=0):
     """Add a mirrored copy of each limb named in ``specs`` to ``model``.
 
     ``specs`` is the ``mirror_limbs:`` block of joints.yaml::
@@ -453,6 +606,27 @@ def mirror_limbs(model, specs, meshes_dir=None, link_overrides=None):
     :class:`~.linkref.LinkIndex`, as the per-link keys do: the link's key,
     its SolidWorks name, an old key, its URDF name (``link_overrides`` are
     the config's ``link_names:``) or the mesh only it uses.
+
+    ``frame`` (4x4, in the root link's frame) is the frame whose planes
+    ``plane`` names, when that is not the root link's own: a build rooted
+    at another part than the joint config's ``base:`` reflects through the
+    config's plane all the same.  The copy's own frames keep the gauge of
+    ``plane``.
+
+    A ``<mimic>`` inside the limb follows the generated twin of its master
+    (``joint_names`` is the config's ``joint_names:``, so a master named by
+    its display name is found too), and a closed loop inside the limb gets a
+    closure of its own in ``model.loop_closures``: a four-bar's copy is
+    driven by the copy's driver.  A master outside the limb is kept.
+
+    Parts the limb lumps into one link (``model.lumped_links``) are lumped on
+    the copy as well, so both sides come out with the same links.
+
+    The frame links the CAD gives the limb (named coordinate systems, an
+    SW2URDF configuration's links without parts) are copied with it.  The
+    first ``config_ports`` of ``model.ports`` are the config's own
+    ``ports:`` entries and are not: the config names every one it wants,
+    on a generated link too.
 
     ``model`` is mutated; the return value is a list of report records for
     :func:`print_limb_report`.
@@ -511,6 +685,8 @@ def mirror_limbs(model, specs, meshes_dir=None, link_overrides=None):
         signs = PLANES[plane]
         S = _reflection(signs)
         M = _reflection(signs)
+        if frame is not None:
+            M = frame @ M @ np.linalg.inv(frame)
 
         links = [ln for ln in subtree_links(model.joints, limb_root)
                  if ln in anchors]
@@ -589,6 +765,11 @@ def mirror_limbs(model, specs, meshes_dir=None, link_overrides=None):
             if getattr(comp, "carried_mass", None):
                 added_mass += float(comp.carried_mass["mass"])
 
+        # the limb's own joints, source id -> generated id: a coupling inside
+        # the limb (a four-bar's <mimic> followers, its loop closure) couples
+        # the copy to the copy, not to the side it was reflected from
+        joint_ids = {}
+        new_joints = []
         for link in links:
             joint = parent_of[link]
             parent_anchor = mirrored_anchors.get(joint.parent)
@@ -618,15 +799,35 @@ def mirror_limbs(model, specs, meshes_dir=None, link_overrides=None):
             new_joint.sw_axis_point = None
             new_joint.sw_axis_dir = None
             new_joint.geo_note = f"mirrored from {joint.name}"
-            model.joints.append(new_joint)
+            joint_ids[joint.name] = new_joint.name
+            new_joints.append(new_joint)
+        _mirror_mimics(new_joints, joint_ids,
+                       JointIndex.from_joints(
+                           model.joints, joint_names
+                           if isinstance(joint_names, dict) else None))
+        model.joints.extend(new_joints)
+        model.loop_closures = _mirror_loop_closures(
+            model.loop_closures, names, joint_ids, M, model.base_link)
+
+        # a part folded into its parent's link is folded on the copy too.  A
+        # limb rooted at such a part hangs outside itself: its copy keeps its
+        # own link
+        lumped = set(model.lumped_links)
+        model.lumped_links = [*model.lumped_links, *(
+            names[ln] for ln in links
+            if ln in lumped and parent_of[ln].parent in names)]
+
+        model.ports = [*model.ports, *_mirror_frames(
+            model.ports[config_ports:], names, anchors, mirrored_anchors, M,
+            rules, prefix)]
 
         reports.append({"root": limb_root, "plane": plane, "links": len(links),
                         "mass": added_mass,
                         "names": [names[ln] for ln in links],
                         "attach_to": attach_to,
                         "shared": _sharing_to_report(
-                            model.joints, anchors, limb_root, plane,
-                            attach_to)})
+                            model.joints, _in_frame(anchors, frame),
+                            limb_root, plane, attach_to)})
     return reports
 
 

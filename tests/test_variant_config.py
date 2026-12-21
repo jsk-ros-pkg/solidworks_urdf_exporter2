@@ -104,7 +104,13 @@ def test_a_variant_name_that_is_not_text_is_refused(key):
 
 # ------------------------------------------------------------------ modes
 def test_default_collapses_every_subassembly(tmp_path):
-    model, plan = _variant(make_graph(), {})
+    graph = make_graph()
+    # the case is a body: a bodiless child would be a bare frame, and the
+    # collapsed link would then take the horn's component
+    for sub in graph.subassemblies.values():
+        for c in sub.components:
+            c.sw_mass = 0.05
+    model, plan = _variant(graph, {})
     assert {c.link_name for c in model.components} == {
         "plate_1", "servo_1", "servo_1__horn_1"}
     assert model.lumped_links == ["servo_1__horn_1"]

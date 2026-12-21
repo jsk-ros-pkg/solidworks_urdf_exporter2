@@ -441,7 +441,8 @@ def add_subassembly(gen, rng, kind="revolute", override=False,
     the extract reads them, counted from the horn's pose in the document.
     The case is bolted (two CONCENTRIC + COINCIDENT) to a random part of
     ``gen``.  The instance carries the mass properties SolidWorks reports
-    for it: the union of its parts as posed in the robot.
+    for it: the union of its parts where the sub-assembly document puts
+    them, however the robot poses a flexible instance.
 
     Parameters
     ----------
@@ -519,9 +520,9 @@ def add_subassembly(gen, rng, kind="revolute", override=False,
 
     bodies = {"Case-1": _part_mass(case_t), "Horn-1": _part_mass(horn_t)}
     robot = {"Case-1": case_world, "Horn-1": horn_world}
+    document = {"Case-1": case_local, "Horn-1": horn_local}
     mass, com, inertia = combine(
-        placed(np.linalg.inv(inst_world) @ robot[n], b)
-        for n, b in bodies.items())
+        placed(document[n], b) for n, b in bodies.items())
     factor = float(rng.uniform(0.5, 3.0)) if override else 1.0
 
     def part(name, t, world, fixed=False):

@@ -21,7 +21,7 @@ export function matSelectHtml(cls, { disabled = false, style = '', selected = nu
   const known = sel != null && MAT_PRESETS.some(([, v]) => v === sel);
   return `<select class="${cls}"${disabled ? ' disabled' : ''} style="${style}`
     + `background:#15171a;color:#ddd;border:1px solid #444;border-radius:3px;`
-    + `font-size:11px">`
+    + `font-size:var(--text-compact)">`
     + `<option value=""${known ? '' : ' selected'}>${t('li.densityPlaceholder')}</option>`
     + `<option value="__reset__">${t('li.densityReset')}</option>`
     + MAT_PRESETS.map(([l, v]) =>
@@ -109,10 +109,8 @@ export async function applyLinkEdit(fetchArgs, { rebuild, okMsg } = {}) {
     const r = await resp.json();
     if (!resp.ok || r.error) { throw new Error(r.error ?? resp.status); }
     log(okMsg ?? t('mass.setOk'), 'ok');
-    if (rebuild) {
-      loadRobot(packageState.currentInfo, { keepPose: true });
-      refreshHistory();
-    }
+    if (rebuild) { loadRobot(packageState.currentInfo, { keepPose: true }); }
+    refreshHistory();             // every edit, rebuilt or not, can be undone
     await refreshCompMeta();      // repaints the mass popup (see refreshCompMeta)
     // sync the main tree so a mass-only / frame-only toggle shows there too
     if (viewer.robot) { buildJointRows(viewer.robot); }
@@ -208,11 +206,11 @@ function _renderMassList(data) {
     ? `<div class="mass-summary warn">${t('mass.needReview', { n: flaggedN })}</div>`
     : `<div class="mass-summary ok">${t('mass.allGood')}</div>`);
   card.innerHTML =
-    '<div style="font-size:14px;margin-bottom:2px;color:#9fe0a8">' +
+    '<div style="font-size:var(--text-title);margin-bottom:2px;color:#9fe0a8">' +
     t('mass.listTitle') + '</div>' +
     // cap the help width so this long sentence wraps instead of stretching the
     // shrink-to-fit card wider than the table (which pushed columns off-screen)
-    '<div style="font-size:11px;color:#8a93a3;margin-bottom:8px;max-width:640px">' +
+    '<div style="font-size:var(--text-compact);color:#8a93a3;margin-bottom:8px;max-width:640px">' +
     t('mass.listHelp') + '</div>' + summary +
     '<table class="rntable"><thead><tr>' +
     `<th>${t('mass.thLink')}</th><th>${t('mass.thMaterial')}</th>` +
@@ -265,13 +263,12 @@ function _renderMassList(data) {
   if (flaggedN) {
     const ackAll = document.createElement('button');
     ackAll.textContent = t('mass.ackAll');
-    ackAll.addEventListener('click', async () => {
-      for (const ln of (data.default_mass_links ?? [])) {
-        await fetch(...post('/api/set_mass_reviewed', { link: ln, reviewed: true }));
-      }
-      log(t('mass.setOk'), 'ok');
-      await refreshCompMeta();      // repaints this popup (see refreshCompMeta)
-    });
+    // one request for every flagged link: one edit, so one undo takes the
+    // whole acknowledgement back
+    ackAll.addEventListener('click', () => apply(
+      post('/api/set_mass_reviewed',
+           { links: data.default_mass_links ?? [], reviewed: true }),
+      { rebuild: false }));     // acknowledgement changes no geometry
     bar.appendChild(ackAll);
   }
   const close = document.createElement('button');

@@ -109,8 +109,10 @@ def test_mirror_from_several_siblings_when_they_agree():
     adjacency = {
         frozenset(("w1", "axle")): {"types": ["CONCENTRIC"],
                                     "axis": (np.zeros(3), spin), "mates": []},
+        # each wheel spins about the axle line through its own centre
         frozenset(("w2", "axle")): {"types": ["CONCENTRIC"],
-                                    "axis": (np.zeros(3), spin), "mates": []},
+                                    "axis": (wheels["w2"][:3, 3], spin),
+                                    "mates": []},
         frozenset(("w3", "axle")): {"types": [], "axis": None, "mates": []},
         frozenset(("w4", "axle")): {"types": [], "axis": None, "mates": []},
     }

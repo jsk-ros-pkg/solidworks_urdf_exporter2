@@ -44,6 +44,8 @@
     'common.rebuilding': { en: a => `${a.what} + rebuilding …`, ja: a => `${a.what} ・再ビルド中 …` },
     // language toggle
     'lang.title': { en: 'display language', ja: '表示言語' },
+    't.textSize': { en: 'larger text (click again for the default size)',
+                    ja: '文字を大きく（もう一度押すと標準サイズ）' },
     // status line
     'status.starting': { en: 'starting…', ja: '起動中…' },
     'status.rebuilding': { en: '⏳ rebuilding URDF …', ja: '⏳ URDF を再ビルド中 …' },
@@ -248,6 +250,12 @@
     'subasm.overrideAuto': { en: 'auto', ja: 'auto' },
     'subasm.overrideExpand': { en: 'expand', ja: 'expand' },
     'subasm.overrideNoExpand': { en: 'no_expand', ja: 'no_expand' },
+    'jointDof.rx': { en: 'rx (rad)', ja: 'rx (rad)' },
+    'jointDof.ry': { en: 'ry (rad)', ja: 'ry (rad)' },
+    'jointDof.rz': { en: 'rz (rad)', ja: 'rz (rad)' },
+    'jointDof.floatingOrder': { en: 'Translation in the joint frame, then turns about the moved x, y, then z axes',
+                                ja: '関節座標系で並進し、その後に移動後の x、y、z 軸の順に回転します' },
+    'jointDof.rotation': { en: 'Rotation (rad)', ja: '回転 (rad)' },
     'subasm.modeDefault': { en: 'default', ja: '初期値' },
     'subasm.setOk': { en: a => `${a.name}: ${a.mode} ✓`,
                       ja: a => `${a.name}: ${a.mode} ✓` },
@@ -539,6 +547,8 @@
     // mimic linking (m): master + follower joints
     'mimic.bar': { en: a => `mimic: master <b>${a.master}</b> — click joints to add followers (<b>${a.n}</b>) · Enter apply · Esc cancel`,
                    ja: a => `mimic: master <b>${a.master}</b> — 関節をクリックで follower 追加 (<b>${a.n}</b>) · Enter 適用 · Esc 取消` },
+    'mimic.scalarOnly': { en: 'Mimic requires joints with one degree of freedom',
+      ja: 'ミミックには 1 自由度の関節が必要です' },
     'mimic.needMaster': { en: 'select a movable joint first, then press m to make others mimic it',
                           ja: '先に可動関節を選択してから m を押すと、他をそれに追従させられます' },
     'mimic.start': { en: a => `mimic mode: ${a.master} is the master — click joints to add followers`,
@@ -555,6 +565,7 @@
     'mimic.unlinking': { en: a => `unlinking mimic on ${a.child} + rebuilding …`, ja: a => `${a.child} の mimic を解除して再ビルド中 …` },
     'mimic.unlinked': { en: 'mimic unlinked ✓', ja: 'mimic を解除しました ✓' },
     // link info
+    'li.planeNormal': { en: 'plane normal', ja: '平面法線' },
     'li.jointAxis': { en: 'joint axis', ja: '関節軸' },
     'li.parentJoint': { en: 'parent joint', ja: '親関節' },
     'li.rootLink': { en: '(root link)', ja: '(ルートリンク)' },
@@ -827,6 +838,9 @@
     'cfg.saved': { en: '(the file’s saved-active one)', ja: '(ファイル保存時のアクティブ)' },
     'cfg.go': { en: 'extract', ja: '抽出' },
     'cfg.chose': { en: a => `configuration: ${a.c}`, ja: a => `コンフィギュレーション: ${a.c}` },
+    // switching between the configurations an --all-configurations extract saved
+    'cfg.offline': { en: 'Saved configuration (switches without SolidWorks)', ja: '保存済みコンフィギュレーション (SolidWorks なしで切り替え)' },
+    'cfg.switched': { en: a => `switched to configuration ${a.c} (saved snapshot)`, ja: a => `コンフィギュレーション ${a.c} に切り替えました (保存済みスナップショット)` },
     // clear the mesh cache + re-extract
     'ui.clearmesh': { en: '♻ drop meshes & re-extract', ja: '♻ メッシュを捨てて再抽出' },
     't.clearmesh': { en: 'delete meshes/ and re-export every mesh from SolidWorks (your joint edits are kept)', ja: 'meshes/ を消して SolidWorks から全メッシュを出し直す（関節の編集は残ります）' },
@@ -1282,7 +1296,7 @@
     const b = document.createElement('button');
     b.dataset.lang = l.code;
     b.textContent = l.label;
-    b.style.cssText = 'font-size:11px;padding:1px 7px';
+    b.style.cssText = 'font-size:var(--text-compact);padding:1px 7px';
     return b;
   }));
 

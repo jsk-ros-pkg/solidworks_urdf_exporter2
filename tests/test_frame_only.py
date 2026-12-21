@@ -213,3 +213,87 @@ def test_read_frame_only_reads_the_config_block(tmp_path):
     # no config -> empty, never an exception
     assert _read_frame_only(str(tmp_path), "urdf/other.urdf") == set()
     assert _read_frame_only(None, "urdf/r.urdf") == set()
+
+
+# ------------------------------------------------------------ the packages
+
+_CHAIN = """<?xml version="1.0"?>
+<robot name="demo">
+  <link name="base">
+    <inertial><origin xyz="0 0 0" rpy="0 0 0"/><mass value="1"/>
+      <inertia ixx="0.01" ixy="0" ixz="0" iyy="0.01" iyz="0" izz="0.01"/>
+    </inertial>
+  </link>
+  <link name="dummy_axis"/>
+  <link name="arm">
+    <inertial><origin xyz="0 0 0.1" rpy="0 0 0"/><mass value="0.5"/>
+      <inertia ixx="0.001" ixy="0" ixz="0" iyy="0.001" iyz="0" izz="0.001"/>
+    </inertial>
+  </link>
+  <link name="plate"/>
+  <joint name="base__dummy_axis" type="revolute">
+    <origin xyz="0 0 0.1" rpy="0 0 0"/>
+    <parent link="base"/><child link="dummy_axis"/>
+    <axis xyz="1 0 0"/><limit lower="-1" upper="1" effort="1" velocity="1"/>
+  </joint>
+  <joint name="dummy_axis__arm" type="revolute">
+    <origin xyz="0 0 0" rpy="0 0 0"/>
+    <parent link="dummy_axis"/><child link="arm"/>
+    <axis xyz="0 1 0"/><limit lower="-1" upper="1" effort="1" velocity="1"/>
+  </joint>
+  <joint name="arm__plate" type="fixed">
+    <origin xyz="0 0 0.2" rpy="0 0 0"/>
+    <parent link="arm"/><child link="plate"/>
+  </joint>
+</robot>
+"""
+
+
+def _chain_package(tmp_path):
+    """A built package whose frame-only 'dummy_axis' sits between two
+    hinges, and whose frame-only 'plate' is fixed to the arm."""
+    pkg = tmp_path / "demo"
+    (pkg / "urdf").mkdir(parents=True)
+    (pkg / "urdf" / "demo.urdf").write_text(_CHAIN, encoding="utf-8")
+    return pkg
+
+
+def test_ros_package_gives_a_moving_frame_only_link_a_negligible_inertial(
+        tmp_path):
+    """MuJoCo refuses a moving body with no mass and Gazebo drops a link
+    with no <inertial> (and every link below it): the ROS package gives a
+    bare link on a moving joint a negligible one, and leaves a bare link on
+    a fixed joint, and the built URDF, as they are."""
+    from sw2robot.exporter.ros_export import (
+        NEGLIGIBLE_INERTIA,
+        NEGLIGIBLE_MASS,
+        build_ros_description,
+    )
+    pkg = _chain_package(tmp_path)
+    files = dict(build_ros_description(str(pkg), "demo", ros_version=2))
+    urdf = next(data for arc, data in files.items() if arc.endswith(".urdf"))
+    links = {ln.get("name"): ln for ln in ET.fromstring(urdf).findall("link")}
+    inertial = links["dummy_axis"].find("inertial")
+    assert inertial is not None
+    assert float(inertial.find("mass").get("value")) == NEGLIGIBLE_MASS
+    tensor = inertial.find("inertia")
+    assert [float(tensor.get(k)) for k in ("ixx", "iyy", "izz")] == \
+        [NEGLIGIBLE_INERTIA] * 3
+    assert links["plate"].find("inertial") is None       # on a fixed joint
+    assert float(links["arm"].find("inertial/mass").get("value")) == 0.5
+    built = ET.parse(pkg / "urdf" / "demo.urdf").getroot()
+    assert next(ln for ln in built.findall("link")
+                if ln.get("name") == "dummy_axis").find("inertial") is None
+
+
+def test_mjcf_package_gives_a_moving_frame_only_body_some_mass(tmp_path):
+    """The MuJoCo package is converted from the ROS one: the frame-only body
+    between the two hinges has a mass MuJoCo accepts (> mjMINVAL)."""
+    from sw2robot.exporter.mjcf_export import build_mjcf_package
+    pkg = _chain_package(tmp_path)
+    _name, files = build_mjcf_package(str(pkg), "demo",
+                                      floating_base=False, add_ground=False)
+    xml = next(data for arc, data in files if arc.endswith("/demo.xml"))
+    body = next(b for b in ET.fromstring(xml).iter("body")
+                if b.get("name") == "dummy_axis")
+    assert float(body.find("inertial").get("mass")) > 1e-15

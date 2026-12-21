@@ -17,6 +17,7 @@ import numpy as np
 
 from .inertia import mesh_scale_to_metres
 from .instance_tree import InstanceTree, instances_subassembly
+from .posed_mesh import file_mesh_stem
 from .state import package_path
 
 # Below this many meshes a pool costs more to start than it saves, and past
@@ -72,12 +73,14 @@ def warn_dropped_geometry(pkg_dir, urdf_path, graph, tol_mm=0.1, min_frac=0.15,
     that are no part's own, never a neighbouring part's file, however many
     vertices the two share.
 
-    ``skip_components`` -- component names whose geometry was left out ON
-    PURPOSE (the ``frame_only:`` / ``mass_only:`` links).  Without it they read
+    ``skip_components`` -- component names (or graph paths) whose geometry
+    was left out ON PURPOSE (the ``frame_only:`` / ``mass_only:`` links and
+    the components removed with ``exclude:``).  Without it they read
     as accidentally dropped parts and the warning tells the user to expand a
     sub-assembly that has nothing to do with it.
 
-    Returns the list of dropped component names (empty if all present)."""
+    Returns the list of dropped component names (empty if all present, and
+    when the check cannot align the URDF with the CAD scene, which it says)."""
     skip_components = {str(s) for s in (skip_components or ())}
     try:
         from scipy.spatial import cKDTree
@@ -181,9 +184,16 @@ def warn_dropped_geometry(pkg_dir, urdf_path, graph, tol_mm=0.1, min_frac=0.15,
     # SolidWorks world frame.  Recover the align transform from a present
     # visual whose part is known, so component placements below land in the
     # URDF scene frame.
+    # Link names carry component names transliterated (#52), the graph keeps
+    # them as authored: compare both through the same transliteration, or a
+    # non-ASCII path such as `<CJK>-1/<CJK>-2` reads as `12` and never
+    # matches its link (#71).
     import re as _re
+
+    from anyascii import anyascii
+
     def _san(s):
-        return _re.sub(r"[^a-z0-9]", "", s.lower())
+        return _re.sub(r"[^a-z0-9]", "", anyascii(s).lower())
     # one part name can recur in two sub-assemblies, on two different files,
     # so an instance's component is found by walking down its path
     tree = InstanceTree(graph, descend_unflagged=True)
@@ -224,8 +234,21 @@ def warn_dropped_geometry(pkg_dir, urdf_path, graph, tol_mm=0.1, min_frac=0.15,
         name = path if whole else part
         return len(part) >= 6 and (sln.endswith(name) or name.endswith(sln))
 
+    def _keys_of(fn):
+        """The instances a visual on mesh file ``fn`` may draw.  A
+        sub-assembly redrawn with its parts posed is the one whose own mesh
+        it replaced (see :mod:`~.posed_mesh`); both are in its frame."""
+        if fn in parts_of_file:
+            return parts_of_file[fn]
+        stem = os.path.splitext(fn)[0]
+        source = file_mesh_stem(stem)
+        if source == stem:
+            return []
+        return [key for mf, keys in parts_of_file.items()
+                if os.path.splitext(mf)[0] == source for key in keys]
+
     def _part_drawn(ln, fn):
-        keys = parts_of_file.get(fn, [])
+        keys = _keys_of(fn)
         if len(keys) == 1:
             return keys[0]
         # identical parts: the link's name against each instance's whole path
@@ -259,7 +282,7 @@ def warn_dropped_geometry(pkg_dir, urdf_path, graph, tol_mm=0.1, min_frac=0.15,
             # scene pose of this mesh vs its part's graph world
             W = L[ln].worldcoords().T() @ vo
             T = W @ np.linalg.inv(np.array(dwld[key], float).reshape(4, 4))
-            by_file = int(len(parts_of_file[fn]) == 1)
+            by_file = int(len(_keys_of(fn)) == 1)
             named = _named(_san(ln), key, whole=False)
             for vote in votes:
                 if np.abs(T - vote[0]).max() <= 1e-3:      # 1 mm, at any origin
@@ -269,6 +292,10 @@ def warn_dropped_geometry(pkg_dir, urdf_path, graph, tol_mm=0.1, min_frac=0.15,
                     break
             else:
                 votes.append([T, by_file, 1, named])
+    # With no visual paired with its part there is nothing to align on.  The
+    # identity is still tried (a model whose root sits at the CAD origin needs
+    # no alignment), but an alignment under which no part at all is drawn is
+    # no alignment: it is reported as such, not as every part missing (#71).
     T_align = (max(votes, key=lambda vote: vote[1:])[0] if votes
                else np.eye(4))
 
@@ -337,6 +364,7 @@ def warn_dropped_geometry(pkg_dir, urdf_path, graph, tol_mm=0.1, min_frac=0.15,
 
     rng = np.random.RandomState(0)
     dropped = []
+    drawn = 0
     for key, wl in dwld.items():
         nm2 = key.split("/")[-1]
         mf = _leaf_mesh(key)
@@ -354,6 +382,14 @@ def warn_dropped_geometry(pkg_dir, urdf_path, graph, tol_mm=0.1, min_frac=0.15,
         frac = float((d < tol_mm / 1000.0).mean())
         if frac < min_frac:
             dropped.append(nm2)
+        else:
+            drawn += 1
+    if not votes and dropped and not drawn:
+        print(f"      note: dropped-geometry check cannot check this URDF: no "
+              f"alignment -- no visual could be paired with the component it "
+              f"draws, so {len(dropped)} component instance(s) were not "
+              f"checked")
+        return []
     # de-dup, keep order
     seen = set()
     uniq = [d for d in dropped if not (d in seen or seen.add(d))]

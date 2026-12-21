@@ -25,10 +25,13 @@ import numpy as np
 from skrobot.coordinates.math import rpy2homogeneous
 from skrobot.utils.inertia import validate_inertia
 
+from sw2robot._text_io import open_lf
+
 from . import names as _names
 from . import report
 from .collision import collision_xml_lines
 from .geometry import fmt_joint_num, fmt_urdf_vec, matrix_to_xyz_rpy
+from .jointcfg import ConfigError
 from .mass_model import PLACEHOLDER_INERTIAL, link_inertial
 from .model import (
     _up_axis_matrix,
@@ -179,7 +182,7 @@ def _link_xml(comp, ros_pkg=None, rn=lambda n: n, mesh_dir=None, density=None):
                  or getattr(comp, "mass_only", False))
     if shapeless and getattr(comp, "collision", None) is not None:
         which = "frame_only" if comp.frame_only else "mass_only"
-        raise ValueError(
+        raise ConfigError(
             f"collision: link {comp.link_name!r} is {which}, which drops its "
             f"geometry; remove its collision: entry or its {which} setting")
     if getattr(comp, "frame_only", False):
@@ -294,7 +297,7 @@ def _joint_xml(joint, rn=lambda n: n, jn=lambda n: n):
                  f'rpy="{fmt_urdf_vec(joint.rpy)}"/>')
     lines.append(f'    <parent link="{rn(joint.parent)}"/>')
     lines.append(f'    <child link="{rn(joint.child)}"/>')
-    if joint.axis is not None:
+    if joint.axis is not None and joint.jtype != "floating":
         lines.append(f'    <axis xyz="{fmt_urdf_vec(joint.axis)}"/>')
     eff = getattr(joint, "effort", None)
     vel = getattr(joint, "velocity", None)
@@ -397,7 +400,7 @@ def replace_text(path, text):
     fd, tmp = tempfile.mkstemp(
         dir=directory, prefix=f".{os.path.basename(path)}.", suffix=".tmp")
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
+        with open_lf(fd) as f:
             f.write(text)
         for attempt in range(REPLACE_ATTEMPTS):
             try:
@@ -649,7 +652,7 @@ from launch_ros.actions import Node
 def generate_launch_description():
     pkg = get_package_share_directory("{name}")
     urdf = os.path.join(pkg, "urdf", "{robot}.urdf")
-    with open(urdf) as f:
+    with open(urdf, encoding="utf-8") as f:
         robot_description = f.read()
     rviz = os.path.join(pkg, "rviz", "{robot}.rviz")
     return LaunchDescription([
@@ -890,7 +893,7 @@ from launch_ros.actions import Node
 def generate_launch_description():
     pkg = get_package_share_directory("{name}")
     urdf = os.path.join(pkg, "urdf", "{robot}.urdf")
-    with open(urdf) as f:
+    with open(urdf, encoding="utf-8") as f:
         robot_description = f.read()
     rviz = os.path.join(pkg, "rviz", "{robot}.rviz")
     closures = os.path.join(pkg, "config", "loop_closures.yaml")
@@ -937,7 +940,8 @@ general: any single-DOF-per-loop linkage, planar or spatial.  Needs only rclpy,
 sensor_msgs, numpy and yaml -- no extra install.
 
 Config (config/loop_closures.yaml): {independent:[...], dependent:[...],
-closures:[{link_a, link_b, point:[xyz in base_link], axis:[xyz]}]}.
+closures:[{link_a, link_b, point:[xyz], axis:[xyz]}], frame}, point and axis
+in the frame of the link `frame`, the URDF's root.
 """
 import xml.etree.ElementTree as ET
 
@@ -981,6 +985,7 @@ class _FK:
                                      j.find("child").get("link"),
                                      j.find("parent").get("link"), t, axis)
         self.cj = {v[1]: n for n, v in self.j.items()}
+        self.links = {ln.get("name") for ln in root.findall("link")}
 
     @staticmethod
     def _rot(a, q):
@@ -1004,6 +1009,9 @@ class _FK:
         return t
 
     def world(self, link, q):
+        # a link the URDF lacks would otherwise get the root's pose
+        if link not in self.links:
+            raise ValueError(f"link {link!r} is not in the URDF")
         chain, ln = [], link
         while ln in self.cj:
             n = self.cj[ln]
@@ -1024,14 +1032,19 @@ class LoopClosureRelay(Node):
         cfg = {}
         path = self.get_parameter("config_file").value
         if path:
-            with open(path) as f:
+            with open(path, encoding="utf-8") as f:
                 cfg = yaml.safe_load(f) or {}
         self.deps = list(cfg.get("dependent", []))
         self.indep = set(cfg.get("independent", []))
         self.wit = []
         for c in cfg.get("closures", []):
             la, lb = c["link_a"], c["link_b"]
-            t0a, t0b = self.fk.world(la, {}), self.fk.world(lb, {})
+            missing = [ln for ln in (la, lb) if ln not in self.fk.links]
+            if missing:
+                raise ValueError(
+                    f"loop closure {la!r} - {lb!r} names {missing}, which "
+                    "the URDF does not have; the loop cannot be closed")
+            t0a, t0b =self.fk.world(la, {}), self.fk.world(lb, {})
             p = np.asarray(c["point"], float)
             a = np.asarray(c["axis"], float)
             a = a / (np.linalg.norm(a) or 1.0)
@@ -1137,7 +1150,7 @@ if __name__ == "__main__":
 
 
 def write_ros_package(model, pkg_dir, email="auto@example.com"):
-    with open(os.path.join(pkg_dir, "package.xml"), "w", encoding="utf-8") as f:
+    with open_lf(os.path.join(pkg_dir, "package.xml")) as f:
         f.write(PACKAGE_XML.format(name=model.name, email=email))
-    with open(os.path.join(pkg_dir, "CMakeLists.txt"), "w", encoding="utf-8") as f:
+    with open_lf(os.path.join(pkg_dir, "CMakeLists.txt")) as f:
         f.write(CMAKELISTS.format(name=model.name))

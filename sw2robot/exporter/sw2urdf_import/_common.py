@@ -18,6 +18,43 @@ _INSTANCE_SUFFIX_RE = re.compile(r"-\d+$")
 _SCOPED_COORDSYS_RE = re.compile(r"^(.*) <([^<>]+)>$")
 _EPS = 1e-12
 
+# Key of a link that carries no component (a frame-only link) wherever the
+# mapping is keyed by component name.  ``<`` cannot occur in a SolidWorks
+# component name (it comes from a file name), so the key never collides.
+FRAME_LINK_PREFIX = "<frame>"
+
+
+def frame_link_key(link_name):
+    """Component-name key standing for the frame-only link ``link_name``.
+
+    Parameters
+    ----------
+    link_name : str
+        Name of a SW2URDF link that carries no component.
+
+    Returns
+    -------
+    str
+        ``link_name`` prefixed with :data:`FRAME_LINK_PREFIX`.
+    """
+    return FRAME_LINK_PREFIX + str(link_name)
+
+
+def is_frame_link_key(name):
+    """Tell whether ``name`` is a :func:`frame_link_key`.
+
+    Parameters
+    ----------
+    name : str or None
+        A component-name key.
+
+    Returns
+    -------
+    bool
+        True when ``name`` starts with :data:`FRAME_LINK_PREFIX`.
+    """
+    return str(name or "").startswith(FRAME_LINK_PREFIX)
+
 
 def _warn(msg):
     print("      !!! SW2URDF config warning: " + str(msg))
@@ -69,17 +106,59 @@ def _addin_joint_frames(coordinate_systems, reference_axes, warn=None):
     return root, joints
 
 
+def _direction_problem(v):
+    """Why ``v`` cannot be used as a direction, or None when it can.
+
+    Parameters
+    ----------
+    v : array_like
+        A candidate direction.
+
+    Returns
+    -------
+    str or None
+        ``"malformed direction ..."`` when ``v`` is not three finite numbers
+        whose length is finite, ``"zero-length direction"`` when its length
+        is below the tolerance, None when it normalises.
+    """
+    try:
+        arr = np.asarray(v, float)
+    except (ValueError, TypeError, OverflowError):
+        return f"malformed direction {v!r} (not numeric)"
+    if arr.shape != (3,):
+        return f"malformed direction {v!r} (not three numbers)"
+    if not np.all(np.isfinite(arr)):
+        return f"malformed direction {v!r} (not finite)"
+    with np.errstate(over="ignore", invalid="ignore"):
+        norm = float(np.linalg.norm(arr))
+    if not np.isfinite(norm):
+        return f"malformed direction {v!r} (length overflows)"
+    if norm < _EPS:
+        return "zero-length direction"
+    return None
+
+
 def _unit(v):
-    """Unit vector, or None when ``v`` is degenerate.
+    """Unit vector, or None when ``v`` is unusable as a direction.
 
     ``normalize_vector`` returns a zero vector unchanged rather than
     raising, and a zero-length "direction" here means the CAD feature is
     unusable -- so the caller must be able to tell the two apart.
+    :func:`_direction_problem` says why a ``v`` is unusable.
+
+    Parameters
+    ----------
+    v : array_like
+        A candidate direction.
+
+    Returns
+    -------
+    numpy.ndarray or None
+        ``v`` normalised; None when :func:`_direction_problem` reports one.
     """
-    arr = np.asarray(v, float)
-    if float(np.linalg.norm(arr)) < _EPS:
+    if _direction_problem(v) is not None:
         return None
-    return normalize_vector(arr)
+    return normalize_vector(np.asarray(v, float))
 
 
 def _axis_line(axis):

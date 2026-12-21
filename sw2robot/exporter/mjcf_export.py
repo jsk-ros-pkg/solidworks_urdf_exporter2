@@ -36,7 +36,10 @@ import xml.etree.ElementTree as ET
 
 import numpy as np
 
+from sw2robot._text_io import open_lf
+
 from .ros_export import write_ros_description_package
+from .state import MULTI_DOF_URDF_JOINT_TYPES
 
 # MuJoCo geom groups the converter emits: 2 = visual (no contact), 3 =
 # collision.  The extras below follow the same convention, and put sites on 4 so
@@ -223,7 +226,8 @@ def _merge_capsules_file(mjcf_path):
     made = merge_capsules(tree.getroot())
     if made:
         ET.indent(tree, space="  ")
-        tree.write(mjcf_path, encoding="unicode", xml_declaration=False)
+        with open(mjcf_path, "wb") as stream:
+            tree.write(stream, encoding="utf-8", xml_declaration=False)
     return made
 
 
@@ -480,7 +484,8 @@ def add_rl_extras(mjcf_path, *, home=None, foot_contacts=True,
         report["imu"] = _add_imu(root, _base_body(worldbody))
 
     ET.indent(tree, space="  ")
-    tree.write(mjcf_path, encoding="unicode", xml_declaration=False)
+    with open(mjcf_path, "wb") as stream:
+        tree.write(stream, encoding="utf-8", xml_declaration=False)
     return report
 
 
@@ -495,7 +500,8 @@ def _set_model_name(mjcf_path, robot_name):
     """Name the MJCF after the assembly, not after the staging URDF's stem."""
     tree = ET.parse(mjcf_path)
     tree.getroot().set("model", robot_name)
-    tree.write(mjcf_path, encoding="unicode", xml_declaration=False)
+    with open(mjcf_path, "wb") as stream:
+        tree.write(stream, encoding="utf-8", xml_declaration=False)
 
 
 # ------------------------------------------------------------------- the export
@@ -672,6 +678,13 @@ def _produce_mjcf_package(pkg_dir, robot_name, out_root, *, pkg,
         if not urdfs:
             raise RuntimeError(f"no URDF was written under {urdf_dir}")
         urdf_path = os.path.join(urdf_dir, urdfs[0])
+        urdf_root = ET.parse(urdf_path).getroot()
+        unsupported = [f"{j.get('name')} ({j.get('type')})"
+                       for j in urdf_root.findall("joint")
+                       if j.get("type") in MULTI_DOF_URDF_JOINT_TYPES]
+        if unsupported:
+            raise ValueError("MuJoCo conversion cannot preserve these URDF joints: "
+                             + ", ".join(unsupported))
 
         # 2. URDF -> MJCF, with the two things the converter can derive from
         #    that URDF on its own: each joint's back-EMF damping, and the base
@@ -715,7 +728,7 @@ def _produce_mjcf_package(pkg_dir, robot_name, out_root, *, pkg,
     require_loadable_mjcf(
         mjcf_path, what=f"{pkg}/mjcf/{os.path.basename(mjcf_path)}")
 
-    with open(os.path.join(out_root, "README.md"), "w", encoding="utf-8") as f:
+    with open_lf(os.path.join(out_root, "README.md")) as f:
         f.write(_README.format(pkg=pkg, robot=robot_name, stem=stem,
                                notes=_readme_notes(report)))
     return report

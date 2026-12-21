@@ -32,15 +32,45 @@ import os
 from typing import Annotated, Literal
 
 import numpy as np
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    field_validator,
+    model_serializer,
+    model_validator,
+)
+
+from sw2robot._text_io import open_lf
 
 # Bump when a change would make an older sw2robot misread a new graph.json.
 # Files written before the field existed load as version 1.
 # 3: a component's sw_inertia holds URDF's products of inertia (-int xy dm);
 #    before, SolidWorks' (+int xy dm), which load() turns around.
-SCHEMA_VERSION = 3
+# 4: a SolidWorks mate's type is named by swMateType_e as SolidWorks documents
+#    it; before, from 7 up by a table off by several places (a LOCK mate was
+#    written PROFILECENTER), which load() renames.
+SCHEMA_VERSION = 4
 # the products of inertia in an (ixx, ixy, ixz, iyy, iyz, izz) tensor
 _PRODUCTS = (1, 2, 4)
+
+# swMateType_e: the name a SolidWorks mate's IMate2.Type is stored under
+SW_MATE_TYPES = {0: "COINCIDENT", 1: "CONCENTRIC", 2: "PERPENDICULAR",
+                 3: "PARALLEL", 4: "TANGENT", 5: "DISTANCE", 6: "ANGLE",
+                 7: "UNKNOWN", 8: "SYMMETRIC", 9: "CAMFOLLOWER", 10: "GEAR",
+                 11: "WIDTH", 12: "LOCKTOSKETCH", 13: "RACKPINION",
+                 14: "MAXMATES", 15: "PATH", 16: "LOCK", 17: "SCREW",
+                 18: "LINEARCOUPLER", 19: "UNIVERSALJOINT", 20: "COORDINATE",
+                 21: "SLOT", 22: "HINGE", 23: "SLIDER", 24: "PROFILECENTER",
+                 25: "MAGNETIC"}
+# The table the extractor named mate types by before version 4; a type it
+# did not list was written as its number.
+_SW_MATE_TYPES_BEFORE_4 = {
+    0: "COINCIDENT", 1: "CONCENTRIC", 2: "PERPENDICULAR", 3: "PARALLEL",
+    4: "TANGENT", 5: "DISTANCE", 6: "ANGLE", 7: "UNIVERSALJOINT",
+    8: "SYMMETRIC", 9: "CAMFOLLOWER", 10: "GEAR", 11: "WIDTH",
+    12: "LOCKTOSKETCH", 13: "RACKPINION", 14: "SCREW", 15: "LINEARCOUPLER",
+    16: "PROFILECENTER", 17: "SLOT", 18: "PATH", 19: "HINGE", 20: "LOCK"}
 
 # Who asserted a declared joint.  Kept so a consumer can decide how far to trust
 # it: a joint an AI agent proposed deserves a check a CAD joint feature may not.
@@ -51,6 +81,8 @@ Provenance = Literal["cad", "inferred", "user", "ai"]
 JointType = Literal["fixed", "revolute", "continuous", "prismatic",
                     "cylindrical", "planar", "ball", "floating"]
 SINGLE_DOF_JOINT_TYPES = ("revolute", "continuous", "prismatic")
+MULTI_DOF_URDF_JOINT_TYPES = ("planar", "floating")
+URDF_JOINT_TYPES = ("fixed", *SINGLE_DOF_JOINT_TYPES, *MULTI_DOF_URDF_JOINT_TYPES)
 
 # a point or direction in space
 Vec3 = Annotated[list[float], Field(min_length=3, max_length=3)]
@@ -58,6 +90,11 @@ Vec3 = Annotated[list[float], Field(min_length=3, max_length=3)]
 # an RGBA colour, each channel 0..1
 Rgba = Annotated[list[Annotated[float, Field(ge=0.0, le=1.0)]],
                  Field(min_length=4, max_length=4)]
+
+# How SolidWorks solves a sub-assembly occurrence in its parent assembly
+# (IComponent2.Solving): "rigid" moves it as one body, "flexible" lets the
+# mates inside it move.
+SolvingMode = Literal["rigid", "flexible"]
 
 # The rules DeclaredJoint._check enforces that JSON Schema can express, so an
 # extractor that validates against graph.schema.json alone writes a file that
@@ -131,6 +168,9 @@ class ComponentState(BaseModel):
     # geometry (length-configured tube), so mesh/mass exports key on
     # (part_path, configuration).  None on older extracts / single-config parts.
     configuration: str | None = None
+    # a sub-assembly's Solve as mode in its parent assembly (SolvingMode).
+    # None for a part, on older extracts, and when SolidWorks did not say.
+    solving: SolvingMode | None = None
 
     @field_validator("mesh_file", mode="before")
     @classmethod
@@ -181,6 +221,9 @@ class MateGeo(BaseModel):
     # lets a build-time sub-assembly expansion re-attach the mate to the
     # correct CHILD instead of the collapsed instance
     owners: list[str] = []
+    # a CONCENTRIC mate's "Lock rotation" option.  None for other mate types,
+    # on older extracts, and when SolidWorks did not say.
+    lock_rotation: bool | None = None
 
 
 class MateEdge(BaseModel):
@@ -217,6 +260,23 @@ class LimitJoint(BaseModel):
     b_owner: str | None = None
 
 
+# DeclaredJoint keys written only when set (see its serializer)
+_DECLARED_JOINT_LATER_KEYS = ("effort", "velocity", "mimic")
+
+
+class DeclaredMimic(BaseModel):
+    """A declared joint's ``<mimic>``: it moves as
+    ``multiplier * <joint> + offset``.
+
+    ``joint`` is the ``name`` of another declared joint.  ``offset`` is in the
+    follower's unit (m for a prismatic joint, rad otherwise), and
+    ``multiplier`` in the follower's unit per the master's."""
+    model_config = ConfigDict(extra="forbid")
+    joint: str = Field(min_length=1)
+    multiplier: float = 1.0
+    offset: float = 0.0
+
+
 class DeclaredJoint(BaseModel):
     """A joint the source stated outright, rather than one to infer from mates.
 
@@ -229,6 +289,12 @@ class DeclaredJoint(BaseModel):
     tree the other way round; it then flips the axis so the joint moves the same
     way.  ``lower``/``upper`` are travel from the extracted pose; None keeps the
     build's default range (and is the only valid value for ``continuous``).
+
+    ``effort``/``velocity`` are the actuator limits of URDF's ``<limit>`` and
+    ``mimic`` its ``<mimic>``, with the meaning a joint config's ``effort:``,
+    ``velocity:`` and ``mimic:`` give them; all three are for a single-DOF
+    joint only.  A joint config row that sets one of them wins over the
+    declared value, as its ``lower:``/``upper:`` win over the declared range.
 
     Unknown keys are refused: a misspelt ``soruce`` would otherwise vanish and
     leave the default provenance in its place."""
@@ -246,12 +312,37 @@ class DeclaredJoint(BaseModel):
     # the source's own name for the joint kind (e.g. "INVENTOR_ROTATIONAL"),
     # so a report can say what the CAD called it
     source_type: str | None = None
+    # actuator limits: N (N m for a rotation), m/s or rad/s.  None leaves the
+    # build's default.
+    effort: Annotated[float, Field(gt=0)] | None = None
+    velocity: Annotated[float, Field(gt=0)] | None = None
+    mimic: DeclaredMimic | None = None
+
+    @model_serializer(mode="wrap")
+    def _drop_unset_later_keys(self, handler):
+        # keys added after the class first shipped are left out while unset,
+        # so an sw2robot from before them (extra="forbid") still loads a
+        # file that does not use them
+        data = handler(self)
+        for key in _DECLARED_JOINT_LATER_KEYS:
+            if data.get(key) is None:
+                data.pop(key, None)
+        return data
 
     @model_validator(mode="after")
     def _check(self):
         if self.parent == self.child:
             raise ValueError(f"joint {self.name!r}: parent and child are both "
                              f"{self.parent!r}")
+        given = [k for k in ("effort", "velocity", "mimic")
+                 if getattr(self, k) is not None]
+        if given and self.type not in SINGLE_DOF_JOINT_TYPES:
+            raise ValueError(f"joint {self.name!r}: a {self.type} joint has "
+                             f"no {'/'.join(given)}; only a single-DOF joint "
+                             "does")
+        if self.mimic is not None and self.name is not None \
+                and self.mimic.joint == self.name:
+            raise ValueError(f"joint {self.name!r} mimics itself")
         if self.type in SINGLE_DOF_JOINT_TYPES:
             if self.axis_dir is None \
                     or not any(abs(float(x)) > 1e-12 for x in self.axis_dir):
@@ -314,9 +405,14 @@ class ReferenceAxisState(BaseModel):
 class SubGraph(BaseModel):
     """Internal structure of ONE sub-assembly part file, in ITS OWN frame.
 
-    Stored once per unique .SLDASM path; every instance of that sub-assembly
-    reuses it (compose with the instance transform).  Lets the build phase
-    expand sub-assemblies whose internals actually move."""
+    Stored once per unique .SLDASM path and configuration; every instance of
+    that sub-assembly in that configuration reuses it (compose with the
+    instance transform).  Lets the build phase expand sub-assemblies whose
+    internals actually move."""
+    # the configuration these internals were read in.  None on older
+    # extracts, which read a file once, in the configuration of whichever
+    # instance came first.
+    configuration: str | None = None
     components: list[ComponentState] = []
     edges: list[MateEdge] = []
     ground: list[str] = []
@@ -365,13 +461,23 @@ class GraphState(BaseModel):
     # now (full nested Name2), so a renamed or replaced component still
     # matches.  Empty on older extracts and when nothing could be resolved.
     sw2urdf_pid_names: dict[str, str] = {}
-    # part_path -> internals (newer extracts; empty on graphs from older ones)
+    # part_path -> internals (newer extracts; empty on graphs from older ones),
+    # in the configuration of the file's first instance.  The internals in
+    # another configuration an instance references are under
+    # ``<part_path>|<configuration>`` (instance_tree.subgraph_key); read
+    # them with instance_tree.find_subgraph.
     subassemblies: dict[str, SubGraph] = {}
     # full nested Name2 ("inst-1/child-2/...") -> row-major 4x4 in the ROOT
     # frame, for EVERY component at every depth.  Flexible sub-assembly
     # instances pose their internals differently per instance; expansion
     # prefers these actual worlds over (instance transform x local layout).
     deep_worlds: dict[str, list[float]] = {}
+    # full nested Name2 of a nested sub-assembly -> its Solve as mode in the
+    # ROOT assembly (SolvingMode).  The assembly that places an instance can
+    # set it apart from the default saved in the instance's parent document,
+    # and that setting is the one SolidWorks solves with.  Empty on older
+    # extracts.
+    deep_solving: dict[str, SolvingMode] = {}
     # full nested Name2 of components that are HIDDEN in the assembly --
     # SolidWorks renders (and exports) without them, so the build drops them
     hidden: list[str] = []
@@ -390,8 +496,13 @@ class GraphState(BaseModel):
     configuration: str | None = None
     configurations: list[str] = []
 
+    @model_validator(mode="after")
+    def _check_mimics(self):
+        check_declared_mimics(self.joints)
+        return self
+
     def save(self, path):
-        with open(path, "w", encoding="utf-8") as f:
+        with open_lf(path) as f:
             f.write(self.model_dump_json(indent=2))
 
     @classmethod
@@ -410,8 +521,64 @@ class GraphState(BaseModel):
                 f"this sw2robot understands ({SCHEMA_VERSION}); upgrade sw2robot")
         if version < 3:
             _urdf_products(data)
-            data["schema_version"] = SCHEMA_VERSION
+        if version < 4:
+            _sw_mate_type_names(data)
+        data["schema_version"] = SCHEMA_VERSION
         return cls.model_validate(data)
+
+
+def check_declared_mimics(joints):
+    """Refuse a declared ``mimic`` the build could not honour.
+
+    Each ``mimic.joint`` must be the ``name`` of exactly one other declared
+    single-DOF joint, and following the masters from any joint must not come
+    back to it.
+
+    Parameters
+    ----------
+    joints : list of DeclaredJoint
+
+    Raises
+    ------
+    ValueError
+        Naming the follower and what is wrong with its master.
+    """
+    by_name = {}
+    for j in joints:
+        if j.name is not None:
+            by_name.setdefault(j.name, []).append(j)
+    master_of = {}
+    for j in joints:
+        if j.mimic is None:
+            continue
+        label = j.name or f"{j.parent}--{j.child}"
+        target = j.mimic.joint
+        found = by_name.get(target, [])
+        if not found:
+            names = ", ".join(sorted(by_name)) or "none"
+            raise ValueError(f"joint {label!r} mimics {target!r}, which names "
+                             f"no declared joint (declared names: {names})")
+        if len(found) > 1:
+            raise ValueError(f"joint {label!r} mimics {target!r}, which "
+                             f"{len(found)} declared joints are named")
+        if found[0].type not in SINGLE_DOF_JOINT_TYPES:
+            raise ValueError(f"joint {label!r} mimics {target!r}, a "
+                             f"{found[0].type} joint; a mimic needs a "
+                             "single-DOF master")
+        if j.name is not None:
+            master_of[j.name] = target
+    for start in master_of:
+        seen = [start]
+        cur = master_of.get(start)
+        while cur is not None:
+            if cur == start:
+                ring = " -> ".join([*seen, start])
+                raise ValueError(f"declared mimics form a cycle ({ring}); "
+                                 "one joint on it must move on its own")
+            if cur in seen:
+                break
+            seen.append(cur)
+            cur = master_of.get(cur)
 
 
 def _urdf_products(data):
@@ -428,6 +595,43 @@ def _urdf_products(data):
         if t and len(t) == 6:
             c["sw_inertia"] = [-v if k in _PRODUCTS else v
                                for k, v in enumerate(t)]
+
+
+def _sw_mate_type_names(data):
+    """Rename, in place, the mate types of a SolidWorks graph.json written
+    before version 4 to the names :data:`SW_MATE_TYPES` gives them.
+
+    The extractor named ``IMate2.Type`` by a table that was right up to 6 and
+    off from 7 up (a LOCK mate came out as PROFILECENTER, a coordinate mate as
+    LOCK), and wrote a type beyond its table as the number.  Every SolidWorks
+    file of that age was named by that one table, so each name maps back to
+    the number it stood for.  A graph another source wrote (its ``source.cad``
+    not SolidWorks) named its mates itself and is left as it is.
+
+    Parameters
+    ----------
+    data : dict
+        The parsed graph.json, changed in place.
+    """
+    cad = (data.get("source") or {}).get("cad")
+    if cad not in (None, "solidworks"):
+        return
+    number = {name: k for k, name in _SW_MATE_TYPES_BEFORE_4.items()}
+    number.update({str(k): k for k in SW_MATE_TYPES})
+
+    def rename(name):
+        k = number.get(name)
+        return name if k is None else SW_MATE_TYPES[k]
+
+    edges = list(data.get("edges") or [])
+    for sub in (data.get("subassemblies") or {}).values():
+        edges += (sub or {}).get("edges") or []
+    for e in edges:
+        if isinstance(e.get("types"), list):
+            e["types"] = [rename(t) for t in e["types"]]
+        for m in e.get("mates") or []:
+            if "type" in m:
+                m["type"] = rename(m["type"])
 
 
 def graph_json_schema():

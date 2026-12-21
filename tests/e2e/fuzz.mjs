@@ -11,9 +11,15 @@
 //   http        no 5xx; a 4xx comes with a message the user can see
 //   config      joints.yaml still loads strictly and adds no validate() problem
 //   persist     after a page reload the control shows the value that was set
+//               (controls inside [data-session] hold view / tool state the
+//               editor never saves, so an Apply click does not cover them)
 //   undo        undo restores the file bytes, redo brings the edit back
 //   kinematics  an edit that must not move the robot leaves the link poses
 //   urdf        after a rebuild the viewer's URDF matches the CLI build
+//   covered     a mouse click or hover lands on the control it aims at, not on
+//               an element drawn over it (see TRANSIENT for the overlays
+//               that may cover a control)
+//   newtab      no action opens a new tab or hides the editor's tab
 //
 // A failure saves the seed, the action log, screenshots, the console and
 // joints.yaml before/after, shrinks the action list (delta debugging) and
@@ -67,20 +73,36 @@ export const SMOKE = [
 // ---- tunables -----------------------------------------------------------------
 const SETTLE_QUIET_MS = 600;     // no request in flight for this long = idle
 const SETTLE_TIMEOUT_MS = 90000; // an action that never settles is a failure
+const NEWTAB_WAIT_MS = 2000;     // for the tab that hid the editor to show up
 const POSE_TOL = 1e-4;           // m / rotation-matrix element
 const URDF_TOL = 1e-6;           // origin / axis components
 const LANG = 'en';
 
 // Controls the fuzzer never touches: they leave the editor (file browser,
 // SolidWorks, downloads of logs, recording), wait on hardware, or only change
-// the display language.  Everything else visible and enabled is fair game.
+// the display language or text size.  Everything else visible and enabled is
+// fair game.
 const DENY = [
   '#fsmodal', '#fsmodal *', '#cfgmodal', '#cfgmodal *', '#fsbrowse', '#picker',
   '#useactive', '#swstat', '#clearmesh', '#bug', '#savelog', '#replay',
   '#record', '#replayfile', '#updateBar', '#updateBar *', '#backendDown',
-  '#backendDown *', '#langbar', '#langbar *', '#lbstop', '#launchitcmd',
+  '#backendDown *', '#langbar', '#langbar *', '#textsize', '#lbstop',
+  '#launchitcmd',
   '#clearview', '#coacdgen', '#log', '#log *', '#hint', '#hint *',
   '#keycast', '#keycast *', 'input[type=file]', '#sw2urdfbtn', '#verChip',
+];
+
+// Overlays a user opens on purpose and that sit over the rest of the UI until
+// they are closed: the pop-up lists, the modal dialogs, and the progress
+// panel of a load.  A control one of them covers is out of reach for now --
+// the overlay doing its job -- so the fuzzer notes it and skips the action.
+// Anything else drawn over a control (a banner, a toolbar, a chip) is a
+// layout bug: the click lands on whatever is on top, e.g. a link that opens
+// a new tab, so the `covered` oracle fails on it.
+const TRANSIENT = [
+  '#renamelist', '#masslist', '#exclpop', '#fsmodal', '#cfgmodal',
+  '#loadbar', '#loadbackdrop', 'dialog', '[role=dialog]', '[role=menu]',
+  '[role=tooltip]',
 ];
 
 // findings already reported upstream: noted, not fatal (see the file)
@@ -290,7 +312,7 @@ const snapText = s => Object.entries(s)
 // Installed before the editor's own scripts: counts viewer loads, records
 // unhandled rejections, and offers the DOM enumeration / locator helpers the
 // node side drives the page with.
-function pageInstrument(DENY_SEL) {
+function pageInstrument(DENY_SEL, TRANSIENT_SEL) {
   const fz = window.__fz = {
     loading: false, loads: 0, lastEvent: 0, rejections: [],
   };
@@ -396,6 +418,9 @@ function pageInstrument(DENY_SEL) {
     const nth = Math.max(0, same.indexOf(el));
     const info = { ctx: { type: ctx.type, name: ctx.name }, sig, nth, kind,
                    overlay: el.closest('#renamelist,#masslist,#exclpop')?.id ?? null,
+                   // view or tool state the editor never saves (a pose, a
+                   // fit tool's settings): a reload resets it by design
+                   session: !!el.closest('[data-session]'),
                    container: el.closest('.jpanel') ? 'jpanel'
                      : el.closest('#linkinfo') ? 'linkinfo'
                        : el.closest('#renamelist,#masslist') ? 'overlay'
@@ -447,6 +472,28 @@ function pageInstrument(DENY_SEL) {
     d.text = el.textContent.trim();
     return d;
   };
+  // what a mouse event at (x, y) would reach instead of `el`, or null when
+  // it reaches `el` or something inside it
+  fz.coverAt = (el, x, y) => {
+    const top = document.elementFromPoint(x, y);
+    if (top && (top === el || el.contains(top))) { return null; }
+    // the positioned box the cover belongs to (a banner, a panel), for the
+    // detail: the element on top is often a bare <span> inside it
+    let layer = top;
+    while (layer && layer !== document.body) {
+      const cs = getComputedStyle(layer);
+      if (cs.position !== 'static' && cs.zIndex !== 'auto') { break; }
+      layer = layer.parentElement;
+    }
+    const lcs = layer && layer !== document.body ? getComputedStyle(layer) : null;
+    const transient = top ? TRANSIENT_SEL.find(s => top.closest(s)) ?? null : null;
+    return {
+      target: sigOf(el), cover: top ? sigOf(top) : '(nothing)',
+      layer: lcs ? `${sigOf(layer)} (position:${lcs.position}, z-index:${lcs.zIndex})` : null,
+      text: (top?.textContent ?? '').trim().replace(/\s+/g, ' ').slice(0, 40),
+      transient, x: Math.round(x), y: Math.round(y),
+    };
+  };
   fz.readValue = loc => {
     const d = fz.resolve(loc);
     if (!d) { return null; }
@@ -477,11 +524,17 @@ function pageInstrument(DENY_SEL) {
     if (!v?.robot) { return null; }
     v.robot.updateMatrixWorld(true);
     // each link's frame (f) and where its shape is drawn (v: its first
-    // <visual>, if any) -- see poseDiff for which one is compared
+    // <visual>, if any) -- see poseDiff for which one is compared.  The root
+    // link is the robot object itself, which a root-frame edit re-poses
+    // without a reload: its frame is where the editor draws the current root
+    // frame, the object's frame times window.sw2robot.rootFrame()
+    const Mat = v.robot.matrixWorld.constructor;
+    const root = new Mat().fromArray(window.sw2robot.rootFrame());
     const out = {};
     for (const [n, l] of Object.entries(v.robot.links)) {
       const vis = l.children.find(c => c.isURDFVisual);
-      out[n] = { f: l.matrixWorld.elements.slice(),
+      const f = l === v.robot ? l.matrixWorld.clone().multiply(root) : l.matrixWorld;
+      out[n] = { f: f.elements.slice(),
                  v: vis ? vis.matrixWorld.elements.slice() : null };
     }
     return out;
@@ -542,7 +595,7 @@ export function makeSession({ browser, editor, workDir }) {
   const S = {
     page: null, errors: [], http: [], reqs: new Map(), lastReqAt: 0,
     dialogs: [], consoleLines: [], downloadDir: path.join(workDir, 'downloads'),
-    knownJoints: [], baselineProblems: null,
+    knownJoints: [], baselineProblems: null, ownTabs: new Set(), current: null,
   };
   fs.mkdirSync(S.downloadDir, { recursive: true });
   const stamp = () => new Date().toISOString().slice(11, 23);
@@ -554,7 +607,9 @@ export function makeSession({ browser, editor, workDir }) {
     const cdp = await page.createCDPSession();
     await cdp.send('Browser.setDownloadBehavior',
       { behavior: 'allow', downloadPath: S.downloadDir }).catch(() => {});
-    await page.evaluateOnNewDocument(pageInstrument, DENY);
+    await page.evaluateOnNewDocument(pageInstrument, DENY, TRANSIENT);
+    // the tabs open now; any other is one an action opened (see guardTabs)
+    S.ownTabs = new Set(browser.targets().filter(t => t.type() === 'page'));
     page.on('pageerror', e => {
       S.errors.push({ kind: 'pageerror', text: String(e.message ?? e).split('\n')[0],
                       where: whereOf(e.stack) });
@@ -575,6 +630,17 @@ export function makeSession({ browser, editor, workDir }) {
     });
     page.on('request', r => { S.reqs.set(r, Date.now()); S.lastReqAt = Date.now(); });
     const fin = r => { S.reqs.delete(r); S.lastReqAt = Date.now(); };
+    // A new document in the main frame ends every request of the one it
+    // replaces, but Chrome does not always report that end: a fetch the old
+    // page sent while the navigation was under way can get neither a
+    // finished nor a failed event, and would stay "in flight" for good
+    // (seen with the collision model poll on a reload).  Forget them here.
+    page.on('framenavigated', f => {
+      if (f !== page.mainFrame()) { return; }
+      for (const r of S.reqs.keys()) {
+        if (!(r.isNavigationRequest() && r.frame() === f)) { S.reqs.delete(r); }
+      }
+    });
     page.on('requestfinished', fin);
     page.on('requestfailed', r => {
       fin(r);
@@ -614,7 +680,6 @@ export function makeSession({ browser, editor, workDir }) {
   };
 
   S.load = async () => {
-    S.reqs.clear();             // a navigation ends the old document's requests
     await S.page.goto(`${editor.url}/?lang=${LANG}`,
       { waitUntil: 'domcontentloaded', timeout: SETTLE_TIMEOUT_MS });
     try {
@@ -624,7 +689,12 @@ export function makeSession({ browser, editor, workDir }) {
       throw new Finding('settle', 'settle:load',
         `the page showed no robot ${SETTLE_TIMEOUT_MS / 1000}s after a load`);
     }
-    await S.settle();
+    // a load that never settles is its own finding, not the next action's
+    if (!await S.settle()) {
+      throw new Finding('settle', 'settle:load',
+        `the UI did not settle within ${SETTLE_TIMEOUT_MS / 1000}s after a load`
+        + ` (${S.lastSettleWhy})`);
+    }
   };
 
   // idle = no request in flight for SETTLE_QUIET_MS, no viewer load running,
@@ -636,6 +706,7 @@ export function makeSession({ browser, editor, workDir }) {
     const end = Date.now() + timeout;
     let idle = false;
     while (Date.now() < end) {
+      await S.guardTabs();
       const quiet = Date.now() - S.lastReqAt >= SETTLE_QUIET_MS;
       idle = false;
       if (pending().length === 0 && quiet) {
@@ -664,6 +735,58 @@ export function makeSession({ browser, editor, workDir }) {
 
   S.eval = (fn, ...a) => S.page.evaluate(fn, ...a);
 
+  // A new tab, or the editor's tab sent to the background, fails at once: a
+  // hidden tab runs no requestAnimationFrame, so every later settle would
+  // only end at its timeout.  The stray tab is closed and the editor brought
+  // back to the front first, for the screenshot and the next sequence.
+  const isStray = t => t.type() === 'page' && !S.ownTabs.has(t);
+  S.guardTabs = async () => {
+    const hidden = await S.page.evaluate(() => document.visibilityState === 'hidden')
+      .catch(() => false);
+    let stray = browser.targets().filter(isStray);
+    if (!stray.length && !hidden) { return; }
+    if (!stray.length) {
+      // the tab that hid the editor can show up a moment after the hiding
+      const t = await browser.waitForTarget(isStray, { timeout: NEWTAB_WAIT_MS })
+        .catch(() => null);
+      stray = t ? [t] : [];
+    }
+    const urls = [];
+    for (const t of stray) {
+      const p = await t.page().catch(() => null);
+      urls.push(p?.url() ?? t.url());
+      await p?.close().catch(() => {});
+    }
+    await S.page.bringToFront();
+    const a = S.current;
+    const what = a ? describeAction(a) : 'loading the editor';
+    const on = a ? a.loc?.sig ?? a.kind : 'load';
+    if (urls.length) {
+      throw new Finding('newtab', `newtab:${on}`,
+        `action opened a new tab: ${urls.join(', ')} (during ${what})`);
+    }
+    throw new Finding('newtab', `hidden:${on}`,
+      `the editor's tab went hidden (document.visibilityState is 'hidden') during ${what}`);
+  };
+
+  // Click a control the way page.click does -- scroll it into view, aim at
+  // the centre of its first client rect -- after a hit test at that very
+  // point: when something else is drawn there, the click (and the hover on
+  // the way) would land on it, so throw Covered instead.
+  S.click = async (sel, opts = {}) => {
+    const h = await S.page.$(sel);
+    if (!h) { throw new Error(`No element found for selector: ${sel}`); }
+    try {
+      await h.scrollIntoViewIfNeeded();
+      const { x, y } = await h.clickablePoint();
+      const cover = await h.evaluate((el, px, py) => window.__fz.coverAt(el, px, py), x, y);
+      if (cover) { throw new Covered(cover); }
+      await S.page.mouse.click(x, y, opts);
+    } finally {
+      await h.dispose().catch(() => {});
+    }
+  };
+
   // establish the context a locator lives in (select its link)
   S.ensureCtx = async loc => {
     if (loc.ctx.type !== 'link') { return true; }
@@ -685,7 +808,7 @@ export function makeSession({ browser, editor, workDir }) {
     }, loc.ctx.name);
     if (!clicked) { return false; }
     try {
-      await S.page.click('[data-fz-target]');
+      await S.click('[data-fz-target]');
     } catch (e) {
       // laid out but not clickable (zero-size or covered): out of reach too
       if (/not clickable/.test(e.message)) { return false; }
@@ -815,7 +938,7 @@ export async function performAction(S, a) {
     const id = a.kind === 'undo' ? '#undo' : '#redo';
     const enabled = await S.eval(sel => !document.querySelector(sel)?.disabled, id);
     if (!enabled) { return { applied: false, note: `${id} disabled` }; }
-    await page.click(id);
+    await S.click(id);
     return { applied: true };
   }
   if (a.kind === 'key') {
@@ -844,13 +967,13 @@ export async function performAction(S, a) {
   if (!d) { return { applied: false, note: 'control gone' }; }
   const sel = '[data-fz-target]';
   if (a.kind === 'click') {
-    await page.click(sel);
+    await S.click(sel);
   } else if (a.kind === 'select') {
     if (!d.options?.includes(a.value)) { return { applied: false, note: 'option gone' }; }
     await page.focus(sel);
     await page.select(sel, a.value);
   } else if (a.kind === 'type') {
-    await page.click(sel, { clickCount: 3 });
+    await S.click(sel, { clickCount: 3 });
     await page.keyboard.down('Control');
     await page.keyboard.press('a');
     await page.keyboard.up('Control');
@@ -874,7 +997,7 @@ export async function performAction(S, a) {
       el.dispatchEvent(new Event('change', { bubbles: true }));
     }, sel, a.value);
   } else if (a.kind === 'rename') {
-    await page.click(sel, { clickCount: 2 });
+    await S.click(sel, { clickCount: 2 });
     await page.keyboard.down('Control');
     await page.keyboard.press('a');
     await page.keyboard.up('Control');
@@ -897,6 +1020,19 @@ class Finding extends Error {
     this.detail = detail;
   }
 }
+
+// a control something else is drawn over (see S.click); `cover` is what
+// window.__fz.coverAt found
+class Covered extends Error {
+  constructor(cover) {
+    super(`${cover.target} is covered by ${cover.cover}`);
+    this.cover = cover;
+  }
+}
+const coveredKey = c => `covered:${c.target}->${c.cover}`;
+const coveredDetail = c => `${c.target} is covered by ${c.cover}`
+  + (c.text ? ` ("${c.text}")` : '') + (c.layer ? ` in ${c.layer}` : '')
+  + ` at (${c.x}, ${c.y}): a click aimed at it lands on the cover`;
 
 const numEq = (a, b, tol) => {
   const x = Number(a), y = Number(b);
@@ -923,17 +1059,22 @@ const valuesMatch = (entered, shown, c) => {
 // mode) use the keyboard shortcut a user would
 async function histButton(S, id) {
   const shown = await S.eval(i => document.getElementById(i).getClientRects().length > 0, id);
-  if (shown) { await S.page.click(`#${id}`); return; }
+  if (shown) { await S.click(`#${id}`); return; }
   await S.eval(() => document.activeElement?.blur());
   await S.page.keyboard.down('Control');
   await S.page.keyboard.press(id === 'undo' ? 'z' : 'y');
   await S.page.keyboard.up('Control');
 }
 
-function poseDiff(before, after) {
+function poseDiff(before, after, { commonOnly = false } = {}) {
   // match every link's pose to one after the edit, ignoring names: a rename
-  // changes the names, not where anything is
-  const a = Object.entries(before), b = Object.entries(after);
+  // changes the names, not where anything is.  `commonOnly` compares just the
+  // links on both sides, by name: the link set itself may change
+  let a = Object.entries(before), b = Object.entries(after);
+  if (commonOnly) {
+    a = a.filter(([n]) => n in after);
+    b = b.filter(([n]) => n in before);
+  }
   if (a.length !== b.length) { return `link count ${a.length} -> ${b.length}`; }
   const used = new Set();
   // compare where the shape is drawn when the link has one on both sides
@@ -1055,17 +1196,41 @@ export async function runSequence({ browser, example, workRoot, oracle, outDir, 
       const errN = S.errors.length, httpN = S.http.length, dlgN = S.dialogs.length;
       const rejN = await S.eval(() => window.__fz.rejections.length);
       const t0 = Date.now();
+      S.current = a;
       let res;
+      let covered = null;
       try {
         res = await performAction(S, a);
       } catch (e) {
-        res = { applied: false, note: `perform: ${String(e.message).split('\n')[0]}` };
+        if (e instanceof Covered) {
+          covered = e.cover;
+          res = { applied: false, note: `covered by ${covered.cover}` };
+        } else if (e instanceof Finding) {
+          // a reload that never settles is a finding, not an action that missed
+          executed.push(a);
+          logLines.push(`${String(i).padStart(3)}    ${describeAction(a)}`);
+          throw e;
+        } else {
+          res = { applied: false, note: `perform: ${String(e.message).split('\n')[0]}` };
+        }
       }
       executed.push(a);
       const line = `${String(i).padStart(3)} ${res.applied ? '  ' : '--'} ${describeAction(a)}` +
         (res.note ? `   (${res.note})` : '');
       logLines.push(line);
       say(`  ${nowS()} ${line}`);
+      failCtx = { i, a, before };
+      if (covered) {
+        // under an overlay the fuzzer opened: out of reach for now (see
+        // TRANSIENT); under anything else: the layout is broken
+        if (covered.transient) {
+          note('covered', coveredKey(covered),
+            `${coveredDetail(covered)} (an open ${covered.transient} overlay; action skipped)`);
+        } else {
+          fail('covered', coveredKey(covered), coveredDetail(covered));
+        }
+      }
+      await S.guardTabs();
       if (!res.applied) { continue; }
       stats.applied += 1;
       if (!await S.settle()) {
@@ -1144,7 +1309,12 @@ export async function runSequence({ browser, example, workRoot, oracle, outDir, 
           && modeBefore.merged === mode.merged) {
         const posesAfter = await S.eval(() => window.__fz.poses());
         stats.kinematics += 1;
-        const d = posesAfter ? poseDiff(posesBefore, posesAfter) : 'robot gone';
+        // the merged view lumps a fixed child into its parent only when the
+        // parent has a mesh (mesh-less frames are kept, see the mergeview
+        // button), so a frame-only toggle there changes which links exist
+        const commonOnly = mode.merged && writes.includes('/api/set_frame_only');
+        const d = posesAfter ? poseDiff(posesBefore, posesAfter, { commonOnly })
+          : 'robot gone';
         if (d) {
           fail('kinematics', `moved:${writes.join(',')}`,
             `${writes.join(',')} must not move links, but ${d}`);
@@ -1170,7 +1340,11 @@ export async function runSequence({ browser, example, workRoot, oracle, outDir, 
       // remember what the user typed / chose, for the persistence check
       const resolved = a.loc ? await S.eval(l => window.__fz.resolve(l), a.loc).catch(() => null) : null;
       const container = a.loc && a.group ? `${a.loc.ctx.type}:${a.loc.ctx.name}:${a.group}` : null;
+      // (not for session state: a later click in the same block -- the
+      // joint panel's flip, a collision "add" -- does not save a pose or a
+      // tool setting, and nothing is meant to)
       if (a.loc && ['type', 'select', 'color', 'range'].includes(a.kind)
+          && !(resolved ?? a).session
           && container && ['jpanel', 'linkinfo', 'overlay'].includes(a.container)) {
         if (!changed) {
           const m = dirty.get(container) ?? [];
@@ -1274,7 +1448,7 @@ export async function runSequence({ browser, example, workRoot, oracle, outDir, 
               if (!await S.ensureCtx(e.opener)) { continue; }
               const d = await S.eval(l => window.__fz.resolve(l), e.opener);
               if (!d) { continue; }
-              await S.page.click('[data-fz-target]');
+              await S.click('[data-fz-target]');
               await S.settle();
             }
             if (!await S.ensureCtx(e.loc)) { continue; }   // context renamed / gone
@@ -1311,7 +1485,9 @@ export async function runSequence({ browser, example, workRoot, oracle, outDir, 
       if (Date.now() - t0 > 60000) { logLines.push(`      slow step: ${Date.now() - t0} ms`); }
     }
   } catch (e) {
+    // a check's own click (undo / redo, reopening an overlay) that hit a cover
     finding = e instanceof Finding ? e
+      : e instanceof Covered ? new Finding('covered', coveredKey(e.cover), coveredDetail(e.cover))
       : new Finding('harness', `harness:${String(e.message).split('\n')[0].slice(0, 60)}`,
         `harness error: ${e.stack ?? e.message}`);
   }

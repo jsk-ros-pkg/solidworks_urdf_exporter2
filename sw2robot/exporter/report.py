@@ -22,6 +22,8 @@ import os
 from collections.abc import Iterator
 from dataclasses import asdict, dataclass
 
+from sw2robot._text_io import open_lf
+
 #: The kinds of note, and what each means.
 KINDS = {
     "inferred": "a value the package does not state, guessed by the build",
@@ -152,7 +154,7 @@ def write_report(pkg_dir: str, urdf_path: str, notes: list[Note]) -> str:
             unique.append(n)
     path = report_path(pkg_dir, urdf_path)
     rel = os.path.relpath(os.path.abspath(urdf_path), os.path.abspath(pkg_dir))
-    with open(path, "w", encoding="utf-8") as f:
+    with open_lf(path) as f:
         json.dump({"urdf": rel.replace(os.sep, "/"),
                    "notes": [asdict(n) for n in unique]},
                   f, indent=1, ensure_ascii=False)

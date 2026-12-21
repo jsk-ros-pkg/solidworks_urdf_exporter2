@@ -36,6 +36,40 @@ def _quiet():
         yield
 
 
+def _package_config(package_dir: str, config_path: str | None) -> str | None:
+    """The joint config a tool builds and checks ``package_dir`` with.
+
+    Parameters
+    ----------
+    package_dir : str
+        Package directory holding ``graph.json``, or the file itself.
+    config_path : str | None
+        Joint-config YAML the caller named.
+
+    Returns
+    -------
+    str | None
+        ``config_path`` when given; otherwise the package's own
+        ``<robot>.joints.yaml`` when it exists, as the editor builds, else
+        None.  That file is where the editor saves every edit, and a build
+        without a config writes a fresh template over it.  An unreadable
+        ``graph.json`` gives None: the check reports it and the build raises.
+    """
+    if config_path:
+        return config_path
+    from .exporter.export import GRAPH_FILE
+    from .exporter.state import GraphState
+    graph_path = (package_dir if package_dir.endswith(".json")
+                  else os.path.join(package_dir, GRAPH_FILE))
+    try:
+        robot = GraphState.load(graph_path).robot_name
+    except (OSError, ValueError):
+        return None
+    own = os.path.join(os.path.dirname(os.path.abspath(graph_path)),
+                       robot + ".joints.yaml")
+    return own if os.path.isfile(own) else None
+
+
 # The tools return `dict[str, Any]`, not bare `dict`: the SDK only returns
 # structured content for a parameterised mapping.
 def check_package(package_dir: str,
@@ -43,11 +77,14 @@ def check_package(package_dir: str,
     """Check a package's graph.json and the robot built from it.
 
     Returns ``{ok, counts, findings: [{code, severity, message, subjects,
-    data}]}``; ``ok`` is false when any finding is an error.
+    data}]}``; ``ok`` is false when any finding is an error.  Without
+    ``config_path`` it uses the package's own ``<robot>.joints.yaml`` (the
+    file the editor saves to) when there is one.
     """
     from .exporter.check import check_package as run_check
     with _quiet():
-        return run_check(package_dir, config_path)
+        return run_check(package_dir,
+                         _package_config(package_dir, config_path))
 
 
 def build_package(package_dir: str,
@@ -56,10 +93,14 @@ def build_package(package_dir: str,
 
     Returns ``{urdf, report}``: the written URDF path and the same report
     ``check_package`` gives, so one call shows what came out and what is wrong.
+    Without ``config_path`` it uses the package's own
+    ``<robot>.joints.yaml`` (the file the editor saves to) when there is one,
+    and leaves that file as it is.
     """
     from .exporter.check import check_package as run_check
     from .exporter.export import build
     with _quiet():
+        config_path = _package_config(package_dir, config_path)
         urdf = build(package_dir, config_path=config_path)
         report = run_check(package_dir, config_path)
     return {"urdf": os.path.abspath(urdf), "report": report}
@@ -76,13 +117,16 @@ def simulate_package(package_dir: str, config_path: str | None = None,
     parts overlapping, blows up, or falls through the floor.  The MuJoCo
     package is the build's normal output next to ``package_dir`` and is kept,
     so the model that was judged can be opened.  Needs
-    ``pip install 'sw2robot[sim]'``.
+    ``pip install 'sw2robot[sim]'``.  Without ``config_path`` it uses the
+    package's own ``<robot>.joints.yaml`` (the file the editor saves to) when
+    there is one, and leaves that file as it is.
     """
     from .exporter.export import build
     from .exporter.mjcf_export import mjcf_model_stem, mjcf_pkg_name
     from .exporter.sim_check import simulate
     from .exporter.state import GraphState
     with _quiet():
+        config_path = _package_config(package_dir, config_path)
         build(package_dir, config_path=config_path, mujoco=True,
               mujoco_fixed_base=fixed_base)
         robot = GraphState.load(os.path.join(package_dir, "graph.json")).robot_name

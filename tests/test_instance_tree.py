@@ -257,3 +257,31 @@ def test_expanded_child_keeps_mass_only_and_configuration():
     plate = next(c for c in comps if c.name == "unit-1/plate-1")
     assert plate.mass_only
     assert plate.configuration == "Short"
+
+
+def test_placed_parts_say_which_part_in_which_configuration_and_where():
+    """The instance turned in the robot, its finger posed apart from its
+    document: each part is listed with both poses, in the instance's frame."""
+    comps, subs = _nested()
+    subs["hand.SLDASM"].components[0].configuration = "long"
+    finger = _at(x=1.0) @ _at(x=0.5, yaw=np.pi / 2) @ _at(y=0.3, z=0.1)
+    tree = InstanceTree(_graph(
+        comps, subs, hidden=["arm-1/link-1"],
+        deep_worlds={"arm-1/hand-1/finger-1": list(finger.ravel())}))
+    arm = tree.find("arm-1")
+    parts = arm.placed_parts()
+    assert [(p.node.path, p.part_path, p.configuration, p.hidden, p.moved())
+            for p in parts] == [
+        ("arm-1/hand-1/finger-1", "finger.SLDPRT", "long", False, True),
+        ("arm-1/link-1", "link.SLDPRT", None, True, False)]
+    hand = _at(x=0.5, yaw=np.pi / 2)
+    np.testing.assert_allclose(parts[0].document, hand @ _at(z=0.1),
+                               atol=1e-12)
+    np.testing.assert_allclose(parts[0].posed, hand @ _at(y=0.3, z=0.1),
+                               atol=1e-12)
+    # one level only, and a nested instance taken as one part
+    assert [p.node.name for p in arm.placements()] == ["hand-1", "link-1"]
+    assert not any(p.moved() for p in arm.placements())
+    assert [p.node.name for p in arm.placed_parts(
+        whole=lambda node: node.name == "hand-1")] == ["hand-1", "link-1"]
+    assert parts[0].node.placed_parts() == []

@@ -2,12 +2,14 @@
 graph: a 'servo unit' sub-assembly whose horn turns inside, mounted on a
 base plate.  Expansion must splice the children in, keep the internal
 revolute, and re-attach the mounting mate to the owning child."""
+import base64
 import json
 import socket
 import threading
 import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ET
+from xml.sax.saxutils import escape
 
 import numpy as np
 import pytest
@@ -733,12 +735,65 @@ def test_excluded_matches_component_or_link_name():
     # the editor's Delete may send the raw component name OR the sanitised link
     # name; both must match (they differ by '.'/'/'/'-' vs '_').  Real vial case.
     from sw2robot.exporter.model import _excluded
+    from sw2robot.exporter.name_index import ExcludeList
     comp = "vial_phi30_all.SLDPRT-2/vial_phi30-1"
     link = "vial_phi30_all_SLDPRT_2__vial_phi30_1"
-    assert _excluded(comp, link, [link.lower()])      # link-name form
-    assert _excluded(comp, link, [comp.lower()])      # component-name form
-    assert not _excluded(comp, link, ["unrelated"])
-    assert not _excluded(comp, link, ["vial_phi30_all_sldprt_1__vial_phi30_1"])
+    full = {comp.lower(), link.lower()}
+
+    def excl(*entries):
+        return ExcludeList.of(entries, full)
+
+    assert _excluded(comp, link, excl(link))          # link-name form
+    assert _excluded(comp, link, excl(comp))          # component-name form
+    assert not _excluded(comp, link, excl("unrelated"))
+    assert not _excluded(comp, link,
+                         excl("vial_phi30_all_sldprt_1__vial_phi30_1"))
+
+
+def _numbered_graph():
+    """Parts Foo-1 and Foo-10 ... Foo-12 on a plate, and two copies of a
+    sub-assembly, Asm-1 and Asm-10, each holding Foo-1 and Foo-10."""
+    sub = SubGraph(components=[_comp("Foo-1", "Foo_1"),
+                               _comp("Foo-10", "Foo_10")],
+                   ground=["Foo-1"])
+    top = [_comp("plate-1", "plate_1")]
+    top += [_comp(f"Foo-{i}", f"Foo_{i}") for i in (1, 10, 11, 12)]
+    top += [_comp(n, n.replace("-", "_"), sub=True,
+                  path="X:/fake/asm.SLDASM") for n in ("Asm-1", "Asm-10")]
+    return GraphState(robot_name="t", source_assembly="t.SLDASM",
+                      components=top, ground=["plate-1"],
+                      subassemblies={"X:/fake/asm.SLDASM": sub})
+
+
+def _kept(exclude):
+    comps, _, _ = from_graph(_numbered_graph(), exclude=exclude,
+                             expand=["Asm"])
+    return {c.name for c in comps}
+
+
+ALL_NUMBERED = {"plate-1", "Foo-1", "Foo-10", "Foo-11", "Foo-12",
+                "Asm-1/Foo-1", "Asm-1/Foo-10", "Asm-10/Foo-1",
+                "Asm-10/Foo-10"}
+
+
+@pytest.mark.parametrize("entry, gone", [
+    # the full name of an instance (what the editor's Delete writes) is
+    # that instance only, never one whose name merely contains it
+    ("Foo-1", {"Foo-1"}),
+    ("foo-1", {"Foo-1"}),
+    ("Foo_1", {"Foo-1"}),
+    ("Asm-1/Foo-1", {"Asm-1/Foo-1"}),
+    ("Asm_1__Foo_1", {"Asm-1/Foo-1"}),
+    # a sub-assembly instance takes what lies inside it, not Asm-10's
+    ("Asm-1", {"Asm-1/Foo-1", "Asm-1/Foo-10"}),
+    ("Asm_1", {"Asm-1/Foo-1", "Asm-1/Foo-10"}),
+    # any other entry keeps matching part of a name
+    ("Foo", ALL_NUMBERED - {"plate-1"}),
+    ("/Foo-1", {"Asm-1/Foo-1", "Asm-1/Foo-10", "Asm-10/Foo-1",
+                "Asm-10/Foo-10"}),
+])
+def test_exclude_names_an_instance_exactly_else_part_of_a_name(entry, gone):
+    assert _kept([entry]) == ALL_NUMBERED - gone
 
 
 def test_snap_not_fooled_by_multi_mate_single_instance():
@@ -1152,3 +1207,196 @@ def test_mate_less_island_uses_another_frame_fixed_child():
     _, adj, _ = from_graph(graph, expand=["unit"])
     assert adj[frozenset(("unit-1/arm-1", "unit-1/cap-1"))]["types"] \
         == ["LOCK"]
+
+
+_SW2URDF_NS = ('xmlns:z="http://schemas.microsoft.com/2003/10/Serialization/" '
+       'xmlns:i="http://www.w3.org/2001/XMLSchema-instance"')
+
+
+def _sw2urdf_pids(*names):
+    raw = (len(names) * 8 + 8).to_bytes(4, "little") \
+        + len(names).to_bytes(4, "little")
+    for name in names:
+        raw += (b"\xff\xfe\xff" + bytes([len(name)])
+                + name.encode("utf-16-le"))
+    return base64.b64encode(raw).decode()
+
+
+def _sw2urdf_link(name, pids, children=(), joint=None):
+    """One <Link> of the add-in's payload.  ``joint`` is
+    ``(name, type, axis_name, coordsys_name)`` (absent on the root)."""
+    joint_xml = ""
+    if joint:
+        jname, jtype, axis, coordsys = joint
+        joint_xml = f'''<URDFElement i:type="Joint">
+          <Attributes>
+            <Attribute z:Id="{name}1"><AttributeType>name</AttributeType><Value>{jname}</Value></Attribute>
+            <Attribute z:Id="{name}2"><AttributeType>type</AttributeType><Value>{jtype}</Value></Attribute>
+          </Attributes>
+          <ChildElements/>
+          <ElementName>joint</ElementName>
+          <AxisName>{axis or ""}</AxisName>
+          <CoordinateSystemName>{escape(coordsys or "")}</CoordinateSystemName>
+          <NameAttribute z:Ref="{name}1"/>
+          <TypeAttribute z:Ref="{name}2"/>
+        </URDFElement>'''
+    kids = "".join(children)
+    return f'''<Link{"" if joint else " " + _SW2URDF_NS}>
+  <Attributes>
+    <Attribute><AttributeType>name</AttributeType><Value>{name}</Value></Attribute>
+  </Attributes>
+  <ChildElements>{joint_xml}</ChildElements>
+  <ElementName>link</ElementName>
+  <Children>{kids}</Children>
+  <SWComponentPIDs><base64Binary>{_sw2urdf_pids(*pids)}</base64Binary></SWComponentPIDs>
+</Link>'''
+
+
+def test_variant_auto_collapses_authored_rigid_subassembly():
+    from sw2robot.exporter.variant import build_variant
+
+    graph = make_graph()
+    sub = next(iter(graph.subassemblies.values()))
+    sub.components.extend([
+        _comp("bracket-1", "bracket_1", xyz=(0.1, 0, 0)),
+        _comp("brace-1", "brace_1", xyz=(0.05, 0.02, 0)),
+    ])
+    sub.edges = [
+        _edge("case-1", "horn-1",
+              dup(_conc_r(O, 0.005), coinc_planes(O, Z))),
+        _edge("bracket-1", "horn-1",
+              dup(_conc_r([0.1, 0, 0], 0.005))),
+        _edge("case-1", "brace-1",
+              dup(_conc_r(O, 0.005), coinc_planes(O, Z))),
+        _edge("bracket-1", "brace-1",
+              dup(_conc_r([0.1, 0.04, 0], 0.005))),
+    ]
+    graph.sw2urdf_config_xml = _sw2urdf_link("base_link", ["plate-1@t"], children=[
+        _sw2urdf_link("module", ["servo-1@t"],
+              joint=("module_mount", "fixed", None, None)),
+    ])
+    config = {
+        "sw2urdf_config": "require",
+        "variants": {
+            "automatic": {"default": "auto"},
+            "collapsed": {"default": "no_expand"},
+        },
+    }
+
+    _, collapsed = build_variant(graph, config, "collapsed")
+    assert len(collapsed.groups) == 2
+
+    model, plan = build_variant(graph, config, "automatic")
+
+    assert model.joints
+    assert {joint.jtype for joint in model.joints} == {"fixed"}
+    assert plan.rows[0]["collapsed"], plan.rows[0]["reason"]
+    # the SW2URDF link holds the instance, as in the normal build
+    assert plan.rows[0]["reason"] == "one link (SW2URDF link)"
+    assert plan.groups.keys() == collapsed.groups.keys()
+
+
+def test_variant_auto_expands_a_moving_subassembly_whose_joints_are_set_fixed():
+    """A joint row that makes a turning pair fixed does not make ``auto``
+    keep the sub-assembly whole: ``auto`` follows what moves inside, as the
+    normal build does."""
+    from sw2robot.exporter.variant import build_variant
+
+    config = {
+        "base": "plate-1",
+        "joints": [
+            {"parent": "plate-1", "child": "servo-1/case-1",
+             "type": "fixed"},
+            {"parent": "servo-1/case-1", "child": "servo-1/horn-1",
+             "type": "fixed"},
+        ],
+        "variants": {"automatic": {"default": "auto"}},
+    }
+
+    model, plan = build_variant(make_graph(), config, "automatic")
+
+    assert {joint.jtype for joint in model.joints} == {"fixed"}
+    row = plan.rows[0]
+    assert not row["collapsed"], row["reason"]
+    assert row["reason"] == "expanded (auto: moves inside)"
+    assert row["movable"]
+
+
+def _bolt(a, b, owner_b, point):
+    """Two offset pins and a face: ``a`` fixed to part ``owner_b`` of ``b``."""
+    x, y, z = point
+    edge = _edge(a, b, dup(conc([x + 0.01, y, z], Z), conc([x - 0.01, y, z], Z),
+                           coinc_planes(point, Z)))
+    for g in edge.mates:
+        g.owners = [a, owner_b]
+    return edge
+
+
+def make_held_rider_graph():
+    """A sub-assembly an SW2URDF link holds next to a bracket, its case
+    bolted to the bracket and its horn to a propeller that turns on that
+    link: expanded, its two parts hang from different links."""
+    graph = make_graph()
+    graph.components += [_comp("bracket-1", "bracket_1", xyz=(0.1, 0.05, 0)),
+                         _comp("prop-1", "prop_1", xyz=(0.1, 0, 0.05))]
+    graph.edges = [
+        _bolt("plate-1", "bracket-1", "bracket-1", [0.1, 0.05, 0]),
+        _bolt("bracket-1", "servo-1", "servo-1/case-1", [0.1, 0.03, 0.01]),
+        _bolt("prop-1", "servo-1", "servo-1/horn-1", [0.1, 0, 0.04]),
+    ]
+    frame = np.eye(4)
+    frame[:3, 3] = (0.1, 0, 0.05)
+    graph.coordinate_systems = [CoordinateSystemState(
+        name="prop_frame",
+        document_from_frame=[float(x) for x in frame.flatten()])]
+    graph.reference_axes = [ReferenceAxisState(
+        name="prop_axis", document_point=[0.1, 0, 0.05],
+        document_direction=[0, 0, 1.0])]
+    graph.sw2urdf_config_xml = _sw2urdf_link(
+        "base_link", ["plate-1@t"], children=[
+            _sw2urdf_link("module", ["bracket-1@t", "servo-1@t"],
+                          joint=("module_mount", "fixed", None, None),
+                          children=[_sw2urdf_link(
+                              "prop", ["prop-1@t"],
+                              joint=("prop_spin", "continuous", "prop_axis",
+                                     "prop_frame"))]),
+        ])
+    return graph
+
+
+def _tree(model):
+    return ({c.link_name for c in model.components},
+            {(j.parent, j.child, j.jtype) for j in model.joints})
+
+
+def test_variant_keeps_an_sw2urdf_held_instance_whole_before_its_tree():
+    """The model a variant collapses from keeps an instance the SW2URDF
+    configuration holds whole, as the normal build does, so ``auto`` and
+    ``no_expand`` do not have to fold parts that hang from different links;
+    ``expand`` still expands it."""
+    from sw2robot.exporter.variant import build_variant
+
+    config = {
+        "sw2urdf_config": "require",
+        "variants": {
+            "automatic": {"default": "auto"},
+            "folded": {"default": "no_expand"},
+            "open": {"default": "auto",
+                     "subassemblies": {"servo-1": "expand"}},
+        },
+    }
+    normal = build_model(make_held_rider_graph(), config=config)
+    assert "servo-1" in normal.sw2urdf_hold
+    assert "servo_1" in {c.link_name for c in normal.components}
+
+    for name, reason in (("automatic", "one link (SW2URDF link)"),
+                         ("folded", "one link (no_expand)")):
+        model, plan = build_variant(make_held_rider_graph(), config, name)
+        assert _tree(model) == _tree(normal), name
+        assert plan.rows[0]["reason"] == reason
+
+    model, plan = build_variant(make_held_rider_graph(), config, "open")
+    links = {c.link_name for c in model.components}
+    assert {"servo_1__case_1", "servo_1__horn_1"} <= links
+    assert "servo_1" not in links
+    assert not plan.rows[0]["collapsed"]

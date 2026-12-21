@@ -6,8 +6,59 @@ import { packageState, selectionState } from './state.js';
 // ---- joint rows: slider (movable) + type select + bulk checkbox ---------
 export function fmt(v) { return (Math.abs(v) < 1e-10 ? 0 : v).toFixed(2); }
 export const rows = new Map();        // joint name -> row record
+export const isMultiDof = type => type === 'planar' || type === 'floating';
+
+export function multiDofFields(joint) {
+  const labels = joint.jointType === 'planar'
+    ? ['U (m)', 'V (m)', t('jointDof.rotation')]
+    : ['X (m)', 'Y (m)', 'Z (m)', t('jointDof.rx'), t('jointDof.ry'), t('jointDof.rz')];
+  // scikit-robot's FloatingJoint order, which the viewer uses (three-setup.js)
+  const tip = joint.jointType === 'floating'
+    ? ` title="${t('jointDof.floatingOrder')}"` : '';
+  // the pose is view state (data-session): moving it writes nothing
+  return labels.map((label, i) =>
+    `<label class="jp-row" data-session${tip}><span class="jp-lbl">${label}</span>` +
+    `<input class="jp-num jp-dof" type="number" step="0.01" value="${joint.jointValue[i]}"></label>`
+  ).join('');
+}
+
+export function wireMultiDofFields(panel, joint) {
+  const fields = [...panel.querySelectorAll('.jp-dof')];
+  fields.forEach((input, i) => input.addEventListener('change', () => {
+    const value = input.valueAsNumber;
+    if (Number.isFinite(value)) {
+      const values = joint.jointValue.slice();
+      values[i] = value;
+      viewer.setJointValue(joint.name, ...values);
+    }
+    input.value = joint.jointValue[i];
+  }));
+}
+
 export const playRows = new Map();    // joint name -> "move" mode slider record
 
+// Keep the range continuous for exact limits and pose updates. Restore the
+// editor's keyboard increments independently of the browser's step grid.
+export function wireJointSliderKeys(slider, step, apply, coarseStep = step) {
+  slider.addEventListener('keydown', event => {
+    if (event.ctrlKey || event.altKey || event.metaKey) { return; }
+    const lo = Number(slider.min), hi = Number(slider.max);
+    const current = slider.valueAsNumber;
+    const nudge = event.shiftKey ? coarseStep : step;
+    let next;
+    switch (event.key) {
+      case 'Home': next = lo; break;
+      case 'End': next = hi; break;
+      case 'ArrowLeft': case 'ArrowDown': next = current - nudge; break;
+      case 'ArrowRight': case 'ArrowUp': next = current + nudge; break;
+      case 'PageDown': next = current - Math.max(step, (hi - lo) / 10); break;
+      case 'PageUp': next = current + Math.max(step, (hi - lo) / 10); break;
+      default: return;
+    }
+    event.preventDefault();
+    apply(Math.min(hi, Math.max(lo, next)));
+  });
+}
 
 // move a joint AND keep every UI that displays it in lock-step (the sidebar
 // row + the in-viewer joint panel).  `val` is in the joint's native unit

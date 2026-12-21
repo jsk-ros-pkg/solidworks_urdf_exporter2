@@ -222,6 +222,28 @@ def test_reverse_direction_no_degenerate_limit_on_continuous(tmp_path):
     assert e.lower is None and e.upper is None     # no fabricated [0,0] range
 
 
+def test_reverse_direction_turns_overlay_soft_limits_and_calibration(tmp_path):
+    """The overlay's soft limits and calibration edges are in the joint's
+    coordinate: reversing it turns them like the range, keeping the gains."""
+    urdf = ('<robot name="r"><link name="a"/><link name="b"/>'
+            '<joint name="j" type="revolute"><parent link="a"/>'
+            '<child link="b"/><axis xyz="0 0 1"/>'
+            '<limit lower="-0.2" upper="1.4" effort="1" velocity="1"/>'
+            '</joint></robot>')
+    p = tmp_path / "urdf" / "r.urdf"
+    p.parent.mkdir(parents=True)
+    p.write_text(urdf, encoding="utf-8")
+    st = c.load_module(str(p))
+    c.set_joint_physics(st, "j", soft_lower_limit=-0.1, soft_upper_limit=1.2,
+                        k_position=10.0, k_velocity=5.0, cal_rising=0.5)
+    c.reverse_direction(st, "j")
+    e = st.edits["j"]
+    assert (e.lower, e.upper) == (-1.4, 0.2)
+    assert (e.soft_lower_limit, e.soft_upper_limit) == (-1.2, 0.1)
+    assert (e.k_position, e.k_velocity) == (10.0, 5.0)
+    assert (e.cal_rising, e.cal_falling) == (None, -0.5)
+
+
 def test_flip_axis_on_just_converted_joint(tmp_path):
     """Flipping a joint in the same edit that first makes it movable must take:
     build_urdf backfills the <axis> before applying the flip."""

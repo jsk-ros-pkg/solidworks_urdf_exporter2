@@ -1,0 +1,242 @@
+{
+ "example": "hook_robot",
+ "seed": 35102,
+ "oracle": "kinematics",
+ "key": "moved:/api/set_material",
+ "detail": "/api/set_material must not move links, but link mirrored_body_1 moved (max element diff 2.00e+0)",
+ "original_length": 39,
+ "reproducible": true,
+ "steps": [
+  "click row:arm_1 button.mkroot#0  \"make this link the root (re-roots the tr\"",
+  "click link:body_1 button#li_mirgo#0  \"generate\"",
+  "click button.rot[ax=2][s=-1]#0  \"Z−90\"",
+  "click button#masschip#0  \"whole-robot mass in the built URDF: 0.35\"",
+  "click button.rot[ax=2][s=1]#0  \"Z+90\"",
+  "click button[i18n=ui.expdae][i18nTitle=t.expdae]#0  \"portable ROS 1 (catkin) package (<name>_\"",
+  "undo",
+  "type input#exprobot#0 = \"UPPER\" +Enter  \"name written into the <robot name=\"...\">\"",
+  "type input#r_y#0 = \"\" +Tab",
+  "select select.md#0 = \"1410\"  \"— set material —back to SW value (clear \""
+ ],
+ "actions": [
+  {
+   "kind": "click",
+   "loc": {
+    "ctx": {
+     "type": "row",
+     "name": "arm_1"
+    },
+    "sig": "button.mkroot",
+    "nth": 0
+   },
+   "label": "make this link the root (re-roots the tr",
+   "container": "tree",
+   "group": null,
+   "overlay": null,
+   "verify": {
+    "undoRedo": true,
+    "persist": true
+   },
+   "dialog": {
+    "prompt": "fzv_99",
+    "confirm": true
+   }
+  },
+  {
+   "kind": "click",
+   "loc": {
+    "ctx": {
+     "type": "link",
+     "name": "body_1"
+    },
+    "sig": "button#li_mirgo",
+    "nth": 0
+   },
+   "label": "generate",
+   "container": "linkinfo",
+   "group": "tr#10",
+   "overlay": null,
+   "verify": {
+    "undoRedo": true,
+    "persist": true
+   },
+   "dialog": {
+    "prompt": "fzv_62",
+    "confirm": false
+   }
+  },
+  {
+   "kind": "click",
+   "loc": {
+    "ctx": {
+     "type": "doc",
+     "name": null
+    },
+    "sig": "button.rot[ax=2][s=-1]",
+    "nth": 0
+   },
+   "label": "Z−90",
+   "container": "doc",
+   "group": null,
+   "overlay": null,
+   "verify": {
+    "undoRedo": true,
+    "persist": true
+   },
+   "dialog": {
+    "prompt": "fzv_97",
+    "confirm": true
+   }
+  },
+  {
+   "kind": "click",
+   "loc": {
+    "ctx": {
+     "type": "doc",
+     "name": null
+    },
+    "sig": "button#masschip",
+    "nth": 0
+   },
+   "label": "whole-robot mass in the built URDF: 0.35",
+   "container": "doc",
+   "group": null,
+   "overlay": null,
+   "verify": {
+    "undoRedo": true,
+    "persist": true
+   },
+   "dialog": {
+    "prompt": null,
+    "confirm": true
+   }
+  },
+  {
+   "kind": "click",
+   "loc": {
+    "ctx": {
+     "type": "doc",
+     "name": null
+    },
+    "sig": "button.rot[ax=2][s=1]",
+    "nth": 0
+   },
+   "label": "Z+90",
+   "container": "doc",
+   "group": null,
+   "overlay": null,
+   "verify": {
+    "undoRedo": true,
+    "persist": true
+   },
+   "dialog": {
+    "prompt": null,
+    "confirm": true
+   }
+  },
+  {
+   "kind": "click",
+   "loc": {
+    "ctx": {
+     "type": "doc",
+     "name": null
+    },
+    "sig": "button[i18n=ui.expdae][i18nTitle=t.expdae]",
+    "nth": 0
+   },
+   "label": "portable ROS 1 (catkin) package (<name>_",
+   "container": "doc",
+   "group": null,
+   "overlay": null,
+   "verify": {
+    "undoRedo": true,
+    "persist": true
+   },
+   "dialog": {
+    "prompt": "fzv_79",
+    "confirm": true
+   }
+  },
+  {
+   "kind": "undo",
+   "verify": {
+    "undoRedo": false,
+    "persist": true
+   }
+  },
+  {
+   "kind": "type",
+   "loc": {
+    "ctx": {
+     "type": "doc",
+     "name": null
+    },
+    "sig": "input#exprobot",
+    "nth": 0
+   },
+   "label": "name written into the <robot name=\"...\">",
+   "container": "doc",
+   "group": null,
+   "overlay": null,
+   "verify": {
+    "undoRedo": false,
+    "persist": false
+   },
+   "value": "UPPER",
+   "commit": "Enter",
+   "dialog": {
+    "prompt": "fzv_44",
+    "confirm": false
+   }
+  },
+  {
+   "kind": "type",
+   "loc": {
+    "ctx": {
+     "type": "doc",
+     "name": null
+    },
+    "sig": "input#r_y",
+    "nth": 0
+   },
+   "label": "",
+   "container": "doc",
+   "group": null,
+   "overlay": null,
+   "verify": {
+    "undoRedo": false,
+    "persist": false
+   },
+   "value": "",
+   "commit": "Tab",
+   "dialog": {
+    "prompt": "fzv_26",
+    "confirm": true
+   }
+  },
+  {
+   "kind": "select",
+   "loc": {
+    "ctx": {
+     "type": "doc",
+     "name": null
+    },
+    "sig": "select.md",
+    "nth": 0
+   },
+   "label": "— set material —back to SW value (clear ",
+   "container": "overlay",
+   "group": "tr[link=base_link]#0",
+   "overlay": "masslist",
+   "verify": {
+    "undoRedo": true,
+    "persist": true
+   },
+   "value": "1410",
+   "dialog": {
+    "prompt": null,
+    "confirm": true
+   }
+  }
+ ]
+}

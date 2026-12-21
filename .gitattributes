@@ -1,0 +1,23 @@
+* text=auto eol=lf
+
+# Binary meshes, CAD files and archives.
+*.[sS][tT][lL] binary
+*.[pP][lL][yY] binary
+*.[gG][lL][bB] binary
+*.3[dD][xX][mM][lL] binary
+*.[sS][lL][dD][pP][rR][tT] binary
+*.[sS][lL][dD][aA][sS][mM] binary
+*.[zZ][iI][pP] binary
+*.npy binary
+*.npz binary
+
+# Binary images, icons and video.
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.webp binary
+*.ico binary
+*.icns binary
+*.mp4 binary
+*.webm binary

@@ -271,6 +271,10 @@ def main() -> int:
         # bundle the editor page at the path WEB_DIR expects (HERE/web).
         # The whole directory, so style.css rides along with index.html.
         "--add-data", f"{web}{os.pathsep}sw2robot/editor/web",
+        # the exporter's data files (fastener word lists) at the path the
+        # loader reads them from, next to the package code
+        "--add-data", f"{os.path.join(ROOT, 'sw2robot', 'exporter', 'data')}"
+                       f"{os.pathsep}sw2robot/exporter/data",
         # grab lazily / dynamically imported package code
         "--collect-submodules", "sw2robot",
         # bundle sw2robot's dist-info so importlib.metadata.version("sw2robot")

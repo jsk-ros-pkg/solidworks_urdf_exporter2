@@ -785,7 +785,7 @@ def test_build_ros2_description_layout(tmp_path):
 
     rviz = files["fing_description/rviz/fing_description.rviz"].decode()
     assert "RobotModel" in rviz
-    assert "Fixed Frame: base_link" in rviz   # the urdf's first link
+    assert "Fixed Frame: base_link" in rviz   # the urdf's root link
 
 
 def test_invalid_ros_version_rejected(tmp_path):
@@ -806,12 +806,28 @@ _CLOSURES = {
 }
 
 
+def _add_closure_links(pkg_dir, robot, parent="base_link"):
+    """Hang the links ``_CLOSURES`` names (``c``, ``d``) off ``parent``."""
+    path = os.path.join(pkg_dir, "urdf", f"{robot}.urdf")
+    with open(path, encoding="utf-8") as f:
+        urdf = f.read()
+    extra = "".join(
+        f'  <link name="{child}"/>\n'
+        f'  <joint name="{up}__{child}" type="continuous">'
+        f'<parent link="{up}"/><child link="{child}"/>'
+        '<axis xyz="0 0 1"/></joint>\n'
+        for up, child in ((parent, "c"), ("c", "d")))
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(urdf.replace("</robot>", extra + "</robot>"))
+
+
 def test_ros2_loop_closures_ship_ik_relay_and_config(tmp_path):
     # a detected closed loop ships the skrobot IK relay + closure config + a
     # launch wired GUI -> relay -> robot_state_publisher so the loop tracks
     from sw2robot.exporter.ros_export import build_ros_description
 
     pkg_dir = _make_pkg(tmp_path, robot="fb")
+    _add_closure_links(pkg_dir, "fb")
     files = dict(build_ros_description(pkg_dir, "fb", ros_version=2,
                                        loop_closures=_CLOSURES))
     arcs = set(files)
@@ -848,6 +864,7 @@ def test_ros2_loop_closures_autoload_from_sidecar(tmp_path):
     from sw2robot.exporter.ros_export import build_ros_description
 
     pkg_dir = _make_pkg(tmp_path, robot="sc")
+    _add_closure_links(pkg_dir, "sc")
     import yaml
     (tmp_path / "loop_closures.yaml").write_text(
         yaml.safe_dump(_CLOSURES), encoding="utf-8")
@@ -1570,6 +1587,126 @@ def test_build_ros_description_cancels_during_collision_warm(tmp_path):
                               should_cancel=lambda: True)
 
 
+def test_ros2_package_xacro_expands_with_cp950(tmp_path, monkeypatch):
+    from xml.etree import ElementTree as ET
+
+    from sw2robot.exporter.ros_export import build_ros_description
+
+    xacro = pytest.importorskip("xacro")
+    substitutions = pytest.importorskip("xacro.substitution_args")
+    pkg_dir = _make_fixed_pkg(tmp_path)
+    source = tmp_path / "urdf" / "rb.urdf"
+    instance = "\u96f6\u4ef6\U0001f600"
+    source.write_text(
+        source.read_text(encoding="utf-8").replace(
+            '<link name="b">', f'<!-- CAD instance {instance} --><link name="b">'
+        ).replace('name="b"', f'name="{instance}"').replace(
+            'link="b"', f'link="{instance}"'
+        ),
+        encoding="utf-8",
+    )
+    files = build_ros_description(
+        pkg_dir, "rb", ros_version=2, urdf_name="rb", zero_origins=False)
+    for name, data in files:
+        if name.endswith(".xacro"):
+            output = tmp_path / name
+            output.parent.mkdir(parents=True, exist_ok=True)
+            output.write_bytes(data)
+
+    # xacro opens entrypoints and includes with the platform default encoding.
+    def open_cp950(filename):
+        return open(filename, encoding="cp950")
+
+    monkeypatch.setattr(xacro, "open", open_cp950, raising=False)
+    package = tmp_path / "rb_description"
+    monkeypatch.setattr(substitutions, "_eval_find", lambda pkg: str(tmp_path / pkg))
+    entry = package / "urdf" / "rb_control.urdf.xacro"
+    robot = ET.fromstring(xacro.process_file(str(entry)).toxml())
+    assert robot.find(f"link[@name='{instance}']") is not None
+
+
+def _opens_without_encoding(source):
+    """List the ``open`` calls in ``source`` that rely on the locale encoding.
+
+    Parameters
+    ----------
+    source : str
+        Python source text of a generated launch file or node.
+
+    Returns
+    -------
+    list of int
+        Line numbers of ``open(...)`` calls without an ``encoding`` keyword.
+    """
+    import ast
+
+    return [node.lineno for node in ast.walk(ast.parse(source))
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name) and node.func.id == "open"
+            and not any(kw.arg == "encoding" for kw in node.keywords)]
+
+
+@pytest.mark.parametrize("loop_closures", [None, _CLOSURES],
+                         ids=["plain", "coupled"])
+def test_ros2_generated_files_load_on_any_locale(tmp_path, loop_closures):
+    # The URDF is written as UTF-8 while xacro and plain open() use the
+    # locale encoding, so the .xacro files must be ASCII and the generated
+    # Python must name its encoding.  Needs neither xacro nor ROS, so CI
+    # always runs it.
+    from sw2robot.exporter.ros_export import build_ros_description
+
+    pkg_dir = _make_pkg(tmp_path, robot="lc")
+    source = tmp_path / "urdf" / "lc.urdf"
+    name = "零件"
+    source.write_text(
+        source.read_text(encoding="utf-8").replace(
+            '<link name="base_link">',
+            f'<!-- CAD instance {name} --><link name="{name}">'),
+        encoding="utf-8")
+    if loop_closures:
+        _add_closure_links(pkg_dir, "lc", parent=name)
+    files = dict(build_ros_description(pkg_dir, "lc", ros_version=2,
+                                       loop_closures=loop_closures))
+
+    xacros = {arc: data for arc, data in files.items()
+              if arc.endswith(".xacro")}
+    assert xacros
+    for arc, data in xacros.items():
+        assert data.isascii(), arc
+    escaped = name.encode("ascii", "xmlcharrefreplace")
+    assert any(escaped in data for data in xacros.values())
+
+    sources = [arc for arc in files if arc.endswith(".py")]
+    assert "lc_description/launch/display.launch.py" in sources
+    if loop_closures:
+        assert "lc_description/scripts/loop_closure_relay.py" in sources
+    for arc in sources:
+        assert _opens_without_encoding(files[arc].decode("utf-8")) == [], arc
+
+
+def test_rviz_fixed_frame_is_the_root_not_the_first_link(tmp_path):
+    """Links are written in part-name order, so the first one can sit behind
+    a joint; RViz must still be fixed to the root."""
+    from sw2robot.exporter.ros_export import build_ros_description
+
+    pkg_dir = _make_pkg(tmp_path, robot="arm")
+    urdf = (
+        '<?xml version="1.0"?>\n<robot name="arm">\n'
+        '  <link name="arm_1"/>\n'
+        '  <link name="base_link"><visual><geometry>'
+        '<mesh filename="../meshes/part.3dxml"/></geometry></visual></link>\n'
+        '  <joint name="base_link__arm_1" type="revolute">\n'
+        '    <parent link="base_link"/><child link="arm_1"/>\n'
+        '    <axis xyz="0 0 1"/>\n'
+        '    <limit lower="-1" upper="1" effort="1" velocity="1"/>\n'
+        '  </joint>\n</robot>\n')
+    (tmp_path / "urdf" / "arm.urdf").write_text(urdf, encoding="utf-8")
+    files = dict(build_ros_description(pkg_dir, "arm", ros_version=2))
+    rviz = files["arm_description/rviz/arm_description.rviz"].decode()
+    assert "Fixed Frame: base_link" in rviz
+    assert "Fixed Frame: arm_1" not in rviz
+
+
 @pytest.mark.parametrize("fmt", ["obj", "dae", "stl", "glb"])
 @pytest.mark.parametrize("fold", [False, True])
 def test_repeated_cad_part_shares_package_mesh(tmp_path, fmt, fold):
@@ -1627,3 +1764,128 @@ def test_default_package_bytes_match_option_disabled(tmp_path, example):
     default = dict(build_ros_description(str(source), robot))
     disabled = dict(build_ros_description(str(source), robot, share_part_meshes=False))
     assert default == disabled
+
+
+def _placed_parts(files, context):
+    """``{link: (sorted world vertices, colours)}`` of a package's ``context``
+    meshes, placed through the joint origins at zero and each block's
+    ``<origin>``/``scale``."""
+    import io
+    from xml.etree import ElementTree as ET
+
+    import numpy as np
+    import trimesh
+
+    from sw2robot.exporter.geometry import urdf_origin_matrix
+
+    root = ET.fromstring(next(d for n, d in files.items() if n.endswith(".urdf")))
+    parent = {j.find("child").get("link"): (j.find("parent").get("link"),
+                                            urdf_origin_matrix(j.find("origin")))
+              for j in root.findall("joint")}
+
+    def world(link):
+        if link not in parent:
+            return np.eye(4)
+        up, origin = parent[link]
+        return world(up) @ origin
+
+    out = {}
+    for link in root.findall("link"):
+        pts, colours = [], []
+        for block in link.findall(context):
+            mesh = block.find("geometry/mesh")
+            ref = mesh.get("filename").rsplit("/meshes/", 1)[1]
+            data = next(d for n, d in files.items() if n.endswith("/" + ref))
+            geo = trimesh.load(io.BytesIO(data), file_type=ref.rsplit(".", 1)[1],
+                               force="mesh", process=False)
+            scale = [float(s) for s in mesh.get("scale", "1 1 1").split()]
+            M = world(link.get("name")) @ urdf_origin_matrix(block.find("origin"))
+            pts.append((geo.vertices * scale) @ M[:3, :3].T + M[:3, 3])
+            rgba = block.find("material/color")
+            if rgba is not None:
+                colours.append(rgba.get("rgba"))
+            elif getattr(geo.visual, "kind", None) is not None:
+                vis = geo.visual
+                colour = vis.material.main_color if vis.kind == "texture" \
+                    else vis.face_colors.mean(0)
+                colours.append(tuple(int(c) for c in np.round(colour)))
+        if pts:
+            v = np.unique(np.round(np.vstack(pts), 5), axis=0)
+            out[link.get("name")] = (v, sorted(map(str, colours)))
+    return out
+
+
+@pytest.mark.parametrize("fmt", ["dae", "stl"])
+@pytest.mark.parametrize("fold", [False, True])
+def test_shared_part_meshes_keep_every_part_in_place(tmp_path, fmt, fold):
+    # repeated, folded, coloured, scaled and mirrored instances of one part
+    # land on the same vertices with the same colour as in the default export
+    from pathlib import Path
+    from xml.etree import ElementTree as ET
+
+    import numpy as np
+    import trimesh
+
+    from sw2robot.exporter.export import build
+    from sw2robot.exporter.ros_export import build_ros_description
+    from sw2robot.exporter.state import ComponentState, DeclaredJoint, GraphState
+
+    (tmp_path / "meshes").mkdir()
+    box = trimesh.creation.box(extents=[0.1, 0.2, 0.3])
+    box.apply_translation([0.04, 0.06, 0.08])
+    box.export(tmp_path / "meshes/part.stl")
+    mirrored = box.copy()
+    mirrored.apply_transform(np.diag([1.0, -1.0, 1.0, 1.0]))
+    mirrored.export(tmp_path / "meshes/part_mirrored.stl")
+    components = []
+    for name, angle, x, mesh_file, color in [
+            ("base", 0.0, 0.0, "part.stl", None),
+            ("arm", 1.0, 0.5, "part.stl", None),
+            ("hand", 2.0, 0.9, "part.stl", [1.0, 0.0, 0.0, 1.0]),
+            ("tool", 0.5, 1.3, "part.stl", None),
+            ("mirror", 0.3, -0.5, "part_mirrored.stl", None)]:
+        world = trimesh.transformations.rotation_matrix(angle, [0, 0, 1])
+        world[:3, 3] = [x, 0.1, 0.2]
+        components.append(ComponentState(
+            name=name, link_name=name, world=world.ravel().tolist(),
+            mesh_file=f"meshes/{mesh_file}", part_path=f"{name}.sldprt",
+            configuration="Default", color=color))
+    GraphState(robot_name="repeat", source_assembly="repeat.sldasm", base="base",
+               components=components,
+               joints=[DeclaredJoint(parent="base", child="arm", type="revolute",
+                                     axis_point=[0.5, 0.1, 0.2],
+                                     axis_dir=[0, 0, 1], lower=-1, upper=1),
+                       DeclaredJoint(parent="arm", child="hand", type="fixed"),
+                       DeclaredJoint(parent="arm", child="tool", type="fixed"),
+                       DeclaredJoint(parent="base", child="mirror", type="fixed")],
+               ).save(tmp_path / "graph.json")
+    urdf = Path(build(str(tmp_path)))
+    text = urdf.read_text()
+    # scale the tool's meshes, as a hand-edited URDF may
+    head, tool = text.split('<link name="tool"', 1)
+    tool, tail = tool.split("</link>", 1)
+    tool = tool.replace('.stl"', '.stl" scale="2 1 0.5"')
+    text = head + '<link name="tool"' + tool + "</link>" + tail
+    kw = {"ctx_fmt": (("visual", fmt), ("collision", "stl")),
+          "merge_fixed": fold, "urdf_text": text}
+    default = dict(build_ros_description(str(tmp_path), urdf.stem, **kw))
+    shared = dict(build_ros_description(str(tmp_path), urdf.stem,
+                                        share_part_meshes=True, **kw))
+    source = {"repeat.urdf": text.encode()}
+    for mesh_file in ("part.stl", "part_mirrored.stl"):
+        source[f"meshes/{mesh_file}"] = (tmp_path / "meshes" / mesh_file).read_bytes()
+
+    def every_vertex(parts):
+        return np.unique(np.vstack([v for v, _ in parts.values()]), axis=0)
+    for context in ("visual", "collision"):
+        want, got = _placed_parts(default, context), _placed_parts(shared, context)
+        assert want.keys() == got.keys()
+        assert np.allclose(every_vertex(got),
+                           every_vertex(_placed_parts(source, context)), atol=1e-5)
+        for link, (verts, colours) in want.items():
+            assert got[link][1] == colours, (context, link)
+            if 'scale="' not in ET.tostring(
+                    next(el for el in ET.fromstring(next(
+                        d for n, d in shared.items() if n.endswith(".urdf")))
+                         .findall("link") if el.get("name") == link)).decode():
+                assert np.allclose(got[link][0], verts, atol=1e-5), (context, link)

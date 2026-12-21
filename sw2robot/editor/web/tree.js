@@ -5,8 +5,8 @@ import { refreshCompMeta } from './capture-progress.js';
 import { jointsEl, viewer } from './dom.js';
 import { highlightLink } from './frames.js';
 import {
-  attachInlineRename, collapsed, jointLinkOf, previewJoint,
-  previewJointForPlanRow, rows,
+  attachInlineRename, collapsed, isMultiDof, jointLinkOf, previewJoint,
+  previewJointForPlanRow, rows, wireJointSliderKeys,
 } from './joint-rows.js';
 import { applyTypeChanges } from './joint-type.js';
 import { selectLink } from './link-info.js';
@@ -54,6 +54,12 @@ function highlightPreviewTreeRow(row, on) {
   }
 }
 
+// keyboard step of a joint slider in native units: 0.5 mm for a prismatic
+// joint, 0.01 rad otherwise
+function nativeSliderStep(um) {
+  return um.pris ? 0.0005 : 0.01;
+}
+
 function collapsedPreviewSlidersHtml(plan) {
   if (treeState.robotViewMode !== 'collapsed_preview') { return null; }
   const seen = new Set();
@@ -61,7 +67,7 @@ function collapsedPreviewSlidersHtml(plan) {
   for (const row of (plan?.joints || [])) {
     const name = row.name || '';
     const j = previewJointForPlanRow(row);
-    if (!j || j.jointType === 'fixed' || j.mimicJoint) { continue; }
+    if (!j || j.jointType === 'fixed' || isMultiDof(j.jointType) || j.mimicJoint) { continue; }
     if (!name || seen.has(j.name)) { continue; }
     seen.add(j.name);
     joints.push({ row, joint: j });
@@ -71,11 +77,11 @@ function collapsedPreviewSlidersHtml(plan) {
   card.style.cssText = 'border:1px solid #39465a;background:#1e2630;' +
     'border-radius:4px;padding:6px 8px;margin:8px 0';
   const title = document.createElement('div');
-  title.style.cssText = 'color:#cfe3ff;font-size:12px;margin-bottom:2px';
+  title.style.cssText = 'color:#cfe3ff;font-size:var(--text-label);margin-bottom:2px';
   title.textContent = t('subasm.previewSlidersTitle');
   card.appendChild(title);
   const help = document.createElement('div');
-  help.style.cssText = 'color:#8a93a3;font-size:11px;margin-bottom:6px';
+  help.style.cssText = 'color:#8a93a3;font-size:var(--text-compact);margin-bottom:6px';
   help.textContent = joints.length
     ? t('subasm.previewSlidersHelp')
     : t('subasm.previewSlidersEmpty');
@@ -93,7 +99,7 @@ function collapsedPreviewSlidersHtml(plan) {
     const label = row.child || jointLinkOf(joint, 'child') || joint.name;
     const source = row.source_joint || '';
     const previewName = joint.name;
-    const nativeStep = um.pris ? 0.0005 : 0.01;
+    const nativeStep = nativeSliderStep(um);
     item.innerHTML =
       `<div class="row1">` +
       `<span class="caret">·</span>` +
@@ -102,15 +108,16 @@ function collapsedPreviewSlidersHtml(plan) {
       `<span class="jtype">${htmlEsc(joint.jointType)}</span>` +
       `<span class="jval">${htmlEsc(fmtDisp(Number(joint.angle) || 0))}</span>` +
       `</div>` +
-      `<div style="color:#6b7480;font-size:10px;overflow:hidden;` +
+      `<div style="color:#6b7480;font-size:var(--text-tiny);overflow:hidden;` +
       `text-overflow:ellipsis;white-space:nowrap;margin-left:17px">` +
       `${htmlEsc('preview: ' + previewName)}` +
       `${source ? htmlEsc(' / source: ' + source) : ''}</div>` +
       `<div class="jslider" style="margin-left:17px">` +
-      `<input type="range" min="${lo}" max="${hi}" step="${nativeStep}" ` +
+      `<input type="range" min="${lo}" max="${hi}" step="any" ` +
       `value="${Number(joint.angle) || 0}"></div>`;
     const slider = item.querySelector('input[type=range]');
     const val = item.querySelector('.jval');
+    wireJointSliderKeys(slider, nativeStep, v => previewJoint(joint.name, v));
     slider.addEventListener('input', () => {
       previewJoint(joint.name, parseFloat(slider.value));
     });
@@ -159,7 +166,7 @@ async function renderSubassemblyTreeRows(robot, movable) {
     if (issueCount) {
       const pointer = document.createElement('div');
       pointer.className = 'joint subasm-issues-pointer';
-      pointer.style.cssText = 'color:#f0d49a;font-size:11px;cursor:pointer';
+      pointer.style.cssText = 'color:#f0d49a;font-size:var(--text-compact);cursor:pointer';
       pointer.title = t('tree.subasmIssuesPointerTitle');
       pointer.textContent = t('tree.subasmIssuesPointer', { n: issueCount });
       pointer.addEventListener('click', () => openSubassemblyPreview());
@@ -171,7 +178,7 @@ async function renderSubassemblyTreeRows(robot, movable) {
     }
     const hint = document.createElement('div');
     hint.className = 'joint';
-    hint.style.cssText = 'color:#8a93a3;font-size:11px';
+    hint.style.cssText = 'color:#8a93a3;font-size:var(--text-compact)';
     hint.textContent = t('tree.subasmReadonly');
     jointsEl.appendChild(hint);
     for (const row of treeRows) {
@@ -183,7 +190,7 @@ async function renderSubassemblyTreeRows(robot, movable) {
       const collapsedTag = row.collapsed
         ? `<span class="jtype" style="background:#4b3d24;color:#d6b36b">` +
           `${t('subasm.collapsedTag')}</span>` +
-          `<span style="color:#6b7480;font-size:10px">` +
+          `<span style="color:#6b7480;font-size:var(--text-tiny)">` +
           `${t('tree.memberCount', { n: memberLinks.length })}</span>`
         : '';
       const title = row.collapsed
@@ -195,7 +202,7 @@ async function renderSubassemblyTreeRows(robot, movable) {
         `</span>` +
         collapsedTag +
         `<span class="jtype">${htmlEsc(row.joint_type || '')}</span>` +
-        `<span style="color:#6b7480;font-size:10px;overflow:hidden;` +
+        `<span style="color:#6b7480;font-size:var(--text-tiny);overflow:hidden;` +
         `text-overflow:ellipsis;white-space:nowrap">` +
         `${htmlEsc(row.joint || '')}</span>` +
         `</div>`;
@@ -268,7 +275,7 @@ export function buildJointRows(robot) {
     .filter(n => !childLinks.has(n));
   function jointRow(j, depth, flat) {
     const isMimic = !!j.mimicJoint;
-    const isMov = j.jointType !== 'fixed';
+    const isMov = j.jointType !== 'fixed' && !isMultiDof(j.jointType);
     const parent = jointLinkOf(j, 'parent');
     const child = jointLinkOf(j, 'child');
     const kids = byParent.get(child) ?? [];
@@ -363,7 +370,7 @@ export function buildJointRows(robot) {
       `</div>` +
       (isMov && !isMimic
         ? `<div class="jslider">` +
-          `<input type="range" min="${lo}" max="${hi}" step="0.01" ` +
+          `<input type="range" min="${lo}" max="${hi}" step="any" ` +
           `value="${Number(j.angle)}">` + tickBar + `</div>` : '');
     const slider = row.querySelector('input[type=range]');
     if (slider) {
@@ -371,16 +378,18 @@ export function buildJointRows(robot) {
       // mark (0, ±45, ±90 …) stick to that exact round value.  For a finer value
       // inside the snap zone, use the in-viewer panel's number field.
       const snapTol = um.pris ? 2 : 8;            // display units (mm / °)
+      wireJointSliderKeys(slider, nativeSliderStep(um), v => previewJoint(j.name, v));
       slider.addEventListener('input', () => {
-        let v = parseFloat(slider.value);
+        const v = slider.valueAsNumber;
+        if (v === lo || v === hi) { previewJoint(j.name, v); return; }
         const d = um.toDisp(v);
         let best = null, bd = snapTol;
         for (const td of ticks) {
           const dist = Math.abs(td - d);
           if (dist <= bd) { bd = dist; best = td; }
         }
-        if (best !== null) { v = um.toNat(best); slider.value = v; }
-        previewJoint(j.name, v);
+        const snapped = best === null ? v : um.toNat(best);
+        previewJoint(j.name, Math.min(hi, Math.max(lo, snapped)));
       });
     }
     const rec = { joint: j, row, parent, child,
@@ -542,7 +551,7 @@ export function buildJointRows(robot) {
     head.innerHTML = `<div class="row1"><span class="caret">⌂</span>` +
       `<span class="jname" style="color:#fff;font-weight:bold;` +
       `cursor:pointer" title="${t('row.rootLinkTitle')}">${rootName}</span>` +
-      `<span class="rootcomp" style="color:#6b7480;font-size:10px;` +
+      `<span class="rootcomp" style="color:#6b7480;font-size:var(--text-tiny);` +
       `overflow:hidden;text-overflow:ellipsis;white-space:nowrap">` +
       `${packageState.rootBaseName && rootName === 'base_link'
         ? '= ' + packageState.rootBaseName : ''}</span>` +

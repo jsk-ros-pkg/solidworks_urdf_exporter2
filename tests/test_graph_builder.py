@@ -111,3 +111,41 @@ def test_build123d_shapes(tmp_path):
     mesh = trimesh.load(f"{pkg}/meshes/base.stl")
     np.testing.assert_allclose(mesh.extents, [0.1, 0.02, 0.02], atol=1e-6)
     assert check_package(pkg)["ok"]
+
+
+def test_template_keeps_a_declared_name_a_mimic_can_use(tmp_path):
+    """A declared joint's name survives the joints.yaml round trip, so a
+    ``mimic:`` added to the generated file can name it."""
+    import re
+    import xml.etree.ElementTree as ET
+
+    from sw2robot.exporter.export import build
+
+    g = GraphBuilder("pair", cad="trimesh")
+    box = trimesh.creation.box(extents=[0.04, 0.02, 0.02])
+    g.add_part("base", box, fixed=True, density=1000)
+    g.add_part("arm", box, pose=_pose([0, 0.05, 0]), density=1000)
+    g.add_part("arm2", box, pose=_pose([0, -0.05, 0]), density=1000)
+    g.add_joint("base", "arm", "revolute", axis_dir=[0, 0, 1], lower=-1,
+                upper=1, name="open_joint")
+    g.add_joint("base", "arm2", "revolute", axis_dir=[0, 0, 1], lower=-1,
+                upper=1)
+    pkg = g.write(str(tmp_path))
+    build(pkg, check_geometry=False)
+    with open(f"{pkg}/pair.joints.yaml", encoding="utf-8") as f:
+        text = f.read()
+    assert "    name:   open_joint\n" in text
+    text, n = re.subn(r"(    child:  arm2\n    type:   revolute[^\n]*\n)",
+                      r"\1    mimic: {joint: open_joint, multiplier: -1}\n",
+                      text)
+    assert n == 1
+    cfg = str(tmp_path / "edited.joints.yaml")
+    with open(cfg, "w", encoding="utf-8") as f:
+        f.write(text)
+    root = ET.parse(build(pkg, config_path=cfg,
+                          check_geometry=False)).getroot()
+    joints = {j.get("name"): j for j in root.iter("joint")}
+    assert "open_joint" in joints        # the rebuild keeps the name, too
+    mimic = joints["base__arm2"].find("mimic")
+    assert mimic.get("joint") == "open_joint"
+    assert float(mimic.get("multiplier")) == -1.0

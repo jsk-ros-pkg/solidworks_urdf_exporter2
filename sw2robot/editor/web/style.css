@@ -1,6 +1,63 @@
+  /* Editor text sizes.  Every panel text size comes from one of these, so
+     the "larger text" setting (text-size.js; the A+ button next to the
+     language bar) only has to swap the values: it sets
+     data-text-size="large" on <html>.  The defaults are the editor's
+     long-standing sizes. */
+  html {
+    --editor-font: "Segoe UI", system-ui, sans-serif;
+    --text-tick: 8px;          /* slider tick numbers */
+    --text-micro: 9px;         /* the smallest tags and hints */
+    --text-tiny: 10px;         /* tags, chips, compact tool buttons */
+    --text-compact: 11px;      /* secondary labels and small inputs */
+    --text-label: 12px;        /* names and panel text */
+    --text-base: 13px;         /* body text */
+    --text-control: 13.333333px;  /* buttons and form controls (the browser's own size) */
+    --text-title: 14px;        /* dialog titles */
+    --text-heading: 15px;
+  }
+  html[data-text-size="large"] {
+    --text-tick: 10px;
+    --text-micro: 12px;
+    --text-tiny: 12px;
+    --text-compact: 12px;
+    --text-label: 13px;
+    --text-base: 14px;
+    --text-control: 13px;
+    --text-title: 15px;
+    --text-heading: 16px;
+  }
+  html:lang(zh-TW), html:lang(zh-Hant) {
+    --editor-font: "Segoe UI", "Microsoft JhengHei UI", "Noto Sans TC",
+                   "Noto Sans CJK TC", system-ui, sans-serif;
+  }
+  html:lang(zh-CN), html:lang(zh-Hans) {
+    --editor-font: "Segoe UI", "Microsoft YaHei UI", "Noto Sans SC",
+                   "Noto Sans CJK SC", system-ui, sans-serif;
+  }
+  html:lang(ja) {
+    --editor-font: "Segoe UI", "Yu Gothic UI", "Meiryo", "Noto Sans JP",
+                   "Noto Sans CJK JP", system-ui, sans-serif;
+  }
   html, body { margin: 0; height: 100%; background: #1a1c20; color: #ddd;
-               font: 13px/1.5 system-ui, sans-serif; }
-  #app { display: flex; height: 100%; }
+               font: var(--text-base)/1.5 var(--editor-font); }
+  /* :where() has no specificity: any rule that sizes a control still wins,
+     as it did over the browser's own control font */
+  :where(button, input, select, textarea) {
+    font-size: var(--text-control);
+  }
+  /* controls take the language's font stack too, so their CJK glyphs match
+     the panel text; English keeps the browser's control font */
+  :where(html:lang(zh-TW), html:lang(zh-Hant), html:lang(zh-CN),
+         html:lang(zh-Hans), html:lang(ja))
+    :where(button, input, select, textarea) {
+    font-family: inherit;
+  }
+  /* the update banner (#updateBar) is fixed to the top of the window; while it
+     shows, the editor starts below it instead of under it, or the banner sits
+     on the view toolbar and a click meant for a toolbar button opens the
+     release page.  boot.js keeps --update-bar-h at the banner's height. */
+  #app { display: flex; height: 100%; box-sizing: border-box;
+         padding-top: var(--update-bar-h, 0px); }
   #viewwrap { flex: 1; position: relative; min-width: 0; }
   urdf-manipulator { position: absolute; inset: 0; display: block;
     /* renderer is alpha:0, so this IS the 3D background (SolidWorks-ish) */
@@ -13,7 +70,7 @@
   #views { position: absolute; top: 8px; left: 8px; right: 8px; z-index: 5;
            display: flex; flex-wrap: wrap; gap: 4px; pointer-events: none; }
   #views > * { pointer-events: auto; }
-  #views button { font-size: 11px; padding: 3px 8px; opacity: .85;
+  #views button { font-size: var(--text-compact); padding: 3px 8px; opacity: .85;
                   white-space: nowrap; flex-shrink: 0; }
   #views button.toggle.active { background: #3d6fb4; border-color: #7db8ff;
            color: #fff; opacity: 1; }
@@ -36,23 +93,26 @@
              transition: background .15s; }
   #resizer:hover, body.resizing #resizer { background: #2d6acc; }
   body.resizing { cursor: col-resize; user-select: none; }
-  #panel h1 { font-size: 15px; margin: 0 0 4px; color: #fff; }
-  #status { color: #8a93a3; font-size: 12px; margin-bottom: 8px; }
+  #panel h1 { font-size: var(--text-heading); margin: 0 0 4px; color: #fff; }
+  #status { color: #8a93a3; font-size: var(--text-label); margin-bottom: 8px; }
+  /* the saved-configuration picker and its unreadable-index note */
+  #offline-config { width: 100%; margin: 0 0 6px; }
+  #configuration-warning { color: #e0a040; font-size: var(--text-label); margin-bottom: 6px; }
   #picker { border: 1px solid #333; border-radius: 4px; padding: 8px;
             margin-bottom: 8px; background: #1e2126; }
-  #picker label { font-size: 11px; color: #8a93a3; display: block; }
+  #picker label { font-size: var(--text-compact); color: #8a93a3; display: block; }
   #picker select, #picker input[type=text] {
     width: 100%; box-sizing: border-box; margin: 2px 0 6px;
     background: #15171a; color: #ddd; border: 1px solid #444;
     border-radius: 3px; padding: 4px; }
   #bulk { display: flex; gap: 4px; align-items: center; margin: 6px 0;
-          font-size: 12px; flex-wrap: wrap; }
+          font-size: var(--text-label); flex-wrap: wrap; }
   #bulk select { background: #15171a; color: #ddd; border: 1px solid #444;
                  border-radius: 3px; padding: 2px; }
-  #rootbox .rot { font-size: 11px; padding: 2px 6px; }
+  #rootbox .rot { font-size: var(--text-compact); padding: 2px 6px; }
   #rootbox .rnum { width: 44px; background: #15171a; color: #ddd;
                    border: 1px solid #444; border-radius: 3px;
-                   padding: 2px 4px; font-size: 11px; }
+                   padding: 2px 4px; font-size: var(--text-compact); }
   #apply { background: #2d5a35; border-color: #3f7a4a; font-weight: bold; }
   #apply:disabled { background: #3a3f48; color: #777; font-weight: normal; }
   #joints { flex: 1; }
@@ -61,9 +121,9 @@
                   color: #8a93a3; user-select: none; text-align: center; }
   .joint.root { margin-top: 6px; border-top: 1px solid #333;
                 padding-top: 6px; }
-  .mkroot { font-size: 10px; padding: 0 5px; opacity: .35; flex-shrink: 0; }
+  .mkroot { font-size: var(--text-tiny); padding: 0 5px; opacity: .35; flex-shrink: 0; }
   .joint:hover .mkroot { opacity: 1; }
-  .eye { font-size: 10px; padding: 0 3px; opacity: .35; flex-shrink: 0;
+  .eye { font-size: var(--text-tiny); padding: 0 3px; opacity: .35; flex-shrink: 0;
          background: none; border: none; }
   .joint:hover .eye, .eye.off { opacity: 1; }
   .eye.off { filter: grayscale(1); }
@@ -72,21 +132,22 @@
   .geo { flex-shrink: 0; margin: 0 1px 0 2px; width: 11px; height: 11px;
          opacity: .35; cursor: pointer; accent-color: #6a9; }
   .joint:hover .geo, .geo:not(:checked) { opacity: 1; }
-  .joint .frameonlytag { font-size: 9px; color: #7fb0a0; border: 1px solid #3d5a50;
+  .joint .frameonlytag { font-size: var(--text-micro); color: #7fb0a0; border: 1px solid #3d5a50;
                          border-radius: 3px; padding: 0 3px; flex-shrink: 0; }
   #seleye.off { filter: grayscale(1); opacity: .5; }
   .joint.hiddenlink .jname { opacity: .4; text-decoration: line-through; }
   #linkinfo { border: 1px solid #456; border-radius: 4px; padding: 6px 8px;
-              background: #1c2228cc; font-size: 11.5px; display: none;
+              background: #1c2228cc; font-size: calc(var(--text-compact) + .5px); display: none;
               position: absolute; top: calc(var(--views-bottom, 36px) + 40px);
               left: 8px; z-index: 5; width: 280px; overflow-y: auto;
-              max-height: calc(100vh - var(--views-bottom, 36px) - 56px);
+              max-height: calc(100vh - var(--update-bar-h, 0px)
+                               - var(--views-bottom, 36px) - 56px);
               /* interactive so the card scrolls (a tall per-link panel -- joint
                  editor + colour + inertial -- can exceed the viewport) and all
                  its controls are clickable; orbit/drag still work everywhere
                  outside this small top-left card */
               pointer-events: auto; }
-  #linkinfo h2 { font-size: 12px; margin: 0 0 4px; color: #7fd0ff; }
+  #linkinfo h2 { font-size: var(--text-label); margin: 0 0 4px; color: #7fd0ff; }
   #linkinfo table { border-collapse: collapse; width: 100%; }
   #linkinfo td { padding: 1px 4px 1px 0; vertical-align: top; }
   #linkinfo td:first-child { color: #8a93a3; white-space: nowrap; }
@@ -95,18 +156,22 @@
                   border: 1px solid #555; }
   /* link-info header (the folded-in selection bar): one tidy row of
      equal-width, equal-height buttons so the icons and "make root" match */
-  #selbar #selname { color: #55d6ff; font-size: 12px; padding: 1px 0; }
-  #selbar button { height: 24px; padding: 0 8px; font-size: 12px;
+  #selbar #selname { color: #55d6ff; font-size: var(--text-label); padding: 1px 0; }
+  #selbar button { height: 24px; padding: 0 8px; font-size: var(--text-label);
     line-height: 1; display: inline-flex; align-items: center;
     justify-content: center; white-space: nowrap; }
-  .jtype { font-size: 10px; padding: 0 4px; border-radius: 3px;
+  .jtype { font-size: var(--text-tiny); padding: 0 4px; border-radius: 3px;
            background: #444; color: #ccc; }
   .joint.dirty { background: #2c2a1e; outline: 1px solid #6b5d2a; }
   .joint .row1 { display: flex; align-items: center; gap: 6px; }
   .joint .jname { flex: 1; overflow: hidden; text-overflow: ellipsis;
-                  white-space: nowrap; font-size: 12px; }
+                  white-space: nowrap; font-size: var(--text-label); }
+  /* the root row's "= <component>" note sits next to the name and can take
+     the whole row (flex: 1 gives the name no width of its own); keep the
+     start of the name visible */
+  .joint.root .jname { min-width: 2.5em; }
   .joint .jval { color: #7fd0ff; font-variant-numeric: tabular-nums;
-                 font-size: 11px; min-width: 38px; text-align: right; }
+                 font-size: var(--text-compact); min-width: 38px; text-align: right; }
   .joint input[type=range] { width: 100%; }
   /* slider + round-value guide marks.  The thumb is a FIXED 12px so the ticks
      can be placed at the exact thumb-centre positions (calc below), otherwise
@@ -128,13 +193,15 @@
                   border-left: 1px solid #5f6b78; }
   .joint .jtick.zero { border-left-color: #9ab0c4; height: 6px; top: 0; }
   .joint .jtick i { position: absolute; top: 5px; left: 0; font-style: normal;
-                    transform: translateX(-50%); font-size: 8px; line-height: 1;
+                    transform: translateX(-50%); font-size: var(--text-tick); line-height: 1;
                     color: #7c8a98; white-space: nowrap; pointer-events: none; }
-  .joint select { font-size: 11px; background: #15171a; color: #ddd;
+  .joint select { font-size: var(--text-compact); background: #15171a; color: #ddd;
                   border: 1px solid #444; border-radius: 3px; }
   .joint select.t-revolute, .jpanel select.t-revolute     { color: #ff9d9d; }
   .joint select.t-continuous, .jpanel select.t-continuous { color: #ffc09d; }
   .joint select.t-prismatic, .jpanel select.t-prismatic   { color: #9dc4ff; }
+  .joint select.t-planar, .jpanel select.t-planar         { color: #84dfc1; }
+  .joint select.t-floating, .jpanel select.t-floating     { color: #dbb5ff; }
   .joint select.t-fixed, .jpanel select.t-fixed           { color: #888; }
   .joint select.t-mass_only, .jpanel select.t-mass_only   { color: #d6b36b; }
   /* "move" mode: hide the editor sections, show only the movable-joint sliders */
@@ -145,72 +212,72 @@
   #panel.playmode #exportbox, #panel.playmode #hint { display: none; }
   #panel.playmode #playpanel { display: block; }
   #playhead { display: flex; align-items: center; gap: 6px; margin: 4px 0 8px; }
-  #playhead .pcount { color: #8a93a3; font-size: 11px; flex: 1; }
+  #playhead .pcount { color: #8a93a3; font-size: var(--text-compact); flex: 1; }
   .prow { padding: 5px 7px; margin-bottom: 7px; border-radius: 5px;
           background: #1b1f25; border: 1px solid #2a2f37; }
   .prow.hl { outline: 1px solid #ffe93d; background: #20242b; }
   .prow .ptop { display: flex; align-items: center; gap: 6px; margin-bottom: 2px; }
   .prow .pname { flex: 1; overflow: hidden; text-overflow: ellipsis;
-                 white-space: nowrap; font-size: 12px; color: #dde; cursor: pointer; }
-  .prow .pval { width: 52px; text-align: right; font-size: 11px;
+                 white-space: nowrap; font-size: var(--text-label); color: #dde; cursor: pointer; }
+  .prow .pval { width: 52px; text-align: right; font-size: var(--text-compact);
                 font-variant-numeric: tabular-nums; color: #7fd0ff;
                 background: #15171a; border: 1px solid #3a4750; border-radius: 3px;
                 padding: 1px 3px; }
-  .prow .punit { color: #7c8a98; font-size: 10px; width: 14px; }
-  .prow .preset { font-size: 11px; padding: 0 5px; opacity: .55; }
+  .prow .punit { color: #7c8a98; font-size: var(--text-tiny); width: 14px; }
+  .prow .preset { font-size: var(--text-compact); padding: 0 5px; opacity: .55; }
   .prow:hover .preset { opacity: 1; }
   .prow .pslide { display: flex; align-items: center; gap: 5px; }
   .prow .pslide input[type=range] { flex: 1; }
-  .prow .plim { color: #6b7480; font-size: 9px; min-width: 30px;
+  .prow .plim { color: #6b7480; font-size: var(--text-micro); min-width: 30px;
                 font-variant-numeric: tabular-nums; }
   .prow .plim.hi { text-align: right; }
   /* in-viewer joint editor (shown when a joint/link is clicked) */
   .jpanel { border: 1px solid #3a4750; border-radius: 4px; padding: 5px 6px;
             margin-bottom: 6px; background: #161c22e0; }
-  .jp-title { color: #9fe0a8; font-size: 11px; margin-bottom: 4px;
+  .jp-title { color: #9fe0a8; font-size: var(--text-compact); margin-bottom: 4px;
               overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .jp-row { display: flex; align-items: center; gap: 6px; margin: 3px 0; }
   .jp-row > .jp-lbl { color: #8a93a3; min-width: 30px; }
   .jp-type { flex: 1; background: #15171a; border: 1px solid #444;
-             border-radius: 3px; font-size: 11px; }
+             border-radius: 3px; font-size: var(--text-compact); }
   .jp-slider { flex: 1; min-width: 0; accent-color: #2d6acc; }
   .jp-num { width: 60px; background: #15171a; color: #7fd0ff;
-            border: 1px solid #444; border-radius: 3px; font-size: 11px;
+            border: 1px solid #444; border-radius: 3px; font-size: var(--text-compact);
             text-align: right; font-variant-numeric: tabular-nums; }
   .jp-unit { color: #8a93a3; }
   .jp-snaps { display: flex; gap: 4px; flex-wrap: wrap; margin-top: 4px; }
-  .jp-snaps button { font-size: 10px; padding: 1px 7px; border-radius: 3px;
+  .jp-snaps button { font-size: var(--text-tiny); padding: 1px 7px; border-radius: 3px;
                      border: 1px solid #3a4750; background: #222a31;
                      color: #cfe3ff; cursor: pointer;
                      font-variant-numeric: tabular-nums; }
   .jp-snaps button:hover { background: #2d4a55; }
   .jp-snaps button.cur { background: #2d6acc; color: #fff;
                          border-color: #2d6acc; }
-  .jp-lim { color: #6b7480; font-size: 10px; margin-top: 3px; }
+  .jp-lim { color: #6b7480; font-size: var(--text-tiny); margin-top: 3px; }
   .jp-limedit input.jp-num { width: 52px; color: #cdd6e0; }
   .jp-limedit .jp-dash { color: #8a93a3; }
-  .jp-lim-apply { font-size: 10px; padding: 1px 8px; border-radius: 3px;
+  .jp-lim-apply { font-size: var(--text-tiny); padding: 1px 8px; border-radius: 3px;
     background: #25303c; color: #cfe3ff; border: 1px solid #38516b;
     cursor: pointer; }
   .jp-lim-apply:hover { background: #2d4a55; }
   .jp-lim-apply:disabled { opacity: .5; cursor: default; }
   /* actuator & physics (dynamics / safety_controller / calibration) */
   .jp-physics { margin-top: 6px; border-top: 1px solid #22262b; padding-top: 4px; }
-  .jp-physics > summary { color: #8a93a3; font-size: 11px; cursor: pointer;
+  .jp-physics > summary { color: #8a93a3; font-size: var(--text-compact); cursor: pointer;
     list-style: none; user-select: none; }
   .jp-physics > summary::-webkit-details-marker { display: none; }
   .jp-physics > summary::before { content: '\25B8'; display: inline-block;
     margin-right: 4px; transition: transform .12s; color: #6cf; }
   .jp-physics[open] > summary::before { transform: rotate(90deg); }
   .jp-physics > summary:hover { color: #cfe3ff; }
-  .jp-physics .jp-sub { color: #6b7480; font-size: 10px; margin: 5px 0 1px;
+  .jp-physics .jp-sub { color: #6b7480; font-size: var(--text-tiny); margin: 5px 0 1px;
     text-transform: uppercase; letter-spacing: .04em; }
   .jp-physics .jp-num { width: 64px; color: #cdd6e0; }
   .jp-physics .jp-lbl { min-width: 62px; }
-  .jp-phys-apply { font-size: 10px; padding: 1px 8px; border-radius: 3px;
+  .jp-phys-apply { font-size: var(--text-tiny); padding: 1px 8px; border-radius: 3px;
     background: #25303c; color: #cfe3ff; border: 1px solid #38516b; cursor: pointer; }
   .jp-phys-apply:hover { background: #2d4a55; }
-  .jp-hint { color: #6b7480; font-size: 9px; margin-top: 2px; }
+  .jp-hint { color: #6b7480; font-size: var(--text-micro); margin-top: 2px; }
   .jp-name { flex: 1; min-width: 0; color: #cfe3ff; word-break: break-all; }
   /* rename (double-click a name in the tree/panel, or the ≣ 改名 list) */
   .renamable { cursor: text; }
@@ -226,7 +293,7 @@
     border: 1px solid #456; border-radius: 8px; padding: 14px 16px;
     max-height: 100%; max-width: 46vw; overflow: auto; color: #dde;
     box-shadow: 0 8px 30px #000a; }
-  .rntable { border-collapse: collapse; font-size: 12px; }
+  .rntable { border-collapse: collapse; font-size: var(--text-label); }
   /* sub-assembly cards: long expanded-model names wrap and every control
      fits the card, so nothing scrolls sideways */
   .subasm-card .subasm-name { overflow-wrap: anywhere; }
@@ -236,7 +303,7 @@
   .subasm-card .rntable td { white-space: normal; overflow-wrap: anywhere; }
   .subasm-card .subasm-details { color: #6b7480; margin-top: 2px; }
   .subasm-card .subasm-details > summary { cursor: pointer; color: #8a93a3;
-    font-size: 10px; }
+    font-size: var(--text-tiny); }
   .rntable th, .rntable td { padding: 3px 8px; border-bottom: 1px solid #2a323a;
     text-align: left; white-space: nowrap; }
   .rntable th { color: #8a93a3; font-weight: normal; position: sticky; top: 0;
@@ -261,27 +328,27 @@
     opacity: .4; cursor: not-allowed; text-decoration: line-through; }
   tr.mass-warn td { background: #3a2c17; }        /* default (unset) SW mass */
   .mass-flag { color: #e8b84b; }                  /* ⚠ marker */
-  .mass-note { color: #7a8494; font-size: 10px; }
-  .mass-summary { font-size: 11px; margin: 2px 0 8px; }
+  .mass-note { color: #7a8494; font-size: var(--text-tiny); }
+  .mass-summary { font-size: var(--text-compact); margin: 2px 0 8px; }
   .mass-summary.warn { color: #e8b84b; }
   .mass-summary.ok { color: #7bd88f; }
   /* the headline whole-robot mass, above the per-link table */
-  .mass-total { font-size: 13px; color: #cfe3ff; margin: 2px 0 2px; }
+  .mass-total { font-size: var(--text-base); color: #cfe3ff; margin: 2px 0 2px; }
   /* the same number as an always-visible tool-row chip */
   #masschip { color: #cfe3ff; }
   #masschip.warn { color: #e8b84b; }
   /* mass heat legend: bottom-RIGHT of the viewer -- bottom-left is #keyoverlay's */
   #heatlegend { position: absolute; right: 10px; bottom: 10px; z-index: 6;
                 background: #181b20ee; border: 1px solid #39414d;
-                border-radius: 6px; padding: 7px 9px; font-size: 11px;
+                border-radius: 6px; padding: 7px 9px; font-size: var(--text-compact);
                 color: #dde; min-width: 200px; max-width: 320px;
                 box-shadow: 0 4px 16px #0007; pointer-events: auto; }
-  #heatlegend .heattitle { color: #8a93a3; font-size: 10px; margin-bottom: 3px; }
+  #heatlegend .heattitle { color: #8a93a3; font-size: var(--text-tiny); margin-bottom: 3px; }
   #heatlegend .heatramp { height: 9px; border-radius: 3px;
                           border: 1px solid #39414d; }
   #heatlegend .heatends { display: flex; justify-content: space-between;
-                          color: #8a93a3; font-size: 10px; margin-top: 2px; }
-  #heatlegend .heatflag { color: #c98fe8; font-size: 10px; margin-top: 4px; }
+                          color: #8a93a3; font-size: var(--text-tiny); margin-top: 2px; }
+  #heatlegend .heatflag { color: #c98fe8; font-size: var(--text-tiny); margin-top: 4px; }
   #heatlegend .heatrow { display: flex; align-items: center; gap: 5px;
                          cursor: pointer; padding: 1px 2px; border-radius: 3px; }
   #heatlegend .heatrow:hover { background: #262b33; }
@@ -290,29 +357,29 @@
   #heatlegend .heatname { flex: 1; overflow: hidden; text-overflow: ellipsis;
                           white-space: nowrap; }
   #heatlegend .heatval { color: #cfe3ff; }
-  #heatlegend .heatpct { color: #7a8494; font-size: 10px; }
+  #heatlegend .heatpct { color: #7a8494; font-size: var(--text-tiny); }
   /* metric switch: mass / triangles / density */
   #heatlegend .heatmetric { display: flex; gap: 3px; margin-bottom: 6px; }
-  #heatlegend .heatmetric button { flex: 1; font-size: 10px; padding: 2px 4px;
+  #heatlegend .heatmetric button { flex: 1; font-size: var(--text-tiny); padding: 2px 4px;
                                    background: #22272e; color: #aab3c0;
                                    border: 1px solid #39414d; border-radius: 3px;
                                    cursor: pointer; }
   #heatlegend .heatmetric button.active { background: #2f4a6b; color: #e6f0ff;
                                           border-color: #4f78a8; }
-  .joint .mimictag { font-size: 10px; padding: 0 4px; border-radius: 3px;
+  .joint .mimictag { font-size: var(--text-tiny); padding: 0 4px; border-radius: 3px;
                      background: #3d3556; color: #c5b3ff; }
-  .joint .motag { font-size: 10px; padding: 0 4px; border-radius: 3px;
+  .joint .motag { font-size: var(--text-tiny); padding: 0 4px; border-radius: 3px;
                   background: #4a3d22; color: #d6b36b; }
   /* a joint the classifier GUESSED at: the note says why, and clicking it
      marks the joint reviewed (persisted as joints.yaml `joint_reviewed:`) */
-  .joint .chktag { font-size: 10px; padding: 0 4px; border-radius: 3px;
+  .joint .chktag { font-size: var(--text-tiny); padding: 0 4px; border-radius: 3px;
                    background: #5a2f2f; color: #ffb3b3; cursor: help;
                    border: 1px solid #7a4141; }
   .joint .chktag:hover { background: #6d3838; }
   .joint .chktag.done { background: #2f4a35; color: #9fe0ad;
                         border-color: #3f6046; }
   /* how likely a motor turns a movable joint (compMeta[...].joint_drive) */
-  .joint .drvtag { font-size: 10px; padding: 0 4px; border-radius: 3px;
+  .joint .drvtag { font-size: var(--text-tiny); padding: 0 4px; border-radius: 3px;
                    cursor: help; white-space: nowrap; }
   .drvtag.d-motor { background: #23452c; color: #9fe0ad; }
   .drvtag.d-authored { background: #24395a; color: #a9cbff; }
@@ -321,22 +388,22 @@
     background: #33302a; color: #b8a98a; }
   .drvhead { display: flex; align-items: center; gap: 6px; margin: 10px 0 3px;
              padding: 3px 6px; border-radius: 3px; background: #1e2630;
-             border-left: 3px solid #3d5a80; font-size: 11px; color: #cfe3ff; }
+             border-left: 3px solid #3d5a80; font-size: var(--text-compact); color: #cfe3ff; }
   .drvhead.d-motor { border-left-color: #4f9a62; }
   .drvhead.d-authored { border-left-color: #4f78a8; }
-  .drvhead .drvhelp { color: #8a93a3; font-size: 10px; flex: 1; }
-  .drvhead button { font-size: 10px; padding: 0 6px; }
+  .drvhead .drvhelp { color: #8a93a3; font-size: var(--text-tiny); flex: 1; }
+  .drvhead button { font-size: var(--text-tiny); padding: 0 6px; }
   button { background: #3a3f48; color: #ddd; border: 1px solid #555;
            border-radius: 4px; padding: 4px 10px; cursor: pointer; }
   button:hover { background: #474d58; }
   button.btn-ico { display: inline-flex; align-items: center; gap: 4px; }
   button.btn-ico .ico { font-size: .9em; line-height: 1; }
-  #langbar button.active { background: #3d6fb4; border-color: #7db8ff;
+  #langbar button.active, #textsize.active { background: #3d6fb4; border-color: #7db8ff;
                            color: #fff; }
-  #hint { color: #666; font-size: 11px; margin: 8px 0; }
+  #hint { color: #666; font-size: var(--text-compact); margin: 8px 0; }
   #log { height: 150px; overflow-y: auto; background: #15171a;
          border: 1px solid #333; border-radius: 4px; padding: 6px;
-         font: 11px/1.5 ui-monospace, Consolas, monospace; flex-shrink: 0; }
+         font: var(--text-compact)/1.5 ui-monospace, Consolas, monospace; flex-shrink: 0; }
   #log .t   { color: #5a6472; margin-right: 6px; }
   #log .ok  { color: #79c98b; }
   #log .err { color: #ff8484; }
@@ -344,7 +411,7 @@
   #log .wrn { color: #e8c468; }
   #hovertip { position: absolute; display: none; pointer-events: none;
               background: rgba(20,22,26,.85); color: #fff; padding: 2px 8px;
-              border-radius: 4px; font-size: 11px; z-index: 6;
+              border-radius: 4px; font-size: var(--text-compact); z-index: 6;
               white-space: nowrap; }
   #hovertip .key { background: #444; border: 1px solid #666;
                    border-radius: 3px; padding: 0 4px; font-family: monospace; }
@@ -360,7 +427,7 @@
              background: #1c2228ee; border: 1px solid #456;
              border-radius: 8px; padding: 14px 18px; text-align: center;
              pointer-events: none; }
-  #loadbar .lb-text { font-size: 13px; color: #fff; margin-bottom: 8px;
+  #loadbar .lb-text { font-size: var(--text-base); color: #fff; margin-bottom: 8px;
                       overflow: hidden; text-overflow: ellipsis;
                       white-space: nowrap; }
   #loadbar .lb-track { height: 8px; background: #15171a; border-radius: 4px;
@@ -375,31 +442,31 @@
   /* the current-item line (mesh / part / joint name, or the extract heartbeat):
      wrap onto up to 2 lines and only then ellipsize, so its tail -- usually the
      identifying part -- stays readable instead of being cut off */
-  #loadbar .lb-sub { font-size: 11px; color: #8a93a3; margin-top: 6px;
+  #loadbar .lb-sub { font-size: var(--text-compact); color: #8a93a3; margin-top: 6px;
                      overflow: hidden; overflow-wrap: anywhere;
                      display: -webkit-box; -webkit-box-orient: vertical;
                      -webkit-line-clamp: 2; line-clamp: 2; }
   /* unified progress: per-stage checklist + live log tail (issue #21) */
   #loadbar .lb-stages { display: none; margin-top: 10px; text-align: left; }
-  #loadbar .lb-stages .lb-stage { font-size: 11px; color: #8a93a3;
+  #loadbar .lb-stages .lb-stage { font-size: var(--text-compact); color: #8a93a3;
                      line-height: 1.65; white-space: nowrap; overflow: hidden;
                      text-overflow: ellipsis; }
   #loadbar .lb-stages .lb-stage.done { color: #6ac26a; }
   #loadbar .lb-stages .lb-stage.active { color: #fff; }
   #loadbar .lb-stages .lb-ico { display: inline-block; width: 15px; }
-  /* font-size 10px * line-height 1.5 = 15px per line; keep max-height an exact
+  /* line-height 1.5, so 6 lines are 9 font sizes; keep max-height an exact
      multiple (6 lines) so the tail is clipped ON a line boundary -- never with a
      line sliced in half above the stop button */
   #loadbar .lb-log { display: none; margin-top: 9px; text-align: left;
                      font-family: ui-monospace, Menlo, Consolas, monospace;
-                     font-size: 10px; color: #6f7885; line-height: 1.5;
-                     max-height: 90px; overflow: hidden; }
+                     font-size: var(--text-tiny); color: #6f7885; line-height: 1.5;
+                     max-height: calc(9 * var(--text-tiny)); overflow: hidden; }
   #loadbar .lb-log div { overflow: hidden; overflow-wrap: anywhere;
                      display: -webkit-box; -webkit-box-orient: vertical;
                      -webkit-line-clamp: 2; line-clamp: 2; }
   /* shared cancel control for cancellable jobs (extract / collision preview) */
   #loadbar #lbstop { display: none; margin-top: 11px; pointer-events: auto;
-                     padding: 2px 12px; font-size: 11px; background: #3a1414;
+                     padding: 2px 12px; font-size: var(--text-compact); background: #3a1414;
                      color: #ffb3b3; border: 1px solid #a33; border-radius: 3px;
                      cursor: pointer; }
   #loadbar #lbstop:disabled { opacity: .5; cursor: default; }
@@ -408,8 +475,8 @@
              top: calc(var(--views-bottom, 36px) + 8px);
              display: none; width: 212px; background: #1b2128f2;
              border: 1px solid #3a5168; border-radius: 8px; padding: 9px 10px;
-             color: #dde; font-size: 11px; box-shadow: 0 4px 18px #0008; }
-  #ecpanel .ec-hd { font-size: 13px; color: #9fd0ff; margin-bottom: 3px; }
+             color: #dde; font-size: var(--text-compact); box-shadow: 0 4px 18px #0008; }
+  #ecpanel .ec-hd { font-size: var(--text-base); color: #9fd0ff; margin-bottom: 3px; }
   #ecpanel .ec-parent { color: #9aa7b3; margin-bottom: 6px;
                         overflow: hidden; text-overflow: ellipsis;
                         white-space: nowrap; }
@@ -446,7 +513,7 @@
     background: rgba(20, 23, 28, .82); color: #fff;
     border: 1px solid rgba(255, 255, 255, .25);
     border-bottom-width: 3px; border-radius: 7px;
-    padding: 5px 11px; font: 600 15px/1 system-ui, sans-serif;
+    padding: 5px 11px; font: 600 var(--text-heading)/1 var(--editor-font);
     box-shadow: 0 2px 8px rgba(0, 0, 0, .35);
     animation: keycap-in .08s ease-out;
     transition: opacity .25s ease; white-space: nowrap; }
@@ -456,7 +523,7 @@
   #keyoverlay .keycap.op { background: rgba(28, 66, 48, .86);
                            border-color: rgba(120, 230, 170, .35); }
   #keyoverlay .keycap.fading { opacity: 0; }
-  #keyoverlay .keycap .mult { font-size: 12px; color: #9fd0ff;
+  #keyoverlay .keycap .mult { font-size: var(--text-label); color: #9fd0ff;
                               font-weight: 700; }
   @keyframes keycap-in {
     from { transform: translateY(6px) scale(.92); opacity: 0; }
@@ -481,11 +548,11 @@
   #linkinfo .cl-row { display: flex; flex-wrap: wrap; align-items: center;
                       gap: 3px; margin: 2px 0; color: #9aa7b3; }
   #linkinfo .cl-in { background: #15171a; color: #ddd; border: 1px solid #444;
-                     border-radius: 3px; font-size: 11px; padding: 1px 3px; }
+                     border-radius: 3px; font-size: var(--text-compact); padding: 1px 3px; }
   #linkinfo input.cl-in[type=number] { width: 60px; }
   #linkinfo input.cl-name, #linkinfo input.cl-file { width: 150px; }
   #linkinfo .cl-btn { background: #232c34; color: #cdd6df; border: 1px solid #3a4750;
-                      border-radius: 3px; padding: 1px 6px; font-size: 11px;
+                      border-radius: 3px; padding: 1px 6px; font-size: var(--text-compact);
                       cursor: pointer; }
   #linkinfo .cl-btn:hover { background: #2d4a55; }
   #linkinfo .cl-btn.on { background: #2d6acc; color: #fff; border-color: #2d6acc; }
@@ -496,6 +563,6 @@
   #linkinfo .cl-pick { flex: 1; cursor: pointer; color: #ffcf8a; overflow: hidden;
                        text-overflow: ellipsis; white-space: nowrap; }
   #linkinfo .cl-item.on .cl-pick { color: #7fe0ff; }
-  #linkinfo .cl-note { color: #7f8a96; font-size: 10.5px; }
+  #linkinfo .cl-note { color: #7f8a96; font-size: calc(var(--text-tiny) + .5px); }
   #linkinfo .cl-edit, #linkinfo .cl-fit { border: 1px solid #2f3b46; border-radius: 4px;
                                           padding: 3px 4px; margin: 4px 0; }

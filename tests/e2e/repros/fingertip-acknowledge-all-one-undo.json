@@ -1,0 +1,87 @@
+{
+ "example": "fingertip",
+ "seed": 34701,
+ "oracle": "undo",
+ "key": "undo-bytes:/api/set_mass_reviewed",
+ "detail": "undo after click button{✓ acknowledge all flagge}#0  \"✓ acknowledge all flagged\" does not restore joints.yaml",
+ "original_length": 37,
+ "reproducible": true,
+ "steps": [
+  "type input#r_x#0 = \"\" +Enter",
+  "click button#masslistbtn#0  \"edit per-link mass / density; flags defa\"",
+  "click button{✓ acknowledge all flagge}#0  \"✓ acknowledge all flagged\""
+ ],
+ "actions": [
+  {
+   "kind": "type",
+   "loc": {
+    "ctx": {
+     "type": "doc",
+     "name": null
+    },
+    "sig": "input#r_x",
+    "nth": 0
+   },
+   "label": "",
+   "container": "doc",
+   "group": null,
+   "overlay": null,
+   "verify": {
+    "undoRedo": true,
+    "persist": true
+   },
+   "value": "",
+   "commit": "Enter",
+   "dialog": {
+    "prompt": "fzv_16",
+    "confirm": true
+   }
+  },
+  {
+   "kind": "click",
+   "loc": {
+    "ctx": {
+     "type": "doc",
+     "name": null
+    },
+    "sig": "button#masslistbtn",
+    "nth": 0
+   },
+   "label": "edit per-link mass / density; flags defa",
+   "container": "doc",
+   "group": null,
+   "overlay": null,
+   "verify": {
+    "undoRedo": false,
+    "persist": false
+   },
+   "dialog": {
+    "prompt": "fzv_71",
+    "confirm": true
+   }
+  },
+  {
+   "kind": "click",
+   "loc": {
+    "ctx": {
+     "type": "doc",
+     "name": null
+    },
+    "sig": "button{✓ acknowledge all flagge}",
+    "nth": 0
+   },
+   "label": "✓ acknowledge all flagged",
+   "container": "overlay",
+   "group": "div.card#0",
+   "overlay": "masslist",
+   "verify": {
+    "undoRedo": true,
+    "persist": true
+   },
+   "dialog": {
+    "prompt": "fzv_93",
+    "confirm": true
+   }
+  }
+ ]
+}
