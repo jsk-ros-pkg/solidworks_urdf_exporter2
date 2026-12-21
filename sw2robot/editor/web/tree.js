@@ -12,7 +12,9 @@ import { applyTypeChanges } from './joint-type.js';
 import { selectLink } from './link-info.js';
 import { hiddenLinks, toggleLinkVisible } from './link-look.js';
 import { applyLinkEdit, postArgs } from './mass-editor.js';
-import { _jointLimits, _jointUnit, typeOptionsHtml } from './selection.js';
+import {
+  _jointLimits, _jointUnit, labelTypeOptions, typeLabel, typeOptionsHtml, typeShortLabel,
+} from './selection.js';
 import { packageState, selectionState, treeState } from './state.js';
 import { htmlEsc, variantQuery } from './subassembly-choices.js';
 import { openSubassemblyPreview } from './subassembly-preview.js';
@@ -32,6 +34,7 @@ export function syncTreeModeControls() {
     treeMode.disabled = treeState.robotViewMode === 'collapsed_preview'
       || !subassemblyModeAvailable;
   }
+  labelTypeOptions(document.getElementById('bulktype'));
   for (const id of ['selall', 'bulktype', 'bulkset', 'bulkdel']) {
     const el = document.getElementById(id);
     if (el) { el.disabled = readonly; }
@@ -350,8 +353,10 @@ export function buildJointRows(robot) {
       // a mass-only link reads as 'mass_only' (its joint is fixed underneath);
       // picking any real type clears the flag, picking mass_only sets it
       `<select class="jtypesel t-${packageState.massOnlyLinks.has(child)
-        ? 'mass_only' : j.jointType}">` +
-      typeOptionsHtml(packageState.massOnlyLinks.has(child) ? 'mass_only' : j.jointType) +
+        ? 'mass_only' : j.jointType}" title="${escAttr(typeLabel(
+        packageState.massOnlyLinks.has(child) ? 'mass_only' : j.jointType))}">` +
+      typeOptionsHtml(packageState.massOnlyLinks.has(child) ? 'mass_only' : j.jointType,
+                      typeShortLabel) +
       `</select>` +
       `<span class="jval">${isMov ? fmtDisp(Number(j.angle)) : ''}</span>` +
       // export this link's shape + weight?  Unchecked = a CAD-only part
@@ -405,6 +410,7 @@ export function buildJointRows(robot) {
     rec.typeSel.addEventListener('change', () => {
       const t = rec.typeSel.value;
       rec.typeSel.className = 'jtypesel t-' + t;
+      rec.typeSel.title = typeLabel(t);
       if (t !== rec.origType) {           // apply instantly -- no Apply button
         applyTypeChanges([{ name: rec.joint.name, parent: rec.parent,
                             child: rec.child, type: t }]);

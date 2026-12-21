@@ -139,7 +139,7 @@ export function parentChoicesHtml(parentChoices, nm) {
         `${selected} (${t('subasm.parentUnavailable')})`, true, true)]
       : [];
     const opts = [`<option value=""${selected ? '' : ' selected'}>` +
-      `${t('subasm.parentAuto')}</option>`].concat(stale, parents.map(p =>
+      `${tKeyword('subasm.parentAuto', 'auto')}</option>`].concat(stale, parents.map(p =>
       optionHtml(p.link, shortName(nm, p.link), p.link, selected === p.link)))
       .join('');
     const joints = (c.parents || []).map(p => {
@@ -396,7 +396,7 @@ export function driverJointChoicesHtml(driverChoices, nm) {
     const edge = c.edge || '';
     const edgeLabel = c.parent && c.child
       ? edgeHtml(nm, c.parent, c.child) : nameHtml(nm, edge);
-    const autoLabel = t('subasm.driverJointAuto');
+    const autoLabel = tKeyword('subasm.driverJointAuto', 'auto');
     const opts = [optionHtml('',
       auto ? `${autoLabel}: ${shortName(nm, auto)}` : autoLabel,
       auto ? `${autoLabel}: ${auto}` : autoLabel, !selected)]

@@ -112,6 +112,11 @@
   label[for="langbar"] { font-size: var(--text-compact); color: #aaa; }
   #bulk select { background: #15171a; color: #ddd; border: 1px solid #444;
                  border-radius: 3px; padding: 2px; }
+  /* a translated type ("連續關節 (continuous)") makes this menu wide: outside
+     English it shrinks from its longest choice down to the room its line has
+     left, keeping the default choice whole, so Delete stays on its line */
+  html:not([lang="en"]) #bulktype {
+    flex: 1 1 0; min-width: 7.5em; max-width: max-content; }
   #rootbox .rot { font-size: var(--text-compact); padding: 2px 6px; }
   #rootbox .rnum { width: 44px; background: #15171a; color: #ddd;
                    border: 1px solid #444; border-radius: 3px;

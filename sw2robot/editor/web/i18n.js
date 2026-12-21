@@ -147,7 +147,7 @@
     'subasm.collapsedTag': { en: 'collapsed', ja: '畳み込み' },
     'subasm.parentChoicesTitle': { en: 'Attach parent choices',
                                    ja: '接続先parent候補' },
-    'subasm.parentAuto': { en: 'auto', ja: 'auto' },
+    'subasm.parentAuto': { en: 'auto', ja: '自動' },
     'subasm.parentUnavailable': {
       en: 'saved choice is unavailable', ja: '保存済みの選択を利用できません' },
     'subasm.parentSetOk': { en: a => `${a.name}: attach parent ${a.parent} ✓`,
@@ -186,7 +186,7 @@
     'subasm.driverJointChoicesHelp': {
       en: 'Choose the expanded joint that becomes the joint into each variant link. When a link is only screwed on, the movable joint inside the parent that drives the mount is used, and the parts it moves join the link.',
       ja: '各variant linkへのjointになる全展開側のjointを選びます。固定で取り付けられているだけの場合は、親の中で取り付け部を動かす可動jointが使われ、それが動かす部品はlink側に入ります。' },
-    'subasm.driverJointAuto': { en: 'auto', ja: 'auto' },
+    'subasm.driverJointAuto': { en: 'auto', ja: '自動' },
     'subasm.driverJointAmbiguous': {
       en: 'Ambiguous: choose a boundary joint',
       ja: '候補が曖昧です: 境界jointを選択してください' },
@@ -234,7 +234,7 @@
     'subasm.typeUpper': { en: 'upper', ja: 'upper' },
     'subasm.cycleBreakChoicesTitle': { en: 'Cycle break joints',
                                        ja: 'cycle解消joint' },
-    'subasm.cycleBreakAuto': { en: 'auto', ja: 'auto' },
+    'subasm.cycleBreakAuto': { en: 'auto', ja: '自動' },
     'subasm.details': { en: 'details', ja: '詳細' },
     'subasm.cycleBreakStale': {
       en: 'saved drop is not on an active cycle; reset to auto if no longer needed',
@@ -248,9 +248,9 @@
     'subasm.backSubasm': { en: '← sub-assemblies', ja: '← サブアセンブリ' },
     'subasm.stateExpanded': { en: 'expanded', ja: '展開' },
     'subasm.stateKept': { en: 'kept as one link', ja: '1リンク保持' },
-    'subasm.overrideAuto': { en: 'auto', ja: 'auto' },
-    'subasm.overrideExpand': { en: 'expand', ja: 'expand' },
-    'subasm.overrideNoExpand': { en: 'no_expand', ja: 'no_expand' },
+    'subasm.overrideAuto': { en: 'auto', ja: '自動' },
+    'subasm.overrideExpand': { en: 'expand', ja: '展開' },
+    'subasm.overrideNoExpand': { en: 'no_expand', ja: '展開しない' },
     'jointDof.rx': { en: 'rx (rad)', ja: 'rx (rad)' },
     'jointDof.ry': { en: 'ry (rad)', ja: 'ry (rad)' },
     'jointDof.rz': { en: 'rz (rad)', ja: 'rz (rad)' },
@@ -932,6 +932,9 @@
     'ui.btContinuous': { en: 'continuous', ja: '連続回転' },
     'ui.btPrismatic': { en: 'prismatic', ja: '直動' },
     'ui.btMassOnly': { en: 'mass-only', ja: '質量のみ' },
+    // the type menus (bulk editor, joint menu) name the two types that have no button
+    'ui.btPlanar': { en: 'planar', ja: '平面' },
+    'ui.btFloating': { en: 'floating', ja: '浮動' },
     'ui.playmode': { en: '▶ play', ja: '▶ 動かす' },
     'ui.mimicapply': { en: 'Apply (Enter)', ja: '適用 (Enter)' },
     'ui.fsbrowse': { en: '🗄 Open…', ja: '🗄 開く…' },
@@ -1279,6 +1282,14 @@
     return typeof v === 'function' ? v(args ?? {}) : v;
   }
   window.t = t;
+
+  // a menu choice whose value is an English keyword (joint type, sub-assembly
+  // mode, auto): English shows the keyword alone, every other language the
+  // translation with the keyword in brackets, e.g. "自動 (auto)"
+  function tKeyword(key, keyword) {
+    return window.__lang === 'en' ? keyword : `${t(key)} (${keyword})`;
+  }
+  window.tKeyword = tKeyword;
 
   function applyStaticI18n(root) {
     const r = root || document;
