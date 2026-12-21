@@ -467,7 +467,7 @@ export function fillLinkInfo(name) {
 }
 
 // The side-list row of the selected link wears `selected` until the selection
-// changes (#73).  The rows are the tree's; only the class is ours.
+// changes (#592).  The rows are the tree's; only the class is ours.
 function markSelectedRow(linkName) {
   for (const r of rows.values()) {
     r.row.classList.toggle('selected', !!linkName && r.child === linkName);

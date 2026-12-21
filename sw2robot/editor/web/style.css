@@ -119,7 +119,7 @@
   .joint { margin-bottom: 4px; padding: 2px 4px; border-radius: 4px; }
   .joint .caret { width: 13px; flex-shrink: 0; display: inline-block;
                   color: #8a93a3; user-select: none; text-align: center; }
-  /* the selected link's row (#73): a bar and a tint, kept until the
+  /* the selected link's row (#592): a bar and a tint, kept until the
      selection changes */
   .joint.selected { background: #17384a;
                     box-shadow: inset 3px 0 0 #2fb8ff; }

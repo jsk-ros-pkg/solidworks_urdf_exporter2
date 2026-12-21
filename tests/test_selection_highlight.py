@@ -1,4 +1,4 @@
-"""The selected link is visibly marked in the web editor (#73).
+"""The selected link is visibly marked in the web editor (#592).
 
 The bundled fingertip example is built, served by
 ``sw2robot.editor.webserver`` and opened in headless Chromium (software
@@ -65,6 +65,19 @@ _CLICK_ROW_JS = r"""
                    ? (rs.indexOf(r) >= 0 ? rs.indexOf(r) : 'other') : null)
     .filter(v => v !== null);
 })(%d)
+"""
+
+# the side list rebuilt (a fold, an edit) while a link stays selected
+_REBUILD_JS = r"""
+(async () => {
+  const { buildJointRows } = await import('/tree.js');
+  const { viewer } = await import('/dom.js');
+  buildJointRows(viewer.robot);
+  const rs = [...document.querySelectorAll('.joint')]
+    .filter(r => r.querySelector('.jname') && !r.classList.contains('root'));
+  return rs.map((r, i) => r.classList.contains('selected') ? i : null)
+    .filter(v => v !== null);
+})()
 """
 
 _MARKED_JS = r"""
@@ -233,6 +246,7 @@ async def _session(base, browser, out_dir=None):
             out["rows"] = names
             out["after_first"] = await cdp.eval(_CLICK_ROW_JS % 0)
             out["after_second"] = await cdp.eval(_CLICK_ROW_JS % 1)
+            out["after_rebuild"] = await cdp.eval(_REBUILD_JS)
             await cdp.eval("(async () => (await import('/link-info.js'))"
                            ".selectLink(null))()")
             out["after_deselect"] = await cdp.eval(_MARKED_JS)
@@ -328,6 +342,7 @@ def seen(tmp_path_factory):
 def test_the_selected_row_is_marked(seen):
     assert seen["after_first"] == [0], seen
     assert seen["after_second"] == [1], seen
+    assert seen["after_rebuild"] == [1], seen
     assert seen["after_deselect"] == 0, seen
 
 

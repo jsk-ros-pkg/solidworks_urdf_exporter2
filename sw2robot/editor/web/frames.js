@@ -214,7 +214,7 @@ const TINT_FLAT = { sel: 0x55d6ff, hov: 0xffc94d, col: 0xff3030,
 
 // A glow ADDED to the part's colour is lost on a light part (white is already
 // at full brightness) and on one whose colour is close to the glow's hue: a
-// selected white or light grey part looked like its neighbours (#73).  So the
+// selected white or light grey part looked like its neighbours (#592).  So the
 // selection pulls the part's own colour most of the way to a highlight colour,
 // which changes how a light part is shaded too, and takes magenta instead of
 // cyan when the part is already cyan-ish.  The shading stays the part's own.
