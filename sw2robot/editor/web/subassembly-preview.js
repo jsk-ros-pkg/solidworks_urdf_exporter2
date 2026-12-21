@@ -22,7 +22,7 @@ function cycleBreakChoicesHtml(cycleChoices, nm) {
     const stale = !!c.stale;
     const seen = new Set();
     const opts = [`<option value=""${selected ? '' : ' selected'}>` +
-      `${t('subasm.cycleBreakAuto')}</option>`].concat((c.candidates || [])
+      `${tKeyword('subasm.cycleBreakAuto', 'auto')}</option>`].concat((c.candidates || [])
       .filter(j => {
         const source = j.source_joint || j.joint || '';
         if (!source || seen.has(source)) { return false; }
@@ -182,9 +182,9 @@ function pathBase(p) {
 }
 
 function subasmOverrideLabel(v) {
-  if (v === 'expand') { return t('subasm.overrideExpand'); }
-  if (v === 'no_expand') { return t('subasm.overrideNoExpand'); }
-  return t('subasm.overrideAuto');
+  if (v === 'expand') { return tKeyword('subasm.overrideExpand', 'expand'); }
+  if (v === 'no_expand') { return tKeyword('subasm.overrideNoExpand', 'no_expand'); }
+  return tKeyword('subasm.overrideAuto', 'auto');
 }
 
 async function setSubassemblyMode(name, mode, ov) {
@@ -215,6 +215,9 @@ export async function openSubassemblyList(ov) {
   document.getElementById('masslist')?.remove();
   if (!ov) { document.getElementById('renamelist')?.remove(); }
   const owned = ov || document.createElement('div');
+  // a card closed before the answer arrives (a language switch or undo
+  // refreshes the open one) stays closed
+  const wasOpen = owned.isConnected;
   owned.id = 'renamelist';
   dockPanelBelowViews(owned);
   try {
@@ -222,6 +225,7 @@ export async function openSubassemblyList(ov) {
     const r = await resp.json();
     if (!resp.ok || r.error) { throw new Error(r.error ?? resp.status); }
     if (r.variant) { treeState.variant = r.variant; }
+    if (wasOpen && !owned.isConnected) { return true; }
     const card = document.createElement('div');
     card.className = 'card subasm-card';
     card.dataset.subasmView = 'list';
@@ -313,6 +317,7 @@ export async function openSubassemblyPreview(ov, preparedPayload = null) {
   if (!ov) { document.getElementById('masslist')?.remove(); }
   const owned = ov || document.getElementById('renamelist') ||
     document.createElement('div');
+  const wasOpen = owned.isConnected;    // see openSubassemblyList
   owned.id = 'renamelist';
   dockPanelBelowViews(owned);
   try {
@@ -323,6 +328,7 @@ export async function openSubassemblyPreview(ov, preparedPayload = null) {
       if (!resp.ok || r.error) { throw new Error(r.error ?? resp.status); }
     }
     if (r.variant) { treeState.variant = r.variant; }
+    if (wasOpen && !owned.isConnected) { return; }
     const card = document.createElement('div');
     card.className = 'card subasm-card';
     card.dataset.subasmView = 'preview';

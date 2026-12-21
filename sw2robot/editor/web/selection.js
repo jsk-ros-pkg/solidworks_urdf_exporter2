@@ -102,10 +102,26 @@ const JTYPES = ['revolute', 'continuous', 'prismatic', 'planar', 'floating', 'fi
 // the type dropdowns also offer "mass-only": a fixed joint whose child link
 // keeps its weight but drops its geometry (value 'mass_only', shown 'mass-only')
 const JTYPES_SEL = [...JTYPES, 'mass_only'];
-const typeLabel = t => (t === 'mass_only' ? 'mass-only' : t);
-export function typeOptionsHtml(cur) { return JTYPES_SEL.map(t =>
-  `<option value="${t}" ${t === cur ? 'selected' : ''}>${typeLabel(t)}</option>`)
+// one name per type, shared by the bulk editor and the joint menus: the
+// catalog's type-button names, the English keyword in brackets
+const TYPE_KEYS = {
+  fixed: 'ui.btFixed', revolute: 'ui.btRevolute', continuous: 'ui.btContinuous',
+  prismatic: 'ui.btPrismatic', planar: 'ui.btPlanar', floating: 'ui.btFloating',
+  mass_only: 'ui.btMassOnly',
+};
+const typeKeyword = ty => (ty === 'mass_only' ? 'mass-only' : ty);
+export const typeLabel = ty => tKeyword(TYPE_KEYS[ty], typeKeyword(ty));
+// the narrow joint tree rows show the name alone (English: the keyword) and
+// keep typeLabel in the menu's title
+export const typeShortLabel = ty =>
+  (window.__lang === 'en' ? typeKeyword(ty) : t(TYPE_KEYS[ty]));
+export function typeOptionsHtml(cur, label = typeLabel) { return JTYPES_SEL.map(ty =>
+  `<option value="${ty}" ${ty === cur ? 'selected' : ''}>${label(ty)}</option>`)
   .join(''); }
+// the static bulk-type menu: relabel in place, so the picked value stays
+export function labelTypeOptions(sel) {
+  sel?.querySelectorAll('option').forEach(o => { o.textContent = typeLabel(o.value); });
+}
 
 export function _jointUnit(jtype) {
   const pris = jtype === 'prismatic';
