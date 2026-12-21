@@ -1631,8 +1631,8 @@ def _default_mass_links(pkg_dir, urdf_rel):
         config_link_index(pkg_dir, urdf_rel, gs.components), cfg,
         ("densities", "masses", "mass_reviewed"))
 
-    def _resolved(c):
-        if c.link_name in settled:
+    def _resolved(c, link):
+        if link in settled:
             return True
         if getattr(c, "mass_inherited_from", None):
             return True
@@ -1665,13 +1665,29 @@ def _default_mass_links(pkg_dir, urdf_rel):
     massless = config_link_keys(
         index, {"links": _links_without_inertial(pkg_dir, urdf_rel)}, ("links",))
 
+    # a sub-assembly the build expanded is no URDF link: its parts are, so
+    # they are judged (and resolved by their own keys) one by one
+    urdf_links = set(_urdf_link_names(pkg_dir, urdf_rel))
+
+    def _expanded(node):
+        return (node.is_subassembly and node.link_name not in urdf_links
+                and any(ch.link_name in urdf_links for ch in node.children))
+
     flagged = set()
-    for node in InstanceTree(gs).roots:
-        c = node.record
-        if c.link_name in massless or _resolved(c):
-            continue
+
+    def _visit(node, link):
+        if _expanded(node):
+            for ch in node.children:
+                if ch.link_name is not None:
+                    _visit(ch, ch.link_name)
+            return
+        if link in massless or _resolved(node.record, link):
+            return
         if _default_mass(node):
-            flagged.add(c.link_name)
+            flagged.add(link)
+
+    for node in InstanceTree(gs).roots:
+        _visit(node, node.record.link_name)
     return flagged
 
 
