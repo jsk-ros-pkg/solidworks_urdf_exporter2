@@ -285,6 +285,27 @@ def test_probe_least_squares_failure_says_so_and_locks(monkeypatch, capsys):
     assert len(_locked(model)) == 1
 
 
+def test_probe_outlasts_an_update_that_throws_the_parts_off(monkeypatch,
+                                                            capsys):
+    # Near a pose where the mates' Jacobian loses rank, the least-squares
+    # update far from the mates can come out much too large, and on some
+    # machines only: here every such update is a hundred times too large.
+    # The four-bar must still keep every hinge, as it does without this.
+    lstsq = np.linalg.lstsq
+    probe_columns = 6 * 4                   # the four-bar's four parts
+
+    def wild(a, b, rcond=None):
+        x, *rest = lstsq(a, b, rcond=rcond)
+        if np.shape(a)[1] == probe_columns and np.max(np.abs(b)) > 1e-6:
+            x = 100.0 * x
+        return (x, *rest)
+    monkeypatch.setattr(np.linalg, "lstsq", wild)
+    model = build_model(four_bar(0))
+    assert "cannot tell whether" not in capsys.readouterr().out
+    assert set(_types(model).values()) == {"revolute"}
+    assert not _locked(model)
+
+
 def test_probe_predicted_over_its_cost_bound_solves_nothing(monkeypatch,
                                                             capsys):
     # the four-bar's own Jacobian, read from a build that runs the probe
