@@ -262,10 +262,10 @@
   <div id="panel">
     <div style="display:flex;gap:4px;justify-content:flex-end;
          align-items:center;margin-bottom:2px">
-      <div id="langbar" style="display:flex;gap:4px"
-           data-i18n-title="lang.title" title="display language">
-        <!-- one button per language, made by i18n.js from its LANGS list -->
-      </div>
+      <label for="langbar" data-i18n="lang.label">Language</label>
+      <!-- one option per language, made by i18n.js from its LANGS list -->
+      <select id="langbar" data-i18n-title="lang.title"
+              title="display language"></select>
       <!-- larger text on/off (text-size.js; the sizes live in style.css) -->
       <button id="textsize" data-i18n-title="t.textSize" title="larger text"
               aria-pressed="false"

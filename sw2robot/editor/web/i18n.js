@@ -44,6 +44,7 @@
     'common.rebuilding': { en: a => `${a.what} + rebuilding …`, ja: a => `${a.what} ・再ビルド中 …` },
     // language toggle
     'lang.title': { en: 'display language', ja: '表示言語' },
+    'lang.label': { en: 'Language', ja: '言語' },
     't.textSize': { en: 'larger text (click again for the default size)',
                     ja: '文字を大きく（もう一度押すと標準サイズ）' },
     // status line
@@ -1240,7 +1241,7 @@
   // language lacks falls back to English; tests/test_i18n_catalog.py keeps
   // each file complete.  `match` picks the language from the browser's.
   const LANGS = [
-    { code: 'en', label: 'EN', match: /^en\b/i },
+    { code: 'en', label: 'English', match: /^en\b/i },
     { code: 'ja', label: '日本語', match: /^ja\b/i },
     { code: 'zh-TW', label: '繁體中文', match: /^zh-(TW|HK|MO|Hant)\b/i },
     { code: 'zh-CN', label: '简体中文', match: /^zh\b/i },
@@ -1293,14 +1294,14 @@
   }
   window.applyStaticI18n = applyStaticI18n;
 
-  // one button per language; boot.js marks the active one, diagnostics.js
-  // wires the clicks
+  // one option per language, each named in its own language; boot.js selects
+  // the current one, diagnostics.js wires the change
   document.getElementById('langbar')?.replaceChildren(...LANGS.map(l => {
-    const b = document.createElement('button');
-    b.dataset.lang = l.code;
-    b.textContent = l.label;
-    b.style.cssText = 'font-size:var(--text-compact);padding:1px 7px';
-    return b;
+    const o = document.createElement('option');
+    o.value = l.code;
+    o.lang = l.code;
+    o.textContent = l.label;
+    return o;
   }));
 
   function setLang(lang) {
@@ -1308,8 +1309,8 @@
     window.__lang = lang;
     localStorage.setItem('sw2robot.lang', lang);
     document.documentElement.lang = lang;
-    document.querySelectorAll('#langbar button').forEach(b =>
-      b.classList.toggle('active', b.dataset.lang === lang));
+    const bar = document.getElementById('langbar');
+    if (bar) { bar.value = lang; }
     applyStaticI18n();
     window.onLangChange?.();        // module re-renders its dynamic bits
   }
