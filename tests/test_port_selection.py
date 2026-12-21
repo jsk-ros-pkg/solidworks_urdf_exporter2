@@ -46,7 +46,7 @@ def test_explicit_port_in_use_refuses_to_serve():
     assert proc.returncode != 0, f"served anyway on a taken port:\n{out}"
     assert f"port {port} is already in use" in out, out
     # and it must not claim to be serving somewhere else
-    assert "open http://localhost:" not in out, out
+    assert "open http://" not in out, out
 
 
 def _bind_on_busy(**kw):

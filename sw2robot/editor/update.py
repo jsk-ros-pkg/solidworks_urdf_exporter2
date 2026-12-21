@@ -335,7 +335,7 @@ def _swap_app_and_relaunch(new_zip, bundle):
         os.rename(old, bundle)          # roll back so the app still launches
         raise
     shutil.rmtree(workdir, ignore_errors=True)
-    _popen_detached(["open", "-n", bundle])
+    _popen_detached(["open", "-n", bundle, "--args", *_relaunch_argv(bundle)[1:]])
 
 
 def _set(**kw):

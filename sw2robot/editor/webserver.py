@@ -1,6 +1,6 @@
 """Serve sw2robot.exporter module packages to the urdf-loaders web viewer.
 
-    uv run python -m sw2robot.editor.webserver [package_dir] [--root output] [--port N]
+    uv run python -m sw2robot.editor.webserver [package_dir] [--root output] [--host IPv4] [--port N]
 
 Prototype of the sw2robot.editor web View: a static gkjohnson/urdf-loaders page
 (``sw2robot/editor/web/``) + this tiny stdlib server.
@@ -18,14 +18,16 @@ Routes
                           names now: {"package", "versions": {path: v|None}}
 
 Single-user LOCAL tool by design: /api/open accepts arbitrary local paths on
-purpose (that's the file picker), so never expose this server beyond
-localhost.  No third-party server deps; mesh conversion reuses trimesh which
+purpose (that's the file picker), so it listens on this computer only unless
+``--host`` (or ``SW2ROBOT_HOST``) says otherwise; do that on a trusted network
+only.  No third-party server deps; mesh conversion reuses trimesh which
 sw2robot.exporter already requires.
 """
 import argparse
 import errno
 import http.server
 import importlib
+import ipaddress
 import json
 import logging
 import os
@@ -222,6 +224,15 @@ from .server.yamldoc import (  # noqa: F401
 
 logger = logging.getLogger(__name__)
 
+#: Listen on this computer only.
+DEFAULT_HOST = "127.0.0.1"
+#: Listen on every network this computer is on.
+ANY_HOST = "0.0.0.0"
+#: The listen addresses ``localhost`` leads to.
+LOCALHOST_HOSTS = (DEFAULT_HOST, ANY_HOST)
+#: Environment variable with the default of ``--host``, for an editor that is
+#: started by a double click.
+HOST_ENV = "SW2ROBOT_HOST"
 DEFAULT_PORT = 8090
 
 
@@ -1246,11 +1257,12 @@ class _EditorServer(socketserver.ThreadingTCPServer):
     this avoids.
 
     A port is NOT free when another program listens where ``localhost``
-    leads.  The wildcard bind alone does not say so everywhere: on macOS
-    (BSD rules) SO_REUSEADDR lets a wildcard socket be bound beside another
-    program's listener on 127.0.0.1, and then localhost answers from that
-    program.  So :meth:`server_bind` first asks each of
-    :data:`LOCALHOST_ADDRESSES` with a bind of its own (same options); every
+    leads.  The server's own bind does not say so everywhere: on macOS (BSD
+    rules) SO_REUSEADDR lets a wildcard socket and one on 127.0.0.1 be bound
+    beside each other, and then localhost answers from the latter.  So
+    :meth:`server_bind` first asks each of :data:`LOCALHOST_ADDRESSES` with a
+    bind of its own (same options), unless the editor was told to listen on
+    one address ``localhost`` does not lead to; every
     platform refuses the exact address and port of a live listener.  What
     remains: a program that starts listening between that question and
     ``listen()`` is not seen, and on macOS and Windows a listener on a
@@ -1261,18 +1273,20 @@ class _EditorServer(socketserver.ThreadingTCPServer):
     request_queue_size = 128
     allow_reuse_address = os.name != "nt"
     #: ``(family, host)`` pairs where ``localhost`` can lead, asked before
-    #: the wildcard bind.  The IPv6 wildcard is here because an IPv6-only
-    #: listener there takes ``::1`` and, on macOS, a bind of ``::1`` beside
-    #: it would pass.  The IPv4 wildcard is the server's own bind.
+    #: the server's own bind.  The wildcards are here because a listener
+    #: there takes ``127.0.0.1`` or ``::1`` too and, on macOS, a bind of the
+    #: specific address beside it would pass (an editor started with
+    #: ``--host 0.0.0.0``, or an older one, is such a listener).
     LOCALHOST_ADDRESSES = (
+        (socket.AF_INET, ""),
         (socket.AF_INET, "127.0.0.1"),
         (socket.AF_INET6, "::1"),
         (socket.AF_INET6, "::"),
     )
 
     def server_bind(self):
-        port = self.server_address[1]
-        if port:            # port 0 means "any free one": nothing to ask
+        host, port = self.server_address[:2]
+        if port and host in LOCALHOST_HOSTS:            # port 0 means "any free one": nothing to ask
             for family, host in self.LOCALHOST_ADDRESSES:
                 self._refuse_if_taken(family, host, port)
         super().server_bind()
@@ -1325,7 +1339,28 @@ def mesh_versions(pkg_dir, paths, resolve):
     return {"package": os.path.realpath(pkg_dir), "versions": versions}
 
 
-def _bind_free_port(handler, port, tries=20, wait_first=0.0):
+def _listen(handler, host, port):
+    """An editor server on ``host``/``port``.
+
+    Raises
+    ------
+    ValueError
+        This machine has no address ``host``, which no other port can fix.
+    OSError
+        The port is taken.
+    """
+    try:
+        return _EditorServer((host, port), handler)
+    except OSError as e:
+        if (e.errno == errno.EADDRNOTAVAIL
+                or getattr(e, "winerror", None) == 10049):  # WSAEADDRNOTAVAIL
+            raise ValueError(f"cannot listen on host {host}: this computer "
+                             f"has no such address ({e})") from e
+        raise
+
+
+def _bind_free_port(handler, port, tries=20, wait_first=0.0, *,
+                    host=DEFAULT_HOST):
     """Bind a ThreadingTCPServer on the first free port >= ``port``.
 
     A second editor instance (or a leftover one) would otherwise collide on the
@@ -1346,13 +1381,13 @@ def _bind_free_port(handler, port, tries=20, wait_first=0.0):
         deadline = time.time() + wait_first
         while time.time() < deadline:
             try:
-                return _EditorServer(("", port), handler), port
+                return _listen(handler, host, port), port
             except OSError as e:
                 last = e
                 time.sleep(0.3)
     for p in range(port, port + tries):
         try:
-            return _EditorServer(("", p), handler), p
+            return _listen(handler, host, p), p
         except OSError as e:
             last = e
     raise OSError(f"no free port in {port}..{port + tries - 1}: {last}")
@@ -1362,7 +1397,8 @@ class PortInUse(OSError):
     """An explicitly requested port was taken, so nothing was served."""
 
 
-def _bind(handler, port, explicit, reclaim_port, wait_first=None):
+def _bind(handler, port, explicit, reclaim_port, wait_first=None, *,
+          host=DEFAULT_HOST):
     """Bind the server socket.  Returns ``(httpd, bound_port)``.
 
     Drifting to the next free port is what lets a SECOND instance come up
@@ -1377,7 +1413,7 @@ def _bind(handler, port, explicit, reclaim_port, wait_first=None):
     drift -- the instance it replaces is mid-exit, hence the wait."""
     if explicit and not reclaim_port:
         try:
-            return _EditorServer(("", port), handler), port
+            return _listen(handler, host, port), port
         except OSError as e:
             raise PortInUse(
                 f"port {port} is already in use ({e}); nothing was served. "
@@ -1386,7 +1422,35 @@ def _bind(handler, port, explicit, reclaim_port, wait_first=None):
             ) from e
     if wait_first is None:
         wait_first = 8.0 if reclaim_port else 0.0
-    return _bind_free_port(handler, port, wait_first=wait_first)
+    return _bind_free_port(handler, port, wait_first=wait_first, host=host)
+
+
+def _listen_address(host):
+    """``host`` as the IPv4 address to listen on.
+
+    Parameters
+    ----------
+    host : str
+        An IPv4 address of this computer, ``localhost``, or ``0.0.0.0`` for
+        every network it is on.
+
+    Raises
+    ------
+    ValueError
+        ``host`` is none of these.
+    """
+    if host.lower() == "localhost":
+        return DEFAULT_HOST
+    try:
+        address = ipaddress.IPv4Address(host)
+    except ipaddress.AddressValueError:
+        raise ValueError(f"invalid host {host!r}: use an IPv4 address of this "
+                         f"computer, localhost, or {ANY_HOST} for every "
+                         f"network") from None
+    if address.is_multicast or host == "255.255.255.255":
+        raise ValueError(f"invalid host {host!r}: not the address of a "
+                         f"computer; use {ANY_HOST} for every network")
+    return host
 
 
 def _report_missing_vendor():
@@ -1411,14 +1475,18 @@ def _report_missing_vendor():
 
 
 def serve(package_dir=None, root_dir=None, port=None, open_browser=True,
-          reclaim_port=False, variant=None):
+          reclaim_port=False, variant=None, *, host=DEFAULT_HOST):
     """Serve the editor.  ``port=None`` means "pick one": DEFAULT_PORT, walking
     forward if it is busy.  A number means THAT port, or PortInUse.
 
     ``variant`` opens ``package_dir`` with that build variant selected; a
     name the package's joint config does not define raises ValueError
-    before anything is served."""
+    before anything is served.
+
+    ``host`` is the address listened on (see :func:`_listen_address`): only
+    this computer by default."""
     global BOUND_PORT
+    host = _listen_address(host)
     _report_missing_vendor()
     if variant:
         if not package_dir:
@@ -1472,13 +1540,20 @@ def serve(package_dir=None, root_dir=None, port=None, open_browser=True,
     else:
         print(f"[sw2robot.web] no package yet -- pick one in the browser "
               f"(root: {_Handler.root_dir})")
-    httpd, bound = _bind(_Handler, port, explicit_port, reclaim_port)
+    httpd, bound = _bind(_Handler, port, explicit_port, reclaim_port,
+                         host=host)
     if bound != port:
         print(f"[sw2robot.web] port {port} busy -> using {bound}")
     port = bound
     BOUND_PORT = bound
     httpd.daemon_threads = True
-    url = f"http://localhost:{port}"
+    if host != DEFAULT_HOST:
+        print(f"[sw2robot.web] listening on {host}:{port}: other computers "
+              f"that reach this address can open the editor and read and "
+              f"write files here")
+    # the page keeps its settings per URL, so this computer is always
+    # "localhost", however the editor listens
+    url = f"http://{'localhost' if host in LOCALHOST_HOSTS else host}:{port}"
     print(f"[sw2robot.web] open {url}")
     # the socket is already bound+listening here, so the page can load the
     # moment the default browser reaches it
@@ -1646,6 +1721,14 @@ def main():
                          "extractions are written (default: ./output in a "
                          "source checkout, %%TEMP%%\\sw2robot\\output for the "
                          "frozen .exe)")
+    ap.add_argument("--host", default=os.environ.get(HOST_ENV) or DEFAULT_HOST,
+                    help=f"IPv4 address to listen on.  {DEFAULT_HOST}: only "
+                         f"this computer can open the editor (the default).  "
+                         f"{ANY_HOST}: every computer that reaches this one "
+                         f"can, and the editor reads and writes files without "
+                         f"a password, so use it on a trusted network only.  "
+                         f"The environment variable {HOST_ENV} sets the "
+                         f"default")
     ap.add_argument("--port", type=int, default=None,
                     help=f"port to serve on.  Omitted, the server takes "
                          f"{DEFAULT_PORT} or the next free port after it, so a "
@@ -1669,7 +1752,7 @@ def main():
     args = ap.parse_args()
     try:
         serve(args.package_dir, root_dir=args.root, port=args.port,
-              open_browser=not args.no_browser, reclaim_port=args.reclaim_port,
+              host=args.host, open_browser=not args.no_browser, reclaim_port=args.reclaim_port,
               variant=args.variant)
     except (PortInUse, ValueError) as e:
         raise SystemExit(f"[sw2robot.web] {e}") from None

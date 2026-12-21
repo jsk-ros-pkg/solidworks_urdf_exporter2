@@ -1,7 +1,12 @@
 """Editor bind policy and launch URLs, without exposing a workstation."""
+import atexit
 import errno
+import http.client
+import os
+import signal
 import sys
 import webbrowser
+import zipfile
 from unittest.mock import Mock
 
 import pytest
@@ -11,6 +16,7 @@ from sw2robot.editor import update, webserver
 
 @pytest.mark.parametrize("args, address, browser", [
     ([], "127.0.0.1", "127.0.0.1"),
+    (["--host", "localhost"], "127.0.0.1", "127.0.0.1"),
     (["--host", "0.0.0.0", "--port", "8090"], "0.0.0.0", "127.0.0.1"),
     (["--host=192.0.2.1", "--reclaim-port"], "192.0.2.1", "192.0.2.1"),
 ])
@@ -26,15 +32,34 @@ def test_positive_cli_bind_and_open(monkeypatch, capsys, args, address, browser)
     monkeypatch.setattr(webserver, "BOUND_PORT", None)
     monkeypatch.setattr(webserver._Handler, "root_dir", None, raising=False)
     monkeypatch.setattr(sys, "argv", ["sw2robot-web", *args])
-    import atexit
-    import signal
     monkeypatch.setattr(signal, "signal", Mock())
     monkeypatch.setattr(atexit, "register", Mock())
     webserver.main()
     server.assert_called_once_with((address, 8090), webserver._Handler)
     url = f"http://{browser}:8090"
-    assert f"open {url}" in capsys.readouterr().out
+    output = capsys.readouterr().out
+    assert f"open {url}" in output
+    if address == "0.0.0.0":
+        assert "listening on 0.0.0.0:8090" in output
     threads.assert_called_with(target=webbrowser.open, args=(url,), daemon=True)
+
+
+def test_launch_script_without_host_uses_listener_address(monkeypatch, tmp_path):
+    monkeypatch.setattr(webserver._Handler, "pkg_dir", str(tmp_path))
+    monkeypatch.setattr(webserver._Handler, "robot_name", "boxbot")
+    with webserver._bind_free_port(webserver._Handler, 0)[0] as server:
+        ip, port = server.socket.getsockname()
+        assert ip == "127.0.0.1"
+        client = http.client.HTTPConnection(ip, port, timeout=5)
+        try:
+            client.putrequest("GET", "/api/launch_it.sh", skip_host=True)
+            client.endheaders()
+            server.handle_request()
+            response = client.getresponse()
+            assert response.status == 200
+            assert f'ZIP_URL="http://{ip}:{port}/api/export/zip?' in response.read().decode()
+        finally:
+            client.close()
 
 
 def test_negative_walk_keeps_requested_host(monkeypatch):
@@ -45,7 +70,8 @@ def test_negative_walk_keeps_requested_host(monkeypatch):
     assert [c.args[0] for c in server.call_args_list] == [("192.0.2.1", p) for p in (8090, 8091)]
 
 
-@pytest.mark.parametrize("host", ["", "bad host", "::1", "999.999.999.999"])
+@pytest.mark.parametrize("host", ["", "bad host", "::1", "999.999.999.999",
+                                  "224.0.0.1", "255.255.255.255"])
 def test_abnormal_host(monkeypatch, host):
     server = Mock()
     monkeypatch.setattr(webserver, "_EditorServer", server)
@@ -72,7 +98,23 @@ def test_update_preserves_host(monkeypatch):
         "editor", "--host", "0.0.0.0", "--no-browser", "--reclaim-port", "--port", "8091"]
 
 
-@pytest.mark.skipif(sys.platform != "linux", reason="real wildcard listener on Linux only")
+def test_mac_relaunch_passes_host_to_open(tmp_path, monkeypatch):
+    bundle = tmp_path / "Editor.app"
+    bundle.mkdir()
+    archive = tmp_path / "new.zip"
+    with zipfile.ZipFile(archive, "w") as package:
+        package.writestr("Editor.app/Contents/Info.plist", "example")
+    launch = Mock()
+    monkeypatch.setattr(update, "_popen_detached", launch)
+    monkeypatch.setattr(sys, "argv", ["editor", "--host=192.0.2.1"])
+    monkeypatch.setattr(webserver, "BOUND_PORT", 8092)
+    update._swap_app_and_relaunch(archive, str(bundle))
+    launch.assert_called_once_with(["open", "-n", str(bundle), "--args", "--host=192.0.2.1",
+                                    "--no-browser", "--reclaim-port", "--port", "8092"])
+
+
+@pytest.mark.skipif(sys.platform != "linux" or not os.getenv("CI"),
+                    reason="real wildcard listener only in Linux CI")
 def test_linux_wildcard_listener():
     with webserver._bind_free_port(webserver._Handler, 0, host="0.0.0.0")[0] as server:
         assert server.socket.getsockname()[0] == "0.0.0.0"
