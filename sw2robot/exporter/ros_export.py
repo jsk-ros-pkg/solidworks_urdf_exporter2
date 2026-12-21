@@ -1824,7 +1824,36 @@ def _rviz_view(root, pkg_dir, own_pkgs, cache):
             "fz": fmt_urdf_num(round(float(focal[2]), 4))}
 
 
-def _bake_origins(root, pkg_dir, own_pkgs, cache, shifts=None):
+def _is_scaled(mesh):
+    try:
+        return tuple(map(float, mesh.get("scale", "1 1 1").split())) != (1, 1, 1)
+    except ValueError:
+        return True
+
+
+def _part_frame_blocks(root, resolve):
+    """Find repeated part sources, counting visual and collision uses separately."""
+    keep = set()
+    for context in ("visual", "collision"):
+        uses = {}
+        for block in root.findall(f"link/{context}"):
+            meshes = list(block.iter("mesh"))
+            if any(_is_scaled(mesh) for mesh in meshes):
+                # URDF scales local vertices before applying the origin.
+                keep.add(block)
+                continue
+            if len(meshes) != 1:
+                continue
+            _, src, _ = resolve(meshes[0].get("filename"))
+            if src is not None:
+                uses.setdefault(os.path.normcase(os.path.abspath(src)), []).append(block)
+        for blocks in uses.values():
+            if len(blocks) > 1:
+                keep.update(blocks)
+    return keep
+
+
+def _bake_origins(root, pkg_dir, own_pkgs, cache, shifts=None, part_frames=()):
     """Normalise link origins for the portable package (MuJoCo-friendly):
 
     * bake every ``<visual>``/``<collision>`` ``<origin>`` into its mesh and set
@@ -1834,6 +1863,9 @@ def _bake_origins(root, pkg_dir, own_pkgs, cache, shifts=None):
       whose CAD origin sits far from its parts (the frame floating ~1 m away)
       gets its frame moved onto the mesh -- the parent joint, child joints and
       inertial origin absorb the shift, so every world pose is unchanged.
+
+    Repeated part blocks listed in part_frames keep their local mesh vertices
+    and URDF placement.
 
     Returns ``(bake, tf_scale)`` where ``bake`` is ``{id(mesh_el): 4x4}`` so the
     mesh converter bakes the matching transform into each mesh's vertices, and
@@ -1855,7 +1887,8 @@ def _bake_origins(root, pkg_dir, own_pkgs, cache, shifts=None):
     for link in root.findall("link"):
         name = link.get("name")
         pj = child_joint.get(name)
-        fixed = pj is not None and pj.get("type") == "fixed"
+        fixed = (pj is not None and pj.get("type") == "fixed"
+                 and not any(block in part_frames for block in link))
         vis = link.find("visual")
         v_mat = urdf_origin_matrix(vis.find("origin")) if vis is not None \
             else np.eye(4)
@@ -1889,6 +1922,8 @@ def _bake_origins(root, pkg_dir, own_pkgs, cache, shifts=None):
                 set_urdf_origin(inel, t_neg @ urdf_origin_matrix(inel.find("origin")))
         for ctx in ("visual", "collision"):
             for block in link.findall(ctx):
+                if block in part_frames:
+                    continue
                 vb = urdf_origin_matrix(block.find("origin"))
                 mb = t_neg @ vb                # bake into the mesh
                 if next(block.iter("mesh"), None) is None:
@@ -2364,7 +2399,7 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
                           mesh_dir=None, loop_closures=None,
                           zero_origins=True, progress=None, should_cancel=None,
                           materials=None, url_style="package", glb_up="z",
-                          gazebo_sensors=None, mass_only=None, urdf_text=None):
+                          gazebo_sensors=None, mass_only=None, urdf_text=None, share_part_meshes=False):
     """``pkg_dir`` (a built package) -> ``[(arcname, bytes), ...]`` for a portable
     ROS package, all behind ``package://`` URLs.  The package is named
     ``pkg_name`` if given (validated, see :func:`ros_pkg_name`), else
@@ -2408,6 +2443,9 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
     ``url_style`` -- ``"package"`` (default) writes ``package://<pkg>/...``
     mesh refs, ``"relative"`` writes ``../<mesh_dir>/...`` relative to the
     URDF file (Isaac Sim, plain loaders).
+
+    Set share_part_meshes to reuse repeated compatible part meshes and
+    retain their URDF origins. The default bakes mesh origins to zero.
 
     ``collision`` chooses how ``<collision>`` geometry is produced: ``'copy'``
     (default) reuses the visual mesh as one STL (the current behaviour);
@@ -2614,8 +2652,11 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
     rviz_view = _rviz_view(root, pkg_dir, own_pkgs, cache)
     if zero_origins:
         shifts = {}
+        part_frames = _part_frame_blocks(
+            root, lambda ref: _resolve_mesh(pkg_dir, ref, own_pkgs=own_pkgs)
+        ) if share_part_meshes else ()
         bake, tf_scale = _bake_origins(root, pkg_dir, own_pkgs, cache,
-                                       shifts=shifts)
+                                       shifts=shifts, part_frames=part_frames)
         gz_placements = _shift_gz_placements(gz_placements, gazebo_sensors,
                                              shifts)
     else:
@@ -2882,6 +2923,9 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
                     pkey = None if pbr is None else (
                         pbr["metallic"], pbr["roughness"], pbr["preset"])
                     key = (os.path.abspath(src), fmt, color, tkey, pkey)
+                    if share_part_meshes:
+                        key = (os.path.normcase(os.path.realpath(src)), *key[1:],
+                               id(mesh) if _is_scaled(mesh) else None)
                     job = jobs.get(key)
                     if job is None:
                         name, i = f"{base}.{fmt}", 1
@@ -3046,7 +3090,7 @@ def write_ros_description_package(pkg_dir, robot_name, dest_dir,
                                   loop_closures=None, zero_origins=True,
                                   ctx_fmt=None, materials=None, glb_up="z",
                                   gazebo_sensors=None, mass_only=None,
-                                  urdf_text=None):
+                                  urdf_text=None, share_part_meshes=False):
     """Write the ROS package under ``dest_dir`` and return its directory path.
     The package is named ``pkg_name`` if given, else ``<robot_name>_description``;
     the URDF inside is named ``urdf_name`` if given, else the package name, and
@@ -3073,7 +3117,8 @@ def write_ros_description_package(pkg_dir, robot_name, dest_dir,
                                   ctx_fmt=ctx_fmt or _CTX_FMT,
                                   materials=materials, glb_up=glb_up,
                                   gazebo_sensors=gazebo_sensors,
-                                  mass_only=mass_only, urdf_text=urdf_text)
+                                  mass_only=mass_only, urdf_text=urdf_text,
+                                  share_part_meshes=share_part_meshes)
     _write_files(dest_dir, files)
     return os.path.join(os.path.abspath(dest_dir), pkg)
 

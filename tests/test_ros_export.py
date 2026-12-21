@@ -1705,3 +1705,187 @@ def test_rviz_fixed_frame_is_the_root_not_the_first_link(tmp_path):
     rviz = files["arm_description/rviz/arm_description.rviz"].decode()
     assert "Fixed Frame: base_link" in rviz
     assert "Fixed Frame: arm_1" not in rviz
+
+
+@pytest.mark.parametrize("fmt", ["obj", "dae", "stl", "glb"])
+@pytest.mark.parametrize("fold", [False, True])
+def test_repeated_cad_part_shares_package_mesh(tmp_path, fmt, fold):
+    from pathlib import Path
+    from xml.etree import ElementTree as ET
+
+    import trimesh
+
+    from sw2robot.exporter.export import build
+    from sw2robot.exporter.ros_export import build_ros_description
+    from sw2robot.exporter.state import ComponentState, DeclaredJoint, GraphState
+
+    (tmp_path / "meshes").mkdir()
+    mesh_file = "meshes/part.stl"
+    mesh = trimesh.creation.box(extents=[0.1, 0.2, 0.3])
+    mesh.apply_translation([0.04, 0.06, 0.08])
+    mesh.export(tmp_path / mesh_file)
+    components = []
+    for name, angle, x in [("base", 0, 0), ("second", 1, 0.5)]:
+        world = trimesh.transformations.rotation_matrix(angle, [0, 0, 1])
+        world[0, 3] = x
+        components.append(ComponentState(
+            name=name, link_name=name, world=world.ravel().tolist(),
+            mesh_file=mesh_file, part_path="part.sldprt", configuration="Default"))
+    GraphState(robot_name="repeat", source_assembly="repeat.sldasm", base="base",
+               components=components,
+               joints=[DeclaredJoint(parent="base", child="second", type="fixed")],
+               ).save(tmp_path / "graph.json")
+    urdf = Path(build(str(tmp_path)))
+    files = dict(build_ros_description(
+        str(tmp_path), urdf.stem, ctx_fmt=(("visual", fmt), ("collision", "stl")),
+        merge_fixed=fold, share_part_meshes=True))
+    root = ET.fromstring(next(data for name, data in files.items()
+                              if name.endswith(".urdf")))
+    mesh_paths = {name for name in files if "/meshes/" in name and not name.endswith(".mtl")}
+    assert len(mesh_paths) == len({fmt, "stl"}), sorted(mesh_paths)
+    for context in ("visual", "collision"):
+        refs = [el.get("filename").removeprefix("package://")
+                for el in root.findall(f"link/{context}/geometry/mesh")]
+        assert len(refs) == 2
+        assert refs[0] == refs[1] and refs[0] in mesh_paths
+
+
+
+@pytest.mark.parametrize("example", ["fingertip", "hook_robot", "jefy", "quadruped"])
+def test_default_package_bytes_match_option_disabled(tmp_path, example):
+    from pathlib import Path
+
+    from sw2robot.exporter.export import build
+    from sw2robot.exporter.ros_export import build_ros_description
+
+    source = tmp_path / example
+    shutil.copytree(Path("examples") / example, source)
+    robot = Path(build(str(source))).stem
+    default = dict(build_ros_description(str(source), robot))
+    disabled = dict(build_ros_description(str(source), robot, share_part_meshes=False))
+    assert default == disabled
+
+
+def _placed_parts(files, context):
+    """``{link: (sorted world vertices, colours)}`` of a package's ``context``
+    meshes, placed through the joint origins at zero and each block's
+    ``<origin>``/``scale``."""
+    import io
+    from xml.etree import ElementTree as ET
+
+    import numpy as np
+    import trimesh
+
+    from sw2robot.exporter.geometry import urdf_origin_matrix
+
+    root = ET.fromstring(next(d for n, d in files.items() if n.endswith(".urdf")))
+    parent = {j.find("child").get("link"): (j.find("parent").get("link"),
+                                            urdf_origin_matrix(j.find("origin")))
+              for j in root.findall("joint")}
+
+    def world(link):
+        if link not in parent:
+            return np.eye(4)
+        up, origin = parent[link]
+        return world(up) @ origin
+
+    out = {}
+    for link in root.findall("link"):
+        pts, colours = [], []
+        for block in link.findall(context):
+            mesh = block.find("geometry/mesh")
+            ref = mesh.get("filename").rsplit("/meshes/", 1)[1]
+            data = next(d for n, d in files.items() if n.endswith("/" + ref))
+            geo = trimesh.load(io.BytesIO(data), file_type=ref.rsplit(".", 1)[1],
+                               force="mesh", process=False)
+            scale = [float(s) for s in mesh.get("scale", "1 1 1").split()]
+            M = world(link.get("name")) @ urdf_origin_matrix(block.find("origin"))
+            pts.append((geo.vertices * scale) @ M[:3, :3].T + M[:3, 3])
+            rgba = block.find("material/color")
+            if rgba is not None:
+                colours.append(rgba.get("rgba"))
+            elif getattr(geo.visual, "kind", None) is not None:
+                vis = geo.visual
+                colour = vis.material.main_color if vis.kind == "texture" \
+                    else vis.face_colors.mean(0)
+                colours.append(tuple(int(c) for c in np.round(colour)))
+        if pts:
+            v = np.unique(np.round(np.vstack(pts), 5), axis=0)
+            out[link.get("name")] = (v, sorted(map(str, colours)))
+    return out
+
+
+@pytest.mark.parametrize("fmt", ["dae", "stl"])
+@pytest.mark.parametrize("fold", [False, True])
+def test_shared_part_meshes_keep_every_part_in_place(tmp_path, fmt, fold):
+    # repeated, folded, coloured, scaled and mirrored instances of one part
+    # land on the same vertices with the same colour as in the default export
+    from pathlib import Path
+    from xml.etree import ElementTree as ET
+
+    import numpy as np
+    import trimesh
+
+    from sw2robot.exporter.export import build
+    from sw2robot.exporter.ros_export import build_ros_description
+    from sw2robot.exporter.state import ComponentState, DeclaredJoint, GraphState
+
+    (tmp_path / "meshes").mkdir()
+    box = trimesh.creation.box(extents=[0.1, 0.2, 0.3])
+    box.apply_translation([0.04, 0.06, 0.08])
+    box.export(tmp_path / "meshes/part.stl")
+    mirrored = box.copy()
+    mirrored.apply_transform(np.diag([1.0, -1.0, 1.0, 1.0]))
+    mirrored.export(tmp_path / "meshes/part_mirrored.stl")
+    components = []
+    for name, angle, x, mesh_file, color in [
+            ("base", 0.0, 0.0, "part.stl", None),
+            ("arm", 1.0, 0.5, "part.stl", None),
+            ("hand", 2.0, 0.9, "part.stl", [1.0, 0.0, 0.0, 1.0]),
+            ("tool", 0.5, 1.3, "part.stl", None),
+            ("mirror", 0.3, -0.5, "part_mirrored.stl", None)]:
+        world = trimesh.transformations.rotation_matrix(angle, [0, 0, 1])
+        world[:3, 3] = [x, 0.1, 0.2]
+        components.append(ComponentState(
+            name=name, link_name=name, world=world.ravel().tolist(),
+            mesh_file=f"meshes/{mesh_file}", part_path=f"{name}.sldprt",
+            configuration="Default", color=color))
+    GraphState(robot_name="repeat", source_assembly="repeat.sldasm", base="base",
+               components=components,
+               joints=[DeclaredJoint(parent="base", child="arm", type="revolute",
+                                     axis_point=[0.5, 0.1, 0.2],
+                                     axis_dir=[0, 0, 1], lower=-1, upper=1),
+                       DeclaredJoint(parent="arm", child="hand", type="fixed"),
+                       DeclaredJoint(parent="arm", child="tool", type="fixed"),
+                       DeclaredJoint(parent="base", child="mirror", type="fixed")],
+               ).save(tmp_path / "graph.json")
+    urdf = Path(build(str(tmp_path)))
+    text = urdf.read_text()
+    # scale the tool's meshes, as a hand-edited URDF may
+    head, tool = text.split('<link name="tool"', 1)
+    tool, tail = tool.split("</link>", 1)
+    tool = tool.replace('.stl"', '.stl" scale="2 1 0.5"')
+    text = head + '<link name="tool"' + tool + "</link>" + tail
+    kw = {"ctx_fmt": (("visual", fmt), ("collision", "stl")),
+          "merge_fixed": fold, "urdf_text": text}
+    default = dict(build_ros_description(str(tmp_path), urdf.stem, **kw))
+    shared = dict(build_ros_description(str(tmp_path), urdf.stem,
+                                        share_part_meshes=True, **kw))
+    source = {"repeat.urdf": text.encode()}
+    for mesh_file in ("part.stl", "part_mirrored.stl"):
+        source[f"meshes/{mesh_file}"] = (tmp_path / "meshes" / mesh_file).read_bytes()
+
+    def every_vertex(parts):
+        return np.unique(np.vstack([v for v, _ in parts.values()]), axis=0)
+    for context in ("visual", "collision"):
+        want, got = _placed_parts(default, context), _placed_parts(shared, context)
+        assert want.keys() == got.keys()
+        assert np.allclose(every_vertex(got),
+                           every_vertex(_placed_parts(source, context)), atol=1e-5)
+        for link, (verts, colours) in want.items():
+            assert got[link][1] == colours, (context, link)
+            if 'scale="' not in ET.tostring(
+                    next(el for el in ET.fromstring(next(
+                        d for n, d in shared.items() if n.endswith(".urdf")))
+                         .findall("link") if el.get("name") == link)).decode():
+                assert np.allclose(got[link][0], verts, atol=1e-5), (context, link)
