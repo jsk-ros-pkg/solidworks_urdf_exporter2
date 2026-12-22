@@ -260,3 +260,90 @@ def test_light_links_stay_stable_under_the_actuator_damping(tmp_path,
     assert not unstable, unstable
     option = ET.parse(mjcf).getroot().find("option")
     assert option is not None and option.get("integrator") == "implicitfast"
+
+
+def _inertia_urdf(moments):
+    """A two-link URDF, ``base`` and ``arm``; ``arm`` has these moments."""
+    ixx, iyy, izz = moments
+    return ET.fromstring(
+        '<robot name="rb">'
+        '<link name="base"><inertial><mass value="1"/>'
+        '<inertia ixx="1e-3" ixy="0" ixz="0" iyy="1e-3" iyz="0" izz="1e-3"/>'
+        '</inertial></link>'
+        '<link name="arm"><inertial><mass value="0.1"/>'
+        f'<inertia ixx="{ixx}" ixy="0" ixz="0" iyy="{iyy}" iyz="0"'
+        f' izz="{izz}"/></inertial></link>'
+        '</robot>')
+
+
+def _inertia_mjcf(diaginertia):
+    return ET.fromstring(
+        '<mujoco><worldbody>'
+        '<body name="base"><inertial pos="0 0 0" mass="1"'
+        ' diaginertia="0.001 0.001 0.001"/>'
+        '<body name="arm"><inertial pos="0 0 0" mass="0.1"'
+        f' diaginertia="{diaginertia}"/></body>'
+        '</body></worldbody></mujoco>')
+
+
+def test_an_inertia_rounded_past_the_triangle_inequality_is_balanced():
+    from sw2robot.exporter.mjcf_export import balance_inertias
+
+    # A + B = C in the URDF; printed to 9 digits, C came out above A + B
+    root = _inertia_mjcf("5.40845218e-06 1.18189401e-05 1.72273923e-05")
+    notes = balance_inertias(
+        root, _inertia_urdf((5.40845218e-06, 1.18189401e-05,
+                             5.40845218e-06 + 1.18189401e-05)))
+    a, b, c = (float(v) for v in
+               root.find(".//body[@name='arm']/inertial")
+               .get("diaginertia").split())
+    assert a + b >= c
+    assert c == pytest.approx(1.72273923e-05, rel=1e-8)   # the smallest change
+    assert a == 5.40845218e-06 and b == 1.18189401e-05
+    assert len(notes) == 1 and "'arm'" in notes[0]
+    # the sound inertia of base is left as it was
+    assert (root.find(".//body[@name='base']/inertial").get("diaginertia")
+            == "0.001 0.001 0.001")
+
+
+def test_an_inertia_far_past_the_triangle_inequality_is_refused():
+    from sw2robot.exporter.mjcf_export import balance_inertias
+
+    root = _inertia_mjcf("1e-06 1e-06 2e-06")
+    with pytest.raises(ValueError, match=r"link 'arm'.*triangle"):
+        balance_inertias(root, _inertia_urdf((1e-6, 1e-6, 3e-6)))
+
+
+def test_a_mesh_too_thin_for_a_volume_gets_shell_inertia(tmp_path):
+    mujoco = pytest.importorskip("mujoco")
+    trimesh = pytest.importorskip("trimesh")
+    from sw2robot.exporter.mjcf_export import _shell_thin_meshes_file
+
+    (tmp_path / "assets").mkdir()
+    trimesh.creation.box(extents=(0.02, 0.02, 1e-12)).export(
+        tmp_path / "assets" / "plate.stl")
+    trimesh.creation.box(extents=(0.02, 0.02, 0.02)).export(
+        tmp_path / "assets" / "base.stl")
+    mjcf = tmp_path / "rb.xml"
+    mjcf.write_text(
+        '<mujoco model="rb"><compiler meshdir="assets"/><asset>'
+        '<mesh name="base" file="base.stl"/>'
+        '<mesh name="plate" file="plate.stl"/></asset><worldbody>'
+        '<body name="base"><freejoint/>'
+        '<inertial pos="0 0 0" mass="1" diaginertia="1e-3 1e-3 1e-3"/>'
+        '<geom type="mesh" mesh="base"/>'
+        '<geom type="mesh" mesh="plate" contype="0" conaffinity="0"/>'
+        '</body></worldbody></mujoco>', encoding="utf-8")
+    with pytest.raises(ValueError, match="mesh volume is too small"):
+        mujoco.MjModel.from_xml_path(str(mjcf))
+
+    notes = _shell_thin_meshes_file(str(mjcf))
+
+    assert len(notes) == 1 and "'plate'" in notes[0]
+    meshes = {m.get("name"): m for m in ET.parse(mjcf).getroot().iter("mesh")}
+    assert meshes["plate"].get("inertia") == "shell"
+    assert meshes["base"].get("inertia") is None      # only what MuJoCo refused
+    model = mujoco.MjModel.from_xml_path(str(mjcf))
+    # the body keeps the <inertial> it was given
+    assert model.body_mass[1] == 1.0
+    assert list(model.body_inertia[1]) == pytest.approx([1e-3] * 3)

@@ -75,6 +75,11 @@ MJCF_INTEGRATOR = "implicitfast"
 CAPSULE_MATCH_TOLERANCE_M = 1e-6
 CAPSULE_MATCH_TOLERANCE_RELATIVE = 1e-4
 
+# A URDF's principal moments may break A + B >= C by this fraction of C and
+# still be read as rounding: the URDF prints 6 significant digits per tensor
+# entry.  Beyond it the inertia itself is wrong.
+_TRIANGLE_TOLERANCE = 1e-5
+
 
 def mjcf_pkg_name(robot_name, pkg_name=None):
     """Directory name for the exported MuJoCo package.
@@ -489,6 +494,119 @@ def add_rl_extras(mjcf_path, *, home=None, foot_contacts=True,
     return report
 
 
+def _principal_moments(inertia_el):
+    """Ascending principal moments of a URDF ``<inertia>`` element."""
+    ixx, ixy, ixz, iyy, iyz, izz = (float(inertia_el.get(k, 0.0)) for k in (
+        "ixx", "ixy", "ixz", "iyy", "iyz", "izz"))
+    tensor = np.array([[ixx, ixy, ixz], [ixy, iyy, iyz], [ixz, iyz, izz]])
+    return np.linalg.eigvalsh(tensor)
+
+
+def balance_inertias(root, urdf_root):
+    """Make every ``<inertial diaginertia>`` satisfy MuJoCo's A + B >= C.
+
+    The converter already brings the URDF's principal moments to A + B >= C,
+    but prints them to 9 significant digits, and that rounding can leave C a
+    hair above A + B -- which MuJoCo refuses.  Such a C is lowered to exactly
+    A + B, the smallest change that satisfies MuJoCo.  A URDF whose own
+    moments break the inequality by more than its printed precision explains
+    has a wrong inertia in the CAD, and is refused here naming the link,
+    rather than silently replaced.
+
+    Returns
+    -------
+    list of str
+        One line per corrected link, with the size of the change.
+
+    Raises
+    ------
+    ValueError
+        Naming the link whose URDF inertia breaks the triangle inequality.
+    """
+    urdf_inertia = {}
+    for link in urdf_root.findall("link"):
+        inertia = link.find("inertial/inertia")
+        if inertia is not None:
+            urdf_inertia[link.get("name")] = inertia
+    notes = []
+    for body in root.iter("body"):
+        name = body.get("name")
+        if name in urdf_inertia:
+            lo, mid, hi = _principal_moments(urdf_inertia[name])
+            if hi - (lo + mid) > _TRIANGLE_TOLERANCE * abs(hi):
+                raise ValueError(
+                    f"link '{name}': its URDF inertia breaks the triangle "
+                    f"inequality A + B >= C (principal moments {lo:.6g}, "
+                    f"{mid:.6g}, {hi:.6g}: C exceeds A + B by "
+                    f"{hi - lo - mid:.3g} kg m^2); MuJoCo cannot hold it -- "
+                    "check the part's mass properties in the CAD")
+        inertial = body.find("inertial")
+        if inertial is None or not inertial.get("diaginertia"):
+            continue
+        moments = [float(v) for v in inertial.get("diaginertia").split()]
+        order = np.argsort(moments)
+        a, b, c = (moments[i] for i in order)
+        if a + b >= c:
+            continue
+        moments[order[2]] = a + b
+        inertial.set("diaginertia",
+                     " ".join(repr(float(v)) for v in moments))
+        notes.append(f"link '{name}': largest principal moment lowered by "
+                     f"{c - (a + b):.3g} kg m^2 ({(c - (a + b)) / c:.2g} of "
+                     "it) to satisfy MuJoCo's A + B >= C")
+    return notes
+
+
+def _balance_inertias_file(mjcf_path, urdf_root):
+    tree = ET.parse(mjcf_path)
+    notes = balance_inertias(tree.getroot(), urdf_root)
+    if notes:
+        tree.write(mjcf_path, encoding="utf-8", xml_declaration=False)
+    return notes
+
+
+_THIN_MESH = re.compile(r"mesh volume is too small: (\S+)")
+
+
+def _shell_thin_meshes_file(mjcf_path):
+    """Give ``inertia="shell"`` to each mesh MuJoCo finds too thin for a volume.
+
+    MuJoCo computes every mesh's volume at compile time, even when the body
+    takes its inertia from ``<inertial>`` and the geom contributes nothing,
+    and refuses a thin or open mesh.  Every body here carries the URDF's
+    ``<inertial>``, so how a mesh's own inertia is computed does not change
+    the model; only the meshes MuJoCo itself refuses are changed.  Without
+    MuJoCo installed nothing is done (the output gate cannot check either).
+
+    Returns
+    -------
+    list of str
+        One line per mesh changed.
+    """
+    try:
+        import mujoco
+    except ImportError:
+        return []
+    tree = ET.parse(mjcf_path)
+    root = tree.getroot()
+    meshes = {m.get("name"): m for m in root.iter("mesh")}
+    notes = []
+    while True:
+        try:
+            mujoco.MjModel.from_xml_path(mjcf_path)
+            return notes
+        except ValueError as exc:
+            match = _THIN_MESH.search(str(exc))
+            mesh = meshes.get(match.group(1)) if match else None
+            if mesh is None or mesh.get("inertia") == "shell":
+                return notes   # not ours to fix; the output gate reports it
+        mesh.set("inertia", "shell")
+        notes.append(f"mesh '{mesh.get('name')}' encloses too little volume "
+                     "for MuJoCo; its inertia set to shell (the body's "
+                     "inertia is the URDF's <inertial>)")
+        tree.write(mjcf_path, encoding="utf-8", xml_declaration=False)
+
+
 def _meshdir(root):
     compiler = root.find("compiler")
     if compiler is None:
@@ -716,6 +834,10 @@ def _produce_mjcf_package(pkg_dir, robot_name, out_root, *, pkg,
     # (URDF has none); MuJoCo has a native capsule, so give it that
     _merge_capsules_file(mjcf_path)
     _set_model_name(mjcf_path, robot_name)
+    for line in _balance_inertias_file(mjcf_path, urdf_root):
+        print(f"      NOTE: {line}")
+    for line in _shell_thin_meshes_file(mjcf_path):
+        print(f"      NOTE: {line}")
 
     # 3. the parts that need to know what the links MEAN: which are feet, and
     #    where the IMU goes.
