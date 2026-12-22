@@ -328,6 +328,26 @@ await page.click('#fsclose');
 const fsClosed = await page.evaluate(
   () => document.getElementById('fsmodal').style.display);
 check('fs: close hides modal', fsClosed === 'none');
+// a remembered folder that no longer exists (drive disconnected, folder
+// renamed) must still open the picker, in the root view, not nothing
+await page.evaluate(() => localStorage.setItem(
+  'sw2robot.fsdir', '/no/such/dir/sw2robot-e2e-gone'));
+await page.reload({ waitUntil: 'networkidle0' });
+await page.waitForFunction(() => document.getElementById('viewer').robot,
+  { timeout: 30000 }).catch(() => {});
+await page.evaluate(() => document.getElementById('fsbrowse').click());
+await page.waitForFunction(
+  () => document.getElementById('fsmodal').style.display === 'flex',
+  { timeout: 15000 }).catch(() => {});
+const fsGone = await page.evaluate(() => ({
+  modal: document.getElementById('fsmodal').style.display,
+  path: document.getElementById('fspath').value,
+  saved: localStorage.getItem('sw2robot.fsdir'),
+}));
+check('fs: missing remembered folder opens the root view',
+      fsGone.modal === 'flex' && fsGone.path === '' && fsGone.saved === '',
+      JSON.stringify(fsGone));
+await page.click('#fsclose');
 check('fs: empty prompt hidden while robot loaded', await page.evaluate(
   () => document.getElementById('emptyprompt').style.display !== 'block'));
 

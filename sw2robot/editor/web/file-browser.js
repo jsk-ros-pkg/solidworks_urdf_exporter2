@@ -42,7 +42,14 @@ const FS_ICON = {
 async function fsShow(path) {
   const r = await (await fetch(
     '/api/fs?path=' + encodeURIComponent(path ?? ''))).json();
-  if (r.error) { log(t('fs.error', { e: r.error }), 'err'); return; }
+  if (r.error) {
+    log(t('fs.error', { e: r.error }), 'err');
+    // the remembered folder may be gone (drive disconnected, folder renamed):
+    // with the picker still closed there is no path bar to pick another one,
+    // so fall back to the root view (drives + recent files) instead of nothing
+    if (path && fsmodal.style.display !== 'flex') { return fsShow(''); }
+    return;
+  }
   fsCur = r.path;
   try { localStorage.setItem(FS_LAST_DIR_KEY, r.path || ''); } catch { /**/ }
   document.getElementById('fspath').value = r.path || '';
