@@ -39,6 +39,7 @@ from .package import (
     _joint_notes,
     _joint_notes_from_urdf,
     _joint_reviewed_ids,
+    _link_component_keys,
     _link_components,
     _link_mirror_sources,
     _read_mirror_limbs,
@@ -180,6 +181,14 @@ class LinkRoutes:
         by_nm = {}
         for c in comps:
             by_nm.setdefault(c.name, c)
+        # an SW2URDF add-in link is keyed by its own name, not by
+        # the component it holds
+        by_addin = {}
+        for ck, lks in _link_component_keys(
+                cls.pkg_dir, cls.urdf_rel).items():
+            for lk in lks:
+                if ck in by_ln:
+                    by_addin.setdefault(lk, by_ln[ck])
         # every built link, not just the ones carrying an <inertial>:
         # a frame-only link has none and would otherwise drop out of the
         # metadata that drives its own checkbox
@@ -189,6 +198,10 @@ class LinkRoutes:
         for dl in names:
             key = inv.get(dl, dl)
             c = by_ln.get(key) or by_nm.get(key)
+            # the key the config and the review name this link by
+            ck = c.link_name if c else None
+            if c is None and key in by_addin:
+                c, ck = by_addin[key], key
             cur = urdf_masses.get(dl)
             if cur is None and c is not None:
                 cur = c.sw_mass
@@ -197,15 +210,15 @@ class LinkRoutes:
                 "material": c.material if c else None,
                 "density": c.density if c else None,
                 "name": c.name if c else None,
-                "override": overrides.get(c.link_name) if c else None,
+                "override": overrides.get(ck) if c else None,
                 "color": colors.get(dl),
                 "sw_mass": c.sw_mass if c else None,
                 "current_mass": cur,
-                "mass": mass_overrides.get(c.link_name) if c else None,
+                "mass": mass_overrides.get(ck) if c else None,
                 # the `inertial:` entry (measured values) and the
                 # centre of mass and tensor the URDF carries now
                 "inertial": inertial_entries.get(
-                    c.link_name if c else key),
+                    ck if c else key),
                 "urdf_inertial": urdf_inertials.get(dl),
                 "mass_overridden_in_sw": bool(
                     getattr(c, "sw_mass_overridden", False)) if c else False,
@@ -217,14 +230,14 @@ class LinkRoutes:
                 # `mirror_limbs:` -- there is no CAD part behind it, so
                 # the material/name columns are empty by nature
                 "mirrored_from": mirror_sources.get(dl),
-                "default_mass": (c.link_name in default_links) if c else False,
-                "reviewed": bool(c and c.link_name in reviewed),
+                "default_mass": (ck in default_links) if c else False,
+                "reviewed": bool(c and ck in reviewed),
                 "parent_joint": joint_types.get(dl),
                 # the per-link "export this part's shape/weight" switch
                 # (off = a bare coordinate frame in the URDF)
                 "frame_only": bool(
                     key in frame_only
-                    or (c and c.link_name in frame_only)),
+                    or (c and ck in frame_only)),
                 # keyed by the parent joint's id, so a renamed link
                 # or a re-rooted joint keeps its note and its
                 # acknowledgement
@@ -540,6 +553,11 @@ class LinkRoutes:
             parts = _link_components(gs, _yaml_config(txt))
             known = ({c.link_name for c in parts}
                      | {c.name for c in parts})
+            # an SW2URDF add-in link holding one of them
+            for ck, lks in _link_component_keys(
+                    cls.pkg_dir, cls.urdf_rel).items():
+                if ck in known:
+                    known.update(lks)
             unknown = [x for x in links if x not in known]
             if unknown:
                 # only a part's SolidWorks mass is judged

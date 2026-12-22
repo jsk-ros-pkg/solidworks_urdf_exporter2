@@ -1007,6 +1007,10 @@ class Component:
     # keep -- see _keep_overridden_mass.  Provenance only, like
     # mass_inherited_from: the scaled values are already in sw_mass/sw_inertia.
     mass_scaled_to: str | None = None
+    # the graph's link_name of a component an SW2URDF add-in configuration
+    # renamed to one of its own links (``base_link``): the editor reads the
+    # component back by it.  None when the link keeps the component's key.
+    component_key: str | None = None
     # link_name this component was generated from by reflecting a whole limb
     # through the robot's sagittal plane (config `mirror_limbs:`, see
     # exporter.limb_mirror).  Set only on GENERATED links -- they have no CAD
@@ -11445,6 +11449,8 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
         for c in comps:
             ln = sw2_link_names.get(c.name)
             if ln:
+                if ln != c.link_name:
+                    c.component_key = c.link_name
                 c.link_name = ln
 
     if sw2_compat and sw2cfg is not None:
