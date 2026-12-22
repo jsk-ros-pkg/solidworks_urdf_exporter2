@@ -7379,6 +7379,35 @@ def _root_turn(up_axis="y", root_rpy=None, root_xyz=None, root_z_offset=0.0):
     return turn
 
 
+def _root_anchor(base, anchor_frames=None, up_axis="y", root_rpy=None,
+                 root_xyz=None, root_z_offset=0.0):
+    """The frame of the URDF's root link, in the assembly frame.
+
+    The root is anchored at the base component's own frame, or at the frame
+    a SW2URDF config states for it (its CoordSys), honoured verbatim --
+    position AND orientation -- so the tree comes out in the frames the
+    human authored, the way the classic add-in wrote them.  The root keys
+    (:func:`_root_turn`) then turn and shift it.
+
+    Parameters
+    ----------
+    base : Component
+        The root's component.
+    anchor_frames : dict, optional
+        ``{component name: 4x4}`` authored link frames.
+    up_axis, root_rpy, root_xyz, root_z_offset
+        The root keys of the joint config.
+
+    Returns
+    -------
+    numpy.ndarray
+        4x4.
+    """
+    frame = (anchor_frames or {}).get(base.name)
+    frame = base.world if frame is None else np.asarray(frame, float)
+    return frame @ _root_turn(up_axis, root_rpy, root_xyz, root_z_offset)
+
+
 def _config_root_turn(config):
     """:func:`_root_turn` of the root keys of joint config ``config``."""
     cfg = config or {}
@@ -7456,16 +7485,11 @@ def _finalize_tree(comps, adjacency, base, parent_of, edge_info, root_rpy=None,
     # mesh then sits at the root origin (visual origin = identity).
     # `up_axis: z` turns it Z-up first; an optional root_rpy then re-orients
     # the root frame (e.g. to put the connector axis on +Z per the convention).
-    turn = _root_turn(up_axis, root_rpy, root_xyz, root_z_offset)
-    base_anchor = base.world @ turn
-    # A SW2URDF config states each link's frame explicitly (its CoordSys);
-    # honour that verbatim -- position AND orientation -- so the tree comes
-    # out in the frames the human authored, the way the classic add-in wrote
-    # them.  Links without one keep the world-aligned-on-axis convention.
+    # The other links of a SW2URDF config are anchored at their authored
+    # frames too; links without one keep the world-aligned-on-axis convention.
     anchor_frames = anchor_frames or {}
-    if base.name in anchor_frames:
-        base_anchor = np.asarray(anchor_frames[base.name], float) @ turn
-    anchor = {base.name: base_anchor}
+    anchor = {base.name: _root_anchor(base, anchor_frames, up_axis, root_rpy,
+                                      root_xyz, root_z_offset)}
     for child, parent in parent_of.items():
         info = edge_info.get((child, parent), {"type": "fixed", "axis": None})
         if child in anchor_frames:
@@ -7598,9 +7622,8 @@ def build_tree(comps, adjacency, base, directed=None, root_rpy=None,
     # closed-loop data for the runtime-IK relay (hinge in base_link frame, so use
     # the SAME base anchor the URDF root is built on, incl. any root re-orient)
     if closures_out is not None:
-        base_anchor = base.world @ _up_axis_matrix(up_axis)
-        if root_rpy:
-            base_anchor = base_anchor @ rpy2homogeneous(*root_rpy)
+        base_anchor = _root_anchor(base, anchor_frames, up_axis, root_rpy,
+                                   root_xyz, root_z_offset)
         saved = base.world
         try:
             base.world = base_anchor
