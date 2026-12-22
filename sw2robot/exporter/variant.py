@@ -1250,6 +1250,26 @@ def _check_link_settings(plan, model, graph, config, normal_model=None):
                link=k, parts=[c.link_name for c in parts], missing=missing)
 
 
+def _alias_links(spec, alias):
+    """``spec`` with its per-link settings keyed by ``alias``'s targets.
+
+    A sub-assembly an SW2URDF link names is kept whole under that link's
+    name; settings saved under the sub-assembly's own link name (as the
+    variant once named it) apply to it.  Returns the spec and the
+    ``(old key, link)`` pairs dropped because both keys are set.
+    """
+    links, both = {}, []
+    for key in sorted(spec.links, key=lambda k: k in alias):
+        name = alias.get(key, key)
+        if name in links:
+            both.append((key, name))
+            continue
+        links[name] = spec.links[key]
+    if not any(k in alias for k in spec.links):
+        return spec, both
+    return replace(spec, links=links), both
+
+
 def plan_variant(model, graph, spec, config=None, normal_model=None):
     """Plan variant ``spec`` on the expanded ``model``.
 
@@ -1281,11 +1301,18 @@ def plan_variant(model, graph, spec, config=None, normal_model=None):
     comp_by_link = {c.link_name: c for c in model.components}
     group_of = {link: link for link in links}
     groups = {}
+    whole = {}
     for row in rows:
         if not row["collapsed"]:
             continue
         members = subassembly_member_links(model, row["name"])
         if not members:
+            # kept whole by the expanded model (an SW2URDF link is the
+            # instance itself): one link, under the SW2URDF link's name
+            link = next((c.link_name for c in model.components
+                         if c.name == row["name"]), None)
+            if link is not None:
+                whole[link] = row
             continue
         name = row["link_name"]
         if name in group_of and group_of[name] == name and name not in members:
@@ -1298,6 +1325,12 @@ def plan_variant(model, graph, spec, config=None, normal_model=None):
     for link in links:
         if group_of[link] == link:
             groups[link] = {"subassembly": None, "members": [link]}
+    alias = {}
+    for link, row in whole.items():
+        groups[link]["subassembly"] = row["name"]
+        if row["link_name"] != link:
+            alias[row["link_name"]] = link
+    spec, both = _alias_links(spec, alias)
     for row in rows:
         if not _folds_opened(row):
             continue
@@ -1310,6 +1343,10 @@ def plan_variant(model, graph, spec, config=None, normal_model=None):
             groups[carrier]["members"].append(m)
     plan = VariantPlan(spec=spec, base_link=group_of[model.base_link],
                        group_of=group_of, groups=groups, rows=rows)
+    for key, link in both:
+        _issue(plan, "error", "duplicate_link_setting",
+               f"{_where(spec.name, 'links')} has settings for both {key!r} "
+               f"and {link!r}, which name one link", link=link, key=key)
     for name in unknown_subassemblies(graph, spec):
         _issue(plan, "error", "unknown_subassembly",
                f"{_where(spec.name, 'subassemblies')} names {name!r}, which "
