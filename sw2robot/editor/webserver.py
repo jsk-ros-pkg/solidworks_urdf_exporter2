@@ -1234,7 +1234,8 @@ def _export_gate(cls, query):
     return ({"error": f"{len(flagged)} link(s) still have a default SolidWorks "
                        "mass (no material / unset). Set a mass or density, or "
                        "acknowledge them, before export.",
-             "default_mass_links": sorted(flagged)}, 409)
+             "default_mass_links": _default_mass_names(
+                 cls.pkg_dir, cls.urdf_rel, flagged)}, 409)
 
 
 def _export_fname(robot_name, pkg, params):
@@ -1669,8 +1670,9 @@ def _default_mass_links(pkg_dir, urdf_rel):
         index, {"links": _links_without_inertial(pkg_dir, urdf_rel)}, ("links",))
 
     # a sub-assembly the build expanded is no URDF link: its parts are, so
-    # they are judged (and resolved by their own keys) one by one
-    urdf_links = set(_urdf_link_names(pkg_dir, urdf_rel))
+    # they are judged (and resolved by their own keys) one by one.  A renamed
+    # part keeps its key, so the URDF's links are told by their keys
+    urdf_links = set(index.outputs().values())
 
     def _expanded(node):
         return (node.is_subassembly and node.link_name not in urdf_links
@@ -1692,6 +1694,17 @@ def _default_mass_links(pkg_dir, urdf_rel):
     for node in InstanceTree(gs).roots:
         _visit(node, node.record.link_name)
     return flagged
+
+
+def _default_mass_names(pkg_dir, urdf_rel, keys):
+    """``keys`` (as :func:`_default_mass_links` returns them) under the names
+    the built URDF gives their links, sorted: a renamed link is listed as the
+    row the user sees, not by its key.  A key with no URDF name stays itself."""
+    index = served_link_index(pkg_dir, served_urdf_path(pkg_dir, urdf_rel)) \
+        if keys else None
+    names = ({key: name for name, key in index.outputs().items()}
+             if index is not None else {})
+    return sorted(names.get(k, k) for k in keys)
 
 
 def _urdf_link_names(pkg_dir, urdf_rel):
@@ -5703,7 +5716,9 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 return self._send_json({"links": links,
                                         "excluded": excluded,
                                         "colors": colors,
-                                        "default_mass_links": sorted(default_links),
+                                        "default_mass_links": _default_mass_names(
+                                            cls.pkg_dir, cls.urdf_rel,
+                                            default_links),
                                         # actual mass of EVERY built URDF link
                                         # (incl. composed/merged sub-links that
                                         # aren't top-level graph components) so
