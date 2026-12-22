@@ -2685,6 +2685,107 @@ def _limit_distance_travel(lo, hi, cur):
     return d_lo - cur, hi - cur
 
 
+SW_MATE_HINGE = 22            # swMateType_e.swMateHINGE
+SW_HINGE_ANGLE_ENTITIES = 2   # swHingeMateEntityType_e: the angle faces
+
+
+def _face_normal_world(face):
+    """``(top-level Name2, full Name2, world unit normal)`` of a planar face
+    selected in a mate, or None.
+
+    ``IFace2.Normal`` is in the part's own frame; the owning component's
+    ``Transform2`` takes it to the assembly."""
+    comp = as_iface(safe_call(as_iface(face, "IEntity"), "GetComponent"),
+                    "IComponent2")
+    name = safe_prop(comp, "Name2") if comp is not None else None
+    normal = safe_prop(as_iface(face, "IFace2"), "Normal")
+    tdata = safe_prop(comp, "Transform2") if comp is not None else None
+    if not name or normal is None or tdata is None:
+        return None
+    try:
+        n = transform_to_matrix(tdata.ArrayData)[:3, :3] @ np.asarray(
+            list(normal)[:3], float)
+    except Exception:
+        return None
+    norm = float(np.linalg.norm(n))
+    if norm < 1e-9:
+        return None
+    return _top_level(name), name, n / norm
+
+
+def _hinge_joint_from_feature(sfi, name_set):
+    """A Hinge mate FEATURE with angle limits -> a revolute joint spec, or None.
+
+    A Hinge's pin already makes a revolute joint; with *Specify angle limits*
+    on, its own angle, maximum and minimum bound it the way a LimitAngle
+    between the same two faces does.  ``IHingeMateFeatureData`` holds the
+    saved ``Angle`` and the limits ``MaxVal`` / ``MinVal`` as offsets from it,
+    ``AngleSelection`` says whether the limits are on, and
+    ``EntitiesToMate(2)`` gives the two angle faces.  The axis is the pin's,
+    ORIENTED as :func:`_limit_joint_from_feature` orients a LimitAngle's, so
+    component ``a`` (the first face's) turning +axis grows the mate angle.
+    A hinge without limits gives None and stays free; one whose limits cannot
+    be read gives None with a warning."""
+    mate2 = as_iface(safe_call(sfi, "GetSpecificFeature2"), "IMate2")
+    if mate2 is None or _com_int(safe_prop(mate2, "Type")) != SW_MATE_HINGE:
+        return None
+    label = safe_prop(sfi, "Name") or "Hinge"
+    d = as_iface(safe_call(sfi, "GetDefinition"), "IHingeMateFeatureData")
+    on = safe_prop(d, "AngleSelection") if d is not None else None
+    if on is None:
+        print(f"      WARN: hinge mate {label!a}: its definition could "
+              "not be read; its angle limits are not applied")
+        return None
+    if not on:
+        return None
+    try:
+        cur = float(safe_prop(d, "Angle"))
+        lo = cur + float(safe_prop(d, "MaxVal"))
+        hi = cur + float(safe_prop(d, "MinVal"))
+    except (TypeError, ValueError):
+        print(f"      WARN: hinge mate {label!a}: its angle limits could "
+              "not be read; they are not applied")
+        return None
+    if not (hi - lo) > 1e-9:
+        print(f"      WARN: hinge mate {label!a}: its angle limits give "
+              f"an empty range [{lo:.4f}, {hi:.4f}] rad; they are not applied")
+        return None
+    faces = [_face_normal_world(f) for f in
+             (safe_call(d, "EntitiesToMate", SW_HINGE_ANGLE_ENTITIES) or ())]
+    pins = []
+    for i in range(safe_call(mate2, "GetMateEntityCount") or 0):
+        geo = _entity_geo(as_iface(safe_call(mate2, "MateEntity", i),
+                                   "IMateEntity2"))
+        if geo is not None and geo[0] in _AXIS_ENTITY_TYPES:
+            pins.append(geo)
+    if (len(faces) != 2 or any(f is None for f in faces)
+            or faces[0][0] == faces[1][0]
+            or not {faces[0][0], faces[1][0]} <= name_set or not pins):
+        print(f"      WARN: hinge mate {label!a}: its angle faces or pin "
+              "could not be read; its angle limits are not applied")
+        return None
+    (a, a_owner, na), (b, b_owner, nb) = faces
+    # the LimitAngle orientation (see _limit_joint_from_feature) gives the
+    # sense; the pin gives the line.  Faces parallel at the saved pose leave
+    # the sense open.
+    turn = np.cross(na, nb)
+    if cur < np.pi:
+        turn = -turn
+    axis = np.asarray(pins[0][2], float)
+    s = float(turn @ axis)
+    if abs(s) < 1e-6:
+        print(f"      WARN: hinge mate {label!a}: its angle faces are "
+              "parallel at the saved pose, so the sense of its angle is "
+              "unknown; its angle limits are not applied")
+        return None
+    axis = axis if s > 0 else -axis
+    return {"a": a, "b": b, "type": "revolute",
+            "axis_point": [float(x) for x in pins[0][1]],
+            "axis_dir": [float(x) for x in axis],
+            "lower": lo - cur, "upper": hi - cur,
+            "a_owner": a_owner, "b_owner": b_owner}
+
+
 SW_MATE_WIDTH = 11            # swMateType_e.swMateWIDTH
 SW_MATE_WIDTH_FREE = 1        # swMateWidthOptions_e.swMateWidth_Free
 
@@ -2819,7 +2920,8 @@ def extract_limit_joints(doc, comps):
             while sub is not None:
                 sfi = as_iface(sub, "IFeature")
                 try:
-                    spec = _limit_joint_from_feature(sfi, name_set)
+                    spec = (_limit_joint_from_feature(sfi, name_set)
+                            or _hinge_joint_from_feature(sfi, name_set))
                     width = (None if spec else
                              _width_joint_from_feature(sfi, name_set))
                 except Exception as e:
