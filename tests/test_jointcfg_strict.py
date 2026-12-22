@@ -17,6 +17,7 @@ from pathlib import Path
 import pytest
 
 from sw2robot.editor import webserver as ws
+from sw2robot.editor.server import commit
 from sw2robot.exporter import jointcfg
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -129,7 +130,7 @@ def test_display_name_owned_by_two_keys_is_no_master():
 
 @pytest.fixture
 def pkg(tmp_path, monkeypatch):
-    monkeypatch.setattr(ws, "_history", {})
+    monkeypatch.setattr(commit, "_history", {})
     yml = tmp_path / "r.joints.yaml"
     yml.write_text(_GOOD, encoding="utf-8")
     return tmp_path, yml

@@ -148,6 +148,13 @@ def test_fit_returns_editable_primitives(server):
     assert status == 400 and "method" in r["error"]
 
 
+def _set_state(monkeypatch, state, **new):
+    """Set ``new`` in a job's state and put all of it back after the test: the
+    server's modules share the one dict, so it is changed in place."""
+    for k, v in dict(state, **new).items():
+        monkeypatch.setitem(state, k, v)
+
+
 def test_frame_edit_rejects_late_preview_parts(server, monkeypatch):
     """An already running decomposition may finish after the edit."""
     from sw2robot.editor import webserver as web
@@ -161,8 +168,8 @@ def test_frame_edit_rejects_late_preview_parts(server, monkeypatch):
         progress(2, 2, "base_link", "late.glb")
 
     monkeypatch.setattr(ros_export, "collision_preview_glbs", generate)
-    monkeypatch.setattr(web, "_coll_preview_job", dict(
-        web._coll_preview_job, running=True, parts={}, inflight=[]))
+    _set_state(monkeypatch, web._coll_preview_job,
+               running=True, parts={}, inflight=[])
     web._run_coll_preview_job(str(pkg), "fingertip", "urdf/fingertip.urdf", "balanced")
     status = _get(base, "/api/collision/preview/status")
     assert not status["error"]
@@ -179,9 +186,9 @@ def test_invalidated_glbs_are_not_used_by_self_collision(server, monkeypatch):
     from sw2robot.editor import webserver as web
 
     base, pkg = server
-    monkeypatch.setattr(web, "_coll", dict(web._coll, key="preview"))
-    monkeypatch.setattr(web, "_coll_preview_job", dict(
-        web._coll_preview_job, parts={BACK: "/pkg/back.glb"}))
+    _set_state(monkeypatch, web._coll, key="preview")
+    _set_state(monkeypatch, web._coll_preview_job,
+               parts={BACK: "/pkg/back.glb"})
     assert _post(base, "/api/set_root_pose", {"xyz": [0.01, 0, 0]})[0] == 200
     requested = []
     monkeypatch.setattr(urdf, "RobotModelFromURDF", lambda **kw: SimpleNamespace(joint_list=[]))

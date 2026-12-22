@@ -73,7 +73,9 @@ def test_every_editor_rebuild_passes_the_flag():
     import re
     from pathlib import Path
 
-    src = Path("sw2robot/editor/webserver.py").read_text(encoding="utf-8")
+    editor = Path("sw2robot/editor")
+    src = "\n".join(p.read_text(encoding="utf-8") for p in
+                    [editor / "webserver.py", *(editor / "server").glob("*.py")])
     calls = re.findall(r"build\((?:cls\.)?pkg_dir, config_path=yml[^)]*\)",
                        src)
     assert calls, "the rebuild call shape changed -- update this test"
@@ -85,10 +87,11 @@ def test_the_export_path_runs_it(tmp_path, monkeypatch):
     """Skipping it during editing is only acceptable because shipping a package
     still checks."""
     from sw2robot.editor import webserver
+    from sw2robot.editor.server import export
 
     pkg, _cfg = _pkg(tmp_path)
     called = {}
-    monkeypatch.setattr(webserver, "_warn_dropped_geometry_on_export",
+    monkeypatch.setattr(export, "_warn_dropped_geometry_on_export",
                         lambda p: called.setdefault("pkg", p))
     try:
         webserver._export_zip(str(pkg), "demo")

@@ -521,6 +521,7 @@ def test_invalid_joints_yaml_is_a_clear_error(tmp_path):
 
 def test_variant_preview_cache_reuses_identical_input(tmp_path, monkeypatch):
     from sw2robot.editor import webserver
+    from sw2robot.editor.server import variants
 
     pkg = tmp_path / "pkg"
     pkg.mkdir()
@@ -532,7 +533,7 @@ def test_variant_preview_cache_reuses_identical_input(tmp_path, monkeypatch):
         calls.append(txt)
         return {"payload": {"txt": txt}, "name": variant}
 
-    monkeypatch.setattr(webserver, "_variant_preview", fake)
+    monkeypatch.setattr(variants, "_variant_preview", fake)
     webserver._VARIANT_PREVIEW_CACHE.clear()
     for txt in ("base: a\n", "base: a\n", "base: b\n"):
         out = webserver._variant_preview_cached(str(pkg), object(), str(yml),

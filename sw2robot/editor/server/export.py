@@ -1,0 +1,598 @@
+"""Build the ROS / MuJoCo package zip."""
+import os
+import threading
+
+from .jobs import (
+    _prog_finish,
+    _prog_gen,
+    _prog_stage,
+    _prog_update,
+)
+from .package import (
+    _cad_mode,
+    _default_mass_links,
+    _default_mass_names,
+    _read_colors,
+)
+from .urdf_mode import (
+    _um,
+    _um_colors,
+    _um_materialized,
+)
+from .variants import (
+    _require_variant,
+    _variant_preview_cached,
+)
+from .yamldoc import (
+    _yaml_config,
+)
+
+# Opening an assembly needs its REAL on-disk path (SolidWorks resolves the
+# referenced parts relative to it), but a browser never reveals the path of a
+# drag&dropped / file-dialog file -- only its name+size+bytes.  Rather than
+# guess the path by walking the disk (slow, and the guessed locations are
+# environment-specific), the editor opens by an actual path: the 🗄 server-side
+# file browser (which lists SolidWorks' recent files for one-click access), or
+# 📋 paste-a-full-path.  Both hand the server a real path; no indexing, no walk.
+
+
+def _read_root_pose(cfg):
+    """Current ``root_rpy`` / ``root_xyz`` / ``root_z_offset`` of a joint
+    config.
+
+    Parameters
+    ----------
+    cfg : dict
+        The joint config, as :func:`sw2robot.exporter.jointcfg.loads`
+        reads it.
+
+    Returns
+    -------
+    tuple of (list of float, list of float, float)
+        rpy, xyz and the z offset; zeros for a key the config lacks.
+    """
+    def vec(key):
+        v = cfg.get(key)
+        return [float(x) for x in v] if isinstance(v, list) else [0, 0, 0]
+
+    z = cfg.get("root_z_offset")
+    return vec("root_rpy"), vec("root_xyz"), float(z) if z else 0.0
+
+
+# Build-and-launch one-liner (robot-compiler style).  {pkg} = ROS 2 package
+# name, {zip_url} = this server's /api/export/zip URL.  Run with:
+#   curl -s http://<host>/api/launch_it.sh | bash
+_LAUNCH_IT_SH = r"""#!/bin/bash
+set -e
+G='\033[0;32m'; R='\033[0;31m'; N='\033[0m'
+PKG="{pkg}"
+ZIP_URL="{zip_url}"
+# safety: PKG must be a plain package name (never empty, a slash or '..'), so the
+# scoped removals below can only ever touch <ws>/{{src,build,install}}/$PKG
+case "$PKG" in ""|*/*|*..*) echo -e "${{R}}refusing: unsafe package name${{N}}"; exit 1 ;; esac
+WS="$(pwd)/${{PKG}}_ws"
+echo -e "${{G}}sw2robot: build + launch ${{PKG}}${{N}}  ($WS)"
+mkdir -p "$WS/src"
+# replace ONLY this package (never wipe the whole workspace) -- any other
+# packages or files you keep in ${{PKG}}_ws are left untouched
+rm -rf "$WS/src/$PKG" "$WS/build/$PKG" "$WS/install/$PKG"
+cd "$WS"
+echo -e "${{G}}downloading package zip ...${{N}}"
+code=$(curl -sSL -w "%{{http_code}}" -o robot.zip "$ZIP_URL")
+if [ "$code" != "200" ]; then echo -e "${{R}}download failed (HTTP $code)${{N}}"; cat robot.zip; rm -f robot.zip; exit 1; fi
+( cd src && unzip -oq ../robot.zip ) && rm -f robot.zip
+# pick a ROS 2 distro: an already-sourced $ROS_DISTRO wins; else choose by the
+# Ubuntu release (focal->foxy, jammy->humble, noble->jazzy) when that distro is
+# installed, else fall back to whatever is under /opt/ros.  (Hard-coding humble
+# broke `curl | bash` on any non-22.04 box -- no /opt/ros/humble there.)
+ros_setup=""
+if [ -n "$ROS_DISTRO" ] && [ -f "/opt/ros/$ROS_DISTRO/setup.bash" ]; then
+  ros_setup="/opt/ros/$ROS_DISTRO/setup.bash"
+else
+  codename=$(. /etc/os-release 2>/dev/null && echo "$VERSION_CODENAME")
+  case "$codename" in
+    focal) cand=foxy ;;
+    jammy) cand=humble ;;
+    noble) cand=jazzy ;;
+    *)     cand= ;;
+  esac
+  if [ -n "$cand" ] && [ -f "/opt/ros/$cand/setup.bash" ]; then
+    ros_setup="/opt/ros/$cand/setup.bash"
+  else
+    for s in /opt/ros/*/setup.bash; do
+      if [ -f "$s" ]; then ros_setup="$s"; break; fi
+    done
+  fi
+fi
+if [ -z "$ros_setup" ]; then
+  echo -e "${{R}}no ROS 2 found under /opt/ros -- install ROS 2 (or source it) first${{N}}"; exit 1
+fi
+echo -e "${{G}}using ROS: $ros_setup${{N}}"
+source "$ros_setup"
+echo -e "${{G}}rosdep + colcon build ...${{N}}"
+rosdep install --from-paths src --ignore-src -r -y 2>/dev/null || true
+colcon build --symlink-install --packages-select "$PKG"
+source install/setup.bash
+echo -e "${{G}}launching display.launch.py ...${{N}}"
+exec ros2 launch "$PKG" display.launch.py
+"""
+
+
+def _warn_dropped_geometry_on_export(pkg_dir):
+    """Print the dropped-geometry warning for the package about to be exported.
+
+    Best-effort by design -- it is advisory, and an export must never fail
+    because an optional check could not run.  Reads the package's OWN
+    joints.yaml so the ``frame_only:`` / ``mass_only:`` exemptions match what
+    the build applied (see exporter.export.dropped_geometry_exempt).
+    """
+    try:
+        import glob as _glob
+        import json as _json
+
+        from sw2robot.exporter.export import dropped_geometry_exempt
+        from sw2robot.exporter.model import build_model
+        from sw2robot.exporter.state import GraphState
+        from sw2robot.exporter.validate import warn_dropped_geometry
+
+        graph_path = os.path.join(pkg_dir, "graph.json")
+        if not os.path.exists(graph_path):
+            return                       # URDF-input mode: no CAD to compare to
+        urdf = sorted(_glob.glob(os.path.join(pkg_dir, "urdf", "*.urdf")))
+        if not urdf:
+            return
+        cfgs = sorted(_glob.glob(os.path.join(pkg_dir, "*.joints.yaml")))
+        from sw2robot.exporter import jointcfg
+        config = jointcfg.load(cfgs[0]) if cfgs else None
+        graph = GraphState.load(graph_path)
+        import contextlib
+        import io as _sio
+        with contextlib.redirect_stdout(_sio.StringIO()):   # model log, not ours
+            model = build_model(graph, config=config,
+                                meshes_dir=os.path.join(pkg_dir, "meshes"))
+        with open(graph_path, encoding="utf-8") as f:
+            raw = _json.load(f)
+        dropped = warn_dropped_geometry(
+            pkg_dir, urdf[0], raw,
+            skip_components=dropped_geometry_exempt(model, raw))
+        if dropped:
+            print("      -> add the parent sub-assembly to the joint config's "
+                  "`expand:` list to bring these parts into the exported "
+                  "package.")
+    except Exception as e:
+        print(f"      (dropped-geometry check skipped on export: {e!r})")
+
+
+def _export_mjcf_zip(pkg_dir, robot_name, pkg_name=None, mjcf_name=None,
+                     colors=None, collision="copy", coacd_quality="balanced",
+                     floating_base=True, armature=0.0, actuator_kp=50.0,
+                     progress=None, urdf_text=None, mass_only=None,
+                     loop_closures=None):
+    """ZIP a MuJoCo package (MJCF + STL assets).
+
+    Returns ``(pkg, bytes)`` like :func:`_export_zip`, so the same start /
+    progress / download plumbing carries either target.  The MuJoCo builder runs
+    to completion in one call rather than reporting per mesh, so progress here is
+    per stage, not per file.  ``urdf_text`` / ``mass_only`` /
+    ``loop_closures`` package a URDF rendered in memory (a build variant)
+    instead of the on-disk one and its sidecars.
+    """
+    import io as _io
+    import zipfile
+
+    from sw2robot.exporter.mjcf_export import build_mjcf_package
+
+    _warn_dropped_geometry_on_export(pkg_dir)
+
+    stages = {"urdf": 0, "mjcf": 1, "extras": 2}
+
+    def _stage(stage, detail=""):
+        if progress:
+            progress("mjcf", stages.get(stage, 0), len(stages), detail)
+
+    pkg, files = build_mjcf_package(
+        pkg_dir, robot_name, pkg_name=pkg_name, mjcf_name=mjcf_name,
+        colors=colors, collision=collision, coacd_quality=coacd_quality,
+        floating_base=floating_base, armature=armature,
+        actuator_kp=actuator_kp, progress=_stage, urdf_text=urdf_text,
+        mass_only=mass_only, loop_closures=loop_closures)
+
+    buf = _io.BytesIO()
+    n = len(files)
+    if progress:
+        progress("zip", 0, n)
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        for i, (arc, data) in enumerate(files):
+            z.writestr(arc, data)
+            if progress:
+                progress("zip", i + 1, n)
+    return pkg, buf.getvalue()
+
+
+def _export_zip(pkg_dir, robot_name, visual_fmt="dae", collision_fmt="stl",
+                ros_version=1, pkg_name=None, urdf_name=None, robot_tag=None,
+                colors=None,
+                collision="copy", coacd_quality="balanced",
+                merge_fixed=False, mesh_dir=None, progress=None,
+                should_cancel=None, urdf_text=None, mass_only=None,
+                loop_closures=None, gazebo_sensors=None, materials=None,
+                combine_link_meshes=False):
+    """ZIP a portable ROS package (package:// URLs), named ``pkg_name`` if given
+    else ``<robot_name>_description``; the URDF inside is named ``urdf_name`` if
+    given, else the package name, and its ``<robot name>`` is ``robot_tag`` if
+    given, else the URDF stem.
+
+    ``visual_fmt`` (``dae`` default / ``stl`` / ``glb`` / ``obj``) and
+    ``collision_fmt`` (``stl`` default / ``glb`` / ``obj``) pick the mesh format
+    per context, independently.
+    ``dae`` visual keeps colour as COLLADA; ``stl`` visual is colourless, so the
+    per-link colour is emitted as a URDF ``<material>`` instead (RViz-friendly);
+    ``glb`` keeps colour in the mesh (three.js / native-mesh consumers; not
+    RViz-loadable).
+
+    ``ros_version`` (1 = catkin, 2 = ament_cmake) selects the build files.
+    ``urdf_text`` / ``mass_only`` / ``loop_closures`` / ``gazebo_sensors``
+    package a URDF rendered in memory (the build's result,
+    :func:`_export_params`) instead of the on-disk one and its sidecars;
+    ``materials`` is the joint config's ``materials:`` (PBR finish of ``glb``
+    visuals), as the CLI's ``--ros-pkg`` passes it.
+    Returns ``(pkg, bytes)`` so the caller can name the download after the
+    actual package."""
+    if visual_fmt not in ("dae", "stl", "glb", "obj"):
+        raise ValueError(f"unsupported visual mesh format: {visual_fmt}")
+    if collision_fmt not in ("stl", "glb", "obj"):
+        raise ValueError(f"unsupported collision mesh format: {collision_fmt}")
+
+    # The per-edit rebuilds skip the dropped-geometry check (it re-decodes every
+    # mesh -- 46.7 s of a 48.1 s rebuild on one humanoid -- to answer a question
+    # only the extraction and `expand:` can change).  Run it HERE instead, on the
+    # way out: shipping a package with parts silently missing is the failure it
+    # exists to catch, and this is the last moment to say so.
+    _warn_dropped_geometry_on_export(pkg_dir)
+
+    import io as _io
+    import zipfile
+
+    from sw2robot.exporter.ros_export import (
+        ExportCancelled,
+        build_ros_description,
+        ros_pkg_name,
+    )
+    pkg = ros_pkg_name(robot_name, pkg_name)
+    ctx_fmt = (("visual", visual_fmt), ("collision", collision_fmt))
+    files = build_ros_description(pkg_dir, robot_name,
+                                  ros_version=ros_version,
+                                  pkg_name=pkg,
+                                  urdf_name=urdf_name,
+                                  robot_tag=robot_tag,
+                                  colors=colors,
+                                  collision=collision,
+                                  coacd_quality=coacd_quality,
+                                  merge_fixed=merge_fixed,
+                                  mesh_dir=mesh_dir,
+                                  ctx_fmt=ctx_fmt,
+                                  progress=progress,
+                                  should_cancel=should_cancel,
+                                  urdf_text=urdf_text, mass_only=mass_only,
+                                  loop_closures=loop_closures,
+                                  gazebo_sensors=gazebo_sensors,
+                                  materials=materials,
+                                  combine_link_meshes=combine_link_meshes)
+    buf = _io.BytesIO()
+    n = len(files)
+    if progress:
+        progress("zip", 0, n)
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        for i, (arc, data) in enumerate(files):
+            if should_cancel and should_cancel():   # stop mid-compression
+                raise ExportCancelled()
+            # a node under scripts/ must extract executable (0755) so ament's
+            # install(PROGRAMS) + `colcon build --symlink-install` leaves a
+            # runnable libexec entry that `ros2 launch` can find
+            if "/scripts/" in arc and arc.endswith(".py"):
+                zi = zipfile.ZipInfo(arc)
+                zi.external_attr = 0o755 << 16
+                zi.compress_type = zipfile.ZIP_DEFLATED
+                z.writestr(zi, data)
+            else:
+                z.writestr(arc, data)
+            # DEFLATE on hundreds of mesh files takes seconds -- report per file
+            # so the "package + zip" counter moves instead of sitting at 0/N
+            if progress:
+                progress("zip", i + 1, n)
+    return pkg, buf.getvalue()
+
+
+# ---- async ZIP export (observable, one at a time) ---------------------------
+# The sync /api/export/zip blocks the download with no feedback; CoACD-on-export
+# is minutes.  The editor instead starts /api/export/zip/start (a background job
+# reporting into _prog), watches /api/progress, then fetches the finished bytes
+# from /api/export/zip/download.  The sync endpoint stays for the launch_it.sh
+# curl one-liner, which needs a direct URL.
+_EXPORT_STAGES = ["collision", "convert meshes", "package + zip"]
+
+
+# the MuJoCo export runs one URDF rebuild and one conversion instead of a
+# per-mesh pass, so it reports its own, shorter set of stages
+_MJCF_EXPORT_STAGES = ["build MJCF", "package + zip"]
+
+
+def _export_stages(params):
+    return (_MJCF_EXPORT_STAGES if params.get("target") == "mujoco"
+            else _EXPORT_STAGES)
+
+
+_export_out = {"data": None, "fname": None}
+
+
+_export_lock = threading.Lock()
+
+
+# cooperative cancel for the async export (checked between links/meshes; CoACD
+# is not interruptible mid-link, so a cancel lands at the next boundary)
+_export_cancel = threading.Event()
+
+
+def _parse_export_query(cls, query):
+    """Validate the shared /api/export/zip[/start] query params.  Returns
+    ``(kwargs_for__export_zip, None)`` or ``(None, (error_str, code))``."""
+    if not cls.pkg_dir:
+        return None, ("no package open", 400)
+    target = (query.get("target") or ["ros"])[0]
+    if target not in ("ros", "mujoco"):
+        return None, (f"unsupported export target: {target}", 400)
+    visual_fmt = (query.get("meshes") or ["dae"])[0]
+    if visual_fmt not in ("dae", "stl", "glb", "obj"):
+        return None, (f"unsupported visual mesh format: {visual_fmt}", 400)
+    collision_fmt = (query.get("colfmt") or ["stl"])[0]
+    if collision_fmt not in ("stl", "glb", "obj"):
+        return None, (f"unsupported collision mesh format: {collision_fmt}", 400)
+    ros = (query.get("ros") or ["1"])[0]
+    if ros not in ("1", "2"):
+        return None, (f"unsupported ros version: {ros}", 400)
+    from sw2robot.exporter.ros_export import COLLISION_MODES
+    collision = (query.get("collision") or ["copy"])[0]
+    if collision not in COLLISION_MODES:
+        return None, (f"unsupported collision mode: {collision}", 400)
+    cquality = (query.get("cquality") or ["balanced"])[0]
+    if cquality not in ("balanced", "fine"):
+        return None, (f"unsupported collision quality: {cquality}", 400)
+    variant = (query.get("variant") or [""])[0].strip()
+    if variant and not _cad_mode(cls.pkg_dir):
+        return None, ("build variants need the CAD graph.json", 400)
+    # the ROS exporter hardcodes the urdf/<robot_name>.urdf + meshes/ layout; in
+    # URDF-input mode the opened file may sit elsewhere, so fail clearly instead
+    # of with a confusing missing-file 500
+    if not _cad_mode(cls.pkg_dir) \
+            and os.path.normpath(os.path.join(cls.pkg_dir, cls.urdf_rel)) \
+            != os.path.normpath(os.path.join(
+                cls.pkg_dir, "urdf", cls.robot_name + ".urdf")):
+        return None, ("export needs the standard <pkg>/urdf/<name>.urdf + "
+                      "<pkg>/meshes/ layout; open the URDF from inside a "
+                      "urdf/ folder", 400)
+    if target == "mujoco":
+        # the MuJoCo package has no ROS manifests and no per-context mesh
+        # format to choose -- MJCF assets are always binary STL -- so only the
+        # parameters that mean something there are read
+        try:
+            armature = float((query.get("armature") or ["0"])[0])
+            kp = float((query.get("kp") or ["50"])[0])
+        except ValueError:
+            return None, ("armature and kp must be numbers", 400)
+        return {
+            "target": "mujoco", "variant": variant,
+            "collision": collision, "coacd_quality": cquality,
+            "pkg_name": (query.get("name") or [""])[0].strip() or None,
+            "mjcf_name": (query.get("urdf") or [""])[0].strip() or None,
+            "floating_base": (query.get("fixedbase") or ["0"])[0] != "1",
+            "armature": armature, "actuator_kp": kp,
+        }, None
+    return {
+        "target": "ros", "variant": variant,
+        "visual_fmt": visual_fmt, "collision_fmt": collision_fmt,
+        "ros_version": int(ros), "collision": collision,
+        "coacd_quality": cquality,
+        "merge_fixed": (query.get("mergefixed") or ["0"])[0] == "1",
+        "combine_link_meshes": (query.get("combine_link_meshes") or ["0"])[0] == "1",
+        "pkg_name": (query.get("name") or [""])[0].strip() or None,
+        "urdf_name": (query.get("urdf") or [""])[0].strip() or None,
+        "robot_tag": (query.get("robotname") or [""])[0].strip() or None,
+        "mesh_dir": (query.get("meshdir") or [""])[0].strip() or None,
+    }, None
+
+
+def _export_gate(cls, query):
+    """Block export while CAD-mode links still carry an unreviewed default
+    SolidWorks mass, so a guessed weight never silently reaches the URDF.
+
+    Bypassed with ``?ack=1`` (the client's "export anyway" after showing the
+    list, and the launch_it.sh one-liner).  Returns ``(payload, code)`` to send
+    back, or None to let the export proceed."""
+    if (query.get("ack") or ["0"])[0] == "1":
+        return None
+    if not _cad_mode(cls.pkg_dir):
+        return None
+    flagged = _default_mass_links(cls.pkg_dir, cls.urdf_rel)
+    if not flagged:
+        return None
+    return ({"error": f"{len(flagged)} link(s) still have a default SolidWorks "
+                       "mass (no material / unset). Set a mass or density, or "
+                       "acknowledge them, before export.",
+             "default_mass_links": _default_mass_names(
+                 cls.pkg_dir, cls.urdf_rel, flagged)}, 409)
+
+
+def _export_fname(robot_name, pkg, params):
+    return (f"{robot_name}_glb.zip"
+            if params.get("visual_fmt") == "glb"
+            and params.get("collision_fmt") == "glb"
+            else f"{pkg}.zip")
+
+
+def _export_target(pkg_dir, robot_name, colors, params, progress=None,
+                   should_cancel=None):
+    """Run whichever export ``params['target']`` names; return ``(pkg, bytes)``.
+
+    Keeps the target choice in one place, so the sync endpoint, the async job
+    and the filename all agree on it.
+    """
+    params = dict(params)
+    target = params.pop("target", "ros")
+    params.pop("variant", None)
+    if target == "mujoco":
+        # no should_cancel: the MuJoCo builder is a single call, with nothing to
+        # interrupt between -- claiming otherwise would just ignore the request
+        return _export_mjcf_zip(pkg_dir, robot_name, colors=colors,
+                                progress=progress, **params)
+    return _export_zip(pkg_dir, robot_name, colors=colors, progress=progress,
+                       should_cancel=should_cancel, **params)
+
+
+class _VariantExportError(ValueError):
+    """A build variant that cannot be exported; carries the plan's issues."""
+
+    def __init__(self, message, validation):
+        super().__init__(message)
+        self.validation = validation
+
+
+def _export_params(pkg_dir, urdf_rel, robot_name, params):
+    """``(robot name, export params)`` for what ``params`` exports.
+
+    A CAD package is packaged from the build's result, made by the sequence
+    the CLI's ``build`` (:func:`~sw2robot.exporter.pipeline.normal_output`)
+    or ``build --variant`` (:func:`~sw2robot.exporter.pipeline.
+    variant_output`, through the variant preview) runs, not from the files a
+    rebuild left on disk; the joint config's ``materials:`` go with it, as
+    the CLI's ``--ros-pkg`` passes them.  A URDF opened directly (the
+    overlay) is returned unchanged.
+
+    Parameters
+    ----------
+    pkg_dir, urdf_rel, robot_name : str
+        The open package, its URDF and robot name.
+    params : dict
+        :func:`_parse_export_query`'s result; its ``variant`` names the
+        variant (empty: the normal robot).
+
+    Returns
+    -------
+    (str, dict)
+        The robot name (a variant's is ``<robot>_<variant>``, so the package
+        is named after it) and the params carrying the in-memory URDF, its
+        mass-only links, its Gazebo sensors (a variant's re-placed onto its
+        links), its closed-loop data and the ``materials:`` overrides.
+
+    Raises
+    ------
+    _VariantExportError
+        When the variant's plan has errors: nothing is packaged.
+    ValueError
+        When the joint config does not define the variant, as
+        ``build --variant`` refuses it, or when the robot does not build
+        (an invalid config, an output that fails the check).
+    """
+    if not _cad_mode(pkg_dir):
+        return robot_name, params
+    if not (params.get("variant") or ""):
+        return robot_name, _normal_export_params(pkg_dir, urdf_rel, params)
+    from sw2robot.exporter.state import GraphState
+    from sw2robot.exporter.variant import variant_robot_name
+
+    name = params.get("variant") or ""
+    if not name:
+        return robot_name, params
+    _require_variant(pkg_dir, urdf_rel, name)
+    graph = GraphState.load(os.path.join(pkg_dir, "graph.json"))
+    stem = os.path.splitext(os.path.basename(urdf_rel))[0]
+    yml = os.path.join(pkg_dir, stem + ".joints.yaml")
+    txt = ""
+    if os.path.exists(yml):
+        with open(yml, encoding="utf-8") as f:
+            txt = f.read()
+    variant_robot = variant_robot_name(robot_name, name, _yaml_config(txt))
+    preview = _variant_preview_cached(pkg_dir, graph, yml, txt, name,
+                                      urdf_rel)
+    if preview["urdf"] is None:
+        errors = [i["message"] for i in preview["plan"].errors()]
+        raise _VariantExportError(
+            f"variant {preview['name']!r} cannot be exported: "
+            + "; ".join(errors), preview["payload"]["validation"])
+    out = dict(params, urdf_text=preview["urdf"],
+               mass_only=set(preview["mass_only"]),
+               loop_closures=preview["closures"])
+    if out.get("target") != "mujoco":
+        out["gazebo_sensors"] = preview["sensors"]
+        out["materials"] = _yaml_config(txt).get("materials")
+    return variant_robot, out
+
+
+def _normal_export_params(pkg_dir, urdf_rel, params):
+    """:func:`_export_params` for the normal robot of a CAD package: the
+    joints.yaml built as the editor's rebuild builds it (:func:`_rebuild`)."""
+    from sw2robot.exporter import jointcfg
+    from sw2robot.exporter.pipeline import normal_output
+    from sw2robot.exporter.report import ignoring
+    from sw2robot.exporter.ros_export import _own_pkg_names
+    from sw2robot.exporter.state import GraphState
+
+    graph = GraphState.load(os.path.join(pkg_dir, "graph.json"))
+    stem = os.path.splitext(os.path.basename(urdf_rel))[0]
+    yml = os.path.join(pkg_dir, stem + ".joints.yaml")
+    config = jointcfg.load(yml) if os.path.exists(yml) else None
+    # the rebuild that made the served URDF already reported this build
+    with ignoring():
+        out = normal_output(graph, config,
+                            urdf_path=os.path.join(pkg_dir, urdf_rel),
+                            meshes_dir=os.path.join(pkg_dir, "meshes"),
+                            own_pkgs=_own_pkg_names(pkg_dir))
+    result = dict(params, urdf_text=out.urdf, mass_only=out.mass_only,
+                  loop_closures=out.closures)
+    if result.get("target") != "mujoco":
+        result["gazebo_sensors"] = out.sensors
+        if isinstance(config, dict):
+            result["materials"] = config.get("materials")
+    return result
+
+
+def _run_export(pkg_dir, robot_name, urdf_rel, params, gen):
+    """Background ZIP export; stashes the bytes for /api/export/zip/download.
+    ``gen`` is this job's progress generation: cancelling abandons in-flight
+    CoACD parts, so their late progress reports must not touch a newer job."""
+    from sw2robot.exporter.ros_export import ExportCancelled
+    _stage_map = {"collision": "collision", "meshes": "convert meshes",
+                  "mjcf": "build MJCF", "zip": "package + zip"}
+
+    def _bp(stage, done, total, detail=""):
+        if _prog_gen() != gen:      # a newer job owns the panel; drop stale ticks
+            return
+        # title = the (i18n) stage name (renderProgress maps it), count in the
+        # sub line; keep the bar animated (indeterminate) until the first item
+        # of a stage completes, so a slow first CoACD part never looks frozen
+        name = _stage_map.get(stage, stage)
+        _prog_stage(name, frac=((done / total) if (total and done) else None))
+        _prog_update(sub=(f"{done}/{total}" if total else (detail or "")))
+    try:
+        # URDF-input mode keeps the on-disk URDF pristine and serves edits live;
+        # materialize them so the exporter picks them up (no-op in CAD mode)
+        colors = (_read_colors(pkg_dir, urdf_rel) if _cad_mode(pkg_dir)
+                  else _um_colors(_um["state"]))
+        with _um_materialized(pkg_dir, urdf_rel):
+            pkg, data = _export_target(pkg_dir, robot_name, colors, params,
+                                       progress=_bp,
+                                       should_cancel=_export_cancel.is_set)
+        fname = _export_fname(robot_name, pkg, params)
+        with _export_lock:
+            _export_out.update(data=data, fname=fname)
+        _prog_finish(result={"ready": True, "fname": fname,
+                             "download": "/api/export/zip/download"})
+        print(f"[sw2robot.web] export ready: {fname} ({len(data)} bytes)")
+    except ExportCancelled:
+        _prog_finish(cancelled=True)
+        print("[sw2robot.web] export CANCELLED by user")
+    except ValueError as e:
+        _prog_finish(error=str(e))
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        _prog_finish(error=f"{type(e).__name__}: {e}")
