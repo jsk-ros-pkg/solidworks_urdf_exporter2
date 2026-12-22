@@ -6,6 +6,7 @@ build() through joints.yaml."""
 import xml.etree.ElementTree as ET
 
 import numpy as np
+import pytest
 import yaml
 
 
@@ -336,3 +337,159 @@ def test_default_mass_links_judges_expanded_subassembly_parts_as_links(tmp_path)
             f'<link name="{n}">{inertial}</link>' for n in links) + '</robot>')
     flagged = _default_mass_links(str(pkg), "urdf/demo.urdf")
     assert flagged == {names["screw"]}
+
+
+def _expanded_arm_pkg(tmp_path, config):
+    """A ``base`` and an ``arm`` sub-assembly the build expands: an upper and
+    a fore part, neither with a material, on an elbow hinge (issue #684).
+
+    Parameters
+    ----------
+    tmp_path : pathlib.Path
+    config : str
+        The joint config's text.
+
+    Returns
+    -------
+    pathlib.Path
+        The built package.
+    """
+    from test_classify_geo import O, Z, coinc_planes, conc, dup
+    from test_expand import _comp, _edge
+
+    from sw2robot.exporter.export import build
+    from sw2robot.exporter.state import GraphState, SubGraph
+
+    upper = _comp("upper-1", "upper_1")
+    fore = _comp("fore-1", "fore_1", xyz=(0, 0, 0.02))
+    arm = SubGraph(components=[upper, fore], ground=["upper-1"], edges=[
+        _edge("upper-1", "fore-1",
+              dup(conc(O, Z), coinc_planes([0, 0, 0.02], Z)))])
+    base = _comp("base-1", "base_1")
+    base.material, base.density = "ABS", 1040.0
+    inst = _comp("arm-1", "arm_1", xyz=(0.1, 0, 0), sub=True, path="arm.SLDASM")
+    mount = _edge("base-1", "arm-1",
+                  dup(conc([0.11, 0, 0], Z), conc([0.09, 0, 0], Z),
+                      coinc_planes([0.1, 0, 0], Z)))
+    for g in mount.mates:
+        g.owners = ["base-1", "arm-1/upper-1"]
+    for c in (upper, fore, base, inst):
+        c.sw_mass = 0.1
+    pkg = tmp_path / "pkg"
+    pkg.mkdir()
+    GraphState(robot_name="demo", source_assembly="demo.SLDASM",
+               components=[base, inst], edges=[mount], ground=["base-1"],
+               subassemblies={"arm.SLDASM": arm}).save(str(pkg / "graph.json"))
+    yml = pkg / "demo.joints.yaml"
+    yml.write_text("base: base-1\n" + config, encoding="utf-8")
+    build(str(pkg), config_path=str(yml), check_geometry=False)
+    return pkg
+
+
+@pytest.mark.parametrize("renamed", [
+    {}, {"arm_1__fore_1": "forearm"},
+    {"arm_1__upper_1": "upper_arm", "arm_1__fore_1": "forearm"}])
+def test_default_mass_links_of_renamed_expanded_parts(tmp_path, renamed):
+    """Issue #684: parts of an expanded sub-assembly renamed under
+    ``link_names:`` are still judged as links, by their keys, however many
+    of them are renamed; acknowledging them by their new names clears them."""
+    from sw2robot.editor.webserver import _default_mass_links, _default_mass_names
+
+    config = yaml.safe_dump({"link_names": renamed}) if renamed else ""
+    pkg = _expanded_arm_pkg(tmp_path, config)
+    for name in renamed.values():
+        assert f'name="{name}"' in (pkg / "urdf" / "demo.urdf").read_text()
+    assert (_default_mass_links(str(pkg), "urdf/demo.urdf")
+            == {"arm_1__upper_1", "arm_1__fore_1"})
+    # and are listed under the names the URDF gives them
+    assert (_default_mass_names(str(pkg), "urdf/demo.urdf",
+                                {"arm_1__upper_1", "arm_1__fore_1"})
+            == sorted(renamed.get(k, k)
+                      for k in ("arm_1__upper_1", "arm_1__fore_1")))
+
+    reviewed = [renamed.get(k, k) for k in ("arm_1__upper_1", "arm_1__fore_1")]
+    (pkg / "demo.joints.yaml").write_text(
+        "base: base-1\n" + config + yaml.safe_dump({"mass_reviewed": reviewed}),
+        encoding="utf-8")
+    assert _default_mass_links(str(pkg), "urdf/demo.urdf") == set()
+
+
+def test_default_mass_links_after_rename_panel(tmp_path):
+    """Issue #684, the editor's rename (``/api/rename``) of both parts: the
+    renamed rows carry the warning, and the export gate lets the export start
+    once they are acknowledged."""
+    import json
+    import socket
+    import threading
+    import urllib.request
+
+    from sw2robot.editor import webserver
+
+    pkg = _expanded_arm_pkg(tmp_path, "")
+    handler = webserver._Handler
+    old = (handler.pkg_dir, handler.urdf_rel, handler.robot_name,
+           handler.root_dir, handler.default_variant)
+    handler.pkg_dir, handler.urdf_rel = str(pkg), "urdf/demo.urdf"
+    handler.robot_name, handler.root_dir = "demo", str(pkg)
+    handler.default_variant = None
+    s = socket.socket()
+    s.bind(("", 0))
+    port = s.getsockname()[1]
+    s.close()
+    httpd, port = webserver._bind_free_port(handler, port)
+    httpd.daemon_threads = True
+    threading.Thread(target=httpd.serve_forever,
+                     kwargs={"poll_interval": 0.01}, daemon=True).start()
+    base = f"http://127.0.0.1:{port}"
+
+    def _call(path, body=None):
+        data = None if body is None else json.dumps(body).encode()
+        with urllib.request.urlopen(urllib.request.Request(
+                base + path, data=data,
+                method="GET" if body is None else "POST")) as r:
+            return json.loads(r.read())
+
+    try:
+        # the flagged links leave the server under the names of their rows:
+        # a renamed one by its new name, one not renamed by its own
+        assert _call("/api/rename", {"kind": "link", "old": "arm_1__upper_1",
+                                     "new": "upper_arm"})["ok"]
+        payload, code = webserver._export_gate(handler, {})
+        assert code == 409
+        assert payload["default_mass_links"] == ["arm_1__fore_1", "upper_arm"]
+        assert _call("/api/components")["default_mass_links"] \
+            == ["arm_1__fore_1", "upper_arm"]
+        assert _call("/api/rename", {"kind": "link", "old": "arm_1__fore_1",
+                                     "new": "forearm"})["ok"]
+        comps = _call("/api/components")
+        assert {n for n, row in comps["links"].items()
+                if row["default_mass"]} == {"upper_arm", "forearm"}
+        assert set(comps["default_mass_links"]) == {"upper_arm", "forearm"}
+        assert set(comps["default_mass_links"]) <= set(comps["links"])
+        flagged = webserver._default_mass_links(str(pkg), "urdf/demo.urdf")
+        assert flagged == {"arm_1__upper_1", "arm_1__fore_1"}
+        payload, code = webserver._export_gate(handler, {})
+        assert code == 409
+        assert set(payload["default_mass_links"]) == {"upper_arm", "forearm"}
+
+        # "acknowledge all" sends the list back as it came; undone again so
+        # the acknowledgement below starts from none
+        assert _call("/api/set_mass_reviewed",
+                     {"links": comps["default_mass_links"], "reviewed": True})
+        assert _call("/api/components")["default_mass_links"] == []
+        assert webserver._export_gate(handler, {}) is None
+        assert _call("/api/set_mass_reviewed",
+                     {"links": comps["default_mass_links"], "reviewed": False})
+        assert webserver._export_gate(handler, {})[1] == 409
+
+        yml = pkg / "demo.joints.yaml"
+        yml.write_text(yml.read_text(encoding="utf-8")
+                       + "mass_reviewed: [upper_arm, forearm]\n",
+                       encoding="utf-8")
+        assert webserver._default_mass_links(str(pkg), "urdf/demo.urdf") == set()
+        assert webserver._export_gate(handler, {}) is None
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+        (handler.pkg_dir, handler.urdf_rel, handler.robot_name,
+         handler.root_dir, handler.default_variant) = old
