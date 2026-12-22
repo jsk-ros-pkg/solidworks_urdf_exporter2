@@ -189,6 +189,65 @@ try {
         `${undo} ${JSON.stringify(row?.configured_upper)}`);
 }
 
+// ---- preview robot: view only ---------------------------------------------
+// the variant's links map to other joints.yaml rows (or none), so while it is
+// shown the link panel and the edit keys must not write anything and the
+// preview must stay open
+{
+  const posts = [];
+  const onReq = req => {
+    if (req.method() === 'POST' && /\/api\/set_/.test(req.url())) { posts.push(req.url()); }
+  };
+  page.on('request', onReq);
+  await page.evaluate(() => document.querySelector('#renamelist .subasm-preview-robot').click());
+  await page.waitForFunction(() => [...document.querySelectorAll('#log div')]
+    .some(d => d.textContent.includes('collapsed preview robot loaded')),
+  { timeout: 60000 }).catch(() => {});
+  const link = await page.evaluate(async () => {
+    const { viewer } = await import('./dom.js');
+    await new Promise(r => setTimeout(r, 1500));
+    const names = Object.keys(viewer.robot?.links ?? {});
+    const name = names.find(n => viewer.robot.links[n].parent?.isURDFJoint);
+    const { selectLink } = await import('./link-info.js');
+    selectLink(name);
+    return name;
+  });
+  check('preview robot has a child link to select', !!link, String(link));
+  const panel = await page.evaluate(() => {
+    const el = document.getElementById('linkinfo');
+    const fs = el.querySelector('fieldset.li-readonly');
+    return {
+      shown: el.style.display !== 'none',
+      note: !!el.querySelector('.li-readonly-note')?.textContent,
+      fieldset: !!fs?.disabled,
+      free: [...el.querySelectorAll('input, select, button, textarea')]
+        .filter(c => !c.closest('#selbar') && !c.matches(':disabled')).length,
+      exclude: document.getElementById('selexclude').disabled,
+      root: document.getElementById('selroot').disabled,
+    };
+  });
+  check('preview link panel is read-only with a reason',
+        panel.shown && panel.note && panel.fieldset && panel.free === 0
+        && panel.exclude && panel.root, JSON.stringify(panel));
+  await page.focus('body');
+  for (const key of ['Delete', 't', 'f', 'r']) { await page.keyboard.press(key); }
+  await new Promise(r => setTimeout(r, 1500));
+  const after = await page.evaluate(async () => {
+    const { treeState } = await import('./state.js');
+    const { viewer } = await import('./dom.js');
+    return { mode: treeState.robotViewMode,
+             links: Object.keys(viewer.robot?.links ?? {}).length };
+  });
+  check('edit keys write nothing during the preview', posts.length === 0,
+        JSON.stringify(posts));
+  check('the preview stays open after the edit keys',
+        after.mode === 'collapsed_preview' && after.links > 0, JSON.stringify(after));
+  if (process.env.E2E_SHOT) { await page.screenshot({ path: process.env.E2E_SHOT }); }
+  page.off('request', onReq);
+  await page.evaluate(() => [...document.querySelectorAll('#renamelist button')]
+    .find(b => b.textContent.includes('normal robot'))?.click());
+}
+
 // ---- unresolved issues: a one-line pointer that opens the card -----------
 await page.click('#renamelist .card button:last-child');   // close the card
 await page.setRequestInterception(true);

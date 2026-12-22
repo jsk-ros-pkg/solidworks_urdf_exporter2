@@ -255,13 +255,20 @@ export function fillLinkInfo(name) {
   }
   // collision geometry (joints.yaml `collision:`): CAD packages, links that
   // export a shape
-  const collisionPanel = !urdfMode && !frameOnly;
+  // a variant's preview robot is not the robot joints.yaml describes: its
+  // link names map to other rows (or none), so every edit here is off
+  const previewOnly = treeState.robotViewMode === 'collapsed_preview';
+  const collisionPanel = !urdfMode && !frameOnly && !previewOnly;
   if (collisionPanel) {
     rowsHtml.push(`<tr><td colspan="2"><div class="cl-hd">${t('coll.title')}`
       + `</div><div id="li_coll"></div></td></tr>`);
   }
   const jointHtml = j ? jointPanelHtml(j, jParentLink, name) : '';
-  el.innerHTML = jointHtml + `<table>${rowsHtml.join('')}</table>`;
+  el.innerHTML = previewOnly
+    ? `<div class="li-readonly-note">${t('li.previewReadonly')}</div>`
+      + `<fieldset class="li-readonly" disabled>${jointHtml}`
+      + `<table>${rowsHtml.join('')}</table></fieldset>`
+    : jointHtml + `<table>${rowsHtml.join('')}</table>`;
   if (collisionPanel) {
     mountCollisionPanel(el.querySelector('#li_coll'), name);
   } else {
@@ -280,6 +287,10 @@ export function fillLinkInfo(name) {
         overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' });
     }
     el.insertBefore(selbar, el.firstChild);
+  }
+  for (const id of ['selexclude', 'selroot']) {
+    const b = document.getElementById(id);
+    if (b) { b.disabled = previewOnly; }
   }
   if (j) { wireJointPanel(el, j); }
   // source toggle: check -> pin an explicit target mass at the current mass;
