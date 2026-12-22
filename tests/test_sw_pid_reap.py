@@ -11,6 +11,7 @@ import sys
 import pytest
 
 from sw2robot.editor import webserver as ws
+from sw2robot.editor.server import solidworks
 
 
 @pytest.fixture
@@ -18,13 +19,13 @@ def pid_dir(tmp_path, monkeypatch):
     """Point the records at ``tmp_path`` and capture taskkill instead of running
     it.  Returns the list of killed SolidWorks PIDs."""
     me = os.getpid()
-    monkeypatch.setattr(ws, "_DATA_DIR", str(tmp_path))
-    monkeypatch.setattr(ws, "_SW_PID_FILE",
+    monkeypatch.setattr(solidworks, "_DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(solidworks, "_SW_PID_FILE",
                         str(tmp_path / f"_sw_spawned_pids.{me}.txt"))
-    monkeypatch.setattr(ws, "_SW_PID_FILE_LEGACY",
+    monkeypatch.setattr(solidworks, "_SW_PID_FILE_LEGACY",
                         str(tmp_path / "_sw_spawned_pids.txt"))
     # every recorded SolidWorks counts as alive
-    monkeypatch.setattr(ws, "_sldworks_pids", lambda: {101, 202, 303, 404})
+    monkeypatch.setattr(solidworks, "_sldworks_pids", lambda: {101, 202, 303, 404})
     killed = []
 
     def fake_run(cmd, **_kw):

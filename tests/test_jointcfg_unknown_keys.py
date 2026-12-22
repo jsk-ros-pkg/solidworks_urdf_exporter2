@@ -128,9 +128,10 @@ def test_an_edit_of_a_file_with_an_unknown_key_is_not_kept(pkg, monkeypatch):
     last built to; an edit is rebuilt, the build names the key, and the file
     is put back as it was (see the decisions in the PR)."""
     from sw2robot.editor import webserver as ws
+    from sw2robot.editor.server import commit
     from sw2robot.exporter.export import build
 
-    monkeypatch.setattr(ws, "_history", {})
+    monkeypatch.setattr(commit, "_history", {})
     yml = _yml(pkg)
     build(str(pkg), config_path=str(yml), check_geometry=False)
     held = yml.read_text(encoding="utf-8") + "upaxis: z\n"

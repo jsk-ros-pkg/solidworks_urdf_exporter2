@@ -1,0 +1,528 @@
+"""The rows of joints.yaml, matched to the joints of the built URDF."""
+import contextlib
+import os
+import re
+
+from sw2robot.exporter.instance_tree import (
+    instanced_file,
+)
+from sw2robot.exporter.names import (
+    package_names,
+)
+
+from .joint_values import (
+    _PHYS_ELEMS,
+)
+from .package import (
+    _parse_urdf,
+)
+from .yamldoc import (
+    _yaml_config,
+)
+
+
+def _subassembly_member_links(model, name):
+    from sw2robot.exporter.variant import subassembly_member_links
+
+    return subassembly_member_links(model, name)
+
+
+def _canonical_tree_payload(graph, yml_txt="", meshes_dir=None):
+    """The fully expanded tree and each top-level CAD sub-assembly's links,
+    internal joints and boundary joints in it (the variant's source).
+    ``meshes_dir`` is the package's meshes, as the variant build passes
+    them: a mirrored limb is made only with them."""
+    from sw2robot.exporter.variant import expanded_model
+
+    model = expanded_model(graph, _yaml_config(yml_txt),
+                           meshes_dir=meshes_dir)
+    joints = [{"name": j.name, "parent": j.parent, "child": j.child,
+               "type": j.jtype} for j in model.joints]
+    subassemblies = []
+    for c in getattr(graph, "components", []) or []:
+        if not instanced_file(c):
+            continue
+        members = _subassembly_member_links(model, c.name)
+        inside = set(members)
+        subassemblies.append({
+            "name": c.name, "link_name": c.link_name, "path": c.part_path,
+            "member_links": members,
+            "member_components": [x.name for x in model.components
+                                  if x.link_name in inside],
+            "internal_joints": [j for j in joints if j["parent"] in inside
+                                and j["child"] in inside],
+            "boundary_joints": [j for j in joints
+                                if (j["parent"] in inside)
+                                != (j["child"] in inside)],
+        })
+    subassemblies.sort(key=lambda x: x["name"])
+    return {
+        "base_link": model.base_link,
+        "links": [{"name": c.name, "link_name": c.link_name}
+                  for c in model.components],
+        "joints": joints,
+        "subassemblies": subassemblies,
+    }
+
+
+def _tree_rows_payload(base_link, links, joints):
+    """Flatten a link/joint tree into display rows for preview UIs."""
+    link_info = {l["link_name"]: l for l in links}
+    by_parent = {}
+    child_links = set()
+    for j in joints:
+        by_parent.setdefault(j["parent"], []).append(j)
+        child_links.add(j["child"])
+    for rows in by_parent.values():
+        rows.sort(key=lambda j: (j["child"], j["name"]))
+
+    roots = []
+    if base_link in link_info:
+        roots.append(base_link)
+    roots.extend(sorted(ln for ln in link_info
+                        if ln not in child_links and ln != base_link))
+
+    out, seen = [], set()
+
+    def walk(link, depth, parent=None, joint=None):
+        if link in seen:
+            return
+        seen.add(link)
+        info = link_info.get(link, {})
+        out.append({
+            "link": link,
+            "name": info.get("name", link),
+            "depth": depth,
+            "parent": parent,
+            "joint": joint.get("name") if joint else None,
+            "source_joint": joint.get("source_name") if joint else None,
+            "joint_type": joint.get("type") if joint else "root",
+            "collapsed": bool(info.get("collapsed")),
+            "member_links": info.get("member_links", []),
+            "root": joint is None,
+        })
+        for child_joint in by_parent.get(link, []):
+            walk(child_joint["child"], depth + 1, link, child_joint)
+
+    for root in roots:
+        walk(root, 0)
+    for link in sorted(link_info):
+        if link not in seen:
+            walk(link, 0)
+    return out
+
+
+def _row_by_child(doc, child, live=None):
+    """The last ``joints:`` row of ``doc`` whose child is ``child`` (as the
+    row spells it), or None.
+
+    With ``live`` (the positions of the rows the build makes a joint of,
+    :func:`_live_rows`), a row that is not one of them is None too: its
+    parent is gone (excluded, say) and the build skips it ("did not match
+    links"), so an edit saved in it would answer as applied and change
+    nothing.
+    """
+    row = doc.row(child=child) if child else None
+    if row is None or live is None:
+        return row
+    return row if row.index in live else None
+
+
+def _live_rows(pkg_dir, yml_txt):
+    """The positions in ``joints:`` of the rows the model built from
+    ``pkg_dir``'s graph.json with the joints.yaml text ``yml_txt`` makes a
+    joint of (``Joint.row``), or None without a graph.json (then every
+    row counts)."""
+    import io as _sio
+
+    gj = os.path.join(pkg_dir, "graph.json")
+    if not os.path.exists(gj):
+        return None
+    from sw2robot.exporter.model import build_model
+    from sw2robot.exporter.state import GraphState
+
+    with contextlib.redirect_stdout(_sio.StringIO()):  # model log
+        model = build_model(GraphState.load(gj),
+                            config=_yaml_config(yml_txt) or {},
+                            meshes_dir=os.path.join(pkg_dir, "meshes"))
+    return {j.row for j in model.joints if j.row is not None}
+
+
+def _flip_joint_in_yaml(doc, child, joint_names, live=None):
+    """Toggle ``flip_axis`` on the row whose child is ``child`` and convert
+    what the file stores in the joint's + sense, so the next build
+    reverses the joint: axis negated, range swapped and negated, followers'
+    mimic re-signed, frame kept.  Self-inverse.
+
+    Parameters
+    ----------
+    doc : sw2robot.exporter.jointsdoc.JointsDoc
+        The joints.yaml, edited in place.
+    child : str
+        The row's ``child:``.
+    joint_names : set of str
+        The names a follower's ``mimic: joint:`` may use for this joint;
+        those followers are re-signed too (see
+        :meth:`~sw2robot.exporter.jointsdoc.JointsDoc.reverse_sense`).
+
+    Returns
+    -------
+    bool
+        Whether the row was found.
+
+    Raises
+    ------
+    sw2robot.exporter.jointsdoc.JointsDocError
+        A value to convert is not a plain number.
+    """
+    row = _row_by_child(doc, child, live)
+    if row is None:
+        return False
+    # and every follower whose master resolves to this row (its id, the
+    # pair written the other way round, a display name)
+    doc.reverse_sense(row, set(joint_names) | doc.followers(row))
+    doc.toggle_flip_axis(row)
+    return True
+
+
+class _UnsavedJointEdit(ValueError):
+    """A joint edit joints.yaml has no row to keep (a joint ``mirror_limbs:``
+    generates); the editor refuses it with HTTP 409, as it refuses such a
+    limit, physics or mimic edit (:func:`_unsaved_joint_edits`)."""
+
+
+def _flip_in_package_yaml(doc, urdf_txt, joint_name, pkg_dir=None,
+                          live=None):
+    """Record a flip of the served URDF's movable joint ``joint_name`` in
+    ``doc`` (see :func:`_flip_joint_in_yaml`); nothing for a fixed joint or
+    one the URDF does not have.  Raises :class:`_UnsavedJointEdit` for a
+    movable joint that has no row to record the flip in."""
+    m = re.search(r'<joint\b[^>]*\bname="' + re.escape(joint_name)
+                  + r'"[^>]*>(.*?)</joint>', urdf_txt, re.DOTALL)
+    if not m:
+        return
+    head = m.group(0)[:m.group(0).index(">") + 1]
+    tm = re.search(r'\btype="([^"]*)"', head)
+    cm = re.search(r'<child\b[^>]*\blink="([^"]*)"', m.group(1))
+    if not cm or not tm or tm.group(1) not in ("revolute", "continuous",
+                                                "prismatic", "planar"):
+        return
+    child = package_names(doc.text, pkg_dir).link_row_refs.get(
+        cm.group(1), cm.group(1))
+    key = package_names(doc.text).joint_keys.get(joint_name, joint_name)
+    if not _flip_joint_in_yaml(doc, child, {joint_name, key}, live):
+        # flipping only the URDF would be undone by the next rebuild
+        raise _UnsavedJointEdit(f"'{joint_name}' has no joints.yaml entry "
+                                f"(child '{child}'), so its flip could not "
+                                f"be saved")
+
+
+def _model_parts(pkg_dir, txt):
+    """The names a ``base:`` can give: each part's component and link name
+    in the model built from ``pkg_dir``'s graph.json with the joints.yaml
+    text ``txt`` (the parts of an expanded sub-assembly included).
+
+    Returns
+    -------
+    set of str
+    """
+    import io as _sio
+
+    from sw2robot.exporter.model import build_model
+    from sw2robot.exporter.state import GraphState
+
+    gs = GraphState.load(os.path.join(pkg_dir, "graph.json"))
+    with contextlib.redirect_stdout(_sio.StringIO()):  # model log
+        model = build_model(gs, config=_yaml_config(txt) or {},
+                            meshes_dir=os.path.join(pkg_dir, "meshes"))
+    # a mirrored limb's copy is made by the build, not a part
+    parts = [c for c in model.components
+             if not getattr(c, "mirrored_from", None)]
+    return {c.name for c in parts} | {c.link_name for c in parts}
+
+
+def _port_names(doc):
+    """``[(link name, joint name)]`` of each ``ports:`` entry of ``doc``,
+    named as the URDF writer names them (``urdf_writer._port_xml``): the
+    entry's ``name`` (default ``dummy_link``, ``dummy_link2``, ...) and its
+    ``joint_name`` (default ``dummy_joint`` plus the link name's suffix)."""
+    out = []
+    for i, p in enumerate((doc.data or {}).get("ports") or []):
+        p = p if isinstance(p, dict) else {}
+        name = str(p.get("name") or ("dummy_link" if i == 0
+                                     else f"dummy_link{i + 1}"))
+        suffix = (name[len("dummy_link"):] if name.startswith("dummy_link")
+                  else "_" + name)
+        out.append((name, str(p.get("joint_name") or "dummy_joint" + suffix)))
+    return out
+
+
+def _port_named(doc, kind, name):
+    """The position in ``ports:`` of the port whose link (``kind`` link) or
+    joint (``kind`` joint) the URDF names ``name``, or None."""
+    at = 0 if kind == "link" else 1
+    return next((i for i, names in enumerate(_port_names(doc))
+                 if names[at] == name), None)
+
+
+def _rename_port(doc, i, kind, new):
+    """Give port ``i``'s link or joint the name ``new`` (None: back to the
+    default) in its ``ports:`` entry.  Renaming the link keeps the joint's
+    name: a joint named after the link by default is written out first."""
+    if kind == "link":
+        if new is not None and not ((doc.data or {}).get("ports")[i]
+                                    or {}).get("joint_name"):
+            doc.set_value(("ports", i, "joint_name"), _port_names(doc)[i][1])
+        key = "name"
+    else:
+        key = "joint_name"
+    if new is None:
+        if doc.has(("ports", i, key)):
+            doc.delete(("ports", i, key))
+    else:
+        doc.set_value(("ports", i, key), new)
+
+
+def _repoint_mimic_masters(doc, names):
+    """Rewrite each row's ``mimic: joint:`` master found in ``names``.
+
+    The editor stores a mimic's master by joint key, which a rename does not
+    change.  An older config may still hold the master's URDF (display) name;
+    this turns such a value into the key before a rename or a reset moves the
+    display name away from it.  Block and flow ``mimic:`` alike; only the
+    master's value is rewritten.
+
+    Parameters
+    ----------
+    doc : sw2robot.exporter.jointsdoc.JointsDoc
+        The joints.yaml, edited in place.
+    names : dict
+        Old master name -> new master name.
+
+    Returns
+    -------
+    int
+        How many masters were rewritten.
+    """
+    from sw2robot.exporter.jointsdoc import JOINTS_KEY
+
+    count = 0
+    if not names:
+        return count
+    for row in doc.rows():
+        mimic = row.data.get("mimic") if row.data else None
+        if not isinstance(mimic, dict):
+            continue
+        old = mimic.get("joint")
+        if isinstance(old, str) and old in names:
+            doc.set_value((JOINTS_KEY, row.index, "mimic", "joint"),
+                          str(names[old]))
+            count += 1
+    return count
+
+
+def _set_mimic_yaml(doc, child, master, multiplier, offset, clear, poly=None,
+                    live=None):
+    """Set or remove the ``mimic:`` of the row whose ``child:`` is the
+    component ``child``.
+
+    ``master`` is stored verbatim: give the driver's joint key
+    (``parent__child``, the key ``joint_names:`` uses), which the build maps
+    to the emitted name, so the reference follows the driver through a
+    rename.  An existing mimic (block or flow) is updated in place; a new
+    one goes after the row's ``type:`` / limits.
+
+    Parameters
+    ----------
+    doc : sw2robot.exporter.jointsdoc.JointsDoc
+        The joints.yaml, edited in place.
+    child : str
+        The row's ``child:``.
+    master : str
+        The driver's joint key.
+    multiplier, offset : float
+        ``q = multiplier * q_master + offset``.
+    clear : bool
+        Remove the row's mimic instead.
+    poly : sequence of float, optional
+        Polynomial coefficients, highest power first.
+
+    Returns
+    -------
+    bool
+        Whether the row was found.
+    """
+    row = _row_by_child(doc, child, live)
+    if row is None:
+        return False
+    if clear or not master:
+        doc.clear_mimic(row)
+    else:
+        doc.set_mimic(row, master, multiplier, offset,
+                      poly=list(poly) if poly else None)
+    return True
+
+
+def _rot_z_to(zdir):
+    """3x3 minimal (shortest-arc) rotation taking +Z onto ``unit(zdir)``: an
+    already +Z-aligned vector yields identity, an antiparallel one a 180° flip
+    about X.  Shared by the root align (/api/set_root_pose) and ports."""
+    import numpy as np
+    from skrobot.coordinates.math import rotation_matrix_from_vectors
+    z = np.asarray(zdir, float)
+    nz = np.linalg.norm(z)
+    if nz < 1e-12:
+        return np.eye(3)
+    z = z / nz
+    # keep the historical antiparallel choice (flip about X; skrobot would
+    # pick a flip about Y) so existing port/root frames reproduce exactly
+    if z[2] < -1.0 + 1e-9:
+        return np.diag([1.0, -1.0, -1.0])
+    return rotation_matrix_from_vectors([0.0, 0.0, 1.0], z)
+
+
+def _zdir_to_rpy(zdir):
+    """``_rot_z_to`` expressed as roll/pitch/yaw, for a port's fixed-joint
+    origin (+Z = outgoing connector axis)."""
+    import numpy as np
+
+    from sw2robot.exporter.geometry import matrix_to_xyz_rpy
+    M = np.eye(4)
+    M[:3, :3] = _rot_z_to(zdir)
+    _, rpy = matrix_to_xyz_rpy(M)
+    return list(rpy)
+
+
+def _unsaved_joint_edits(pkg_dir, urdf_rel, children, what):
+    """The joint edits joints.yaml has no row to keep, and why.
+
+    The limit, physics and mimic edits keep the value in the joint's
+    joints.yaml row and rebuild.  A joint without a row (one
+    ``mirror_limbs:`` generates) has nowhere to keep it, so such an edit is
+    refused with this message, as a flip is (:func:`_flip_in_package_yaml`).
+
+    Parameters
+    ----------
+    pkg_dir, urdf_rel : str
+        The package and its served URDF.
+    children : list of str
+        The URDF child links of the edits whose joints.yaml part found no
+        row.
+    what : str
+        What the edit sets ("limits", "physics", "mimic").
+
+    Returns
+    -------
+    dict
+        ``{child: message}`` for each of ``children`` that is a joint of the
+        served URDF; the others are simply not matched.
+    """
+    parsed = _parse_urdf(pkg_dir, urdf_rel)
+    by_child = {j["child_link"]: j["name"]
+                for j in (parsed or {}).get("joints", [])}
+    return {c: f"'{by_child[c]}' has no joints.yaml entry (child '{c}'), "
+               f"so its {what} could not be saved"
+            for c in children if c in by_child}
+
+
+def _joint_type_refusal(pkg_dir, urdf_rel, children, allowed, what):
+    """Why an edit cannot apply to the joints of ``children``, or None.
+
+    A range belongs to a revolute or prismatic joint and the actuator and
+    physics fields to a movable one; joints.yaml would keep the value in
+    the row of a joint of another type while the served URDF has no place
+    for it, so the edit is refused before anything is written.
+
+    Parameters
+    ----------
+    pkg_dir, urdf_rel : str
+        The package and its served URDF.
+    children : list of str
+        The URDF child links the edit names.
+    allowed : tuple of str
+        The joint types the edit applies to.
+    what : str
+        What the edit sets ("a range", "physics").
+
+    Returns
+    -------
+    str or None
+        The message; None when every joint found has an allowed type
+        (children with no joint are left to be reported as not matched).
+    """
+    parsed = _parse_urdf(pkg_dir, urdf_rel)
+    by_child = {j["child_link"]: j for j in (parsed or {}).get("joints", [])}
+    bad = [by_child[c] for c in children
+           if c in by_child and by_child[c]["type"] not in allowed]
+    if not bad:
+        return None
+    return "; ".join(f"'{j['name']}' is {j['type']}: {what} needs a "
+                     f"{' or '.join(allowed)} joint" for j in bad)
+
+
+def _set_joint_physics_yaml(doc, child, phys, live=None):
+    """Make the physics of the row whose ``child:`` is ``child`` equal
+    ``phys``, preserving the row's other keys and comments.
+
+    Parameters
+    ----------
+    doc : sw2robot.exporter.jointsdoc.JointsDoc
+        The joints.yaml, edited in place.
+    child : str
+        The row's ``child:``.
+    phys : dict
+        The COMPLETE desired physics in the editor's flat names
+        (``effort``, ``velocity``, ``damping``, ``cal_rising`` ...; see
+        :data:`_PHYS_ELEMS`).  A missing or None field removes it; an
+        element (``dynamics`` ...) left without a field is removed.
+
+    Returns
+    -------
+    int
+        1 when the row was found, else 0.
+    """
+    row = _row_by_child(doc, child, live)
+    if row is None:
+        return 0
+    keys = {k: phys.get(k) for k in ("effort", "velocity")}
+    for tag, pairs in _PHYS_ELEMS:
+        keys[tag] = {a: phys[k] for a, k in pairs
+                     if phys.get(k) is not None} or None
+    doc.set_physics(row, **keys)
+    return 1
+
+
+def _set_joint_limit(doc, child, lower, upper, continuous, live=None):
+    """Set the range of the row whose ``child:`` is ``child``.
+
+    ``continuous`` sets ``type: continuous`` (its ``# mates: ...`` comment
+    kept) and removes the row's ``lower:`` / ``upper:`` wherever they sit;
+    otherwise the type is kept and the row gets exactly one pair (see
+    :meth:`~sw2robot.exporter.jointsdoc.JointsDoc.set_limits`: a pair the
+    row has is rewritten where it is, a stray single key goes).
+
+    Parameters
+    ----------
+    doc : sw2robot.exporter.jointsdoc.JointsDoc
+        The joints.yaml, edited in place.
+    child : str
+        The row's ``child:``.
+    lower, upper : float
+        The range (rad or m).
+    continuous : bool
+        Make the joint continuous instead.
+
+    Returns
+    -------
+    int
+        1 when the row was found and has a ``type:``, else 0.
+    """
+    row = _row_by_child(doc, child, live)
+    if row is None or "type" not in row.data:
+        return 0
+    if continuous:
+        doc.set_type(row, "continuous")
+        doc.clear_limits(row)
+    else:
+        doc.set_limits(row, lower, upper)
+    return 1

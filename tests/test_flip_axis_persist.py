@@ -189,7 +189,7 @@ def test_a_movable_joint_without_a_yaml_entry_is_an_error():
 
 
 def test_a_failed_batch_leaves_urdf_and_yaml_untouched(server, monkeypatch):
-    from sw2robot.editor import webserver
+    from sw2robot.editor.server import commit
 
     base, pkg = server
     yml = pkg / "fingertip.joints.yaml"
@@ -202,7 +202,7 @@ def test_a_failed_batch_leaves_urdf_and_yaml_untouched(server, monkeypatch):
 
     # the flip is saved and the package rebuilt; a rebuild that fails must
     # put joints.yaml back and leave the served URDF as it was
-    monkeypatch.setattr(webserver, "_rebuild", flaky)
+    monkeypatch.setattr(commit, "_rebuild", flaky)
     req = urllib.request.Request(
         base + "/api/set_axis",
         data=json.dumps({"joints": [DRIVER, FOLLOWER]}).encode(),

@@ -12,6 +12,7 @@ import importlib.util
 import json
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -27,12 +28,14 @@ NOT_ON_A_REQUEST = {
 
 def _lazy_imports():
     """Every sw2robot / skrobot module imported inside a function of
-    webserver.py, with relative imports resolved and ``from pkg import
-    submodule`` read as the submodule."""
-    with open(webserver.__file__, encoding="utf-8") as f:
-        tree = ast.parse(f.read())
+    webserver.py or of a module in server/, with relative imports resolved
+    and ``from pkg import submodule`` read as the submodule."""
+    editor = Path(webserver.__file__).parent
+    fns = [("sw2robot.editor" + ("" if p.parent == editor else ".server"), fn)
+           for p in (editor / "webserver.py", *(editor / "server").glob("*.py"))
+           for fn in ast.walk(ast.parse(p.read_text(encoding="utf-8")))]
     found = set()
-    for fn in ast.walk(tree):
+    for package, fn in fns:
         if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
             continue
         for node in ast.walk(fn):
@@ -41,7 +44,7 @@ def _lazy_imports():
             elif isinstance(node, ast.ImportFrom):
                 base = node.module or ""
                 if node.level:
-                    pkg = "sw2robot.editor".rsplit(".", node.level - 1)[0]
+                    pkg = package.rsplit(".", node.level - 1)[0]
                     base = f"{pkg}.{base}" if base else pkg
                 if base.split(".")[0] not in OURS:
                     continue
