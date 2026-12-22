@@ -5378,6 +5378,11 @@ def _auto_parent_map(comps, adjacency, base):
             hi = hi if lhi is None else lhi
         edge_info[(child, parent)] = {"type": jt, "axis": ax, "note": note,
                                       "lower": lo, "upper": hi,
+                                      "limit_source": (
+                                          f"limit mate {lj.get('mate') or ''}"
+                                          .strip()
+                                          if lj and jt == lj["type"]
+                                          else None),
                                       "axis_follows_child": bool(
                                           lj and jt == lj["type"]
                                           and lj.get("ref")),
@@ -6094,9 +6099,34 @@ def _collect_loop_closures(comps, adjacency, parent_of, edge_info, base):
     def lname(comp):
         return loop_closure_link_name(link_of[comp], base.link_name)
 
+    def link_of_comp(name):                   # up through fixed joints
+        seen = set()
+        while name in parent_of and name not in seen:
+            seen.add(name)
+            if (name, parent_of[name]) in movable_tree:
+                break
+            name = parent_of[name]
+        return name
+
+    def limits_a_joint(lj, a, b):
+        """The limit mate on ``a``--``b`` is the travel of the tree joint
+        between their links (see :func:`_carry_limits`): no loop."""
+        la, lb = link_of_comp(a), link_of_comp(b)
+        for c, other in ((la, lb), (lb, la)):
+            info = movable_tree.get((c, parent_of.get(c)))
+            if info is None or link_of_comp(parent_of[c]) != other:
+                continue
+            if _carried_limit_misfit(lj["type"], lj["axis"][1], info["type"],
+                                     info["axis"]) is None:
+                return True
+        return False
+
     closures, dependent = [], set()
     for key, rec in adjacency.items():
         if key in tree_pairs:
+            continue
+        if len(key) == 2 and rec.get("limit_joint") \
+                and limits_a_joint(rec["limit_joint"], *sorted(key)):
             continue
         jt, ax, _n = mate_relation(rec).joint
         if jt not in _MOVABLE_TYPES or ax is None:
@@ -6959,12 +6989,13 @@ _CARRY_PARALLEL_COS = 0.9999
 
 
 def _carry_limits(adjacency, parent_of, edge_info, by_name, say=print):
-    """Give configured movable joints the limit mates between their links.
+    """Give movable joints the limit mates between their links.
 
     A limit mate between two components reaches the joint that now joins the
     links holding them: one side was excluded and moved to its rigid host
     (see :func:`_attach_limit_joints`), or was folded by fixed joints into the
-    link of a configured joint's parent or child (#72).  The joint takes the
+    link of a joint's parent or child (#72), as parts screwed on either side
+    of a slide are in the automatic tree too (#686).  The joint takes the
     travel when its type matches and its axis is parallel to the mate's
     (:func:`_carried_limit_misfit`); a reversed axis flips the sign.  A joint
     with limits in the config keeps them.  Each carried limit is logged with
@@ -7554,6 +7585,10 @@ def build_tree(comps, adjacency, base, directed=None, root_rpy=None,
         parent_of, edge_info = _auto_parent_map(comps, adjacency, base)
         _auto_mimic(comps, adjacency, parent_of, edge_info)
         _auto_loop_mimic(comps, adjacency, parent_of, edge_info, base)
+        # a limit mate between parts screwed on either side of a joint gives
+        # that joint its travel, as in a configured tree
+        _carry_limits(adjacency, parent_of, edge_info,
+                      {c.name: c for c in comps})
     # closed-loop data for the runtime-IK relay (hinge in base_link frame, so use
     # the SAME base anchor the URDF root is built on, incl. any root re-orient)
     if closures_out is not None:
