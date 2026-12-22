@@ -51,18 +51,31 @@ check('actionLogText: renders "+<sec>s  <label>" lines',
 check('actionLogText: includes the select action with its label',
       txt.includes('Select: ' + link), `link=${link}`);
 
-// ⤓ click -> .txt, shift+click -> .json
+// ⤓ click -> .txt, shift+click -> .json.  Wait for each file to land and be
+// complete instead of a fixed sleep: on a busy runner a download can take
+// longer than any guess.
+const DL_TIMEOUT = 30000;
+async function waitForDownload(suffix) {
+  const t0 = Date.now();
+  for (;;) {
+    const all = fs.readdirSync(dlDir);
+    const hit = all.find(f => f.endsWith(suffix));
+    if (hit && !all.some(f => f.endsWith('.crdownload'))) return { hit, all };
+    if (Date.now() - t0 > DL_TIMEOUT) return { hit: null, all };
+    await sleep(100);
+  }
+}
 await page.click('#savelog');
-await sleep(400);
+const txtDl = await waitForDownload('-actions.txt');
+check('download: a .txt file landed', !!txtDl.hit,
+      (txtDl.hit ? '' : `not there after ${DL_TIMEOUT} ms; `) + `folder holds: [${txtDl.all.join(', ')}]`);
 await page.keyboard.down('Shift');
 await page.click('#savelog');
 await page.keyboard.up('Shift');
-await sleep(400);
+const jsonDl = await waitForDownload('-actions.json');
+check('download: a .json file landed', !!jsonDl.hit,
+      (jsonDl.hit ? '' : `not there after ${DL_TIMEOUT} ms; `) + `folder holds: [${jsonDl.all.join(', ')}]`);
 const files = fs.readdirSync(dlDir).filter(f => !f.endsWith('.crdownload'));
-check('download: a .txt file landed', files.some(f => f.endsWith('-actions.txt')),
-      files.join(', '));
-check('download: a .json file landed', files.some(f => f.endsWith('-actions.json')),
-      files.join(', '));
 const jf = files.find(f => f.endsWith('.json'));
 if (jf) {
   const parsed = JSON.parse(fs.readFileSync(path.join(dlDir, jf), 'utf8'));
