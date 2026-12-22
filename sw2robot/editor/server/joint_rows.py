@@ -121,18 +121,37 @@ def _row_by_child(doc, child, live=None):
     parent is gone (excluded, say) and the build skips it ("did not match
     links"), so an edit saved in it would answer as applied and change
     nothing.
+
+    A row into a sub-assembly ``expand:`` opens names the sub-assembly's
+    link while the build binds its joint to a part inside
+    (``model._bind_expanded``); with ``live``, ``child`` naming that part
+    finds the row that made its joint (:attr:`_LiveRows.child_rows`).
     """
     row = doc.row(child=child) if child else None
+    if row is None and live is not None and child:
+        at = getattr(live, "child_rows", {}).get(str(child))
+        row = next((r for r in doc.rows() if r.index == at), None)
     if row is None or live is None:
         return row
     return row if row.index in live else None
+
+
+class _LiveRows(set):
+    """The positions of the live rows (:func:`_live_rows`), with
+    ``child_rows``: ``{child link: position}`` of the row each joint was
+    built from, a mirrored limb's joints left out (they have no row of
+    their own to keep an edit in)."""
+
+    def __init__(self, rows, child_rows):
+        super().__init__(rows)
+        self.child_rows = child_rows
 
 
 def _live_rows(pkg_dir, yml_txt):
     """The positions in ``joints:`` of the rows the model built from
     ``pkg_dir``'s graph.json with the joints.yaml text ``yml_txt`` makes a
     joint of (``Joint.row``), or None without a graph.json (then every
-    row counts)."""
+    row counts); a :class:`_LiveRows`."""
     import io as _sio
 
     gj = os.path.join(pkg_dir, "graph.json")
@@ -145,7 +164,12 @@ def _live_rows(pkg_dir, yml_txt):
         model = build_model(GraphState.load(gj),
                             config=_yaml_config(yml_txt) or {},
                             meshes_dir=os.path.join(pkg_dir, "meshes"))
-    return {j.row for j in model.joints if j.row is not None}
+    mirrored = {c.link_name for c in model.components
+                if getattr(c, "mirrored_from", None)}
+    return _LiveRows(
+        {j.row for j in model.joints if j.row is not None},
+        {j.child: j.row for j in model.joints
+         if j.row is not None and j.child not in mirrored})
 
 
 def _flip_joint_in_yaml(doc, child, joint_names, live=None):
