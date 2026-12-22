@@ -2645,10 +2645,16 @@ def _limit_joint_from_feature(sfi, name_set):
         if float((pa - pb) @ na) < 0:
             axis = -axis
     else:
-        # a hinge rotates about the intersection line of the two faces
+        # a hinge rotates about the intersection line of the two faces,
+        # ORIENTED so component `a` turning +axis grows the mate angle.
+        # Turning na about cross(na, nb) moves it toward nb: that closes an
+        # angle saved below 180 deg and opens one saved past it (there the
+        # unsigned angle between the normals is 360 deg - angle).
         axis = np.cross(na, nb)
         if np.linalg.norm(axis) < 1e-9:
             axis = na.copy()
+        elif cur < np.pi:
+            axis = -axis
     n = float(np.linalg.norm(axis))
     if n < 1e-9:
         return None
