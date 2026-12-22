@@ -565,10 +565,15 @@ def link_inertial(comp, mesh_dir, density):
     (``comp.carried_mass``, the hidden parts of an expanded sub-assembly) is
     added to that, its tag ``+hidden``.
 
-    Finally, if the link carries a per-link target mass (``comp.mass_target``,
+    Then, if the link carries a per-link target mass (``comp.mass_target``,
     the ``masses:`` override), whatever inertial the above produced is
     rescaled to that exact weight (mass + tensor scale together, com
     unchanged).
+
+    Last, the fields of the link's ``inertial:`` entry
+    (``comp.inertial_entry``) replace the ones computed, as written: they
+    are in the link frame as the URDF writes it, the tensor about the
+    centre of mass.
 
     Parameters
     ----------
@@ -641,7 +646,105 @@ def link_inertial(comp, mesh_dir, density):
     mass_target = getattr(comp, "mass_target", None)
     if mass_target:
         info = rescale_inertial_to_mass(info, mass_target)
-    return _without_noise(info)
+    info = _without_noise(info)
+    # 6. the joint config's `inertial:` entry: its fields replace the ones
+    # computed above, as written (link frame of the URDF, about the com)
+    entry = getattr(comp, "inertial_entry", None)
+    if entry:
+        info = with_inertial_entry(info, entry, comp.link_name)
+    return info
+
+
+#: the fields of an ``inertial:`` entry, in the order the tensor tuple keeps
+INERTIA_FIELDS = ("ixx", "ixy", "ixz", "iyy", "iyz", "izz")
+INERTIAL_FIELDS = ("mass", "com", *INERTIA_FIELDS)
+
+
+def parse_inertial_entry(link, value):
+    """The joint config's ``inertial:`` entry of ``link``, checked.
+
+    Parameters
+    ----------
+    link : str
+        The key the entry is written under, for the error.
+    value : dict
+        Any of ``mass`` (kg), ``com`` ([x, y, z], metres) and ``ixx`` ...
+        ``iyz`` (kg m^2 about the centre of mass, URDF's sign convention:
+        the products are the tensor's off-diagonal entries).
+
+    Returns
+    -------
+    dict
+        The fields given, as floats (``com`` a list of three).
+
+    Raises
+    ------
+    ConfigError
+        On an unknown field, a value that is not a number, a ``com`` that is
+        not three numbers or a mass that is not positive.
+    """
+    from .jointcfg import ConfigError
+
+    where = f"inertial: '{link}'"
+    if not isinstance(value, dict):
+        raise ConfigError(f"{where}: expected a mapping of "
+                          f"{', '.join(INERTIAL_FIELDS)}, got {value!r}")
+    unknown = [k for k in value if k not in INERTIAL_FIELDS]
+    if unknown:
+        raise ConfigError(f"{where}: unknown field(s) {', '.join(map(str, unknown))}; "
+                          f"use {', '.join(INERTIAL_FIELDS)}")
+    out = {}
+    for key, v in value.items():
+        try:
+            if key == "com":
+                if not isinstance(v, (list, tuple)) or len(v) != 3:
+                    raise TypeError
+                num = [float(x) for x in v]
+                ok = all(np.isfinite(num))
+            else:
+                if isinstance(v, bool):
+                    raise TypeError
+                num = float(v)
+                ok = bool(np.isfinite(num))
+        except (TypeError, ValueError):
+            want = "three numbers [x, y, z]" if key == "com" else "a number"
+            raise ConfigError(f"{where}: {key} {v!r} is not {want}") from None
+        if not ok:
+            raise ConfigError(f"{where}: {key} {v!r} is not finite")
+        out[key] = num
+    if "mass" in out and not out["mass"] > 0:
+        raise ConfigError(f"{where}: mass {out['mass']:g} is not positive")
+    return out
+
+
+def with_inertial_entry(info, entry, link):
+    """``info`` with the fields of an ``inertial:`` entry put in place.
+
+    The fields the entry omits keep their values in ``info``.  The result
+    must be physically valid: a positive mass and a tensor that is positive
+    definite and obeys the triangle inequality.
+
+    Raises
+    ------
+    ConfigError
+        Naming ``link``, when the result is not physically valid.
+    """
+    from .jointcfg import ConfigError
+
+    inertia = list(info["inertia"])
+    for i, key in enumerate(INERTIA_FIELDS):
+        if key in entry:
+            inertia[i] = float(entry[key])
+    out = {"mass": float(entry.get("mass", info["mass"])),
+           "com": [float(v) for v in entry.get("com", info["com"])],
+           "inertia": tuple(inertia), "method": "inertial"}
+    problems = validate_inertia(out["mass"], out["inertia"])
+    if problems:
+        raise ConfigError(
+            f"inertial: link '{link}' is not physically valid: "
+            f"{'; '.join(problems)} -- fix its `inertial:` entry in the "
+            f"joint config")
+    return out
 
 
 # Below these fractions of the link's own scale an inertial's numbers are the

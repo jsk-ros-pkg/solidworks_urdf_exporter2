@@ -298,3 +298,50 @@ def test_export_gate_helper_blocks_and_ack_bypasses(server):
 
     assert webserver._export_gate(Cls, {}) is not None        # blocked
     assert webserver._export_gate(Cls, {"ack": ["1"]}) is None  # bypass
+
+
+# ---------------------------------------------------------- /api/set_link_inertial
+
+def _link_inertial(base, link):
+    el = next(l for l in _served_urdf(base).findall("link")
+              if l.get("name") == link).find("inertial")
+    return (float(el.find("mass").get("value")),
+            [float(v) for v in el.find("origin").get("xyz").split()],
+            {k: float(v) for k, v in el.find("inertia").attrib.items()})
+
+
+def test_set_link_inertial_writes_the_entry_and_clear_restores_cad(server):
+    base, pkg = server
+    cad = _link_inertial(base, "guess")
+    code, r = _post(base, "/api/set_link_inertial", {
+        "link": "guess", "inertial": {"mass": 0.25, "com": [0.01, 0, -0.02],
+                                      "ixy": -0.1}})
+    assert code == 200, r
+    assert _yaml(pkg)["inertial"]["guess"] == {
+        "mass": 0.25, "com": [0.01, 0, -0.02], "ixy": -0.1}
+    mass, com, tensor = _link_inertial(base, "guess")
+    assert mass == 0.25 and com == [0.01, 0, -0.02]
+    assert tensor["ixy"] == -0.1 and tensor["ixx"] == cad[2]["ixx"]
+    links = _get_json(base, "/api/components")["links"]
+    assert links["guess"]["inertial"]["mass"] == 0.25
+    assert links["guess"]["urdf_inertial"]["com"] == [0.01, 0, -0.02]
+    # Clear overrides: the CAD values come back, and the section goes
+    code, r = _post(base, "/api/set_link_inertial",
+                    {"link": "guess", "inertial": None})
+    assert code == 200, r
+    assert "inertial" not in _yaml(pkg)
+    assert _link_inertial(base, "guess") == cad
+
+
+@pytest.mark.parametrize("entry, match", [
+    ({"mass": -1}, "not positive"),
+    ({"ixx": 1.0, "iyy": 1.0, "izz": 5.0}, "not physically valid"),
+])
+def test_set_link_inertial_rejects_an_invalid_entry(server, entry, match):
+    base, pkg = server
+    before = (pkg / "demo.joints.yaml").read_text()
+    code, r = _post(base, "/api/set_link_inertial",
+                    {"link": "guess", "inertial": entry})
+    assert code in (400, 409) and match in r["error"]
+    assert "guess" in r["error"]
+    assert (pkg / "demo.joints.yaml").read_text() == before

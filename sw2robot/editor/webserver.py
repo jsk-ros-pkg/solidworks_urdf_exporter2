@@ -1632,7 +1632,7 @@ def _default_mass_links(pkg_dir, urdf_rel):
     # override / acknowledgement keys name a link as any per-link key does
     settled = config_link_keys(
         config_link_index(pkg_dir, urdf_rel, gs.components), cfg,
-        ("densities", "masses", "mass_reviewed"))
+        ("densities", "masses", "inertial", "mass_reviewed"))
 
     def _resolved(c, link):
         if link in settled:
@@ -1739,6 +1739,50 @@ def _urdf_link_masses(pkg_dir, urdf_rel):
         except (TypeError, ValueError):
             pass
     return out
+
+
+def _urdf_link_inertials(pkg_dir, urdf_rel):
+    """``{link name -> {'com': [x, y, z], 'ixx': .., ... 'izz': ..}}`` from
+    the built URDF's ``<inertial>``: what the mass editor shows next to a
+    link's ``inertial:`` fields.  Empty on any parse failure."""
+    if not pkg_dir or not urdf_rel:
+        return {}
+    path = os.path.join(pkg_dir, urdf_rel)
+    if not os.path.exists(path):
+        return {}
+    import xml.etree.ElementTree as ET
+    try:
+        root = ET.parse(path).getroot()
+    except Exception:
+        return {}
+    out = {}
+    for ln in root.findall("link"):
+        el = ln.find("inertial")
+        if el is None:
+            continue
+        try:
+            origin = el.find("origin")
+            com = [float(v) for v in (origin.get("xyz") if origin is not None
+                                      else "0 0 0").split()]
+            tensor = el.find("inertia")
+            out[ln.get("name")] = {
+                "com": com, **{k: float(tensor.get(k, 0.0)) for k in
+                               ("ixx", "ixy", "ixz", "iyy", "iyz", "izz")}}
+        except (AttributeError, TypeError, ValueError):
+            continue
+    return out
+
+
+def _config_inertial_entries(index, cfg):
+    """``{link key: entry}`` of the joint config's ``inertial:`` section,
+    resolved as the build resolves it; an entry that is not a mapping is
+    left out."""
+    raw = cfg.get("inertial")
+    if not isinstance(raw, dict):
+        return {}
+    return {key: value for key, value
+            in index.resolve_map(raw, "inertial", report=None).items()
+            if isinstance(value, dict)}
 
 
 def _urdf_link_mesh_bytes(pkg_dir, urdf_rel):
@@ -2758,7 +2802,8 @@ def _drop_root_variant_settings(doc, graph):
 def _move_link_frame_settings(doc, graph, before, meshes_dir=None):
     """Re-express the poses joints.yaml gives in a link's frame after a
     re-root (``/api/set_base``) moved that frame: each ``collision:``
-    primitive, each ``ports:`` entry and each ``gazebo_sensors:`` pose.
+    primitive, each ``ports:`` entry, each ``gazebo_sensors:`` pose and
+    each ``inertial:`` centre of mass and inertia.
 
     A link's frame sits at the joint above it, so the links between the new
     root and the old one get new frames while their parts stay where they
@@ -2784,7 +2829,7 @@ def _move_link_frame_settings(doc, graph, before, meshes_dir=None):
     -------
     list of str
         What was moved: ``collision <key>`` / ``port <i>`` /
-        ``sensor <name>``.
+        ``sensor <name>`` / ``inertial <key>``.
     """
     import io
 
@@ -2800,7 +2845,7 @@ def _move_link_frame_settings(doc, graph, before, meshes_dir=None):
 
     after = doc.data or {}
     if not any(after.get(k) for k in (C.COLLISION_KEY, "ports",
-                                      "gazebo_sensors")):
+                                      "gazebo_sensors", "inertial")):
         return []
     with contextlib.redirect_stdout(io.StringIO()):  # model log
         mb = build_model(graph, config=before, meshes_dir=meshes_dir)
@@ -2879,6 +2924,49 @@ def _move_link_frame_settings(doc, graph, before, meshes_dir=None):
             doc.set_value(("gazebo_sensors", i, "link"), link)
         if T is not None or repoint:
             out.append(f"sensor {entry.get('name', i)}")
+
+    raw = after.get("inertial")
+    if isinstance(raw, dict):
+        from sw2robot.exporter.mass_model import (
+            INERTIA_FIELDS,
+            link_inertial,
+        )
+        comp_of = {c.link_name: c for c in mb.components}
+        pkg_dir = os.path.dirname(meshes_dir) if meshes_dir else None
+        entries, changed = {}, False
+        for key, entry in raw.items():
+            link = ib.match(str(key)).key
+            if link not in fb or not isinstance(entry, dict):
+                entries[key] = entry
+                continue
+            new_key = key if ia.match(str(key)).key == link else link
+            T = moved(link)
+            if T is not None and ("com" in entry or any(
+                    k in entry for k in INERTIA_FIELDS)):
+                # the values the entry gives, the rest as built
+                with contextlib.redirect_stdout(io.StringIO()):
+                    info = link_inertial(comp_of[link], pkg_dir,
+                                         before.get("density"))
+                entry = dict(entry)
+                if "com" in entry:
+                    entry["com"] = fmt((T @ np.append(info["com"], 1.0))[:3])
+                R = T[:3, :3]
+                if any(k in entry for k in INERTIA_FIELDS) and not np.allclose(
+                        R, np.eye(3), atol=1e-12):
+                    # a turned frame mixes the entries: write all six
+                    ixx, ixy, ixz, iyy, iyz, izz = info["inertia"]
+                    tensor = R @ np.array([[ixx, ixy, ixz], [ixy, iyy, iyz],
+                                           [ixz, iyz, izz]]) @ R.T
+                    for k, (r, c) in zip(INERTIA_FIELDS,
+                                         ((0, 0), (0, 1), (0, 2), (1, 1),
+                                          (1, 2), (2, 2))):
+                        entry[k] = format_number(float(tensor[r, c]), ".6g")
+            if entry is not raw[key] or new_key != key:
+                changed = True
+                out.append(f"inertial {key}")
+            entries[new_key] = entry
+        if changed:
+            doc.set_section("inertial", entries)
     return out
 
 
@@ -5493,6 +5581,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 overrides = config_link_numbers(link_index, ycfg, "densities")
                 mass_overrides = config_link_numbers(
                     link_index, ycfg, "masses")
+                inertial_entries = _config_inertial_entries(link_index, ycfg)
                 reviewed = config_link_keys(
                     link_index, ycfg, ("mass_reviewed",))
                 frame_only = config_link_keys(
@@ -5523,6 +5612,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 # the actual per-link mass in the built URDF (after density /
                 # target-mass resolution) + which links still need review
                 urdf_masses = _urdf_link_masses(cls.pkg_dir, cls.urdf_rel)
+                urdf_inertials = _urdf_link_inertials(cls.pkg_dir,
+                                                      cls.urdf_rel)
                 mesh_bytes, mesh_missing = _urdf_link_mesh_bytes(
                     cls.pkg_dir, cls.urdf_rel)
                 joint_types = _urdf_child_joint_types(cls.pkg_dir, cls.urdf_rel)
@@ -5564,6 +5655,11 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                         "sw_mass": c.sw_mass if c else None,
                         "current_mass": cur,
                         "mass": mass_overrides.get(c.link_name) if c else None,
+                        # the `inertial:` entry (measured values) and the
+                        # centre of mass and tensor the URDF carries now
+                        "inertial": inertial_entries.get(
+                            c.link_name if c else key),
+                        "urdf_inertial": urdf_inertials.get(dl),
                         "mass_overridden_in_sw": bool(
                             getattr(c, "sw_mass_overridden", False)) if c else False,
                         # set when this link is a SolidWorks mirror copy whose
@@ -7167,6 +7263,57 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                                   f"changed: {err}"}, 500)
                 print(f"[sw2robot.web] set_masses: {link} -> {mass}")
                 return self._send_json({"link": link, "mass": mass})
+            if parsed.path == "/api/set_link_inertial":
+                # the joint config's `inertial:` entry of a link: any of mass,
+                # com, ixx..izz, in the link frame as the URDF writes it.
+                # `inertial: null` clears the entry (back to the CAD values).
+                cls = type(self)
+                n = int(self.headers.get("Content-Length", 0))
+                body = json.loads(self.rfile.read(n) or b"{}")
+                link = body.get("link")
+                entry = body.get("inertial")
+                if not cls.pkg_dir or not link:
+                    return self._send_json({"error": "no package/link"}, 400)
+                if not _cad_mode(cls.pkg_dir):
+                    return self._send_json(
+                        {"error": "the inertial entry is only editable in "
+                                  "CAD mode; use set_inertial in URDF-input "
+                                  "mode"}, 400)
+                from sw2robot.exporter.jointcfg import ConfigError
+                from sw2robot.exporter.jointsdoc import Flow, format_number
+                from sw2robot.exporter.mass_model import parse_inertial_entry
+                if entry is not None:
+                    try:
+                        entry = parse_inertial_entry(link, entry)
+                    except ConfigError as e:
+                        return self._send_json({"error": str(e)}, 400)
+                name = os.path.splitext(os.path.basename(cls.urdf_rel))[0]
+                yml = os.path.join(cls.pkg_dir, name + ".joints.yaml")
+                if not os.path.exists(yml):
+                    return self._send_json(
+                        {"error": "joints.yaml not found"}, 400)
+                with open(yml, encoding="utf-8") as f:
+                    txt = f.read()
+                link = package_names(txt, cls.pkg_dir).link_keys.get(link, link)
+                doc = _parse_doc(txt)
+                if entry:
+                    def num(v):
+                        return format_number(v, ".10g")
+                    doc.set_map_entry("inertial", link, Flow({
+                        k: Flow([num(x) for x in v]) if k == "com" else num(v)
+                        for k, v in entry.items()}), at="start")
+                else:
+                    doc.remove_map_entry("inertial", link)
+                txt = doc.text
+                err = _commit_and_build(
+                    cls.pkg_dir, yml, txt, f"inertial of {link[:30]}",
+                    cls.urdf_rel)
+                if err is not None:
+                    return self._send_json(
+                        {"error": f"rebuild failed, joints.yaml not "
+                                  f"changed: {err}"}, 500)
+                print(f"[sw2robot.web] set_link_inertial: {link} -> {entry}")
+                return self._send_json({"link": link, "inertial": entry})
             if parsed.path == "/api/set_mass_reviewed":
                 # acknowledge (or un-acknowledge) that a link's default SW mass
                 # has been reviewed -- clears the export gate for it WITHOUT

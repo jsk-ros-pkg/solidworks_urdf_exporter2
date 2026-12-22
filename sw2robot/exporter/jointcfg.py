@@ -474,6 +474,7 @@ TOP_LEVEL_KEYS = {
     "materials": "link PBR materials",
     "densities": "per-link density",
     "masses": "per-link target mass",
+    "inertial": "per-link measured mass, centre of mass and inertia",
     "mass_only": "links kept for their mass only",
     "frame_only": "links kept as frames only",
     "mass_reviewed": "masses marked reviewed in the editor",

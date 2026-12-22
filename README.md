@@ -550,7 +550,8 @@ as expected); add a dome light with an HDRI before judging the metals.
 three.js and trimesh read the glb materials directly.
 
 **Naming a link in the joint config.** Every per-link entry names its link
-the same way: `colors:`, `materials:`, `densities:`, `masses:`, `mass_only:`,
+the same way: `colors:`, `materials:`, `densities:`, `masses:`, `inertial:`,
+`mass_only:`,
 `frame_only:`, `mass_reviewed:`, `collision:`, a port's `parent:`, a
 `mirror_limbs:` entry's `root:` / `attach_to:` and a `gazebo_sensors:`
 entry's `link:`. The canonical name is the link's component key (the `key=`
@@ -1060,6 +1061,43 @@ times too heavy. Give such a part its real weight with `masses:` instead:
 masses:
   cabinet_body: 0.84    # kg; the inertia is rescaled to match
 ```
+
+## Measured mass, centre of mass and inertia
+
+When a part's real mass properties are known (weighed, or a motor added that
+the CAD does not model), give them with `inertial:`, or in the mass editor's
+**measured** fields. Any of `mass` (kg), `com` (`[x, y, z]`, metres) and
+`ixx`, `iyy`, `izz`, `ixy`, `ixz`, `iyz` (kg·m², about the centre of mass):
+
+```yaml
+inertial:
+  arm:
+    mass: 0.005854
+    com: [-0.016585, 0.011098, 0.009721]
+    ixx: 4.366e-7
+    iyy: 1.018e-6
+    izz: 8.498e-7
+```
+
+- The values are in the **link frame of the URDF the build writes** (the
+  frame the editor shows): after re-rooting and limb mirroring. They come out
+  unchanged in the URDF. The ROS packages keep the centre of mass at the same
+  physical point, also where they move a fixed link's frame. The editor's
+  make-root re-expresses a stored centre of mass and inertia in the new link
+  frame, as it does ports and sensors. A mirrored link takes only an entry
+  that names it.
+- The products of inertia use URDF's sign convention: `ixy` is the tensor's
+  off-diagonal entry, `-∫xy dm`.
+- An omitted field keeps the value the build computes without the entry.
+  A `mass` given without the tensor entries replaces the mass only: unlike
+  `masses:`, it does not rescale the inertia tensor.
+  **Clear overrides** in the mass editor removes the entry, back to the CAD
+  values.
+- `inertial:` wins over a `masses:` entry for the same link; the build warns
+  that the `masses:` entry is ignored.
+- A mass that is not positive, or an inertia that is not positive definite or
+  breaks the triangle inequality, stops the build with an error naming the
+  link.
 
 ## Layout
 

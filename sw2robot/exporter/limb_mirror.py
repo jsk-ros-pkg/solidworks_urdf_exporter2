@@ -397,6 +397,9 @@ def _mirrored_component(comp, source_link, new_name, signs, mesh_file):
     # the pieces only steer an expansion, which a mirrored copy is past;
     # left in place they would sit on the unmirrored side
     out.carried_pieces = None
+    # an `inertial:` entry is written in its own link's frame; the copy
+    # takes one only when the config names the copy
+    out.inertial_entry = None
     if isinstance(getattr(comp, "inertial_override", None), dict):
         ov = comp.inertial_override
         _mass, com, inertia = reflect_inertial(
