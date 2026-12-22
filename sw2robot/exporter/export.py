@@ -884,17 +884,40 @@ def _loop_closures_cfg(model, joint_overrides, link_overrides=None):
         getattr(model, "root_link_name", "") or model.base_link,
         link_overrides)
 
+    # the URDF writer folds each lumped link into its fixed parent; a closure
+    # end on one is on the link that now holds that part.  ``point`` and
+    # ``axis`` are in the base link's frame, which no fold moves.
+    lumped = set(getattr(model, "lumped_links", None) or ())
+    fixed_up = {j.child: j.parent for j in model.joints
+                if j.jtype == "fixed"}
+
+    def holder(link):
+        while link in lumped and link in fixed_up:
+            link = fixed_up[link]
+        return link
+
     def ln(n):
         key = keys.get(n)
+        key = holder(key) if key is not None else None
         if key not in urdf_links:
             raise ValueError(
                 f"closed loop names link {n!r}, which the model does not "
                 "have")
         return urdf_links[key]
 
+    closures = []
+    for c in lc["closures"]:
+        a, b = ln(c["link_a"]), ln(c["link_b"])
+        if a == b:
+            print(f"      note: the closed loop between {c['link_a']} and "
+                  f"{c['link_b']} closes inside {a}, which their lumped "
+                  "links fold into; it is rigid there and dropped")
+            continue
+        closures.append(dict(c, link_a=a, link_b=b))
+    if not closures:
+        return None
     return {
-        "closures": [dict(c, link_a=ln(c["link_a"]), link_b=ln(c["link_b"]))
-                     for c in lc["closures"]],
+        "closures": closures,
         "dependent": [jn(n) for n in lc["dependent"]],
         "independent": [jn(n) for n in lc["independent"]],
         "frame": ln(CLOSURE_ROOT_LINK),
