@@ -105,7 +105,8 @@ _LIMITED = ("revolute", "prismatic")
 
 # the joint config's per-link settings, each key resolved to one link by
 # linkref.LinkIndex (model.apply_link_overrides, collision, ros_export)
-LINK_SETTING_KEYS = ("densities", "masses", "mass_only", "frame_only",
+LINK_SETTING_KEYS = ("densities", "masses", "inertial", "mass_only",
+                     "frame_only",
                      "collision", "colors", "materials")
 # those a variant link's own name answers to as well (pbr.part_keys)
 VARIANT_LINK_SETTING_KEYS = ("colors", "materials")
@@ -2096,6 +2097,14 @@ def variant_model(model, plan, name=None, joint_names=None):
             nc.mass_only = False        # a whole link, never folded away
         # re-express the mesh (and everything placed by it) in the new frame
         T = np.linalg.inv(F) @ W[c.link_name]
+        if multi or g != c.link_name or not np.allclose(T, np.eye(4)):
+            # an `inertial:` entry is written for its own link and frame,
+            # which this link is not
+            if c.inertial_entry:
+                print(f"      variant: link '{c.link_name}' is moved or "
+                      f"merged in this variant; its `inertial:` entry is "
+                      f"not used in this variant")
+            nc.inertial_entry = None
         if not np.allclose(T, np.eye(4)):
             nc.visual_xyz, nc.visual_rpy = matrix_to_xyz_rpy(
                 T @ _visual_matrix(c))

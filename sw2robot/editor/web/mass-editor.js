@@ -125,6 +125,53 @@ export function postArgs(path, body) { return [path, {
   body: JSON.stringify(body) }]; }
 
 
+// the `inertial:` fields of one link: what the entry gives as the value, what
+// the URDF carries now as the greyed placeholder (an empty field keeps it)
+const _TENSOR = ['ixx', 'iyy', 'izz', 'ixy', 'ixz', 'iyz'];
+
+function _inertialRow(ln, m, esc) {
+  const entry = m.inertial ?? {};
+  const now = m.urdf_inertial ?? {};
+  const cur = m.current_mass ?? null;
+  const num = (k, val, ph) =>
+    `<label class="mass-note">${k} <input class="rn-input mass-num ie" data-k="${k}" `
+    + `type="number" step="any" style="width:7em" value="${val ?? ''}" `
+    + `placeholder="${ph != null ? esc(Number(ph).toPrecision(4)) : ''}"></label> `;
+  const com = (entry.com ?? [null, null, null]);
+  const comNow = now.com ?? [null, null, null];
+  // the help wraps at the width of the table instead of stretching it
+  return `<tr class="ie-row" data-link="${esc(ln)}" hidden><td colspan="8" `
+    + `style="white-space:normal" title="${esc(t('mass.inertialTitle'))}">`
+    + `<div class="mass-note" style="max-width:640px">${t('mass.inertialTitle')}</div>`
+    + `<div>${t('mass.inertialMass')}: ${num('mass', entry.mass, cur)}</div>`
+    + `<div>${t('mass.inertialCom')}: `
+    + ['x', 'y', 'z'].map((a, i) => num(`com.${a}`, com[i], comNow[i])).join('')
+    + `</div><div>${t('mass.inertialTensor')}: `
+    + _TENSOR.map(k => num(k, entry[k], now[k])).join('')
+    + `</div><div style="margin-top:4px"><button class="ie-apply">`
+    + `${t('mass.inertialApply')}</button> <button class="ie-clear" `
+    + `${m.inertial ? '' : 'disabled'}>${t('mass.inertialClear')}</button></div>`
+    + `</td></tr>`;
+}
+
+// the entry the fields give, or null (logged) when they cannot be one
+function _readInertial(row) {
+  const out = {};
+  const com = [];
+  for (const inp of row.querySelectorAll('input.ie')) {
+    const v = inp.value.trim();
+    const k = inp.dataset.k;
+    if (v === '') { if (k.startsWith('com.')) { com.push(null); } continue; }
+    const n = Number(v);
+    if (!Number.isFinite(n)) { log(t('mass.inertialBadNum'), 'err'); return null; }
+    if (k.startsWith('com.')) { com.push(n); } else { out[k] = n; }
+  }
+  const given = com.filter(v => v !== null).length;
+  if (given === 3) { out.com = com; }
+  else if (given) { log(t('mass.inertialComPartial'), 'err'); return null; }
+  return Object.keys(out).length ? out : null;
+}
+
 function _renderMassList(data) {
   document.getElementById('renamelist')?.remove();  // the two panels are exclusive
   document.getElementById('masslist')?.remove();
@@ -196,7 +243,11 @@ function _renderMassList(data) {
       `<td style="text-align:center">${m.default_mass || m.reviewed
         ? `<input type="checkbox" class="rv" ${m.reviewed ? 'checked' : ''}>`
         : ''}</td>` +
-      `</tr>`;
+      `<td style="text-align:center">${resolved
+        ? `<button class="ie-open" title="${esc(t('mass.inertialTitle'))}">`
+          + `${m.inertial ? t('mass.inertialSet') : t('mass.inertialEdit')}</button>`
+        : ''}</td>` +
+      `</tr>` + (resolved ? _inertialRow(ln, m, esc) : '');
   }).join('');
   const { total, n: massN } = massTotals(data);
   // the headline number: what the robot weighs in the URDF being built
@@ -216,7 +267,7 @@ function _renderMassList(data) {
     `<th>${t('mass.thLink')}</th><th>${t('mass.thMaterial')}</th>` +
     `<th>${t('mass.thMass')}</th><th>${t('mass.thByMass')}</th>` +
     `<th>${t('mass.thValue')}</th><th>${t('mass.thMassOnly')}</th>` +
-    `<th>${t('mass.thReview')}</th>` +
+    `<th>${t('mass.thReview')}</th><th>${t('mass.thInertial')}</th>` +
     '</tr></thead><tbody>' + rows + '</tbody></table>';
 
   const apply = applyLinkEdit;
@@ -255,6 +306,21 @@ function _renderMassList(data) {
     tr.querySelector('.rv')?.addEventListener('change', e => {
       apply(post('/api/set_mass_reviewed', { link: ln, reviewed: e.target.checked }),
             { rebuild: false });      // acknowledgement changes no geometry
+    });
+    const detail = tr.nextElementSibling?.classList.contains('ie-row')
+      ? tr.nextElementSibling : null;
+    tr.querySelector('.ie-open')?.addEventListener('click', () => {
+      if (detail) { detail.hidden = !detail.hidden; }
+    });
+    detail?.querySelector('.ie-apply')?.addEventListener('click', () => {
+      const entry = _readInertial(detail);
+      if (entry === null) { return; }
+      apply(post('/api/set_link_inertial', { link: ln, inertial: entry }),
+            { rebuild: true, okMsg: t('mass.inertialOk', { name: ln }) });
+    });
+    detail?.querySelector('.ie-clear')?.addEventListener('click', () => {
+      apply(post('/api/set_link_inertial', { link: ln, inertial: null }),
+            { rebuild: true, okMsg: t('mass.inertialCleared', { name: ln }) });
     });
   });
 

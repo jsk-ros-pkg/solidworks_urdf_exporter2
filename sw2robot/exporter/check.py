@@ -291,7 +291,8 @@ def _weight_is_stated(c):
     authored inertial."""
     return bool(c.sw_mass_overridden or getattr(c, "density_override", False)
                 or getattr(c, "mass_target", None) is not None
-                or getattr(c, "inertial_override", None) is not None)
+                or getattr(c, "inertial_override", None) is not None
+                or "mass" in (getattr(c, "inertial_entry", None) or {}))
 
 
 def _unweighed_parts(c, graph, prefix="", seen=()):

@@ -1031,6 +1031,10 @@ class Component:
     # Set by `sw2urdf_config: sw2urdf_compat` from the add-in's own payload so
     # migrated URDF keeps SW2URDF's physics instead of a mesh estimate.
     inertial_override: dict | None = None
+    # the joint config's `inertial:` entry: any of 'mass', 'com' and the six
+    # tensor entries 'ixx'..'izz', in the link frame as the URDF writes it.
+    # Its fields replace the computed ones last (mass_model.link_inertial).
+    inertial_entry: dict | None = None
     # standard hardware (screw/bolt/nut/washer/pin): weld it FIXED to whatever it
     # fastens and never let it be a tree parent -- see is_fastener_part
     is_fastener: bool = False
@@ -1206,6 +1210,7 @@ def _frame_bodiless(comps, joints):
     for c in comps:
         if (not c.bodiless or c.frame_only or c.mass_only
                 or c.mass_target is not None or c.inertial_override
+                or getattr(c, "inertial_entry", None)
                 or c.collision is not None or c.carried_mass
                 or parent_jtype.get(c.link_name) != "fixed"):
             continue
@@ -6438,8 +6443,8 @@ def _config_parent_map(comps, adjacency, base, directed):
 
 
 # the per-link sections of the joint config that change the built links
-LINK_SECTIONS = ("densities", "masses", "mass_only", "frame_only", "colors",
-                 "materials", "collision")
+LINK_SECTIONS = ("densities", "masses", "inertial", "mass_only",
+                 "frame_only", "colors", "materials", "collision")
 
 
 def check_link_refs(config, index, cad_names, not_generated=()):
@@ -10811,7 +10816,8 @@ def _expand_subassemblies(graph, comps, adjacency, ground,
 def apply_link_overrides(comps, config, warn=True, index=None):
     """Apply the per-link config overrides to ``comps``.
 
-    The sections are ``densities:``, ``masses:``, ``mass_only:``,
+    The sections are ``densities:``, ``masses:``, ``inertial:``,
+    ``mass_only:``,
     ``frame_only:`` and ``collision:``.  Each key resolves to one link
     through :class:`~.linkref.LinkIndex`, as ``colors:`` does: the link's
     key, its SolidWorks name, an old key, its URDF name or the mesh only it
@@ -10903,6 +10909,20 @@ def apply_link_overrides(comps, config, warn=True, index=None):
             raise _config_error(f"masses: '{key}' -> {m} is not positive")
         c.mass_target = m
         c.density_override = False   # mass wins over any density override
+
+    # per-link measured inertial -- the mass editor's fields.  Its fields
+    # replace the computed ones in mass_model.link_inertial; it wins over a
+    # `masses:` entry on the same link, which is dropped with a warning.
+    from .mass_model import parse_inertial_entry
+    masses = section_map("masses")
+    for key, v in section_map("inertial").items():
+        c = by_ln[key]
+        c.inertial_entry = parse_inertial_entry(key, v)
+        if key in masses:
+            c.mass_target = None
+            print(f"      WARNING: link '{key}' has both an `inertial:` and "
+                  f"a `masses:` entry; `inertial:` wins and the `masses:` "
+                  f"entry ({masses[key]}) is ignored")
 
     # mass-only links: keep the weight, drop the geometry.  The only-fixed
     # check happens in build_model, once the tree (and so each part's joint)

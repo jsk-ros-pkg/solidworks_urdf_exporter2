@@ -414,6 +414,30 @@
         + `このリンクの質量特性は ${a.src} から継承しました` },
     'mass.thByMass': { en: 'by mass?', ja: '質量指定?' },
     'mass.thValue': { en: 'material / mass', ja: '材質 / 質量' },
+    'mass.thInertial': { en: 'measured', ja: '実測値' },
+    'mass.inertialEdit': { en: 'edit', ja: '編集' },
+    'mass.inertialSet': { en: 'set', ja: '設定済' },
+    'mass.inertialTitle': {
+      en: 'Measured mass (kg), centre of mass (m) and inertia about the centre of mass (kg·m², URDF sign convention), '
+        + 'in the link frame of the URDF the build writes: after re-rooting and limb mirroring. '
+        + 'The ROS package keeps the same physical point, also where it moves a fixed link\'s frame. '
+        + 'An empty field keeps the value the build computes (shown greyed).',
+      ja: '実測の質量 (kg)、重心 (m)、重心まわりの慣性 (kg·m²、URDFの符号規約)。ビルドが書き出すURDFのリンク座標系'
+        + '（ルート変更、リム反転の後）で入力します。ROSパッケージは固定リンクの座標系を動かす場合も同じ物理的な点を保ちます。'
+        + '空欄はビルドの計算値（灰色表示）のままです。' },
+    'mass.inertialMass': { en: 'mass (kg)', ja: '質量 (kg)' },
+    'mass.inertialCom': { en: 'centre of mass (m)', ja: '重心 (m)' },
+    'mass.inertialTensor': { en: 'inertia (kg·m²)', ja: '慣性 (kg·m²)' },
+    'mass.inertialApply': { en: 'Apply', ja: '適用' },
+    'mass.inertialClear': { en: 'Clear overrides', ja: '上書きを解除' },
+    'mass.inertialComPartial': { en: 'enter all three centre of mass values, or none',
+                                 ja: '重心は3つすべて入力するか、すべて空欄にしてください' },
+    'mass.inertialBadNum': { en: 'every field must be a number or empty',
+                             ja: '各欄は数値か空欄にしてください' },
+    'mass.inertialOk': { en: a => `measured inertial of ${a.name} applied ✓`,
+                         ja: a => `${a.name} の実測慣性を適用しました ✓` },
+    'mass.inertialCleared': { en: a => `${a.name} is back to its CAD inertial ✓`,
+                              ja: a => `${a.name} をCADの慣性に戻しました ✓` },
     'mass.byMass': { en: 'set by target mass', ja: '目標質量で指定' },
     'mass.byMassTitle': { en: 'tick to set an exact target mass; untick to drive mass from a material / density',
                           ja: 'チェックで目標質量を指定、外すと材質・密度から質量を算出' },

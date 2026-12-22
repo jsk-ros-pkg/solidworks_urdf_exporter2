@@ -112,7 +112,7 @@ def _inertial_xml(comp, mesh_dir, density):
     ixx, ixy, ixz, iyy, iyz, izz = info["inertia"]
     # 6 significant digits is plenty for a value we computed; an AUTHORED one
     # is copied, not derived, so print enough digits to round-trip it.
-    g = ".12g" if info["method"] == "sw2urdf" else ".6g"
+    g = ".12g" if info["method"] in ("sw2urdf", "inertial") else ".6g"
     lines = [
         "    <inertial>",
         f'      <origin xyz="{fmt_urdf_vec(info["com"])}" rpy="0 0 0"/>',
@@ -146,7 +146,8 @@ def _report_inertia(methods):
     ``hull``/``bbox``/``placeholder`` are approximations."""
     if not methods:
         return
-    _EXACT = ("solidworks", "solidworks_volume", "sw2urdf", "mesh")
+    _EXACT = ("solidworks", "solidworks_volume", "sw2urdf", "inertial",
+              "mesh")
     exact = {k: v for k, v in methods.items() if k in _EXACT}
     approx = {k: v for k, v in methods.items() if k not in _EXACT}
     msg = "      inertia: " + (", ".join(f"{v} from {k}"
