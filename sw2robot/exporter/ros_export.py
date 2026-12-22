@@ -21,6 +21,7 @@ zip it in memory and the CLI can write it to disk.
 
 from __future__ import annotations
 
+import contextlib
 import copy
 import dataclasses
 import hashlib
@@ -1020,6 +1021,8 @@ def _gz_spawn_z(files, urdf_arc, pkg):
 
     by_arc = dict(files)
     prefix = f"package://{pkg}/"
+    # links that share a collision file name it once each: parse it once
+    parsed = {}
 
     def vertices(filename):
         if not filename.startswith(prefix):
@@ -1027,11 +1030,15 @@ def _gz_spawn_z(files, urdf_arc, pkg):
         data = by_arc.get(f"{pkg}/{filename[len(prefix):]}")
         if data is None:
             return None
+        file_type = os.path.splitext(filename)[1][1:].lower()
+        if (data, file_type) in parsed:
+            return parsed[data, file_type]
         mesh = trimesh.load(io.BytesIO(data), force="mesh",
-                            file_type=os.path.splitext(filename)[1][1:].lower())
+                            file_type=file_type)
         # gz_spawn_height wants metres before <mesh scale>
         if mesh.units:
             mesh = mesh.convert_units("meter")
+        parsed[data, file_type] = mesh.vertices
         return mesh.vertices
 
     return gz_spawn_height(by_arc[urdf_arc].decode("utf-8"), any_pose=True,
@@ -1067,6 +1074,78 @@ _CONVERTIBLE = (".3dxml", ".glb", ".stl", ".dae", ".obj")
 def _load_mesh_metres(src):
     """Load a mesh (``.3dxml`` is mm, everything else is already metres), flatten
     any scene to a single geometry, and return it pinned to metres."""
+    return _decode_mesh_metres(src)[0]
+
+
+# Meshes decoded inside shared_meshes(): (abspath, size, mtime) -> what
+# _decode_mesh_metres returned.  A build reads each source in several places
+# (the dropped-geometry check, the RViz view, the origin baking, the
+# conversion), and decoding it again for each was most of a large build.
+_shared_decoded = {}
+_shared_depth = 0
+_shared_guard = threading.Lock()
+
+
+@contextlib.contextmanager
+def shared_meshes():
+    """Within this block :func:`shared_mesh_metres` decodes each mesh file once
+    and hands every later caller the same mesh; the meshes are dropped when
+    the outermost block ends."""
+    global _shared_depth
+    with _shared_guard:
+        _shared_depth += 1
+    try:
+        yield
+    finally:
+        with _shared_guard:
+            _shared_depth -= 1
+            if not _shared_depth:
+                _shared_decoded.clear()
+
+
+def _shared_key(src):
+    st = os.stat(src)
+    return os.path.abspath(src), st.st_size, st.st_mtime_ns
+
+
+def shared_mesh_metres(src):
+    """``(mesh, plain)`` of :func:`_decode_mesh_metres`, decoded once inside
+    :func:`shared_meshes` (outside it, every call decodes).  The mesh is
+    shared by every caller: read it or ``copy()`` it, never change it."""
+    if not _shared_depth:
+        return _decode_mesh_metres(src)
+    key = _shared_key(src)
+    decoded = _shared_decoded.get(key)
+    if decoded is None:
+        decoded = _shared_decoded[key] = _decode_mesh_metres(src)
+    return decoded
+
+
+def shared_trimesh_load(path):
+    """``trimesh.load(path, force="mesh")``, loaded once inside
+    :func:`shared_meshes` like :func:`shared_mesh_metres`: never change it."""
+    import trimesh
+
+    if not _shared_depth:
+        return trimesh.load(path, force="mesh")
+    key = ("trimesh.load", *_shared_key(path))
+    mesh = _shared_decoded.get(key)
+    if mesh is None:
+        mesh = _shared_decoded[key] = trimesh.load(path, force="mesh")
+    return mesh
+
+
+def share_mesh(src, decoded):
+    """Keep ``decoded`` (``_decode_mesh_metres(src)`` run elsewhere, e.g. in
+    a worker process) for the callers of :func:`shared_mesh_metres`."""
+    if _shared_depth:
+        _shared_decoded.setdefault(_shared_key(src), decoded)
+
+
+def _decode_mesh_metres(src):
+    """``(mesh, plain)``: the mesh :func:`_load_mesh_metres` returns, and
+    whether it was loaded from the file as it is -- False when the texture
+    images of a ``.3dxml`` were dropped first."""
     import trimesh
 
     loaded = None
@@ -1078,6 +1157,7 @@ def _load_mesh_metres(src):
         plain = _textures.colour_only_3dxml(src)
         if plain is not None:
             loaded = trimesh.load(plain, file_type="3dxml")
+    loaded_plain = loaded is None
     if loaded is None:
         loaded = trimesh.load(src)
     if isinstance(loaded, trimesh.Scene):
@@ -1097,7 +1177,7 @@ def _load_mesh_metres(src):
     # the 'mm' units tag survives apply_scale; leaving it makes unit-aware
     # loaders shrink the mesh 1000x, so pin it to metres
     mesh.units = "meter"
-    return mesh
+    return mesh, loaded_plain
 
 
 def _hex_to_rgba(hex_color):
@@ -1517,7 +1597,7 @@ class _MeshCache:
         key = os.path.abspath(src)
         m = self._meshes.get(key)
         if m is None:
-            m = self._meshes[key] = _load_mesh_metres(src)
+            m = self._meshes[key] = shared_mesh_metres(src)[0]
         return m
 
     def copy(self, src):
