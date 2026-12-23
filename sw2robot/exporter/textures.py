@@ -208,13 +208,20 @@ def colour_only_3dxml(path):
         return None
     out = io.BytesIO()
     dropped = 0
-    with archive, zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as copy:
-        for info in archive.infolist():
-            data = archive.read(info)
-            if info.filename.lower().endswith(".3drep"):
-                data, n = _TEXTURE_ATTR.subn(b"", data)
-                dropped += n
-            copy.writestr(info, data)
+    with archive:
+        # most parts have no image: look before compressing a copy, which
+        # took as long as loading the mesh
+        if not any(_TEXTURE_ATTR.search(archive.read(info))
+                   for info in archive.infolist()
+                   if info.filename.lower().endswith(".3drep")):
+            return None
+        with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as copy:
+            for info in archive.infolist():
+                data = archive.read(info)
+                if info.filename.lower().endswith(".3drep"):
+                    data, n = _TEXTURE_ATTR.subn(b"", data)
+                    dropped += n
+                copy.writestr(info, data)
     if not dropped:
         return None
     out.seek(0)

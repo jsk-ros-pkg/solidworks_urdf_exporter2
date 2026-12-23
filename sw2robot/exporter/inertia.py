@@ -79,10 +79,10 @@ def _declared_units(mesh_path, mtime):
     """Unit the file declares to trimesh (e.g. ``"mm"``), or None.
 
     ``mtime`` only keys the cache, so a rewritten mesh is read again."""
-    import trimesh
+    from .ros_export import shared_trimesh_load
 
     try:
-        return trimesh.load(mesh_path, force="mesh").units
+        return shared_trimesh_load(mesh_path).units
     except Exception:
         return None
 
@@ -179,10 +179,10 @@ def _merged_solid_props(mesh_path, mtime, density, scale):
     ``mtime`` only keys the cache.  The unit handling matches scikit-robot's
     ``mesh_mass_properties``: a declared unit is converted to metres first,
     then ``scale`` is applied."""
-    import trimesh
+    from .ros_export import shared_trimesh_load
 
     try:
-        mesh = trimesh.load(mesh_path, force="mesh")
+        mesh = shared_trimesh_load(mesh_path)
     except Exception:
         return None
     if mesh is None or not len(getattr(mesh, "vertices", ())):

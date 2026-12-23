@@ -518,9 +518,15 @@ def _transmission_lines(comps, adjacency, actuators, lines):
                        for key in adjacency)}
     lines = list(lines)
     found = []
+    # ``lines`` only grows, and a part found on a shaft is driven and never
+    # asked again, so each part only needs the lines added since it was last
+    # asked; asking it about every line again made this cubic in the parts
+    checked = {}
 
     def on_shaft(n):
-        return any(_on_line(p, d, ln[:2]) for p, d in axes[n] for ln in lines)
+        start, checked[n] = checked.get(n, 0), len(lines)
+        return any(_on_line(p, d, ln[:2])
+                   for ln in lines[start:] for p, d in axes[n])
 
     driven = {n for n in parts
               if axes[n] and (n in touches or on_shaft(n)

@@ -56,6 +56,44 @@ def _load_glb_verts(path):
     return verts
 
 
+def _decode(path):
+    """``(decoded, verts)`` for ``path``: ``decoded`` the rest of the build's
+    decode of a ``.3dxml`` (:func:`ros_export.shared_mesh_metres`, so that it
+    is decoded once per build), else None; ``verts`` what
+    :func:`_load_glb_verts` returns, None when ``decoded`` gives the same.
+
+    Only a mesh loaded from the file as it is has :func:`_load_glb_verts`'s
+    vertices: one whose texture images were dropped first is loaded here
+    again."""
+    decoded = None
+    if path.lower().endswith(".3dxml") and os.path.isfile(path):
+        try:
+            from .ros_export import shared_mesh_metres
+            decoded = shared_mesh_metres(path)
+        except Exception:
+            pass
+    if _same_verts(decoded):
+        return decoded, None
+    return decoded, _load_glb_verts(path)
+
+
+def _same_verts(decoded):
+    return decoded is not None and decoded[1] and len(decoded[0].vertices) > 0
+
+
+def _verts_of(path, decoded, verts):
+    """The read-only vertices of what :func:`_decode` returned for ``path``,
+    the decoded mesh kept for the rest of the build."""
+    if decoded is not None:
+        from .ros_export import share_mesh
+        share_mesh(path, decoded)
+    if verts is None and _same_verts(decoded):
+        verts = np.array(decoded[0].vertices, float)
+    if verts is not None:
+        verts.setflags(write=False)
+    return verts
+
+
 def _origin_mat(el):
     from .geometry import urdf_origin_matrix
     return urdf_origin_matrix(el)
@@ -95,7 +133,7 @@ def warn_dropped_geometry(pkg_dir, urdf_path, graph, tol_mm=0.1, min_frac=0.15,
 
     def _verts(path):
         if path not in _seen:
-            _seen[path] = _load_glb_verts(path)
+            _seen[path] = _verts_of(path, *_decode(path))
         return _seen[path]
 
     def _prefetch(paths):
@@ -129,11 +167,9 @@ def warn_dropped_geometry(pkg_dir, urdf_path, graph, tol_mm=0.1, min_frac=0.15,
             ctx = multiprocessing.get_context("spawn")
             with ProcessPoolExecutor(max_workers=workers,
                                      mp_context=ctx) as pool:
-                for path, verts in zip(want, pool.map(_load_glb_verts, want)):
-                    if verts is not None:
-                        # pickling drops the read-only flag _load_glb_verts set
-                        verts.setflags(write=False)
-                    _seen[path] = verts
+                for path, got in zip(want, pool.map(_decode, want)):
+                    # pickling drops the read-only flag _load_glb_verts set
+                    _seen[path] = _verts_of(path, *got)
         except Exception as e:
             print(f"      note: mesh decode fell back to one core ({e!r})")
 
