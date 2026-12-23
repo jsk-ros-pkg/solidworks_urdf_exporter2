@@ -761,6 +761,7 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
             root_link_name = config.get("root_link_name") or ""
 
     sw2_bound = {}
+    asked_base = None
     if sw2cfg is not None:
         # a SW2URDF link names a component this build expanded (a variant,
         # or a user `expand:`): its joints move to the parts that carry them
@@ -821,6 +822,7 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
                               parent_link=parent_link,
                               xyz=list(xyz), rpy=list(rpy),
                               joint_name=safe_name(fl["joint_name"] or "")))
+        asked_base = base_hint
         base_hint = sw2_bound.get(sw2cfg["root_link"], sw2cfg["root_link"])
         directed, replaced = _sw2urdf_merge_directed(
             sw2_directed, directed or [])
@@ -850,6 +852,14 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
     base = choose_base(comps, ground, base_hint, adjacency,
                        cad_names=cad_names)
     print(f"      base link: {base.link_name}")
+    if asked_base and NameIndex(comps).base(asked_base) is not base:
+        # the add-in's configuration fixes the root: a `base:` (or
+        # --base) naming another part is not followed
+        _report.note(
+            "corrected",
+            f"base '{asked_base}' ignored: the SW2URDF add-in "
+            f"configuration roots the robot at '{base.link_name}'",
+            subject="base")
     if base_held:
         attach_base_held_limits(adjacency, base, base_held,
                                 check=automatic_tree)

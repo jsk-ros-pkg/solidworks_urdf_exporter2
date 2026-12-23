@@ -29,6 +29,7 @@ from .jobs import (
 from .joint_rows import (
     _canonical_tree_payload,
     _model_parts,
+    _model_root,
     _port_named,
     _rename_port,
     _repoint_mimic_masters,
@@ -359,6 +360,24 @@ class RobotRoutes:
                               f"changed"}, 400)
             dropped = _drop_root_variant_settings(doc, gs)
         txt = doc.text
+        if graph_path:
+            # the build may root elsewhere whatever `base:` says (the
+            # SW2URDF add-in's configuration keeps its own root):
+            # writing the flipped rows would then mirror their ranges
+            try:
+                roots = _model_root(cls.pkg_dir, txt)
+            except ValueError as e:
+                return self._send_json(
+                    {"error": f"re-root: {e}; joints.yaml not "
+                              f"changed"}, 400)
+            if new_root not in roots:
+                return self._send_json(
+                    {"error": f"the build keeps the root at "
+                              f"'{', '.join(sorted(roots))}' whatever "
+                              f"`base:` says (a SW2URDF add-in "
+                              f"configuration fixes it), so "
+                              f"'{body.get('link')}' cannot be the "
+                              f"root; joints.yaml not changed"}, 409)
         err = _commit_and_build(
             cls.pkg_dir, yml, txt, f"re-root to {new_root}",
             cls.urdf_rel)
