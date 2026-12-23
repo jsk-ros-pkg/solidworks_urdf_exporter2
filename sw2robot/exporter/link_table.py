@@ -1,0 +1,247 @@
+"""Which CAD component became which URDF link, and which ``joints:`` row
+made which joint.
+
+The build knows both from its model; the editor reads them back instead of
+working them out again from names.  :func:`link_table` makes the table of a
+model and the URDF written from it; the build writes it beside that URDF
+(:func:`table_path`, never part of an exported package).  A package built
+before the table existed has none: :func:`package_table` then rebuilds it in
+memory from ``graph.json`` and the joint config, with the same function.
+
+The table (a dict, stored as JSON)::
+
+    {"links": {URDF link name: {"key": canonical key,
+                                "components": [graph instance paths],
+                                "expanded": bool,   # a part of an expanded
+                                                    # sub-assembly
+                                "collapsed": bool,  # a sub-assembly kept
+                                                    # whole
+                                "renamed": bool,    # name != key
+                                "mirrored_from": str or None,
+                                "addin": bool}},    # named by an SW2URDF
+                                                    # add-in configuration
+     "joints": {URDF joint name: {"child": child link key,
+                                  "row": position in joints: or None}},
+     "config": digest of the joint config text the build read,
+     "urdf": digest of the URDF text it was written with}
+
+A table whose ``"urdf"`` is not the digest of the URDF beside it (the URDF
+was written again without it, or put back from elsewhere), or that cannot be
+read, is not trusted: :func:`package_table` rebuilds it as for a package
+without one.
+"""
+import contextlib
+import hashlib
+import io
+import json
+import os
+
+from sw2robot._text_io import open_lf
+
+TABLE_SUFFIX = ".links.json"
+
+
+def _outputs(urdf_text):
+    """``{key: emitted name}`` of the links of a URDF text."""
+    import xml.etree.ElementTree as ET
+
+    from .linkref import link_key
+
+    root = ET.fromstring(urdf_text, ET.XMLParser(
+        target=ET.TreeBuilder(insert_comments=True)))
+    return {link_key(ln): ln.get("name") for ln in root.findall("link")}
+
+
+def link_table(model, urdf_text):
+    """The table of ``model`` and the URDF text written from it.
+
+    Parameters
+    ----------
+    model : sw2robot.exporter.model.Model
+    urdf_text : str or None
+        None when no URDF was written yet: each link then has its key for
+        its name.
+
+    Returns
+    -------
+    dict
+        See the module docstring.  Only links of the URDF are listed.
+    """
+    outputs = (_outputs(urdf_text) if urdf_text is not None
+               else {c.link_name: c.link_name for c in model.components})
+    links = {}
+    for c in model.components:
+        name = outputs.get(c.link_name)
+        if name is None:
+            continue
+        entry = links.setdefault(name, {
+            "key": c.link_name, "components": [],
+            "expanded": bool(getattr(c, "instance_links", None)),
+            "collapsed": bool(getattr(c, "is_subassembly", False)),
+            "renamed": name != c.link_name,
+            "mirrored_from": getattr(c, "mirrored_from", None),
+            "addin": bool(getattr(c, "component_key", None))})
+        entry["components"].append(str(c.name))
+    joints = {j.name: {"child": j.child, "row": j.row}
+              for j in model.joints}
+    return {"links": links, "joints": joints}
+
+
+def table_path(urdf_path):
+    """Where the build of ``urdf_path`` writes its table.
+
+    Parameters
+    ----------
+    urdf_path : str
+
+    Returns
+    -------
+    str
+        ``<urdf stem>.links.json`` beside the URDF.
+    """
+    return os.path.splitext(str(urdf_path))[0] + TABLE_SUFFIX
+
+
+def config_digest(yml_txt):
+    """The digest of a joint config text a table records it was built from.
+
+    Parameters
+    ----------
+    yml_txt : str or None
+
+    Returns
+    -------
+    str or None
+        None for a build without a joint config.
+    """
+    if yml_txt is None:
+        return None
+    return hashlib.sha256(yml_txt.encode("utf-8")).hexdigest()
+
+
+def urdf_digest(urdf_text):
+    """The digest of a URDF text a table records it was written with.
+
+    Parameters
+    ----------
+    urdf_text : str
+
+    Returns
+    -------
+    str
+    """
+    return hashlib.sha256(urdf_text.encode("utf-8")).hexdigest()
+
+
+def write_link_table(urdf_path, model, urdf_text, yml_txt=None):
+    """Write the table of ``model`` beside ``urdf_path``, with the digest
+    (``"config"``, :func:`config_digest`) of the joint config text
+    ``yml_txt`` it was built from: its rows are those of that text; and the
+    digest (``"urdf"``, :func:`urdf_digest`) of ``urdf_text``: it is the
+    table of that URDF only.
+
+    Parameters
+    ----------
+    urdf_path : str
+    model : sw2robot.exporter.model.Model
+    urdf_text : str
+    yml_txt : str, optional
+    """
+    table = {**link_table(model, urdf_text),
+             "config": config_digest(yml_txt),
+             "urdf": urdf_digest(urdf_text)}
+    with open_lf(table_path(urdf_path)) as f:
+        json.dump(table, f, indent=1, ensure_ascii=False)
+        f.write("\n")
+
+
+def rebuilt_table(pkg_dir, urdf_path, yml_txt):
+    """The table rebuilt in memory from ``pkg_dir``'s graph.json and the
+    joint config text ``yml_txt``, for the URDF ``urdf_path``.
+
+    Parameters
+    ----------
+    pkg_dir : str
+    urdf_path : str or None
+        The URDF the model is matched to (its links' names); none built
+        yet when missing.
+    yml_txt : str
+
+    Returns
+    -------
+    dict or None
+        None without a graph.json; its ``"config"`` is the digest of
+        ``yml_txt``.
+    """
+    from . import jointcfg
+    from .model import build_model
+    from .state import GraphState
+
+    gj = os.path.join(pkg_dir, "graph.json")
+    if not os.path.isfile(gj):
+        return None
+    config = (jointcfg.loads(yml_txt) if yml_txt else None) or {}
+    with contextlib.redirect_stdout(io.StringIO()):  # model log
+        model = build_model(GraphState.load(gj), config=config,
+                            meshes_dir=os.path.join(pkg_dir, "meshes"))
+    urdf_text = None
+    if urdf_path and os.path.isfile(urdf_path):
+        with open(urdf_path, encoding="utf-8") as f:
+            urdf_text = f.read()
+    return {**link_table(model, urdf_text), "config": config_digest(yml_txt)}
+
+
+def _written_table(urdf_path):
+    """The table the build wrote beside ``urdf_path`` when it is the table of
+    the URDF text on disk, else None."""
+    if not urdf_path:
+        return None
+    try:
+        with open(table_path(urdf_path), encoding="utf-8") as f:
+            table = json.load(f)
+        with open(urdf_path, encoding="utf-8") as f:
+            urdf_text = f.read()
+    except (OSError, ValueError):
+        return None
+    if not isinstance(table, dict) or table.get("urdf") != urdf_digest(
+            urdf_text):
+        return None
+    return table
+
+
+def package_table(pkg_dir, urdf_path, yml_path=None):
+    """The table of the URDF ``urdf_path`` of ``pkg_dir``: the one its build
+    wrote, else rebuilt from graph.json and ``yml_path``.
+
+    The written table is used only when it records the digest of the URDF
+    text on disk (:func:`urdf_digest`): a URDF written again without it (an
+    older sw2robot's build) or put back from elsewhere, or a table that
+    cannot be read, gets the rebuilt one.
+
+    Parameters
+    ----------
+    pkg_dir : str
+    urdf_path : str or None
+        The URDF; with none built yet the links are named by their keys.
+    yml_path : str, optional
+        The joint config; the package's ``<robot>.joints.yaml`` when
+        omitted.
+
+    Returns
+    -------
+    dict or None
+        None when there is no graph.json to make it from.
+    """
+    if not pkg_dir:
+        return None
+    table = _written_table(urdf_path)
+    if table is not None:
+        return table
+    if yml_path is None and urdf_path:
+        stem = os.path.splitext(os.path.basename(urdf_path))[0]
+        yml_path = os.path.join(pkg_dir, stem + ".joints.yaml")
+    txt = ""
+    if yml_path and os.path.isfile(yml_path):
+        with open(yml_path, encoding="utf-8") as f:
+            txt = f.read()
+    return rebuilt_table(pkg_dir, urdf_path, txt)

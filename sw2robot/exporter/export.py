@@ -29,6 +29,7 @@ from sw2robot._text_io import open_lf
 
 from . import jointcfg
 from .instance_tree import split_subgraph_key
+from .link_table import write_link_table
 from .mesh import (
     _SAVE_OPTS,
     _unique_part_names,
@@ -1141,6 +1142,11 @@ def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
     # selectable in the editor tree; only the exported package folds it away.
     _check_contact_sensors(out.urdf, out.sensors)
     replace_text(urdf_path, out.urdf)
+    # which component became which link, which row made which joint: the
+    # editor reads it back (never part of an exported package)
+    write_link_table(urdf_path, model, out.urdf,
+                     None if config_bytes is None
+                     else config_bytes.decode("utf-8"))
     # (an SW2URDF config's member components, lumped into their configured
     # link, are folded by write_urdf itself)
     # Surface parts that resolved + got a mesh but whose geometry never makes it
@@ -1407,6 +1413,7 @@ def _build_variant(pkg_dir, graph, config, name, package_opts,
           f"{len(model.joints) - len(model.lumped_links)} joints "
           f"(expanded: {len(out.expanded.components)} links)")
     replace_text(urdf_path, out.urdf)
+    write_link_table(urdf_path, model, out.urdf)
     desc_dir, isaac_dir, mjcf_dir = _write_packages(
         pkg_dir, stem, config, out.closures, mass_only=out.mass_only,
         gazebo_sensors=out.sensors, **package_opts)
