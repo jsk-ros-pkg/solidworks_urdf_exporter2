@@ -128,6 +128,9 @@ export async function setLinkColor(name, hex) {
     log(t('li.colorOk'), 'ok');
     if (name === selectionState.selectedLink) { selectLink(name); }   // refresh reset-btn state
   } catch (e) {
+    // nothing was saved: show the colour the link still has
+    const kept = packageState.linkColors[name];
+    if (kept) { applyLinkColor(name, kept); } else { resetLinkColor(name); }
     log(t('li.colorFail', { e: e.message ?? e }), 'err');
   }
 }

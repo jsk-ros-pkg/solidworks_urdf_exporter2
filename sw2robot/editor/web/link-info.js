@@ -121,20 +121,26 @@ export function fillLinkInfo(name) {
   // the override back to the CAD colour
   const ov = packageState.linkColors[name];                         // '#rrggbb' or undefined
   const cur = (ov || (c ? '#' + c : '#cccccc')).toLowerCase();
-  rowsHtml.push(
-    `<tr><td>${t('li.color')}</td><td>` +
-    `<input type="color" id="li_color" value="${cur}" ` +
-    `style="vertical-align:middle;width:36px;height:20px;padding:0;` +
-    `background:#15171a;border:1px solid #444;border-radius:3px;` +
-    `cursor:pointer">` +
-    ` <button id="li_color_reset" title="${t('li.colorResetTitle')}" ` +
-    `style="font-size:var(--text-tiny);background:#15171a;color:#bbb;border:1px solid #444;` +
-    `border-radius:3px;padding:1px 6px;cursor:pointer"` +
-    `${ov ? '' : ' disabled'}>${t('li.colorReset')}</button>` +
-    (ov ? ` <span style="color:#e8c468">${t('li.override')}</span>` : '') +
-    `</td></tr>`);
+  // a link without geometry (a port, a frame) has nothing to paint, and the
+  // build refuses a colour for a name that is no link or part; an override
+  // it already has stays shown, so it can be reset
+  const colorable = !!mat || !!ov;
+  if (colorable) {
+    rowsHtml.push(
+      `<tr><td>${t('li.color')}</td><td>` +
+      `<input type="color" id="li_color" value="${cur}" ` +
+      `style="vertical-align:middle;width:36px;height:20px;padding:0;` +
+      `background:#15171a;border:1px solid #444;border-radius:3px;` +
+      `cursor:pointer">` +
+      ` <button id="li_color_reset" title="${t('li.colorResetTitle')}" ` +
+      `style="font-size:var(--text-tiny);background:#15171a;color:#bbb;border:1px solid #444;` +
+      `border-radius:3px;padding:1px 6px;cursor:pointer"` +
+      `${ov ? '' : ' disabled'}>${t('li.colorReset')}</button>` +
+      (ov ? ` <span style="color:#e8c468">${t('li.override')}</span>` : '') +
+      `</td></tr>`);
+  }
   // reusable palette of recently-set colours: click a swatch to apply it
-  if (recentColors.length) {
+  if (colorable && recentColors.length) {
     const sw = recentColors.map(h =>
       // pointer-events:auto -- #linkinfo is pointer-events:none and only
       // re-enables select/button/input, so a bare <span> swatch would be unclickable
