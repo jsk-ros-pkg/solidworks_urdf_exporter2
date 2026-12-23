@@ -21,7 +21,10 @@ The table (a dict, stored as JSON)::
                                 "addin": bool}},    # named by an SW2URDF
                                                     # add-in configuration
      "joints": {URDF joint name: {"child": child link key,
-                                  "row": position in joints: or None}},
+                                  "row": position in joints: or None,
+                                  "reversed": bool}},  # the row read the
+                                                       # other way round
+                                                       # (sense_reversed)
      "config": digest of the joint config text the build read,
      "urdf": digest of the URDF text it was written with}
 
@@ -82,7 +85,8 @@ def link_table(model, urdf_text):
             "mirrored_from": getattr(c, "mirrored_from", None),
             "addin": bool(getattr(c, "component_key", None))})
         entry["components"].append(str(c.name))
-    joints = {j.name: {"child": j.child, "row": j.row}
+    joints = {j.name: {"child": j.child, "row": j.row,
+                       "reversed": bool(j.sense_reversed)}
               for j in model.joints}
     return {"links": links, "joints": joints}
 

@@ -126,25 +126,48 @@ def _row_by_child(doc, child, live=None):
     link while the build binds its joint to a part inside
     (``model._bind_expanded``); with ``live``, ``child`` naming that part
     finds the row that made its joint (:attr:`_LiveRows.child_rows`).
+
+    With ``live``, that map is asked first: a row the build turned around
+    to reach the base (``Joint.sense_reversed``) writes the link of the
+    joint's parent as its ``child:``, so the row naming ``child`` made the
+    joint on the link's other side, and is never the row of ``child``.
     """
-    row = doc.row(child=child) if child else None
-    if row is None and live is not None and child:
-        at = getattr(live, "child_rows", {}).get(str(child))
+    child_rows = getattr(live, "child_rows", {}) if live is not None else {}
+    at = child_rows.get(str(child)) if child else None
+    if at is not None:
         row = next((r for r in doc.rows() if r.index == at), None)
+    else:
+        row = doc.row(child=child) if child else None
+        if _row_reversed(row, live):
+            # turned, its child: is the parent of the joint it made
+            return None
     if row is None or live is None:
         return row
     return row if row.index in live else None
+
+
+def _row_reversed(row, live):
+    """Whether the build read ``row`` the other way round
+    (``Joint.sense_reversed``): a value with a sign the page shows for its
+    joint is then written negated (a range negated and swapped)."""
+    return (row is not None and live is not None
+            and row.index in getattr(live, "reversed_rows", ()))
 
 
 class _LiveRows(set):
     """The positions of the live rows (:func:`_live_rows`), with
     ``child_rows``: ``{child link: position}`` of the row each joint was
     built from, a mirrored limb's joints left out (they have no row of
-    their own to keep an edit in)."""
+    their own to keep an edit in), and ``reversed_rows``: the positions of
+    the rows the build read the other way round, ``reversed_joints`` the
+    names of the joints built from them."""
 
-    def __init__(self, rows, child_rows):
+    def __init__(self, rows, child_rows, reversed_rows=(),
+                 reversed_joints=()):
         super().__init__(rows)
         self.child_rows = child_rows
+        self.reversed_rows = set(reversed_rows)
+        self.reversed_joints = set(reversed_joints)
 
 
 def _live_rows(pkg_dir, yml_txt):
@@ -173,11 +196,15 @@ def _live_rows(pkg_dir, yml_txt):
         table = rebuilt_table(pkg_dir, urdf, yml_txt) or {}
     mirrored = {e.get("key") for e in (table.get("links") or {}).values()
                 if e.get("mirrored_from")}
+    turned = {n for n, j in (table.get("joints") or {}).items()
+              if j.get("row") is not None and j.get("reversed")}
     joints = (table.get("joints") or {}).values()
     return _LiveRows(
         {j["row"] for j in joints if j.get("row") is not None},
         {j["child"]: j["row"] for j in joints
-         if j.get("row") is not None and j["child"] not in mirrored})
+         if j.get("row") is not None and j["child"] not in mirrored},
+        {j["row"] for j in joints
+         if j.get("row") is not None and j.get("reversed")}, turned)
 
 
 def _flip_joint_in_yaml(doc, child, joint_names, live=None):
@@ -390,6 +417,16 @@ def _set_mimic_yaml(doc, child, master, multiplier, offset, clear, poly=None,
     if clear or not master:
         doc.clear_mimic(row)
     else:
+        from sw2robot.exporter.model import _negated_mimic
+        m = {"multiplier": multiplier, "offset": offset,
+             "poly": list(poly) if poly else None}
+        # written so the build turns it back: this joint's value turned
+        # (-q = f(q_master)), the master's (q = f(-q_master)), or both
+        if _row_reversed(row, live):
+            m = _negated_mimic(m, follower=False)
+        if str(master) in getattr(live, "reversed_joints", ()):
+            m = _negated_mimic(m, follower=True)
+        multiplier, offset, poly = m["multiplier"], m["offset"], m["poly"]
         doc.set_mimic(row, master, multiplier, offset,
                       poly=list(poly) if poly else None)
     return True
@@ -520,6 +557,17 @@ def _set_joint_physics_yaml(doc, child, phys, live=None):
     for tag, pairs in _PHYS_ELEMS:
         keys[tag] = {a: phys[k] for a, k in pairs
                      if phys.get(k) is not None} or None
+    if _row_reversed(row, live):
+        # written the other way round, as the build reads it back
+        from sw2robot.exporter.jointcfg import (
+            CALIBRATION_RANGE,
+            SAFETY_RANGE,
+            turned_range,
+        )
+        keys["safety_controller"] = turned_range(
+            keys["safety_controller"], SAFETY_RANGE)
+        keys["calibration"] = turned_range(keys["calibration"],
+                                           CALIBRATION_RANGE)
     doc.set_physics(row, **keys)
     return 1
 
@@ -556,5 +604,9 @@ def _set_joint_limit(doc, child, lower, upper, continuous, live=None):
         doc.set_type(row, "continuous")
         doc.clear_limits(row)
     else:
+        if _row_reversed(row, live):
+            # the row is written the other way round: the build turns
+            # its range to the joint's sense again
+            lower, upper = -upper, -lower
         doc.set_limits(row, lower, upper)
     return 1
