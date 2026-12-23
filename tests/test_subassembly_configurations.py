@@ -20,7 +20,6 @@ import trimesh
 
 import sw2robot.exporter.export as export_mod
 import sw2robot.exporter.mesh as mesh_mod
-import sw2robot.exporter.model as model_mod
 from sw2robot.exporter.export import read_other_configurations
 from sw2robot.exporter.instance_tree import InstanceTree, subgraph_key
 from sw2robot.exporter.mesh import (
@@ -34,6 +33,7 @@ from sw2robot.exporter.model import (
     extract_subgraphs,
     to_graph_state,
 )
+from sw2robot.exporter.modelparts import com_parts
 from sw2robot.exporter.state import GraphState
 
 HAND, FINGER = "X:/fake/hand.SLDASM", "X:/fake/finger.SLDPRT"
@@ -132,7 +132,7 @@ def session():
 
 @pytest.fixture(autouse=True)
 def _no_com(monkeypatch):
-    for module in ("model", "mesh"):
+    for module in ("modelparts.com_parts", "modelparts.com_document", "mesh"):
         monkeypatch.setattr(f"sw2robot.exporter.{module}.as_iface",
                             lambda obj, _iface, **_kw: obj)
 
@@ -140,7 +140,7 @@ def _no_com(monkeypatch):
         mass = getattr(md, "mass", None)
         return None, None, mass and {
             "mass": mass, "com": [0.0] * 3, "inertia": [mass] * 6}, None
-    monkeypatch.setattr(model_mod, "_read_part_props", props)
+    monkeypatch.setattr(com_parts, "_read_part_props", props)
     monkeypatch.setattr(export_mod, "apply_mirror_mass_inheritance",
                         lambda app, comps, subs: [])
 

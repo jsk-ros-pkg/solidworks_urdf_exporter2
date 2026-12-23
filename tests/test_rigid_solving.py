@@ -36,7 +36,7 @@ def _no_wrap(obj, _iface, **_kw):
 
 
 def test_extraction_records_solving_per_instance(monkeypatch, tmp_path):
-    monkeypatch.setattr("sw2robot.exporter.model.as_iface", _no_wrap)
+    monkeypatch.setattr("sw2robot.exporter.modelparts.com_parts.as_iface", _no_wrap)
     parts = [SimpleNamespace(Name2=name, GetPathName=path, Solving=mode)
              for name, path, mode in [
                  ("rigid", "unit.SLDASM", 0), ("flexible", "unit.SLDASM", 1),
@@ -58,7 +58,7 @@ def test_extraction_records_solving_per_instance(monkeypatch, tmp_path):
 def test_extraction_records_concentric_lock(monkeypatch, tmp_path, locked):
     # GetMates' IMate2 has no feature data: the option is read from the
     # mate feature and matched to the mate by its entities
-    monkeypatch.setattr("sw2robot.exporter.model.as_iface", _no_wrap)
+    monkeypatch.setattr("sw2robot.exporter.modelparts.com_parts.as_iface", _no_wrap)
     a, b = (SimpleNamespace(Name2=name) for name in ("a", "b"))
 
     def entities(axis_x):
@@ -223,7 +223,9 @@ def test_extraction_records_nested_solving_in_root_context(monkeypatch,
                                                           tmp_path):
     # the root assembly may solve a nested instance apart from the default
     # its parent document saves: record what the root says, per instance
-    monkeypatch.setattr("sw2robot.exporter.model.as_iface", _no_wrap)
+    for module in ("com_parts", "com_document"):
+        monkeypatch.setattr(f"sw2robot.exporter.modelparts.{module}.as_iface",
+                            _no_wrap)
     comps = [SimpleNamespace(Name2=name, GetPathName=path, Solving=mode,
                              Visible=True)
              for name, path, mode in [

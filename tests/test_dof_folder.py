@@ -9,7 +9,6 @@ from types import SimpleNamespace
 
 import pytest
 
-from sw2robot.exporter import model
 from sw2robot.exporter.model import (
     _apply_dof_filter,
     _edge_rec,
@@ -17,6 +16,7 @@ from sw2robot.exporter.model import (
     classify_edge_auto,
     read_dof_edges,
 )
+from sw2robot.exporter.modelparts import com_parts
 from sw2robot.exporter.state import MateEdge
 
 CONCENTRIC = 1        # MATE_TYPES key
@@ -117,8 +117,8 @@ def _dof_doc():
 def _hermetic(monkeypatch):
     # no SolidWorks typelib marshalling, and a fixed folder name regardless of
     # any SW2URDF_DOF_FOLDER in the environment
-    monkeypatch.setattr(model, "as_iface", lambda obj, iface: obj)
-    monkeypatch.setattr(model, "DOF_FOLDER_NAME", "dof")
+    monkeypatch.setattr(com_parts, "as_iface", lambda obj, iface: obj)
+    monkeypatch.setattr(com_parts, "DOF_FOLDER_NAME", "dof")
 
 
 def test_read_dof_edges_finds_folder_and_edge():
@@ -136,7 +136,7 @@ def test_read_dof_edges_absent_without_folder():
 
 
 def test_apply_dof_filter_keeps_dof_and_welds_the_rest(monkeypatch):
-    monkeypatch.setattr(model, "_DOF_ACTIVE", True)
+    monkeypatch.setattr(com_parts, "_DOF_ACTIVE", True)
     comps = [SimpleNamespace(name=n) for n in ("A", "B", "C")]
     ab = frozenset({"A", "B"})
     bc = frozenset({"B", "C"})
@@ -160,7 +160,7 @@ def test_apply_dof_filter_keeps_dof_and_welds_the_rest(monkeypatch):
 
 
 def test_apply_dof_filter_is_noop_when_inactive(monkeypatch):
-    monkeypatch.setattr(model, "_DOF_ACTIVE", False)
+    monkeypatch.setattr(com_parts, "_DOF_ACTIVE", False)
     ab = frozenset({"A", "B"})
     adjacency = {ab: {"types": ["CONCENTRIC"], "mates": []}}
     _apply_dof_filter(_dof_doc(), [SimpleNamespace(name="A")], adjacency)

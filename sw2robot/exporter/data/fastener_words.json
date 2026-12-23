@@ -1,7 +1,7 @@
 {
   "_doc": [
-    "Words that name standard fastener hardware, by language.  model.py builds",
-    "a case-insensitive regex from them (see _word_pattern there).  An entry is",
+    "Words that name standard fastener hardware, by language.  modelparts/hardware.py",
+    "builds a case-insensitive regex from them (see _word_pattern there).  An entry is",
     "a plain string, matched anywhere in the name (CJK words have no word",
     "boundary), or an object with 'word' and optional context:",
     "  before: 'letter' (no a-z just before), 'alnum' (no a-z/0-9), 'count'",

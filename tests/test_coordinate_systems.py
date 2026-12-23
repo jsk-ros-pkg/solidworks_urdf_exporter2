@@ -1,12 +1,12 @@
 import numpy as np
 import pytest
 
-from sw2robot.exporter import model
 from sw2robot.exporter.model import (
     extract_coordinate_systems,
     extract_reference_axes,
     to_graph_state,
 )
+from sw2robot.exporter.modelparts import com_document, com_parts
 from sw2robot.exporter.state import (
     CoordinateSystemState,
     GraphState,
@@ -104,7 +104,7 @@ def _sw_transform(M):
 
 def test_extract_coordinate_systems_uses_official_transform_directly(
         monkeypatch):
-    monkeypatch.setattr(model, "as_iface", lambda obj, _name: obj)
+    monkeypatch.setattr(com_parts, "as_iface", lambda obj, _name: obj)
     document_from_frame = np.eye(4)
     document_from_frame[:3, :3] = np.array([
         [0.0, -1.0, 0.0],
@@ -131,7 +131,7 @@ def test_extract_coordinate_systems_uses_official_transform_directly(
 
 def test_extract_coordinate_systems_feature_transform_fallback_is_direct(
         monkeypatch):
-    monkeypatch.setattr(model, "as_iface", lambda obj, _name: obj)
+    monkeypatch.setattr(com_parts, "as_iface", lambda obj, _name: obj)
     document_from_frame = np.eye(4)
     document_from_frame[:3, 3] = [-0.2, 0.08, 0.06]
     data = _CoordinateData(_sw_transform(document_from_frame))
@@ -147,7 +147,8 @@ def test_extract_coordinate_systems_feature_transform_fallback_is_direct(
 
 
 def test_feature_manager_enumerates_reference_geometry(monkeypatch):
-    monkeypatch.setattr(model, "as_iface", lambda obj, _name: obj)
+    for module in (com_parts, com_document):
+        monkeypatch.setattr(module, "as_iface", lambda obj, _name: obj)
     coordinate = np.eye(4)
     coordinate[:3, 3] = [0.1, 0.2, 0.3]
     features = [
@@ -231,7 +232,8 @@ def test_to_graph_state_preserves_reference_geometry(tmp_path):
 
 def test_extract_reference_axes_matches_official_exporter_direction(
         monkeypatch):
-    monkeypatch.setattr(model, "as_iface", lambda obj, _name: obj)
+    for module in (com_parts, com_document):
+        monkeypatch.setattr(module, "as_iface", lambda obj, _name: obj)
     doc = _Document([
         _Feature("Origin", "OriginProfileFeature"),
         _Feature("fl_hip", "RefAxis", _ReferenceAxis([
@@ -249,7 +251,8 @@ def test_extract_reference_axes_matches_official_exporter_direction(
 
 
 def test_extract_reference_axes_skips_degenerate_axis(monkeypatch, capsys):
-    monkeypatch.setattr(model, "as_iface", lambda obj, _name: obj)
+    for module in (com_parts, com_document):
+        monkeypatch.setattr(module, "as_iface", lambda obj, _name: obj)
     doc = _Document([
         _Feature("bad_axis", "RefAxis", _ReferenceAxis([0.0] * 6)),
     ])

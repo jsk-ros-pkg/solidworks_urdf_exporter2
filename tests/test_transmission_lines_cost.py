@@ -12,6 +12,7 @@ from types import SimpleNamespace
 import numpy as np
 
 from sw2robot.exporter import model
+from sw2robot.exporter.modelparts import hardware
 
 
 def _comp(name, x):
@@ -46,7 +47,7 @@ def test_each_part_axis_meets_each_line_once(monkeypatch):
         calls.append(1)
         return real(point, direction, line)
 
-    monkeypatch.setattr(model, "_on_line", on_line)
+    monkeypatch.setattr(hardware, "_on_line", on_line)
     found = model._transmission_lines(comps, adjacency, actuators, lines)
     assert {part for _p, _d, part in found} == {f"gear_{i}" for i in range(n)}
     # 2 axes per gear, 1 motor line + 2 lines per driven gear

@@ -16,6 +16,7 @@ from test_transient_global_lock import (
 
 from sw2robot.exporter import model as model_mod
 from sw2robot.exporter.model import build_model
+from sw2robot.exporter.modelparts import solver
 
 MOVABLE = ("revolute", "continuous", "prismatic")
 
@@ -53,7 +54,7 @@ def _joints(graph):
 
 
 def test_a_large_assembly_is_solved_body_by_body(monkeypatch, capsys):
-    monkeypatch.setattr(model_mod, "_GLOBAL_SOLVE_MAX_BODIES", 3)
+    monkeypatch.setattr(solver, "_GLOBAL_SOLVE_MAX_BODIES", 3)
     joints = _joints(two_boxes())
     assert [t for t in joints.values() if t in MOVABLE] == ["revolute"]
     assert "skipped" not in capsys.readouterr().out
@@ -73,12 +74,12 @@ def crank_with_a_flag(deg):
 def test_cutting_the_assembly_up_changes_no_joint(graph, monkeypatch):
     whole = _joints(graph)
     assert len(graph.components) > 4
-    monkeypatch.setattr(model_mod, "_GLOBAL_SOLVE_MAX_BODIES", 4)
+    monkeypatch.setattr(solver, "_GLOBAL_SOLVE_MAX_BODIES", 4)
     assert _joints(graph) == whole
 
 
 def test_a_loop_too_large_to_solve_is_reported(monkeypatch, capsys):
-    monkeypatch.setattr(model_mod, "_GLOBAL_SOLVE_MAX_BODIES", 2)
+    monkeypatch.setattr(solver, "_GLOBAL_SOLVE_MAX_BODIES", 2)
     _joints(two_boxes())
     assert "WARNING: global solve skipped" in capsys.readouterr().out
 
