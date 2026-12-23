@@ -85,7 +85,8 @@ def from_graph(graph, exclude=None, expand=None, no_expand=None,
                force_no_expand=None, use_limit_joints=True,
                fasteners=(None, None), weld_fasteners=True, pkg_dir=None,
                hidden_mass=True, policy=None, base_held_out=None,
-               check_carried=False, excluded_out=None):
+               check_carried=False, excluded_out=None,
+               excluded_keys_out=None):
     """GraphState -> (comps, adjacency, ground), applying ``exclude`` and
     expanding sub-assemblies whose internals move (see
     :func:`_expand_subassemblies`).  ``use_limit_joints`` turns the
@@ -108,14 +109,17 @@ def from_graph(graph, exclude=None, expand=None, no_expand=None,
     :func:`_attach_limit_joints`); ``check_carried`` (the tree is
     automatic) carries a limit from an excluded part only onto a joint it
     fits.  ``excluded_out``, a list, receives the instance path of every
-    component ``exclude`` removed."""
+    component ``exclude`` removed, ``excluded_keys_out`` its link key."""
     exclude = ExcludeList.of(exclude, instance_names(graph))
     if excluded_out is None:
         excluded_out = []
+    if excluded_keys_out is None:
+        excluded_keys_out = []
     included = []
     for cs in graph.components:
         if _excluded(cs.name, cs.link_name, exclude):
             excluded_out.append(cs.name)
+            excluded_keys_out.append(cs.link_name)
         else:
             included.append(cs)
     names = {cs.name for cs in included}
@@ -167,6 +171,8 @@ def from_graph(graph, exclude=None, expand=None, no_expand=None,
         keep = {c.name for c in comps
                 if not _excluded(c.name, c.link_name, exclude)}
         excluded_out.extend(c.name for c in comps if c.name not in keep)
+        excluded_keys_out.extend(c.link_name for c in comps
+                                 if c.name not in keep)
         comps = [c for c in comps if c.name in keep]
         dropped.update({k: v for k, v in adjacency.items()
                         if not all(n in keep for n in k)})
@@ -330,7 +336,8 @@ def apply_link_overrides(comps, config, warn=True, index=None):
     apply_collision_config(comps, config, warn=warn, index=index)
 
 
-def _config_link_index(comps, config, base_link, root_link_name):
+def _config_link_index(comps, config, base_link, root_link_name,
+                       excluded=()):
     """The :class:`~.linkref.LinkIndex` of ``comps`` with their URDF names.
 
     Parameters
@@ -342,6 +349,8 @@ def _config_link_index(comps, config, base_link, root_link_name):
         The root component's link name.
     root_link_name : str
         The root link's emitted name; empty keeps ``base_link``.
+    excluded : iterable of str, optional
+        The names and keys of the parts ``exclude:`` removed.
 
     Returns
     -------
@@ -353,7 +362,7 @@ def _config_link_index(comps, config, base_link, root_link_name):
     outputs = component_output_names(
         comps, base_link, root_link_name or base_link,
         (config or {}).get("link_names") or {})
-    return component_index(comps, outputs)
+    return component_index(comps, outputs, excluded=excluded)
 
 
 def _check_cad_settings_recorded(graph, config):
@@ -618,6 +627,7 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
     # carried from an excluded part must fit the joint the mates make
     automatic_tree = not (config or {}).get("joints") and sw2cfg is None
     excluded = []      # instance paths ``exclude`` removed
+    excluded_keys = []  # and their link keys
     comps, adjacency, ground = from_graph(
         graph, exclude=exclude, policy=policy,
         use_limit_joints=use_limit_joints, fasteners=fastener_rule,
@@ -625,7 +635,7 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
         pkg_dir=os.path.dirname(meshes_dir) if meshes_dir else None,
         hidden_mass=config is None or config.get("hidden_mass", True),
         base_held_out=base_held, check_carried=automatic_tree,
-        excluded_out=excluded)
+        excluded_out=excluded, excluded_keys_out=excluded_keys)
 
     if sw2cfg is not None and sw2_link_names is not None:
         # links the configuration defines by a coordinate system alone
@@ -847,7 +857,8 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
     # root's `base_link`, a `link_names:` rename), so they are resolved once
     # the root is known
     link_index = _config_link_index(comps, config, base.link_name,
-                                    root_link_name)
+                                    root_link_name,
+                                    excluded=excluded + excluded_keys)
     apply_link_overrides(comps, config, index=link_index)
     # a port on a link no part makes yet (a mirrored limb's) waits for
     # mirror_limbs below; the config's ports come before the SW2URDF frame
@@ -992,7 +1003,7 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
                        loop_closures=closures_out[0] if closures_out else None,
                        lumped_links=lumped, up_axis=up_axis,
                        sw2urdf_hold=frozenset(sw2_force_no_expand or ()),
-                       excluded=excluded)
+                       excluded=excluded, excluded_keys=excluded_keys)
     # `mirror_limbs:` builds the side that was never modelled.  It runs HERE --
     # after the tree exists, because reflecting a limb needs its link frames --
     # and its output then goes back through the per-link overrides, so a mass or
