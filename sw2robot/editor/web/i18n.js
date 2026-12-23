@@ -610,6 +610,8 @@
     'li.inertialFail': { en: a => `set inertial failed: ${a.e}`,
       ja: a => `慣性の設定に失敗: ${a.e}` },
     'li.color': { en: 'color', ja: '色' },
+    'li.previewReadonly': { en: 'variant preview is view only -- load the normal robot to edit it.',
+                            ja: 'variant preview は表示のみです。編集は通常ロボットを読み込んでから行ってください。' },
     'li.setColor': { en: 'set color', ja: '色を変更' },
     'li.colorReset': { en: 'reset', ja: '戻す' },
     'li.recentColors': { en: 'palette', ja: 'よく使う色' },

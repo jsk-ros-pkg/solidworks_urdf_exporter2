@@ -161,6 +161,9 @@
                  outside this small top-left card */
               pointer-events: auto; }
   #linkinfo h2 { font-size: var(--text-label); margin: 0 0 4px; color: #7fd0ff; }
+  #linkinfo fieldset.li-readonly { border: none; margin: 0; padding: 0; min-width: 0;
+    pointer-events: none; opacity: 0.6; }
+  #linkinfo .li-readonly-note { color: #e8c468; margin: 0 0 6px; }
   #linkinfo table { border-collapse: collapse; width: 100%; }
   #linkinfo td { padding: 1px 4px 1px 0; vertical-align: top; }
   #linkinfo td:first-child { color: #8a93a3; white-space: nowrap; }

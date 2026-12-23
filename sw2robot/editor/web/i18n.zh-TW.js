@@ -395,6 +395,7 @@
   'li.inertialOk': '慣性參數已更新 ✓',
   'li.inertialBadNum': '慣性參數：每個欄位都必須是數字',
   'li.inertialFail': a => `設定慣性參數失敗：${a.e}`,
+  'li.previewReadonly': '變體預覽僅供檢視。請先載入一般機器人再編輯。',
   'li.color': '顏色',
   'li.setColor': '設定顏色',
   'li.colorReset': '重設',

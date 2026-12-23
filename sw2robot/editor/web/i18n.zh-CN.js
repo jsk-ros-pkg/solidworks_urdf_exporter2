@@ -395,6 +395,7 @@
   'li.inertialOk': '惯性参数已更新 ✓',
   'li.inertialBadNum': '惯性参数：每个字段都必须是数字',
   'li.inertialFail': a => `设置惯性参数失败：${a.e}`,
+  'li.previewReadonly': '变体预览仅供查看。请先加载普通机器人再编辑。',
   'li.color': '颜色',
   'li.setColor': '设置颜色',
   'li.colorReset': '重置',

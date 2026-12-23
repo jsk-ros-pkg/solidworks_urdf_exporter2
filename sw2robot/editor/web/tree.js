@@ -39,6 +39,11 @@ export function syncTreeModeControls() {
     const el = document.getElementById(id);
     if (el) { el.disabled = readonly; }
   }
+  // the box-selection bar writes colours / densities of the normal robot
+  for (const id of ['bulk_color', 'bulk_resetcolor', 'bulk_mat']) {
+    const el = document.getElementById(id);
+    if (el) { el.disabled = treeState.robotViewMode === 'collapsed_preview'; }
+  }
 }
 
 export function effectiveTreeViewMode() {

@@ -16,7 +16,7 @@ import { loadRobot, resetPose, resetView } from './load.js';
 import { applyMimic, cancelMimic, enterMimicMode } from './mimic.js';
 import { refreshHistory } from './root-frame.js';
 import {
-  mimicState, packageState, selectionState, viewState,
+  mimicState, packageState, selectionState, treeState, viewState,
 } from './state.js';
 import { THREE } from './three-setup.js';
 // ---- batch look (colour / material / reset) over the box selection ----------
@@ -154,6 +154,14 @@ window.addEventListener('keydown', ev => {
     return;
   }
   const target = selectionState.selectedLink ?? selectionState.hoveredLink;
+  // the variant preview robot is view-only: keys that edit the robot (or
+  // reload the normal one) would write the normal robot's joints.yaml rows
+  if (treeState.robotViewMode === 'collapsed_preview'
+      && ['Delete', 'Backspace', 't', 'T', 'f', 'F', 'm', 'M', 'r', 'R'].includes(ev.key)) {
+    ev.preventDefault();
+    log(t('li.previewReadonly'), 'wrn');
+    return;
+  }
   if ((ev.key === 'Delete' || ev.key === 'Backspace') && selectionState.selectedLink) {
     ev.preventDefault();                // Backspace must not navigate back
     deleteSelectedSubtree();            // remove the link + its whole subtree
