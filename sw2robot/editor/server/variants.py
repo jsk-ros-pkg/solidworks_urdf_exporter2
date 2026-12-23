@@ -242,6 +242,8 @@ def _variant_preview(graph, yml_txt, variant="", pkg_dir=None, urdf_rel=None):
                    if render else None),
         own_pkgs=_own_pkg_names(pkg_dir) if render else ())
     plan, expanded, model = out.plan, out.expanded, out.model
+    # settings under a kept sub-assembly's own link name, keyed as planned
+    spec = plan.spec
     urdf, mass_only, sensors = out.urdf, out.mass_only, out.sensors
     emitted = out.emitted
 
@@ -254,7 +256,8 @@ def _variant_preview(graph, yml_txt, variant="", pkg_dir=None, urdf_rel=None):
     joints = {j.name: j for j in expanded.joints}
     go = plan.group_of
     groups = plan.groups
-    rows = {r["link_name"]: r for r in plan.rows if r["collapsed"]}
+    # by name: the link of one an SW2URDF link keeps whole has that link's name
+    rows = {r["name"]: r for r in plan.rows if r["collapsed"]}
     top_frames = sorted(f.name for f in
                         getattr(graph, "coordinate_systems", None) or [])
     top_axes = sorted(a.name for a in
@@ -445,7 +448,7 @@ def _variant_preview(graph, yml_txt, variant="", pkg_dir=None, urdf_rel=None):
 
     collapsed = []
     for g, info in groups.items():
-        row = rows.get(g)
+        row = rows.get(info["subassembly"])
         if row is None:
             continue
         inside = set(info["members"])
