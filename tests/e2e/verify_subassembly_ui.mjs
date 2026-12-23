@@ -56,6 +56,46 @@ const sum = counts => Object.values(counts).reduce((a, b) => a + b, 0);
 const preview = () => page.evaluate(async () =>
   (await fetch('/api/collapse_preview')).json());
 
+// Click something that loads a robot, then wait until that robot is really in:
+// the page's view mode is the one asked for, and the robot of that mode has
+// sent geometry-loaded and been set up (the frame after it).  The log line the
+// page writes comes right after loadRobot() starts, long before that, and the
+// load draws the tree again when it ends -- going on early lets a later step
+// find an element that the redraw then removes.  The normal robot also asks
+// /api/components again and draws the tree once more when that answers (it
+// puts a new packageState.compMeta in first), so for it wait for that too.
+async function clickAndWaitForRobot(mode, click) {
+  await page.evaluate(async want => {
+    const { viewer } = await import('./dom.js');
+    const { packageState, treeState } = await import('./state.js');
+    window.__e2eRobotLoaded = null;
+    window.__e2eCompMetaBefore = packageState.compMeta;
+    const onLoaded = () => {
+      // a late event of the robot being replaced does not count
+      if (treeState.robotViewMode !== want || treeState.pendingRobotViewMode) { return; }
+      viewer.removeEventListener('geometry-loaded', onLoaded);
+      const robot = viewer.robot;
+      // load.js sets the robot up in the next frame; one more to be after it
+      requestAnimationFrame(() => requestAnimationFrame(() => {
+        window.__e2eRobotLoaded = robot;
+      }));
+    };
+    viewer.addEventListener('geometry-loaded', onLoaded);
+  }, mode);
+  await page.evaluate(click);
+  try {
+    await page.waitForFunction(async want => {
+      const { viewer } = await import('./dom.js');
+      const { packageState, treeState } = await import('./state.js');
+      return treeState.robotViewMode === want && !treeState.pendingRobotViewMode
+        && !!viewer.robot && window.__e2eRobotLoaded === viewer.robot
+        && (want !== 'normal' || packageState.compMeta !== window.__e2eCompMetaBefore);
+    }, { timeout: 60000 }, mode);
+  } catch (e) {
+    throw new Error(`the ${mode} robot did not finish loading: ${e.message}`);
+  }
+}
+
 await page.goto(URL, { waitUntil: 'domcontentloaded', timeout: 60000 });
 await page.waitForFunction(
   () => [...document.querySelectorAll('#log div')]
@@ -199,13 +239,10 @@ try {
     if (req.method() === 'POST' && /\/api\/set_/.test(req.url())) { posts.push(req.url()); }
   };
   page.on('request', onReq);
-  await page.evaluate(() => document.querySelector('#renamelist .subasm-preview-robot').click());
-  await page.waitForFunction(() => [...document.querySelectorAll('#log div')]
-    .some(d => d.textContent.includes('collapsed preview robot loaded')),
-  { timeout: 60000 }).catch(() => {});
+  await clickAndWaitForRobot('collapsed_preview', () =>
+    document.querySelector('#renamelist .subasm-preview-robot').click());
   const link = await page.evaluate(async () => {
     const { viewer } = await import('./dom.js');
-    await new Promise(r => setTimeout(r, 1500));
     const names = Object.keys(viewer.robot?.links ?? {});
     const name = names.find(n => viewer.robot.links[n].parent?.isURDFJoint);
     const { selectLink } = await import('./link-info.js');
@@ -244,8 +281,8 @@ try {
         after.mode === 'collapsed_preview' && after.links > 0, JSON.stringify(after));
   if (process.env.E2E_SHOT) { await page.screenshot({ path: process.env.E2E_SHOT }); }
   page.off('request', onReq);
-  await page.evaluate(() => [...document.querySelectorAll('#renamelist button')]
-    .find(b => b.textContent.includes('normal robot'))?.click());
+  await clickAndWaitForRobot('normal', () => [...document.querySelectorAll('#renamelist button')]
+    .find(b => b.textContent.includes('normal robot')).click());
 }
 
 // ---- unresolved issues: a one-line pointer that opens the card -----------
