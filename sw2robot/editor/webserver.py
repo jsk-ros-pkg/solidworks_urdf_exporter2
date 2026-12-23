@@ -14,6 +14,8 @@ Routes
     /pkg/<rel>            files from the CURRENT package dir
     /pkg/<rel>.3dxml?glb=1  the mesh converted to GLB (three.js cannot read
                           3DXML), cached next to the source as <rel>.3dxml.glb
+    POST /api/mesh_versions {"paths": [...]}  which file each /pkg/ mesh path
+                          names now: {"package", "versions": {path: v|None}}
 
 Single-user LOCAL tool by design: /api/open accepts arbitrary local paths on
 purpose (that's the file picker), so never expose this server beyond
@@ -932,6 +934,8 @@ class _Handler(JointRoutes, LinkRoutes, RobotRoutes, CollisionRoutes, ExportRout
                 return self._post_remove_port(parsed)
             if parsed.path == "/api/clear_mesh_cache":
                 return self._post_clear_mesh_cache(parsed)
+            if parsed.path == "/api/mesh_versions":
+                return self._post_mesh_versions(parsed)
             if parsed.path == "/api/reset_names":
                 return self._post_reset_names(parsed)
             if parsed.path in ("/api/undo", "/api/redo"):
@@ -997,6 +1001,20 @@ class _Handler(JointRoutes, LinkRoutes, RobotRoutes, CollisionRoutes, ExportRout
                                 "source_assembly": src,
                                 "configuration": cfg})
 
+    def _post_mesh_versions(self, parsed):
+        """POST /api/mesh_versions  {"paths": ["/pkg/meshes/a.stl", ...]}"""
+        cls = type(self)
+        n = int(self.headers.get("Content-Length", 0))
+        body = json.loads(self.rfile.read(n) or b"{}")
+        paths = body.get("paths") if isinstance(body, dict) else None
+        if not isinstance(paths, list) \
+                or not all(isinstance(p, str) for p in paths):
+            return self._send_json({"error": "paths must be a list"}, 400)
+        if not cls.pkg_dir:
+            return self._send_json({"error": "no package open"}, 400)
+        return self._send_json(mesh_versions(cls.pkg_dir, paths,
+                                             self._resolve))
+
     def _post_update_apply(self, parsed):
         """POST /api/update/apply"""
         # download the latest Release asset, swap the running binary and
@@ -1023,6 +1041,30 @@ class _EditorServer(socketserver.ThreadingTCPServer):
     """
 
     request_queue_size = 128
+
+
+def mesh_versions(pkg_dir, paths, resolve):
+    """Say which file each ``/pkg/...`` mesh path is right now.
+
+    The page keys its loaded meshes on ``(package, version)``: the same
+    ``/pkg/meshes/<file>`` path names another file once another package is
+    open or the file was rewritten (a new extract), so the path alone is no
+    identity.  A version is the file's mtime and size; a path that names no
+    file gets None.
+    """
+    versions = {}
+    for path in paths:
+        if not path.startswith("/pkg/"):
+            versions[path] = None
+            continue
+        full = resolve(pkg_dir, path[len("/pkg/"):])
+        try:
+            st = os.stat(full) if full else None
+        except OSError:
+            st = None
+        versions[path] = (f"{st.st_mtime_ns:x}-{st.st_size:x}"
+                          if st is not None and os.path.isfile(full) else None)
+    return {"package": os.path.realpath(pkg_dir), "versions": versions}
 
 
 def _bind_free_port(handler, port, tries=20, wait_first=0.0):
