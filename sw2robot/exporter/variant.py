@@ -2220,7 +2220,8 @@ def variant_model(model, plan, name=None, joint_names=None):
         root_link_name=root_link_name, loop_closures=closures,
         lumped_links=lumped, up_axis=model.up_axis,
         joint_names=dict(joint_names or {}),
-        excluded=list(model.excluded))
+        excluded=list(model.excluded),
+        excluded_keys=list(model.excluded_keys))
 
 
 def _variant_loop_closures(model, plan, movable):

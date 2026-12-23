@@ -17,7 +17,10 @@ the key, in this order:
    with a note;
 4. the link's emitted URDF name, ``base_link`` and renamed links included,
    with a note naming the key to use instead;
-5. the base name of a visual mesh that exactly ONE link uses, with a note.
+5. the base name of a visual mesh that exactly ONE link uses, with a note
+   -- unless it is the name of a part the build excluded: copies of a part
+   share the first copy's mesh, and a setting of a deleted copy must not
+   reach another one through it.
 
 A mesh shared by several links (several instances of one part) and a part
 inside a sub-assembly the build keeps whole resolve to nothing, with a
@@ -133,12 +136,16 @@ class LinkIndex:
         ``{old key: key}`` (see :func:`legacy_link_aliases`).
     components : list
         The graph's components, for sub-assembly member paths; may be empty.
+    excluded : set
+        Names and keys of parts of the assembly this index does not hold
+        (excluded); they name no link, not even by mesh.
     """
 
     entries: dict = field(default_factory=dict)
     sw_names: dict = field(default_factory=dict)
     aliases: dict = field(default_factory=dict)
     components: list = field(default_factory=list)
+    excluded: set = field(default_factory=set)
 
     @classmethod
     def from_urdf(cls, root, components=None):
@@ -182,6 +189,9 @@ class LinkIndex:
                 old: comp.link_name
                 for old, comp in legacy_link_aliases(index.components).items()
                 if comp.link_name in index.entries}
+        index.excluded = {n for comp in index.components
+                          if comp.link_name not in index.entries
+                          for n in (str(comp.name), comp.link_name)}
         return index
 
     @classmethod
@@ -261,6 +271,9 @@ class LinkIndex:
             key = outputs[ref]
             return LinkMatch(key, f"'{ref}' is the URDF name of link "
                                   f"'{key}'; use '{key}'", "output")
+        if ref in self.excluded:
+            return LinkMatch(None, f"'{ref}' names a part this build "
+                                   "excludes", "none")
         users = sorted(e.key for e in self.entries.values()
                        if ref in e.meshes)
         if len(users) == 1:
@@ -364,7 +377,7 @@ class LinkIndex:
         return out
 
 
-def component_index(comps, outputs=None):
+def component_index(comps, outputs=None, excluded=()):
     """The index of a model's components, before or without a URDF.
 
     Parameters
@@ -374,6 +387,8 @@ def component_index(comps, outputs=None):
     outputs : dict, optional
         ``{key: emitted URDF name}`` (:func:`~.names.
         component_output_names`); without it no output name resolves.
+    excluded : iterable of str, optional
+        The names and keys of the parts the build excluded.
 
     Returns
     -------
@@ -382,7 +397,7 @@ def component_index(comps, outputs=None):
     from .model import legacy_link_aliases
 
     outputs = outputs or {}
-    index = LinkIndex(components=list(comps))
+    index = LinkIndex(components=list(comps), excluded=set(excluded))
     for comp in comps:
         key = comp.link_name
         entry = index.entries.setdefault(key, LinkEntry(key))
@@ -414,7 +429,10 @@ def model_index(model, link_overrides=None):
         model.components, model.base_link,
         getattr(model, "root_link_name", "") or model.base_link,
         link_overrides or {})
-    return component_index(model.components, outputs)
+    return component_index(
+        model.components, outputs,
+        excluded=list(getattr(model, "excluded", ()))
+        + list(getattr(model, "excluded_keys", ())))
 
 
 def graph_components(graph_path):

@@ -446,6 +446,9 @@ class RobotModel:
     # (top-level ones and parts of expanded sub-assemblies); everything at or
     # below them is absent on purpose
     excluded: list = field(default_factory=list)
+    # the link keys of those components: a config entry keyed by one goes
+    # with the part, not to a copy sharing its mesh (linkref.LinkIndex)
+    excluded_keys: list = field(default_factory=list)
     # the instances an embedded SW2URDF configuration holds as links of
     # their own (RepresentationPolicy's ``hold``): a build variant keeps
     # them whole as the normal build does
