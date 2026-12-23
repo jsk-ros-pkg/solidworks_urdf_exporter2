@@ -10,7 +10,11 @@ Everything builds into a tmp copy of the cache so the committed
 ``output/feetech_hand`` is never dirtied.
 """
 
+import json
+import math
 import shutil
+import subprocess
+import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -153,6 +157,67 @@ def test_sweep_margin_tightens_limit(built_pkg):
         assert big[hit]["upper"] <= small[hit]["upper"] + 1e-9
     if small[hit]["hit_lower"] is not None:
         assert big[hit]["lower"] >= small[hit]["lower"] - 1e-9
+
+
+@pytest.fixture(scope="module")
+def quadruped_urdf(tmp_path_factory):
+    from sw2robot.exporter.export import build
+
+    pkg = tmp_path_factory.mktemp("quadruped") / "quadruped"
+    shutil.copytree(REPO_ROOT / "examples" / "quadruped", pkg)
+    return Path(build(str(pkg), config_path=str(pkg / "quadruped.joints.yaml")))
+
+
+def _swept(urdf, name, change):
+    """What the editor's sweep finds for ``urdf`` after ``change(root)``:
+    ``{child: (lower, upper, continuous)}``."""
+    tree = ET.parse(urdf)
+    change(tree.getroot())
+    changed = urdf.with_name(name)              # beside it: ../meshes resolves
+    tree.write(changed)
+    p = subprocess.run(
+        [sys.executable, "-m", "sw2robot.editor._autolimits_cli",
+         str(changed), "6", "120"], capture_output=True, text=True)
+    assert p.returncode == 0, p.stderr[-2000:]
+    return {r["child"]: (r["lower"], r["upper"], r["continuous"])
+            for r in json.loads(p.stdout)["results"]}
+
+
+def test_sweep_leaves_out_links_without_a_mesh(quadruped_urdf):
+    """A port on a moving link cannot collide: the limits stay as without it
+    (#728)."""
+    if not _skrobot_ready():
+        pytest.skip("skrobot / python-fcl not available")
+
+    def add_port(root):
+        shin = next(j for j in root.findall("joint")
+                    if j.get("name") == "front_left_knee").find("child")
+        ET.SubElement(root, "link", name="port")
+        j = ET.SubElement(root, "joint", name="port_joint", type="fixed")
+        ET.SubElement(j, "parent", link=shin.get("link"))
+        ET.SubElement(j, "child", link="port")
+
+    plain = _swept(quadruped_urdf, "plain.urdf", lambda root: None)
+    assert plain
+    assert _swept(quadruped_urdf, "port.urdf", add_port) == plain
+
+
+def test_sweep_sees_links_a_mimic_moves_towards_each_other(quadruped_urdf):
+    """Two legs that swing towards each other stop before they touch, at
+    -22.5 deg (#729)."""
+    if not _skrobot_ready():
+        pytest.skip("skrobot / python-fcl not available")
+
+    def couple(root):
+        rear = next(j for j in root.findall("joint")
+                    if j.get("name") == "rear_left_hip")
+        ET.SubElement(rear, "mimic", joint="front_left_hip",
+                      multiplier="-1", offset="0")
+
+    lower, _upper, continuous = _swept(
+        quadruped_urdf, "coupled.urdf", couple)["front_left_thigh"]
+    assert not continuous
+    assert math.radians(-22.5) < lower < math.radians(-15)
 
 
 def test_self_collision_min_distance(built_pkg):

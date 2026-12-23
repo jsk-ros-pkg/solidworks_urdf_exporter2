@@ -74,8 +74,10 @@ dependencies = [
     # >=0.5.2 is validate_urdf_structure(parser_rules=True), the check the
     # build runs on a URDF before it writes it; >=0.5.4 loads URDF planar and
     # floating joints as PlanarJoint / FloatingJoint, which the live collision
-    # preview poses.
-    "scikit-robot>=0.5.4",
+    # preview poses; >=0.5.8 finds the auto joint limits of a robot with a link
+    # without a mesh on a moving link (#728) and of joints a mimic moves
+    # together (#729).
+    "scikit-robot>=0.5.8",
     # only the EXTRACT step (driving SolidWorks COM) needs this, and only on Windows
     "pywin32>=306; sys_platform == 'win32'",
 ]
