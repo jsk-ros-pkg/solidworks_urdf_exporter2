@@ -34,8 +34,9 @@ sub-assembly of two ``tray`` sub-assemblies only); ``link_names:`` on a
 part, on a part inside the expanded ``grip`` and on all its parts;
 ``exclude:`` on a part, on a part inside ``grip`` and on the whole
 ``rack``; ``mirror_limbs:`` on ``leg``; ``frame_only:`` on ``plate``; the
-links named by an SW2URDF add-in configuration; and a build variant that
-collapses every sub-assembly.
+links named by an SW2URDF add-in configuration; a build variant that
+collapses every sub-assembly; and ``base:`` on a part inside ``grip`` and
+on ``arm``, which turns the rows between it and ``base`` around.
 
 A combination that breaks a rule on the present code carries a strict
 xfail (:data:`BROKEN`) whose reason says what goes wrong.
@@ -264,6 +265,8 @@ SETTINGS = {
     "frame": {"on": {"frame_only": ["plate_1"]}},
     "addin": {"on": {}},
     "variant": {"on": {"variants": {"whole": {"default": "no_expand"}}}},
+    "base": {"inner": {"base": "grip_1__palm_1"},
+             "part": {"base": "arm_1"}},
 }
 
 
@@ -314,6 +317,8 @@ def _config(combo):
                 cfg[key] = [*cfg.get(key, []), *value]
             elif isinstance(value, dict):
                 cfg[key] = {**cfg.get(key, {}), **value}
+            else:
+                cfg[key] = value
     if combo.get("addin"):
         cfg["sw2urdf_config"] = "require"
     return cfg
