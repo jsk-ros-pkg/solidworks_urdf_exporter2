@@ -379,6 +379,7 @@ def _mirrored_component(comp, source_link, new_name, signs, mesh_file):
     out.link_name = new_name
     out.mesh_file = mesh_file
     out.mirrored_from = source_link
+    out.component_key = None
     S = _reflection(signs)
     visual = S @ origin_matrix(comp.visual_xyz, comp.visual_rpy) @ S
     out.visual_xyz, out.visual_rpy = matrix_to_xyz_rpy(visual)

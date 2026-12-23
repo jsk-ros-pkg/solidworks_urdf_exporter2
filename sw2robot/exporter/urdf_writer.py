@@ -79,9 +79,13 @@ def _provenance_comment(comp, method):
     key the joint config's per-link sections use.  The emitted name may be a
     ``link_names:`` rename (sanitised, de-duplicated) or ``base_link``; the
     exports and the editor read the key back to find the link a setting
-    means (see :mod:`sw2robot.exporter.linkref`).
+    means (see :mod:`sw2robot.exporter.linkref`).  ``component`` is the
+    graph's key of the component an SW2URDF add-in link was renamed from.
     """
     fields = [f'key="{_comment_safe(comp.link_name)}"']
+    component = getattr(comp, "component_key", None)
+    if component:
+        fields.append(f'component="{_comment_safe(component)}"')
     mirrored = getattr(comp, "mirrored_from", None)
     if mirrored:
         fields.append(f'mirrored_from="{_comment_safe(mirrored)}"')

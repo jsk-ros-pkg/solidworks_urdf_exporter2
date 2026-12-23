@@ -358,6 +358,42 @@ def _links_without_inertial(pkg_dir, urdf_rel):
             if link.find("inertial") is None]
 
 
+def _link_component_keys(pkg_dir, urdf_rel):
+    """``{component key: [URDF link keys]}`` of the links an SW2URDF add-in
+    configuration renamed (``base_link``): the build stamps each with the
+    graph's key of the component it holds (``component=``).  Empty when no
+    link was renamed so, or there is no URDF to read.
+
+    Parameters
+    ----------
+    pkg_dir, urdf_rel : str
+        The package and its served URDF.
+
+    Returns
+    -------
+    dict
+    """
+    import xml.etree.ElementTree as ET
+
+    from sw2robot.exporter.linkref import link_key
+    from sw2robot.exporter.pbr import provenance
+
+    path = served_urdf_path(pkg_dir, urdf_rel) if pkg_dir else None
+    if not path or not os.path.isfile(path):
+        return {}
+    try:
+        root = ET.parse(path, ET.XMLParser(
+            target=ET.TreeBuilder(insert_comments=True))).getroot()
+    except (OSError, ET.ParseError):
+        return {}
+    out = {}
+    for link in root.findall("link"):
+        component = provenance(link).get("component")
+        if component:
+            out.setdefault(component, []).append(link_key(link))
+    return out
+
+
 def _default_mass_links(pkg_dir, urdf_rel):
     """Link names whose mass looks like an unreviewed SolidWorks *default*.
 
@@ -457,8 +493,12 @@ def _default_mass_links(pkg_dir, urdf_rel):
         if _default_mass(node):
             flagged.add(link)
 
+    # a component an SW2URDF add-in link holds is judged under that link
+    addin = _link_component_keys(pkg_dir, urdf_rel)
     for node in InstanceTree(gs).roots:
-        _visit(node, node.record.link_name)
+        for link in addin.get(node.record.link_name,
+                              [node.record.link_name]):
+            _visit(node, link)
     return flagged
 
 
