@@ -300,6 +300,28 @@ def _model_parts(pkg_dir, txt):
     return {c.name for c in parts} | {c.link_name for c in parts}
 
 
+def _model_root(pkg_dir, txt):
+    """The names (component and link name) of the root part of the model
+    built from ``pkg_dir``'s graph.json with the joints.yaml text ``txt``.
+
+    Returns
+    -------
+    set of str
+    """
+    import io as _sio
+
+    from sw2robot.exporter.model import build_model
+    from sw2robot.exporter.state import GraphState
+
+    gs = GraphState.load(os.path.join(pkg_dir, "graph.json"))
+    with contextlib.redirect_stdout(_sio.StringIO()):  # model log
+        model = build_model(gs, config=_yaml_config(txt) or {},
+                            meshes_dir=os.path.join(pkg_dir, "meshes"))
+    children = {j.child for j in model.joints}
+    return {n for c in model.components if c.link_name not in children
+            for n in (c.name, c.link_name)}
+
+
 def _port_names(doc):
     """``[(link name, joint name)]`` of each ``ports:`` entry of ``doc``,
     named as the URDF writer names them (``urdf_writer._port_xml``): the
