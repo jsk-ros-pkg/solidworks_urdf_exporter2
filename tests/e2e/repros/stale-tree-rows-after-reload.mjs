@@ -56,14 +56,24 @@ try {
   await page.reload({ waitUntil: 'domcontentloaded' });
   await page.waitForFunction(() => document.querySelectorAll('#joints .joint').length);
   await componentsAnswered;
-  // the page has the answer now; give it until the next idle network to draw
-  try {
-    await page.waitForNetworkIdle({ idleTime: 500 });
-  } catch (e) {
+  // the page has the answer now; give it until no request is open for
+  // IDLE_MS to draw.  The count is this script's own: puppeteer's
+  // waitForNetworkIdle miscounts open requests once one is continued late
+  // through interception, and can then time out with nothing open.
+  const IDLE_MS = 500;
+  const LIMIT_MS = 30000;
+  const start = Date.now();
+  let quietSince = open.size ? null : Date.now();
+  for (;;) {
     const now = Date.now();
-    console.log(`the network did not go idle (${e.message}); open requests: `
-      + JSON.stringify([...open].map(([r, t]) => `${r.method()} ${r.url()} (${now - t} ms)`)));
-    throw e;
+    if (open.size) { quietSince = null; } else { quietSince ??= now; }
+    if (quietSince !== null && now - quietSince >= IDLE_MS) { break; }
+    if (now - start > LIMIT_MS) {
+      throw new Error(`no ${IDLE_MS} ms without an open request within ${LIMIT_MS} ms`
+        + ' after /api/components answered; open requests: '
+        + JSON.stringify([...open].map(([r, t]) => `${r.method()} ${r.url()} (${now - t} ms)`)));
+    }
+    await new Promise(r => setTimeout(r, 50));
   }
   const shown = await geo();
   console.log(`frame-only link ${link}: "export shape" checkbox is ${shown ? 'CHECKED (stale)' : 'unchecked'}`);
