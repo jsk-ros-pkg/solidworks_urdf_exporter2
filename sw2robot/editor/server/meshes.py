@@ -2,6 +2,8 @@
 import os
 import threading
 
+from ..._cached_file import make_once
+
 _CTYPES = {
     ".html": "text/html; charset=utf-8",
     ".js": "text/javascript",
@@ -26,21 +28,28 @@ def _to_single_mesh(mesh):
     return mesh
 
 
-def _convert_3dxml_to_glb(src):
-    """3DXML (SolidWorks, mm) -> GLB (metres), cached as ``<src>.glb``."""
+def _glb_is_current(src):
+    """Whether ``<src>.glb`` exists and is not older than ``src``."""
     cache = src + ".glb"
-    if os.path.exists(cache) \
-            and os.path.getmtime(cache) >= os.path.getmtime(src):
-        return cache
-    print(f"[sw2robot.web] converting {os.path.basename(src)} -> glb ...")
-    import trimesh
-    mesh = _to_single_mesh(trimesh.load(src))
-    mesh.apply_scale(0.001)
-    mesh.units = "meter"
-    tmp = cache + ".part.glb"
-    mesh.export(tmp, file_type="glb")
-    os.replace(tmp, cache)
-    return cache
+    return os.path.exists(cache) \
+        and os.path.getmtime(cache) >= os.path.getmtime(src)
+
+
+def _convert_3dxml_to_glb(src):
+    """3DXML (SolidWorks, mm) -> GLB (metres), cached as ``<src>.glb``.
+
+    The page's request and the background conversion may ask for one file at
+    once: it is converted once and both get the whole file."""
+    def write(tmp):
+        print(f"[sw2robot.web] converting {os.path.basename(src)} -> glb ...")
+        import trimesh
+        mesh = _to_single_mesh(trimesh.load(src))
+        mesh.apply_scale(0.001)
+        mesh.units = "meter"
+        mesh.export(tmp, file_type="glb")
+
+    return make_once(src + ".glb", write,
+                     fresh=lambda _cache: _glb_is_current(src))
 
 
 def _preconvert_meshes(pkg_dir):
@@ -53,9 +62,7 @@ def _preconvert_meshes(pkg_dir):
                 if f.lower().endswith(".3dxml"):
                     try:
                         src = os.path.join(dirpath, f)
-                        if not os.path.exists(src + ".glb") \
-                                or os.path.getmtime(src + ".glb") \
-                                < os.path.getmtime(src):
+                        if not _glb_is_current(src):
                             _convert_3dxml_to_glb(src)
                             n += 1
                     except Exception as e:
