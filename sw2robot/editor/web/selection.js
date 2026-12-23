@@ -9,7 +9,7 @@ import {
   wireJointSliderKeys, wireMultiDofFields,
 } from './joint-rows.js';
 import {
-  applyAxisFlip, applyJointLimits, applyTypeChanges,
+  applyAxisFlip, applyJointLimits, applyTypeChanges, typePersistChain,
 } from './joint-type.js';
 import { loadRobot } from './load.js';
 import { clearMimic, updateMimic } from './mimic.js';
@@ -166,9 +166,11 @@ function _readPhysics(j) {
 // <calibration> (blank clears).  POSTs /api/set_physics (rebuild + reload).
 function physicsSectionHtml(j) {
   const p = _readPhysics(j);
+  // a joint whose type just changed waits for the rebuilt file's values
+  const wait = j.awaitingFile ? ` disabled title="${t('jp.awaitFile')}"` : '';
   const num = (key, val) =>
     `<input type="number" class="jp-num jp-phys" data-key="${key}" ` +
-    `step="any" value="${val}">`;
+    `step="any" value="${wait ? '' : val}"${wait}>`;
   const row = (lbl, ...inputs) =>
     `<div class="jp-row"><span class="jp-lbl">${lbl}</span>${inputs.join('')}</div>`;
   return (
@@ -187,7 +189,7 @@ function physicsSectionHtml(j) {
       row(t('jp.calRising'), num('cal_rising', p.cal_rising)) +
       row(t('jp.calFalling'), num('cal_falling', p.cal_falling)) +
       `<div class="jp-row jp-physrow">` +
-        `<button class="jp-phys-apply">${t('jp.physApply')}</button></div>` +
+        `<button class="jp-phys-apply"${wait}>${t('jp.physApply')}</button></div>` +
       `<div class="jp-hint">${t('jp.physHint')}</div>` +
     `</details>`);
 }
@@ -198,6 +200,7 @@ async function applyPhysics(child, phys) {
   log(t('phys.applying'));
   statusEl.textContent = t('status.rebuilding');
   try {
+    await typePersistChain;          // after any type change still being saved
     const resp = await fetch('/api/set_physics', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ physics: [{ child, ...phys }] }) });
@@ -245,17 +248,19 @@ export function jointPanelHtml(j, parentLink, childLink) {
     // POST to /api/set_limits (the same path the auto-limit sweep writes) so a
     // joint WITHOUT a SolidWorks limit mate -- e.g. the Z gantry -- can still
     // be given its travel range straight from the browser.
+    const wait = j.awaitingFile ? ` disabled title="${t('jp.awaitFile')}"` : '';
+    const limVal = v => (wait ? '' : v.toFixed(um.dec));
     const limRow = (j.jointType === 'continuous')
       ? `<div class="jp-lim">${t('jp.contLimit')}</div>`
       : `<div class="jp-row jp-limedit">` +
           `<span class="jp-lbl">${t('jp.range')}</span>` +
           `<input type="number" class="jp-num jp-lo" step="${um.step}" ` +
-            `value="${dLo.toFixed(um.dec)}">` +
+            `value="${limVal(dLo)}"${wait}>` +
           `<span class="jp-dash">…</span>` +
           `<input type="number" class="jp-num jp-hi" step="${um.step}" ` +
-            `value="${dHi.toFixed(um.dec)}">` +
+            `value="${limVal(dHi)}"${wait}>` +
           `<span class="jp-unit">${um.unit}</span>` +
-          `<button class="jp-lim-apply">${t('jp.limApply')}</button>` +
+          `<button class="jp-lim-apply"${wait}>${t('jp.limApply')}</button>` +
         `</div>`;
     // the pose is view state (data-session): moving it writes nothing
     body =
@@ -360,11 +365,15 @@ export function wireJointPanel(el, j) {
 
   // actuator & physics: gather the inputs (blank -> null) and apply
   panel.querySelector('.jp-phys-apply')?.addEventListener('click', () => {
+    // only the fields the user changed: the server keeps the others as the
+    // file has them (an emptied field clears)
     const phys = {};
     panel.querySelectorAll('.jp-phys').forEach(inp => {
+      if (inp.value === inp.defaultValue) { return; }
       const v = inp.value.trim();
       phys[inp.dataset.key] = v === '' ? null : parseFloat(v);
     });
+    if (!Object.keys(phys).length) { log(t('jp.noChange'), 'wrn'); return; }
     selectionState.reselectAfterLoad = childLink;      // keep this panel open after rebuild
     applyPhysics(childLink, phys);
   });
@@ -411,9 +420,15 @@ export function wireJointPanel(el, j) {
         log(t('jp.limBad'), 'err');
         return;
       }
+      // only the ends the user changed: the server keeps the other as the
+      // file has it (the field shows it rounded)
+      const bounds = {};
+      if (loIn.value !== loIn.defaultValue) { bounds.lower = um.toNat(dlo); }
+      if (hiIn.value !== hiIn.defaultValue) { bounds.upper = um.toNat(dhi); }
+      if (!Object.keys(bounds).length) { log(t('jp.noChange'), 'wrn'); return; }
       limApply.disabled = true;
       selectionState.reselectAfterLoad = childLink;     // keep this panel open after rebuild
-      applyJointLimits(childLink, um.toNat(dlo), um.toNat(dhi));
+      applyJointLimits(childLink, bounds);
     });
   }
 }

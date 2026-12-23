@@ -552,8 +552,8 @@ def _joint_type_refusal(pkg_dir, urdf_rel, children, allowed, what):
 
 
 def _set_joint_physics_yaml(doc, child, phys, live=None):
-    """Make the physics of the row whose ``child:`` is ``child`` equal
-    ``phys``, preserving the row's other keys and comments.
+    """Set the physics fields ``phys`` names in the row whose ``child:`` is
+    ``child``, preserving the row's other keys and comments.
 
     Parameters
     ----------
@@ -562,34 +562,44 @@ def _set_joint_physics_yaml(doc, child, phys, live=None):
     child : str
         The row's ``child:``.
     phys : dict
-        The COMPLETE desired physics in the editor's flat names
+        The fields the edit changes, in the editor's flat names
         (``effort``, ``velocity``, ``damping``, ``cal_rising`` ...; see
-        :data:`_PHYS_ELEMS`).  A missing or None field removes it; an
-        element (``dynamics`` ...) left without a field is removed.
+        :data:`_PHYS_ELEMS`).  A None field removes it, a field not given
+        is kept; an element (``dynamics`` ...) left without a field is
+        removed.
 
     Returns
     -------
     int
         1 when the row was found, else 0.
     """
+    from sw2robot.exporter.jointcfg import (
+        CALIBRATION_RANGE,
+        SAFETY_RANGE,
+        turned_range,
+    )
     row = _row_by_child(doc, child, live)
     if row is None:
         return 0
-    keys = {k: phys.get(k) for k in ("effort", "velocity")}
+    # a reversed row is written the other way round, as the build reads it
+    # back: turn what it has to the joint's sense, merge, turn back
+    turn = ({"safety_controller": SAFETY_RANGE,
+             "calibration": CALIBRATION_RANGE}
+            if _row_reversed(row, live) else {})
+    keys = {k: phys[k] for k in ("effort", "velocity") if k in phys}
     for tag, pairs in _PHYS_ELEMS:
-        keys[tag] = {a: phys[k] for a, k in pairs
-                     if phys.get(k) is not None} or None
-    if _row_reversed(row, live):
-        # written the other way round, as the build reads it back
-        from sw2robot.exporter.jointcfg import (
-            CALIBRATION_RANGE,
-            SAFETY_RANGE,
-            turned_range,
-        )
-        keys["safety_controller"] = turned_range(
-            keys["safety_controller"], SAFETY_RANGE)
-        keys["calibration"] = turned_range(keys["calibration"],
-                                           CALIBRATION_RANGE)
+        sent = {a: phys[k] for a, k in pairs if k in phys}
+        if not sent:
+            continue
+        have = row.data.get(tag)
+        have = dict(have) if isinstance(have, dict) else {}
+        if tag in turn:
+            have = turned_range(have, turn[tag]) or {}
+        merged = {a: v for a, v in {**have, **sent}.items()
+                  if v is not None} or None
+        if tag in turn:
+            merged = turned_range(merged, turn[tag])
+        keys[tag] = merged
     doc.set_physics(row, **keys)
     return 1
 

@@ -338,6 +338,8 @@
   'jp.range': '范围',
   'jp.limApply': '设置',
   'jp.contLimit': '连续关节——自由旋转（无限位）',
+  'jp.noChange': '没有更改：请先编辑字段',
+  'jp.awaitFile': '正在等待重新构建的 URDF',
   'jp.limBad': '请输入有效范围（下限 < 上限）',
   'limits.applying': '正在设置关节限位——重建中 …',
   'limits.done': '关节限位已应用',

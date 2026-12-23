@@ -338,6 +338,8 @@
   'jp.range': '範圍',
   'jp.limApply': '設定',
   'jp.contLimit': '連續關節——自由旋轉（無限位）',
+  'jp.noChange': '沒有變更：請先編輯欄位',
+  'jp.awaitFile': '正在等待重新建置的 URDF',
   'jp.limBad': '請輸入有效範圍（下限 < 上限）',
   'limits.applying': '正在設定關節限位——重建中 …',
   'limits.done': '關節限位已套用',

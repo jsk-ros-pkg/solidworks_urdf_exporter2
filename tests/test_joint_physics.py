@@ -183,6 +183,8 @@ _FULL = {"child": "arm", "effort": 5.0, "velocity": 2.0, "damping": 0.1,
          "friction": None, "soft_lower_limit": -0.9, "soft_upper_limit": 0.9,
          "k_position": 100, "k_velocity": 10, "cal_rising": 0.0,
          "cal_falling": None}
+# every field sent, and emptied: what clears a joint's physics
+_CLEARED = {k: None for k in _FULL if k != "child"} | {"child": "arm"}
 
 
 def test_yaml_patch_insert_idempotent_clear():
@@ -206,7 +208,7 @@ def test_yaml_patch_insert_idempotent_clear():
     ws._set_joint_physics_yaml(doc, "arm", _FULL)
     assert doc.text == out
     # clearing drops every physics line again
-    ws._set_joint_physics_yaml(doc, "arm", {"child": "arm"})
+    ws._set_joint_physics_yaml(doc, "arm", _CLEARED)
     cleared = doc.text
     assert cleared == _YAML
     assert "dynamics:" not in cleared and "effort:" not in cleared
@@ -232,7 +234,7 @@ def test_physics_judged_from_the_built_joint():
     # a value the build rounded to six significant digits still matches
     assert ws._physics_in_joint(full, dict(_FULL, damping=0.1000001))
     # a cleared field the joint still has, or a value it lacks, does not
-    assert not ws._physics_in_joint(full, {"child": "arm"})
+    assert not ws._physics_in_joint(full, _CLEARED)
     assert not ws._physics_in_joint(full, dict(_FULL, effort=6.0))
     assert not ws._physics_in_joint(
         joint('<limit lower="-1" upper="1" effort="5" velocity="2"/>'),

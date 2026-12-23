@@ -150,6 +150,45 @@ def _rebuilt_joints(pkg_dir, urdf_rel):
         root = ET.parse(os.path.join(pkg_dir, urdf_rel)).getroot()
     except (OSError, ET.ParseError):
         return {}, {}
+    return _joints_of(root)
+
+
+def _joint_frames_reply(by_name):
+    """What a joint-type edit answers about the served URDF's joints.
+
+    A fixed <-> movable flip can move the child's frame (the build aligns a
+    moving joint's frame with its axis), and with it the origins of the
+    joints below, and it gives a joint the range and physics the file
+    holds for it.  The editor applies the flip in its live model and takes
+    both from here, so it never works out for itself what the build made.
+
+    Parameters
+    ----------
+    by_name : dict
+        ``{joint name: <joint> element}`` of the served URDF.
+
+    Returns
+    -------
+    dict
+        ``origins``: joint name -> ``{xyz, rpy, axis}``; ``joints``: joint
+        name -> the ``<joint>`` element as URDF text.
+    """
+    import xml.etree.ElementTree as ET
+
+    origins, joints = {}, {}
+    for jn, j in by_name.items():
+        o, ax = j.find("origin"), j.find("axis")
+        origins[jn] = {
+            "xyz": "0 0 0" if o is None else o.get("xyz", "0 0 0"),
+            "rpy": "0 0 0" if o is None else o.get("rpy", "0 0 0"),
+            "axis": None if ax is None else ax.get("xyz")}
+        joints[jn] = ET.tostring(j, encoding="unicode").strip()
+    return {"origins": origins, "joints": joints}
+
+
+def _joints_of(root):
+    """``({joint name: <joint>}, {child link: <joint>})`` of a parsed URDF
+    root (see :func:`_rebuilt_joints`)."""
     by_name, by_child = {}, {}
     for j in root.findall("joint"):
         by_name[j.get("name")] = j

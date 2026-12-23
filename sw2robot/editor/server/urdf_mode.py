@@ -11,11 +11,17 @@ from sw2robot._text_io import (
     open_lf,
 )
 
+from .commit import (
+    _joint_frames_reply,
+    _joints_of,
+)
 from .jobs import (
     _invalidate_preview_parts,
 )
 from .joint_values import (
+    _PHYS_ELEMS,
     _PHYS_KEYS,
+    _requested_limit,
 )
 from .package import (
     _cad_mode,
@@ -296,9 +302,20 @@ def _um_components(state, pkg_dir=None, urdf_rel=None):
             "default_mass_links": []}
 
 
+def _um_served_joints(state):
+    """``{joint name: <joint>}`` of the URDF the editor is served (the
+    overlay applied, mass-only links not folded)."""
+    import xml.etree.ElementTree as ET
+
+    from .. import core
+    return _joints_of(ET.fromstring(core.build_urdf(
+        state, sanitize=False, fold_mass_only=False)))[0]
+
+
 def _um_set_limits(state, limits):
     from .. import core
     applied, missed = [], []
+    served = None
     for lm in limits:
         child = lm.get("child")
         j = _um_joint_by_child(state, child)
@@ -308,8 +325,11 @@ def _um_set_limits(state, limits):
         if lm.get("continuous"):
             core.set_joint_type(state, j, "continuous")
         else:
-            core.set_limits(state, j, float(lm.get("lower", 0.0)),
-                            float(lm.get("upper", 0.0)))
+            # a bound not sent keeps what the served (overlaid) URDF has
+            if served is None:
+                served = _um_served_joints(state)
+            core.set_limits(state, j, *_requested_limit(
+                lm, served.get(state.effective_name(j))))
         applied.append(child)
     _um_save(state)
     return {"applied": applied, "missed": missed}
@@ -317,15 +337,29 @@ def _um_set_limits(state, limits):
 
 def _um_set_physics(state, items):
     """URDF-mode: apply effort/velocity + dynamics/safety/calibration to the
-    overlay (each null clears its field), mirroring _um_set_limits."""
+    overlay (each null clears its field, one not sent is kept), mirroring
+    _um_set_limits."""
     from .. import core
     applied, missed = [], []
+    served = _um_served_joints(state)
+
+    def fields(j, it):
+        # the overlay rebuilds each element from its own fields: a field not
+        # sent takes the value the served joint has, so the edit keeps it
+        out = {k: it[k] for k in _PHYS_KEYS if k in it}
+        built = served.get(state.effective_name(j))
+        for tag, pairs in _PHYS_ELEMS:
+            el = None if built is None else built.find(tag)
+            for attr, k in pairs:
+                if k not in out and el is not None and el.get(attr) is not None:
+                    out[k] = float(el.get(attr))
+        return out
+
     # every item first: a refused one must not leave the others half-set
     for it in items:
         j = _um_joint_by_child(state, it.get("child"))
         if j:
-            core.check_joint_physics(
-                state, j, **{k: it.get(k) for k in _PHYS_KEYS})
+            core.check_joint_physics(state, j, **fields(j, it))
     for it in items:
         child = it.get("child")
         j = _um_joint_by_child(state, child)
@@ -333,11 +367,11 @@ def _um_set_physics(state, items):
             missed.append(child)
             continue
         e = state.edit_for(j)
-        v = it.get("effort")
-        e.effort = None if v is None else float(v)
-        v = it.get("velocity")
-        e.velocity = None if v is None else float(v)
-        core.set_joint_physics(state, j, **{k: it.get(k) for k in _PHYS_KEYS})
+        for key in ("effort", "velocity"):
+            if key in it:
+                v = it[key]
+                setattr(e, key, None if v is None else float(v))
+        core.set_joint_physics(state, j, **fields(j, it))
         applied.append(child)
     _um_save(state)
     return {"applied": applied, "missed": missed}
@@ -360,7 +394,8 @@ def _um_set_types(state, changes):
     _um_save(state)
     if applied:
         _invalidate_preview_parts()
-    return {"applied": applied, "missed": missed}
+    return {"applied": applied, "missed": missed,
+            **_joint_frames_reply(_um_served_joints(state))}
 
 
 def _um_set_mimic(state, changes):
