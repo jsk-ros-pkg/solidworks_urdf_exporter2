@@ -11561,6 +11561,14 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
                     c.component_key = c.link_name
                 c.link_name = ln
 
+    # the names a joint config may use for a part of the assembly: an
+    # SW2URDF add-in link names its component too, excluded or not (the
+    # first build wrote its rows under those names)
+    cad_names = cad_part_names(graph)
+    if sw2_link_names:
+        cad_names = cad_names | {
+            str(ln).lower() for ln in sw2_link_names.values() if ln}
+
     if sw2_compat and sw2cfg is not None:
         _apply_sw2urdf_inertials(comps, sw2cfg)
 
@@ -11609,7 +11617,6 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
         # weld these edges and REBUILD the auto tree around them (editing a
         # type in the joints list keeps the old tree shape; this re-routes)
         index = NameIndex(comps)
-        cad_names = cad_part_names(graph)
         for pair in config["force_fixed"]:
             a, b = index.pair_end(str(pair[0])), index.pair_end(str(pair[1]))
             if a is not None and a == b and any(
@@ -11661,7 +11668,7 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
         if sw2cfg is None:
             directed = resolve_directed(comps, user_rows, adjacency,
                                         row_index=row_index,
-                                        cad_names=cad_part_names(graph))
+                                        cad_names=cad_names)
         root_rpy = config.get("root_rpy")
         if "root_link_name" in config:
             # falsy -> keep the component's own link name (no rename)
@@ -11706,7 +11713,7 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
         if config:
             directed = claimed + resolve_directed(
                 comps, user_rows, adjacency, row_index=row_index,
-                cad_names=cad_part_names(graph))
+                cad_names=cad_names)
         # component-less config links become ports (empty dummy links); their
         # pose is the authored frame expressed in the parent link's anchor
         for fl in sw2cfg.get("frame_links") or []:
@@ -11755,7 +11762,7 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
     root_xyz = (config.get("root_xyz") if config else None)
 
     base = choose_base(comps, ground, base_hint, adjacency,
-                       cad_names=cad_part_names(graph))
+                       cad_names=cad_names)
     print(f"      base link: {base.link_name}")
     if base_held:
         attach_base_held_limits(adjacency, base, base_held,
@@ -11774,7 +11781,7 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
         ports = resolve_ports(comps, config.get("ports"), index=link_index,
                               deferred=deferred_ports,
                               positions=port_positions,
-                              cad_names=cad_part_names(graph)) + ports
+                              cad_names=cad_names) + ports
     closures_out = []
     # authored link frames (CoordSys) -> anchors, so the URDF comes out in
     # the frames the SW2URDF config declares
@@ -11957,7 +11964,7 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
         placed = list(zip(port_positions, model.ports))
         for i, entry in deferred_ports:
             late = resolve_ports(model.components, [entry], index=index,
-                                 cad_names=cad_part_names(graph))
+                                 cad_names=cad_names)
             placed += [(i, p) for p in late]
         placed.sort(key=lambda ip: ip[0])
         model.ports = ([p for _i, p in placed]
@@ -11967,7 +11974,7 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
     from .jointref import JointIndex
     jindex = JointIndex.from_joints(model.joints, joint_names)
     if config:
-        check_joint_refs(config, jindex, cad_part_names(graph))
+        check_joint_refs(config, jindex, cad_names)
     model.joint_names = jindex.resolve_map(joint_names, "joint_names",
                                            keep_unknown=True)
     resolve_mimic_masters(model.joints, joint_names, index=jindex)
@@ -11975,5 +11982,5 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
     if config:
         from .linkref import model_index
         check_link_refs(config, model_index(model, config.get("link_names")),
-                        cad_part_names(graph), not_generated)
+                        cad_names, not_generated)
     return model

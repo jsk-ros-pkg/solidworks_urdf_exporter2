@@ -39,9 +39,8 @@ from .package import (
     _joint_notes,
     _joint_notes_from_urdf,
     _joint_reviewed_ids,
-    _link_component_keys,
-    _link_components,
     _link_mirror_sources,
+    _link_nodes,
     _read_mirror_limbs,
     _refuse_shapeless_with_collision,
     _urdf_child_joint_types,
@@ -173,22 +172,10 @@ class LinkRoutes:
         # through the rename map to its graph component for material etc.
         inv = package_names(yml_txt, cls.pkg_dir).link_keys
         mirror_sources = _link_mirror_sources(cls.pkg_dir, cls.urdf_rel)
-        # a link built from a part of an expanded sub-assembly has
-        # its own component, which the graph keeps inside the
-        # sub-assembly
-        comps = _link_components(gs, ycfg, cls.pkg_dir)
-        by_ln = {c.link_name: c for c in comps}
-        by_nm = {}
-        for c in comps:
-            by_nm.setdefault(c.name, c)
-        # an SW2URDF add-in link is keyed by its own name, not by
-        # the component it holds
-        by_addin = {}
-        for ck, lks in _link_component_keys(
-                cls.pkg_dir, cls.urdf_rel).items():
-            for lk in lks:
-                if ck in by_ln:
-                    by_addin.setdefault(lk, by_ln[ck])
+        # the component each built link holds -- a part of an expanded
+        # sub-assembly, an SW2URDF add-in link's component -- as the
+        # build recorded it (its link table)
+        nodes = _link_nodes(cls.pkg_dir, cls.urdf_rel, gs)
         # every built link, not just the ones carrying an <inertial>:
         # a frame-only link has none and would otherwise drop out of the
         # metadata that drives its own checkbox
@@ -197,11 +184,11 @@ class LinkRoutes:
         links = {}
         for dl in names:
             key = inv.get(dl, dl)
-            c = by_ln.get(key) or by_nm.get(key)
             # the key the config and the review name this link by
-            ck = c.link_name if c else None
-            if c is None and key in by_addin:
-                c, ck = by_addin[key], key
+            ck, node = nodes.get(dl, (key, None))
+            c = node.record if node is not None else None
+            if c is None:
+                ck = None
             cur = urdf_masses.get(dl)
             if cur is None and c is not None:
                 cur = c.sw_mass
@@ -209,7 +196,7 @@ class LinkRoutes:
             links[dl] = {
                 "material": c.material if c else None,
                 "density": c.density if c else None,
-                "name": c.name if c else None,
+                "name": node.path if c else None,
                 "override": overrides.get(ck) if c else None,
                 "color": colors.get(dl),
                 "sw_mass": c.sw_mass if c else None,
@@ -547,17 +534,13 @@ class LinkRoutes:
 
             gs = GraphState.load(
                 os.path.join(cls.pkg_dir, "graph.json"))
-            # the parts the build makes links of (an expanded
-            # sub-assembly's included), the ones the panel reads
-            # the mark back for
-            parts = _link_components(gs, _yaml_config(txt))
-            known = ({c.link_name for c in parts}
-                     | {c.name for c in parts})
-            # an SW2URDF add-in link holding one of them
-            for ck, lks in _link_component_keys(
-                    cls.pkg_dir, cls.urdf_rel).items():
-                if ck in known:
-                    known.update(lks)
+            # only links are reviewed: the ones a CAD component
+            # became, as the build recorded them (its link table)
+            known = set()
+            for key, node in _link_nodes(cls.pkg_dir, cls.urdf_rel,
+                                         gs).values():
+                if node is not None:
+                    known.update((key, node.path))
             unknown = [x for x in links if x not in known]
             if unknown:
                 # only a part's SolidWorks mass is judged

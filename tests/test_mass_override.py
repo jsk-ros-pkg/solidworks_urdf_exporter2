@@ -327,8 +327,10 @@ def test_default_mass_links_judges_expanded_subassembly_parts_as_links(tmp_path)
     links = [names[n] for n in ("base", "plate", "screw", "pin", "nut")]
     inertial = ('<inertial><mass value="0.1"/><inertia ixx="1" ixy="0" '
                 'ixz="0" iyy="1" iyz="0" izz="1"/></inertial>')
+    # the build expands the arm, as the URDF below has it
     pkg = _write_pkg(tmp_path, comps,
-                     {"mass_reviewed": [names["pin"]],
+                     {"expand": ["arm"],
+                      "mass_reviewed": [names["pin"]],
                       "masses": {names["nut"]: 0.2}})
     gs.save(str(pkg / "graph.json"))
     (pkg / "urdf").mkdir()

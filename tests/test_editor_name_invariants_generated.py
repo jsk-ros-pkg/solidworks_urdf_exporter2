@@ -319,42 +319,8 @@ def _config(combo):
     return cfg
 
 
-# what goes wrong, by setting (seen on main)
-_RACK = ("rules 1 and 2: with expand: on rack (a sub-assembly of "
-         "sub-assemblies only) the default-mass review flags 'rack_1', "
-         "which is no link and has no row, instead of the tray parts' "
-         "links, and acknowledging it does not clear it")
-_PLATE = ("rules 1 and 2: the default-mass review flags the excluded part "
-          "'plate_1', which is no link and has no row, and acknowledging "
-          "it does not clear it")
-_FINGER = ("rules 1 and 2: the default-mass review flags the excluded part "
-           "'grip_1__finger_1', which is no link and has no row, and "
-           "acknowledging all is refused because of it")
-_WHOLE = ("rules 1 and 2: the default-mass review flags the excluded "
-          "sub-assembly 'rack_1', which is no link and has no row, and "
-          "acknowledging it does not clear it")
-_ADDIN = ("the build refuses the joints.yaml row the first build wrote for "
-          "the excluded component's add-in link, so no rule can be checked")
-# combination id -> what goes wrong
-BROKEN = {
-    "rack=expand": _RACK,
-    "exclude=part": _PLATE,
-    "exclude=inner": _FINGER,
-    "exclude=whole": _WHOLE,
-    "addin=on+variant=on+grip=expand+rack=expand+names=part+exclude=part"
-    "+mirror=on+frame=on": _ADDIN,
-    "exclude=whole+addin=on+grip=expand+rack=no_expand+names=all_inner"
-    "+mirror=on+frame=on+variant=on": _ADDIN,
-    "grip=expand+exclude=inner+rack=expand+names=inner":
-        f"{_FINGER}; {_RACK}",
-    "grip=no_expand+exclude=part+rack=expand+names=all_inner":
-        f"{_PLATE}; {_RACK}",
-    "grip=no_expand+exclude=whole+rack=expand+names=part": _WHOLE,
-    "names=all_inner+exclude=inner": _FINGER,
-    "names=inner+exclude=part+rack=no_expand": _PLATE,
-    "names=inner+exclude=whole": _WHOLE,
-    "names=part+exclude=inner+rack=no_expand": _FINGER,
-}
+# combination id -> what goes wrong (seen on main)
+BROKEN = {}
 
 
 def _params():

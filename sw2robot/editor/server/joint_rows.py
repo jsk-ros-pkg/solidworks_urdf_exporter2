@@ -148,28 +148,36 @@ class _LiveRows(set):
 
 
 def _live_rows(pkg_dir, yml_txt):
-    """The positions in ``joints:`` of the rows the model built from
-    ``pkg_dir``'s graph.json with the joints.yaml text ``yml_txt`` makes a
-    joint of (``Joint.row``), or None without a graph.json (then every
-    row counts); a :class:`_LiveRows`."""
-    import io as _sio
+    """The positions in ``joints:`` of the rows the build makes a joint of
+    from ``pkg_dir``'s graph.json with the joints.yaml text ``yml_txt``
+    (``Joint.row``), or None without a graph.json (then every row counts);
+    a :class:`_LiveRows`.
 
-    gj = os.path.join(pkg_dir, "graph.json")
-    if not os.path.exists(gj):
+    They are read from the link table the build wrote
+    (:mod:`sw2robot.exporter.link_table`) when ``yml_txt`` is the joints.yaml
+    that build read, else the table is made again from ``yml_txt`` with the
+    same function (with no URDF built yet too)."""
+    from sw2robot.exporter.link_table import (
+        config_digest,
+        package_table,
+        rebuilt_table,
+    )
+    from sw2robot.exporter.names import built_urdf_path
+
+    if not os.path.exists(os.path.join(pkg_dir, "graph.json")):
         return None
-    from sw2robot.exporter.model import build_model
-    from sw2robot.exporter.state import GraphState
-
-    with contextlib.redirect_stdout(_sio.StringIO()):  # model log
-        model = build_model(GraphState.load(gj),
-                            config=_yaml_config(yml_txt) or {},
-                            meshes_dir=os.path.join(pkg_dir, "meshes"))
-    mirrored = {c.link_name for c in model.components
-                if getattr(c, "mirrored_from", None)}
+    urdf = built_urdf_path(pkg_dir)
+    table = package_table(pkg_dir, urdf) if urdf else None
+    if not table or table.get("config") != config_digest(yml_txt):
+        # the build read another joints.yaml (or wrote a template after)
+        table = rebuilt_table(pkg_dir, urdf, yml_txt) or {}
+    mirrored = {e.get("key") for e in (table.get("links") or {}).values()
+                if e.get("mirrored_from")}
+    joints = (table.get("joints") or {}).values()
     return _LiveRows(
-        {j.row for j in model.joints if j.row is not None},
-        {j.child: j.row for j in model.joints
-         if j.row is not None and j.child not in mirrored})
+        {j["row"] for j in joints if j.get("row") is not None},
+        {j["child"]: j["row"] for j in joints
+         if j.get("row") is not None and j["child"] not in mirrored})
 
 
 def _flip_joint_in_yaml(doc, child, joint_names, live=None):
