@@ -12,6 +12,7 @@ from test_classify_geo import Y, Z, coinc_planes, conc, dup
 
 from sw2robot.exporter import model as model_mod
 from sw2robot.exporter.model import build_model
+from sw2robot.exporter.modelparts import solver
 from sw2robot.exporter.state import (
     ComponentState,
     GraphState,
@@ -214,7 +215,7 @@ _SMALL_COST = 1e6
 
 
 def test_welded_screws_do_not_count_toward_the_probe_cost(monkeypatch):
-    monkeypatch.setattr(model_mod, "_LOCK_PROBE_MAX_COST", _SMALL_COST)
+    monkeypatch.setattr(solver, "_LOCK_PROBE_MAX_COST", _SMALL_COST)
     model = build_model(four_bar(0, extra=_bolt_screws(60)))
     rest = sorted(t for n, t in _types(model).items()
                   if "m3x8" not in n.lower())
@@ -224,7 +225,7 @@ def test_welded_screws_do_not_count_toward_the_probe_cost(monkeypatch):
 
 def test_parts_held_by_their_own_mates_do_not_count_toward_the_probe_cost(
         monkeypatch):
-    monkeypatch.setattr(model_mod, "_LOCK_PROBE_MAX_COST", _SMALL_COST)
+    monkeypatch.setattr(solver, "_LOCK_PROBE_MAX_COST", _SMALL_COST)
     model = build_model(four_bar(0, extra=_bolt_plates(30)))
     types = _types(model)
     assert {t for n, t in types.items() if "plate" in n} == {"fixed"}
@@ -260,7 +261,7 @@ def test_a_body_holds_a_part_none_of_its_members_holds_alone():
 
 
 def test_probe_over_its_cost_bound_says_so_and_locks(monkeypatch, capsys):
-    monkeypatch.setattr(model_mod, "_LOCK_PROBE_MAX_COST", _SMALL_COST)
+    monkeypatch.setattr(solver, "_LOCK_PROBE_MAX_COST", _SMALL_COST)
     model = build_model(four_bar(0, extra=_hinge_plates(30)))
     out = capsys.readouterr().out
     assert "cannot tell whether" in out and "cost bound" in out
@@ -316,12 +317,12 @@ def test_probe_predicted_over_its_cost_bound_solves_nothing(monkeypatch,
         g, jac = residual(cons, rots, trans, scale)
         shapes.append(jac.shape)
         return g, jac
-    monkeypatch.setattr(model_mod, "_lock_probe_residual", recording)
+    monkeypatch.setattr(solver, "_lock_probe_residual", recording)
     build_model(four_bar(0))
     rows, cols = shapes[0]
     # room for the first factorisation and one more, not for every step
     # taking all its iterations
-    monkeypatch.setattr(model_mod, "_LOCK_PROBE_MAX_COST",
+    monkeypatch.setattr(solver, "_LOCK_PROBE_MAX_COST",
                         2.0 * rows * cols ** 2)
     calls = []
     lstsq = np.linalg.lstsq

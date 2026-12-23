@@ -9,11 +9,11 @@ add-in groups its entries in a feature-tree folder named
 """
 import pytest
 
-from sw2robot.exporter import model
 from sw2robot.exporter.model import (
     extract_reference_geometry,
     extract_sw2urdf_attribute,
 )
+from sw2robot.exporter.modelparts import com_document, com_parts
 
 LEGACY = '<?xml version="1.0" encoding="utf-16"?><SerialNode/>'
 V13 = '<Link xmlns="http://schemas.datacontract.org/2004/07/SW2URDF">v13</Link>'
@@ -79,7 +79,8 @@ class _Document:
 
 @pytest.fixture(autouse=True)
 def _no_com(monkeypatch):
-    monkeypatch.setattr(model, "as_iface", lambda obj, _name: obj)
+    for module in (com_parts, com_document):
+        monkeypatch.setattr(module, "as_iface", lambda obj, _name: obj)
 
 
 def _both_readers(features):

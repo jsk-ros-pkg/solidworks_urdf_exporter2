@@ -471,7 +471,8 @@ class _Component:
 
 def test_coordsys_owner_component_reads_the_origin_selection(monkeypatch):
     from sw2robot.exporter import model as model_mod
-    monkeypatch.setattr(model_mod, "as_iface", lambda obj, _name: obj)
+    from sw2robot.exporter.modelparts import com_parts
+    monkeypatch.setattr(com_parts, "as_iface", lambda obj, _name: obj)
 
     class _Data:
         OriginEntity = _Entity(_Component("head-1"))
@@ -482,7 +483,8 @@ def test_coordsys_owner_component_reads_the_origin_selection(monkeypatch):
 def test_coordsys_owner_component_is_none_for_assembly_own_geometry(
         monkeypatch):
     from sw2robot.exporter import model as model_mod
-    monkeypatch.setattr(model_mod, "as_iface", lambda obj, _name: obj)
+    from sw2robot.exporter.modelparts import com_parts
+    monkeypatch.setattr(com_parts, "as_iface", lambda obj, _name: obj)
 
     class _NoComponent:
         OriginEntity = _Entity(None)

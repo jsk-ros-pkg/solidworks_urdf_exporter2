@@ -1,0 +1,852 @@
+"""Loops and mimic: four-bar tracks, loop closures and automatic mimic."""
+
+from __future__ import annotations
+
+import numpy as np
+
+from .. import report as _report
+from ..jointref import JointIdentity, pair_key
+from ..mate_relation import _COUPLING_MATES, _perp_basis, canonical_sign, mate_relation
+from .limits import _carried_limit_misfit
+from .records import _MOVABLE_TYPES, safe_name
+
+
+def _auto_mimic(comps, adjacency, parent_of, edge_info):
+    """Couple joints that a RACKPINION/GEAR mate ties to a common component.
+
+    A dual-rack gripper mates BOTH racks to the same pinion; each rack's
+    nearest movable tree ancestor is one prismatic jaw joint.  Their absolute
+    motions are equal and opposite, so the follower mimics the master with
+    multiplier -1 (independent jaws) or -2 (jaw2 is a tree CHILD of jaw1, so
+    its joint value is relative to jaw1).  Only prismatic pairs are coupled;
+    gear ratios for revolute pairs need tooth/radius data we don't trust yet."""
+    link_of = {c.name: c.link_name for c in comps}
+
+    def movable_anchor(name):
+        cur = name
+        for par in _parent_chain(parent_of, name):
+            info = edge_info.get((cur, par))
+            if info and info["type"] in _MOVABLE_TYPES:
+                return (cur, par)
+            cur = par
+        return None
+
+    def ancestors(name):
+        return _parent_chain(parent_of, name)
+
+    partners = {}
+    for key, rec in adjacency.items():
+        if not (set(rec.get("types") or []) & _COUPLING_MATES):
+            continue
+        a, b = tuple(key)
+        partners.setdefault(a, set()).add(b)
+        partners.setdefault(b, set()).add(a)
+
+    for common, parts in sorted((k, v) for k, v in partners.items()):
+        if len(parts) != 2:
+            continue
+        q1, q2 = sorted(parts)
+        j1, j2 = movable_anchor(q1), movable_anchor(q2)
+        if not j1 or not j2 or j1 == j2:
+            continue
+        i1, i2 = edge_info[j1], edge_info[j2]
+        if i1["type"] != "prismatic" or i2["type"] != "prismatic":
+            continue
+        if i1.get("axis") is None or i2.get("axis") is None:
+            continue
+        a1 = np.asarray(i1["axis"][1], float)
+        a2 = np.asarray(i2["axis"][1], float)
+        dot = float(a1 @ a2)
+        if abs(dot) < 0.999:                  # racks must share the slide axis
+            continue
+        if j1[0] in ancestors(j2[0]):
+            master, follower, mult = j1, j2, -2.0 * dot
+        elif j2[0] in ancestors(j1[0]):
+            master, follower, mult = j2, j1, -2.0 * dot
+        else:
+            master, follower, mult = j1, j2, -1.0 * dot
+        fi = edge_info[follower]
+        if fi.get("mimic"):
+            continue
+        mname = pair_key(link_of[master[1]], link_of[master[0]])
+        fi["mimic"] = {"joint": mname, "multiplier": round(mult, 6),
+                       "offset": 0.0}
+        # the follower must be able to reach multiplier x the master's whole
+        # range, otherwise it clamps mid-stroke and the coupling freezes
+        mi = edge_info[master]
+        fi["lower"], fi["upper"] = sorted((mult * mi["lower"],
+                                           mult * mi["upper"]))
+        note = fi.get("note") or "geo:"
+        fi["note"] = note + (f"; mimic {mname} x{round(mult, 3)} "
+                             f"(dual rack on {link_of.get(common, common)})")
+
+
+def _circle_isect(c0, r0, c1, r1, branch):
+    """One intersection of circles (c0,r0)/(c1,r1) in the plane, or None.
+
+    ``branch`` (+1/-1) picks which of the two; the caller fixes it once to the
+    assembled pose so the four-bar tracks the same configuration as it sweeps."""
+    d = np.linalg.norm(c1 - c0)
+    if d < 1e-12 or d > r0 + r1 or d < abs(r0 - r1):
+        return None
+    a = (r0 * r0 - r1 * r1 + d * d) / (2 * d)
+    h2 = r0 * r0 - a * a
+    if h2 < 0:
+        return None
+    m = c0 + a * (c1 - c0) / d
+    perp = np.array([-(c1 - c0)[1], (c1 - c0)[0]]) / d
+    return m + branch * np.sqrt(h2) * perp
+
+
+def _unwrap_near(a, ref):
+    """``a`` plus the multiple of 2 pi that puts it nearest ``ref``."""
+    return float(ref + (a - ref + np.pi) % (2.0 * np.pi) - np.pi)
+
+
+class _FourBarTrack:
+    """A four-bar's coupler and output as its driver turns, followed
+    continuously from the saved pose.
+
+    Two things jump if each driver value is solved on its own:
+
+    * the coupler-output pin is one of the two intersections of the coupler
+      and output circles, and a fixed side of the line between their centres
+      stays on the linkage's assembly only until a change point (a
+      parallelogram whose bars go collinear with the ground), where the two
+      intersections meet and the same side continues as the *crossed*
+      assembly;
+    * a member's angle read with ``arctan2`` jumps by 2 pi where it crosses
+      +-pi (a parallelogram's coupler sits there whenever it points from the
+      driver's side towards the other ground pivot).
+
+    The track steps out from the saved pose, takes at each step the
+    intersection nearest the pin's path extrapolated from the last two
+    steps, and carries each member's angle on from the previous step.
+    """
+
+    STEP = np.radians(0.5)
+
+    def __init__(self, pd, pe, l_in, l_cpl, l_out, phi0, pi, po):
+        self.pd, self.pe = pd, pe
+        self.l_in, self.l_cpl, self.l_out, self.phi0 = l_in, l_cpl, l_out, phi0
+        po = np.asarray(po, float)
+        home = (po, float(np.arctan2(*(po - pi)[::-1])),
+                float(np.arctan2(*(po - pe)[::-1])))
+        # (pin, coupler angle, output angle) at k * STEP from the saved pose,
+        # per direction; None where the circles stop meeting (a toggle)
+        self.path = {1.0: [home], -1.0: [home]}
+
+    def _next(self, dphi, prev, prev2, frac=1.0):
+        pi_ = self.pd + self.l_in * np.array([np.cos(self.phi0 + dphi),
+                                              np.sin(self.phi0 + dphi)])
+        cands = [p for p in (_circle_isect(pi_, self.l_cpl, self.pe,
+                                           self.l_out, br) for br in (1, -1))
+                 if p is not None]
+        if not cands:
+            return None
+        guess = (prev[0] if prev2 is None
+                 else prev[0] + frac * (prev[0] - prev2[0]))
+        pin = min(cands, key=lambda p: float(np.linalg.norm(p - guess)))
+        return (pin,
+                _unwrap_near(np.arctan2(*(pin - pi_)[::-1]), prev[1]),
+                _unwrap_near(np.arctan2(*(pin - self.pe)[::-1]), prev[2]))
+
+    def state(self, dphi):
+        """``(pin, coupler angle, output angle)`` at driver ``dphi`` from the
+        saved pose (angles continuous from the saved ones), or None past a
+        toggle."""
+        sign = 1.0 if dphi >= 0 else -1.0
+        steps = abs(float(dphi)) / self.STEP
+        n = int(steps)
+        path = self.path[sign]
+        while len(path) <= n and path[-1] is not None:
+            k = len(path)
+            path.append(self._next(sign * k * self.STEP, path[-1],
+                                   path[-2] if k >= 2 else None))
+        if len(path) <= n or path[n] is None:
+            return None
+        frac = steps - n
+        if frac < 1e-12:
+            return path[n]
+        return self._next(dphi, path[n], path[n - 1] if n >= 1 else None,
+                          frac)
+
+
+# The four-bar coupling poly: samples over the driver's arc, the largest
+# follower error (rad) it may leave, and the highest degree tried for it.
+_LOOP_FIT_SAMPLES = 81
+_LOOP_FIT_TOL = 1e-6
+_LOOP_FIT_MAX_DEG = 13
+
+
+def _fit_through_origin(q, f, tol=_LOOP_FIT_TOL, max_deg=_LOOP_FIT_MAX_DEG):
+    """Least-squares polynomial ``f(q)`` with ``f(0) = 0``, coefficients
+    highest power first (``numpy.polyval`` order), constant term 0.
+
+    The saved pose is a pose of the loop (driver 0, follower 0), so the
+    coupling passes through it exactly.  The degree rises from 3 until the
+    fit leaves at most ``tol`` at every sample (or reaches ``max_deg``)."""
+    q, f = np.asarray(q, float), np.asarray(f, float)
+    best = None
+    for deg in range(3, min(max_deg, len(q) - 1) + 1):
+        a = np.stack([q ** k for k in range(deg, 0, -1)], axis=1)
+        c, *_ = np.linalg.lstsq(a, f, rcond=None)
+        coeffs = [round(float(x), 8) for x in c] + [0.0]
+        err = float(np.max(np.abs(np.polyval(coeffs, q) - f)))
+        if best is None or err < best[0]:
+            best = (err, coeffs)
+        if err <= tol:
+            break
+    return best[1]
+
+
+def _auto_loop_mimic(comps, adjacency, parent_of, edge_info, base):
+    """Couple the passive joints of a closed-loop *planar four-bar* to its driver.
+
+    A SolidWorks closed linkage (a needle-holder pantograph, a parallel-jaw
+    gripper, ...) is fully constrained: four revolute hinges about parallel axes
+    around one loop, so only ONE joint is really free.  The spanning tree keeps
+    three of the four hinges as independent revolute joints and drops the fourth
+    as a loop closure; with no coupling those three move independently and the
+    linkage flies apart.  Detect the four-bar, keep the most crank-like grounded
+    hinge as the driver, and ``<mimic>`` the other two tree hinges to it with the
+    multiplier read off the linkage geometry.
+
+    The ratio is exact only for a parallelogram, but a general four-bar's
+    velocity ratio is near-constant over a wide travel, so a least-squares
+    linear fit over a +-25 deg sweep tracks it closely -- far better than the
+    frozen/free joints we would emit otherwise."""
+    link_of = {c.name: c.link_name for c in comps}
+
+    # rigid groups: union components joined by a FIXED tree edge, so a hinge
+    # whose far link is bolted to the base reads as a hinge to GROUND.
+    uf = {c.name: c.name for c in comps}
+
+    def find(x):
+        while uf[x] != x:
+            uf[x] = uf[uf[x]]
+            x = uf[x]
+        return x
+
+    movable_tree = {}
+    for child, par in parent_of.items():
+        info = edge_info.get((child, par), {})
+        if info.get("type") in _MOVABLE_TYPES and info.get("axis") is not None:
+            movable_tree[(child, par)] = info
+        else:
+            uf[find(child)] = find(par)
+
+    tree_pairs = {frozenset((c, p)) for c, p in parent_of.items()}
+    # the groups CAD holds still: a loop's ground bar, whichever part the
+    # tree is rooted at
+    fixed_groups = {find(c.name) for c in comps if c.fixed}
+
+    def root_path(n):
+        return [n, *_parent_chain(parent_of, n)]
+
+    for key, rec in adjacency.items():
+        if key in tree_pairs:
+            continue
+        jt, ax, _note = mate_relation(rec).joint
+        if jt not in _MOVABLE_TYPES or ax is None:
+            continue                          # only a movable loop closure
+        # The ends in name order: which end comes first sets the way round
+        # the ring is walked, so the first hinge's axis sign and the plane
+        # basis, and with them the last digits of the fitted coupling.
+        a, b = sorted(key)
+        if not (_in_tree(parent_of, base, a)
+                and _in_tree(parent_of, base, b)):
+            continue
+        # fundamental cycle: tree paths to the root, cut at their LCA
+        pa, pb = root_path(a), root_path(b)
+        sb = set(pb)
+        lca = next((x for x in pa if x in sb), None)
+        if lca is None:
+            continue
+        ring = pa[:pa.index(lca) + 1] + list(reversed(pb[:pb.index(lca)]))
+        # the four real hinges around the loop, in ring order
+        hinges = []
+        for u, v in zip(ring, ring[1:] + ring[:1]):
+            if (u, v) in movable_tree:
+                info, tedge = movable_tree[(u, v)], (u, v)
+            elif (v, u) in movable_tree:
+                info, tedge = movable_tree[(v, u)], (v, u)
+            elif frozenset((u, v)) == key:
+                info, tedge = {"axis": ax, "type": jt}, None  # the closure
+            else:
+                continue                              # fixed edge -> collapses
+            pt, d = info["axis"]
+            hinges.append({"pt": np.asarray(pt, float),
+                           "d": np.asarray(d, float),
+                           "type": info.get("type"),
+                           "tedge": tedge, "gu": find(u), "gv": find(v),
+                           "names": tuple(sorted((link_of[u], link_of[v])))})
+        groups = []
+        for n in ring:
+            g = find(n)
+            if not groups or groups[-1] != g:
+                groups.append(g)
+        if groups and groups[0] == groups[-1]:
+            groups.pop()
+        # the loop's GROUND bar: the one group of the loop CAD holds fixed,
+        # so the same hinge drives the linkage whichever part is the root.
+        # With none (or more than one) it is the group where the loop's two
+        # branches rejoin the tree toward the root (the LCA) -- not
+        # necessarily the URDF root, so the four-bar is still found when the
+        # part is rooted elsewhere (e.g. at a module-mount connector reached
+        # through an extra joint)
+        held = [g for g in groups if g in fixed_groups]
+        ground = held[0] if len(held) == 1 else find(lca)
+        # one 1-DOF loop = 4 distinct rigid groups, 4 hinges (3 tree + closure)
+        if len(groups) != 4 or len(hinges) != 4:
+            continue
+        if sum(1 for h in hinges if h["tedge"] is None) != 1:
+            continue
+        # a four-bar of hinges: a slide in the loop (a slider-crank) moves
+        # by a length, which a turn's multiplier does not give
+        if any(h["type"] not in ("revolute", "continuous") for h in hinges):
+            continue
+        if ground not in groups:
+            continue                          # a free-floating loop -- skip
+        # all hinge axes must be parallel (a planar single-DOF linkage)
+        # the common axis, signed from itself rather than from whichever
+        # hinge the ring starts at
+        n_hat = canonical_sign(hinges[0]["d"]
+                               / (np.linalg.norm(hinges[0]["d"]) or 1.0))
+        if any(abs(abs(h["d"] @ n_hat /
+                       (np.linalg.norm(h["d"]) or 1.0)) - 1.0) > 1e-3
+               for h in hinges):
+            continue
+        # planar basis perpendicular to the common axis; project pivots to 2D
+        e1, e2 = _perp_basis(n_hat)
+        for h in hinges:
+            h["p2"] = np.array([h["pt"] @ e1, h["pt"] @ e2])
+        ground_h = [h for h in hinges if ground in (h["gu"], h["gv"])]
+        if len(ground_h) != 2:
+            continue                          # ground must be one contiguous bar
+        drivers = [h for h in ground_h if h["tedge"] is not None]
+        if not drivers:
+            continue                          # both ground pivots dropped (rare)
+
+        def moving_group(h):
+            return h["gu"] if h["gv"] == ground else h["gv"]
+
+        def moving_bar(h):
+            gm = moving_group(h)
+            h2 = next((x for x in hinges
+                       if x is not h and gm in (x["gu"], x["gv"])), None)
+            return (np.linalg.norm(h["p2"] - h2["p2"])
+                    if h2 is not None else float("inf"))
+        # driver = the most crank-like grounded hinge: the shorter its moving
+        # bar, the more it swings per unit linkage travel, so it is the natural
+        # input (and the best-conditioned to drive).  Ties by the names of the
+        # links it joins, not by the tree around it.
+        driver = min(drivers, key=lambda h: (round(moving_bar(h), 9),
+                                             h["names"]))
+        other_ground = next(h for h in ground_h if h is not driver)
+        g_in = moving_group(driver)
+        g_out = moving_group(other_ground)
+        g_cpl = next((g for g in groups
+                      if g not in (ground, g_in, g_out)), None)
+        if g_cpl is None or g_in == g_out:
+            continue
+        # the two non-ground hinges: one input<->coupler, one coupler<->output
+        h_ic = next((h for h in hinges
+                     if {h["gu"], h["gv"]} == {g_in, g_cpl}), None)
+        h_oc = next((h for h in hinges
+                     if {h["gu"], h["gv"]} == {g_out, g_cpl}), None)
+        if h_ic is None or h_oc is None:
+            continue
+
+        Pd, Pe = driver["p2"], other_ground["p2"]
+        Pi, Po = h_ic["p2"], h_oc["p2"]
+        L_in = np.linalg.norm(Pi - Pd)
+        L_cpl = np.linalg.norm(Po - Pi)
+        L_out = np.linalg.norm(Po - Pe)
+        if min(L_in, L_cpl, L_out) < 1e-6:
+            continue
+        phi0 = np.arctan2(*(Pi - Pd)[::-1])
+        branch = None
+        for br in (+1, -1):
+            test = _circle_isect(Pi, L_cpl, Pe, L_out, br)
+            if test is not None and np.linalg.norm(test - Po) < 1e-6:
+                branch = br
+                break
+        if branch is None:
+            continue
+
+        cpl0 = np.arctan2((Po - Pi)[1], (Po - Pi)[0])
+        out0 = np.arctan2((Po - Pe)[1], (Po - Pe)[0])
+        track = _FourBarTrack(Pd, Pe, L_in, L_cpl, L_out, phi0, Pi, Po)
+
+        def solve(dphi):
+            """Group rotations {ground:0, in, coupler, out} at driver += dphi."""
+            st = track.state(dphi)
+            if st is None:
+                return None
+            return {ground: 0.0, g_in: float(dphi), g_cpl: st[1] - cpl0,
+                    g_out: st[2] - out0}
+
+        def jval(h, dth):
+            c, p = h["tedge"]
+            s = 1.0 if (h["d"] @ n_hat) >= 0 else -1.0
+            return s * (dth[find(c)] - dth[find(p)])
+
+        # The loop itself bounds how far the driver can turn: a non-Grashof
+        # four-bar binds at a TOGGLE (coupler & output go collinear) where
+        # solve() has no solution.  Walk out from the home pose in each
+        # direction until it binds -> the reachable driver arc.  This is the
+        # real servo travel; the default +-pi is physically unreachable.
+        # driver value q = sdrv * dphi: the hinge axis's sign against the
+        # common axis, and which way the tree edge crosses the hinge (the
+        # moving bar may be the joint's parent when the root is a loop part)
+        sdrv = ((1.0 if (driver["d"] @ n_hat) >= 0 else -1.0)
+                * (1.0 if find(driver["tedge"][0]) == g_in else -1.0))
+        followers = [h for h in (h_ic, h_oc, other_ground)
+                     if h is not driver and h["tedge"] is not None]
+        # the linkage's own hinges, whichever of them the tree kept: the
+        # gearing that bounds the driver is read off all three, so the cut
+        # does not move the driver's ends
+        passive = [h for h in hinges if h is not driver]
+        step = np.radians(0.5)
+        d0, d1, dm1 = solve(0.0), solve(step), solve(-step)
+        # one side may bind within a step (saved at a toggle); the other
+        # side still drives it
+        if d0 is None or (d1 is None and dm1 is None) or not followers:
+            continue
+
+        def frate(da, db):
+            return max((abs((da[h["gu"]] - da[h["gv"]])
+                            - (db[h["gu"]] - db[h["gv"]])) / step
+                        for h in passive), default=0.0)
+        # near a toggle the follower velocity ratio diverges; bound the usable
+        # arc to where it stays well-conditioned (<= 4x the home gearing) so the
+        # driver gets a real, drivable limit and the coupling fit stays accurate
+        # driver arc and its home gearing, read both ways from the home pose:
+        # which way is "+" follows the reported sign of a hinge axis
+        home_rate = max(frate(d, d0) for d in (d1, dm1) if d is not None)
+        rate_cap = max(4.0 * home_rate, 3.0)
+
+        def reach(direction):
+            prev, d, last = d0, 0.0, 0.0
+            while d < np.radians(178):
+                d += step
+                cur = solve(direction * d)
+                if cur is None or frate(cur, prev) > rate_cap:
+                    break
+                last, prev = direction * d, cur
+            return last
+        hi_phi, lo_phi = reach(+1), reach(-1)
+
+        # One toggle can be far (the input rocker can swing most of a turn the
+        # "long way", which collisions we don't model would block anyway, and
+        # over which the linear/cubic coupling is meaningless), so each side is
+        # capped at 60 deg: a change-point linkage (parallelogram) keeps one
+        # clean assembly branch only over a limited swing, and 60 deg is a
+        # safe, well-conditioned default (a CAD limit-mate can widen it).
+        # Each side keeps its own extent: a linkage saved close to one toggle
+        # still swings the other way, and cutting that side down to the near
+        # toggle would leave no arc and the loop uncoupled.
+        def side(extent):
+            extent = min(extent, np.radians(60.0))
+            return extent - min(np.radians(3.0), 0.08 * extent)  # off the toggle
+        hi_phi, lo_phi = side(hi_phi), -side(-lo_phi)
+        if hi_phi - lo_phi < np.radians(1):
+            continue                       # locked / degenerate -- not drivable
+
+        mname = (f"{link_of[driver['tedge'][1]]}__"
+                 f"{link_of[driver['tedge'][0]]}")
+        di = edge_info[driver["tedge"]]
+        # driver value q = sdrv * dphi.  Intersect the linkage arc with any
+        # existing range (a SolidWorks limit-mate servo stop) so a real, tighter
+        # CAD limit still wins.
+        geo_lo, geo_hi = sorted((sdrv * lo_phi, sdrv * hi_phi))
+        d_lo = geo_lo if di.get("lower") is None else max(geo_lo, di["lower"])
+        d_hi = geo_hi if di.get("upper") is None else min(geo_hi, di["upper"])
+        if d_hi - d_lo < np.radians(1):      # CAD limit disjoint -- keep linkage
+            d_lo, d_hi = geo_lo, geo_hi
+        di["lower"], di["upper"] = round(d_lo, 6), round(d_hi, 6)
+
+        # sample the coupling over the REACHABLE range -> the poly fits the real
+        # travel and each follower's limit is its actual swing (not mult*pi)
+        qs = np.linspace(d_lo, d_hi, _LOOP_FIT_SAMPLES)
+        dths = [(q, solve(q / sdrv)) for q in qs]
+        dths = [(q, d) for q, d in dths if d is not None]
+        if len(dths) < 4:
+            continue
+        qa = np.array([q for q, _ in dths])
+        n_set = 0
+        for follower in (h_ic, h_oc, other_ground):
+            if follower is driver or follower["tedge"] is None:
+                continue
+            fi = edge_info[follower["tedge"]]
+            if fi.get("mimic"):
+                continue
+            qf = np.array([jval(follower, d) for _, d in dths])
+            den = float(qa @ qa)
+            if den < 1e-12:
+                continue
+            mult = float(qa @ qf) / den
+            # a polynomial captures the four-bar's nonlinearity that the
+            # linear URDF <mimic> cannot (a consumer can drive the follower by
+            # this poly for an exact loop); highest-degree coeff first,
+            # numpy.polyval order
+            poly = _fit_through_origin(qa, qf)
+            fi["mimic"] = {"joint": mname, "multiplier": round(mult, 6),
+                           "offset": 0.0, "poly": poly}
+            # the follower's real limit is the span it actually sweeps over the
+            # driver's reachable arc
+            fi["lower"], fi["upper"] = (round(float(qf.min()), 6),
+                                        round(float(qf.max()), 6))
+            note = fi.get("note") or "geo:"
+            fi["note"] = note + (f"; mimic {mname} x{round(mult, 3)} "
+                                 f"(four-bar loop closure)")
+            n_set += 1
+        if n_set:
+            print(f"      four-bar loop: driver {link_of[driver['tedge'][1]]}"
+                  f"->{link_of[driver['tedge'][0]]} "
+                  f"range [{round(np.degrees(d_lo))},{round(np.degrees(d_hi))}] deg"
+                  f", {n_set} mimic follower(s)")
+
+
+def _edge_joint_id(info, parent_link, child_link):
+    """The id of the joint a tree edge becomes.
+
+    Parameters
+    ----------
+    info : dict
+        The edge's ``edge_info`` entry; its ``name`` is the id a row (or a
+        declared joint) decided.
+    parent_link, child_link : str
+        The link names the edge joins.
+
+    Returns
+    -------
+    str
+        ``name``; for a joint no row names (an unlisted part, an inferred
+        joint), the pair of links it joins.
+    """
+    return info.get("name") or JointIdentity(parent_link, child_link).key
+
+
+# the name a loop closure gives the model's root link, whatever the URDF
+# calls it (``root_link_name:``)
+CLOSURE_ROOT_LINK = "base_link"
+
+
+def loop_closure_link_name(link_name, base_link):
+    """The name :attr:`RobotModel.loop_closures` gives a link.
+
+    These are the model's own names, not the URDF's: ``link_names:`` and
+    ``root_link_name:`` are applied when the closures are written out
+    (:func:`~.export._loop_closures_cfg`).
+
+    Parameters
+    ----------
+    link_name : str
+        The link's name in the model.
+    base_link : str
+        The model's root link.
+
+    Returns
+    -------
+    str
+        :data:`CLOSURE_ROOT_LINK` for the root, else the sanitised name.
+    """
+    return (CLOSURE_ROOT_LINK if link_name == base_link
+            else safe_name(link_name))
+
+
+def loop_closure_link_keys(model):
+    """``{closure link name: model link name}`` for the links of ``model``.
+
+    The inverse of :func:`loop_closure_link_name` over the model's links.
+
+    Parameters
+    ----------
+    model : RobotModel
+
+    Returns
+    -------
+    dict
+    """
+    keys = {safe_name(c.link_name): c.link_name for c in model.components}
+    keys[CLOSURE_ROOT_LINK] = model.base_link
+    return keys
+
+
+def _collect_loop_closures(comps, adjacency, parent_of, edge_info, base):
+    """General closed-loop data for the runtime-IK relay.
+
+    For every dropped (non-tree) movable edge -- a loop the spanning tree had to
+    cut -- record the two links it rejoined plus the hinge point/axis in
+    base_link frame, and split the loop's movable joints into DRIVEN
+    (independent) vs SOLVED (dependent).  The relay closes each loop numerically
+    with skrobot FK, so NO four-bar-specific geometry is needed here: this works
+    for any single-DOF-per-loop linkage (planar or spatial, revolute or
+    prismatic).  Returns ``None`` when the assembly has no closed loop.
+
+    Dependents are the loop joints carrying a ``<mimic>`` (the four-bar pass
+    already chose those); on a loop the four-bar pass skipped, the joint nearest
+    the root drives and the rest are solved."""
+    link_of = {c.name: c.link_name for c in comps}
+    wb_inv = np.linalg.inv(base.world)        # SW world -> base_link frame
+
+    uf = {c.name: c.name for c in comps}
+
+    def find(x):
+        while uf[x] != x:
+            uf[x] = uf[uf[x]]
+            x = uf[x]
+        return x
+
+    movable_tree = {}
+    for child, par in parent_of.items():
+        info = edge_info.get((child, par), {})
+        if info.get("type") in _MOVABLE_TYPES and info.get("axis") is not None:
+            movable_tree[(child, par)] = info
+        else:
+            uf[find(child)] = find(par)
+    tree_pairs = {frozenset((c, p)) for c, p in parent_of.items()}
+
+    def root_path(n):
+        return [n, *_parent_chain(parent_of, n)]
+
+    def jname(te):                            # the joint's id in the model
+        c, p = te
+        return _edge_joint_id(edge_info[te], link_of[p], link_of[c])
+
+    def lname(comp):
+        return loop_closure_link_name(link_of[comp], base.link_name)
+
+    def link_of_comp(name):                   # up through fixed joints
+        seen = set()
+        while name in parent_of and name not in seen:
+            seen.add(name)
+            if (name, parent_of[name]) in movable_tree:
+                break
+            name = parent_of[name]
+        return name
+
+    def limits_a_joint(lj, a, b):
+        """The limit mate on ``a``--``b`` is the travel of the tree joint
+        between their links (see :func:`_carry_limits`): no loop."""
+        la, lb = link_of_comp(a), link_of_comp(b)
+        for c, other in ((la, lb), (lb, la)):
+            info = movable_tree.get((c, parent_of.get(c)))
+            if info is None or link_of_comp(parent_of[c]) != other:
+                continue
+            if _carried_limit_misfit(lj["type"], lj["axis"][1], info["type"],
+                                     info["axis"]) is None:
+                return True
+        return False
+
+    closures, dependent = [], set()
+    for key, rec in adjacency.items():
+        if key in tree_pairs:
+            continue
+        if len(key) == 2 and rec.get("limit_joint") \
+                and limits_a_joint(rec["limit_joint"], *sorted(key)):
+            continue
+        jt, ax, _n = mate_relation(rec).joint
+        if jt not in _MOVABLE_TYPES or ax is None:
+            continue
+        # ``key`` is a frozenset, iterated in string-hash order (which
+        # changes from process to process): sort for a stable link_a / link_b
+        a, b = sorted(key)
+        if not (_in_tree(parent_of, base, a)
+                and _in_tree(parent_of, base, b)):
+            continue
+        pa, pb = root_path(a), root_path(b)
+        sb = set(pb)
+        lca = next((x for x in pa if x in sb), None)
+        if lca is None:
+            continue
+        ring = pa[:pa.index(lca) + 1] + list(reversed(pb[:pb.index(lca)]))
+        cyc = []
+        for u, v in zip(ring, ring[1:] + ring[:1]):
+            if (u, v) in movable_tree:
+                cyc.append((u, v))
+            elif (v, u) in movable_tree:
+                cyc.append((v, u))
+        if not cyc:
+            continue
+        mimic_deps = [te for te in cyc if edge_info[te].get("mimic")]
+        if mimic_deps:
+            dependent.update(jname(te) for te in mimic_deps)
+        else:                                 # general loop: nearest-root drives
+            driver = min(cyc, key=lambda te: (len(root_path(te[0])), jname(te)))
+            dependent.update(jname(te) for te in cyc if te != driver)
+        pt, d = ax
+        p_b = (wb_inv @ np.append(np.asarray(pt, float), 1.0))[:3]
+        d_b = wb_inv[:3, :3] @ np.asarray(d, float)
+        closures.append({"link_a": lname(a), "link_b": lname(b),
+                         "point": [round(float(x), 8) for x in p_b],
+                         "axis": [round(float(x), 8) for x in d_b]})
+    if not closures:
+        return None
+    movable_all = {jname(te) for te in movable_tree}
+    return {"closures": closures, "dependent": sorted(dependent),
+            "independent": sorted(movable_all - dependent)}
+
+
+def _in_tree(parent_of, base, name):
+    """Whether ``name`` is in the joint tree: a part with a parent, or the
+    root itself, which has none.
+
+    A loop the tree cuts at the root (its dropped hinge on the root part) is
+    a loop like any other: which hinge the tree leaves out depends only on
+    the order it adds the parts in, down to their names.
+    """
+    return name in parent_of or name == base.name
+
+
+def _parent_chain(parent_of, name):
+    """Ancestors of ``name`` in ``parent_of``, nearest first.
+
+    Raises
+    ------
+    ValueError
+        If the parent pointers loop: walking them would never reach a root.
+    """
+    out, seen = [], {name}
+    while name in parent_of:
+        name = parent_of[name]
+        if name in seen:
+            raise ValueError(
+                f"the joint tree has a cycle through {name!r}; check the "
+                "parent/child directions in the joint config")
+        seen.add(name)
+        out.append(name)
+    return out
+
+
+def resolve_mimic_masters(joints, joint_names=None, index=None):
+    """Point every ``mimic`` at its master's joint id.
+
+    A joint config names a mimic's master by joint id (the row's ``name:``,
+    else ``parent__child``: the key ``joint_names:`` uses), and the URDF
+    writer maps that id to the emitted name, so the reference follows the
+    master through a rename.  Other references resolve through
+    :class:`~.jointref.JointIndex`: the row's pair written the other way
+    round (a row reversed after the mimic was written; with a note), and a
+    ``joint_names:`` display name of exactly one joint (the form an older
+    editor wrote).  A master that names no joint of the model (its parts
+    are left out of this build) is reported and the mimic dropped.  A master that is a fixed joint is reported and the mimic
+    dropped: the follower then moves on its own, as in a variant that
+    freezes the master.
+
+    Parameters
+    ----------
+    joints : list of Joint
+        The model's joints; a resolved ``mimic`` dict is replaced, not
+        mutated in place.
+    joint_names : dict, optional
+        The config's ``joint_names:`` renames (joint id -> display name).
+    index : JointIndex, optional
+        The index of ``joints`` with ``joint_names``; built when omitted.
+
+    Returns
+    -------
+    list of tuple of str
+        ``(follower, master)`` for each mimic whose master names no joint.
+    """
+    if index is None:
+        from ..jointref import JointIndex
+        index = JointIndex.from_joints(joints, joint_names)
+    dangling = []
+    by_id = {j.name: j for j in joints}
+    for j in joints:
+        mimic = getattr(j, "mimic", None)
+        if not mimic or not mimic.get("joint"):
+            continue
+        master = str(mimic["joint"])
+        m = index.match(master)
+        if m.key is not None:
+            if m.how != "key":
+                if m.note:
+                    print(f"      note: joint '{j.name}' mimic: {m.note}")
+                j.mimic = dict(mimic, joint=m.key)
+            target = by_id.get(m.key)
+            if target is not None and target.jtype not in _MOVABLE_TYPES:
+                # a variant drops a mimic of a joint it freezes the same way
+                # (variant.variant_model); the editor refuses such a master
+                why = ("never moves" if target.jtype == "fixed" else
+                       "has several coordinates a scalar mimic cannot "
+                       "follow")
+                _report.note(
+                    "corrected",
+                    f"joint '{j.name}' mimics '{master}', "
+                      f"which is a {target.jtype} joint and {why}; "
+                      f"its <mimic> is dropped -- name a moving joint in "
+                      f"the mimic's `joint:` in the joint config",
+                    subject=j.name)
+                j.mimic = None
+            continue
+        dangling.append((j.name, master))
+        why = (m.note if m.how == "ambiguous" else
+               "a joint this build does not make")
+        # a master that names nothing at all stops the build first
+        # (check_joint_refs); one whose parts this build leaves out is
+        # dropped like a frozen master, so no <mimic> names a missing joint
+        _report.note(
+            "corrected",
+            f"joint '{j.name}' mimics '{master}', which names no joint of "
+            f"this model ({why}); its <mimic> is dropped and it moves on "
+            f"its own -- fix the mimic's `joint:` in the joint config",
+            subject=j.name)
+        j.mimic = None
+    _drop_mimic_cycles(joints)
+    return dangling
+
+
+def _drop_mimic_cycles(joints):
+    """Report and drop every mimic on a cycle of mimic masters.
+
+    A joint that mimics itself, or a ring of joints each mimicking the next,
+    has no joint that moves on its own to follow; the editor refuses a joint
+    mimicking itself (``editor.core.set_mimic``).  Each joint on such a ring
+    is reported and its ``mimic`` dropped, so every one moves on its own.
+    A chain that ends in a free joint is left alone.
+
+    Parameters
+    ----------
+    joints : list of Joint
+        The model's joints, mimic masters already resolved to joint ids.
+
+    Returns
+    -------
+    list of list of str
+        The joint ids of each ring dropped, in mimic order.
+    """
+    master_of = {}
+    for j in joints:
+        mimic = getattr(j, "mimic", None)
+        if mimic and mimic.get("joint"):
+            master_of[j.name] = str(mimic["joint"])
+    by_id = {j.name: j for j in joints}
+    rings = []
+    done = set()
+    for start in master_of:
+        path = []
+        on_path = {}
+        cur = start
+        while cur in master_of and cur not in done and cur not in on_path:
+            on_path[cur] = len(path)
+            path.append(cur)
+            cur = master_of[cur]
+        if cur in on_path:
+            rings.append(path[on_path[cur]:])
+        done.update(path)
+    for ring in rings:
+        loop = " -> ".join([*ring, ring[0]])
+        _report.note(
+            "corrected",
+            f"mimic masters form a cycle ({loop}); no joint "
+              f"on it moves on its own, so the <mimic> of "
+              f"{', '.join(repr(r) for r in ring)} is dropped -- name a "
+              f"joint off the cycle in the mimic's `joint:` in the joint "
+              f"config")
+        for jid in ring:
+            by_id[jid].mimic = None
+    return rings

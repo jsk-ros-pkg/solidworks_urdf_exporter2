@@ -10,6 +10,7 @@ import pytest
 from test_width_mate_travel import _Doc, _Entity, _Feature, _Mate
 
 from sw2robot.exporter import model
+from sw2robot.exporter.modelparts import com_parts
 from sw2robot.exporter.state import ComponentState
 
 SW_MATE_ANGLE = 6
@@ -25,7 +26,7 @@ class _AngleData:
 
 @pytest.fixture(autouse=True)
 def _identity_as_iface(monkeypatch):
-    monkeypatch.setattr(model, "as_iface", lambda obj, _name: obj)
+    monkeypatch.setattr(com_parts, "as_iface", lambda obj, _name: obj)
 
 
 COMPS = [ComponentState(name=n, link_name=n,
