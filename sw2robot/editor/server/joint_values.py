@@ -5,8 +5,8 @@ import math
 # write order.  Shared by the served-URDF patcher and the joints.yaml patcher so
 # both agree on element names, attribute order and the cal_rising/cal_falling ->
 # rising/falling mapping.  effort/velocity are handled separately (they live in
-# <limit>).  The payload carries the COMPLETE desired physics for the joint:
-# a null field clears that attribute (idempotent, so replays converge).
+# <limit>).  An edit carries only the fields the user changed: a null field
+# clears that attribute, a field not sent keeps what the joint has.
 _PHYS_ELEMS = (
     ("dynamics", (("damping", "damping"), ("friction", "friction"))),
     ("safety_controller", (("soft_lower_limit", "soft_lower_limit"),
@@ -45,6 +45,31 @@ def _limit_in_joint(joint, lower, upper, continuous):
             and _urdf_num_eq(lim.get("upper"), _saved_limit(upper)))
 
 
+def _requested_limit(lm, joint):
+    """The ``(lower, upper)`` a range edit ``lm`` asks for.
+
+    A bound the edit does not send is the one ``joint`` (the served URDF's
+    ``<joint>`` element) has, so a request that changes one end never writes
+    the other from what the page believed.
+
+    Raises
+    ------
+    ValueError
+        When a bound is neither sent nor in the joint's ``<limit>``.
+    """
+    lim = None if joint is None else joint.find("limit")
+    out = []
+    for key in ("lower", "upper"):
+        if lm.get(key) is not None:
+            out.append(float(lm[key]))
+        elif lim is not None and lim.get(key) is not None:
+            out.append(float(lim.get(key)))
+        else:
+            raise ValueError(f"'{lm.get('child')}' has no {key} bound to "
+                             f"keep: send both ends of the range")
+    return tuple(out)
+
+
 def _saved_limit(value):
     """``value`` as joints.yaml keeps a range bound
     (:data:`~sw2robot.exporter.jointsdoc.LIMIT_FORMAT`), which is all a rebuilt
@@ -59,7 +84,7 @@ def _saved_limit(value):
 def _physics_in_joint(joint, phys):
     """Whether ``joint`` has the physics ``phys`` asks for: every field set
     is there with its value, every optional element field cleared (None) is
-    absent.  A cleared effort / velocity is the writer's default and is not
+    absent; a field not sent is not compared.  A cleared effort / velocity is the writer's default and is not
     compared."""
     if joint is None:
         return False
@@ -72,7 +97,9 @@ def _physics_in_joint(joint, phys):
     for tag, pairs in _PHYS_ELEMS:
         el = joint.find(tag)
         for attr, key in pairs:
-            v = phys.get(key)
+            if key not in phys:
+                continue
+            v = phys[key]
             got = None if el is None else el.get(attr)
             if v is None:
                 if got is not None:

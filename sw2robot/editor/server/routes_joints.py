@@ -17,6 +17,7 @@ from .autolimits import (
 from .commit import (
     _commit_and_build,
     _commit_yaml,
+    _joint_frames_reply,
     _rebuilt_joints,
 )
 from .jobs import (
@@ -42,6 +43,7 @@ from .joint_values import (
     _limit_in_joint,
     _mimic_in_joint,
     _physics_in_joint,
+    _requested_limit,
 )
 from .package import (
     _cad_mode,
@@ -184,11 +186,17 @@ class JointRoutes:
         linv = package_names(txt, cls.pkg_dir).link_row_refs
         doc = _parse_doc(txt)
         changed_yaml = False
-        parsed_limits = [(lm.get("child"),
-                          float(lm.get("lower", 0.0)),
-                          float(lm.get("upper", 0.0)),
-                          bool(lm.get("continuous")))
-                         for lm in limits]
+        # a bound not sent keeps what the served URDF has
+        _, served = _rebuilt_joints(cls.pkg_dir, cls.urdf_rel)
+        try:
+            parsed_limits = [
+                (lm.get("child"),
+                 *((0.0, 0.0) if lm.get("continuous") else
+                   _requested_limit(lm, served.get(lm.get("child")))),
+                 bool(lm.get("continuous")))
+                for lm in limits]
+        except ValueError as e:
+            return self._send_json({"error": str(e)}, 400)
         refusal = _joint_type_refusal(
             cls.pkg_dir, cls.urdf_rel,
             [c for c, _lo, _hi, cont in parsed_limits if not cont],
@@ -231,8 +239,8 @@ class JointRoutes:
     def _post_set_physics(self, parsed):
         """POST /api/set_physics"""
         # effort/velocity + <dynamics>/<safety_controller>/<calibration>
-        # per joint (matched by child).  Payload carries the COMPLETE
-        # desired physics; a null field clears it.  CAD mode saves it to
+        # per joint (matched by child).  An item carries only the
+        # fields to change: a null field clears it, one not sent is kept.  CAD mode saves it to
         # joints.yaml and rebuilds (applied = in the rebuilt URDF); URDF
         # mode edits the overlay (same split as /api/set_limits).
         cls = type(self)
@@ -427,23 +435,11 @@ class JointRoutes:
             _invalidate_preview_parts()
         print(f"[sw2robot.web] set_types: {len(applied)} applied, "
               f"{len(missed)} not matched")
-        # every joint's <origin> and <axis> in the rebuilt URDF: a
-        # fixed <-> movable flip can move the child's frame (the build
-        # aligns a moving joint's frame with its axis), and with it
-        # the origins of the joints below; the editor moves the frame
-        # in its live model from these
         by_name, _ = _rebuilt_joints(cls.pkg_dir, cls.urdf_rel)
-        origins = {}
-        for jn, j in by_name.items():
-            o, ax = j.find("origin"), j.find("axis")
-            origins[jn] = {
-                "xyz": "0 0 0" if o is None else o.get("xyz", "0 0 0"),
-                "rpy": "0 0 0" if o is None else o.get("rpy", "0 0 0"),
-                "axis": None if ax is None else ax.get("xyz")}
         return self._send_json(
             {"applied": [c.get("name") for c in applied],
              "missed": [c.get("name") for c in missed],
-             "origins": origins})
+             **_joint_frames_reply(by_name)})
 
     def _post_set_mimic(self, parsed):
         """POST /api/set_mimic"""

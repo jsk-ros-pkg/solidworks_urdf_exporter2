@@ -1130,7 +1130,8 @@ def test_physics_reaches_a_joint_without_limit(pkg):
         _assert_served_is_rebuilt(_served(pkg), _rebuilt(pkg))  # the editor
         # cleared again: the continuous joint's <limit> goes, as it does in
         # a build
-        _ok(base, "/api/set_physics", {"physics": [{"child": child}]})
+        _ok(base, "/api/set_physics", {"physics": [
+            {"child": child, "effort": None, "velocity": None}]})
         assert _served(pkg).joints[j.ident].effort is None
         _assert_served_is_rebuilt(_served(pkg), _rebuilt(pkg))
 

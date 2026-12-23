@@ -54,13 +54,40 @@ function patchJointTypeLive(j, type) {
   if (!j.axis) { j.axis = new THREE.Vector3(); }
   j.axis.set(arr[0], arr[1], arr[2]).normalize();
   j.jointType = type;
-  if (type === 'revolute' || type === 'prismatic') {
-    const lo = Number(j.limit?.lower), hi = Number(j.limit?.upper);
-    // un-fixed joints have no <limit>; default to +-pi like the exporter does.
-    // the background rebuild persists the authoritative range for next reload.
-    if (!(hi > lo)) { j.limit = { lower: -Math.PI, upper: Math.PI }; }
-  }
+  // the range and physics are the build's to decide: until the rebuild
+  // answers (takeRebuiltJoint), the panel offers none of them
+  j.awaitingFile = true;
   withJointOpSuppressed(() => j.setJointValue(0));
+}
+
+// the joint elements the build writes for a joint's type: after a type flip
+// the live joint takes every one of them from the rebuilt URDF
+const JOINT_FILE_TAGS = ['limit', 'dynamics', 'safety_controller',
+  'calibration', 'mimic', 'axis'];
+// take what the rebuilt URDF says about joint `j` (`xml`: its <joint>
+// element from /api/set_types) into the live joint: its URDF node, the
+// loader's range and axis.  Meshes and the frame are left as they are.
+function takeRebuiltJoint(j, xml) {
+  delete j.awaitingFile;
+  const built = xml && new DOMParser().parseFromString(xml, 'application/xml')
+    .documentElement;
+  if (!built || built.tagName !== 'joint' || !j.urdfNode) { return; }
+  for (const tag of JOINT_FILE_TAGS) {
+    kidEl(j, tag)?.remove();
+    const el = [...built.children].find(e => e.tagName === tag);
+    if (el) { j.urdfNode.append(j.urdfNode.ownerDocument.importNode(el, true)); }
+  }
+  const lim = kidEl(j, 'limit');
+  j.limit = { lower: Number(lim?.getAttribute('lower') ?? 0),
+              upper: Number(lim?.getAttribute('upper') ?? 0) };
+  const ax = kidEl(j, 'axis');
+  if (ax && j.axis) { j.axis.set(...three(ax.getAttribute('xyz'))).normalize(); }
+  const mim = kidEl(j, 'mimic');
+  if (mim && j.isURDFMimicJoint) {
+    j.multiplier = Number(mim.getAttribute('multiplier') ?? 1);
+    j.offset = Number(mim.getAttribute('offset') ?? 0);
+  }
+  withJointOpSuppressed(() => j.setJointValue(j.angle ?? 0));
 }
 
 // re-render everything that reads a joint's type WITHOUT touching the 3D scene
@@ -71,10 +98,33 @@ function refreshAfterTypeChange() {
   if (treeState.playMode) { buildPlayRows(viewer.robot); }
   addAxisMarkers(viewer.robot);
   if (selectionState.selectedLink && viewer.robot.links[selectionState.selectedLink]) {
-    selectLink(selectionState.selectedLink);          // rebuild the panel (type / limit / axis)
+    // rebuild the panel (type / limit / axis), keeping what the user typed
+    // in it and has not sent yet
+    const typed = typedPanelFields();
+    selectLink(selectionState.selectedLink);
+    restorePanelFields(typed);
   }
   viewer.redraw();
 }
+
+// panel number fields the user changed and has not applied: their value
+// differs from the one the panel was built with (its defaultValue)
+const PANEL_FIELDS = ['.jp-lo', '.jp-hi', '.jp-phys', '.jp-mim-mult', '.jp-mim-off']
+  .map(c => `.jpanel input${c}`).join(', ');
+function typedPanelFields() {
+  const out = new Map();
+  for (const inp of document.querySelectorAll(PANEL_FIELDS)) {
+    if (inp.value !== inp.defaultValue) { out.set(fieldKey(inp), inp.value); }
+  }
+  return out;
+}
+function restorePanelFields(typed) {
+  for (const inp of document.querySelectorAll(PANEL_FIELDS)) {
+    const v = typed.get(fieldKey(inp));
+    if (v !== undefined && !inp.disabled) { inp.value = v; }
+  }
+}
+const fieldKey = inp => inp.dataset.key ?? inp.className;
 
 // A fixed <-> movable flip keeps the links and joints, but the build aligns a
 // moving joint's frame with its axis and a fixed one's with the part, so the
@@ -181,12 +231,17 @@ async function persistTypeChanges(changes, { reload = false } = {}) {
         loadRobot(packageState.currentInfo, { keepPose: true });
         return;
       }
-      // the in-place patch kept each joint's old frame: take the rebuilt
-      // one where the rebuild moved it
+      // the in-place patch kept each joint's old frame and offered none of
+      // its range or physics: take the rebuilt frame where the rebuild moved
+      // it, and everything the file says about each changed joint
       const origins = r.origins ?? {};
-      const moved = r.applied.map(n => viewer.robot?.joints[n])
-        .filter(j => j && moveChildFrame(j, origins));
-      if (moved.length) { refreshAfterTypeChange(); }
+      for (const ch of changes) {
+        const j = viewer.robot?.joints[ch.name];
+        if (!j) { continue; }
+        moveChildFrame(j, origins);
+        takeRebuiltJoint(j, r.joints?.[ch.name]);
+      }
+      refreshAfterTypeChange();
       return;
     }
     // anything the optimistic view changed but the file did NOT accept -> resync
@@ -239,7 +294,9 @@ export function applyTypeChanges(changes) {
 // write one joint's travel range to joints.yaml (lower/upper, in NATIVE units:
 // rad for revolute, m for prismatic) and rebuild -- shares /api/set_limits with
 // the auto-limit sweep, so a joint with no SolidWorks limit mate is editable too
-export async function applyJointLimits(child, lowerNat, upperNat) {
+// `bounds` holds only the ends the user changed ({lower?, upper?}); the
+// server keeps an end not sent as the file has it
+export async function applyJointLimits(child, bounds) {
   if (!packageState.currentInfo) {
     selectionState.reselectAfterLoad = null;
     return;
@@ -247,11 +304,11 @@ export async function applyJointLimits(child, lowerNat, upperNat) {
   log(t('limits.applying'));
   statusEl.textContent = t('status.rebuilding');
   try {
+    await typePersistChain;          // after any type change still being saved
     const resp = await fetch('/api/set_limits', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ limits: [{ child, lower: lowerNat,
-                                        upper: upperNat, continuous: false }] }) });
+      body: JSON.stringify({ limits: [{ child, ...bounds, continuous: false }] }) });
     const r = await resp.json();
     if (!resp.ok || r.error) { throw new Error(r.error ?? resp.status); }
     if (!r.applied?.length) {
