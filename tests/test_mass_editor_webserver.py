@@ -345,3 +345,31 @@ def test_set_link_inertial_rejects_an_invalid_entry(server, entry, match):
     assert code in (400, 409) and match in r["error"]
     assert "guess" in r["error"]
     assert (pkg / "demo.joints.yaml").read_text() == before
+
+
+def test_set_color_on_a_port_is_refused_with_nothing_written(server):
+    # a port is a link without a part: the build accepts no `colors:`
+    # entry for it, so the edit is refused before it is written and
+    # later edits still build
+    base, pkg = server
+    cfg = pkg / "demo.joints.yaml"
+    cfg.write_text(yaml.safe_dump({
+        "base": "base",
+        "joints": [{"parent": "base", "child": "guess", "type": "fixed"}],
+        "ports": [{"name": "plate", "parent": "guess",
+                   "xyz": [0.0, 0.0, 0.05]}]}))
+    from sw2robot.exporter.export import build
+    build(str(pkg), config_path=str(cfg))
+    before = cfg.read_text()
+    code, r = _post(base, "/api/set_color",
+                    {"link": "plate", "color": "#3366cc"})
+    assert code == 409, r
+    assert "colors: 'plate' names no link" in r["error"]
+    assert cfg.read_text() == before
+    code, r = _post(base, "/api/set_masses", {"link": "guess", "mass": 0.5})
+    assert code == 200, r
+    # a part's colour is still kept
+    code, r = _post(base, "/api/set_color",
+                    {"link": "guess", "color": "#3366cc"})
+    assert code == 200, r
+    assert _yaml(pkg)["colors"] == {"guess": "#3366cc"}

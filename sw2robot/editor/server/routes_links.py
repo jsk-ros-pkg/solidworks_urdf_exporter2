@@ -806,8 +806,10 @@ class LinkRoutes:
         """POST /api/set_color"""
         # per-link visual colour override, stored as a `colors:` block in
         # joints.yaml ({component name -> '#RRGGBB'}).  The viewer paints
-        # it client-side, so NO rebuild is needed here; the exporter bakes
-        # it into the <visual> .dae/.glb at export time.
+        # it client-side and the exporter bakes it into the <visual>
+        # .dae/.glb at export time; the rebuild here refuses an entry the
+        # build does not accept (a port or frame names no link or part)
+        # before it is kept.
         cls = type(self)
         n = int(self.headers.get("Content-Length", 0))
         body = json.loads(self.rfile.read(n) or b"{}")
@@ -840,8 +842,13 @@ class LinkRoutes:
         else:
             doc.remove_map_entry("colors", comp)
         txt = doc.text
-        _commit_yaml(cls.pkg_dir, yml, txt,
-                     f"color of {comp[:30]}", cls.urdf_rel)
+        err = _commit_and_build(
+            cls.pkg_dir, yml, txt, f"color of {comp[:30]}",
+            cls.urdf_rel)
+        if err is not None:
+            return self._send_json(
+                {"error": f"rebuild failed, joints.yaml not "
+                          f"changed: {err}"}, 500)
         print(f"[sw2robot.web] set_color: {comp} -> {norm}")
         return self._send_json({"link": comp, "color": norm})
 
