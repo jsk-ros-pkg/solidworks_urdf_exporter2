@@ -15,6 +15,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import pytest
+from lf_files import write_lf
 from test_expand import _comp, _post_json, _server, make_graph
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -128,8 +129,7 @@ def test_issue_483_generated_joint_edit_is_refused_unsaved(quadruped, path,
 
     base, pkg = quadruped
     yml = pkg / QYAML
-    yml.write_text(yml.read_text(encoding="utf-8") + MIRRORED,
-                   encoding="utf-8")
+    write_lf(yml, yml.read_text(encoding="utf-8") + MIRRORED)
     build(str(pkg), config_path=str(yml), check_geometry=False)
     query = urllib.parse.quote(str(pkg))
     with urllib.request.urlopen(f"{base}/api/open?path={query}") as r:
@@ -182,8 +182,7 @@ def test_issue_483_generated_joint_flip_is_refused_unsaved(quadruped):
 
     base, pkg = quadruped
     yml = pkg / QYAML
-    yml.write_text(yml.read_text(encoding="utf-8") + MIRRORED,
-                   encoding="utf-8")
+    write_lf(yml, yml.read_text(encoding="utf-8") + MIRRORED)
     build(str(pkg), config_path=str(yml), check_geometry=False)
     query = urllib.parse.quote(str(pkg))
     with urllib.request.urlopen(f"{base}/api/open?path={query}") as r:
@@ -238,9 +237,9 @@ def test_issue_484_build_refuses_soft_limits_without_k_velocity(tmp_path):
     text = yml.read_text(encoding="utf-8")
     row = "    child:  thigh_2\n"
     assert text.count(row) == 1
-    yml.write_text(text.replace(row, row + "    safety_controller: "
+    write_lf(yml, text.replace(row, row + "    safety_controller: "
                                 "{soft_lower_limit: -0.5, "
-                                "soft_upper_limit: 0.5}\n"), encoding="utf-8")
+                                "soft_upper_limit: 0.5}\n"))
     with pytest.raises(ValueError, match="thigh_2: safety_controller has "
                        "soft_lower_limit, soft_upper_limit but no "
                        "k_velocity"):
@@ -278,8 +277,8 @@ def test_issue_284_list_toggles_keep_flow_and_indented_items(
 
     base, pkg = quadruped
     yml = pkg / QYAML
-    yml.write_text(yml.read_text(encoding="utf-8") + before
-                   + "mass_only:\n  - shin_3\n", encoding="utf-8")
+    write_lf(yml, yml.read_text(encoding="utf-8") + before
+                   + "mass_only:\n  - shin_3\n")
     code, resp = _post_json(base, "/api/set_exclude",
                             {"name": "front_left_shin", "on": True})
     assert code == 200, resp

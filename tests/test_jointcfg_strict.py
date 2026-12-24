@@ -15,6 +15,7 @@ import urllib.request
 from pathlib import Path
 
 import pytest
+from lf_files import write_lf
 
 from sw2robot.editor import webserver as ws
 from sw2robot.editor.server import commit
@@ -72,7 +73,7 @@ def test_row_with_two_limit_pairs_is_refused():
 
 def test_load_reads_a_file_strictly(tmp_path):
     path = tmp_path / "x.joints.yaml"
-    path.write_text(_TWO_PAIRS, encoding="utf-8")
+    write_lf(path, _TWO_PAIRS)
     with pytest.raises(jointcfg.ConfigError):
         jointcfg.load(str(path))
 
@@ -132,7 +133,7 @@ def test_display_name_owned_by_two_keys_is_no_master():
 def pkg(tmp_path, monkeypatch):
     monkeypatch.setattr(commit, "_history", {})
     yml = tmp_path / "r.joints.yaml"
-    yml.write_text(_GOOD, encoding="utf-8")
+    write_lf(yml, _GOOD)
     return tmp_path, yml
 
 
@@ -162,7 +163,7 @@ def test_commit_writes_and_snapshots_a_clean_edit(pkg):
 def test_edit_of_a_broken_legacy_file_is_allowed(pkg):
     pkg_dir, yml = pkg
     legacy = _TWO_PAIRS + "  - parent: x\n    child: arm_2\n"
-    yml.write_text(legacy, encoding="utf-8")
+    write_lf(yml, legacy)
     # keeps both old problems (duplicate keys, a child twice), adds none
     edit = legacy.replace("type: revolute", "type: continuous")
     ws._commit_yaml(str(pkg_dir), str(yml), edit, "edit")
@@ -178,9 +179,8 @@ def test_edit_of_a_broken_legacy_file_is_allowed(pkg):
 def test_mimic_master_from_the_served_urdf_is_accepted(pkg):
     pkg_dir, yml = pkg
     (pkg_dir / "urdf").mkdir()
-    (pkg_dir / "urdf" / "r.urdf").write_text(
-        '<robot name="r"><joint name="gen_knee" type="revolute"/></robot>',
-        encoding="utf-8")
+    write_lf((pkg_dir / "urdf" / "r.urdf"),
+        '<robot name="r"><joint name="gen_knee" type="revolute"/></robot>')
     new = _GOOD + "    mimic:\n      joint: gen_knee\n"
     with pytest.raises(ws.JointsYamlRefused):
         ws._commit_yaml(str(pkg_dir), str(yml), new, "mimic")

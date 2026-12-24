@@ -13,6 +13,7 @@ from pathlib import Path
 
 import pytest
 import yaml
+from lf_files import write_lf
 
 from sw2robot.exporter import jointcfg
 from sw2robot.exporter.export import build
@@ -58,9 +59,8 @@ def package(_two_configurations, tmp_path):
 def _with_variants(pkg, variants):
     path = pkg / "quadruped.joints.yaml"
     text = path.read_text(encoding="utf-8")
-    path.write_text(text + "\n" + yaml.safe_dump({"variants": variants},
-                                                  allow_unicode=True, sort_keys=False),
-                    encoding="utf-8")
+    write_lf(path, text + "\n" + yaml.safe_dump({"variants": variants},
+                                                  allow_unicode=True, sort_keys=False))
     return path
 
 

@@ -12,6 +12,7 @@ import xml.etree.ElementTree as ET
 
 import addin_parts
 import pytest
+from lf_files import write_lf
 from test_mass_review_addin_links import _serving
 
 from sw2robot.editor import webserver
@@ -27,8 +28,7 @@ def _build(pkg, extra=""):
     if extra:
         if not orig.exists():
             orig.write_bytes(yml.read_bytes())
-        yml.write_text(orig.read_text(encoding="utf-8") + extra,
-                       encoding="utf-8")
+        write_lf(yml, orig.read_text(encoding="utf-8") + extra)
     with contextlib.redirect_stdout(io.StringIO()):
         build(str(pkg), config_path=str(yml) if yml.exists() else None,
               check_geometry=False)
