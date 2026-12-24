@@ -10,7 +10,7 @@ from sw2robot._cached_file import replace_file
 from sw2robot._text_io import (
     open_lf,
 )
-from sw2robot.exporter.joint_types import can_mimic, is_editor_type
+from sw2robot.exporter.joint_types import can_mimic, is_editor_type, takes_axis
 
 from .commit import (
     _joint_frames_reply,
@@ -457,9 +457,11 @@ def _um_set_axis(state, joints):
     from .. import core
     applied, missed = [], []
     # the UI posts CURRENT (effective) joint names; the overlay is keyed by
-    # original names, so map each back before flipping (as mimic/rename do)
+    # original names, so map each back before flipping (as mimic/rename do);
+    # a joint with no <axis> (fixed, floating) has nothing to flip, as the
+    # build of a CAD package finds
     by_effective = {state.effective_name(j["name"]): j["name"] for j in state.joints
-                    if state.effective_type(j) != "floating"}
+                    if takes_axis(state.effective_type(j))}
     for jn in joints:
         orig = by_effective.get(jn)
         if orig is None:
