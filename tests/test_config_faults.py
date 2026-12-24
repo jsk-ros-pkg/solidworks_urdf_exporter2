@@ -36,7 +36,7 @@ import subprocess
 import configgen as G
 import numpy as np
 import pytest
-from test_config_combinations import example  # noqa: F401  (fixture)
+from test_config_combinations import built_example
 
 # a check over generated inputs: the Linux pytest job runs it; the macOS
 # and Windows jobs leave it out to stay within their time limits
@@ -49,6 +49,13 @@ SEEDS = ([pytest.param(s, id=f"seed{s}") for s in range(CI_SEEDS)]
             for s in range(CI_SEEDS, CI_SEEDS + SLOW_SEEDS)])
 CHECK_URDF = shutil.which("check_urdf")
 BAD = "zz_no_such_thing"
+
+
+@pytest.fixture(scope="module", params=G.EXAMPLES, ids=lambda p: p.name)
+def example(request, tmp_path_factory):
+    """One checked-in example, built (test_config_combinations); the faults
+    pick joint rows, which a part folded into another link also has."""
+    return built_example(request.param, tmp_path_factory)
 
 
 def _rows(cfg):
@@ -358,7 +365,7 @@ def _outcome(pkg, cfg, token):
 
 
 @pytest.mark.parametrize("fault", sorted(FAULTS))
-def test_a_bad_setting_stops_or_is_named(example, seed, fault):  # noqa: F811
+def test_a_bad_setting_stops_or_is_named(example, seed, fault):
     pkg = example.pkg
     rng = np.random.default_rng([seed, 31])
     pool = ("rename", "mimic", "mirror", "settings", "frame", "ports",

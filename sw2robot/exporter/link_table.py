@@ -12,6 +12,8 @@ The table (a dict, stored as JSON)::
 
     {"links": {URDF link name: {"key": canonical key,
                                 "components": [graph instance paths],
+                                    # the link's own first, then the
+                                    # parts folded into it
                                 "expanded": bool,   # a part of an expanded
                                                     # sub-assembly
                                 "collapsed": bool,  # a sub-assembly kept
@@ -68,14 +70,19 @@ def link_table(model, urdf_text):
     Returns
     -------
     dict
-        See the module docstring.  Only links of the URDF are listed.
+        See the module docstring.  Only links of the URDF are listed; a
+        part the writer folded into another link (``model.lumped_links``)
+        is listed with that link.
     """
+    from .rigid_groups import lumped_holders
+
     outputs = (_outputs(urdf_text) if urdf_text is not None
                else {c.link_name: c.link_name for c in model.components})
+    holders = lumped_holders(model)
     links = {}
     for c in model.components:
         name = outputs.get(c.link_name)
-        if name is None:
+        if name is None or c.link_name in holders:
             continue
         entry = links.setdefault(name, {
             "key": c.link_name, "components": [],
@@ -85,10 +92,43 @@ def link_table(model, urdf_text):
             "mirrored_from": getattr(c, "mirrored_from", None),
             "addin": bool(getattr(c, "component_key", None))})
         entry["components"].append(str(c.name))
+    by_key = {e["key"]: e for e in links.values()}
+    for c in model.components:
+        entry = by_key.get(holders.get(c.link_name))
+        if entry is not None:
+            entry["components"].append(str(c.name))
     joints = {j.name: {"child": j.child, "row": j.row,
                        "reversed": bool(j.sense_reversed)}
               for j in model.joints}
     return {"links": links, "joints": joints}
+
+
+def link_parts(table, names):
+    """``names`` with every other part of the links they name.
+
+    Parameters
+    ----------
+    table : dict or None
+        A link table (:func:`link_table`).
+    names : iterable of str
+        Graph instance paths (the names ``exclude:`` takes); other
+        names are kept as they are.
+
+    Returns
+    -------
+    list of str
+        ``names`` in order, each followed by the parts of its link
+        (``"components"``) not given yet.
+    """
+    links = (table or {}).get("links") or {}
+    out = []
+    for name in names:
+        out.append(name)
+        for entry in links.values():
+            parts = [str(p) for p in entry.get("components") or ()]
+            if name in parts:
+                out.extend(parts)
+    return list(dict.fromkeys(out))
 
 
 def table_path(urdf_path):

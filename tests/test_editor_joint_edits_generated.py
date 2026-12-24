@@ -33,6 +33,7 @@ import shutil
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
+import addin_parts
 import numpy as np
 import pytest
 import test_editor_name_invariants_generated as rigmod
@@ -87,6 +88,8 @@ SETTINGS = {
     "jefy_make_root": ("jefy", None, "leg_left_krs_1__leg_link1_krs_1",
                        True),
     "quadruped_base": ("quadruped", "shin_1", None, True),
+    # an SW2URDF add-in link of two parts (tests/addin_parts.py)
+    "addin_two_parts": ("addin_parts", None, None, False),
 }
 
 ALL_JOINTS = {s for s, v in SETTINGS.items() if v[0] != "jefy"}
@@ -95,7 +98,13 @@ KINDS = ("type", "range", "physics", "flip", "rename", "rename_reset",
          "mimic_set", "mimic_clear")
 
 # "setting-kind" -> what goes wrong on main
-BROKEN = {}
+BROKEN = {
+    # the same on the add-in arm with one part per link: its joints are
+    # continuous, with no range to edit and physics the edit cannot undo
+    "addin_two_parts-range": "continuous joints only: no range edit",
+    "addin_two_parts-physics": "a physics edit of a continuous joint is "
+                               "not given back by undo",
+}
 
 
 def _params():
@@ -133,6 +142,13 @@ def _package(tmp_path, setting):
             _build(pkg)
         return pkg
     pkg = tmp_path / name
+    if name == "addin_parts":
+        from sw2robot.exporter.export import build
+
+        addin_parts.make_package(pkg)
+        with contextlib.redirect_stdout(io.StringIO()):
+            build(str(pkg), check_geometry=False)
+        return pkg
     shutil.copytree(EXAMPLES / name, pkg)
     if cfg is not None:
         yml = _yml(pkg)

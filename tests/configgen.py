@@ -41,6 +41,29 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 EXAMPLES = sorted(p.parent for p in ROOT.glob("examples/*/*.joints.yaml")
                   if (p.parent / "graph.json").is_file())
+
+
+def addin_parts_example():
+    """An example made in code: an SW2URDF add-in link of two parts
+    (``addin_parts.py``), with the joints.yaml its build writes.
+
+    Not in :data:`EXAMPLES`: the faults of ``test_config_faults`` pick
+    joint rows, and a part folded into another link has a row but no
+    link of its own."""
+    import contextlib
+    import io
+    import tempfile
+
+    import addin_parts
+
+    from sw2robot.exporter.export import build
+
+    pkg = addin_parts.make_package(
+        Path(tempfile.mkdtemp(prefix="sw2robot-configgen-")) / "addin_parts")
+    with contextlib.redirect_stdout(io.StringIO()):
+        build(str(pkg), check_geometry=False)
+    return pkg
+
 MOVABLE = ("revolute", "prismatic", "continuous")
 FEATURES = ("rename", "mimic", "mirror", "settings", "world", "frame",
             "shuffle", "ports", "sensors", "vlinks")
@@ -565,7 +588,12 @@ def add_mirror(cfg, base, rng, tag, plane=None):
     ids = {k: model_joint_id(cfg, base, k) for k in limb}
     spec = {"root": root,
             "plane": plane or str(rng.choice(["xz", "yz", "xy"]))}
-    token = _common_token(limb + list(ids.values()))
+    # a rule must rename the parts folded into the limb's links too (an
+    # SW2URDF add-in link of several parts): their rows' children
+    folded = [str(r.get("child")) for r in cfg.get("joints") or ()
+              if isinstance(r, dict) and r.get("parent") in limb
+              and r.get("child") not in base.links]
+    token = _common_token(limb + folded + list(ids.values()))
     taken = set(base.links) | {j.name for j in base.joints.values()}
     if token is not None and rng.random() < 0.5:
         swap = f"{token}{tag}"

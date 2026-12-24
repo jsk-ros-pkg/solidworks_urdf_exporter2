@@ -16,6 +16,7 @@ locally with no ROS environment.  ROS users can switch these to
 
 from __future__ import annotations
 
+import copy
 import os
 import tempfile
 import time
@@ -32,11 +33,17 @@ from . import report
 from .collision import collision_xml_lines
 from .geometry import fmt_joint_num, fmt_urdf_vec, matrix_to_xyz_rpy
 from .jointcfg import ConfigError
-from .mass_model import PLACEHOLDER_INERTIAL, link_inertial
+from .mass_model import (
+    INERTIA_FIELDS,
+    PLACEHOLDER_INERTIAL,
+    link_inertial,
+    with_link_mass_settings,
+)
 from .model import (
     _up_axis_matrix,
     safe_name,
 )
+from .rigid_groups import lumped_holders
 
 # A movable joint's <limit effort/velocity> when the joint config sets none.
 DEFAULT_EFFORT = 10
@@ -113,11 +120,18 @@ def _inertial_xml(comp, mesh_dir, density):
     source / approximation each link used and flag any physically invalid
     inertial (``problems`` is a list of sanity-check failures, empty if OK)."""
     info = link_inertial(comp, mesh_dir, density)
+    problems = validate_inertia(info["mass"], info["inertia"])
+    return _inertial_lines(info), info["method"], problems
+
+
+def _inertial_lines(info):
+    """The ``<inertial>`` lines of ``info`` (``{'mass', 'com', 'inertia',
+    'method'}``, link frame)."""
     ixx, ixy, ixz, iyy, iyz, izz = info["inertia"]
     # 6 significant digits is plenty for a value we computed; an AUTHORED one
     # is copied, not derived, so print enough digits to round-trip it.
     g = ".12g" if info["method"] in ("sw2urdf", "inertial") else ".6g"
-    lines = [
+    return [
         "    <inertial>",
         f'      <origin xyz="{fmt_urdf_vec(info["com"])}" rpy="0 0 0"/>',
         f'      <mass value="{info["mass"]:{g}}"/>',
@@ -125,8 +139,6 @@ def _inertial_xml(comp, mesh_dir, density):
         f'iyy="{iyy:{g}}" iyz="{iyz:{g}}" izz="{izz:{g}}"/>',
         "    </inertial>",
     ]
-    problems = validate_inertia(info["mass"], info["inertia"])
-    return lines, info["method"], problems
 
 
 #: inertia sources that are approximations (see :func:`_report_inertia`)
@@ -511,8 +523,17 @@ def render_urdf(model, urdf_path, ros_pkg=None, density=None,
     methods = {}
     bad_inertia = {}
     mass_only_links = set()
+    # a link of several parts: its target mass and `inertial:` entry are the
+    # whole link's, put on the inertial its parts fold into (_fold_lumped_links)
+    whole = {}
     for comp in model.components:
-        xml, method, problems = _link_xml(comp, ros_pkg, rn, mesh_dir=mesh_dir,
+        own = comp
+        if getattr(comp, "folds_parts", False) and (
+                comp.mass_target or comp.inertial_entry):
+            whole[rn(comp.link_name)] = comp
+            own = copy.copy(comp)
+            own.mass_target = own.inertial_entry = None
+        xml, method, problems = _link_xml(own, ros_pkg, rn, mesh_dir=mesh_dir,
                                           density=density)
         parts.append(xml)
         if method is not None:      # a frame-only link has no <inertial> to report
@@ -543,12 +564,50 @@ def render_urdf(model, urdf_path, ros_pkg=None, density=None,
             for c in model.components
             if getattr(c, "collision_name", None)
             and c.collision_name != c.link_name}
-        text = _fold_lumped_links(text, lumped, part_names)
+        # each folded part is stamped with the link it is a part of, whose
+        # colors: / materials: entries then cover it too
+        link_of = {rn(rider): holder for rider, holder
+                   in lumped_holders(model).items()}
+        text = _fold_lumped_links(text, lumped, part_names, whole, link_of)
         mass_only_links -= set(lumped)
     return text, mass_only_links
 
 
-def _fold_lumped_links(text, lumped, part_names=None):
+def _settle_whole_links(root, whole):
+    """Put each link's target mass and ``inertial:`` entry on its folded
+    ``<inertial>``, by the rules of a link of one part
+    (:func:`~.mass_model.with_link_mass_settings`).
+
+    Parameters
+    ----------
+    root : xml.etree.ElementTree.Element
+        The folded ``<robot>``, modified in place.
+    whole : dict
+        ``{URDF link name: its Component}``.
+    """
+    import xml.etree.ElementTree as ET
+
+    for link in root.findall("link"):
+        comp = whole.get(link.get("name"))
+        el = link.find("inertial") if comp is not None else None
+        if el is None:
+            continue
+        origin, tensor = el.find("origin"), el.find("inertia")
+        info = {"mass": float(el.find("mass").get("value")),
+                "com": [float(v) for v in (origin.get("xyz", "0 0 0")
+                                           if origin is not None
+                                           else "0 0 0").split()],
+                "inertia": tuple(float(tensor.get(k, 0.0)) for k in
+                                 INERTIA_FIELDS),
+                "method": "solidworks"}
+        info = with_link_mass_settings(info, comp.mass_target,
+                                       comp.inertial_entry, comp.link_name)
+        new = ET.fromstring("\n".join(_inertial_lines(info)))
+        link[list(link).index(el)] = new
+
+
+def _fold_lumped_links(text, lumped, part_names=None, whole=None,
+                       link_of=None):
     """Fold the ``lumped`` links into their fixed parents.
 
     A model lists links in ``lumped_links`` when several of its components
@@ -568,6 +627,13 @@ def _fold_lumped_links(text, lumped, part_names=None):
     part_names : dict or None
         ``{link name: part name}`` for a link built on a part of another
         name, passed to :func:`sw2robot.exporter.pbr.stamp_parts`.
+    whole : dict or None
+        ``{link name: Component}`` of the links whose target mass and
+        ``inertial:`` entry hold for all their parts: put on the folded
+        inertial (:func:`_settle_whole_links`).
+    link_of : dict or None
+        ``{link name: key of the link it is folded into}``, passed to
+        :func:`sw2robot.exporter.pbr.stamp_parts`.
 
     Returns
     -------
@@ -580,7 +646,9 @@ def _fold_lumped_links(text, lumped, part_names=None):
 
     parser = ET.XMLParser(target=ET.TreeBuilder(insert_comments=True))
     root = ET.fromstring(text, parser=parser)
-    fold_keeping_parts(root, part_names, keep_frames=False, only=lumped)
+    fold_keeping_parts(root, part_names, link_of, keep_frames=False,
+                       only=lumped)
+    _settle_whole_links(root, whole or {})
     ET.indent(root, space="  ")
     return ('<?xml version="1.0"?>\n'
             + ET.tostring(root, encoding="unicode") + "\n")

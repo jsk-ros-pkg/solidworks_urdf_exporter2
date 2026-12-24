@@ -235,6 +235,34 @@ def lumped_links(groups, link_of):
     return out
 
 
+def lumped_holders(model):
+    """The link each of ``model``'s lumped links is folded into.
+
+    The URDF writer folds a lumped link into its fixed parent, and a
+    parent that is lumped itself on into its own.
+
+    Parameters
+    ----------
+    model : RobotModel
+
+    Returns
+    -------
+    dict
+        ``{lumped link name: name of the link that holds it}``, both
+        component link names.
+    """
+    lumped = set(getattr(model, "lumped_links", None) or ())
+    fixed_up = {j.child: j.parent for j in model.joints
+                if j.jtype == "fixed"}
+    out = {}
+    for link in lumped:
+        holder = link
+        while holder in lumped and holder in fixed_up:
+            holder = fixed_up[holder]
+        out[link] = holder
+    return out
+
+
 def fixed_rows(group):
     """Directed fixed rows holding a group's riders to its carrier.
 
