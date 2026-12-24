@@ -347,3 +347,107 @@ def test_a_mesh_too_thin_for_a_volume_gets_shell_inertia(tmp_path):
     # the body keeps the <inertial> it was given
     assert model.body_mass[1] == 1.0
     assert list(model.body_inertia[1]) == pytest.approx([1e-3] * 3)
+
+
+def _box_and_sliver_pkg(tmp_path, mirrored):
+    """``base`` + ``arm`` on one ``.glb`` part: a box, and a second piece of
+    two triangles in another colour with no area MuJoCo can use (a sliver of
+    a detailed part).  ``mirrored`` reflects the part first, the way
+    ``mirror_limbs:`` writes ``<stem>__mirrored_<plane>.glb``."""
+    trimesh = pytest.importorskip("trimesh")
+    from trimesh.visual import ColorVisuals
+
+    from sw2robot.exporter.limb_mirror import mirror_mesh_file
+
+    (tmp_path / "meshes").mkdir(parents=True)
+    (tmp_path / "urdf").mkdir()
+    box = trimesh.creation.box(extents=(0.02, 0.02, 0.02))
+    box.visual = ColorVisuals(box, face_colors=[200, 50, 50, 255])
+    sliver = trimesh.Trimesh(
+        vertices=[[0, 0, 0], [1e-4, 0, 0], [2e-4, 1e-12, 0], [3e-4, 0, 1e-12]],
+        faces=[[0, 1, 2], [0, 2, 3]], process=False)
+    sliver.visual = ColorVisuals(sliver, face_colors=[50, 50, 200, 255])
+    scene = trimesh.Scene()
+    scene.add_geometry(box, "body")
+    scene.add_geometry(sliver, "sliver")
+    part = str(tmp_path / "meshes" / "plate.glb")
+    scene.export(part)
+    name = "plate.glb"
+    if mirrored:
+        name = "plate__mirrored_yz.glb"
+        assert mirror_mesh_file(part, str(tmp_path / "meshes" / name),
+                                (-1, 1, 1))
+
+    def link(n):
+        return (f'<link name="{n}"><inertial><origin xyz="0 0 0"/>'
+                '<mass value="0.2"/><inertia ixx="1e-4" ixy="0" ixz="0"'
+                ' iyy="1e-4" iyz="0" izz="1e-4"/></inertial>'
+                f'<visual><geometry><mesh filename="../meshes/{name}"/>'
+                '</geometry></visual><collision><geometry>'
+                f'<mesh filename="../meshes/{name}"/></geometry></collision>'
+                '</link>')
+
+    (tmp_path / "urdf" / "rb.urdf").write_text(
+        '<robot name="rb">' + link("base")
+        + '<joint name="j" type="revolute"><origin xyz="0 0.05 0"/>'
+        '<parent link="base"/><child link="arm"/><axis xyz="0 1 0"/>'
+        '<limit lower="-1" upper="1" effort="3" velocity="6"/></joint>'
+        + link("arm") + '</robot>', encoding="utf-8")
+    return str(tmp_path)
+
+
+@pytest.mark.parametrize("mirrored", [False, True])
+def test_a_piece_without_surface_area_is_left_out(tmp_path, mirrored, capsys):
+    mujoco = pytest.importorskip("mujoco")
+    from sw2robot.exporter.mjcf_export import write_mjcf_package
+
+    pkg = _box_and_sliver_pkg(tmp_path / "src", mirrored)
+    out = write_mjcf_package(pkg, "rb", str(tmp_path / "out"))
+    mjcf = os.path.join(out, "mjcf", "rb.xml")
+
+    model = mujoco.MjModel.from_xml_path(mjcf)
+    assert "1 mesh piece(s) with too little surface area" in capsys.readouterr().out
+    root = ET.parse(mjcf).getroot()
+    files = {m.get("file") for m in root.iter("mesh")}
+    assert sorted(os.listdir(os.path.join(out, "mjcf", "assets"))) == sorted(files)
+    for body in ("base", "arm"):
+        el = next(b for b in root.iter("body") if b.get("name") == body)
+        groups = sorted(g.get("group") for g in el.findall("geom")
+                        if g.get("type") == "mesh")
+        assert groups == ["2", "3"]          # the box: one visual, one collision
+        bid = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, body)
+        assert model.body_mass[bid] == pytest.approx(0.2)
+        # the shape of the link stays: the box's own extent
+        geoms = [g for g in range(model.ngeom) if model.geom_bodyid[g] == bid
+                 and model.geom_type[g] == mujoco.mjtGeom.mjGEOM_MESH]
+        assert model.geom_rbound[geoms[0]] == pytest.approx(0.01 * 3 ** 0.5,
+                                                             rel=1e-3)
+
+
+def test_a_body_of_only_flat_pieces_keeps_its_body_and_mass(tmp_path):
+    mujoco = pytest.importorskip("mujoco")
+    trimesh = pytest.importorskip("trimesh")
+    from sw2robot.exporter.mjcf_export import _shell_thin_meshes_file
+
+    (tmp_path / "assets").mkdir()
+    trimesh.Trimesh(
+        vertices=[[0, 0, 0], [1e-4, 0, 0], [2e-4, 1e-12, 0], [3e-4, 0, 1e-12]],
+        faces=[[0, 1, 2], [0, 2, 3]], process=False).export(
+            tmp_path / "assets" / "plate.stl")
+    mjcf = tmp_path / "rb.xml"
+    mjcf.write_text(
+        '<mujoco model="rb"><compiler meshdir="assets"/><asset>'
+        '<mesh name="plate" file="plate.stl"/></asset><worldbody>'
+        '<body name="plate"><freejoint/>'
+        '<inertial pos="0 0 0" mass="1" diaginertia="1e-3 1e-3 1e-3"/>'
+        '<geom type="mesh" mesh="plate" contype="0" conaffinity="0"/>'
+        '</body></worldbody></mujoco>', encoding="utf-8")
+    with pytest.raises(ValueError, match="too small"):
+        mujoco.MjModel.from_xml_path(str(mjcf))
+
+    notes = _shell_thin_meshes_file(str(mjcf))
+
+    assert notes[-1].startswith("1 mesh piece(s)") and "plate" in notes[-1]
+    assert not (tmp_path / "assets" / "plate.stl").exists()
+    model = mujoco.MjModel.from_xml_path(str(mjcf))
+    assert model.nbody == 2 and model.body_mass[1] == 1.0

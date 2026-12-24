@@ -566,22 +566,35 @@ def _balance_inertias_file(mjcf_path, urdf_root):
 
 
 _THIN_MESH = re.compile(r"mesh volume is too small: (\S+)")
+_FLAT_MESH = re.compile(r"mesh surface area is too small: (\S+)")
 
 
 def _shell_thin_meshes_file(mjcf_path):
-    """Give ``inertia="shell"`` to each mesh MuJoCo finds too thin for a volume.
+    """Change only the meshes MuJoCo itself refuses, until the model compiles.
 
-    MuJoCo computes every mesh's volume at compile time, even when the body
-    takes its inertia from ``<inertial>`` and the geom contributes nothing,
-    and refuses a thin or open mesh.  Every body here carries the URDF's
-    ``<inertial>``, so how a mesh's own inertia is computed does not change
-    the model; only the meshes MuJoCo itself refuses are changed.  Without
-    MuJoCo installed nothing is done (the output gate cannot check either).
+    MuJoCo computes every mesh's volume and surface area at compile time, even
+    when the body takes its inertia from ``<inertial>`` and the geom
+    contributes nothing.  MuJoCo is asked, one compile at a time, and decides
+    which meshes it refuses; nothing here re-derives its thresholds:
+
+    * a mesh too thin for a volume ("mesh volume is too small") gets
+      ``inertia="shell"``;
+    * a mesh with no surface area to speak of ("mesh surface area is too
+      small") is left out, with every geom that shows it.  Shell inertia does
+      not help such a mesh, and a piece without area has nothing to show: a
+      ``.glb`` keeps one piece per body or colour, and a sliver of a detailed
+      part comes out as a few degenerate triangles.
+
+    Every body here carries the URDF's ``<inertial>``, so neither change
+    touches a mass or an inertia, and a body whose geometry was all such
+    pieces stays in the model with its mass.  Without MuJoCo installed nothing
+    is done (the output gate cannot check either).
 
     Returns
     -------
     list of str
-        One line per mesh changed.
+        Notes on what was changed: one line per mesh given shell inertia, one
+        line saying how many meshes were left out.
     """
     try:
         import mujoco
@@ -589,22 +602,47 @@ def _shell_thin_meshes_file(mjcf_path):
         return []
     tree = ET.parse(mjcf_path)
     root = tree.getroot()
+    asset = root.find("asset")
     meshes = {m.get("name"): m for m in root.iter("mesh")}
-    notes = []
+    notes, dropped = [], []
     while True:
         try:
             mujoco.MjModel.from_xml_path(mjcf_path)
-            return notes
+            break
         except ValueError as exc:
-            match = _THIN_MESH.search(str(exc))
+            thin = _THIN_MESH.search(str(exc))
+            flat = _FLAT_MESH.search(str(exc))
+            match = thin or flat
             mesh = meshes.get(match.group(1)) if match else None
-            if mesh is None or mesh.get("inertia") == "shell":
-                return notes   # not ours to fix; the output gate reports it
-        mesh.set("inertia", "shell")
-        notes.append(f"mesh '{mesh.get('name')}' encloses too little volume "
-                     "for MuJoCo; its inertia set to shell (the body's "
-                     "inertia is the URDF's <inertial>)")
+            if mesh is None or (thin and mesh.get("inertia") == "shell"):
+                break   # not ours to fix; the output gate reports it
+        if thin:
+            mesh.set("inertia", "shell")
+            notes.append(f"mesh '{mesh.get('name')}' encloses too little "
+                         "volume for MuJoCo; its inertia set to shell (the "
+                         "body's inertia is the URDF's <inertial>)")
+        else:
+            name = meshes.pop(mesh.get("name")).get("name")
+            asset.remove(mesh)
+            # the package ships no file its model does not use
+            stl = os.path.join(os.path.dirname(mjcf_path), _meshdir(root),
+                               mesh.get("file") or "")
+            shared = any(m.get("file") == mesh.get("file")
+                         for m in meshes.values())
+            if not shared and os.path.isfile(stl):
+                os.remove(stl)
+            for parent in list(root.iter()):
+                for geom in parent.findall("geom"):
+                    if geom.get("type") == "mesh" and geom.get("mesh") == name:
+                        parent.remove(geom)
+            dropped.append(name)
         tree.write(mjcf_path, encoding="utf-8", xml_declaration=False)
+    if dropped:
+        notes.append(f"{len(dropped)} mesh piece(s) with too little surface "
+                     "area for MuJoCo left out of the model, with their geoms "
+                     "(the bodies keep their URDF <inertial>): "
+                     + ", ".join(dropped))
+    return notes
 
 
 def _meshdir(root):
