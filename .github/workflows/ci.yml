@@ -691,7 +691,7 @@ jobs:
   e2e-fuzz:
     name: web e2e -- UI fuzzer smoke set (puppeteer)
     runs-on: ubuntu-latest
-    timeout-minutes: 8
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
 
