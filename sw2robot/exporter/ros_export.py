@@ -40,6 +40,7 @@ from skrobot.utils.convex_decomposition import (
     is_coacd_available,
 )
 
+from sw2robot._cached_file import make_once, replace_bytes, write_bytes
 from sw2robot._text_io import open_lf
 
 from . import pbr as _pbr
@@ -1548,17 +1549,6 @@ def _parallel_cancellable(func, items, should_cancel=None, max_workers=None):
         ex.shutdown(wait=False, cancel_futures=True)
 
 
-def _atomic_write(path, data):
-    """Write ``data`` (bytes) to ``path`` via a unique temp + ``os.replace`` so a
-    concurrent writer (another export hitting the same cache key) can't see a
-    half-written file or race on the temp name."""
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp = f"{path}.{os.getpid()}.{threading.get_ident()}.tmp"
-    with open(tmp, "wb") as f:
-        f.write(data)
-    os.replace(tmp, path)
-
-
 # bump when the converted-bytes / measurement cache layout changes (stale caches
 # under a previous version are then ignored rather than mis-read)
 # -- v2: glb visuals carry per-colour PBR materials instead of COLOR_0
@@ -1612,24 +1602,35 @@ class _MeshCache:
         import numpy as np
         path = os.path.join(
             self._cache_dir, f"{self.sha(src)}.measure{_MESH_CACHE_VERSION}.json")
-        try:
-            with open(path) as f:
-                d = json.load(f)
-            return float(d[0]), np.asarray(d[1:4], float)
-        except (OSError, ValueError, IndexError, TypeError):
-            pass
-        try:
+
+        def read(p):
+            try:
+                with open(p) as f:
+                    d = json.load(f)
+                return float(d[0]), np.asarray(d[1:4], float)
+            except (OSError, ValueError, IndexError, TypeError):
+                return None
+
+        made = []
+
+        def write(tmp):
             m = self._ensure(src)
-        except Exception:
-            return None
-        size = float(np.linalg.norm(m.extents))
-        centroid = np.asarray(m.centroid, float)
+            made.append((float(np.linalg.norm(m.extents)),
+                         np.asarray(m.centroid, float)))
+            size, centroid = made[0]
+            write_bytes(tmp, json.dumps([size, *centroid.tolist()])
+                        .encode("utf-8"))
+
         try:
-            _atomic_write(path,
-                          json.dumps([size, *centroid.tolist()]).encode("utf-8"))
+            make_once(path, write, fresh=lambda p: read(p) is not None)
         except OSError:
-            pass
-        return size, centroid
+            if not made:
+                return None
+        except Exception:
+            return None              # the mesh won't load
+        if made:
+            return made[0]
+        return read(path)
 
     def convert(self, src, fmt, color, transform, pbr=None, stem=None):
         """Converted mesh bytes (``_CONVERT[fmt]``), disk-cached by source content
@@ -1648,23 +1649,42 @@ class _MeshCache:
                             sort_keys=True).encode())
         base = os.path.join(self._cache_dir, h.hexdigest()[:16])
         exts = (".obj", ".mtl") if fmt == "obj" else (f".{fmt}",)
+
+        def read():
+            try:
+                parts = []
+                for ext in exts:
+                    with open(base + ext, "rb") as f:
+                        parts.append(f.read())
+                return tuple(parts) if fmt == "obj" else parts[0]
+            except OSError:
+                return None
+
+        cached = read()
+        if cached is not None:
+            return cached
+        made = []
+
+        def converted():
+            if not made:
+                kwargs = {"stem": stem} if fmt == "obj" else {}
+                made.append(_CONVERT[fmt](
+                    src, color=color, transform=transform,
+                    mesh=self.copy(src), pbr=pbr, **kwargs))
+            return made[0]
+
+        # each file is made once: a thread asking for the same conversion
+        # waits for the first and reads its files
         try:
-            parts = []
-            for ext in exts:
-                with open(base + ext, "rb") as f:
-                    parts.append(f.read())
-            return tuple(parts) if fmt == "obj" else parts[0]
+            for i, ext in enumerate(exts):
+                make_once(base + ext, lambda tmp, i=i: write_bytes(
+                    tmp, converted()[i] if fmt == "obj" else converted()))
         except OSError:
             pass
-        kwargs = {"stem": stem} if fmt == "obj" else {}
-        data = _CONVERT[fmt](src, color=color, transform=transform,
-                             mesh=self.copy(src), pbr=pbr, **kwargs)
-        try:
-            for ext, part in zip(exts, data if fmt == "obj" else (data,)):
-                _atomic_write(base + ext, part)
-        except OSError:
-            pass
-        return data
+        if made:
+            return made[0]
+        cached = read()
+        return cached if cached is not None else converted()
 
 
 # ----------------------------------------------------- CoACD collision meshes
@@ -1683,22 +1703,6 @@ class _MeshCache:
 
 # bump when the decomposition output format changes so stale caches are ignored
 _COACD_CACHE_VERSION = 1
-
-# per-cache-key locks: when several links share ONE source mesh (e.g. 5 instances
-# of the same servo), the parallel preview would otherwise run + write the same
-# cache files concurrently and race (a Windows file-in-use error).  Serialise per
-# key so the first thread computes + writes and the rest read the cache.
-_coacd_cache_locks = {}
-_coacd_cache_locks_guard = threading.Lock()
-
-
-def _coacd_key_lock(key):
-    with _coacd_cache_locks_guard:
-        lk = _coacd_cache_locks.get(key)
-        if lk is None:
-            lk = _coacd_cache_locks[key] = threading.Lock()
-        return lk
-
 
 def _coacd_part_stls(src, quality, cache_dir, overrides=None):
     """``[stl_bytes, ...]`` -- the source mesh ``src`` decomposed into convex
@@ -1731,31 +1735,28 @@ def _coacd_part_stls(src, quality, cache_dir, overrides=None):
         except (OSError, ValueError):
             return None         # missing/corrupt/partial -- needs a (re)build
 
-    cached = _read_cache()
-    if cached is not None:
-        return cached
+    out = []
 
-    # hold the per-key lock across the check+build so parallel links that share
-    # this source mesh don't all run CoACD / write the same files at once
-    with _coacd_key_lock(key):
-        cached = _read_cache()          # another thread may have built it first
-        if cached is not None:
-            return cached
+    def write(tmp):
+        # each part is put in place whole; parts.json, the file that says the
+        # parts are there, is put in place last
         parts = convex_decomposition(_load_mesh_metres(src), quality,
                                      **overrides)
-        os.makedirs(part_dir, exist_ok=True)
-        out, names = [], []
+        names = []
         for i, part in enumerate(parts):
             part.units = "meter"
             data = part.export(file_type="stl")
             name = f"part_{i}.stl"
-            with open(os.path.join(part_dir, name), "wb") as f:
-                f.write(data)
+            replace_bytes(os.path.join(part_dir, name), data)
             out.append(data)
             names.append(name)
-        with open_lf(manifest) as f:
+        with open_lf(tmp) as f:
             json.dump(names, f)
-        return out
+
+    # one thread per key runs CoACD: when several links share ONE source mesh
+    # (e.g. 5 instances of the same servo) the others wait and read its files
+    make_once(manifest, write, fresh=lambda _p: _read_cache() is not None)
+    return out if out else _read_cache()
 
 
 def _hull_part_stls(src):
@@ -2170,8 +2171,8 @@ def collision_preview_glbs(pkg_dir, robot_name, quality="balanced", progress=Non
         if not part_i:
             return name, None
         safe = re.sub(r"[^A-Za-z0-9_.-]", "_", name)
-        with open(os.path.join(preview_dir, safe + ".glb"), "wb") as f:
-            f.write(scene.export(file_type="glb"))
+        replace_bytes(os.path.join(preview_dir, safe + ".glb"),
+                      scene.export(file_type="glb"))
         return name, f"meshes/.coacd_cache/preview/{safe}.glb"
 
     # links without a convertible mesh just advance the counter

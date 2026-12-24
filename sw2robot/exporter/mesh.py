@@ -19,6 +19,7 @@ import xml.etree.ElementTree as ET
 import zipfile
 from xml.sax.saxutils import escape as xml_escape
 
+from sw2robot._cached_file import replace_file
 from sw2robot._text_io import open_lf
 
 from .instance_tree import instances_subassembly, split_subgraph_key
@@ -244,21 +245,18 @@ def _rewrite_root(path, fix):
         print(f"    could not inspect {os.path.basename(path)}: {e!r}")
         return False
 
-    tmp = os.path.join(os.path.dirname(path), "~sw2robot.uniq")
-    try:
+    def write(tmp):
         with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as out:
             for info, data in items:
                 zi = zipfile.ZipInfo(info.filename, _safe_date(info.date_time))
                 zi.compress_type = info.compress_type
                 zi.external_attr = info.external_attr
                 out.writestr(zi, fixed if info.filename == root_name else data)
-        os.replace(tmp, path)
+
+    try:
+        replace_file(path, write)
     except OSError as e:
         print(f"    could not rewrite {os.path.basename(path)}: {e!r}")
-        try:
-            os.remove(tmp)
-        except OSError:
-            pass
         return False
     return True
 
@@ -473,6 +471,25 @@ def _safe_date(dt):
     return (1980, 1, 1, 0, 0, 0)
 
 
+class _Rejected(Exception):
+    """A written mesh is not kept (too small, or refused); nothing replaced."""
+
+
+# the temp file name SolidWorks' SaveAs writes a 3DXML to: its stem is the
+# _TEMP_TITLE the header stamping replaces
+_SAVE_AS_NAME = _TEMP_TITLE.decode() + ".3dxml"
+
+
+def _keep_if_big(export, min_bytes):
+    """A ``write`` for :func:`replace_file` that runs ``export(tmp)`` and
+    refuses (:class:`_Rejected`) a file of ``min_bytes`` or fewer."""
+    def write(tmp):
+        export(tmp)
+        if not (os.path.exists(tmp) and os.path.getsize(tmp) > min_bytes):
+            raise _Rejected("too small")
+    return write
+
+
 def _save_3dxml(model_doc, out_path):
     # SolidWorks resolves a RELATIVE SaveAs path against ITS OWN working
     # directory (the SLDWORKS.exe process), not ours -- a `-o output` relative
@@ -480,21 +497,25 @@ def _save_3dxml(model_doc, out_path):
     # while absolute destinations (temp dirs) work.  Absolutise here, the one
     # choke point every 3DXML export goes through.
     out_path = os.path.abspath(out_path)
-    # write to a temp name and os.replace on success: a SolidWorks crash
+    # write to a temp name and replace on success: a SolidWorks crash
     # mid-SaveAs must not leave a partial file that later passes the
-    # size-based reuse checks
-    tmp = os.path.join(os.path.dirname(out_path), "~sw2robot.3dxml")
+    # size-based reuse checks.  SaveAs picks the format by the extension and
+    # writes the file's stem into <Title> (see _TEMP_TITLE), so the temp file
+    # keeps the name _SAVE_AS_NAME, directly in out_path's folder: no longer
+    # than out_path, which mesh_out_path may have cut to exactly _MAX_PATH.
+    # SolidWorks saves one file at a time; replace_file holds the temp name's
+    # lock while it is in use.
     ext = as_iface(model_doc.Extension, "IModelDocExtension")
-    try:
+
+    def write(tmp):
         res = ext.SaveAs(tmp, 0, _SAVE_OPTS, None, 0, 0)
-    except Exception:
-        try:
-            os.remove(tmp)
-        except OSError:
-            pass
-        raise
-    ok = bool(res[0]) if isinstance(res, (tuple, list)) else bool(res)
-    if ok and os.path.exists(tmp) and os.path.getsize(tmp) >= _MIN_MESH_BYTES:
+        ok = bool(res[0]) if isinstance(res, (tuple, list)) else bool(res)
+        if not (ok and os.path.exists(tmp)
+                and os.path.getsize(tmp) >= _MIN_MESH_BYTES):
+            # say WHY: a res=True but tiny file is the empty-envelope failure
+            # mode (hollow/lightweight doc), distinct from SaveAs refusing
+            sz = os.path.getsize(tmp) if os.path.exists(tmp) else -1
+            raise _Rejected(f"res={res} size={sz}")
         # one tessellation per configuration means same-named Reference3D
         # nodes, which collapse to one geometry in trimesh -- see
         # _dedupe_reference_names.  Every 3DXML we write goes through here.
@@ -502,19 +523,14 @@ def _save_3dxml(model_doc, out_path):
         if n:
             print(f"    {os.path.basename(out_path)}: disambiguated {n} "
                   f"config variant(s) sharing a part name")
-        os.replace(tmp, out_path)
-        _TEXTURES_OF[_texture_key(out_path)] = _texture_files(model_doc)
-        return True
-    # say WHY: a res=True but tiny file is the empty-envelope failure mode
-    # (hollow/lightweight doc), distinct from SaveAs refusing outright
-    sz = os.path.getsize(tmp) if os.path.exists(tmp) else -1
-    print(f"    3dxml rejected for {os.path.basename(out_path)}: "
-          f"res={res} size={sz}")
+
     try:
-        os.remove(tmp)
-    except OSError:
-        pass
-    return False
+        replace_file(out_path, write, tmp_name=_SAVE_AS_NAME)
+    except _Rejected as e:
+        print(f"    3dxml rejected for {os.path.basename(out_path)}: {e}")
+        return False
+    _TEXTURES_OF[_texture_key(out_path)] = _texture_files(model_doc)
+    return True
 
 
 def _cache_is_fresh(cand, source_path):
@@ -615,16 +631,18 @@ def _manifest_record(meshes_dir, mesh_path, source_path, config, textures=None):
         return
     if textures is None:
         textures = _TEXTURES_OF.pop(_texture_key(mesh_path), [])
-    man = _manifest_load(meshes_dir)
-    man[os.path.basename(mesh_path)] = {"source": str(source_path),
-                                        "config": config or None,
-                                        "textures": _mtimes(textures)}
-    dst = os.path.join(meshes_dir, _CACHE_MANIFEST)
-    try:
-        tmp = dst + ".part"
+    entry = {"source": str(source_path), "config": config or None,
+             "textures": _mtimes(textures)}
+
+    def write(tmp):
+        # read under the manifest's lock, so a parallel record is not lost
+        man = _manifest_load(meshes_dir)
+        man[os.path.basename(mesh_path)] = entry
         with open_lf(tmp) as f:
             json.dump(man, f, ensure_ascii=False, indent=1, sort_keys=True)
-        os.replace(tmp, dst)
+
+    try:
+        replace_file(os.path.join(meshes_dir, _CACHE_MANIFEST), write)
     except OSError as e:
         print(f"    could not update the mesh cache manifest: {e!r}")
 
@@ -978,13 +996,13 @@ def _compose_from_parts(app, md, path, out_glb, meshes_dir=None, by_path=None):
             i += 1
             dst = mesh_out_path(meshes_dir, f"{stem}_{i}", ".glb")
         try:
-            tmp = dst + ".part.glb"
-            m_local.export(tmp, file_type="glb")
-            if os.path.exists(tmp) and os.path.getsize(tmp) > 500:
-                os.replace(tmp, dst)
-                _persisted[dst] = key
-                by_path[key] = posixpath.join("meshes", os.path.basename(dst))
-                _manifest_record(meshes_dir, dst, cpath, ccfg)
+            replace_file(dst, _keep_if_big(
+                lambda tmp: m_local.export(tmp, file_type="glb"), 500))
+            _persisted[dst] = key
+            by_path[key] = posixpath.join("meshes", os.path.basename(dst))
+            _manifest_record(meshes_dir, dst, cpath, ccfg)
+        except _Rejected:
+            pass
         except Exception as e:
             print(f"    compose: could not persist part mesh "
                   f"{os.path.basename(cpath)}: {e!r}")
@@ -1075,16 +1093,12 @@ def _compose_from_parts(app, md, path, out_glb, meshes_dir=None, by_path=None):
     merged = trimesh.util.concatenate(meshes)
     merged.units = "meter"
     os.makedirs(os.path.dirname(out_glb), exist_ok=True)
-    tmp = out_glb + ".part.glb"
-    merged.export(tmp, file_type="glb")
-    if os.path.exists(tmp) and os.path.getsize(tmp) > 500:
-        os.replace(tmp, out_glb)
-        return True
     try:
-        os.remove(tmp)
-    except OSError:
-        pass
-    return False
+        replace_file(out_glb, _keep_if_big(
+            lambda tmp: merged.export(tmp, file_type="glb"), 500))
+    except _Rejected:
+        return False
+    return True
 
 
 def _mkey(path, cfg):

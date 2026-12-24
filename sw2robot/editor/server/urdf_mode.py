@@ -4,9 +4,9 @@ import json
 import os
 import posixpath
 import re
-import tempfile
 import urllib.parse
 
+from sw2robot._cached_file import replace_file
 from sw2robot._text_io import (
     open_lf,
 )
@@ -164,18 +164,15 @@ def _um_live_urdf(pkg_dir, urdf_rel):
         # with '.' so a concurrent _resolve_package never picks it as the URDF.
         data = core.build_urdf(_um["state"], sanitize=False,
                                fold_mass_only=False)
-        fd, tmp = tempfile.mkstemp(dir=os.path.dirname(live_path) or ".",
-                                   prefix=".live", suffix=".urdf")
-        try:
-            with open_lf(fd) as f:
+
+        def write(tmp):
+            with open_lf(tmp) as f:
                 f.write(data)
-            os.replace(tmp, live_path)
+
+        try:
+            replace_file(live_path, write)
             _um["live_rev"] = _um["rev"]
         except OSError:
-            try:
-                os.unlink(tmp)
-            except OSError:
-                pass
             # tolerate a transient failure (e.g. a Windows lock from a reader)
             # ONLY when a previous valid live copy remains -- it is at worst one
             # revision stale and refreshes on the next call; with no copy at all

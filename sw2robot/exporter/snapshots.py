@@ -24,7 +24,7 @@ from pathlib import Path
 
 import yaml
 
-from .ros_export import _atomic_write
+from sw2robot._cached_file import replace_bytes
 
 INDEX = "configurations.yaml"
 STORE = ".sw2robot-configurations"
@@ -92,7 +92,7 @@ def read(pkg):
 
 def write(pkg, index):
     """Write the index (UTF-8, LF, CAD names as they are)."""
-    _atomic_write(Path(pkg, INDEX), yaml.safe_dump(
+    replace_bytes(Path(pkg, INDEX), yaml.safe_dump(
         index, allow_unicode=True, sort_keys=False).encode("utf-8"))
 
 
@@ -182,8 +182,8 @@ def activate(pkg, index):
                 (pkg / mesh.relative_to(source)).with_suffix(".3dxml.glb").unlink(missing_ok=True)
             shutil.copytree(path, pkg / "meshes", dirs_exist_ok=True)
         elif path.name in _SIDE_FILES or path.name == graph["robot_name"] + "_assembly.3dxml":
-            _atomic_write(pkg / path.name, path.read_bytes())
-    _atomic_write(pkg / GRAPH_FILE, (source / GRAPH_FILE).read_bytes())
+            replace_bytes(pkg / path.name, path.read_bytes())
+    replace_bytes(pkg / GRAPH_FILE, (source / GRAPH_FILE).read_bytes())
 
 
 def capture(pkg, names, selected, extract_one, say):

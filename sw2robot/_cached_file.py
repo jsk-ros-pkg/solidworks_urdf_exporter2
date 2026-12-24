@@ -1,17 +1,31 @@
 """Make a file once, keep it as a cache, and never show a half-written one."""
+import contextlib
+import hashlib
 import os
 import threading
+import time
+
+# How often, and how long apart, a replace that Windows refuses is tried:
+# ``os.replace`` raises PermissionError there while a reader has the target
+# open (Python opens files without delete sharing), where writing in place
+# worked; the editor reads package files while a rebuild rewrites them.
+# POSIX never refuses.  Read at call time, so it is the one default of every
+# function here.
+REPLACE_ATTEMPTS = 40
+REPLACE_WAIT_S = 0.05
 
 _locks = {}
 _locks_guard = threading.Lock()
 
 
 def _lock_for(path):
+    # re-entrant: a writer may rewrite its own temporary file through
+    # replace_file (the 3DXML part-name fix inside a SaveAs write)
     key = os.path.normcase(os.path.abspath(path))
     with _locks_guard:
         lock = _locks.get(key)
         if lock is None:
-            lock = _locks[key] = threading.Lock()
+            lock = _locks[key] = threading.RLock()
         return lock
 
 
@@ -19,13 +33,117 @@ def temp_path(path):
     """A temporary name for writing ``path``: in the same folder (so
     ``os.replace`` stays atomic), unique per process and thread, starting with
     ``.`` and ending in ``.tmp`` so nothing that looks for the real files picks
-    it up."""
+    it up.
+
+    The name is a short hash of the target's name, the process and the thread,
+    13 characters whatever the target's length: a mesh name shortened so its
+    path is exactly Windows' MAX_PATH (see ``mesh.mesh_out_path``, at least 14
+    characters) gets a temporary path no longer than itself."""
     directory, name = os.path.split(path)
-    return os.path.join(
-        directory, f".{name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    key = f"{name}\0{os.getpid()}\0{threading.get_ident()}"
+    digest = hashlib.md5(key.encode("utf-8", "surrogatepass")).hexdigest()
+    return os.path.join(directory, f".{digest[:8]}.tmp")
 
 
-def make_once(path, write, fresh=os.path.exists):
+def _remove(tmp):
+    """Remove the temporary file ``tmp``, quietly."""
+    try:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+    except OSError:
+        pass
+
+
+def _write_and_replace(path, write, tmp_name, attempts, wait, use_other):
+    """Write ``path`` through a temporary file and put it in place.  The
+    caller holds ``path``'s lock.
+
+    ``tmp_name`` given: the temporary file is ``tmp_name`` directly in
+    ``path``'s folder (for a writer that decides by the file name, such as
+    SolidWorks' ``SaveAs``), held under its own lock while in use, since every
+    target in the folder shares it.  A replace Windows refuses is tried
+    ``attempts`` times (default :data:`REPLACE_ATTEMPTS`), ``wait`` seconds
+    apart (default :data:`REPLACE_WAIT_S`), unless ``use_other()`` says the
+    file now there can be used.  The temporary file is removed on any
+    failure."""
+    attempts = REPLACE_ATTEMPTS if attempts is None else attempts
+    wait = REPLACE_WAIT_S if wait is None else wait
+    directory = os.path.dirname(path)
+    if directory:
+        os.makedirs(directory, exist_ok=True)
+    if tmp_name is None:
+        tmp, held = temp_path(path), contextlib.nullcontext()
+    else:
+        tmp = os.path.join(directory, tmp_name)
+        held = _lock_for(tmp)
+    with held:
+        try:
+            write(tmp)
+            for attempt in range(attempts):
+                try:
+                    os.replace(tmp, path)
+                    return
+                except PermissionError:
+                    # Windows: another process has the target open
+                    if use_other():
+                        return
+                    if attempt == attempts - 1:
+                        raise
+                    time.sleep(wait)
+        finally:
+            _remove(tmp)
+
+
+def replace_file(path, write, attempts=None, wait=None, tmp_name=None):
+    """Replace ``path`` with what ``write`` writes, never showing a
+    half-written file.
+
+    ``write(tmp)`` runs while this process holds ``path``'s lock (the one
+    :func:`make_once` takes), so it may read the current ``path`` to build the
+    new content: a read-modify-write by two threads loses neither update.  A
+    reader sees the old file or the new one.  The temporary file is removed on
+    any failure, and ``path`` is then left as it was.
+
+    Parameters
+    ----------
+    path : str
+        The file to write; its folder is made when missing.
+    write : callable
+        ``write(tmp)`` writes the whole new content to the file ``tmp``.
+    attempts : int or None
+        How often a replace Windows refuses (a reader has ``path`` open) is
+        tried; ``None``: :data:`REPLACE_ATTEMPTS`.
+    wait : float or None
+        Seconds between those tries; ``None``: :data:`REPLACE_WAIT_S`.
+    tmp_name : str or None
+        A fixed file name for ``tmp``, directly in ``path``'s folder and held
+        under its own lock while in use; ``None``: :func:`temp_path`.
+
+    Raises
+    ------
+    Exception
+        Whatever ``write`` raised; or the ``PermissionError`` of a replace
+        Windows still refused after ``attempts`` tries.
+    """
+    with _lock_for(path):
+        _write_and_replace(path, write, tmp_name, attempts, wait,
+                           lambda: False)
+
+
+def write_bytes(tmp, data):
+    """Write ``data`` to the file ``tmp`` (a ``write`` for the functions
+    here)."""
+    with open(tmp, "wb") as f:
+        f.write(data)
+
+
+def replace_bytes(path, data, attempts=None, wait=None):
+    """:func:`replace_file` with the bytes ``data``."""
+    replace_file(path, lambda tmp: write_bytes(tmp, data),
+                 attempts=attempts, wait=wait)
+
+
+def make_once(path, write, fresh=os.path.exists, tmp_name=None):
     """Return ``path``, made by ``write`` unless ``fresh(path)`` says it is
     already good.
 
@@ -39,7 +157,9 @@ def make_once(path, write, fresh=os.path.exists):
     name carries no format, so pass the format explicitly).  Only a complete
     file is put in place, with ``os.replace``, so a reader sees the old file or
     the new one.  Two processes may both make it; each ends with a whole file.
-    ``tmp`` is removed on any failure.
+    A replace Windows refuses uses the other process's file at once when it
+    is fresh, and is otherwise retried like :func:`replace_file`.  ``tmp`` is
+    removed on any failure.
 
     Parameters
     ----------
@@ -50,6 +170,8 @@ def make_once(path, write, fresh=os.path.exists):
     fresh : callable
         ``fresh(path)`` is true when the existing ``path`` can be used as it
         is.  Default: it exists.
+    tmp_name : str or None
+        See :func:`replace_file`.
 
     Returns
     -------
@@ -60,28 +182,15 @@ def make_once(path, write, fresh=os.path.exists):
     ------
     Exception
         Whatever ``write`` raised; or the ``PermissionError`` of a replace that
-        Windows refused (another process has ``path`` open) while ``path`` is
-        still not fresh.
+        Windows still refused after :data:`REPLACE_ATTEMPTS` tries (another
+        process has ``path`` open) while ``path`` is still not fresh.
     """
     if fresh(path):
         return path
     with _lock_for(path):
         if fresh(path):
             return path
-        tmp = temp_path(path)
-        try:
-            write(tmp)
-            try:
-                os.replace(tmp, path)
-            except PermissionError:
-                # Windows: another process has the target open, most likely
-                # one that has just made it -- use its file
-                if not (os.path.exists(path) and fresh(path)):
-                    raise
-        finally:
-            if os.path.exists(tmp):
-                try:
-                    os.remove(tmp)
-                except OSError:
-                    pass
+        _write_and_replace(
+            path, write, tmp_name, None, None,
+            lambda: os.path.exists(path) and fresh(path))
     return path
