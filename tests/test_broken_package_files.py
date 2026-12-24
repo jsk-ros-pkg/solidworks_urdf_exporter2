@@ -176,8 +176,9 @@ def test_package_manifest(tmp_path):
 
 # --- the collision preview ---------------------------------------------------
 
-def test_unreadable_collision_preview_is_reported(tmp_path, capsys):
+def test_unreadable_collision_preview_is_reported(tmp_path, caplog):
     (tmp_path / "arm.glb").write_bytes(b"not a glb")
-    assert autoinit.load_collision_parts(str(tmp_path), ["arm"]) == {}
-    assert "arm.glb" in capsys.readouterr().out
+    with caplog.at_level("WARNING", logger="sw2robot.editor.autoinit"):
+        assert autoinit.load_collision_parts(str(tmp_path), ["arm"]) == {}
+    assert "arm.glb" in caplog.text
 

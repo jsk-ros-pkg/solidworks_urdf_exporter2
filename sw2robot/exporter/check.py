@@ -831,6 +831,10 @@ def format_report(report):
 
 
 def main(argv=None):
+    from sw2robot._log import configure_cli_logging
+
+    configure_cli_logging()
+
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("package", help="package dir holding graph.json, or the file")

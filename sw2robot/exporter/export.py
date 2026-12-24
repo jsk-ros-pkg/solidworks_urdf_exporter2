@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
 import os
 import sys
 from pathlib import Path
@@ -72,6 +73,8 @@ from .swcom import (
 )
 from .urdf_writer import replace_text, write_ros_package
 from .write_failure import OutputNotWritten, raise_if_save_refused
+
+logger = logging.getLogger(__name__)
 
 GRAPH_FILE = "graph.json"
 
@@ -273,7 +276,7 @@ def _part_frames_cache_save(pkg_dir, frames, scanned):
     try:
         replace_file(os.path.join(pkg_dir, PART_FRAMES_CACHE), write)
     except OSError as e:
-        print(f"      note: part-frame cache not written ({e!r})")
+        logger.warning(f"      note: part-frame cache not written ({e!r})")
 
 
 def _extract_into(sw, assembly_path, pkg_dir, meshes_dir, robot_name, _say,
@@ -329,7 +332,7 @@ def _extract_into(sw, assembly_path, pkg_dir, meshes_dir, robot_name, _say,
             _say(f"extracting configuration {used_cfg!r}")
     except Exception as e:
         if configuration:
-            print(f"      WARN: could not switch configuration ({e!r})")
+            logger.warning(f"      WARN: could not switch configuration ({e!r})")
     return _capture_assembly(sw, assembly_path, pkg_dir, meshes_dir,
                              robot_name, _say, _part, scan_part_frames, doc,
                              cfgs, used_cfg)
@@ -371,7 +374,7 @@ def _save_assembly_mesh(doc, whole, assembly_path, _say):
         return os.path.basename(whole)
     except Exception as e:
         export_failed(e, "the full-assembly mesh export", assembly_path, whole)
-        print(f"      assembly 3dxml raised {e!r}")
+        logger.warning(f"      assembly 3dxml raised {e!r}")
         return None
 
 
@@ -1235,7 +1238,7 @@ def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
                       "config's `expand:` list to bring these parts into the "
                       "URDF.")
         except Exception as _e:
-            print(f"      (dropped-geometry check skipped: {_e!r})")
+            logger.warning(f"      (dropped-geometry check skipped: {_e!r})")
     write_ros_package(model, pkg_dir)
     if not config_path:
         jointcfg.write_template(model, tmpl)
@@ -1572,6 +1575,10 @@ def _ros_mesh_formats(args):
 
 
 def main():
+    from sw2robot._log import configure_cli_logging
+
+    configure_cli_logging()
+
     ap = argparse.ArgumentParser(description="extract + build (full export)")
     ap.add_argument("assembly",
                     help="path to a .SLDASM assembly, or a single .SLDPRT part "

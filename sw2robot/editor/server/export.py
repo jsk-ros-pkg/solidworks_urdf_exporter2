@@ -1,4 +1,5 @@
 """Build the ROS / MuJoCo package zip."""
+import logging
 import os
 import threading
 
@@ -26,6 +27,8 @@ from .variants import (
 from .yamldoc import (
     _yaml_config,
 )
+
+logger = logging.getLogger(__name__)
 
 # Opening an assembly needs its REAL on-disk path (SolidWorks resolves the
 # referenced parts relative to it), but a browser never reveals the path of a
@@ -160,7 +163,7 @@ def _warn_dropped_geometry_on_export(pkg_dir):
                   "`expand:` list to bring these parts into the exported "
                   "package.")
     except Exception as e:
-        print(f"      (dropped-geometry check skipped on export: {e!r})")
+        logger.warning(f"      (dropped-geometry check skipped on export: {e!r})")
 
 
 def _export_mjcf_zip(pkg_dir, robot_name, pkg_name=None, mjcf_name=None,
@@ -589,7 +592,7 @@ def _run_export(pkg_dir, robot_name, urdf_rel, params, gen):
         print(f"[sw2robot.web] export ready: {fname} ({len(data)} bytes)")
     except ExportCancelled:
         _prog_finish(cancelled=True)
-        print("[sw2robot.web] export CANCELLED by user")
+        logger.info("[sw2robot.web] export CANCELLED by user")
     except ValueError as e:
         _prog_finish(error=str(e))
     except Exception as e:
