@@ -371,6 +371,87 @@ def _rename(name, rules, prefix=None):
     return name
 
 
+def mirrored_link_name(spec, name):
+    """The name ``mirror_limbs:`` entry ``spec`` gives the copy of link
+    ``name``.
+
+    Parameters
+    ----------
+    spec : dict
+        One ``mirror_limbs:`` entry.
+    name : str
+
+    Returns
+    -------
+    str
+    """
+    return _rename(name, spec.get("rename") or {},
+                   str(spec.get("prefix") or ""))
+
+
+def mirror_source_names(spec, name):
+    """The link names whose copy ``mirror_limbs:`` entry ``spec`` names
+    ``name`` (:func:`mirrored_link_name` of each is ``name``).
+
+    Parameters
+    ----------
+    spec : dict
+    name : str
+
+    Returns
+    -------
+    list of str
+    """
+    name = str(name)
+    prefix = str(spec.get("prefix") or "")
+    if prefix:
+        cands = [name[len(prefix):]] if name.startswith(prefix) else []
+    else:
+        cands = [name.replace(dst, src, 1)
+                 for src, dst in (spec.get("rename") or {}).items()
+                 if dst in name]
+    return [c for c in cands if c and mirrored_link_name(spec, c) == name]
+
+
+def mirrored_joint_name(spec, name):
+    """The name ``mirror_limbs:`` entry ``spec`` gives the copy of joint
+    ``name``: the link rule (:func:`mirrored_link_name`), or ``name`` with
+    ``__mirrored`` when that rule leaves it as it is.
+
+    Parameters
+    ----------
+    spec : dict
+    name : str
+
+    Returns
+    -------
+    str
+    """
+    new = mirrored_link_name(spec, name) or name
+    return new if new != name else f"{name}__mirrored"
+
+
+def mirror_joint_source_names(spec, name):
+    """The joint names whose copy ``mirror_limbs:`` entry ``spec`` names
+    ``name`` (:func:`mirrored_joint_name` of each is ``name``).
+
+    Parameters
+    ----------
+    spec : dict
+    name : str
+
+    Returns
+    -------
+    list of str
+    """
+    name = str(name)
+    cands = mirror_source_names(spec, name)
+    if name.endswith("__mirrored"):
+        cands.append(name[:-len("__mirrored")])
+    return [c for c in dict.fromkeys(cands)
+            if c and mirrored_joint_name(spec, c) == name]
+
+
 def _mirrored_component(comp, source_link, new_name, signs, mesh_file):
     """A copy of ``comp`` with everything in its own frame reflected."""
     import copy as _copy
@@ -702,7 +783,7 @@ def mirror_limbs(model, specs, meshes_dir=None, link_overrides=None,
                             "skip": f"attach_to: {attach_to!r} is inside the "
                                     f"limb being mirrored"})
             continue
-        names = {ln: _rename(ln, rules, prefix) for ln in links}
+        names = {ln: mirrored_link_name(spec, ln) for ln in links}
         clashes = [ln for ln, new in names.items()
                    if new == ln or new in by_link]
         if clashes:
@@ -787,9 +868,7 @@ def mirror_limbs(model, specs, meshes_dir=None, link_overrides=None,
             xyz, rpy = matrix_to_xyz_rpy(rel)
             import copy as _copy
             new_joint = _copy.copy(joint)
-            new_joint.name = _rename(joint.name, rules, prefix) or joint.name
-            if new_joint.name == joint.name:
-                new_joint.name = f"{joint.name}__mirrored"
+            new_joint.name = mirrored_joint_name(spec, joint.name)
             new_joint.parent = new_parent
             new_joint.child = names[link]
             # a generated joint is who its generated name says

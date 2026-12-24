@@ -466,6 +466,147 @@ def names_expanded(ref, keys):
     return any(key.startswith(p) for key in keys for p in prefixes)
 
 
+def _split_here(keys, comps, cad_names):
+    """``(expanded_here, unbuilt)``: whether a name is a sub-assembly this
+    build expands, and whether it is that or a part of the CAD graph."""
+    keys = list(keys)
+    comps = list(comps)
+
+    def expanded_here(name):
+        return names_expanded(name, keys) or any(
+            instance_link(c, name) is not None for c in comps
+            if getattr(c, "mirrored_from", None) is None)
+
+    def unbuilt(name):
+        return expanded_here(name) or (cad_names is not None
+                                       and names_cad_part(name, cad_names))
+
+    return expanded_here, unbuilt
+
+
+def split_copy_sources(ref, keys, comps=(), mirror_specs=None,
+                       cad_names=None, joint=False):
+    """The names of the normal build whose ``mirror_limbs:`` copy ``ref``
+    names, where this build may lack that copy because it splits a link.
+
+    An entry that made its copies here lacks the copy of a link this build
+    splits; an entry whose ``root`` names a part of the CAD graph but no
+    link here (a sub-assembly this build expands) made no copy at all
+    (:func:`~.limb_mirror.mirror_limbs` finds no such link), so every link
+    and joint of its limb is missing.
+
+    Parameters
+    ----------
+    ref : str
+    keys, comps, mirror_specs, cad_names
+        As :func:`names_split_link`.
+    joint : bool, optional
+        ``ref`` names a joint (:func:`~.limb_mirror.mirror_joint_source_names`)
+        rather than a link.
+
+    Returns
+    -------
+    list of tuple
+        ``(source, made)``: a name ``ref`` is the copy of, and whether its
+        entry made copies in this build.
+    """
+    from .limb_mirror import mirror_joint_source_names, mirror_source_names
+
+    # a root that names no link here but a part of the CAD graph (an
+    # SW2URDF link name of a sub-assembly this build expands, or a part it
+    # leaves out, whose own settings are left alone as well); a misspelt
+    # root names none, and an entry whose root is here was not made for
+    # another reason (a bad plane), which the normal build meets too
+    keys = list(keys)
+    comps = list(comps)
+    _expanded, unbuilt = _split_here(keys, comps, cad_names)
+    sources = mirror_joint_source_names if joint else mirror_source_names
+    specs = mirror_specs if isinstance(mirror_specs, (list, tuple)) else []
+    made = {getattr(c, "mirror_spec", None) for c in comps
+            if getattr(c, "mirrored_from", None) is not None}
+    out = []
+    for i, spec in enumerate(specs):
+        if not isinstance(spec, dict):
+            continue
+        root = spec.get("root")
+        if i not in made and not (root is not None and str(root) not in keys
+                                  and unbuilt(str(root))):
+            continue
+        out += [(n, i in made) for n in sources(spec, ref)]
+    return out
+
+
+def names_split_link(ref, keys, comps=(), mirror_specs=None, cad_names=None):
+    """Whether ``ref`` names a link this build does not make whole: a
+    sub-assembly it expands, or a ``mirror_limbs:`` copy of such a link or
+    of a link of a limb whose root is such a link
+    (:func:`split_copy_sources`).
+
+    The one place that decides it for every setting that names a link (a
+    port's parent, the per-link sections): such a setting is for a link of
+    the build that keeps the sub-assembly whole, and a variant checks it
+    against that build.  :func:`names_split_joint` asks the same of a
+    joint.
+
+    Parameters
+    ----------
+    ref : str
+    keys : iterable of str
+        The built links' keys (:func:`names_expanded`).
+    comps : iterable of Component, optional
+        The built components; an expanded part records its sub-assembly
+        (``Component.instance_links``), a mirrored copy the
+        ``mirror_limbs:`` entry that made it (``mirror_spec``).
+    mirror_specs : list of dict, optional
+        The config's ``mirror_limbs:`` entries.
+    cad_names : set of str, optional
+        :func:`cad_part_names` of the graph: a copy's source named there is
+        a part this build does not make whole either.
+
+    Returns
+    -------
+    bool
+    """
+    keys = list(keys)
+    comps = list(comps)
+    expanded_here, unbuilt = _split_here(keys, comps, cad_names)
+    if expanded_here(ref):
+        return True
+    return any(unbuilt(source) or (not made and source in keys)
+               for source, made in split_copy_sources(
+                   ref, keys, comps, mirror_specs, cad_names))
+
+
+def names_split_joint(ref, names_joint, keys, comps=(), mirror_specs=None,
+                      cad_names=None):
+    """Whether ``ref`` names a joint of the normal build that this build
+    does not make because it splits a link: the ``mirror_limbs:`` copy of a
+    joint (``names_joint``) in a limb whose root this build splits
+    (:func:`split_copy_sources`).
+
+    The one place that decides it for every setting that names a joint, as
+    :func:`names_split_link` does for a link: such a setting is left to the
+    variant, which builds from this model.
+
+    Parameters
+    ----------
+    ref : str
+    names_joint : callable
+        ``names_joint(name)``: whether ``name`` names a joint of this build
+        or of the build that keeps its parts (a ``joints:`` row, a pair of
+        CAD parts).  A misspelt copy names none and stays refused.
+    keys, comps, mirror_specs, cad_names
+        As :func:`names_split_link`.
+
+    Returns
+    -------
+    bool
+    """
+    return any(not made and names_joint(source)
+               for source, made in split_copy_sources(
+                   ref, keys, comps, mirror_specs, cad_names, joint=True))
+
+
 def instance_link(comp, ref):
     """The link name of the expanded sub-assembly ``ref`` names, kept whole.
 

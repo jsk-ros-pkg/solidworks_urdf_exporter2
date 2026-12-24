@@ -18,7 +18,13 @@ from ..mate_relation import (
     _geometry,
     mate_relation,
 )
-from ..name_index import NameIndex, instance_link, names_cad_part, shared_instance_depth
+from ..name_index import (
+    NameIndex,
+    instance_link,
+    names_cad_part,
+    names_split_link,
+    shared_instance_depth,
+)
 from .records import (
     Port,
     _cad_lock,
@@ -324,7 +330,7 @@ def resolve_directed(comps, joints_cfg, adjacency=None, row_index=None,
 
 
 def resolve_ports(comps, ports_cfg, index=None, deferred=None,
-                  positions=None, cad_names=None):
+                  positions=None, cad_names=None, mirror_specs=None):
     """Config ``ports`` -> ``list[Port]`` (robot-compiler output connectors).
 
     Each entry: ``parent`` = the tip link the port hangs off, resolved
@@ -338,7 +344,10 @@ def resolve_ports(comps, ports_cfg, index=None, deferred=None,
     still accepted for now -- the old rule -- with a warning naming the link
     to write instead.  One naming several links, or none, is a
     ``ConfigError``; with ``cad_names`` (:func:`~.name_index.cad_part_names`), one naming
-    a part of the CAD graph this model does not hold (excluded) is skipped.
+    a part of the CAD graph this model does not hold (excluded), or a link
+    this build splits (:func:`~.name_index.names_split_link`: an expanded
+    sub-assembly or a mirrored copy of one, which a variant places), is
+    skipped.
 
     Parameters
     ----------
@@ -356,6 +365,9 @@ def resolve_ports(comps, ports_cfg, index=None, deferred=None,
         When given, the position in ``ports_cfg`` of each returned port is
         appended here.
     cad_names : set of str, optional
+    mirror_specs : list of dict, optional
+        The config's ``mirror_limbs:`` entries, for
+        :func:`~.name_index.names_split_link`.
 
     Returns
     -------
@@ -401,7 +413,9 @@ def resolve_ports(comps, ports_cfg, index=None, deferred=None,
         if parent_link is None:
             if (ref and why == "names no link of the model"
                     and cad_names is not None
-                    and names_cad_part(ref, cad_names)):
+                    and (names_cad_part(ref, cad_names)
+                         or names_split_link(ref, keys, comps,
+                                             mirror_specs, cad_names))):
                 print(f"      ports: parent '{ref}' is not in this model; "
                       "port skipped")
                 continue

@@ -457,6 +457,10 @@ class RobotModel:
     # their own (RepresentationPolicy's ``hold``): a build variant keeps
     # them whole as the normal build does
     sw2urdf_hold: frozenset = frozenset()
+    # ``(where, ref)``: the config's joint references naming a joint of the
+    # normal build that this build does not make because it splits a link
+    # (name_index.names_split_joint); a variant reports them
+    split_joint_refs: list = field(default_factory=list)
 
 
 _NOTED_SHADOWED_LEGACY_KEYS = set()
