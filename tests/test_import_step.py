@@ -123,3 +123,99 @@ def test_generic_labels_take_the_assembly_name():
         "PCB/Board/Open_CASCADE_STEP_translator_7_5",
         "Open_CASCADE_STEP_translator_7_5") == "Board"
     assert import_step.part_label("robot/arm", "arm") == "arm"
+
+
+def _instances_step(path):
+    """A base with three equal pins (one STEP product, placed three times at
+    different rotations), and plates of one label, volume and area: one
+    placed twice, its mirror image, one with its hole moved (equal by
+    ``shape_signature``, but not one shape), and one placed with a mirror
+    in its STEP placement."""
+    bd = _import_extra("build123d")
+    holes = [(-30, 0), (0, 0), (30, 0)]
+    base = bd.Box(100, 40, 10)
+    for x, y in holes:
+        base -= bd.Pos(x, y, 0) * bd.Cylinder(3, 10)
+    base.label = "base"
+    pin = bd.Pos(0, 0, 5) * bd.Cylinder(3, 20) + bd.Pos(2, 0, 16) * bd.Box(
+        10, 4, 2)
+    children = [base]
+    for i, (x, y) in enumerate(holes):
+        arm = pin.moved(bd.Location((x, y, 0), (0, 0, 1), 40 * i))
+        arm.label = "arm"
+        children.append(arm)
+    plate = bd.Box(20, 10, 2) - bd.Pos(5, 2, 0) * bd.Cylinder(1, 2)
+    moved_hole = bd.Box(20, 10, 2) - bd.Pos(-5, 2, 0) * bd.Cylinder(1, 2)
+    mirror = np.diag([-1.0, 1.0, 1.0, 1.0])
+    mirror[:3, 3] = [-10, 0, 6]
+    for shape in (plate.moved(bd.Location((0, -10, 6))),
+                  plate.moved(bd.Location((25, -10, 6), (0, 0, 1), 90)),
+                  bd.mirror(plate, bd.Plane.YZ).moved(
+                      bd.Location((25, 10, 6))),
+                  moved_hole.moved(bd.Location((0, 10, 6))),
+                  plate.moved(import_step._matrix_location(mirror))):
+        shape.label = "plate"
+        children.append(shape)
+    bd.export_step(bd.Compound(children=children, label="pins"), path)
+
+
+def _world_mesh(package, component):
+    import trimesh
+    mesh = trimesh.load(os.path.join(package, component.mesh_file),
+                        force="mesh")
+    mesh.apply_transform(component.world_matrix())
+    return mesh
+
+
+def test_equal_instances_share_one_mesh_and_give_the_same_robot(
+        tmp_path, monkeypatch):
+    _import_extra("fcl")
+    step = str(tmp_path / "pins.step")
+    _instances_step(step)
+    tessellated = []
+    tessellate = import_step._tessellate
+    monkeypatch.setattr(import_step, "_tessellate",
+                        lambda solid: tessellated.append(1)
+                        or tessellate(solid))
+    shared = import_step.import_step(step, str(tmp_path / "shared"))
+    # every instance worked out by itself, as before sharing
+    monkeypatch.setattr(import_step, "same_shape", lambda *args: False)
+    alone = import_step.import_step(step, str(tmp_path / "alone"))
+
+    graph = GraphState.load(os.path.join(shared, "graph.json"))
+    reference = GraphState.load(os.path.join(alone, "graph.json"))
+    by_name = {c.name: c for c in graph.components}
+    # base, one pin, the plate placed twice, its mirror image, the plate
+    # with the moved hole, the plate with a mirror in its placement
+    assert len(tessellated) - len(reference.components) == 6
+    assert len({c.mesh_file for c in graph.components}) == 6
+    assert len({by_name[f"arm-{i}"].mesh_file for i in (1, 2, 3)}) == 1
+    plates = [by_name[name].mesh_file
+              for name in ("plate-1", "plate-2", "plate-3", "plate-4")]
+    assert plates[0] == plates[1]
+    assert len(set(plates[1:])) == 3
+    # a mirror in the placement flips the volume's sign: its own identity
+    assert by_name["plate~2-1"].mesh_file not in plates
+
+    # the same robot: components, poses, relations and ground
+    assert graph.ground == reference.ground
+    assert [c.name for c in graph.components] == \
+        [c.name for c in reference.components]
+    for ours, theirs in zip(graph.components, reference.components):
+        np.testing.assert_allclose(ours.world, theirs.world, atol=1e-12)
+        assert ours.fixed == theirs.fixed
+        a, b = _world_mesh(shared, ours), _world_mesh(alone, theirs)
+        np.testing.assert_allclose(a.bounds, b.bounds, atol=1e-9)
+        assert a.volume == pytest.approx(b.volume, rel=1e-9)
+    assert len(graph.edges) == len(reference.edges)
+    for ours, theirs in zip(graph.edges, reference.edges):
+        assert (ours.a, ours.b, ours.types) == \
+            (theirs.a, theirs.b, theirs.types)
+        assert len(ours.mates) == len(theirs.mates)
+        for m, n in zip(ours.mates, theirs.mates):
+            assert m.type == n.type
+            np.testing.assert_allclose(m.points, n.points, atol=1e-9)
+            np.testing.assert_allclose(m.dirs, n.dirs, atol=1e-9)
+    hinges = [e for e in graph.edges if "CONCENTRIC" in e.types]
+    assert {frozenset((e.a, e.b)) for e in hinges} >= {
+        frozenset(("base-1", f"arm-{i}")) for i in (1, 2, 3)}

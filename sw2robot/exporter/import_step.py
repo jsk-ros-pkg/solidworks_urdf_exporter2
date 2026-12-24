@@ -115,6 +115,59 @@ def _location_matrix(location):
     return matrix
 
 
+def _matrix_location(matrix):
+    """build123d ``Location`` of a 4x4 homogeneous matrix (mm)."""
+    from build123d import Location
+    template = Location().wrapped
+    trsf = template.Transformation()
+    trsf.SetValues(*(float(matrix[row, col])
+                     for row in range(3) for col in range(4)))
+    return Location(type(template)(trsf))
+
+
+def _is_rigid(matrix):
+    """True for a rotation + translation (no mirror, no scale)."""
+    rotation = matrix[:3, :3]
+    return (np.allclose(rotation.T @ rotation, np.eye(3), atol=1e-9)
+            and np.linalg.det(rotation) > 0)
+
+
+def same_shape(solid_a, world_a, solid_b, world_b):
+    """True when two instances are certainly one shape moved rigidly.
+
+    :func:`shape_signature` only compares volume and area: a mirrored part,
+    or one with a hole moved, has the same.  This asks the B-rep instead --
+    both instances must be built from the same shared solids (the STEP
+    product instanced twice), each placed alike inside its instance, and
+    both instance placements rigid.  Anything else is not certain and is
+    reported as different.
+
+    Parameters
+    ----------
+    solid_a, solid_b : build123d.Shape
+        The instances' solids in world coordinates (mm).
+    world_a, world_b : numpy.ndarray
+        Their STEP instance placements (4x4, mm).
+    """
+    if not (_is_rigid(world_a) and _is_rigid(world_b)):
+        return False
+    parts_a, parts_b = solid_a.solids(), solid_b.solids()
+    if len(parts_a) != len(parts_b) or len(parts_a) == 0:
+        return False
+    inverse_a, inverse_b = np.linalg.inv(world_a), np.linalg.inv(world_b)
+    for part_a, part_b in zip(parts_a, parts_b):
+        shape_a, shape_b = part_a.wrapped, part_b.wrapped
+        if not shape_a.IsPartner(shape_b) \
+                or shape_a.Orientation() != shape_b.Orientation():
+            return False
+        inner_a = inverse_a @ _location_matrix(part_a.location)
+        inner_b = inverse_b @ _location_matrix(part_b.location)
+        if not _is_rigid(inner_a) \
+                or not np.allclose(inner_a, inner_b, atol=1e-9, rtol=0):
+            return False
+    return True
+
+
 def part_label(path, label):
     """Meaningful part label of a solid.
 
@@ -210,34 +263,99 @@ def face_features(solid):
         ``planes``: list of ``{point, normal, lo, hi, face}`` (a point on the
         face, outward unit normal, face bounding box corners).
     """
-    cylinders = []
-    planes = []
+    return place_features(face_records(solid))
+
+
+def face_records(solid):
+    """What :func:`face_features` reads off a solid's faces, once per shape.
+
+    The analytic surfaces (axis, radius, normal, vertices) follow a rigid
+    motion of the solid, so they are read once per part and only moved for
+    each further instance by :func:`place_features`.
+
+    Returns
+    -------
+    list of dict
+        ``{kind, face, ...}`` per cylindrical or planar face, in the frame
+        ``solid`` is in.
+    """
+    records = []
     for face in solid.faces():
         kind = str(face.geom_type).split(".")[-1].upper()
-        vertices = face.vertices()
-        corners = np.array([_vec(v) for v in vertices]) if vertices else None
         if kind == "CYLINDER":
+            vertices = face.vertices()
             axis = face.axis_of_rotation
-            direction = _canonical(_vec(axis.direction))
-            direction /= np.linalg.norm(direction)
-            point = _vec(axis.position)
-            box = face.bounding_box()
+            records.append({
+                "kind": kind, "face": face,
+                "corners": np.array([_vec(v) for v in vertices])
+                if vertices else None,
+                "point": _vec(axis.position),
+                "dir": _vec(axis.direction),
+                "radius": float(face.radius)})
+        elif kind == "PLANE":
+            records.append({"kind": kind, "face": face,
+                            "normal": _vec(face.normal_at()),
+                            "point": _vec(face.center())})
+    return records
+
+
+def place_features(records, motion=None):
+    """:func:`face_features` of a solid from its :func:`face_records`.
+
+    Parameters
+    ----------
+    records : list of dict
+        :func:`face_records` of one instance of the part.
+    motion : numpy.ndarray | None
+        Rigid 4x4 motion (mm) from that instance to the one wanted; ``None``
+        for the instance the records were read from.
+
+    Returns
+    -------
+    dict
+        As :func:`face_features`.  Face bounding boxes are axis-aligned in
+        the world, so they are taken from the moved face itself.
+    """
+    if motion is None:
+        rotation, shift, location = np.eye(3), np.zeros(3), None
+    else:
+        rotation, shift = motion[:3, :3], motion[:3, 3]
+        location = _matrix_location(motion)
+
+    def point(p):
+        return p if motion is None else rotation @ p + shift
+
+    def direction(d):
+        return d if motion is None else rotation @ d
+
+    cylinders = []
+    planes = []
+    for record in records:
+        face = record["face"]
+        if location is not None:
+            face = face.moved(location)
+        box = face.bounding_box()
+        if record["kind"] == "CYLINDER":
+            axis_dir = _canonical(direction(record["dir"]))
+            axis_dir /= np.linalg.norm(axis_dir)
+            axis_point = point(record["point"])
             extent = np.array([_vec(box.min), _vec(box.max)])
             probes = np.array([[x, y, z] for x in extent[:, 0]
                                for y in extent[:, 1] for z in extent[:, 2]])
+            corners = record["corners"]
             if corners is not None and len(corners):
-                probes = np.vstack([probes, corners])
-            along = (probes - point) @ direction
-            cylinders.append({"point": point, "dir": direction,
-                              "radius": float(face.radius),
+                probes = np.vstack([probes, np.array([point(c)
+                                                      for c in corners])])
+            along = (probes - axis_point) @ axis_dir
+            cylinders.append({"point": axis_point, "dir": axis_dir,
+                              "radius": record["radius"],
                               "lo": float(along.min()),
                               "hi": float(along.max()),
                               "lo_box": extent[0], "hi_box": extent[1],
                               "face": face})
-        elif kind == "PLANE":
-            normal = _vec(face.normal_at())
-            box = face.bounding_box()
-            planes.append({"point": _vec(face.center()), "normal": normal,
+        else:
+            planes.append({"point": point(record["point"]),
+                           "normal": direction(record["normal"]),
                            "lo": _vec(box.min), "hi": _vec(box.max),
                            "face": face})
     return {"cylinders": cylinders, "planes": planes}
@@ -428,11 +546,27 @@ def _mate_geo(mate, owner_a, owner_b):
                    radii=[None, None], owners=[owner_a, owner_b])
 
 
-def _fcl_object(mesh):
-    """FCL collision object for a mesh (built once per part, reused)."""
+def _fcl_object(model, placement=None):
+    """FCL collision object (built once per instance, reused).
+
+    Parameters
+    ----------
+    model : fcl.BVHModel
+        :func:`_bvh` of the part's mesh, shared by the part's instances.
+    placement : numpy.ndarray | None
+        Rigid 4x4 placement of the mesh (mm); ``None`` for identity.
+    """
     import fcl
+    if placement is None:
+        return fcl.CollisionObject(model, fcl.Transform())
+    return fcl.CollisionObject(model, fcl.Transform(placement[:3, :3],
+                                                    placement[:3, 3]))
+
+
+def _bvh(mesh):
+    """FCL bounding-volume hierarchy of a mesh (mm), once per shape."""
     from trimesh.collision import mesh_to_BVH
-    return fcl.CollisionObject(mesh_to_BVH(mesh), fcl.Transform())
+    return mesh_to_BVH(mesh)
 
 
 def _mesh_distance(object_a, object_b):
@@ -515,6 +649,12 @@ def import_step(step_path, out_dir=None, robot_name=None, verbose=False):
         identity.append(base_label if index == 0
                         else f"{base_label}~{index + 1}")
 
+    # Work that depends on the shape alone (tessellation, face reading, the
+    # mesh file, the contact BVH) is done once per shape, in the frame of its
+    # first instance, and every other instance proven to be the same shape
+    # (same_shape) is placed from it.  Instances not proven equal -- different
+    # solids, a mirror or a scale in the placement -- are done by themselves.
+    shapes = {}   # part identity -> list of shared shape records
     components = []
     features = {}
     boxes = {}
@@ -526,23 +666,42 @@ def import_step(step_path, out_dir=None, robot_name=None, verbose=False):
         counts[part] = counts.get(part, 0) + 1
         name = f"{part}-{counts[part]}"
         link = unique_name(safe_name(name), links)
-        mesh_mm = _tessellate(solid)
-        contact[name] = _fcl_object(mesh_mm)
-        # The mesh is written in metres in the component's own frame (its
-        # STEP instance placement), like a SolidWorks extract.
+        shared = next((s for s in shapes.get(part, ())
+                       if same_shape(s["solid"], s["world_mm"],
+                                     solid, world_mm)), None)
+        if shared is None:
+            mesh_mm = _tessellate(solid)
+            # The mesh is written in metres in the component's own frame
+            # (its STEP instance placement), like a SolidWorks extract.
+            world = world_mm.copy()
+            world[:3, 3] *= MM_TO_M
+            mesh = mesh_mm.copy()
+            mesh.apply_scale(MM_TO_M)
+            mesh.apply_transform(np.linalg.inv(world))
+            mesh.units = "meter"
+            mesh_file = f"meshes/{link}.stl"
+            mesh.export(os.path.join(pkg_dir, mesh_file))
+            bvh = _bvh(mesh_mm)
+            contact[name] = _fcl_object(bvh)
+            records = face_records(solid)
+            features[name] = place_features(records)
+            shapes.setdefault(part, []).append({
+                "solid": solid, "world_mm": world_mm, "records": records,
+                "mesh_file": mesh_file, "volume": float(solid.volume),
+                "bvh": bvh})
+            shared = shapes[part][-1]
+        else:
+            # This instance = the shared one moved by `motion` (mm).
+            motion = world_mm @ np.linalg.inv(shared["world_mm"])
+            mesh_file = shared["mesh_file"]
+            contact[name] = _fcl_object(shared["bvh"], motion)
+            features[name] = place_features(shared["records"], motion)
         world = world_mm.copy()
         world[:3, 3] *= MM_TO_M
-        mesh = mesh_mm.copy()
-        mesh.apply_scale(MM_TO_M)
-        mesh.apply_transform(np.linalg.inv(world))
-        mesh.units = "meter"
-        mesh_file = f"meshes/{link}.stl"
-        mesh.export(os.path.join(pkg_dir, mesh_file))
         # The loose box only prefilters pairs (never smaller than the exact).
         box = solid.bounding_box(optimal=False)
         boxes[name] = np.array([_vec(box.min), _vec(box.max)])
-        volumes[name] = float(solid.volume)
-        features[name] = face_features(solid)
+        volumes[name] = shared["volume"]
         components.append(ComponentState(
             name=name, link_name=link, part_path=f"{part}.step",
             world=[float(x) for x in world.reshape(-1)],
