@@ -132,8 +132,99 @@ def _um_load(pkg_dir, urdf_rel):
 
 
 def _um_overlay_json(state):
-    """A compact snapshot of just the editable overlay (for undo/redo)."""
-    return state.model_dump_json(include={"edits", "link_edits"})
+    """A compact snapshot of just the editable overlay (for undo/redo).
+
+    An entry with nothing set in it (every field at its default) is left
+    out and keys are sorted.  Whether an edit changed anything is not told
+    from this snapshot but from :func:`_um_meaning`."""
+    def entries(edits):
+        return {k: v.model_dump(exclude_defaults=True)
+                for k, v in edits.items() if not v.is_empty()}
+    return json.dumps({"edits": entries(state.edits),
+                       "link_edits": entries(state.link_edits)},
+                      sort_keys=True)
+
+
+# overlay fields the served URDF does not show: they change the robot
+# (the servo mapping, the folded export) without a trace in it
+_NOT_SERVED = ("servo_id", "direction", "angle_offset", "servo_model",
+               "mass_only")
+
+
+def _um_meaning(state):
+    """What the overlay makes of the robot -- two results are equal exactly
+    when the robot the editor serves (and exports) is the same.
+
+    The one place that decides whether an edit changed anything.  It looks
+    at the served URDF, not at the overlay, so a value set to what the base
+    URDF already has, or an entry with nothing set, counts as no edit, while
+    a value that does change the served joint or link counts.  Numbers are
+    compared at the precision the URDF writer keeps (8 significant digits)
+    and a visual's colour by its ``#RRGGBB``, as that is what the colour
+    edit can set; the material's name is only a label.  Overlay fields the
+    URDF does not carry are added as they are: :data:`_NOT_SERVED`, and the
+    colour of a link without a ``<visual>`` (the editor still shows it)."""
+    import xml.etree.ElementTree as ET
+    root = ET.fromstring(_um_served_urdf(state))
+    materials = {m.get("name"): m for m in root.findall("material")}
+    unpainted = {le.get("name") for le in root.findall("link")
+                 if le.find("visual") is None}
+    off_urdf = {kind: {k: d for k, v in edits.items()
+                       if (d := v.model_dump(include=set(fields),
+                                             exclude_defaults=True))}
+                for kind, edits, fields in (
+                    ("edits", state.edits, _NOT_SERVED),
+                    ("link_edits", state.link_edits, _NOT_SERVED))}
+    off_urdf["colors"] = {k: v.color for k, v in state.link_edits.items()
+                          if v.color and k in unpainted}
+    return _canonical_xml(root, materials), off_urdf
+
+
+def _canonical_xml(el, materials):
+    """``el`` as nested tuples that compare by meaning: numbers as floats
+    at 8 significant digits, children in tag order, comments dropped, and a
+    visual's ``<material>`` as its colour and texture (see
+    :func:`_um_meaning`)."""
+    kids = sorted((c for c in el if isinstance(c.tag, str)),
+                  key=lambda c: c.tag)
+    out = []
+    for c in kids:
+        if el.tag == "visual" and c.tag == "material":
+            out.append(("material", _visual_colour(c, materials)))
+        else:
+            out.append(_canonical_xml(c, materials))
+    attrs = tuple(sorted((k, _canonical_value(v))
+                         for k, v in el.attrib.items()))
+    return el.tag, attrs, tuple(out)
+
+
+def _canonical_value(text):
+    try:
+        return tuple(float(f"{float(x):.8g}") for x in text.split())
+    except ValueError:
+        return text
+
+
+def _visual_colour(material, materials):
+    """``(#rrggbb, alpha, texture)`` of a visual's ``<material>``, read from
+    the robot-level material of that name when it has no colour of its own."""
+    named = materials.get(material.get("name"))
+    color = material.find("color")
+    texture = material.find("texture")
+    if color is None and named is not None:
+        color = named.find("color")
+    if texture is None and named is not None:
+        texture = named.find("texture")
+    rgba = None
+    if color is not None:
+        try:
+            v = [float(x) for x in color.get("rgba", "").split()]
+        except ValueError:
+            v = []
+        if len(v) == 4:
+            rgba = ("#" + "".join(f"{round(x * 255):02x}" for x in v[:3]),
+                    float(f"{v[3]:.8g}"))
+    return rgba, None if texture is None else texture.get("filename")
 
 
 def _um_restore(snap):
@@ -165,7 +256,6 @@ def _um_live_urdf(pkg_dir, urdf_rel):
     sits next to the base so the relative ``../meshes`` references still resolve."""
     if _cad_mode(pkg_dir) or _um["state"] is None:
         return os.path.join(pkg_dir, *urdf_rel.split("/")), urdf_rel
-    from .. import core
     d, base = posixpath.dirname(urdf_rel), posixpath.basename(urdf_rel)
     stem = base[:-len(".urdf")] if base.lower().endswith(".urdf") else base
     live_rel = posixpath.join(d, f".{stem}.live.urdf") if d else f".{stem}.live.urdf"
@@ -174,8 +264,7 @@ def _um_live_urdf(pkg_dir, urdf_rel):
         # atomic replace: an async reader (collision / auto-limits) holding this
         # path must never see a truncated file mid-rewrite.  The temp also starts
         # with '.' so a concurrent _resolve_package never picks it as the URDF.
-        data = core.build_urdf(_um["state"], sanitize=False,
-                               fold_mass_only=False)
+        data = _um_served_urdf(_um["state"])
 
         def write(tmp):
             with open_lf(tmp) as f:
@@ -312,14 +401,17 @@ def _um_components(state, pkg_dir=None, urdf_rel=None):
             "default_mass_links": []}
 
 
-def _um_served_joints(state):
-    """``{joint name: <joint>}`` of the URDF the editor is served (the
-    overlay applied, mass-only links not folded)."""
-    import xml.etree.ElementTree as ET
-
+def _um_served_urdf(state):
+    """The URDF text the editor is served: the overlay applied, names kept
+    as the user's file has them, mass-only links not folded."""
     from .. import core
-    return _joints_of(ET.fromstring(core.build_urdf(
-        state, sanitize=False, fold_mass_only=False)))[0]
+    return core.build_urdf(state, sanitize=False, fold_mass_only=False)
+
+
+def _um_served_joints(state):
+    """``{joint name: <joint>}`` of the URDF the editor is served."""
+    import xml.etree.ElementTree as ET
+    return _joints_of(ET.fromstring(_um_served_urdf(state)))[0]
 
 
 def _um_set_limits(state, limits, sweep=False):

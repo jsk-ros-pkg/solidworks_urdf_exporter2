@@ -37,6 +37,7 @@ from sw2robot.exporter.joint_types import (
     takes_axis,
 )
 
+from .state import PHYSICS_FIELDS as _PHYSICS_FIELDS
 from .state import RobotCompilerState
 
 __all__ = [
@@ -550,13 +551,34 @@ def set_actuator(state: RobotCompilerState, joint: str,
         e.velocity = float(velocity)
 
 
-# Joint-physics overlay fields (JointEdit attr -> None clears it). Grouped by
-# the URDF element they populate; used by set_joint_physics and build_urdf.
-_PHYSICS_FIELDS = (
-    "damping", "friction",
-    "soft_lower_limit", "soft_upper_limit", "k_position", "k_velocity",
-    "cal_rising", "cal_falling",
-)
+def _physics_now(state: RobotCompilerState, joint: str) -> dict:
+    """``{field: value}`` of ``joint``'s physics as built: the overlay's when
+    it holds them (``JointEdit.physics``), else the base URDF's."""
+    e = state.edits.get(joint)
+    if e is not None and e.physics:
+        return {k: getattr(e, k) for k in _PHYSICS_FIELDS}
+    out = dict.fromkeys(_PHYSICS_FIELDS)
+    root = ET.parse(state.urdf_path).getroot()
+    je = next((j for j in root.findall("joint") if j.get("name") == joint),
+              None)
+    for tag, pairs in _PHYSICS_ELEMENTS:
+        el = None if je is None else je.find(tag)
+        for attr, fld in pairs:
+            if el is not None and el.get(attr) is not None:
+                out[fld] = float(el.get(attr))
+    return out
+
+
+def _hold_physics(state: RobotCompilerState, joint: str):
+    """The overlay of ``joint``, made to hold its physics (from the base URDF
+    the first time) so that they can be changed."""
+    now = _physics_now(state, joint)
+    e = state.edit_for(joint)
+    if not e.physics:
+        for k, v in now.items():
+            setattr(e, k, v)
+        e.physics = True
+    return e
 
 
 def check_joint_physics(state: RobotCompilerState, joint: str,
@@ -565,12 +587,10 @@ def check_joint_physics(state: RobotCompilerState, joint: str,
     leave ``joint`` a ``<safety_controller>`` without ``k_velocity``."""
     from sw2robot.exporter.jointcfg import safety_problem
 
-    e = state.edits.get(joint)
+    now = _physics_now(state, joint)
     keys = ("soft_lower_limit", "soft_upper_limit", "k_position",
             "k_velocity")
-    safety = {k: (fields[k] if k in fields
-                  else getattr(e, k, None) if e is not None else None)
-              for k in keys}
+    safety = {k: (fields[k] if k in fields else now[k]) for k in keys}
     message = safety_problem(safety)
     if message is not None:
         raise ValueError(f"joint '{joint}': {message}")
@@ -582,12 +602,13 @@ def set_joint_physics(state: RobotCompilerState, joint: str, **fields) -> None:
     k_position, k_velocity) and ``<calibration>`` (cal_rising, cal_falling).
 
     Pass a field as ``None`` to clear it (drop that attribute); omit it to leave
-    it unchanged.  Unknown keys are ignored.  Raises ValueError, changing
+    it unchanged (as the base URDF has it, until the overlay holds it).
+    Unknown keys are ignored.  Raises ValueError, changing
     nothing, when the result is a ``<safety_controller>`` without
     ``k_velocity``, which URDF does not allow."""
     _require_joint(state, joint)
     check_joint_physics(state, joint, **fields)
-    e = state.edit_for(joint)
+    e = _hold_physics(state, joint)
     for key, val in fields.items():
         if key not in _PHYSICS_FIELDS:
             continue
@@ -630,7 +651,8 @@ def reverse_direction(state: RobotCompilerState, joint: str) -> None:
     from sw2robot.exporter.jointcfg import CALIBRATION_RANGE, SAFETY_RANGE, turned_range
 
     _require_joint(state, joint)
-    e = state.edit_for(joint)
+    # the base's soft limits and calibration edges turn too
+    e = _hold_physics(state, joint)
     parsed = next((j for j in state.joints if j["name"] == joint), {})
     e.flip_axis = not e.flip_axis
     for fields, pair in (
@@ -847,8 +869,9 @@ _PHYSICS_ELEMENTS = (
 def _apply_joint_physics(je, edit) -> None:
     """Bake the overlay's ``<dynamics>`` / ``<safety_controller>`` /
     ``<calibration>`` onto a movable joint element.  Each element is (re)built
-    from the set fields, or removed when the overlay clears them all."""
-    if not is_single_dof(je.get("type")):
+    from the set fields, or removed when the overlay clears them all.  A
+    joint whose overlay does not hold its physics keeps the base's."""
+    if not edit.physics or not is_single_dof(je.get("type")):
         return
     for tag, pairs in _PHYSICS_ELEMENTS:
         attrs = {attr: getattr(edit, fld) for attr, fld in pairs
@@ -897,9 +920,11 @@ def build_urdf(state: RobotCompilerState, sanitize: bool = True,
 
     for je in root.findall("joint"):
         e = state.edits.get(je.get("name"))
-        if e is None:
+        if e is None or e.is_empty():
             continue
-        if e.jtype:
+        # a type the base already has is no type edit: it keeps the base's
+        # <limit>/<axis>, as a joint changed away and back must be the base
+        if e.jtype and e.jtype != je.get("type"):
             je.set("type", e.jtype)
             if not has_range(e.jtype):
                 tags = ["limit"]

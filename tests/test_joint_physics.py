@@ -154,6 +154,49 @@ def test_overlay_applies_and_clears_physics(tmp_path):
     assert j2.find("calibration") is not None
 
 
+_URDF_PHYS = _URDF.replace(
+    '<limit lower="-1" upper="1" effort="10" velocity="3.14"/>',
+    '<limit lower="-1" upper="1" effort="10" velocity="3.14"/>'
+    '<dynamics damping="0.5"/>'
+    '<safety_controller soft_lower_limit="-0.8" soft_upper_limit="0.6"'
+    ' k_position="5" k_velocity="2"/>')
+
+
+def test_base_physics_kept_until_the_overlay_holds_them(tmp_path):
+    """An edit of something else keeps the base URDF's physics; a physics
+    edit takes them over, so a field not sent keeps the base's value."""
+    from sw2robot.editor import core
+    st = _state(tmp_path, _URDF_PHYS)
+    core.rename_joint(st, "j1", "swing")
+    j = ET.fromstring(core.build_urdf(st, sanitize=False)).find("joint")
+    assert j.find("dynamics").get("damping") == "0.5"
+    assert j.find("safety_controller").get("k_velocity") == "2"
+    core.set_joint_physics(st, "j1", friction=0.1)
+    j = ET.fromstring(core.build_urdf(st, sanitize=False)).find("joint")
+    assert j.find("dynamics").attrib == {"damping": "0.5", "friction": "0.1"}
+    core.set_joint_physics(st, "j1", damping=None, friction=None)
+    j = ET.fromstring(core.build_urdf(st, sanitize=False)).find("joint")
+    assert j.find("dynamics") is None
+
+
+def test_reverse_direction_turns_the_base_soft_limits(tmp_path):
+    from sw2robot.editor import core
+    st = _state(tmp_path, _URDF_PHYS)
+    core.reverse_direction(st, "j1")
+    sc = ET.fromstring(core.build_urdf(st, sanitize=False)).find(
+        "joint").find("safety_controller")
+    assert (sc.get("soft_lower_limit"), sc.get("soft_upper_limit")) == (
+        "-0.6", "0.8")
+
+
+def test_sidecar_without_physics_flag_still_holds_its_physics():
+    from sw2robot.editor.state import JointEdit
+    assert JointEdit.model_validate({"damping": None}).physics is False
+    assert JointEdit.model_validate({"damping": 0.2}).physics is True
+    assert JointEdit.model_validate(
+        {"damping": 0.2, "physics": False}).physics is False
+
+
 def test_overlay_physics_skipped_on_fixed(tmp_path):
     from sw2robot.editor import core
     st = _state(tmp_path, _URDF)

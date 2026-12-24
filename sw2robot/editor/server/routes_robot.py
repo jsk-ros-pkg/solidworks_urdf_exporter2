@@ -58,6 +58,7 @@ from .urdf_mode import (
     SW2URDF_MODES,
     _sw2urdf_status,
     _um,
+    _um_meaning,
     _um_overlay_json,
     _um_rename,
     _um_reset_names,
@@ -227,9 +228,12 @@ class RobotRoutes:
         """Run a URDF-mode edit and JSON-reply, turning a bad-input error into a
         400 the editor surfaces (rather than the generic 500) -- TypeError covers
         a malformed body, e.g. a null in the com/inertia arrays.  Snapshots the
-        pre-edit overlay for undo, but only once the edit actually succeeds."""
-        snap = (_um_overlay_json(_um["state"])
-                if _um["state"] is not None else None)
+        pre-edit overlay for undo, but only once the edit actually succeeds
+        and the robot it means differs from before (:func:`_um_meaning`): an
+        edit that changes nothing adds no undo step and keeps the redo steps."""
+        st = _um["state"]
+        snap = _um_overlay_json(st) if st is not None else None
+        meant = _um_meaning(st) if st is not None else None
         try:
             result = fn(_um["state"], *args)
         except MimicRingError as e:
@@ -237,7 +241,7 @@ class RobotRoutes:
                 e.reply(getattr(e, "child", e.follower), _um["state"].effective_name), 409)
         except (ValueError, TypeError) as e:
             return self._send_json({"error": str(e)}, 400)
-        if snap is not None:
+        if snap is not None and meant != _um_meaning(st):
             _um["undo"].append(snap)
             del _um["undo"][:-50]
             _um["redo"].clear()
