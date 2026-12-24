@@ -51,9 +51,9 @@ jobs:
   test:
     name: pytest
     runs-on: ubuntu-latest
-    # most runs take 2 minutes, but slow runners have taken 4 for the same tests;
+    # runs take 4 to 8 minutes, depending on the runner, for the same tests;
     # the limit is there to stop a hung test, not to time an ordinary run
-    timeout-minutes: 8
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
 
