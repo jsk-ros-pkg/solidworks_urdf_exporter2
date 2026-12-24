@@ -34,7 +34,9 @@ from .jobs import (
     _invalidate_preview_parts,
 )
 from .joint_rows import (
-    _model_parts,
+    _built_model,
+    _part_names,
+    frames_riding_on,
 )
 from .mirror import (
     _keep_mirror_planes,
@@ -319,9 +321,15 @@ class LinkRoutes:
             from sw2robot.exporter.state import GraphState
 
             try:
-                known = _model_parts(cls.pkg_dir, txt)
+                model = _built_model(cls.pkg_dir, txt)
             except ValueError as e:
                 return self._send_json({"error": str(e)}, 400)
+            known = _part_names(model)
+            # a frame goes with its part when that part is excluded
+            # too: `exclude:` names only the part, and the frame's
+            # entry stays so that restoring the part brings it back
+            riding = frames_riding_on(model, names)
+            names = [x for x in names if x not in riding]
             gs = GraphState.load(
                 os.path.join(cls.pkg_dir, "graph.json"))
             known |= {c.name for c in gs.components}

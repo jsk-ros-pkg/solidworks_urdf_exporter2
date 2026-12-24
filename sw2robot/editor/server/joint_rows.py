@@ -285,6 +285,12 @@ def _model_parts(pkg_dir, txt):
     -------
     set of str
     """
+    return _part_names(_built_model(pkg_dir, txt))
+
+
+def _built_model(pkg_dir, txt):
+    """The model built from ``pkg_dir``'s graph.json with the joints.yaml
+    text ``txt`` (its log swallowed)."""
     import io as _sio
 
     from sw2robot.exporter.model import build_model
@@ -292,12 +298,41 @@ def _model_parts(pkg_dir, txt):
 
     gs = GraphState.load(os.path.join(pkg_dir, "graph.json"))
     with contextlib.redirect_stdout(_sio.StringIO()):  # model log
-        model = build_model(gs, config=_yaml_config(txt) or {},
-                            meshes_dir=os.path.join(pkg_dir, "meshes"))
+        return build_model(gs, config=_yaml_config(txt) or {},
+                           meshes_dir=os.path.join(pkg_dir, "meshes"))
+
+
+def _part_names(model):
+    """Each part's component and link name in ``model``."""
     # a mirrored limb's copy is made by the build, not a part
     parts = [c for c in model.components
              if not getattr(c, "mirrored_from", None)]
     return {c.name for c in parts} | {c.link_name for c in parts}
+
+
+def frames_riding_on(model, names):
+    """The frame links of ``model`` (a ``ports:`` entry, a CAD coordinate
+    system, any link the build makes for a part) whose carrying part --
+    through other frames too -- is one of ``names`` (component or link
+    names).  Those go with their part when it is excluded.
+
+    Returns
+    -------
+    set of str
+        The frames' link names.
+    """
+    link_of = {c.name: c.link_name for c in model.components}
+    taken = {link_of.get(n, n) for n in names} & set(link_of.values())
+    parent = {p.name: p.parent_link for p in model.ports}
+    out = set()
+    for frame in parent:
+        seen, at = set(), frame
+        while at in parent and at not in seen:
+            seen.add(at)
+            at = parent[at]
+        if at in taken:
+            out.add(frame)
+    return out
 
 
 def _model_root(pkg_dir, txt):
