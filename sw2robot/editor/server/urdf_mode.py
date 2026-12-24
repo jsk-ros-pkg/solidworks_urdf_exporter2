@@ -400,8 +400,14 @@ def _um_set_types(state, changes):
 
 
 def _um_set_mimic(state, changes):
+    import copy
+
+    from sw2robot.exporter.modelparts.loops import MimicRingError
+
     from .. import core
     applied, missed = [], []
+    # a change that closes a ring of mimics refuses the whole request
+    before = copy.deepcopy(state.edits)
     for ch in changes:
         child = ch.get("child")
         j = _um_joint_by_child(state, child)
@@ -426,6 +432,10 @@ def _um_set_mimic(state, changes):
                 core.set_mimic(state, j, master,
                                float(ch.get("multiplier", 1.0)),
                                float(ch.get("offset", 0.0)))
+        except MimicRingError as e:
+            state.edits = before
+            e.child = child
+            raise
         except ValueError:
             missed.append(child)
             continue

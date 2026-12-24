@@ -89,6 +89,8 @@ export async function refreshCompMeta() {
       // `mirror_limbs:` entries, so a link panel knows whether THIS link
       // already generates the limb on the other side
       packageState.mirrorLimbs = r.mirror_limbs ?? [];
+      // joints whose joints.yaml mimic is on a ring the build dropped
+      packageState.mimicRings = r.mimic_rings ?? {};
       packageState.buildReport = r.build_report ?? [];
       logBuildReport(packageState.buildReport);
       updateMassChip(r);

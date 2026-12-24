@@ -35,6 +35,7 @@ from .jobs import (
 )
 from .joint_rows import (
     _built_model,
+    _mimic_ring_links,
     _part_names,
     frames_riding_on,
 )
@@ -151,6 +152,9 @@ class LinkRoutes:
         # does not change; each link shows its parent joint's
         jid_of = joint_ids_by_child(cls.pkg_dir, cls.urdf_rel, yml_txt)
         jreviewed = set(_joint_reviewed_ids(yml_txt))
+        # joints whose joints.yaml mimic is on a ring: the build dropped it,
+        # so the URDF has no <mimic> and only these let the page unlink it
+        mimic_rings = _mimic_ring_links(yml_txt, jid_of)
         # why each joint came out as it did + whether it is one of the
         # guesses the user should check (see _JOINT_ATTENTION).  Prefer
         # the URDF copy: the yaml one freezes once a package has a
@@ -276,6 +280,7 @@ class LinkRoutes:
                                 # the heat view's "file size" metric
                                 "urdf_mesh_bytes": mesh_bytes,
                                 "urdf_mesh_missing": mesh_missing,
+                                "mimic_rings": mimic_rings,
                                 "mass_only": sorted(
                                     _read_mass_only(cls.pkg_dir)),
                                 # the `mirror_limbs:` entries, so a link

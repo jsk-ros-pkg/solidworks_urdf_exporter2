@@ -480,12 +480,31 @@ def set_mimic(state: RobotCompilerState, joint: str, mimic_joint: str,
     _require_joint(state, joint)
     if mimic_joint not in set(movable_names(state)):
         raise ValueError(f"mimic target '{mimic_joint}' is not a movable joint")
-    if mimic_joint == joint:
-        raise ValueError("a joint cannot mimic itself")
+    from sw2robot.exporter.modelparts.loops import check_mimic_ring
+    check_mimic_ring(mimic_masters(state), joint, mimic_joint)
     # NOTE: no same-chain restriction -- the parent/child relationship is not
     # always reliably known from CAD, so any movable joint may be a driver.
     e = state.edit_for(joint)
     e.mimic_joint, e.mimic_multiplier, e.mimic_offset = mimic_joint, multiplier, offset
+
+
+def mimic_masters(state: RobotCompilerState) -> dict:
+    """``{joint: master}`` (original names) of the mimics the export writes:
+    the overlay's, else the base URDF's own ``<mimic>`` (which a cleared
+    overlay mimic leaves in place)."""
+    out = {}
+    try:
+        root = ET.parse(state.urdf_path).getroot()
+    except (OSError, ET.ParseError):
+        root = None
+    for je in (root.findall("joint") if root is not None else ()):
+        mim = je.find("mimic")
+        if mim is not None and mim.get("joint"):
+            out[je.get("name")] = mim.get("joint")
+    for j, e in state.edits.items():
+        if e.mimic_joint:
+            out[j] = e.mimic_joint
+    return out
 
 
 def clear_mimic(state: RobotCompilerState, joint: str) -> None:

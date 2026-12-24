@@ -825,6 +825,91 @@ def _drop_mimic_cycles(joints):
         if mimic and mimic.get("joint"):
             master_of[j.name] = str(mimic["joint"])
     by_id = {j.name: j for j in joints}
+    rings = mimic_rings(master_of)
+    for ring in rings:
+        loop = " -> ".join([*ring, ring[0]])
+        _report.note(
+            "corrected",
+            f"mimic masters form a cycle ({loop}); no joint "
+              f"on it moves on its own, so the <mimic> of "
+              f"{', '.join(repr(r) for r in ring)} is dropped -- name a "
+              f"joint off the cycle in the mimic's `joint:` in the joint "
+              f"config")
+        for jid in ring:
+            by_id[jid].mimic = None
+    return rings
+
+
+class MimicRingError(ValueError):
+    """A mimic refused because its master already follows the follower,
+    directly or through other joints (or is the follower itself).
+
+    Attributes
+    ----------
+    follower, master : str
+        The refused mimic.
+    ring : list of str
+        The joints of the ring it would close, in mimic order, starting at
+        ``follower``.
+    """
+
+    def __init__(self, follower, master, ring):
+        self.follower, self.master, self.ring = follower, master, list(ring)
+        if len(self.ring) == 1:
+            msg = f"joint '{follower}' cannot follow itself"
+        else:
+            loop = " -> ".join([*self.ring, self.ring[0]])
+            msg = (f"joint '{master}' already follows '{follower}' "
+                   f"(mimic ring {loop}); unlink the mimic of '{master}' "
+                   f"first")
+        super().__init__(msg)
+
+    def reply(self, child, show=str):
+        """The editor's JSON reply refusing the mimic.
+
+        Parameters
+        ----------
+        child : str
+            The follower's child link, as the request named it.
+        show : callable
+            Maps a joint id to the name the page shows.
+
+        Returns
+        -------
+        dict
+            ``error`` (English), and ``mimic_ring`` with the follower's
+            ``child``, the ``master`` and the ``ring`` (shown names, from
+            the follower), for the page to say it in its language.
+        """
+        ring = [show(k) for k in self.ring]
+        master = show(self.master)
+        if len(ring) == 1:
+            error = f"joint '{ring[0]}' cannot follow itself"
+        else:
+            loop = " -> ".join([*ring, ring[0]])
+            error = (f"the mimic was not saved: joint '{master}' already "
+                     f"follows '{ring[0]}' (mimic ring {loop}); unlink the "
+                     f"mimic of '{master}' first")
+        return {"error": error,
+                "mimic_ring": {"child": child, "master": master,
+                               "ring": ring}}
+
+
+def mimic_rings(master_of):
+    """The rings of mimic masters: the build, the CAD editor and the URDF
+    editor all decide here whether mimics form a cycle.
+
+    Parameters
+    ----------
+    master_of : dict
+        ``{follower: master}``, one entry per joint with a mimic.
+
+    Returns
+    -------
+    list of list of str
+        Each ring once, in mimic order (a joint following itself is a ring
+        of one).
+    """
     rings = []
     done = set()
     for start in master_of:
@@ -838,15 +923,27 @@ def _drop_mimic_cycles(joints):
         if cur in on_path:
             rings.append(path[on_path[cur]:])
         done.update(path)
-    for ring in rings:
-        loop = " -> ".join([*ring, ring[0]])
-        _report.note(
-            "corrected",
-            f"mimic masters form a cycle ({loop}); no joint "
-              f"on it moves on its own, so the <mimic> of "
-              f"{', '.join(repr(r) for r in ring)} is dropped -- name a "
-              f"joint off the cycle in the mimic's `joint:` in the joint "
-              f"config")
-        for jid in ring:
-            by_id[jid].mimic = None
     return rings
+
+
+def check_mimic_ring(master_of, follower, master):
+    """Refuse making ``follower`` follow ``master`` when that closes a ring.
+
+    Parameters
+    ----------
+    master_of : dict
+        ``{follower: master}`` of the mimics as they are now; the mimic of
+        ``follower`` in it, if any, is the one being replaced.
+    follower, master : str
+
+    Raises
+    ------
+    MimicRingError
+        Naming the ring, starting at ``follower``.
+    """
+    after = dict(master_of)
+    after[follower] = master
+    for ring in mimic_rings(after):
+        if follower in ring:
+            i = ring.index(follower)
+            raise MimicRingError(follower, master, ring[i:] + ring[:i])

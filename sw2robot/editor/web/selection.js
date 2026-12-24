@@ -277,7 +277,7 @@ export function jointPanelHtml(j, parentLink, childLink) {
       `<div class="jp-row jp-fliprow">` +
         `<button class="jp-flip" title="${t('jp.flipTitle')}">` +
         `${t('jp.flip')}</button>` +
-      `</div>` + physicsSectionHtml(j);
+      `</div>` + mimicRingHtml(childLink) + physicsSectionHtml(j);
   } else if (mimic) {
     // read the live coupling from the URDF <mimic> element (the loader exposes
     // only the master link, not multiplier/offset)
@@ -317,6 +317,17 @@ export function jointPanelHtml(j, parentLink, childLink) {
         `<select class="jp-type t-${curType}">${typeOpts}</select>` +
       `</div>` + body +
     `</div>`);
+}
+
+// a joints.yaml mimic on a ring: the build dropped it (no <mimic> in the
+// URDF), so this is the only place left to unlink it
+function mimicRingHtml(childLink) {
+  const ring = packageState.mimicRings?.[childLink];
+  if (!ring) { return ''; }
+  const loop = [...ring, ring[0]].join(' → ');
+  return `<div class="jp-lim jp-mim-ring">${t('jp.mimicRing', { ring: loop })}</div>` +
+    `<div class="jp-row"><button class="jp-mim-unlink">` +
+      `${t('jp.mimicUnlink')}</button></div>`;
 }
 
 export function wireJointPanel(el, j) {

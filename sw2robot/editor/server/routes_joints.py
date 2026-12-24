@@ -3,6 +3,7 @@ import json
 import os
 import threading
 
+from sw2robot.exporter.modelparts.loops import MimicRingError
 from sw2robot.exporter.names import (
     joint_ids_by_child,
     package_names,
@@ -513,9 +514,17 @@ class JointRoutes:
                 continue
             mult = float(ch.get("multiplier", 1.0))
             off = float(ch.get("offset", 0.0))
-            ky = _set_mimic_yaml(doc, linv.get(child, child),
-                                 jkeys.get(master, master), mult,
-                                 off, clear, live=live)
+            try:
+                ky = _set_mimic_yaml(doc, linv.get(child, child),
+                                     jkeys.get(master, master), mult,
+                                     off, clear, live=live)
+            except MimicRingError as e:
+                # refused before the build, which would drop every mimic
+                # on the ring; nothing of this request is saved
+                shown = doc.get(("joint_names",))
+                shown = shown if isinstance(shown, dict) else {}
+                return self._send_json(e.reply(
+                    child, lambda k, shown=shown: str(shown.get(k, k))), 409)
             changed_yaml = changed_yaml or bool(ky)
             if ky:
                 saved_any = True
@@ -612,9 +621,13 @@ class JointRoutes:
             m = j.mimic
             if not (m and m.get("poly")):
                 continue
-            ky = _set_mimic_yaml(
-                doc, j.child, m["joint"], m.get("multiplier", 1.0),
-                m.get("offset", 0.0), False, poly=m.get("poly"))
+            try:
+                ky = _set_mimic_yaml(
+                    doc, j.child, m["joint"], m.get("multiplier", 1.0),
+                    m.get("offset", 0.0), False, poly=m.get("poly"))
+            except MimicRingError:
+                missed.append(j.child)    # the user's mimics already drive it
+                continue
             # the follower's real swing (the loop constrains it)
             if j.lower is not None and j.upper is not None:
                 _set_joint_limit(doc, j.child, j.lower, j.upper,
