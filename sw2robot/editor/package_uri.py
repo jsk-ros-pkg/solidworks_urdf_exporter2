@@ -32,7 +32,7 @@ def find_package(package):
     try:
         from skrobot.utils.urdf import get_path_with_cache
         return get_path_with_cache(package)
-    except Exception:
+    except (ImportError, LookupError):
         # get_path_with_cache raises ImportError (no resolver installed) or
         # LookupError (package not found); either way we have no path.
         return None

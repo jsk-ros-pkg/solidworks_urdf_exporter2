@@ -41,6 +41,8 @@
     'common.na': { en: '(n/a)', ja: '(なし)' },
     'common.none': { en: '(none)', ja: '(なし)' },
     'common.openFirst': { en: 'open a package first', ja: 'まずパッケージを開いてください' },
+    'common.compFail': { en: a => `cannot show the package's link data (masses, colours, excluded, mass-only and frame-only parts): ${a.e}`,
+                         ja: a => `パッケージのリンク情報（質量・色・除外・質量のみ・フレームのみ）を表示できません: ${a.e}` },
     'common.rebuilding': { en: a => `${a.what} + rebuilding …`, ja: a => `${a.what} ・再ビルド中 …` },
     // language toggle
     'lang.title': { en: 'display language', ja: '表示言語' },

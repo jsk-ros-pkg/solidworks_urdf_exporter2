@@ -528,6 +528,33 @@ jobs:
           NODE_OPTIONS: --import ./diag.mjs
         run: node verify_configuration.mjs http://localhost:8094
 
+      # a package whose joints.yaml cannot be read still opens, and the page
+      # says why its link data is missing: a broken copy, its own port
+      - name: Build and serve a package with a broken joints.yaml
+        run: |
+          cp -r examples/fingertip "$RUNNER_TEMP/broken"
+          python -m sw2robot.exporter.build "$RUNNER_TEMP/broken" \
+            --config "$RUNNER_TEMP/broken/fingertip.joints.yaml"
+          echo 'joints: [ {bad' >> "$RUNNER_TEMP/broken/fingertip.joints.yaml"
+          nohup python -m sw2robot.editor.webserver "$RUNNER_TEMP/broken" \
+            --port 8096 > server-broken.log 2>&1 &
+          for i in $(seq 1 60); do
+            if curl -fsS http://localhost:8096/api/info >/dev/null 2>&1; then
+              echo "server up"; exit 0
+            fi
+            sleep 1
+          done
+          echo "server did not come up"; cat server-broken.log; exit 1
+
+      - name: Run the broken package file e2e
+        working-directory: tests/e2e
+        env:
+          CHROME_PATH: ${{ steps.chrome.outputs.chrome-path }}
+          CHROME_ARGS: '--no-sandbox,--disable-setuid-sandbox,--enable-unsafe-swiftshader,--use-gl=angle,--use-angle=swiftshader,--host-resolver-rules=MAP unpkg.com ~NOTFOUND,--proxy-server=127.0.0.1:9'
+          E2E_DIAG_DIR: ${{ runner.temp }}/e2e-diag
+          NODE_OPTIONS: --import ./diag.mjs
+        run: node verify_broken_package.mjs http://localhost:8096
+
       # the translated option labels include the sub-assembly menus, which
       # need a package with CAD sub-assemblies: a copy of jefy, its own port
       - name: Build and serve the jefy example (sub-assemblies)
@@ -560,6 +587,7 @@ jobs:
           cat server.log
           cat server-configurations.log 2>/dev/null || true
           cat server-jefy.log 2>/dev/null || true
+          cat server-broken.log 2>/dev/null || true
 
       - name: Upload e2e screenshots and console logs (on failure)
         if: failure()

@@ -195,8 +195,8 @@ def _orient_axis_to_payload(direction, axis_xyz, child_origin, joint_name):
     if axis_xyz is not None:
         try:
             payload_axis = _unit(axis_xyz)
-        except Exception:
-            payload_axis = None
+        except (TypeError, ValueError):
+            payload_axis = None     # warned about just below
     if payload_axis is None:
         _warn(f"sw2urdf_compat: joint {joint_name!r} has no payload axis to take a "
               "sign from; falling back to canonical sign normalisation")

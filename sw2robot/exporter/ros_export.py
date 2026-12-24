@@ -55,6 +55,7 @@ from .geometry import (
 from .inertia import mesh_scale_to_metres
 from .joint_types import is_multi_dof, is_single_dof
 from .linkref import LinkIndex, graph_components, link_key
+from .package_file import PackageFileError
 from .urdf_writer import (
     CMAKELISTS,
     CMAKELISTS_ROS2,
@@ -1627,7 +1628,9 @@ class _MeshCache:
             if not made:
                 return None
         except Exception:
-            return None              # the mesh won't load
+            # the mesh won't load (trimesh raises many kinds): it is measured
+            # as absent here, and its conversion reports the failure
+            return None
         if made:
             return made[0]
         return read(path)
@@ -2258,10 +2261,13 @@ def _rgba_attr(rgba):
 def _dae_sidecar_images(dae_path):
     """Relative sidecar image paths a COLLADA ``.dae`` references via
     ``<init_from>`` (textures), so a verbatim copy can ship them too.  Best
-    effort: ``[]`` on any parse trouble."""
+    effort: ``[]`` when the file does not parse as XML."""
     try:
         root = ET.parse(dae_path).getroot()
-    except Exception:
+    except (OSError, ET.ParseError):
+        # the .dae itself still ships verbatim; only the textures it names
+        # cannot be listed, and a file that does not parse is the mesh's
+        # own problem, seen when it is loaded
         return []
     out = []
     for el in root.iter():
@@ -2284,17 +2290,56 @@ def _dae_sidecar_images(dae_path):
 
 def _read_mass_only(pkg_dir):
     """The mass-only link names build() persisted beside the package (final URDF
-    link names), or an empty set when there are none / no sidecar."""
+    link names), or an empty set when there are none / no sidecar.
+
+    Raises
+    ------
+    PackageFileError
+        The sidecar exists but cannot be read or is not a list of names (it
+        would otherwise ship those links with their meshes, unnoticed).
+    """
+    import yaml
     side = os.path.join(pkg_dir, "mass_only.yaml")
-    if not os.path.isfile(side):
-        return set()
     try:
-        import yaml
         with open(side, encoding="utf-8") as f:
             data = yaml.safe_load(f)
-        return set(data or ())
-    except Exception:
+    except FileNotFoundError:
         return set()
+    except (OSError, yaml.YAMLError) as e:
+        raise PackageFileError(side, e) from e
+    if data is None:
+        return set()
+    if not isinstance(data, list):
+        raise PackageFileError(side, f"it holds a {type(data).__name__}, "
+                                     "not a list of link names")
+    return {str(x) for x in data}
+
+
+def _read_loop_closures(pkg_dir):
+    """The loop-closure data build() persisted beside the package, or None
+    when there is no sidecar or it holds no closures.
+
+    Raises
+    ------
+    PackageFileError
+        The sidecar exists but cannot be read or is not a mapping (the ZIP
+        would otherwise ship without its closures, unnoticed).
+    """
+    import yaml
+    side = os.path.join(pkg_dir, "loop_closures.yaml")
+    try:
+        with open(side, encoding="utf-8") as f:
+            data = yaml.safe_load(f)
+    except FileNotFoundError:
+        return None
+    except (OSError, yaml.YAMLError) as e:
+        raise PackageFileError(side, e) from e
+    if data is None:
+        return None
+    if not isinstance(data, dict):
+        raise PackageFileError(side, f"it holds a {type(data).__name__}, "
+                                     "not a mapping")
+    return data if data.get("closures") else None
 
 
 def _own_pkg_names(pkg_dir):
@@ -2304,13 +2349,16 @@ def _own_pkg_names(pkg_dir):
     ours only when ``<name>`` is one of these."""
     names = {os.path.basename(os.path.normpath(pkg_dir))}
     mani = os.path.join(pkg_dir, "package.xml")
-    if os.path.exists(mani):
-        try:
-            n = ET.parse(mani).getroot().findtext("name")
-            if n and n.strip():
-                names.add(n.strip())
-        except Exception:
-            pass
+    try:
+        n = ET.parse(mani).getroot().findtext("name")
+    except FileNotFoundError:
+        return names
+    except (OSError, ET.ParseError) as e:
+        # without the manifest's name, refs to our own meshes would be
+        # taken for another package's
+        raise PackageFileError(mani, e) from e
+    if n and n.strip():
+        names.add(n.strip())
     return names
 
 
@@ -2651,16 +2699,7 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
         # the editor's ZIP export calls us directly (no model); pick up the
         # loop-closure data build() persisted beside the package so the ZIP
         # ships the IK relay node + closure config too
-        side = os.path.join(pkg_dir, "loop_closures.yaml")
-        if os.path.isfile(side):
-            try:
-                import yaml
-                with open(side, encoding="utf-8") as f:
-                    loop_closures = yaml.safe_load(f) or None
-                if loop_closures and not loop_closures.get("closures"):
-                    loop_closures = None
-            except Exception:
-                loop_closures = None
+        loop_closures = _read_loop_closures(pkg_dir)
     pkg = ros_pkg_name(robot_name, pkg_name)
     urdf_stem = ros_urdf_stem(pkg, urdf_name)
     robot_tag_name = ros_robot_tag(urdf_stem, robot_tag)
@@ -2797,7 +2836,7 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
             try:
                 progress(stage, done, total, detail)
             except Exception:
-                pass
+                pass    # a broken progress display must not stop the export
 
     def _ckcancel():
         # cooperative cancel: checked between links/meshes (CoACD itself is not

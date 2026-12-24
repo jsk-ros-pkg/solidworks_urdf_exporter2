@@ -1213,7 +1213,12 @@ def _demote_globally_locked(comps, adjacency, edge):
                 left_out = True
         try:
             recs = _dedup_geo(rec.get("mates") or [])
-        except Exception:
+        except (KeyError, TypeError, ValueError) as e:
+            # a malformed mate record: the edge is left out of the check,
+            # and the build report says so
+            _report.note("cad", f"the mates between {a} and {b} cannot be "
+                                f"read ({e!r}); they are left out of the "
+                                "global lock check")
             continue
         axes, flags = [], set()
         for m in recs:

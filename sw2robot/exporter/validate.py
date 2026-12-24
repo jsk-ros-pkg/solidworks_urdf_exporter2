@@ -39,7 +39,7 @@ def _load_glb_verts(path):
     verts = None
     try:
         import trimesh
-    except Exception:
+    except ImportError:         # trimesh is optional: no check without it
         return None
     stem = os.path.splitext(path)[0]
     for cand in (path, stem + ".3dxml.glb", stem + ".glb", path + ".glb"):
@@ -52,6 +52,9 @@ def _load_glb_verts(path):
                     verts.setflags(write=False)
                     break
             except Exception:
+                # trimesh raises many kinds on a bad file: try the next
+                # candidate; with none, the part reads as dropped and the
+                # warning names it
                 pass
     return verts
 
@@ -71,7 +74,7 @@ def _decode(path):
             from .ros_export import shared_mesh_metres
             decoded = shared_mesh_metres(path)
         except Exception:
-            pass
+            pass    # the file is loaded directly below; a failure shows there
     if _same_verts(decoded):
         return decoded, None
     return decoded, _load_glb_verts(path)
@@ -122,7 +125,7 @@ def warn_dropped_geometry(pkg_dir, urdf_path, graph, tol_mm=0.1, min_frac=0.15,
     skip_components = {str(s) for s in (skip_components or ())}
     try:
         from scipy.spatial import cKDTree
-    except Exception:
+    except ImportError:
         return []                       # scipy/trimesh optional -- skip silently
     meshes_dir = os.path.join(pkg_dir, "meshes")
     # The URDF names the same mesh from every link instance that shares it, so
@@ -176,7 +179,7 @@ def warn_dropped_geometry(pkg_dir, urdf_path, graph, tol_mm=0.1, min_frac=0.15,
     # --- assembled scene point cloud, in the URDF root frame ---------------
     try:
         from skrobot.models.urdf import RobotModelFromURDF
-    except Exception:
+    except ImportError:         # optional, as scipy above
         return []
     # strip visuals so skrobot loads even with .3dxml refs, then FK link frames
     tree = ET.parse(urdf_path)

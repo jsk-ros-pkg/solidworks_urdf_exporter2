@@ -324,15 +324,15 @@ def sw_session_status() -> dict:
     this tool never saves)."""
     st = {"running": False, "instances": 0, "attachable": False,
           "active_doc": None, "active_assembly": None, "dirty": None}
+    import subprocess
     try:
-        import subprocess
         out = subprocess.run(
             ["tasklist", "/FI", "IMAGENAME eq SLDWORKS.exe", "/FO", "CSV",
              "/NH"], capture_output=True, text=True, timeout=15).stdout
         st["instances"] = out.count("SLDWORKS.exe")
         st["running"] = st["instances"] > 0
-    except Exception:
-        pass
+    except (OSError, subprocess.SubprocessError):
+        pass        # no tasklist (not Windows) or it hung: "not running"
     if not st["running"]:
         return st
     try:

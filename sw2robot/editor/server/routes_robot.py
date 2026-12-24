@@ -51,6 +51,7 @@ from .mirror import (
 from .package import (
     _VALID_NAME,
     _cad_mode,
+    _load_graph,
     _urdf_names,
 )
 from .urdf_mode import (
@@ -100,15 +101,14 @@ class RobotRoutes:
     # -- build variants (the sub-assembly mode) ---------------------------
     def _variant_inputs(self):
         """``(graph, joints.yaml path, its text)`` of the open CAD package;
-        ValueError when there is none."""
-        from sw2robot.exporter.state import GraphState
-
+        ValueError when there is none, a PackageFileError naming the
+        graph.json that cannot be read."""
         cls = type(self)
         if not cls.pkg_dir:
             raise ValueError("no package open")
         if not _cad_mode(cls.pkg_dir):
             raise ValueError("build variants need the CAD graph.json")
-        graph = GraphState.load(os.path.join(cls.pkg_dir, "graph.json"))
+        graph = _load_graph(cls.pkg_dir)
         name = os.path.splitext(os.path.basename(cls.urdf_rel))[0]
         yml = os.path.join(cls.pkg_dir, name + ".joints.yaml")
         txt = ""

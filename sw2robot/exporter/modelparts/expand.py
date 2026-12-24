@@ -666,8 +666,8 @@ weld_fasteners
         for owner in (a, b):
             try:
                 return world_of[owner] @ np.linalg.inv(local_of[owner])
-            except Exception:
-                continue
+            except (KeyError, np.linalg.LinAlgError):
+                continue    # no usable frame for this owner: try the other
         return T
 
     for e in (() if rigid else sub.edges):

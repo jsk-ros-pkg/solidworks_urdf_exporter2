@@ -68,46 +68,69 @@ function logBuildReport(notes) {
   for (const n of notes) { log(t('build.note', n), 'wrn'); }
 }
 
+let shownCompError = '';  // the /api/components failure last logged ('' = none since)
+
+// GET /api/components, the per-link data the panels show; null when there is
+// none.  Without an open package that is quiet; with one, a failure (a package
+// file that cannot be read, the server's error) goes to the log as an error,
+// once per distinct message (every edit refreshes this data), or the masses,
+// colours and marks would just be missing.  `again` logs it even when it is the
+// one last logged: the user asked for a panel this data fills.
+export async function fetchComponents({ again = false } = {}) {
+  let r;
+  try {
+    const resp = await fetch('/api/components');
+    r = await resp.json();
+    if (!resp.ok && !r?.error) { r = { error: `HTTP ${resp.status}` }; }
+  } catch (e) {
+    r = { error: e.message ?? String(e) };
+  }
+  if (!r.error) { shownCompError = ''; return r; }
+  if (packageState.currentInfo && (again || r.error !== shownCompError)) {
+    shownCompError = r.error;
+    log(t('common.compFail', { e: r.error }), 'err');
+  }
+  return null;
+}
+
 export async function refreshCompMeta() {
   const gen = ++compMetaGen;
-  try {
-    const r = await (await fetch('/api/components')).json();
-    if (gen !== compMetaGen) { return; }   // a later call superseded this one
-    if (!r.error) {
-      packageState.compMeta = r.links ?? {};
-      packageState.linkColors = r.colors ?? {};   // keyed by viewer link name (composed too)
-      applyPersistedColors();     // meta may arrive after geometry-loaded
-      packageState.excludedList = r.excluded ?? [];
-      // mass-only links (final URDF link names == the viewer's link names)
-      packageState.massOnlyLinks = new Set(r.mass_only ?? []);
-      // the built URDF's per-link masses drive the total readout and the heat
-      // view; both repaint here so every edit that rebuilds is reflected
-      packageState.urdfMasses = r.urdf_masses ?? {};
-      packageState.defaultMassLinks = r.default_mass_links ?? [];
-      packageState.urdfMeshBytes = r.urdf_mesh_bytes ?? {};
-      packageState.urdfMeshMissing = r.urdf_mesh_missing ?? [];
-      // `mirror_limbs:` entries, so a link panel knows whether THIS link
-      // already generates the limb on the other side
-      packageState.mirrorLimbs = r.mirror_limbs ?? [];
-      // joints whose joints.yaml mimic is on a ring the build dropped
-      packageState.mimicRings = r.mimic_rings ?? {};
-      packageState.buildReport = r.build_report ?? [];
-      logBuildReport(packageState.buildReport);
-      updateMassChip(r);
-      refreshMassHeat();
-      const chip = document.getElementById('exclchip');
-      chip.style.display = packageState.excludedList.length ? '' : 'none';
-      chip.textContent = t('excl.chip', { n: packageState.excludedList.length });
-      chip.title = packageState.excludedList.join('\n') + '\n' + t('excl.restoreAll');
-      // keep an open mass-editor popup in sync with mass-only / material edits
-      // made from the main panel (both read the same /api/components data)
-      if (document.getElementById('masslist')) { openMassList(); }
-      // the tree rows show frame-only / mass-only / review state from this
-      // data; a load draws them when the meshes arrive, which may be BEFORE
-      // this answer, so redraw them now or they keep the previous state
-      if (viewer.robot) { buildJointRows(viewer.robot); }
-    }
-  } catch { /* no package yet */ }
+  const r = await fetchComponents();
+  if (gen !== compMetaGen) { return; }   // a later call superseded this one
+  if (r) {
+    packageState.compMeta = r.links ?? {};
+    packageState.linkColors = r.colors ?? {};   // keyed by viewer link name (composed too)
+    applyPersistedColors();     // meta may arrive after geometry-loaded
+    packageState.excludedList = r.excluded ?? [];
+    // mass-only links (final URDF link names == the viewer's link names)
+    packageState.massOnlyLinks = new Set(r.mass_only ?? []);
+    // the built URDF's per-link masses drive the total readout and the heat
+    // view; both repaint here so every edit that rebuilds is reflected
+    packageState.urdfMasses = r.urdf_masses ?? {};
+    packageState.defaultMassLinks = r.default_mass_links ?? [];
+    packageState.urdfMeshBytes = r.urdf_mesh_bytes ?? {};
+    packageState.urdfMeshMissing = r.urdf_mesh_missing ?? [];
+    // `mirror_limbs:` entries, so a link panel knows whether THIS link
+    // already generates the limb on the other side
+    packageState.mirrorLimbs = r.mirror_limbs ?? [];
+    // joints whose joints.yaml mimic is on a ring the build dropped
+    packageState.mimicRings = r.mimic_rings ?? {};
+    packageState.buildReport = r.build_report ?? [];
+    logBuildReport(packageState.buildReport);
+    updateMassChip(r);
+    refreshMassHeat();
+    const chip = document.getElementById('exclchip');
+    chip.style.display = packageState.excludedList.length ? '' : 'none';
+    chip.textContent = t('excl.chip', { n: packageState.excludedList.length });
+    chip.title = packageState.excludedList.join('\n') + '\n' + t('excl.restoreAll');
+    // keep an open mass-editor popup in sync with mass-only / material edits
+    // made from the main panel (both read the same /api/components data)
+    if (document.getElementById('masslist')) { openMassList(); }
+    // the tree rows show frame-only / mass-only / review state from this
+    // data; a load draws them when the meshes arrive, which may be BEFORE
+    // this answer, so redraw them now or they keep the previous state
+    if (viewer.robot) { buildJointRows(viewer.robot); }
+  }
 }
 
 // ---- centre loading bar --------------------------------------------------

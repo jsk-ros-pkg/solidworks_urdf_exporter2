@@ -588,8 +588,9 @@ def apply_mirror_mass_inheritance(app, comps, subassemblies=None):
         for md in list(safe_call(app, "GetDocuments") or []):
             session.add((safe_prop(as_iface(md, "IModelDoc2"),
                                    "GetPathName") or "").lower())
-    except Exception:
-        pass
+    except Exception as e:      # a COM error of any kind
+        print(f"      WARN: cannot list the open SolidWorks documents ({e!r}); "
+              "a document this pass opens may close one the session held")
 
     docs = {}
     opened = []
@@ -742,7 +743,7 @@ def apply_mirror_mass_inheritance(app, comps, subassemblies=None):
             try:
                 app.CloseDoc(safe_prop(as_iface(md, "IModelDoc2"), "GetTitle"))
             except Exception:
-                pass
+                pass    # cleanup: a document left open harms nothing here
     return reports
 
 

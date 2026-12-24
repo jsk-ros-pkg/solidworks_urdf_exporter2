@@ -225,7 +225,7 @@ def _current_bound_port():
     try:
         from . import webserver
         return getattr(webserver, "BOUND_PORT", None)
-    except Exception:
+    except ImportError:         # the web server is not importable here
         return None
 
 
