@@ -206,7 +206,9 @@ _SET_TYPE_JS = r"""
 
 
 # three type changes 5 ms apart, without waiting for their saves; the types
-# of the changed joints are recorded on every frame until the queue is saved.
+# of the changed joints are recorded right after each change, then every 5 ms
+# until the queue is saved (a timer, not the page's frames: a machine that
+# draws rarely would record almost nothing), and once more at the end.
 # `refuse`: the child the middle change names, so the server matches none
 _RAPID_JS = r"""
 (async () => {
@@ -218,12 +220,9 @@ _RAPID_JS = r"""
     .find(j => j.children.some(c => c.isURDFLink && c.name === child));
   const names = steps.map(([child]) => jointOf(child).name);
   const seen = [];
-  let on = true;
-  const look = () => {
-    seen.push(names.map(n => viewer.robot?.joints[n]?.jointType ?? null));
-    if (on) { requestAnimationFrame(look); }
-  };
+  const look = () => seen.push(names.map(n => viewer.robot?.joints[n]?.jointType ?? null));
   look();
+  const timer = setInterval(look, 5);
   for (const [i, [child, type]] of steps.entries()) {
     const j = jointOf(child);
     const link = tag => [...j.urdfNode.children].find(e => e.tagName === tag)
@@ -231,6 +230,7 @@ _RAPID_JS = r"""
     jt.applyTypeChanges([{ name: j.name, parent: link('parent'),
                            child: i === 1 && refuse ? refuse : link('child'),
                            type }]);
+    look();
     await new Promise(r => setTimeout(r, 5));
   }
   let chain;
@@ -241,7 +241,8 @@ _RAPID_JS = r"""
     await new Promise(r => setTimeout(r, 100));
   }
   await new Promise(r => setTimeout(r, 300));
-  on = false;
+  clearInterval(timer);
+  look();
   return { names, seen };
 })()
 """

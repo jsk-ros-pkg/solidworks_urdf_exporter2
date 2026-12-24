@@ -206,7 +206,9 @@ console.log(`      ${kept} plain change(s) came without a reload`);
 // must not put that change back on the page.  `refuse`: the server answers
 // the middle save with an error.  `massOnly`: the middle change is a
 // mass-only toggle, saved on the reload path.  Returns the joint names, the
-// types meant and the types shown on every frame until the page settled.
+// types meant and the types shown until the page settled: right after each
+// change, then every 5 ms (a timer, not the page's frames: a machine that
+// draws rarely would record almost nothing), and once more at the end.
 const rapid = (names, types, { refuse = false, massOnly = false } = {}) =>
   page.evaluate(async (names, types, refuse, massOnly) => {
     const v = window.viewer, jt = window.__jt;
@@ -222,24 +224,22 @@ const rapid = (names, types, { refuse = false, massOnly = false } = {}) =>
       };
     }
     const seen = [];
-    let on = true;
-    const look = () => {
-      seen.push(names.map(n => v.robot?.joints[n]?.jointType ?? null));
-      if (on) { requestAnimationFrame(look); }
-    };
+    const look = () => seen.push(names.map(n => v.robot?.joints[n]?.jointType ?? null));
     look();
+    const timer = setInterval(look, 5);
     for (const [i, name] of names.entries()) {
       const j = v.robot.joints[name];
       const link = tag => [...j.urdfNode.children].find(e => e.tagName === tag)
         ?.getAttribute('link');
       const type = massOnly && i === 1 ? 'mass_only' : types[i];
       jt.applyTypeChanges([{ name, parent: link('parent'), child: link('child'), type }]);
+      look();
       await new Promise(r => setTimeout(r, 5));
     }
     let chain;
     do { chain = jt.typePersistChain; await chain; } while (chain !== jt.typePersistChain);
     window.fetch = realFetch;
-    window.__stopLook = () => { on = false; return seen; };
+    window.__stopLook = () => { clearInterval(timer); look(); return seen; };
   }, names, types, refuse, massOnly);
 const stopLook = () => page.evaluate(() => window.__stopLook());
 
