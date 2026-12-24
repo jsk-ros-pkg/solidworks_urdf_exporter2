@@ -45,6 +45,17 @@ def _limit_in_joint(joint, lower, upper, continuous):
             and _urdf_num_eq(lim.get("upper"), _saved_limit(upper)))
 
 
+def _range_type(jtype, sweep):
+    """The type a joint of type ``jtype`` is saved as when it gets a range.
+
+    A range found by the auto-limits sweep (``sweep``) turns a continuous
+    joint revolute, as the sweep turns a revolute joint that hits nothing
+    continuous; a range typed by hand keeps the type (and is refused on a
+    joint that has no range).  CAD mode and URDF mode both ask this.
+    """
+    return "revolute" if sweep and jtype == "continuous" else jtype
+
+
 def _requested_limit(lm, joint):
     """The ``(lower, upper)`` a range edit ``lm`` asks for.
 

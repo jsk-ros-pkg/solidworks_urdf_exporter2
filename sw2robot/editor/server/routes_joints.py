@@ -43,6 +43,7 @@ from .joint_values import (
     _limit_in_joint,
     _mimic_in_joint,
     _physics_in_joint,
+    _range_type,
     _requested_limit,
 )
 from .package import (
@@ -172,10 +173,13 @@ class JointRoutes:
         n = int(self.headers.get("Content-Length", 0))
         body = json.loads(self.rfile.read(n) or b"{}")
         limits = body.get("limits") or []
+        # the auto-limits sweep marks its request: a continuous joint it
+        # found a range for is saved revolute (_range_type)
+        sweep = bool(body.get("sweep"))
         if not cls.pkg_dir:
             return self._send_json({"error": "no package open"}, 400)
         if not _cad_mode(cls.pkg_dir):
-            return self._um_reply(_um_set_limits, limits)
+            return self._um_reply(_um_set_limits, limits, sweep)
         name = os.path.splitext(os.path.basename(cls.urdf_rel))[0]
         yml = os.path.join(cls.pkg_dir, name + ".joints.yaml")
         if not os.path.exists(yml):
@@ -197,9 +201,16 @@ class JointRoutes:
                 for lm in limits]
         except ValueError as e:
             return self._send_json({"error": str(e)}, 400)
+        new_type = {}
+        for c, _lo, _hi, cont in parsed_limits:
+            have = (served[c].get("type")
+                    if served.get(c) is not None else None)
+            if not cont and _range_type(have, sweep) != have:
+                new_type[c] = _range_type(have, sweep)
         refusal = _joint_type_refusal(
             cls.pkg_dir, cls.urdf_rel,
-            [c for c, _lo, _hi, cont in parsed_limits if not cont],
+            [c for c, _lo, _hi, cont in parsed_limits
+             if not cont and c not in new_type],
             ("revolute", "prismatic"), "a range")
         if refusal is not None:
             return self._send_json({"error": refusal}, 409)
@@ -207,7 +218,7 @@ class JointRoutes:
         live = _live_rows(cls.pkg_dir, txt)
         for child, lo, hi, cont in parsed_limits:
             ky = _set_joint_limit(doc, linv.get(child, child),
-                                  lo, hi, cont, live)
+                                  lo, hi, cont, live, new_type.get(child))
             changed_yaml = changed_yaml or bool(ky)
             if not ky:
                 no_row.append(child)
