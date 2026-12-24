@@ -418,6 +418,7 @@ class Robot:
         self.keyed = set()       # links the build stamped with a key
         self.stamps = {}         # link -> its stamp fields (link_stamps)
         self.table = {}          # the served URDF's link table
+        self.frames = {}         # CAD frame link -> its cad_frame (table)
         self.pkg_dir = None      # the package (Robot.served)
         self._full_names = None  # instance_names of its graph, read once
         self.text = None         # the joints.yaml text of this robot
@@ -462,6 +463,9 @@ class Robot:
         robot.table = {"links": {
             n: e for n, e in (table.get("links") or {}).items()
             if n in robot.links}, "excluded": table.get("excluded") or {}}
+        robot.frames = {n: tuple(f) for n, f in
+                        (table.get("frames") or {}).items()
+                        if n in robot.links and n in robot.by_child}
         # mirrored_from names the source by its key; the robot by URDF name
         by_key = {k: n for n, k in stamped.items()}
         robot.mirror_of = {
@@ -559,6 +563,29 @@ class Robot:
                 and n not in self.mirror_of and len(lk) == 0
                 and n in self.by_child
                 and self.by_child[n].get("type") == "fixed"}
+
+    def frames_on(self, links):
+        """The frame links the build adds for CAD coordinate systems
+        (:attr:`frames`) on one of ``links``, with their joints."""
+        out = set()
+        for n in self.frames:
+            j = self.by_child[n]
+            if j.find("parent") is not None \
+                    and j.find("parent").get("link") in links:
+                out |= {("link", n), ("joint", j.get("name"))}
+        return out
+
+    def frame_places(self):
+        """``{cad_frame: (frame link, parent link, origin shape)}`` of the
+        frames the build made once each."""
+        seen = {}
+        for n, f in self.frames.items():
+            j = self.by_child[n]
+            p, o = j.find("parent"), j.find("origin")
+            seen.setdefault(f, []).append((
+                n, None if p is None else p.get("link"),
+                None if o is None else _shape(o)))
+        return {f: v[0] for f, v in seen.items() if len(v) == 1}
 
     def joint_type(self, child):
         """The type of the joint ``child`` hangs on, as the editor shows it:
@@ -878,6 +905,33 @@ def _with_mirrors(before, after, keys):
     return out
 
 
+def _with_frames(before, after, keys):
+    """``keys`` and the frame links (and their joints) the build adds for
+    CAD coordinate systems on the links in ``keys`` (:meth:`Robot.frames_on`):
+    they come and go, and move, with the link they sit on."""
+    links = {k[1] for k in keys if k[0] == "link" and len(k) == 2}
+    return set(keys) | before.frames_on(links) | after.frames_on(links)
+
+
+def _renamed_frames(before, after):
+    """The keys of the CAD frames only renamed between ``before`` and
+    ``after``: the same coordinate system (its ``cad_frame``), on the same
+    parent link at the same place, under another name -- the build puts the
+    link's name in front of a frame name only while several frames have it,
+    so an edit that changes how many do renames the others."""
+    b, a = before.frame_places(), after.frame_places()
+    out = set()
+    for f, (name, parent, origin) in b.items():
+        if f not in a:
+            continue
+        name2, parent2, origin2 = a[f]
+        if name2 != name and parent2 == parent and _same(origin, origin2):
+            out |= {("link", name), ("link", name2),
+                    ("joint", before.by_child[name].get("name")),
+                    ("joint", after.by_child[name2].get("name"))}
+    return out
+
+
 def _mimic_followers(before, after, owned):
     """The joints whose ``<mimic>`` follows one of the ``owned`` joints
     (robot keys)."""
@@ -959,7 +1013,9 @@ def _everything(b, a):
 #: What else than its items' own keys (their :class:`Want` ``owns``) each
 #: kind of edit may change, as ``kind -> may(before, after, owned) -> set of
 #: keys``.  Every kind may also change the copies ``mirror_limbs:`` makes of
-#: what it owns (:func:`_with_mirrors`).  The kinds that do not rebuild are
+#: what it owns (:func:`_with_mirrors`), the CAD frame links on the links it
+#: owns (:func:`_with_frames`), and the name of a CAD frame that stays where
+#: it was (:func:`_renamed_frames`).  The kinds that do not rebuild are
 #: in :data:`UNBUILT_SECTIONS` instead.
 EDIT_KINDS = {
     # a joint's type, range, physics or mimic: that joint, a follower's
@@ -1174,8 +1230,9 @@ def edit_package(pkg_dir, yml, new_text, label, urdf_rel=None, *, kind,
     stray = []
     if comparable:
         changed = before.changed(after)
-        allowed = _with_mirrors(before, after,
-                                owned | may(before, after, owned))
+        allowed = _with_frames(before, after, _with_mirrors(
+            before, after, owned | may(before, after, owned))) \
+            | _renamed_frames(before, after)
         stray = sorted(changed - allowed, key=str)
     why = None
     if stray:

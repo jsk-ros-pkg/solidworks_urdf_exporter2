@@ -29,12 +29,15 @@ The table (a dict, stored as JSON)::
                                                        # (sense_reversed)
      "excluded": {graph instance path: link key},  # the components
                                           # ``exclude:`` took out
+     "frames": {frame link name: [owner instance path, frame name]},
+                                          # the CAD coordinate systems'
+                                          # frame links (Port.cad_frame)
      "config": digest of the joint config text the build read,
      "urdf": digest of the URDF text it was written with}
 
 A table whose ``"urdf"`` is not the digest of the URDF beside it (the URDF
-was written again without it, or put back from elsewhere), or that cannot be
-read, is not trusted: :func:`package_table` rebuilds it as for a package
+was written again without it, or put back from elsewhere), that cannot be
+read, or that has no ``"frames"`` (an older build's), is not trusted: :func:`package_table` rebuilds it as for a package
 without one.
 """
 import contextlib
@@ -102,9 +105,18 @@ def link_table(model, urdf_text):
     joints = {j.name: {"child": j.child, "row": j.row,
                        "reversed": bool(j.sense_reversed)}
               for j in model.joints}
+    from .modelparts.records import safe_name
+
+    # the frame links of CAD coordinate systems (coordinate_system_ports,
+    # and their mirrored copies): one frame keeps its ``cad_frame`` whatever
+    # name the build gives it (a name used by several frames gets the link's
+    # name in front)
+    frames = {safe_name(p.name): [str(x) for x in p.cad_frame]
+              for p in model.ports if getattr(p, "cad_frame", ())}
     return {"links": links, "joints": joints,
             "excluded": {str(n): str(k) for n, k in zip(
-                model.excluded, model.excluded_keys)}}
+                model.excluded, model.excluded_keys)},
+            "frames": frames}
 
 
 def excluded_parts(table, name, full_names):
@@ -319,7 +331,9 @@ def _written_table(urdf_path):
     except (OSError, ValueError):
         return None
     if not isinstance(table, dict) or table.get("urdf") != urdf_digest(
-            urdf_text):
+            urdf_text) or "frames" not in table:
+        # not this URDF's, or written by a build that did not record its
+        # frame links yet
         return None
     return table
 
