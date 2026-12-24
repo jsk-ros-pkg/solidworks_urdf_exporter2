@@ -35,6 +35,7 @@ from .swcom import (
     safe_call,
     safe_prop,
 )
+from .write_failure import raise_if_not_written, raise_if_save_refused
 
 _SAVE_OPTS = SW_SAVEAS_SILENT | SW_SAVEAS_COPY  # 3
 # Windows MAX_PATH.  SolidWorks enforces it too: SaveAs to a longer path returns
@@ -510,6 +511,10 @@ def _save_3dxml(model_doc, out_path):
     def write(tmp):
         res = ext.SaveAs(tmp, 0, _SAVE_OPTS, None, 0, 0)
         ok = bool(res[0]) if isinstance(res, (tuple, list)) else bool(res)
+        if not (ok and os.path.exists(tmp)):
+            # no file: a part without geometry, or a refused write that
+            # SaveAs reported only by its result
+            raise_if_save_refused(out_path, "mesh export")
         if not (ok and os.path.exists(tmp)
                 and os.path.getsize(tmp) >= _MIN_MESH_BYTES):
             # say WHY: a res=True but tiny file is the empty-envelope failure
@@ -786,7 +791,7 @@ def export_meshes(app, doc, comps, meshes_dir, progress=None, by_path=None):
                 _show_config(md, cfg)
                 ok = _save_3dxml(md, out)
             except Exception as e:
-                raise_if_dead(e, "mesh export", path)
+                export_failed(e, "mesh export", path, out)
                 print(f"  {comp.name}: in-session export failed ({e!r}); "
                       f"opening file")
         if not ok:
@@ -838,7 +843,7 @@ def export_part_mesh(md, comp, meshes_dir):
     try:
         ok = _save_3dxml(md, out)
     except Exception as e:
-        raise_if_dead(e, "mesh export", comp.part_path)
+        export_failed(e, "mesh export", comp.part_path, out)
         print(f"  part mesh in-session export failed ({e!r})")
     if ok:
         comp.mesh_file = posixpath.join("meshes", os.path.basename(out))
@@ -1004,6 +1009,7 @@ def _compose_from_parts(app, md, path, out_glb, meshes_dir=None, by_path=None):
         except _Rejected:
             pass
         except Exception as e:
+            export_failed(e, "composing a part mesh", cpath, dst)
             print(f"    compose: could not persist part mesh "
                   f"{os.path.basename(cpath)}: {e!r}")
 
@@ -1052,8 +1058,8 @@ def _compose_from_parts(app, md, path, out_glb, meshes_dir=None, by_path=None):
                     # instance's referenced one (length variants differ)
                     _show_config(cmd, ccfg)
                     ok = _save_3dxml(cmd, f)
-                except Exception:
-                    pass
+                except Exception as e:
+                    export_failed(e, "composing a sub-assembly mesh", cpath, f)
             if not ok:
                 ok = _export_by_opening(app, cpath, f, config=ccfg)
             if not ok:
@@ -1098,6 +1104,9 @@ def _compose_from_parts(app, md, path, out_glb, meshes_dir=None, by_path=None):
             lambda tmp: merged.export(tmp, file_type="glb"), 500))
     except _Rejected:
         return False
+    except OSError as e:
+        export_failed(e, "composing a sub-assembly mesh", path, out_glb)
+        raise
     return True
 
 
@@ -1132,6 +1141,15 @@ def _show_config(md, config):
         raise_if_dead(e, f"switching to configuration {config!r}",
                       safe_prop(md, "GetPathName"))
         print(f"    could not switch to configuration {config!r}: {e!r}")
+
+
+def export_failed(exc, step, source, out):
+    """What a failed mesh export means, for every place that catches one:
+    a SolidWorks that died (:func:`raise_if_dead`) or a file that could not
+    be written (:func:`raise_if_not_written`) stops the run; anything else
+    returns, and the caller goes on without that mesh (no geometry)."""
+    raise_if_dead(exc, step, source)
+    raise_if_not_written(exc, step, out)
 
 
 def _export_by_opening(app, path, out, config=None):
@@ -1171,7 +1189,7 @@ def _export_by_opening(app, path, out, config=None):
             _crash_suspects.update(_recent_opens)
             print(f"  SolidWorks DIED exporting "
                   f"{os.path.basename(path)}; blacklisted for the retry")
-            raise_if_dead(e, "mesh export", path)
+        export_failed(e, "mesh export", path, out)
         print(f"  export raised for {os.path.basename(path)}: {e!r}")
         return False
     finally:

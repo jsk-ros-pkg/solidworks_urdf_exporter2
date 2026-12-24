@@ -17,7 +17,6 @@ data, never path components: a name may hold characters no file name can.
 """
 import json
 import shutil
-import tempfile
 import time
 from contextlib import contextmanager
 from pathlib import Path
@@ -25,6 +24,7 @@ from pathlib import Path
 import yaml
 
 from sw2robot._cached_file import replace_bytes
+from sw2robot.exporter.write_failure import temporary_folder
 
 INDEX = "configurations.yaml"
 STORE = ".sw2robot-configurations"
@@ -114,7 +114,7 @@ def snapshot_dir(pkg, index, name):
 def publication(pkg, source):
     """Restore the package files ``source`` would overwrite if any step of
     publishing it fails."""
-    with tempfile.TemporaryDirectory(dir=pkg) as tmp:
+    with temporary_folder(pkg, prefix=".sw2robot_") as tmp:
         backup = Path(tmp)
         touched = []
         for path in source.rglob("*"):
@@ -211,7 +211,7 @@ def capture(pkg, names, selected, extract_one, say):
         raise ValueError(f"unknown SolidWorks configuration {selected!r}; "
                          f"the assembly has {names}")
     paths = {name: f"{STORE}/{i}" for i, name in enumerate(names)}
-    with tempfile.TemporaryDirectory(dir=pkg) as tmp:
+    with temporary_folder(pkg, prefix=".sw2robot_") as tmp:
         stage = Path(tmp)
         remaining = list(names)
         active = None

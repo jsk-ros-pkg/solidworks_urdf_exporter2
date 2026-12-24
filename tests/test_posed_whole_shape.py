@@ -239,6 +239,32 @@ def test_a_part_mesh_that_cannot_be_read_is_reported(tmp_path):
     assert "'fore-1'" in note.message and "cannot be read" in note.message
 
 
+def test_a_shape_that_cannot_be_written_stops_the_build(tmp_path,
+                                                       monkeypatch):
+    """A refused write is not a shape that cannot be made: no package may
+    be written that lacks it (see write_failure)."""
+    from sw2robot.exporter import posed_mesh
+    from sw2robot.exporter.write_failure import OutputNotWritten
+
+    def refused(tmp, _data):
+        raise PermissionError(13, "Access is denied", tmp)
+
+    monkeypatch.setattr(posed_mesh, "write_bytes", refused)
+    graph, meshes = _package(tmp_path)
+    with pytest.raises(OutputNotWritten) as e:
+        _build(graph, meshes)
+    assert "Access is denied" in str(e.value)
+
+
+def test_a_part_mesh_that_is_missing_is_reported(tmp_path):
+    """A part mesh that cannot be opened is read, not written: a note."""
+    graph, meshes = _package(tmp_path, mesh_file="meshes/fore.stl")
+    comps, notes = _build(graph, meshes)
+    assert comps["arm-1"].mesh_file == "meshes/arm.stl"
+    note, = [n for n in notes if "drawn as its own document" in n.message]
+    assert "cannot be read" in note.message
+
+
 def test_an_opposite_hand_configuration_keeps_the_files_mesh(tmp_path):
     """Its file's mesh is exported in that configuration; the graph's parts
     are those of the configuration it mirrors and only look posed apart."""
