@@ -8,6 +8,7 @@ import numpy as np
 
 from .. import report as _report
 from ..joint_types import is_single_dof
+from ..jointcfg import ConfigError
 from ..jointref import JointIdentity
 from ..mate_relation import (
     _COUPLING_MATES,
@@ -145,6 +146,18 @@ def _bind_expanded(comps, members, others, adjacency, movable, ref,
                 f"'{anchor.name}', which holds the sub-assembly's frame -- "
                 "name the part in joints.yaml to choose another")
             return anchor.name, None
+        held = _rigid_whole(comps, members, adjacency)
+        if held is not None:
+            _report.note(
+                "inferred",
+                f"joint config '{ref}' names an expanded sub-assembly with "
+                f"no part mated to '{other_ref}' and none holding its frame; "
+                f"fixing it at '{held}': the mates inside hold all its "
+                f"{len(members)} parts rigid to one another, so fixing any "
+                "of them fixes the whole sub-assembly where it stands, as "
+                "the build that kept it whole did -- name the part in "
+                "joints.yaml to choose another")
+            return held, None
     if not hits and movable:
         locks = [(m, o) for m in mated for o in others
                  if _cad_lock(adjacency.get(frozenset((m, o))) or {})]
@@ -176,6 +189,39 @@ def _bind_expanded(comps, members, others, adjacency, movable, ref,
               f"({', '.join(hits)}); using '{hits[0]}' -- name the part "
               "in joints.yaml to choose another")
     return hits[0], None
+
+
+def _rigid_whole(comps, members, adjacency):
+    """The member of an expanded sub-assembly that stands for all of it,
+    when its own mates hold every member rigid to the others; else None.
+
+    Each mate edge between two members counts as the build infers it
+    (:attr:`~.mate_relation.MateRelation.jtype`): only ``fixed`` joins.
+    When the members are one rigid body, fixing any one of them places
+    every part as the kept-whole link did; the part chosen is the first
+    that is no standard hardware, by name (the order of
+    :meth:`~.name_index.NameIndex.expanded_anchor`).  When they are not
+    (a part moves inside, or nothing ties two of them), which part holds
+    the sub-assembly changes the robot, and nothing here can tell.
+    """
+    group = {m: m for m in members}
+
+    def root(m):
+        while group[m] != m:
+            group[m] = group[group[m]]
+            m = group[m]
+        return m
+
+    for key, rec in adjacency.items():
+        if len(key) != 2 or not all(m in group for m in key):
+            continue
+        a, b = tuple(key)
+        if root(a) != root(b) and mate_relation(rec).jtype == "fixed":
+            group[root(a)] = root(b)
+    if len({root(m) for m in members}) != 1:
+        return None
+    by_name = {c.name: c for c in comps}
+    return min(members, key=lambda m: (bool(by_name[m].is_fastener), m))
 
 
 def _num(v):
@@ -231,7 +277,7 @@ def physics_from_cfg(j):
 
 
 def resolve_directed(comps, joints_cfg, adjacency=None, row_index=None,
-                     cad_names=None):
+                     cad_names=None, problems=None):
     """Config 'joints' -> ordered list of directed edges.
 
     Each entry uses ``parent``/``child`` (preferred, defines the kinematic
@@ -258,75 +304,101 @@ def resolve_directed(comps, joints_cfg, adjacency=None, row_index=None,
     as the links they resolve to, in the row's direction.  An end naming
     an expanded sub-assembly counts as the link that sub-assembly has when
     it is kept whole (:func:`~.name_index.instance_link`), not as the part it binds
-    to: the joint has one id whether the build expands it or not."""
+    to: the joint has one id whether the build expands it or not.
+
+    ``problems`` (a list) takes the ``ConfigError`` of each row that cannot
+    be resolved, and the row is left out; without it the first one is
+    raised.  A caller that reports every problem of the settings at once
+    (:func:`~sw2robot.exporter.pipeline.variant_output` for the editor)
+    passes it; a build stops on the first."""
     out = []
     index = NameIndex(comps,
                       legacy_link_aliases(comps) if joints_cfg else {})
     by_name = {c.name: c for c in comps}
     for j in joints_cfg or []:
-        if "parent" in j and "child" in j:
-            pa, ca = j["parent"], j["child"]
-        elif j.get("between") and len(j["between"]) == 2:
-            pa, ca = j["between"][0], j["between"][1]
-        else:
+        try:
+            edge = _resolve_row(j, comps, index, by_name, adjacency,
+                                row_index, cad_names)
+        except ConfigError as e:
+            if problems is None:
+                raise
+            problems.append(e)
             continue
-        np_ = index.match_part(pa) or index.collapsed_anchor(pa)
-        nc = index.match_part(ca) or index.collapsed_anchor(ca)
-        # an end bound to a part of an expanded sub-assembly keeps the link
-        # name the sub-assembly has kept whole, so the joint keeps its id
-        p_link = c_link = None
-        p_axis = c_axis = None
-        if adjacency is not None:
-            # a row that states its own axis needs only a mate, not one
-            # with an axis
-            movable = (is_single_dof(j.get("type", "fixed"))
-                       and j.get("axis_dir") is None)
-            p_cands, p_exp = index.row_end(pa)
-            c_cands, c_exp = index.row_end(ca)
-            if p_exp:
-                bound, p_axis = _bind_expanded(comps, p_cands, c_cands,
-                                               adjacency, movable, pa, ca)
-                np_ = bound or np_
-                p_link = instance_link(by_name.get(bound), pa)
-                if p_axis is None:
-                    # a joint found only from all the parts' mates binds
-                    # the other end against all of them too
-                    p_cands = [np_] if np_ else p_cands
-            if c_exp:
-                bound, c_axis = _bind_expanded(comps, c_cands, p_cands,
-                                               adjacency, movable, ca, pa)
-                nc = bound or nc
-                c_link = instance_link(by_name.get(bound), ca)
-        if np_ and nc and np_ == nc:
-            continue
-        if not (np_ and nc):
-            unknown = [r for r, n in ((pa, np_), (ca, nc))
-                       if not n and cad_names is not None
-                       and not names_cad_part(r, cad_names)]
-            if unknown:
-                raise _config_error(
-                    f"joint config row '{pa}->{ca}' names "
-                    + " and ".join(repr(r) for r in unknown)
-                    + ", which is no part of the assembly -- fix or remove "
-                    "the row")
-            print(f"      joint config row '{pa}->{ca}': a part it names is "
-                  "not in this model; skipped")
-            continue
-        out.append({"name": j.get("name"),
-                    "id": JointIdentity(p_link or by_name[np_].link_name,
-                                        c_link or by_name[nc].link_name,
-                                        j.get("name") or None),
-                    "row": (row_index or {}).get(id(j)),
-                    "parent": np_, "child": nc,
-                    "type": j.get("type", "fixed"),
-                    "lower": j.get("lower"), "upper": j.get("upper"),
-                    "axis_point": j.get("axis_point"),
-                    "axis_dir": j.get("axis_dir"),
-                    "bound_axis": p_axis if p_axis is not None else c_axis,
-                    "flip_axis": bool(j.get("flip_axis")),
-                    "mimic": j.get("mimic"),
-                    **physics_from_cfg(j)})
+        if edge is not None:
+            out.append(edge)
     return out
+
+
+def _resolve_row(j, comps, index, by_name, adjacency, row_index, cad_names):
+    """One ``joints:`` row of :func:`resolve_directed` as a directed edge,
+    or None when the row makes no joint (skipped, or both ends one part).
+
+    Raises
+    ------
+    ConfigError
+        The row cannot be resolved as written."""
+    if "parent" in j and "child" in j:
+        pa, ca = j["parent"], j["child"]
+    elif j.get("between") and len(j["between"]) == 2:
+        pa, ca = j["between"][0], j["between"][1]
+    else:
+        return None
+    np_ = index.match_part(pa) or index.collapsed_anchor(pa)
+    nc = index.match_part(ca) or index.collapsed_anchor(ca)
+    # an end bound to a part of an expanded sub-assembly keeps the link
+    # name the sub-assembly has kept whole, so the joint keeps its id
+    p_link = c_link = None
+    p_axis = c_axis = None
+    if adjacency is not None:
+        # a row that states its own axis needs only a mate, not one
+        # with an axis
+        movable = (is_single_dof(j.get("type", "fixed"))
+                   and j.get("axis_dir") is None)
+        p_cands, p_exp = index.row_end(pa)
+        c_cands, c_exp = index.row_end(ca)
+        if p_exp:
+            bound, p_axis = _bind_expanded(comps, p_cands, c_cands,
+                                           adjacency, movable, pa, ca)
+            np_ = bound or np_
+            p_link = instance_link(by_name.get(bound), pa)
+            if p_axis is None:
+                # a joint found only from all the parts' mates binds
+                # the other end against all of them too
+                p_cands = [np_] if np_ else p_cands
+        if c_exp:
+            bound, c_axis = _bind_expanded(comps, c_cands, p_cands,
+                                           adjacency, movable, ca, pa)
+            nc = bound or nc
+            c_link = instance_link(by_name.get(bound), ca)
+    if np_ and nc and np_ == nc:
+        return None
+    if not (np_ and nc):
+        unknown = [r for r, n in ((pa, np_), (ca, nc))
+                   if not n and cad_names is not None
+                   and not names_cad_part(r, cad_names)]
+        if unknown:
+            raise _config_error(
+                f"joint config row '{pa}->{ca}' names "
+                + " and ".join(repr(r) for r in unknown)
+                + ", which is no part of the assembly -- fix or remove "
+                "the row")
+        print(f"      joint config row '{pa}->{ca}': a part it names is "
+              "not in this model; skipped")
+        return None
+    return {"name": j.get("name"),
+            "id": JointIdentity(p_link or by_name[np_].link_name,
+                                c_link or by_name[nc].link_name,
+                                j.get("name") or None),
+            "row": (row_index or {}).get(id(j)),
+            "parent": np_, "child": nc,
+            "type": j.get("type", "fixed"),
+            "lower": j.get("lower"), "upper": j.get("upper"),
+            "axis_point": j.get("axis_point"),
+            "axis_dir": j.get("axis_dir"),
+            "bound_axis": p_axis if p_axis is not None else c_axis,
+            "flip_axis": bool(j.get("flip_axis")),
+            "mimic": j.get("mimic"),
+            **physics_from_cfg(j)}
 
 
 def resolve_ports(comps, ports_cfg, index=None, deferred=None,

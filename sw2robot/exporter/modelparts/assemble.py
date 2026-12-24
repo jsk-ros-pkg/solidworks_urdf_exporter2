@@ -472,7 +472,10 @@ def _check_cad_settings_recorded(graph, config):
 
 def build_model(graph, robot_name=None, base_hint=None, config=None,
                 exclude=None, meshes_dir=None, variant_modes=None,
-                plane_config=None, variant_source=False):
+                plane_config=None, variant_source=False, problems=None):
+    # `problems`: a list that takes the ConfigError of each joints: row
+    # that cannot be resolved, the row left out (resolve_directed); the
+    # first one is raised without it
     # `variant_modes`: a build variant's ``(modes, default)`` when this is
     # the model the variant is collapsed from; its sub-assemblies follow
     # RepresentationPolicy.for_variant_source in place of `expand:` /
@@ -806,7 +809,8 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
         if sw2cfg is None:
             directed = resolve_directed(comps, user_rows, adjacency,
                                         row_index=row_index,
-                                        cad_names=cad_names)
+                                        cad_names=cad_names,
+                                        problems=problems)
         root_rpy = config.get("root_rpy")
         if "root_link_name" in config:
             # falsy -> keep the component's own link name (no rename)
@@ -819,7 +823,7 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
         # or a user `expand:`): its joints move to the parts that carry them
         sw2_raw = _sw2urdf_directed_joints(sw2cfg)
         sw2_directed, sw2_bound = _sw2urdf_rebind_expanded(
-            comps, sw2_raw, adjacency)
+            comps, sw2_raw, adjacency, sw2cfg, user_rows, problems)
         # a joints.yaml row restating a SW2URDF joint (the generated template
         # names its links) takes the parts that joint was bound to; resolved
         # on its own it could land on another part of an expanded link
@@ -852,7 +856,7 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
         if config:
             directed = claimed + resolve_directed(
                 comps, user_rows, adjacency, row_index=row_index,
-                cad_names=cad_names)
+                cad_names=cad_names, problems=problems)
         # component-less config links become ports (empty dummy links); their
         # pose is the authored frame expressed in the parent link's anchor
         for fl in sw2cfg.get("frame_links") or []:

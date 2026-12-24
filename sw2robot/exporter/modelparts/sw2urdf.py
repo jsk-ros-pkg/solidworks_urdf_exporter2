@@ -279,7 +279,8 @@ def _sw2urdf_directed_joints(swcfg):
     return out
 
 
-def _sw2urdf_rebind_expanded(comps, directed, adjacency):
+def _sw2urdf_rebind_expanded(comps, directed, adjacency, sw2cfg=None,
+                             rows=(), problems=None):
     """Move SW2URDF joints off components this build expanded.
 
     A SW2URDF link names a top-level component.  When that component is a
@@ -296,6 +297,17 @@ def _sw2urdf_rebind_expanded(comps, directed, adjacency):
         ``_sw2urdf_directed_joints`` entries.
     adjacency : dict
         ``frozenset((a, b)) -> mate edge record``.
+    sw2cfg : dict, optional
+        The SW2URDF mapping, to find the joints.yaml ``rows`` restating an
+        entry (:func:`_sw2urdf_claim_rows`).
+    rows : list of dict
+        The config's ``joints:`` rows.  A SW2URDF joint with no axis of its
+        own binds to a part whose mate carries one; when no part's does, the
+        ``axis_dir`` of the row restating it is the joint's axis (the build
+        that kept the link whole wrote it there), so a part mated to the
+        other end is enough, as for any row that states its axis.
+    problems : list, optional
+        As for :func:`resolve_directed`.
 
     Returns
     -------
@@ -312,7 +324,17 @@ def _sw2urdf_rebind_expanded(comps, directed, adjacency):
         if d["parent"] in names and d["child"] in names:
             out.append(d)
             continue
-        hit = resolve_directed(comps, [d], adjacency)
+        found = []
+        hit = resolve_directed(comps, [d], adjacency, problems=found)
+        stated = _restating_row(sw2cfg, rows, d) if found else None
+        if stated is not None and stated.get("axis_dir") is not None:
+            hit = resolve_directed(comps,
+                                   [dict(d, axis_dir=stated["axis_dir"])],
+                                   adjacency, problems=problems)
+        elif found:
+            if problems is None:
+                raise found[0]
+            problems.extend(found)
         if not hit:
             continue
         new = dict(d, parent=hit[0]["parent"], child=hit[0]["child"])
@@ -665,6 +687,28 @@ def _sw2urdf_exposed_rows(comps, riders, bound, adjacency):
     return rows
 
 
+def _alias_pairs(sw2cfg, parent, child):
+    """Every ``(parent, child)`` spelling of a SW2URDF joint's ends a
+    joints.yaml row may use: each end by component or by its SW2URDF link
+    name."""
+    def aliases(comp):
+        rec = sw2cfg["links"].get(comp) or {}
+        return (str(comp), str(rec.get("link_name") or comp))
+
+    return [(p, c) for p in aliases(parent) for c in aliases(child)]
+
+
+def _restating_row(sw2cfg, rows, entry):
+    """The joints.yaml row restating SW2URDF ``entry`` (a named joint, ends
+    named by component), or None; the rule of :func:`_sw2urdf_claim_rows`."""
+    if sw2cfg is None or not entry.get("name"):
+        return None
+    pairs = set(_alias_pairs(sw2cfg, entry["parent"], entry["child"]))
+    return next((r for r in rows
+                 if (str(r.get("parent")), str(r.get("child"))) in pairs),
+                None)
+
+
 def _sw2urdf_claim_rows(sw2cfg, sw2_raw, sw2_directed, rows, row_index=None):
     """Split joints.yaml rows into those restating a SW2URDF joint and the rest.
 
@@ -693,19 +737,14 @@ def _sw2urdf_claim_rows(sw2cfg, sw2_raw, sw2_directed, rows, row_index=None):
     rest : list of dict
         Every other row, unchanged.
     """
-    def aliases(comp):
-        rec = sw2cfg["links"].get(comp) or {}
-        return {str(comp), str(rec.get("link_name") or comp)}
-
     # named joints only: the unnamed rows tie a link's extra components on
     by_name = {d["name"]: d for d in sw2_directed if d.get("name")}
     bound = {(r["parent"], r["child"]): by_name[r["name"]]
              for r in sw2_raw if r.get("name") in by_name}
     keys = {}
     for (parent, child), new in bound.items():
-        for p in aliases(parent):
-            for c in aliases(child):
-                keys.setdefault((p, c), new)
+        for pair in _alias_pairs(sw2cfg, parent, child):
+            keys.setdefault(pair, new)
     claimed, rest = [], []
     for row in rows:
         new = keys.get((str(row.get("parent")), str(row.get("child"))))
