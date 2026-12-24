@@ -52,7 +52,6 @@ from .package import (
     _VALID_NAME,
     _cad_mode,
     _urdf_names,
-    _urdf_root_link,
 )
 from .urdf_mode import (
     SW2URDF_MODES,
@@ -647,8 +646,17 @@ class RobotRoutes:
             # would keep that name through the rename / reset; give it
             # the joint key, which neither changes
             _repoint_mimic_masters(doc, package_names(txt).stale_joint_displays())
-        is_root = (kind == "link"
-                   and old == _urdf_root_link(cls.pkg_dir, cls.urdf_rel))
+        served = Robot.served(cls.pkg_dir, cls.urdf_rel)
+        served.text = txt
+        if kind == "link" and old == served.root and old != served.base:
+            # a world_link: root: `root_link_name:` names the base below
+            # it, and the root's own name is world_link:'s to give
+            return self._send_json(
+                {"error": f"'{old}' is the root link `world_link:` puts "
+                          f"above the robot; its name comes from "
+                          f"`world_link:` in joints.yaml, not from a "
+                          f"rename; joints.yaml not changed"}, 409)
+        is_root = kind == "link" and old == served.base
         mapkey = "link_names" if kind == "link" else "joint_names"
         key = rename_inverse(_read_cfg(txt), mapkey).get(old, old)
         port = _port_named(doc, kind, old)
@@ -698,7 +706,7 @@ class RobotRoutes:
             f"the build still names a {kind} '{old}'")] if reset else [Want(
             new, lambda b, a: set(),
             lambda b, after: ((after.link_of(key) == new
-                               or (is_root and after.root == new)
+                               or (is_root and after.base == new)
                                # a port's link has no part to resolve
                                or (port is not None and new in after.links))
                               if tag == "link"

@@ -966,6 +966,22 @@ def dropped_geometry_exempt(model, graph=None):
     return exempt
 
 
+def world_link_root_name(config, world_link=None):
+    """The name of the root link ``world_link`` (else the config's
+    ``world_link:``) puts above the model's base, None when it puts none.
+
+    The build roots the URDF there (:func:`world_link_kwargs`); whoever
+    tells that root from the robot's base asks here."""
+    from .urdf_writer import WORLD_LINK_NAME
+
+    if world_link is None:
+        world_link = (config.get("world_link") if isinstance(config, dict)
+                      else None)
+    if not world_link:
+        return None
+    return world_link if isinstance(world_link, str) else WORLD_LINK_NAME
+
+
 def world_link_kwargs(graph, config, world_link=None):
     """The ``write_urdf`` / ``render_urdf`` keywords for the URDF's root.
 

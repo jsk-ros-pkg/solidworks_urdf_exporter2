@@ -538,6 +538,24 @@ class Robot:
 
         return (_yaml_config(self.text) or {}) if self.text else {}
 
+    @property
+    def base(self):
+        """The link the robot's model hangs from: the URDF's root, or under
+        a ``world_link:`` root (:func:`~sw2robot.exporter.export.
+        world_link_root_name` of :attr:`cfg`) the link fixed to it.  None
+        when unknown.  A root edit, a frame move and a rename of the base
+        all mean this link, never the world link above it."""
+        from sw2robot.exporter.export import world_link_root_name
+
+        world = world_link_root_name(self.cfg)
+        if world is None or self.root != world:
+            return self.root
+        hangs = [j.find("child").get("link") for j in self.by_name.values()
+                 if j.find("parent") is not None
+                 and j.find("parent").get("link") == world
+                 and j.find("child") is not None]
+        return hangs[0] if len(hangs) == 1 else None
+
     def setting(self, section):
         """``{URDF link: value}`` of the per-link ``section`` of
         :attr:`cfg`, resolved as the build resolves it."""
@@ -831,11 +849,15 @@ def want_root_frame(item, moved):
     def owns(before, after):
         out = set()
         for r in (before, after):
-            if r.root is not None:
-                out.add(("link", r.root))
+            base = r.base
+            if base is not None:
+                out.add(("link", base))
                 out |= {("joint", n) for n, j in r.by_name.items()
                         if j.find("parent") is not None
-                        and j.find("parent").get("link") == r.root}
+                        and j.find("parent").get("link") == base}
+                # a world_link: root is fixed to the base where its frame is
+                if base in r.by_child:
+                    out.add(("joint", r.by_child[base].get("name")))
         return out
 
     def ok(before, after):
@@ -846,16 +868,16 @@ def want_root_frame(item, moved):
         # joints' origins, not their range or physics
         if not moved:
             return True
-        if after.root is None:
+        if after.base is None:
             return False
-        if ("link", after.root) in before.changed(after):
+        if ("link", after.base) in before.changed(after):
             return True
 
         def origins(r):
             return {n: _shape(j.find("origin"))
                     for n, j in r.by_name.items()
                     if j.find("parent") is not None
-                    and j.find("parent").get("link") == r.root
+                    and j.find("parent").get("link") == r.base
                     and j.find("origin") is not None}
         b, a = origins(before), origins(after)
         return any(n in b and not _same(b[n], a[n]) for n in a)
@@ -870,15 +892,17 @@ def want_root(item, before, ref=None):
     the new root is seen in the tree, not in a name: a re-root turns at least
     one joint around, which changes the robot's (parent, child) edges.
     """
-    def ok(_b, after):
+    def ok(b, after):
         if not after.by_name:
             return False
+        # ``b`` carries its joints.yaml, which tells a world_link: root
+        # from the base (Robot.base); ``before`` may not
         if ref is not None and before.link_of(ref) is not None \
-                and before.link_of(ref) == before.root:
+                and before.link_of(ref) == b.base:
             # it is the root already: nothing turns
-            return after.link_of(ref) == after.root
+            return after.link_of(ref) == after.base
         return _edges(after) != _edges(before) and (
-            ref is None or after.link_of(ref) == after.root)
+            ref is None or after.link_of(ref) == after.base)
     return Want(item, lambda b, a: set(b.keys) | set(a.keys), ok,
                 "the rebuilt robot still hangs from the same root")
 
@@ -990,9 +1014,10 @@ def _same_names(before, after):
 
 def _root_part(robot):
     """The key of the part ``robot`` hangs from (None when unknown)."""
-    if robot.index is None or robot.root is None:
-        return robot.root
-    return robot.index.outputs().get(robot.root, robot.root)
+    base = robot.base
+    if robot.index is None or base is None:
+        return base
+    return robot.index.outputs().get(base, base)
 
 
 def _mirror_copies(b, a):
