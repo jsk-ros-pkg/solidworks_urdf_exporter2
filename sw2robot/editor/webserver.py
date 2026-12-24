@@ -321,7 +321,7 @@ def _run_extract(sldasm, configuration=None):
                     capture_output=True, text=True, timeout=10).stdout
                 detail = f"{out.count('SLDWORKS.exe')} SolidWorks " \
                          f"process(es) alive"
-            except Exception:
+            except (OSError, subprocess.SubprocessError):
                 detail = "process count unavailable"
             phase = (real() or ["starting"])[-1]
             line = (f"... still waiting "

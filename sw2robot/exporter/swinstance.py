@@ -50,8 +50,8 @@ def _com_init():
     import pythoncom
     try:
         pythoncom.CoInitialize()
-    except Exception:
-        pass
+    except pythoncom.com_error:
+        pass    # this thread's apartment is set up already
 
 
 def _session_of(pid):
@@ -67,8 +67,8 @@ def _session_of(pid):
         if ctypes.windll.kernel32.ProcessIdToSessionId(int(pid),
                                                        ctypes.byref(sid)):
             return sid.value
-    except Exception:
-        pass
+    except (AttributeError, OSError, ValueError):
+        pass    # no Windows session API here: the session is unknown
     return None
 
 

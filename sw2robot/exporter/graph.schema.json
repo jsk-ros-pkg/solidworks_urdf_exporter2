@@ -749,6 +749,38 @@
       "title": "MateGeo",
       "type": "object"
     },
+    "ReadFailure": {
+      "additionalProperties": false,
+      "description": "A read from SolidWorks that failed while the extraction went on (see\n:mod:`sw2robot.exporter.read_failures`).",
+      "properties": {
+        "error": {
+          "title": "Error",
+          "type": "string"
+        },
+        "kind": {
+          "title": "Kind",
+          "type": "string"
+        },
+        "part": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Part"
+        }
+      },
+      "required": [
+        "kind",
+        "error"
+      ],
+      "title": "ReadFailure",
+      "type": "object"
+    },
     "ReferenceAxisState": {
       "description": "A named SolidWorks reference axis in its document frame.\n\nSolidWorks exposes a reference axis as two points.  ``document_point`` is\none point on that line and ``document_direction`` follows the direction\nconvention used by the official SolidWorks URDF Exporter.  A build\nvariant's ``axis_reference`` takes its direction, and checks that a\nrotary joint's link origin lies on the line through the point.",
       "properties": {
@@ -1015,6 +1047,14 @@
       "default": {},
       "title": "Part Coordinate Systems",
       "type": "object"
+    },
+    "read_failures": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/ReadFailure"
+      },
+      "title": "Read Failures",
+      "type": "array"
     },
     "reference_axes": {
       "default": [],

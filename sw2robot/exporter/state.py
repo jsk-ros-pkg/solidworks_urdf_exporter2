@@ -422,6 +422,16 @@ class SubGraph(BaseModel):
     limit_joints: list[LimitJoint] = []
 
 
+class ReadFailure(BaseModel):
+    """A read from SolidWorks that failed while the extraction went on (see
+    :mod:`sw2robot.exporter.read_failures`)."""
+    model_config = ConfigDict(extra="forbid")
+
+    kind: str                       # one of read_failures.KINDS
+    part: str | None = None         # the component or file it was read for
+    error: str                      # what SolidWorks raised or answered
+
+
 class GraphState(BaseModel):
     """The raw CAD graph extracted from the assembly (UI/build independent)."""
     schema_version: int = Field(SCHEMA_VERSION, ge=1, strict=True)
@@ -495,6 +505,11 @@ class GraphState(BaseModel):
     # Both empty/None on older extracts.
     configuration: str | None = None
     configurations: list[str] = []
+    # Reads from SolidWorks that failed while the extraction went on (see
+    # exporter.read_failures); every build reports them.  Written only when
+    # there are any, so a graph without failures is the file it was before
+    # the field existed (and an older sw2robot ignores the unknown field).
+    read_failures: list[ReadFailure] = []
 
     @model_validator(mode="after")
     def _check_mimics(self):
@@ -502,7 +517,8 @@ class GraphState(BaseModel):
         return self
 
     def save(self, path):
-        replace_text(path, self.model_dump_json(indent=2))
+        replace_text(path, self.model_dump_json(
+            indent=2, exclude=None if self.read_failures else {"read_failures"}))
 
     @classmethod
     def load(cls, path):

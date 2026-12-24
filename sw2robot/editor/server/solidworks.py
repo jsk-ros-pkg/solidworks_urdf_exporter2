@@ -112,8 +112,8 @@ def _reap_pid_file(path):
             subprocess.run(["taskkill", "/PID", str(pid), "/F", "/T"],
                            capture_output=True, timeout=10)
             print(f"[sw2robot.web] reaped leftover spawned SolidWorks (pid {pid})")
-        except Exception:
-            pass
+        except (OSError, subprocess.SubprocessError):
+            pass    # no taskkill, or it hung: the next start reaps it again
     try:
         os.remove(path)
     except OSError:

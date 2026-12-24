@@ -22,6 +22,7 @@ from xml.sax.saxutils import escape as xml_escape
 from sw2robot._cached_file import replace_file
 from sw2robot._text_io import open_lf
 
+from . import read_failures
 from .instance_tree import instances_subassembly, split_subgraph_key
 from .swcom import (
     SW_OPEN_SILENT,
@@ -605,13 +606,19 @@ def _texture_files(model_doc):
     try:
         ext = as_iface(model_doc, "IModelDoc2").Extension
         mats = as_iface(ext, "IModelDocExtension").GetRenderMaterials2(1, None)
-    except Exception:
+    except Exception as e:
+        read_failures.record(read_failures.APPEARANCE,
+                             safe_prop(model_doc, "GetPathName"), e,
+                             "its textures could not be read")
         return []
     out = set()
     for mat in mats or ():
         try:
             name = getattr(mat, "TextureFilename", None)
-        except Exception:
+        except Exception as e:
+            read_failures.record(read_failures.APPEARANCE,
+                                 safe_prop(model_doc, "GetPathName"), e,
+                                 "a texture could not be read")
             name = None
         if name:
             out.add(os.path.abspath(str(name)))
@@ -974,7 +981,6 @@ def _compose_from_parts(app, md, path, out_glb, meshes_dir=None, by_path=None):
     import numpy as np
     import trimesh
 
-    from .geometry import transform_to_matrix
     from .model import safe_name
 
     opened = None
@@ -1022,11 +1028,9 @@ def _compose_from_parts(app, md, path, out_glb, meshes_dir=None, by_path=None):
             if not cpath:
                 continue
             T = T_parent
-            try:
-                T = T_parent @ transform_to_matrix(
-                    safe_prop(ct, "Transform2").ArrayData)
-            except Exception:
-                pass
+            world = read_failures.component_world(ct, cpath)
+            if world is not None:   # else recorded; kept at the parent's
+                T = T_parent @ world
             cmd = safe_call(ct, "GetModelDoc2")
             if cpath.lower().endswith(".sldasm"):
                 if cmd is not None:
@@ -1122,7 +1126,10 @@ def active_config(md):
     try:
         return str(as_iface(md, "IModelDoc2")
                    .ConfigurationManager.ActiveConfiguration.Name)
-    except Exception:
+    except Exception as e:
+        # None is "not known": _show_config then switches all the same
+        raise_if_dead(e, "reading the active configuration",
+                      safe_prop(md, "GetPathName"))
         return None
 
 
@@ -1174,8 +1181,10 @@ def _export_by_opening(app, path, out, config=None):
                 # WarnUser=True opens a modal confirmation that blocks unattended runs.
                 as_iface(md, "IAssemblyDoc") \
                     .ResolveAllLightWeightComponents(False)
-            except Exception:
-                pass
+            except Exception as e:
+                # often a no-op here anyway: the per-component resolve below
+                # does the work and reports what it could not resolve
+                raise_if_dead(e, "resolving lightweight components", path)
             n_lw = resolve_lightweight_components(md, deep=True)
             if n_lw:
                 print(f"    resolved {n_lw} lightweight child(ren) in "

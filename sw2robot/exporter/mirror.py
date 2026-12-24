@@ -45,6 +45,7 @@ import os
 
 import numpy as np
 
+from . import read_failures
 from .instance_tree import (
     instanced_file,
     instances_subassembly,
@@ -54,7 +55,6 @@ from .swcom import (
     as_iface,
     doc_type_for,
     open_doc6,
-    raise_if_dead,
     safe_call,
     safe_prop,
 )
@@ -169,8 +169,9 @@ def unit_density_props(part_doc):
     try:
         bodies = list(safe_call(pd, "GetBodies2", 0, False) or [])
     except Exception as e:
-        raise_if_dead(e, "mirror check (reading bodies)",
-                      safe_prop(part_doc, "GetPathName"))
+        read_failures.record(read_failures.MIRROR,
+                             safe_prop(part_doc, "GetPathName"), e,
+                             "its bodies could not be read")
         return None
     arrays = []
     for body in bodies:
@@ -307,7 +308,8 @@ def mirror_source_path(app, part_path):
     try:
         dep = app.GetDocumentDependencies2(part_path, False, False, False)
     except Exception as e:
-        raise_if_dead(e, "mirror check (reading references)", part_path)
+        read_failures.record(read_failures.MIRROR, part_path, e,
+                             "its references could not be read")
         return None
     if not dep:
         return None
@@ -335,8 +337,9 @@ def has_mirror_feature(part_doc):
             if safe_call(feature, "GetTypeName2") == MIRROR_FEATURE_TYPE:
                 return True
     except Exception as e:
-        raise_if_dead(e, "mirror check (reading features)",
-                      safe_prop(part_doc, "GetPathName"))
+        read_failures.record(read_failures.MIRROR,
+                             safe_prop(part_doc, "GetPathName"), e,
+                             "its features could not be read")
         return False
     return False
 
@@ -613,10 +616,9 @@ def apply_mirror_mass_inheritance(app, comps, subassemblies=None):
                 plans[key] = _plan_for_part(app, path, doc_of_path)
             except Exception as e:
                 # a SolidWorks that died fails every later part the same way:
-                # stop here rather than extract a package with no meshes
-                raise_if_dead(e, "mirror check", path)
-                print(f"      WARN: mirror check of "
-                      f"{os.path.basename(path or '?')} failed: {e!r}")
+                # record stops the run rather than extract a package with no
+                # meshes
+                read_failures.record(read_failures.MIRROR, path, e)
                 plans[key] = None
         return plans[key]
 
