@@ -8,6 +8,7 @@ import numpy as np
 from skrobot.coordinates.math import rotation_matrix
 
 from .. import report as _report
+from ..joint_types import is_rotary, is_single_dof
 from ..mate_relation import (
     _dedup_geo,
     _edge_is_weak,
@@ -19,7 +20,6 @@ from ..name_index import NameIndex
 from ..sw2urdf_import._common import _axis_line
 from .com_parts import _AXIS_ENTITY_TYPES
 from .limits import _axis_translation_is_free
-from .records import _MOVABLE_TYPES
 
 # A pair the linearised assembly cannot move may still move: at a stationary
 # pose of a closed loop (a slider-crank with its crank square to the slide, a
@@ -552,7 +552,7 @@ def _weld_idle_spinners(edge, adjacency, idx, A, N, cons, row_keys, welded,
             n = root[n]
         return n
     for key, (jt, _ax, _note) in edge.items():
-        if jt not in _MOVABLE_TYPES:
+        if not is_single_dof(jt):
             a, b = tuple(key)
             root[find(a)] = find(b)
 
@@ -575,7 +575,7 @@ def _weld_idle_spinners(edge, adjacency, idx, A, N, cons, row_keys, welded,
             if jt == "fixed" and idx[y] in welded:
                 continue
             rec = adjacency.get(key, {})
-            if jt not in ("revolute", "continuous") or ax is None \
+            if not is_rotary(jt) or ax is None \
                     or rec.get("limit_joint") or rec.get("reference_axis"):
                 break
             p = np.asarray(ax[0], float)
@@ -622,7 +622,7 @@ def _weld_idle_spinners(edge, adjacency, idx, A, N, cons, row_keys, welded,
         keep = []
         for i, key in enumerate(row_keys):
             jt, ax, _note = edge.get(key, ("fixed", None, None))
-            if jt in _MOVABLE_TYPES and key not in spin_edges:
+            if is_single_dof(jt) and key not in spin_edges:
                 if jt == "prismatic" or ax is None:
                     continue
                 e = np.asarray(ax[1], float)
@@ -796,7 +796,7 @@ def _slide_turn_blocked_hinges(edge, adjacency, idx, A, N, cons, row_keys,
     slides = {}                     # key -> (p, d, slide twist, note)
     for key in sorted(edge, key=lambda k: tuple(sorted(k))):
         jt, ax, note = edge[key]
-        if jt not in ("revolute", "continuous") or ax is None:
+        if not is_rotary(jt) or ax is None:
             continue
         if key not in in_system:
             continue                # the global solve never saw its mates
@@ -1085,7 +1085,7 @@ def _solve_globally(idx, keys, forms, out_forms, welded, adjacency, edge,
                                     # author-drawn reference axis
         rel = N[6 * idx[b]:6 * idx[b] + 6, :] - N[6 * idx[a]:6 * idx[a] + 6, :]
         if np.linalg.norm(rel) < 1e-6:
-            if edge[key][0] in _MOVABLE_TYPES:
+            if is_single_dof(edge[key][0]):
                 candidates[key] = (idx[a], idx[b])
             else:
                 rigid.add(key)
@@ -1235,13 +1235,13 @@ def _demote_globally_locked(comps, adjacency, edge):
                     or arec.get("reference_axis"):
                 continue
             rigid.add(key)
-            if edge[key][0] in _MOVABLE_TYPES:
+            if is_single_dof(edge[key][0]):
                 edge[key] = _globally_locked(edge[key][2])
                 demoted += 1
         systems, skipped = _global_solve_systems(body, adjacency, edge)
         for parts, n_body, keys in skipped:
             # nothing is proven here: what the pair's own mates say stands
-            rigid.update(k for k in keys if edge[k][0] not in _MOVABLE_TYPES
+            rigid.update(k for k in keys if not is_single_dof(edge[k][0])
                          and not _edge_is_weak(
                              edge[k], adjacency.get(k, {}).get("types")))
             print(f"      WARNING: global solve skipped for {parts} parts: "
@@ -1328,7 +1328,7 @@ def _demote_coaxial_duplicates(edge, adjacency):
 
     groups = {}
     for key, (jt, ax, _note) in edge.items():
-        if jt not in _MOVABLE_TYPES or ax is None:
+        if not is_single_dof(jt) or ax is None:
             continue
         prefs = {prefix(n) for n in key}
         if len(prefs) != 1 or None in prefs:
@@ -1455,7 +1455,7 @@ def _mirror_axis_fallback(comps, edge_info, inherit_type=False):
         # copy of this joint
         own_type = info.get("own_type")
         if own_type is not None and any(
-                type_by_child.get(s) in _MOVABLE_TYPES
+                is_single_dof(type_by_child.get(s))
                 and type_by_child[s] != own_type for s in sibs):
             continue
         # a support bearing fixed by _demote_coaxial_duplicates still has the
@@ -1474,9 +1474,9 @@ def _mirror_axis_fallback(comps, edge_info, inherit_type=False):
                 cands[0] = (po, do)
         info["axis"] = cands[0]
         info["mirrored_axis"] = True
-        if inherit_type and info.get("type") not in _MOVABLE_TYPES:
+        if inherit_type and not is_single_dof(info.get("type")):
             ttypes = {type_by_child[s] for s in sibs
-                      if type_by_child.get(s) in _MOVABLE_TYPES}
+                      if is_single_dof(type_by_child.get(s))}
             if len(ttypes) == 1:
                 info["type"] = next(iter(ttypes))
                 info["lower"], info["upper"] = (

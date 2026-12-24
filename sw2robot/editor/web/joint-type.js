@@ -4,6 +4,7 @@ import {
 } from './capture-progress.js';
 import { viewer } from './dom.js';
 import { isMultiDof, playRows, rows } from './joint-rows.js';
+import { atMostOneDof, takesAxis } from './joint-types.js';
 import { selectLink } from './link-info.js';
 import { loadRobot, servedUrdfUrl } from './load.js';
 import { buildPlayRows, withJointOpSuppressed } from './play-mode.js';
@@ -220,8 +221,8 @@ function moveChildFrame(j, built) {
 // axis, limit, mimic and the other joint elements).  What the loaded model
 // can take in place is taken; anything else -- other links or joints, a joint
 // hung elsewhere, a mimic coupling or a type urdf-loader builds as another
-// class -- loads the robot again, with its pose.
-const IN_PLACE_TYPES = new Set(['fixed', 'revolute', 'continuous', 'prismatic']);
+// class -- loads the robot again, with its pose.  A type is switched in place
+// between the URDF types with at most one coordinate (atMostOneDof).
 const childEl = (el, tag) => [...el.children].find(e => e.tagName === tag);
 const linkOf = (el, tag) => childEl(el, tag)?.getAttribute('link') ?? null;
 const serial = el => (el ? new XMLSerializer().serializeToString(el) : '');
@@ -250,7 +251,7 @@ export function planBuiltSync(robot, doc) {
         || linkOf(el, 'child') !== linkOf(node, 'child')) { return null; }
     const type = el.getAttribute('type');
     if (type !== j.jointType
-        && !(IN_PLACE_TYPES.has(type) && IN_PLACE_TYPES.has(j.jointType))) {
+        && !(atMostOneDof(type) && atMostOneDof(j.jointType))) {
       return null;
     }
     const mim = childEl(el, 'mimic')?.getAttribute('joint') ?? null;
@@ -498,7 +499,7 @@ export function flipTargetJointAxis() {
     rec = rows.get(selectionState.hoveredAxis);
   }
   if (!rec) { log(t('flip.noTarget'), 'wrn'); return; }
-  if (['fixed', 'floating'].includes(rec.joint.jointType)) { log(t('flip.notMovable'), 'wrn'); return; }
+  if (!takesAxis(rec.joint.jointType)) { log(t('flip.notMovable'), 'wrn'); return; }
   applyAxisFlip(rec.joint.name, rec.child);
 }
 

@@ -38,13 +38,9 @@ from skrobot.utils.inertia import validate_inertia
 
 from . import jointcfg, screws
 from .instance_tree import find_subgraph
+from .joint_types import at_most_one_dof, is_movable, is_multi_dof, is_single_dof
 from .model import build_model, mate_motion_basis
-from .state import (
-    MULTI_DOF_URDF_JOINT_TYPES,
-    SINGLE_DOF_JOINT_TYPES,
-    GraphState,
-    package_path,
-)
+from .state import GraphState, package_path
 
 Severity = Literal["error", "warning", "info"]
 
@@ -132,7 +128,7 @@ def _check_declared_joints(graph, by_name, edges):
                 f"declared joints {seen[pair]!r} and {label!r} join the same "
                 "two components; the later one wins", subjects))
         seen[pair] = label
-        if dj.type not in SINGLE_DOF_JOINT_TYPES and dj.type != "fixed":
+        if not at_most_one_dof(dj.type):
             out.append(Finding(
                 "joint-multi-dof", "warning",
                 f"declared joint {label!r} is {dj.type}; URDF has no such "
@@ -255,7 +251,7 @@ def check_model(model):
     """
     out = []
     for j in model.joints:
-        if j.jtype in MULTI_DOF_URDF_JOINT_TYPES:
+        if is_multi_dof(j.jtype):
             axis = np.asarray(j.axis, dtype=float)
             if j.jtype == "planar" and (
                 axis.shape != (3,) or not np.all(np.isfinite(axis))
@@ -431,7 +427,7 @@ def _urdf_tree(urdf):
         child = j.find("child").get("link")
         children.setdefault(parent, []).append(child)
         jtype = j.get("type")
-        if jtype not in ("revolute", "continuous", "prismatic"):
+        if not is_single_dof(jtype):
             continue
         frame = (poses.get(parent, np.eye(4))
                  @ urdf_origin_matrix(j.find("origin"), strict=False))
@@ -810,7 +806,7 @@ def _report(graph_path, graph, findings, model, extra_counts=None):
         counts["links"] = len(model.components)
         counts["joints"] = len(model.joints)
         counts["movable_joints"] = sum(
-            j.jtype in (*SINGLE_DOF_JOINT_TYPES, *MULTI_DOF_URDF_JOINT_TYPES)
+            is_movable(j.jtype)
             for j in model.joints)
     counts.update(extra_counts or {})
     return {

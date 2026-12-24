@@ -13,6 +13,7 @@ from skrobot.coordinates.math import (
 
 from .. import report as _report
 from ..geometry import matrix_to_xyz_rpy
+from ..joint_types import has_range, is_multi_dof, is_rotary, is_single_dof, takes_axis
 from ..jointcfg import CALIBRATION_RANGE, SAFETY_RANGE, turned_range
 from ..jointref import JointIdentity
 from ..mate_relation import (
@@ -30,7 +31,7 @@ from .loops import (
     _edge_joint_id,
     _parent_chain,
 )
-from .records import _MOVABLE_TYPES, Joint, _cad_lock, _config_error
+from .records import Joint, _cad_lock, _config_error
 from .solver import _mirror_axis_fallback
 from .tree import _auto_parent_map, _declared_physics, _oriented_limit
 
@@ -146,7 +147,7 @@ def _row_axis(rec, jtype, child, parent):
         ax, _lo, _hi = _oriented_limit(lj, child, parent)
         return ax
     ra = rec.get("reference_axis")
-    if ra and jtype in ("revolute", "continuous"):
+    if ra and is_rotary(jtype):
         # a CAD reference axis assigned via axis_joints says where the hinge
         # is; the mates' first concentric may be a screw hole off that line
         return ra["axis"]
@@ -596,9 +597,9 @@ def _config_tree(comps, adjacency, base, directed, chain, say=print,
                 # an end bound to an expanded sub-assembly whose parts
                 # carry the joint only together (_bind_expanded)
                 ax = d.get("bound_axis")
-            if d.get("axis_point") and jtype in _MOVABLE_TYPES:
+            if d.get("axis_point") and is_single_dof(jtype):
                 ax = _row_axis_point(d, ax, jtype, child, parent)
-        if jtype in _MOVABLE_TYPES and _cad_lock(rec):
+        if is_single_dof(jtype) and _cad_lock(rec):
             _say_lock_override(d, jtype, ax, parent, child, say)
         if jtype == "planar":
             if ax is None:
@@ -680,7 +681,7 @@ def _config_tree(comps, adjacency, base, directed, chain, say=print,
             "row": d.get("row"),
             # a point the user wrote is where the frame goes, verbatim
             "axis_point_given": bool(d.get("axis_point") and (
-                d.get("axis_dir") or jtype in _MOVABLE_TYPES)),
+                d.get("axis_dir") or is_single_dof(jtype))),
             "flip_axis": bool(d.get("flip_axis")),
             "limits_given": (d.get("lower") is not None
                              or d.get("upper") is not None),
@@ -708,7 +709,7 @@ def _config_tree(comps, adjacency, base, directed, chain, say=print,
                   if info.get("axis") is not None and by_name.get(ch)
                   and by_name[ch].part_path}
     for (child, parent), info in edge_info.items():
-        if info["type"] in _MOVABLE_TYPES and info.get("axis") is None:
+        if is_single_dof(info["type"]) and info.get("axis") is None:
             cp = by_name[child].part_path
             if cp and cp in axed_parts:
                 continue                      # ambiguous mirror twin -- leave it
@@ -853,7 +854,7 @@ def _carry_limits(adjacency, parent_of, edge_info, by_name, say=print):
                      and rec["limit_joint"].get("upper") is not None),
                     key=lambda kv: kv[0])
     for (child, parent), info in sorted(edge_info.items()):
-        if info["type"] not in _MOVABLE_TYPES or info["type"] == "continuous":
+        if not has_range(info["type"]):
             continue
         if info.get("limit_source"):
             continue
@@ -931,13 +932,13 @@ def _mate_bonds(comps, adjacency, base_name, parent_of, edge_info):
     """
     names = {c.name for c in comps}
     axes = [info["axis"] for info in edge_info.values()
-            if info["type"] in ("revolute", "continuous")
+            if is_rotary(info["type"])
             and info.get("axis") is not None]
     listed = {frozenset(k) for k in edge_info}
     by_name = {c.name: c for c in comps}
     hinges = [(parent, info["axis"]) for (_child, parent), info
               in sorted(edge_info.items())
-              if info["type"] in ("revolute", "continuous")
+              if is_rotary(info["type"])
               and info.get("axis") is not None]
 
     def hinge_of(name):
@@ -1311,7 +1312,7 @@ def _finalize_tree(comps, adjacency, base, parent_of, edge_info, root_rpy=None,
         if child in anchor_frames:
             anchor[child] = np.asarray(anchor_frames[child], float).copy()
             continue
-        if info["type"] in (*_MOVABLE_TYPES, "planar") \
+        if takes_axis(info["type"]) \
                 and info.get("axis") is not None:
             pt, d = info["axis"]
             # The SolidWorks concentric-mate axis point (verified to match SW
@@ -1320,7 +1321,7 @@ def _finalize_tree(comps, adjacency, base, parent_of, edge_info, root_rpy=None,
             # the part origin -- that is misleading for parts whose origin is
             # off their geometry.  An axis_point from the joint config is
             # used as written.
-            if (info["type"] in ("revolute", "continuous")
+            if (is_rotary(info["type"])
                     and not info.get("axis_point_given")):
                 pt = _contact_point_on_axis(
                     adjacency.get(frozenset((child, parent)), {}), pt, d)
@@ -1346,7 +1347,7 @@ def _finalize_tree(comps, adjacency, base, parent_of, edge_info, root_rpy=None,
         jtype = info["type"]
         axis = lower = upper = sw_pt = sw_dir = None
         axis_for_config = False
-        if jtype in (*_MOVABLE_TYPES, "planar"):
+        if takes_axis(jtype):
             if info.get("axis") is None:
                 _report.note("corrected", f"{jtype} {pa.link_name}->{ch.link_name} "
                       f"has no axis; using fixed")
@@ -1393,7 +1394,7 @@ def _finalize_tree(comps, adjacency, base, parent_of, edge_info, root_rpy=None,
                     axis = [round(float(x), 8) for x in d_local]
         # physics sub-elements are meaningful only on movable joints; a joint
         # the config pinned to fixed drops them (URDF ignores them there anyway)
-        movable = jtype in ("revolute", "continuous", "prismatic")
+        movable = is_single_dof(jtype)
         joint_name = _edge_joint_id(info, pa.link_name, ch.link_name)
         joints.append(Joint(
             name=joint_name,
@@ -1405,7 +1406,7 @@ def _finalize_tree(comps, adjacency, base, parent_of, edge_info, root_rpy=None,
             safety=info.get("safety") if movable else None,
             calibration=info.get("calibration") if movable else None,
             mate_types=rec.get("types", []),
-            mimic=info.get("mimic") if jtype not in ("planar", "floating") else None,
+            mimic=info.get("mimic") if not is_multi_dof(jtype) else None,
             sw_axis_point=sw_pt, sw_axis_dir=sw_dir,
             axis_follows_child=bool(info.get("axis_follows_child")),
             sense_reversed=bool(info.get("sense_reversed")),

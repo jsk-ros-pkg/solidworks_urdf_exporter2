@@ -7,6 +7,7 @@ from __future__ import annotations
 import numpy as np
 
 from .. import report as _report
+from ..joint_types import is_single_dof
 from ..jointref import JointIdentity
 from ..mate_relation import (
     _COUPLING_MATES,
@@ -19,7 +20,6 @@ from ..mate_relation import (
 )
 from ..name_index import NameIndex, instance_link, names_cad_part, shared_instance_depth
 from .records import (
-    _MOVABLE_TYPES,
     Port,
     _cad_lock,
     _config_error,
@@ -273,7 +273,7 @@ def resolve_directed(comps, joints_cfg, adjacency=None, row_index=None,
         if adjacency is not None:
             # a row that states its own axis needs only a mate, not one
             # with an axis
-            movable = (j.get("type", "fixed") in _MOVABLE_TYPES
+            movable = (is_single_dof(j.get("type", "fixed"))
                        and j.get("axis_dir") is None)
             p_cands, p_exp = index.row_end(pa)
             c_cands, c_exp = index.row_end(ca)
@@ -603,7 +603,7 @@ def _merge_group_edges(edge, adjacency, tied):
             continue
         keys = sorted(keys, key=lambda k: tuple(sorted(k)))
         recs = {k: adjacency.get(k, {}) for k in keys}
-        movable = [k for k in keys if edge[k][0] in _MOVABLE_TYPES]
+        movable = [k for k in keys if is_single_dof(edge[k][0])]
         limits = [k for k in keys if recs[k].get("limit_joint")]
         if not (movable or limits):
             continue
@@ -633,12 +633,12 @@ def _merge_group_edges(edge, adjacency, tied):
         if limits:
             carrier = limits[0]
             joint = edge[carrier]
-            if joint[0] not in _MOVABLE_TYPES or joint[1] is None \
+            if not is_single_dof(joint[0]) or joint[1] is None \
                     or not _motion_in_basis(geo.basis, joint[0], joint[1]):
                 continue
         else:
             joint = _classify_geometry(geo)
-            if joint[0] not in _MOVABLE_TYPES or joint[1] is None:
+            if not is_single_dof(joint[0]) or joint[1] is None:
                 continue
             carrier = max(movable, key=lambda k: (
                 _same_joint(edge[k], joint),
@@ -727,7 +727,7 @@ def _auto_parent_map(comps, adjacency, base):
     # parented to the other and stealing its motor into its subtree.
     driven = set()
     for key, (jt, ax, _note) in edge.items():
-        if jt in _MOVABLE_TYPES and ax is not None:
+        if is_single_dof(jt) and ax is not None:
             driven.update(key)
     # ... but a GLOBALLY-RIGID fixed edge is structure, not a loop closure, even
     # when both ends also carry a movable joint: the bed plate is fixed to the
@@ -754,7 +754,7 @@ def _auto_parent_map(comps, adjacency, base):
         if rigid:
             if key in rigid:
                 return 0
-            return 1 if edge[key][0] in _MOVABLE_TYPES else 2
+            return 1 if is_single_dof(edge[key][0]) else 2
         return 1 if key in weak else 0
 
     by_name = {c.name: c for c in comps}
@@ -824,7 +824,7 @@ def _auto_parent_map(comps, adjacency, base):
         # A mate-less link may inherit a movable joint during finalization.
         while current in parent_of and current not in mate_less:
             parent = parent_of[current]
-            if tree_edge(current, parent)[0] in _MOVABLE_TYPES:
+            if is_single_dof(tree_edge(current, parent)[0]):
                 break
             current = parent
         distance = float(np.sqrt(np.sum(offset ** 2)))
@@ -1070,7 +1070,7 @@ def apply_declared_joints(comps, adjacency, declared):
                                    {"types": [], "axis": None, "mates": []})
         note = f"declared by {dj.source}" + (
             f" ({dj.source_type})" if dj.source_type else "")
-        if dj.type in _MOVABLE_TYPES:
+        if is_single_dof(dj.type):
             d = np.asarray(dj.axis_dir, float)
             d = d / np.linalg.norm(d)
             pt = (np.asarray(dj.axis_point, float) if dj.axis_point is not None

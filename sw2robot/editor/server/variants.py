@@ -209,12 +209,12 @@ def _variant_preview(graph, yml_txt, variant="", pkg_dir=None, urdf_rel=None):
     loop-closure data), all from :func:`~sw2robot.exporter.pipeline.
     variant_output`, the sequence ``build --variant`` runs.
     """
+    from sw2robot.exporter.joint_types import is_movable
     from sw2robot.exporter.model import safe_name
     from sw2robot.exporter.pipeline import variant_output
     from sw2robot.exporter.ros_export import _own_pkg_names
     from sw2robot.exporter.variant import (
         JOINT_TYPES,
-        MOVABLE,
         expanded_model,
         variant_inputs,
     )
@@ -380,7 +380,7 @@ def _variant_preview(graph, yml_txt, variant="", pkg_dir=None, urdf_rel=None):
                     "source_child": joints[c].child,
                     "type": joints[c].jtype,
                     "role": "driver" if c in drivers else "boundary",
-                    "movable": joints[c].jtype in MOVABLE,
+                    "movable": is_movable(joints[c].jtype),
                 } for c in cands] + ([{
                     "source_joint": source, "joint": source, "parent": "",
                     "child": "", "source_parent": "", "source_child": "",
@@ -392,7 +392,7 @@ def _variant_preview(graph, yml_txt, variant="", pkg_dir=None, urdf_rel=None):
         jtype = boundary_type(g)
         ref = js.axis_reference if js is not None and js.axis_reference \
             else ""
-        applies = jtype in MOVABLE
+        applies = is_movable(jtype)
         axis_error = _issue_text(plan, g, _AXIS_ISSUES)
         if applies or ref:
             axis_choices.append({

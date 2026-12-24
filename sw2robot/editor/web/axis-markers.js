@@ -1,4 +1,5 @@
 import { markHelper } from './bootstrap.js';
+import { isSingleDof, takesAxis, turns } from './joint-types.js';
 import { originBtn, viewer } from './dom.js';
 import { selectionState, viewState } from './state.js';
 import { THREE } from './three-setup.js';
@@ -138,7 +139,7 @@ function makeAxisGlyph(j, axis) {
   g.add(cone);
 
   // rotary joints: an arc curling in the positive (right-hand-rule) direction
-  if (['revolute', 'continuous', 'planar'].includes(j.jointType)) {
+  if (turns(j.jointType)) {
     const radius = Math.min(Math.max(girth * 0.32, 0.018), 0.075);
     // (u, v) is a right-handed basis about `axis`: rotating u by +90deg = v, so
     // sweeping angle 0 -> + goes u -> v = the joint's positive rotation.
@@ -183,7 +184,7 @@ export function addAxisMarkers(robot) {
   let ghosts = 0;
   for (const j of Object.values(robot.joints)) {
     if (j.jointType === 'floating') { continue; }
-    if (j.jointType !== 'fixed' && j.axis) {
+    if (takesAxis(j.jointType) && j.axis) {
       const ax = j.axis.clone().normalize();
       axisMemory.set(j.name, j.axis.toArray());
       axisMarkers.set(j.name, makeAxisMesh(j, ax));
@@ -250,8 +251,6 @@ axesBtn.addEventListener('click', () => {
 // binding that is not initialised yet when the cycle is traversed.
 const poseBtn = document.getElementById('posedrag');
 let _origOnHover, _origOnUnhover;     // the element's hover-highlight callbacks
-// the joint types urdf-loader's drag moves (URDFDragControls.moveRay)
-const DRAG_TYPES = ['revolute', 'continuous', 'prismatic'];
 let _origDragControls = null;
 const _noopHover = () => {};
 export function applyPoseDrag() {
@@ -296,7 +295,9 @@ export function applyPoseDrag() {
         dc.hitDistance = hits[0].distance;
         hovered = hits[0].object;
         while (hovered && !(hovered.isURDFJoint
-                            && DRAG_TYPES.includes(hovered.jointType))) {
+                            // urdf-loader's drag (URDFDragControls.moveRay)
+                            // moves the one-coordinate types
+                            && isSingleDof(hovered.jointType))) {
           hovered = hovered.parent;
         }
         dc.initialGrabPoint.copy(hits[0].point);

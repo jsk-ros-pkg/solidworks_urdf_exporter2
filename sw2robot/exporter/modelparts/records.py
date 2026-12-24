@@ -520,9 +520,6 @@ def _note_legacy_link(comp, old):
         noted.add(old)
 
 
-_MOVABLE_TYPES = ("revolute", "continuous", "prismatic")
-
-
 def _config_error(message):
     """The ``ConfigError`` for a joint config setting the build cannot apply
     as written: it stops the build instead of being skipped with a warning

@@ -9,6 +9,8 @@ from __future__ import annotations
 
 from pydantic import BaseModel, Field
 
+from sw2robot.exporter.joint_types import is_single_dof
+
 
 class JointEdit(BaseModel):
     """Interactive overlay edits for ONE joint -- the operations robot-compiler's
@@ -104,4 +106,4 @@ class RobotCompilerState(BaseModel):
 
     def movable_joints(self) -> list[dict]:
         return [j for j in self.joints
-                if self.effective_type(j) in ("revolute", "continuous", "prismatic")]
+                if is_single_dof(self.effective_type(j))]

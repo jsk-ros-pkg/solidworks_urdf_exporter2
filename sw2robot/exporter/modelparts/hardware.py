@@ -9,6 +9,7 @@ import re
 import numpy as np
 
 from ..fastener_words import _load_word_patterns
+from ..joint_types import is_single_dof
 
 _WORD_PATTERNS = _load_word_patterns()
 _FASTENER_WORD = _WORD_PATTERNS["fastener"]
@@ -300,7 +301,6 @@ def _actuated_decisions(joints, comps, adjacency, extra=None, keep=None,
     without a recorded world axis is ``unknown``, and one named in
     ``authored`` (an SW2URDF configuration defines it) is ``authored``.
     """
-    movable = ("revolute", "continuous", "prismatic")
     actuators = {c.name for c in comps
                  if is_actuator_part(c.name, extra=extra, keep=keep)}
     motor_links = {c.link_name for c in comps if c.name in actuators}
@@ -317,7 +317,7 @@ def _actuated_decisions(joints, comps, adjacency, extra=None, keep=None,
     # a motor mated only by faces (a propeller seated by two tangent mates)
     # has no mate axis; the joint the tree gives the motor itself carries it
     for j in joints:
-        if j.jtype not in movable or j.sw_axis_dir is None:
+        if not is_single_dof(j.jtype) or j.sw_axis_dir is None:
             continue
         for end in (j.parent, j.child):
             if end in motor_links:
@@ -343,7 +343,7 @@ def _actuated_decisions(joints, comps, adjacency, extra=None, keep=None,
     decisions = {}
     groups = {}
     for j in joints:
-        if j.jtype not in movable:
+        if not is_single_dof(j.jtype):
             continue
         if j.name in authored:
             decisions[j.name] = ("authored", "defined by the SW2URDF "
@@ -442,8 +442,7 @@ def keep_actuated_joints(joints, comps, adjacency, extra=None, keep=None,
         if j.name in undriven:
             _fix_joint(j)
             fixed.append((j.name, why))
-    kept = sum(j.jtype in ("revolute", "continuous", "prismatic")
-               for j in joints)
+    kept = sum(is_single_dof(j.jtype) for j in joints)
     print(f"      actuated joints only: {n_motors} motor(s), "
           f"{n_lines} driven axis/axes; {kept} movable joint(s) kept, "
           f"{len(fixed)} fixed")

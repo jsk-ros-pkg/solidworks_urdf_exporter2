@@ -1,11 +1,14 @@
 // ---- three.js + the loaders + the urdf-manipulator element --------------
-// A LEAF module: it imports nothing (only the vendored packages), so every
-// module that reads THREE at evaluation time is guaranteed to see it filled in.
+// A LEAF module: it imports only the vendored packages and joint-types.js
+// (itself a leaf), so every module that reads THREE at evaluation time is
+// guaranteed to see it filled in.
 // The top-level await makes every importer async -- which the whole block
 // already was.
 // The packages resolve through index.html's importmap to ./vendor/, which the
 // package build fills from the npm tarballs pinned in vendor.json.  There is
 // deliberately no CDN fallback: missing files are an install error to report.
+import { isMultiDof } from './joint-types.js';
+
 export let THREE, GLTFLoader, STLLoader, OBJLoader, MTLLoader, mergeGeometries,
     TransformControls;
 let ColladaLoader;
@@ -45,7 +48,7 @@ function patchMultiDofJoints(URDFJoint) {
   const halfTurnX = new THREE.Quaternion(1, 0, 0, 0);
   URDFJoint.prototype.setJointValue = function setJointValue(...values) {
     const type = this.jointType;
-    if (type !== 'planar' && type !== 'floating') {
+    if (!isMultiDof(type)) {
       return orig.apply(this, values);
     }
     // null or a missing component keeps that coordinate

@@ -38,8 +38,8 @@ import numpy as np
 
 from sw2robot._text_io import open_lf
 
+from .joint_types import is_multi_dof
 from .ros_export import write_ros_description_package
-from .state import MULTI_DOF_URDF_JOINT_TYPES
 
 # MuJoCo geom groups the converter emits: 2 = visual (no contact), 3 =
 # collision.  The extras below follow the same convention, and put sites on 4 so
@@ -799,7 +799,7 @@ def _produce_mjcf_package(pkg_dir, robot_name, out_root, *, pkg,
         urdf_root = ET.parse(urdf_path).getroot()
         unsupported = [f"{j.get('name')} ({j.get('type')})"
                        for j in urdf_root.findall("joint")
-                       if j.get("type") in MULTI_DOF_URDF_JOINT_TYPES]
+                       if is_multi_dof(j.get("type"))]
         if unsupported:
             raise ValueError("MuJoCo conversion cannot preserve these URDF joints: "
                              + ", ".join(unsupported))

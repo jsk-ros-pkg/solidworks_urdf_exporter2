@@ -10,6 +10,7 @@ from sw2robot._cached_file import replace_file
 from sw2robot._text_io import (
     open_lf,
 )
+from sw2robot.exporter.joint_types import can_mimic, is_editor_type
 
 from .commit import (
     _joint_frames_reply,
@@ -386,7 +387,7 @@ def _um_set_types(state, changes):
         j = _um_joint_by_child(state, child)
         # "mass_only" is a front-end-only joint type -> fixed joint + the child
         # link flagged mass-only; any real type clears the flag.
-        if not j or t not in (*core.JOINT_TYPES, "mass_only"):
+        if not j or not is_editor_type(t):
             missed.append(ch)
             continue
         core.set_joint_type(state, j, "fixed" if t == "mass_only" else t)
@@ -415,8 +416,8 @@ def _um_set_mimic(state, changes):
             missed.append(child)
             continue
         jd = next((x for x in state.joints if x["name"] == j), None)
-        if not ch.get("clear") and (jd is None or state.effective_type(jd)
-                                    not in ("revolute", "continuous", "prismatic")):
+        if not ch.get("clear") and (jd is None
+                                    or not can_mimic(state.effective_type(jd))):
             missed.append(child)           # a fixed joint can't follow a mimic
             continue
         try:

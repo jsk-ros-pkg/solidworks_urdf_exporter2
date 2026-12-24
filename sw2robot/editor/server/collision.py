@@ -1,6 +1,8 @@
 """The collision model behind the live check and the preview."""
 import os
 
+from sw2robot.exporter import joint_types
+
 from .jobs import (
     _coll,
     _coll_lock,
@@ -15,9 +17,9 @@ from .urdf_mode import (
     _um_materialized,
 )
 
-# How many coordinates scikit-robot (>=0.5.4) gives a URDF planar / floating
-# joint (PlanarJoint [u, v, theta], FloatingJoint [x, y, z, rx, ry, rz]).
-_MULTI_DOF_JOINT_DOF = {"planar": 3, "floating": 6}
+# scikit-robot (>=0.5.4) gives a URDF planar / floating joint as many
+# coordinates as joint_types.dof says (PlanarJoint [u, v, theta],
+# FloatingJoint [x, y, z, rx, ry, rz]).
 
 
 def _collision_key(pkg_dir, urdf_rel):
@@ -37,7 +39,7 @@ def _select_collision_model(key):
     try:
         joints = ET.parse(key[0]).getroot().findall("joint")
         _coll["multi_dof"] = {j.get("name", ""): j.get("type") for j in joints
-                              if j.get("type") in _MULTI_DOF_JOINT_DOF}
+                              if joint_types.is_multi_dof(j.get("type"))}
     except (OSError, ET.ParseError) as e:
         _coll["error"] = str(e)
 
@@ -88,10 +90,10 @@ def _build_collision(urdf_path, key, pkg_dir=None, multi_dof=None):
             # not load with all its coordinates is an error, not a
             # model whose pose would quietly differ from the editor's
             dof = getattr(loaded.get(name), "joint_dof", None)
-            if dof != _MULTI_DOF_JOINT_DOF[jtype]:
+            if dof != joint_types.dof(jtype):
                 raise RuntimeError(
                     f"scikit-robot loaded {jtype} joint {name!r} with "
-                    f"{dof} coordinates, not {_MULTI_DOF_JOINT_DOF[jtype]}")
+                    f"{dof} coordinates, not {joint_types.dof(jtype)}")
         meshes = autoinit.link_meshes(robot)
         # prefer the CoACD convex parts (generated via the export panel) when
         # present: accurate AND convex-fast, so no exact-mesh confirm is needed.

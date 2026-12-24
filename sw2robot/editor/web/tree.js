@@ -5,10 +5,11 @@ import { refreshCompMeta } from './capture-progress.js';
 import { jointsEl, viewer } from './dom.js';
 import { highlightLink } from './frames.js';
 import {
-  attachInlineRename, collapsed, isMultiDof, jointLinkOf, previewJoint,
+  attachInlineRename, collapsed, jointLinkOf, previewJoint,
   previewJointForPlanRow, rows, wireJointSliderKeys,
 } from './joint-rows.js';
 import { applyTypeChanges } from './joint-type.js';
+import { isSingleDof } from './joint-types.js';
 import { selectLink } from './link-info.js';
 import { hiddenLinks, toggleLinkVisible } from './link-look.js';
 import { applyLinkEdit, postArgs } from './mass-editor.js';
@@ -75,7 +76,7 @@ function collapsedPreviewSlidersHtml(plan) {
   for (const row of (plan?.joints || [])) {
     const name = row.name || '';
     const j = previewJointForPlanRow(row);
-    if (!j || j.jointType === 'fixed' || isMultiDof(j.jointType) || j.mimicJoint) { continue; }
+    if (!j || !isSingleDof(j.jointType) || j.mimicJoint) { continue; }
     if (!name || seen.has(j.name)) { continue; }
     seen.add(j.name);
     joints.push({ row, joint: j });
@@ -286,7 +287,7 @@ export function buildJointRows(robot) {
     .filter(n => !childLinks.has(n));
   function jointRow(j, depth, flat) {
     const isMimic = !!j.mimicJoint;
-    const isMov = j.jointType !== 'fixed' && !isMultiDof(j.jointType);
+    const isMov = isSingleDof(j.jointType);
     const parent = jointLinkOf(j, 'parent');
     const child = jointLinkOf(j, 'child');
     const kids = byParent.get(child) ?? [];
