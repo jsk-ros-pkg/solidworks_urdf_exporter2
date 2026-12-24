@@ -5,8 +5,9 @@
     "(run by the hatchling build hook on every wheel / sdist / editable build)",
     "downloads each tarball, checks the integrity and extracts only `files`",
     "(paths inside the tarball's package/ dir) into web/vendor/<name>/.",
-    "`extra_files` are fetched from a pinned URL and checked against sha256 --",
-    "for a LICENSE the npm tarball does not ship.  web/vendor/ is gitignored.",
+    "`extra_files` are copied from `source`, a file kept in git next to this",
+    "manifest, and checked against sha256 -- for a LICENSE the npm tarball does",
+    "not ship (`origin` says where it came from).  web/vendor/ is gitignored.",
     "When bumping a version, take `integrity` from",
     "https://registry.npmjs.org/<name>/<version> (dist.integrity)."
   ],
@@ -47,7 +48,8 @@
       "extra_files": [
         {
           "path": "LICENSE",
-          "url": "https://raw.githubusercontent.com/gkjohnson/urdf-loaders/cf9d607c6511a5301585878c526a76271d7e53d6/LICENSE",
+          "source": "vendor-licenses/urdf-loader.txt",
+          "origin": "https://raw.githubusercontent.com/gkjohnson/urdf-loaders/cf9d607c6511a5301585878c526a76271d7e53d6/LICENSE",
           "sha256": "12ab00e5637ce70e16be1f6693dfa5f9b7a4fe0f5f976a0329477d0c32d53e86"
         }
       ]
