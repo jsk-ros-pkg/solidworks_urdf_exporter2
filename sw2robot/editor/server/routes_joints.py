@@ -4,9 +4,9 @@ import os
 import threading
 
 from sw2robot.exporter.joint_types import (
+    can_mimic,
     has_range,
     is_editor_type,
-    is_multi_dof,
     is_single_dof,
 )
 from sw2robot.exporter.modelparts.loops import MimicRingError
@@ -192,21 +192,11 @@ class JointRoutes:
         sweep = bool(body.get("sweep"))
         if not cls.pkg_dir:
             return self._send_json({"error": "no package open"}, 400)
-        if not _cad_mode(cls.pkg_dir):
-            return self._um_reply(_um_set_limits, limits, sweep)
-        name = os.path.splitext(os.path.basename(cls.urdf_rel))[0]
-        yml = os.path.join(cls.pkg_dir, name + ".joints.yaml")
-        if not os.path.exists(yml):
-            return self._send_json(
-                {"error": "joints.yaml not found"}, 400)
-        with open(yml, encoding="utf-8") as f:
-            txt = f.read()
-        names = package_names(txt, cls.pkg_dir)
-        linv = names.link_row_refs
-        doc = _parse_doc(txt)
-        changed_yaml = False
-        # a bound not sent keeps what the served URDF has
-        _, served = _rebuilt_joints(cls.pkg_dir, cls.urdf_rel)
+        # the type check is made on the URDF the editor serves (the edits
+        # made so far included), for both kinds of package, before the way
+        # of saving is chosen; a bound not sent keeps what that URDF has
+        _, served_rel = _um_live_urdf(cls.pkg_dir, cls.urdf_rel)
+        _, served = _rebuilt_joints(cls.pkg_dir, served_rel)
         try:
             parsed_limits = [
                 (lm.get("child"),
@@ -223,12 +213,25 @@ class JointRoutes:
             if not cont and _range_type(have, sweep) != have:
                 new_type[c] = _range_type(have, sweep)
         refusal = _joint_type_refusal(
-            cls.pkg_dir, cls.urdf_rel,
+            cls.pkg_dir, served_rel,
             [c for c, _lo, _hi, cont in parsed_limits
              if not cont and c not in new_type],
             has_range, "a range")
         if refusal is not None:
             return self._send_json({"error": refusal}, 409)
+        if not _cad_mode(cls.pkg_dir):
+            return self._um_reply(_um_set_limits, limits, sweep)
+        name = os.path.splitext(os.path.basename(cls.urdf_rel))[0]
+        yml = os.path.join(cls.pkg_dir, name + ".joints.yaml")
+        if not os.path.exists(yml):
+            return self._send_json(
+                {"error": "joints.yaml not found"}, 400)
+        with open(yml, encoding="utf-8") as f:
+            txt = f.read()
+        names = package_names(txt, cls.pkg_dir)
+        linv = names.link_row_refs
+        doc = _parse_doc(txt)
+        changed_yaml = False
         no_row = []
         live = _live_rows(cls.pkg_dir, txt)
         for child, lo, hi, cont in parsed_limits:
@@ -274,6 +277,14 @@ class JointRoutes:
         items = body.get("physics") or []
         if not cls.pkg_dir:
             return self._send_json({"error": "no package open"}, 400)
+        # checked on the served URDF before the way of saving is chosen,
+        # as /api/set_limits does
+        refusal = _joint_type_refusal(
+            cls.pkg_dir, _um_live_urdf(cls.pkg_dir, cls.urdf_rel)[1],
+            [it.get("child") for it in items],
+            is_single_dof, "physics")
+        if refusal is not None:
+            return self._send_json({"error": refusal}, 409)
         if not _cad_mode(cls.pkg_dir):
             return self._um_reply(_um_set_physics, items)
         name = os.path.splitext(os.path.basename(cls.urdf_rel))[0]
@@ -287,12 +298,6 @@ class JointRoutes:
         linv = names.link_row_refs
         doc = _parse_doc(txt)
         changed_yaml = False
-        refusal = _joint_type_refusal(
-            cls.pkg_dir, cls.urdf_rel,
-            [it.get("child") for it in items],
-            is_single_dof, "physics")
-        if refusal is not None:
-            return self._send_json({"error": refusal}, 409)
         no_row = []
         live = _live_rows(cls.pkg_dir, txt)
         for it in items:
@@ -494,10 +499,12 @@ class JointRoutes:
         # the master leaves alone (the build maps it to the URDF name);
         # masters an older editor stored by URDF name move over too
         parsed_urdf = _parse_urdf(cls.pkg_dir, cls.urdf_rel)
-        multi_dof = [j for j in (parsed_urdf or {}).get("joints", [])
-                     if is_multi_dof(j["type"])]
-        multi_names = {j["name"] for j in multi_dof}
-        multi_children = {j["child_link"] for j in multi_dof}
+        # a joint that is not one scalar (fixed, planar, floating) neither
+        # follows nor leads a mimic: the same can_mimic the overlay asks
+        no_mimic = [j for j in (parsed_urdf or {}).get("joints", [])
+                    if not can_mimic(j["type"])]
+        no_mimic_names = {j["name"] for j in no_mimic}
+        no_mimic_children = {j["child_link"] for j in no_mimic}
         jkeys = package_names(txt).stale_joint_displays()
         doc = _parse_doc(txt)
         n_old = _repoint_mimic_masters(doc, jkeys)
@@ -510,7 +517,8 @@ class JointRoutes:
             master = ch.get("master")
             clear = bool(ch.get("clear"))
             if not child or (not clear and (
-                not master or master in multi_names or child in multi_children
+                not master or master in no_mimic_names
+                or child in no_mimic_children
             )):
                 wanted.append((ch, None))
                 continue
