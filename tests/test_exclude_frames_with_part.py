@@ -30,7 +30,7 @@ def _with_port(tmp_path, parent):
     _copy_example(EXAMPLE, pkg)
     yml = pkg / f"{pkg.name}.joints.yaml"
     yml.write_text(yml.read_text(encoding="utf-8")
-                   + f"ports:\n- parent: {parent}\n", encoding="utf-8")
+                   + f"ports:\n- parent: {parent}\n", encoding="utf-8", newline="\n")
     _build(pkg)
     return pkg, yml
 
@@ -101,7 +101,7 @@ def _quadruped(tmp_path, port=False, frame=False):
     yml = pkg / f"{pkg.name}.joints.yaml"
     if port:
         yml.write_text(yml.read_text(encoding="utf-8")
-                       + "ports:\n- parent: shin_1\n", encoding="utf-8")
+                       + "ports:\n- parent: shin_1\n", encoding="utf-8", newline="\n")
     if frame:
         graph = json.loads((pkg / "graph.json").read_text(encoding="utf-8"))
         shin = next(c for c in graph["components"]
