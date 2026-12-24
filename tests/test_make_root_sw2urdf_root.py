@@ -10,6 +10,7 @@ import contextlib
 import io
 import shutil
 
+from lf_files import write_lf
 from test_config_invariants import (
     ROOT,
     _build,
@@ -46,8 +47,8 @@ def test_make_root_refused_where_the_addin_keeps_its_root(tmp_path):
 def test_ignored_base_is_warned_of(tmp_path):
     pkg = _package(tmp_path)
     yml = pkg / f"{pkg.name}.joints.yaml"
-    yml.write_text(yml.read_text(encoding="utf-8").replace(
-        "\nbase: base_link\n", "\nbase: link2\n"), encoding="utf-8")
+    write_lf(yml, yml.read_text(encoding="utf-8").replace(
+        "\nbase: base_link\n", "\nbase: link2\n"))
     log = _build(pkg)
     assert "base 'link2' ignored" in log
     assert "'base_link'" in log

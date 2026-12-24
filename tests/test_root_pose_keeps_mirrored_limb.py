@@ -19,6 +19,7 @@ import xml.etree.ElementTree as ET
 import numpy as np
 import trimesh
 import yaml
+from lf_files import write_lf
 from test_config_invariants import (
     ROOT,
     _build,
@@ -194,7 +195,7 @@ def _package(tmp_path, graph, cfg):
     (pkg / "meshes").mkdir(parents=True)
     graph.save(str(pkg / "graph.json"))
     yml = pkg / f"{pkg.name}.joints.yaml"
-    yml.write_text(yaml.safe_dump(cfg, sort_keys=False))
+    write_lf(yml, yaml.safe_dump(cfg, sort_keys=False))
     build(str(pkg), config_path=str(yml), check_geometry=False)
     return pkg, yml
 

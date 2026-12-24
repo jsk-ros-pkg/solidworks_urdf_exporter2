@@ -24,6 +24,7 @@ import shutil
 
 import numpy as np
 import pytest
+from lf_files import write_lf
 from test_config_invariants import (
     EXAMPLES,
     _build,
@@ -96,7 +97,7 @@ def _decorate(pkg, rng):
                "size": [0.01, 0.02, 0.03]}
         collision[name] = {"combine": "add", "primitives": [box]}
     doc.set_section("collision", collision)
-    _yml(pkg).write_text(doc.text, encoding="utf-8")
+    write_lf(_yml(pkg), doc.text)
     _build(pkg)
 
 

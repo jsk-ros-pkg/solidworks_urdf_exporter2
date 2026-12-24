@@ -38,6 +38,7 @@ import numpy as np
 import pytest
 import test_editor_name_invariants_generated as rigmod
 import yaml
+from lf_files import write_lf
 from test_config_invariants import (
     _fk,
     _model,
@@ -137,8 +138,7 @@ def _package(tmp_path, setting):
             doc["joint_names"] = {
                 f"{r['parent']}__{r['child']}": f"j_{r['child']}"
                 for r in doc["joints"]}
-            yml.write_text(yaml.safe_dump(doc, sort_keys=False),
-                           encoding="utf-8")
+            write_lf(yml, yaml.safe_dump(doc, sort_keys=False))
             _build(pkg)
         return pkg
     pkg = tmp_path / name
@@ -154,7 +154,7 @@ def _package(tmp_path, setting):
         yml = _yml(pkg)
         lines = [f"base: {cfg}" if ln.startswith("base:") else ln
                  for ln in yml.read_text(encoding="utf-8").splitlines()]
-        yml.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        write_lf(yml, "\n".join(lines) + "\n")
     _build(pkg)
     return pkg
 

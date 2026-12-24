@@ -35,6 +35,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from lf_files import write_lf
 from test_config_invariants import (
     EXAMPLES,
     MOVABLE,
@@ -835,7 +836,7 @@ def _ros_rejections(pkg, out):
                 if text is None:
                     continue
                 expanded = root / (arc + ".expanded.urdf")
-                expanded.write_text(text, encoding="utf-8")
+                write_lf(expanded, text)
                 why = _rejection(expanded)
                 if why is not None:
                     bad.append((f"ros2/{arc} (xacro)", why))
