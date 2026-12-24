@@ -661,8 +661,11 @@ def _config_tree(comps, adjacency, base, directed, chain, say=print,
         if rec:
             try:
                 inferred, _iax, inote = mate_relation(rec).joint
-            except Exception:
-                inferred, inote = None, None
+            except Exception as e:      # any failure of the inference
+                # the config decides the type anyway; the note says the
+                # inference could not run instead of saying nothing
+                inferred = None
+                inote = f"inference failed ({type(e).__name__}: {e})"
             note = inote
             if inferred and inferred != jtype:
                 note = ((note + "; ") if note else "") + \

@@ -32,6 +32,7 @@
   'common.na': '（不适用）',
   'common.none': '（无）',
   'common.openFirst': '请先打开一个功能包',
+  'common.compFail': a => `无法显示功能包的链接数据（质量、颜色、已排除、仅质量和仅坐标系的零件）：${a.e}`,
   'common.rebuilding': a => `${a.what}，正在重新生成 …`,
   'lang.title': '显示语言',
   'lang.label': '语言',

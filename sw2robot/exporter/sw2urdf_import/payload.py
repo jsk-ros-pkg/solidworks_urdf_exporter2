@@ -188,7 +188,7 @@ def component_pid_blobs(xml_text):
             seen.add(text)
             try:
                 raw = base64.b64decode(text)
-            except Exception:
+            except ValueError:      # binascii.Error: not a PID blob
                 continue
             out.append((raw, _decode_pid_blob(text)))
     return out

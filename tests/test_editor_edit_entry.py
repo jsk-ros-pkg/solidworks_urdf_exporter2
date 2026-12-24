@@ -264,3 +264,36 @@ def test_a_file_that_does_not_build_can_be_repaired(pkg, monkeypatch):
     assert res.applied == ["arm"]
     assert "bad:" not in yml.read_text(encoding="utf-8")
     assert 'lower="-0.5"' in _state(pkg)[1]
+
+
+def test_a_link_table_that_cannot_be_made_is_said_and_the_file_is_built(
+        pkg, monkeypatch, capsys):
+    """The served URDF is then not known to be the build of joints.yaml: the
+    file is built first, and a file the build refuses can still be repaired.
+    """
+    from sw2robot.exporter import link_table
+    from sw2robot.exporter.jointcfg import ConfigError
+
+    d, yml, _, build = pkg
+    texts = []
+
+    def strict():
+        texts.append(yml.read_text(encoding="utf-8"))
+        if "bad:" in texts[-1]:
+            raise ConfigError("bad: is not a setting")
+        build()
+
+    def table(pkg_dir, urdf_path, yml_path=None):
+        if "bad:" in yml.read_text(encoding="utf-8"):
+            raise ConfigError("bad: is not a setting")
+
+    monkeypatch.setattr(link_table, "package_table", table)
+    broken = YAML + "bad: 1\n"
+    yml.write_text(broken, encoding="utf-8", newline="\n")
+    res = commit.edit_package(str(d), str(yml), _set(YAML, "arm", -0.5, 0.5),
+                              "limits", "urdf/r.urdf", kind="joint",
+                              wants=[_arm_range(-0.5, 0.5)], build=strict)
+    assert res.applied == ["arm"]
+    assert texts[0] == broken and "bad:" not in texts[-1]
+    said = capsys.readouterr().out
+    assert "link table cannot be made" in said and "bad:" in said

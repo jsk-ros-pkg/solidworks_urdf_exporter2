@@ -84,6 +84,8 @@ def _declared_units(mesh_path, mtime):
     try:
         return shared_trimesh_load(mesh_path).units
     except Exception:
+        # an unreadable mesh declares nothing; the inertial computed from it
+        # below loads it again, and that load reports the failure
         return None
 
 
@@ -184,6 +186,8 @@ def _merged_solid_props(mesh_path, mtime, density, scale):
     try:
         mesh = shared_trimesh_load(mesh_path)
     except Exception:
+        # trimesh raises many kinds: fall back to link_inertial_from_mesh,
+        # which loads the file itself and reports what is wrong with it
         return None
     if mesh is None or not len(getattr(mesh, "vertices", ())):
         return None

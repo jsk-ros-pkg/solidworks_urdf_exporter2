@@ -1,4 +1,4 @@
-import { refreshCompMeta } from './capture-progress.js';
+import { fetchComponents, refreshCompMeta } from './capture-progress.js';
 import { viewer } from './dom.js';
 import { loadRobot } from './load.js';
 import { refreshHistory } from './root-frame.js';
@@ -83,11 +83,13 @@ export async function openMassList() {
   // on viewer.robot, so reopening right after an edit -- while the robot is
   // still reloading -- always repaints with the freshly-stored values instead
   // of leaving the stale panel up.
-  let data;
-  try {
-    data = await (await fetch('/api/components')).json();
-  } catch { log(t('common.openFirst'), 'wrn'); return; }
-  if (data.error || !data.links || !Object.keys(data.links).length) {
+  // a failure with a package open is logged there, as an error
+  const data = await fetchComponents({ again: true });
+  if (!data) {
+    if (!packageState.currentInfo) { log(t('common.openFirst'), 'wrn'); }
+    return;
+  }
+  if (!data.links || !Object.keys(data.links).length) {
     log(t('common.openFirst'), 'wrn'); return;
   }
   try {

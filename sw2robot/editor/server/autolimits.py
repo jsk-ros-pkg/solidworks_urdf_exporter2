@@ -83,7 +83,7 @@ def _run_auto_limits(pkg_dir, urdf_rel, step_deg, max_deg,
                 continue
             try:
                 ev = json.loads(line)
-            except Exception:
+            except ValueError:
                 with _limjob_lock:        # non-JSON (skrobot warnings): keep a tail
                     _limjob["log"].append(line)
                     del _limjob["log"][:-50]

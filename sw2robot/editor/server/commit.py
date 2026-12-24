@@ -458,7 +458,11 @@ class Robot:
         robot.pkg_dir = pkg_dir
         try:
             table = package_table(pkg_dir, path) or {}
-        except Exception:
+        except Exception as e:
+            # a joints.yaml the build refuses must stay editable: the robot
+            # is compared without its table, and the reason is said
+            print(f"[sw2robot.web] the link table of {path} cannot be made "
+                  f"({e!r}); the robot is read without it")
             table = {}
         robot.table = {"links": {
             n: e for n, e in (table.get("links") or {}).items()
@@ -1297,10 +1301,7 @@ def _table_digest(pkg_dir, urdf_rel):
     there is no table to tell."""
     from sw2robot.exporter.link_table import package_table
 
-    try:
-        table = package_table(pkg_dir, os.path.join(pkg_dir, urdf_rel))
-    except Exception:
-        return None
+    table = package_table(pkg_dir, os.path.join(pkg_dir, urdf_rel))
     return table.get("config") if table else None
 
 
@@ -1309,13 +1310,16 @@ def _built_from(pkg_dir, urdf_rel, yml_txt):
     its link table (:mod:`sw2robot.exporter.link_table`) records that text,
     or one that differs from it only in sections the build does not read
     (:data:`UNBUILT_SECTIONS`) and that an edit without a rebuild replaced.
-    A URDF with no table to tell (an older build) counts as built from it."""
+    A URDF with no table to tell (an older build) counts as built from it;
+    one whose table cannot be made from the files on disk does not."""
     from sw2robot.exporter.link_table import config_digest, package_table
 
     try:
         table = package_table(pkg_dir, os.path.join(pkg_dir, urdf_rel))
-    except Exception:
-        return True
+    except Exception as e:
+        print(f"[sw2robot.web] {urdf_rel} is not known to be the build of "
+              f"joints.yaml: its link table cannot be made ({e!r})")
+        return False
     if not table:
         return True
     # a table of a build that read no joints.yaml records none

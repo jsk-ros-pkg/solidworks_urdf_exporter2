@@ -61,8 +61,8 @@ def _set_collision_pose(joints, angles):
                     j.joint_angle(q)
             else:
                 j.joint_angle(float(0.0 if value is None else value))
-        except Exception:
-            pass
+        except (TypeError, ValueError):
+            pass    # a value the page sent that is no angle: joint stays put
 
 
 def _link_poses(robot, names):
@@ -118,8 +118,8 @@ def _build_collision(urdf_path, key, pkg_dir=None, multi_dof=None):
             if type(j).__name__ in ("RotationalJoint", "LinearJoint"):
                 try:    # widen limits: the page may preview beyond them
                     j.min_angle, j.max_angle = -4 * np.pi, 4 * np.pi
-                except Exception:
-                    pass
+                except (AttributeError, TypeError, ValueError):
+                    pass    # a joint that refuses: previews within its range
                 joints[j.name] = j
             elif j.name in (multi_dof or {}):
                 joints[j.name] = j

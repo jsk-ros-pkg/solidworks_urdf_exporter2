@@ -32,6 +32,7 @@
   'common.na': '（不適用）',
   'common.none': '（無）',
   'common.openFirst': '請先開啟一個套件',
+  'common.compFail': a => `無法顯示套件的連結資料（質量、顏色、已排除、僅質量與僅座標系的零件）：${a.e}`,
   'common.rebuilding': a => `${a.what}，正在重建 …`,
   'lang.title': '顯示語言',
   'lang.label': '語言',

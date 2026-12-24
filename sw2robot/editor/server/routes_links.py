@@ -55,6 +55,7 @@ from .package import (
     _link_mirror_sources,
     _link_nodes,
     _link_table,
+    _load_graph,
     _read_mirror_limbs,
     _refuse_shapeless_with_collision,
     _urdf_child_joint_types,
@@ -121,9 +122,9 @@ class LinkRoutes:
         if not _cad_mode(cls.pkg_dir):       # URDF-input mode
             return self._send_json(_um_components(
                 _um["state"], cls.pkg_dir, cls.urdf_rel))
-        from sw2robot.exporter.state import GraphState
-        gs = GraphState.load(
-            os.path.join(cls.pkg_dir, "graph.json"))
+        # a broken graph.json answers the error that names it (the
+        # dispatcher's), not an empty panel
+        gs = _load_graph(cls.pkg_dir)
         name = os.path.splitext(os.path.basename(cls.urdf_rel))[0]
         yml = os.path.join(cls.pkg_dir, name + ".joints.yaml")
         # read joints.yaml once and reuse for every block below

@@ -41,6 +41,9 @@ from sw2robot._text_io import (
 from sw2robot.exporter.jointcfg import (
     ConfigError,
 )
+from sw2robot.exporter.package_file import (
+    PackageFileError,
+)
 
 from . import (
     vendor_fetch,
@@ -457,6 +460,22 @@ class _Handler(JointRoutes, LinkRoutes, RobotRoutes, CollisionRoutes, ExportRout
     def _send_json(self, obj, code=200):
         self._send_bytes(json.dumps(obj).encode(), "application/json", code)
 
+    def _send_failure(self, exc):
+        """Answer a request whose route raised ``exc``, for every route.
+
+        The answer is ``{"error": message}`` in a JSON body: the message may
+        span lines (a YAML parser's does), and a status line must hold one.
+        A package file that cannot be read (joints.yaml, graph.json, the
+        URDF, a sidecar) is the user's to repair, and the message names it:
+        400.  Anything else is the server's failure: 500."""
+        print(f"[sw2robot.web] {self.path}: {exc!r}")
+        code = 400 if isinstance(exc, (ConfigError, PackageFileError)) else 500
+        try:
+            self._send_json({"error": str(exc) or type(exc).__name__}, code)
+        except OSError as e:
+            # the client is gone, or the route had begun its answer
+            print(f"[sw2robot.web] {self.path}: the error was not sent: {e!r}")
+
     def _send_file(self, path):
         ext = os.path.splitext(path)[1].lower()
         with open(path, "rb") as f:
@@ -604,11 +623,7 @@ class _Handler(JointRoutes, LinkRoutes, RobotRoutes, CollisionRoutes, ExportRout
         except BrokenPipeError:
             pass
         except Exception as e:           # surface failures to the client
-            print(f"[sw2robot.web] {self.path}: {e!r}")
-            try:
-                self.send_error(500, str(e))
-            except Exception:
-                pass
+            self._send_failure(e)
 
     def _get_version(self, path, query, cls):
         """GET /api/version"""
@@ -966,11 +981,7 @@ class _Handler(JointRoutes, LinkRoutes, RobotRoutes, CollisionRoutes, ExportRout
             return self._send_json(
                 {"error": f"joints.yaml cannot be edited: {e}"}, 400)
         except Exception as e:
-            print(f"[sw2robot.web] {self.path}: {e!r}")
-            try:
-                self.send_error(500, str(e))
-            except Exception:
-                pass
+            self._send_failure(e)
 
     def _post_client_log(self, parsed):
         """POST /api/client_log"""

@@ -15,22 +15,21 @@ def _detect_version() -> str:
     checkout that was never installed, e.g. the test run with pythonpath=".")
     -> a sentinel.  The self-update check (``sw2robot.editor.update``) compares
     this against the latest GitHub Release tag, so it must reflect the build."""
+    import os
+    import tomllib
+    from importlib.metadata import PackageNotFoundError, version
     try:
-        from importlib.metadata import PackageNotFoundError, version
-        try:
-            return version("sw2robot")
-        except PackageNotFoundError:
-            pass
-    except Exception:
-        pass
+        return version("sw2robot")
+    except PackageNotFoundError:
+        pass                    # not installed: a bare source checkout
+    pp = os.path.join(os.path.dirname(os.path.dirname(__file__)),
+                      "pyproject.toml")
     try:
-        import os
-        import tomllib
-        pp = os.path.join(os.path.dirname(os.path.dirname(__file__)),
-                          "pyproject.toml")
         with open(pp, "rb") as f:
             return tomllib.load(f)["project"]["version"]
-    except Exception:
+    except (OSError, KeyError, tomllib.TOMLDecodeError):
+        # no (usable) pyproject.toml next to an uninstalled copy: the
+        # sentinel says "unknown", which the update check treats as such
         return "0.0.0+unknown"
 
 
