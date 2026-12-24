@@ -7,12 +7,26 @@ REST/WebSocket payload without change.
 
 from __future__ import annotations
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from sw2robot.exporter.joint_types import is_single_dof
 
+# the JointEdit fields of <dynamics>/<safety_controller>/<calibration>
+PHYSICS_FIELDS = (
+    "damping", "friction",
+    "soft_lower_limit", "soft_upper_limit", "k_position", "k_velocity",
+    "cal_rising", "cal_falling",
+)
 
-class JointEdit(BaseModel):
+
+class _Edit(BaseModel):
+    def is_empty(self) -> bool:
+        """Nothing set: every field at its default.  Such an entry means the
+        same as no entry at all."""
+        return not self.model_dump(exclude_defaults=True)
+
+
+class JointEdit(_Edit):
     """Interactive overlay edits for ONE joint -- the operations robot-compiler's
     GUI exposes (rename / limits / mimic / servo mapping).  All fields optional;
     only the set ones are applied on top of the CAD-derived URDF.
@@ -50,9 +64,24 @@ class JointEdit(BaseModel):
     # CAD-specific edits robot-compiler can't do (axis/type live in the URDF):
     flip_axis: bool = False       # negate the joint's <axis xyz>
     jtype: str | None = None   # override joint type (revolute/continuous/...)
+    # the overlay holds this joint's physics (PHYSICS_FIELDS, taken over from
+    # the base URDF by core.set_joint_physics): a None there drops the
+    # attribute.  Without it the base URDF's physics stay as they are, so an
+    # edit of something else (a rename, a range) never touches them.
+    physics: bool = False
+
+    @model_validator(mode="before")
+    @classmethod
+    def _legacy_physics(cls, data):
+        # a sidecar written before ``physics`` existed holds the joint's
+        # physics whenever it sets one of them
+        if (isinstance(data, dict) and "physics" not in data
+                and any(data.get(k) is not None for k in PHYSICS_FIELDS)):
+            data = {**data, "physics": True}
+        return data
 
 
-class LinkEdit(BaseModel):
+class LinkEdit(_Edit):
     """Interactive overlay edits for ONE link -- the per-link properties the
     joint overlay can't carry: visual colour and the inertial mass / centre of
     mass / inertia tensor.  All fields optional; only the set ones are applied on
