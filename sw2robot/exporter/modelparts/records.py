@@ -150,6 +150,10 @@ class Component:
     # tensor entries 'ixx'..'izz', in the link frame as the URDF writes it.
     # Its fields replace the computed ones last (mass_model.link_inertial).
     inertial_entry: dict | None = None
+    # this link holds parts an SW2URDF configuration folds into it: its
+    # `masses:` and `inertial:` are those of the whole link, so the URDF
+    # writer puts them on the folded <inertial> (share_link_settings)
+    folds_parts: bool = False
     # standard hardware (screw/bolt/nut/washer/pin): weld it FIXED to whatever it
     # fastens and never let it be a tree parent -- see is_fastener_part
     is_fastener: bool = False

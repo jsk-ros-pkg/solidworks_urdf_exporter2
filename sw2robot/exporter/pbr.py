@@ -217,7 +217,7 @@ def part_identity(block):
     return fields if "part" in fields else {}
 
 
-def stamp_parts(root, part_names=None):
+def stamp_parts(root, part_names=None, link_of=None):
     """Write each link's identity into its own ``<visual>`` / ``<collision>``
     blocks, so it survives the link being folded into another one.
 
@@ -235,16 +235,23 @@ def stamp_parts(root, part_names=None):
         ``{link name: part key}`` for a link whose own part goes by another
         key (a build variant's link, named after its sub-assembly, built on
         one of its parts).  Other links are their own part.
+    link_of : dict or None
+        ``{link name: key of the link it is a part of}`` for a link that
+        is one of the parts of another link (an SW2URDF add-in link of
+        several parts): stamped as ``link=``, so that link's entries cover
+        it too (:func:`part_keys`).
     """
     import xml.etree.ElementTree as ET
     part_names = part_names or {}
+    link_of = link_of or {}
     for link in root.findall("link"):
         name = link.get("name")
         fields = provenance(link)
         fields["part"] = (part_names.get(name) or fields.get("key")
                           or name)
-        text = " ".join(f'{key}="{fields[key]}"' for key in PART_FIELDS
-                        if fields.get(key))
+        fields["link"] = link_of.get(name)
+        text = " ".join(f'{key}="{fields[key]}"'
+                        for key in (*PART_FIELDS, "link") if fields.get(key))
         for block in link:
             if block.tag not in _GEOMETRY_BLOCKS or part_identity(block):
                 continue
@@ -291,7 +298,7 @@ def part_identity_comment(node):
         _PROVENANCE.findall(text))
 
 
-def fold_keeping_parts(root, part_names=None, **merge_kwargs):
+def fold_keeping_parts(root, part_names=None, link_of=None, **merge_kwargs):
     """skrobot's ``merge_fixed_links`` with each folded part's identity kept
     on the blocks it brings along (see :func:`stamp_parts`).
 
@@ -299,7 +306,7 @@ def fold_keeping_parts(root, part_names=None, **merge_kwargs):
     ----------
     root : xml.etree.ElementTree.Element
         The ``<robot>`` element, modified in place.
-    part_names : dict or None
+    part_names, link_of : dict or None
         Passed to :func:`stamp_parts`.
     **merge_kwargs
         Passed to ``merge_fixed_links``.
@@ -310,7 +317,7 @@ def fold_keeping_parts(root, part_names=None, **merge_kwargs):
         How many links were folded away.
     """
     from skrobot.urdf import merge_fixed_links
-    stamp_parts(root, part_names)
+    stamp_parts(root, part_names, link_of)
     merged = merge_fixed_links(root, **merge_kwargs)
     unstamp_unfolded(root)
     return merged
@@ -323,7 +330,9 @@ def part_keys(block, link_key, folded):
     A block of a folded part answers to that part's key.  The link's own
     key also applies when the link is not itself one of its folded parts
     (a build variant's link, named after its sub-assembly): its entry then
-    covers every part without an entry of its own.
+    covers every part without an entry of its own.  A part of a link of
+    several parts (stamped ``link=``, see :func:`stamp_parts`) answers to
+    that link's key after its own.
 
     Parameters
     ----------
@@ -339,9 +348,13 @@ def part_keys(block, link_key, folded):
     -------
     list of str
     """
-    part = part_identity(block).get("part", link_key)
+    identity = part_identity(block)
+    part = identity.get("part", link_key)
     keys = [part]
-    if part != link_key and link_key not in folded:
+    whole = identity.get("link")
+    if whole and whole != part:
+        keys.append(whole)
+    elif part != link_key and link_key not in folded:
         keys.append(link_key)
     return keys
 

@@ -80,16 +80,24 @@ CHECK_URDF = shutil.which("check_urdf")
 _ROOT_KEYS = ("up_axis", "root_rpy", "root_xyz", "root_z_offset")
 
 
-@pytest.fixture(scope="module", params=G.EXAMPLES, ids=lambda p: p.name)
+@pytest.fixture(scope="module",
+                params=[*G.EXAMPLES, G.addin_parts_example()],
+                ids=lambda p: p.name)
 def example(request, tmp_path_factory):
-    """One example, copied and built with its own joints.yaml.
+    """One example, copied and built with its own joints.yaml
+    (:func:`built_example`); the add-in link of two parts of
+    ``configgen.addin_parts_example`` too."""
+    return built_example(request.param, tmp_path_factory)
+
+
+def built_example(ex, tmp_path_factory):
+    """The example ``ex``, copied and built with its own joints.yaml.
 
     Its graph.json gets the named coordinate systems of
     ``configgen.COORDINATE_SYSTEMS`` (for ``world_link:``; the build makes
     each a frame-only link).  ``expanded`` is the link keys of the expanded
     model a variant is built from, None without ``variants:``.
     """
-    ex = request.param
     pkg = tmp_path_factory.mktemp(ex.name) / ex.name
     G.copy_example(ex, pkg)
     frames = G.add_coordinate_systems(pkg)

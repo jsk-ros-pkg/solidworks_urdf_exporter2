@@ -874,6 +874,7 @@ def _loop_closures_cfg(model, joint_overrides, link_overrides=None):
         return None
     from .model import CLOSURE_ROOT_LINK, loop_closure_link_keys, safe_name
     from .names import component_output_names
+    from .rigid_groups import lumped_holders
     jo = joint_overrides or {}
 
     def jn(n):
@@ -888,18 +889,11 @@ def _loop_closures_cfg(model, joint_overrides, link_overrides=None):
     # the URDF writer folds each lumped link into its fixed parent; a closure
     # end on one is on the link that now holds that part.  ``point`` and
     # ``axis`` are in the base link's frame, which no fold moves.
-    lumped = set(getattr(model, "lumped_links", None) or ())
-    fixed_up = {j.child: j.parent for j in model.joints
-                if j.jtype == "fixed"}
-
-    def holder(link):
-        while link in lumped and link in fixed_up:
-            link = fixed_up[link]
-        return link
+    holders = lumped_holders(model)
 
     def ln(n):
         key = keys.get(n)
-        key = holder(key) if key is not None else None
+        key = holders.get(key, key) if key is not None else None
         if key not in urdf_links:
             raise ValueError(
                 f"closed loop names link {n!r}, which the model does not "

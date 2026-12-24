@@ -7,6 +7,7 @@ import re
 from sw2robot.exporter.jointcfg import (
     ConfigError,
 )
+from sw2robot.exporter.link_table import link_parts
 from sw2robot.exporter.names import (
     config_link_index,
     config_link_keys,
@@ -41,6 +42,7 @@ from .package import (
     _joint_reviewed_ids,
     _link_mirror_sources,
     _link_nodes,
+    _link_table,
     _read_mirror_limbs,
     _refuse_shapeless_with_collision,
     _urdf_child_joint_types,
@@ -185,7 +187,8 @@ class LinkRoutes:
         for dl in names:
             key = inv.get(dl, dl)
             # the key the config and the review name this link by
-            ck, node = nodes.get(dl, (key, None))
+            ck, held = nodes.get(dl, (key, []))
+            node = held[0] if held else None
             c = node.record if node is not None else None
             if c is None:
                 ck = None
@@ -297,6 +300,11 @@ class LinkRoutes:
             txt = f.read()
         linv = package_names(txt, cls.pkg_dir).link_keys    # renamed link -> component
         names = [linv.get(x, x) for x in names]
+        if body.get("on", True) and not body.get("clear"):
+            # a link of several parts (an SW2URDF add-in link) goes whole:
+            # every part its table lists with the one named
+            names = link_parts(_link_table(cls.pkg_dir, cls.urdf_rel),
+                               names)
         if (_cad_mode(cls.pkg_dir) and body.get("on", True)
                 and not body.get("clear")):
             from sw2robot.exporter.state import GraphState
@@ -537,10 +545,10 @@ class LinkRoutes:
             # only links are reviewed: the ones a CAD component
             # became, as the build recorded them (its link table)
             known = set()
-            for key, node in _link_nodes(cls.pkg_dir, cls.urdf_rel,
+            for key, held in _link_nodes(cls.pkg_dir, cls.urdf_rel,
                                          gs).values():
-                if node is not None:
-                    known.update((key, node.path))
+                if held:
+                    known.update((key, held[0].path))
             unknown = [x for x in links if x not in known]
             if unknown:
                 # only a part's SolidWorks mass is judged

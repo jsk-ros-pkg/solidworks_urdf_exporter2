@@ -336,6 +336,55 @@ def apply_link_overrides(comps, config, warn=True, index=None):
     apply_collision_config(comps, config, warn=warn, index=index)
 
 
+def share_link_settings(model):
+    """Let the per-link settings of a link of several parts hold for all
+    of them.
+
+    An SW2URDF configuration may name several parts for one link; the
+    build makes a link of each and the URDF writer folds the others
+    (``model.lumped_links``) into the link's own.  The config's per-link
+    sections name the link, which :func:`apply_link_overrides` put on its
+    own part only.  Here each folded part takes them over where it has no
+    entry of its own: its density, frame-only and mass-only ticks and its
+    collision (the link's primitives and ``file`` mesh stay on the link's
+    own part, once).  A target mass and an ``inertial:`` entry are those of
+    the whole link: the link is marked (``folds_parts``) and the URDF
+    writer puts them on the folded ``<inertial>``.
+
+    Parameters
+    ----------
+    model : RobotModel
+        Changed in place.
+    """
+    from ..collision import MODE_FILE, MODE_NONE, LinkCollision
+    from ..rigid_groups import lumped_holders
+
+    by_ln = {c.link_name: c for c in model.components}
+    for rider, holder in lumped_holders(model).items():
+        part, link = by_ln.get(rider), by_ln.get(holder)
+        if part is None or link is None or part is link:
+            continue
+        link.folds_parts = True
+        if link.frame_only and not part.frame_only:
+            part.frame_only = True
+            part.mass_target = None
+            part.mass_only = False
+        if link.mass_only and not part.frame_only:
+            part.mass_only = True
+        if link.density_override and not part.density_override:
+            if part.sw_volume is None:
+                part.sw_volume = solidworks_solid_volume(part)
+            part.density = link.density
+            part.density_override = True
+        if (link.collision is not None and part.collision is None
+                and not (part.frame_only or part.mass_only)):
+            source = link.collision.emits_source and (
+                link.collision.mode != MODE_FILE)
+            part.collision = LinkCollision(
+                mode=link.collision.mode if source else MODE_NONE,
+                coacd=link.collision.coacd if source else None)
+
+
 def _config_link_index(comps, config, base_link, root_link_name,
                        excluded=()):
     """The :class:`~.linkref.LinkIndex` of ``comps`` with their URDF names.
@@ -1076,6 +1125,7 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
                                            keep_unknown=True)
     resolve_mimic_masters(model.joints, joint_names, index=jindex)
     _resign_reversed_followers(model.joints)
+    share_link_settings(model)
     if config:
         from ..linkref import model_index
         check_link_refs(config, model_index(model, config.get("link_names")),

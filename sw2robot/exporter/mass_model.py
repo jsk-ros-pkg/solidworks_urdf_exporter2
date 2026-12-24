@@ -639,19 +639,42 @@ def link_inertial(comp, mesh_dir, density):
         info = combine(info, transform_inertial(
             carried["mass"], carried["com"], carried["inertia"],
             comp.visual_xyz, comp.visual_rpy, method="hidden"))
-    # 5. per-link target mass: rescale whatever inertial we derived (SW-native,
-    # mesh, or placeholder) to the exact requested weight -- see the `masses:`
-    # override applied in model.build.  Mass and the full tensor scale together;
-    # the com is unchanged (skrobot.utils.inertia.rescale_inertial_to_mass).
-    mass_target = getattr(comp, "mass_target", None)
+    return with_link_mass_settings(
+        info, getattr(comp, "mass_target", None),
+        getattr(comp, "inertial_entry", None), comp.link_name)
+
+
+def with_link_mass_settings(info, mass_target, entry, link):
+    """A link's computed inertial with its ``masses:`` and ``inertial:``
+    entries applied, as :func:`link_inertial` applies them last.
+
+    The URDF writer applies them the same way to a link of several parts,
+    on the inertial of all its parts folded together.
+
+    Parameters
+    ----------
+    info : dict
+        ``{'mass', 'com', 'inertia', 'method'}`` computed, link frame.
+    mass_target : float or None
+        The ``masses:`` target (kg): the inertial is rescaled to it, mass
+        and the full tensor together, the com unchanged
+        (skrobot.utils.inertia.rescale_inertial_to_mass).
+    entry : dict or None
+        The ``inertial:`` entry (:func:`parse_inertial_entry`): its fields
+        replace the ones computed, as written (link frame of the URDF,
+        about the com).
+    link : str
+        The link, for the error of :func:`with_inertial_entry`.
+
+    Returns
+    -------
+    dict
+    """
     if mass_target:
         info = rescale_inertial_to_mass(info, mass_target)
     info = _without_noise(info)
-    # 6. the joint config's `inertial:` entry: its fields replace the ones
-    # computed above, as written (link frame of the URDF, about the com)
-    entry = getattr(comp, "inertial_entry", None)
     if entry:
-        info = with_inertial_entry(info, entry, comp.link_name)
+        info = with_inertial_entry(info, entry, link)
     return info
 
 
