@@ -751,7 +751,7 @@ def expanded_config(config):
 
 
 def expanded_model(graph, config=None, meshes_dir=None, base_hint=None,
-                   exclude=None, spec=None, plane_config=None):
+                   exclude=None, spec=None, plane_config=None, problems=None):
     """The model with every CAD sub-assembly expanded.
 
     ``base_hint`` / ``exclude`` / ``meshes_dir`` are passed to
@@ -763,7 +763,9 @@ def expanded_model(graph, config=None, meshes_dir=None, base_hint=None,
     for_variant_source`).  ``plane_config`` is the joint config without
     the variant's ``settings:`` (what :func:`variant_inputs` was given): the
     ``mirror_limbs:`` planes are planes of its root frame, whatever root the
-    variant's settings give it.
+    variant's settings give it.  ``problems`` (a list) takes the
+    ``ConfigError`` of each ``joints:`` row the expanded model cannot place,
+    the row left out; without it the first one is raised.
     """
     from .model import build_model
 
@@ -771,7 +773,8 @@ def expanded_model(graph, config=None, meshes_dir=None, base_hint=None,
     return build_model(graph, base_hint=base_hint,
                        config=expanded_config(config), exclude=exclude,
                        meshes_dir=meshes_dir, variant_modes=modes,
-                       plane_config=plane_config, variant_source=True)
+                       plane_config=plane_config, variant_source=True,
+                       problems=problems)
 
 
 def source_spec(config, name, graph=None):

@@ -215,7 +215,6 @@ def _variant_preview(graph, yml_txt, variant="", pkg_dir=None, urdf_rel=None):
     from sw2robot.exporter.ros_export import _own_pkg_names
     from sw2robot.exporter.variant import (
         JOINT_TYPES,
-        expanded_model,
         variant_inputs,
     )
 
@@ -226,22 +225,20 @@ def _variant_preview(graph, yml_txt, variant="", pkg_dir=None, urdf_rel=None):
     # package (reused while fresh, as the normal build does)
     shared = cfg
     graph, cfg, meshes_dir = variant_inputs(graph, cfg, name, pkg_dir)
-    expanded = expanded_model(
-        graph, cfg, meshes_dir=meshes_dir,
-        spec=_editor_variant_spec(cfg, graph, name, source=True),
-        plane_config=shared)
-    known = [c.link_name for c in expanded.components]
-    spec = _editor_variant_spec(cfg, graph, name, known)
-    # the sequence `build --variant` runs (exporter.pipeline), its failures
-    # collected as the plan's issues for the panels
+    # the sequence `build --variant` runs (exporter.pipeline), the expanded
+    # model included, its problems collected as the plan's issues for the
+    # panels
     render = bool(pkg_dir and urdf_rel)
     out = variant_output(
-        graph, cfg, name, spec=spec, expanded=expanded,
+        graph, cfg, name, plane_config=shared,
+        spec=lambda known: _editor_variant_spec(
+            cfg, graph, name, known or (), source=known is None),
         meshes_dir=meshes_dir, collect=True,
         urdf_path=(os.path.join(pkg_dir, *str(urdf_rel).split("/"))
                    if render else None),
         own_pkgs=_own_pkg_names(pkg_dir) if render else ())
     plan, expanded, model = out.plan, out.expanded, out.model
+    known = [c.link_name for c in expanded.components]
     # settings under a kept sub-assembly's own link name, keyed as planned
     spec = plan.spec
     urdf, mass_only, sensors = out.urdf, out.mass_only, out.sensors
