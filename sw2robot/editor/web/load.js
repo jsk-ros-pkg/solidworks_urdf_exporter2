@@ -417,7 +417,12 @@ export function loadRobot(info, { drop = false, keepPose = false,
   // cached edit-reloads finish before it ever appears)
   showLoadbar(t('urdf.loadingBar', { name: info.name }), { indet: true, delay: 300 });
   // cache-bust so a rebuilt URDF is never served stale by the browser
-  viewer.urdf = drop ? info.urdf
-    : info.urdf + '?v=' + Date.now() + (viewState.mergedView ? '&merged=1' : '');
+  viewer.urdf = drop ? info.urdf : servedUrdfUrl(info);
+}
+
+// the URL of the URDF the server builds for `info`, as the viewer loads it
+// (cache-busted, so a rebuilt URDF is never served stale)
+export function servedUrdfUrl(info) {
+  return info.urdf + '?v=' + Date.now() + (viewState.mergedView ? '&merged=1' : '');
 }
 
