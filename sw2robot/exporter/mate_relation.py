@@ -960,8 +960,10 @@ class MateRelation:
 
         Parameters
         ----------
-        axes : list of tuple
-            ``(point, direction)`` of every configured revolute joint.
+        axes : JointAxes or list of tuple
+            ``(point, direction)`` of every configured revolute joint; a
+            caller asking for many pairs passes them once as
+            :class:`JointAxes`.
         radial_tol : float
             Maximum distance (metres) of a bearing's concentric from the
             axis.
@@ -976,19 +978,55 @@ class MateRelation:
         conc = _bearing_lines(self.rec.get("mates") or [])
         if not conc:
             return False
-        for pt, d in axes:
-            d = np.asarray(d, float) / np.linalg.norm(d)
-            pt = np.asarray(pt, float)
-            on_axis = True
-            for q, e in conc:
-                off = q - pt
-                if abs(float(d @ e)) < 0.999 or \
-                        np.linalg.norm(off - (off @ d) * d) > radial_tol:
-                    on_axis = False
-                    break
-            if on_axis:
-                return True
-        return False
+        if not isinstance(axes, JointAxes):
+            axes = JointAxes(axes)
+        return axes.hold_all(conc, radial_tol)
+
+
+class JointAxes:
+    """The configured joints' axes, as arrays, for the bearing test of
+    :meth:`MateRelation.is_bearing_of` on many pairs.
+
+    Parameters
+    ----------
+    axes : iterable of tuple
+        ``(point, direction)`` of every configured revolute joint.
+    """
+
+    def __init__(self, axes):
+        axes = list(axes)
+        self.points = np.array([np.asarray(pt, float) for pt, _d in axes],
+                               float).reshape(-1, 3)
+        self.dirs = np.array([np.asarray(d, float) / np.linalg.norm(d)
+                              for _pt, d in axes], float).reshape(-1, 3)
+
+    def hold_all(self, lines, radial_tol):
+        """Whether one axis has every line of ``lines`` on it.
+
+        Parameters
+        ----------
+        lines : sequence of tuple
+            ``(point, unit direction)`` of a pair's concentric mates.
+        radial_tol : float
+            Maximum distance (metres) of a line's point from the axis.
+
+        Returns
+        -------
+        bool
+            A line is off an axis when its direction is not within 0.999
+            of the axis' (either sense) or its point lies farther than
+            ``radial_tol`` from it.
+        """
+        on_axis = np.ones(len(self.dirs), bool)
+        for q, e in lines:
+            off = q - self.points
+            along = (off * self.dirs).sum(axis=1)
+            radial = np.sqrt(((off - along[:, None] * self.dirs) ** 2)
+                             .sum(axis=1))
+            off_axis = ((np.abs((self.dirs * e).sum(axis=1)) < 0.999)
+                        | (radial > radial_tol))
+            on_axis &= ~off_axis
+        return bool(on_axis.any())
 
 
 def mate_relation(rec):

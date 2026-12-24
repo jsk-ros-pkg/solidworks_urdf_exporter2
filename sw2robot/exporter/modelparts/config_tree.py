@@ -19,6 +19,7 @@ from ..jointref import JointIdentity
 from ..mate_relation import (
     _BEARING_RADIAL_TOL,
     _ET_PLANE,
+    JointAxes,
     _mate_entities,
     mate_relation,
 )
@@ -974,9 +975,10 @@ def _mate_bonds(comps, adjacency, base_name, parent_of, edge_info):
         ``{name: [keyed names]}``.
     """
     names = {c.name for c in comps}
-    axes = [info["axis"] for info in edge_info.values()
-            if is_rotary(info["type"])
-            and info.get("axis") is not None]
+    # made once: every pair below is tested against all of them
+    axes = JointAxes(info["axis"] for info in edge_info.values()
+                     if is_rotary(info["type"])
+                     and info.get("axis") is not None)
     listed = {frozenset(k) for k in edge_info}
     by_name = {c.name: c for c in comps}
     hinges = [(parent, info["axis"]) for (_child, parent), info

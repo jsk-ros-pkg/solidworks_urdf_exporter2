@@ -123,6 +123,10 @@ fixed joint that robot-compiler picks up as a connectable port::
 
 from __future__ import annotations
 
+import collections
+import copy
+import threading
+
 import yaml
 
 from sw2robot._text_io import open_lf
@@ -637,8 +641,32 @@ def loads(text):
         A mapping repeats a key.
     yaml.YAMLError
         The text is not valid YAML.
+
+    Notes
+    -----
+    One edit reads the same text many times (the page's checks, the build,
+    the variant preview); the parse of each recent text is kept, and every
+    caller gets its own deep copy of it, so a caller that changes the config
+    changes no other's.  A text that does not parse is parsed again each
+    time, so each caller gets its own error.
     """
-    return yaml.load(text, Loader=StrictLoader) or {}
+    with _PARSED_LOCK:
+        parsed = _PARSED.get(text)
+        if parsed is not None:
+            _PARSED.move_to_end(text)
+    if parsed is None:
+        parsed = yaml.load(text, Loader=StrictLoader) or {}
+        with _PARSED_LOCK:
+            _PARSED[text] = parsed
+            while len(_PARSED) > _PARSED_MAX:
+                _PARSED.popitem(last=False)
+    return copy.deepcopy(parsed)
+
+
+# loads(): text -> its parsed config, the most recent last
+_PARSED = collections.OrderedDict()
+_PARSED_MAX = 8
+_PARSED_LOCK = threading.Lock()
 
 
 def load(path):

@@ -51,7 +51,7 @@ def _listed(names):
 
 
 def _bind_expanded(comps, members, others, adjacency, movable, ref,
-                   other_ref):
+                   other_ref, index=None):
     """Pick the member of an expanded sub-assembly a joint row means.
 
     The row's joint is the mate that carries the sub-assembly to the row's
@@ -87,6 +87,8 @@ def _bind_expanded(comps, members, others, adjacency, movable, ref,
         Whether the row's type is revolute / continuous / prismatic.
     ref, other_ref : str
         The row's references, for the warnings.
+    index : NameIndex, optional
+        The index of ``comps`` the caller holds; made here when None.
 
     Returns
     -------
@@ -102,6 +104,8 @@ def _bind_expanded(comps, members, others, adjacency, movable, ref,
         When no part can be told from the mates; the message names the
         parts mated to the other end, if any.
     """
+    if index is None:
+        index = NameIndex(comps)
     other_set = set(others)
     hits, mated, together = [], [], []
     for m in members:
@@ -125,7 +129,7 @@ def _bind_expanded(comps, members, others, adjacency, movable, ref,
         axis = mate_relation({"types": [g["type"] for g in together],
                               "axis": None, "mates": together}).free_axis
         if axis is not None:
-            anchor = NameIndex(comps).expanded_anchor(ref)
+            anchor = index.expanded_anchor(ref)
             held = anchor.name if anchor is not None else None
             hits = [held] if held in mated else mated[:1]
             _report.note(
@@ -137,7 +141,7 @@ def _bind_expanded(comps, members, others, adjacency, movable, ref,
                 "another")
             return hits[0], axis
     if not hits and not movable:
-        anchor = NameIndex(comps).expanded_anchor(ref)
+        anchor = index.expanded_anchor(ref)
         if anchor is not None and anchor.name in members:
             _report.note(
                 "inferred",
@@ -358,7 +362,8 @@ def _resolve_row(j, comps, index, by_name, adjacency, row_index, cad_names):
         c_cands, c_exp = index.row_end(ca)
         if p_exp:
             bound, p_axis = _bind_expanded(comps, p_cands, c_cands,
-                                           adjacency, movable, pa, ca)
+                                           adjacency, movable, pa, ca,
+                                           index)
             np_ = bound or np_
             p_link = instance_link(by_name.get(bound), pa)
             if p_axis is None:
@@ -367,7 +372,8 @@ def _resolve_row(j, comps, index, by_name, adjacency, row_index, cad_names):
                 p_cands = [np_] if np_ else p_cands
         if c_exp:
             bound, c_axis = _bind_expanded(comps, c_cands, p_cands,
-                                           adjacency, movable, ca, pa)
+                                           adjacency, movable, ca, pa,
+                                           index)
             nc = bound or nc
             c_link = instance_link(by_name.get(bound), ca)
     if np_ and nc and np_ == nc:
