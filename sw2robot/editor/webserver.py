@@ -53,6 +53,7 @@ from .server.collision import (  # noqa: F401
     _run_coll_preview_job,
 )
 from .server.commit import (  # noqa: F401
+    EditRefused,
     JointsYamlRefused,
     _commit_and_build,
     _commit_yaml,
@@ -945,6 +946,14 @@ class _Handler(JointRoutes, LinkRoutes, RobotRoutes, CollisionRoutes, ExportRout
             return self.send_error(404)
         except BrokenPipeError:
             pass
+        except EditRefused as e:
+            print(f"[sw2robot.web] {self.path}: edit not kept: {e.reason}")
+            return self._send_json(
+                {"error": f"the edit was not saved: {e.reason}",
+                 "applied": e.applied, "missed": e.missed,
+                 "not_saved": [e.reason],
+                 "reasons": {str(k): v for k, v in e.reasons.items()}},
+                409)
         except JointsYamlRefused as e:
             print(f"[sw2robot.web] {self.path}: joints.yaml left unchanged, "
                   f"the edit would add: {e}")

@@ -9,7 +9,7 @@
 # splices the text inside the spans the YAML parser reports, so comments,
 # alignment and every line the edit does not touch stay as they were.  The
 # helpers below hold the editor's own rules on top of it; a handler parses
-# the file once, applies its edits and hands ``doc.text`` to _commit_yaml.
+# the file once, applies its edits and hands ``doc.text`` to commit.edit_package.
 
 def _parse_doc(txt):
     """The joints.yaml text ``txt`` as a

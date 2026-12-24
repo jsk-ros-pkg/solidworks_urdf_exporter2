@@ -206,11 +206,15 @@ FINGER_PIN = (0.02, 0.0, 0.12)
 LEG_PIN = (0.0, 0.1, 0.0)
 
 
-def rig(addin=False):
+PIN = (0.05, 0.1, 0.0)
+
+
+def rig(addin=False, pinned=False):
     """``base`` holds ``arm`` and ``leg`` on hinges, ``plate`` and the
     ``rack`` (two ``tray`` sub-assemblies, each a ``shelf`` and a ``lid``)
     rigidly; ``arm`` turns the ``grip`` sub-assembly (a ``palm`` that
-    turns a ``finger``) at the wrist."""
+    turns a ``finger``) at the wrist.  ``pinned`` adds a ``pin`` mated to
+    two parts: locked to ``leg``, and touching ``plate``."""
     grip = _sub([_part("palm-1", fixed=True),
                  _part("finger-1", (0.02, 0.0, 0.02))],
                 [_hinge("palm-1", "finger-1", (0.02, 0.0, 0.02))],
@@ -234,6 +238,13 @@ def rig(addin=False):
              _hinge("arm-1", "grip-1", WRIST_PIN,
                     ("arm-1", "grip-1/palm-1")),
              _lock("base-1", "rack-1", ("base-1", "rack-1/tray-1/shelf-1"))]
+    if pinned:
+        top.append(_part("pin-1", PIN))
+        edges += [_lock("leg-1", "pin-1"),
+                  {"a": "plate-1", "b": "pin-1", "types": ["COINCIDENT"],
+                   "mates": [_mate("COINCIDENT", 3, PIN,
+                                   ("plate-1", "pin-1"))],
+                   "force_fixed": False}]
     graph = {"schema_version": SCHEMA_VERSION, "robot_name": ROBOT,
              "source_assembly": f"{ROBOT}.SLDASM", "components": top,
              "edges": edges, "ground": ["base-1"],
@@ -358,13 +369,13 @@ def _build(pkg):
               check_geometry=False)
 
 
-def _package(tmp_path, combo, name=ROBOT):
+def _package(tmp_path, combo, name=ROBOT, pinned=False):
     pkg = tmp_path / name
     (pkg / "meshes").mkdir(parents=True)
-    graph = rig(addin=bool(combo.get("addin")))
+    graph = rig(addin=bool(combo.get("addin")), pinned=pinned)
     (pkg / "graph.json").write_text(json.dumps(graph), encoding="utf-8")
     for stem in ("base", "arm", "leg", "plate", "palm", "finger", "shelf",
-                 "lid"):
+                 "lid", "pin"):
         (pkg / "meshes" / f"{stem}.stl").touch()
     # a first build writes the rows, as extraction does; the settings go
     # on top of them

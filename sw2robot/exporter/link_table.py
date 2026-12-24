@@ -27,6 +27,8 @@ The table (a dict, stored as JSON)::
                                   "reversed": bool}},  # the row read the
                                                        # other way round
                                                        # (sense_reversed)
+     "excluded": {graph instance path: link key},  # the components
+                                          # ``exclude:`` took out
      "config": digest of the joint config text the build read,
      "urdf": digest of the URDF text it was written with}
 
@@ -100,10 +102,77 @@ def link_table(model, urdf_text):
     joints = {j.name: {"child": j.child, "row": j.row,
                        "reversed": bool(j.sense_reversed)}
               for j in model.joints}
-    return {"links": links, "joints": joints}
+    return {"links": links, "joints": joints,
+            "excluded": {str(n): str(k) for n, k in zip(
+                model.excluded, model.excluded_keys)}}
 
 
-def link_parts(table, names):
+def excluded_parts(table, name, full_names):
+    """The parts of each link of ``table`` that the ``exclude:`` entry
+    ``name`` takes away, as the build reads the entry
+    (:class:`~.name_index.ExcludeList`): a sub-assembly's name takes every
+    part inside it, whichever links the build made of them.
+
+    Parameters
+    ----------
+    table : dict or None
+        A link table (:func:`link_table`).
+    name : str
+        One ``exclude:`` entry.
+    full_names : set of str
+        :func:`~.name_index.instance_names` of the graph the table was
+        built from.
+
+    Returns
+    -------
+    dict
+        ``{URDF link name: [its components the entry takes]}``, only the
+        links with at least one.
+    """
+    from .name_index import ExcludeList
+
+    exclude = ExcludeList.of([name], full_names)
+    out = {}
+    for link, entry in ((table or {}).get("links") or {}).items():
+        parts = [str(p) for p in entry.get("components") or ()]
+        # the link's own component is the first; its key is that
+        # component's link name, which an entry may name instead
+        taken = [p for i, p in enumerate(parts) if exclude.names(
+            p, entry.get("key", "") if i == 0 else "")]
+        if taken:
+            out[link] = taken
+    return out
+
+
+def excluded_by(table, name, full_names, besides=()):
+    """The components the build of ``table`` took out of its model that the
+    ``exclude:`` entry ``name`` names and none of the entries ``besides``
+    does (each read as :func:`excluded_parts` reads it): empty once the
+    entry takes nothing out, even a part the build makes no link of for
+    another reason (a hidden one).
+
+    Parameters
+    ----------
+    table : dict or None
+    name : str
+    full_names : set of str
+        As for :func:`excluded_parts`.
+    besides : iterable of str, optional
+        The other ``exclude:`` entries.
+
+    Returns
+    -------
+    list of str
+    """
+    from .name_index import ExcludeList
+
+    exclude = ExcludeList.of([name], full_names)
+    others = ExcludeList.of(besides, full_names)
+    return [p for p, key in ((table or {}).get("excluded") or {}).items()
+            if exclude.names(p, key) and not others.names(p, key)]
+
+
+def link_parts(table, names, full_names):
     """``names`` with every other part of the links they name.
 
     Parameters
@@ -113,21 +182,23 @@ def link_parts(table, names):
     names : iterable of str
         Graph instance paths (the names ``exclude:`` takes); other
         names are kept as they are.
+    full_names : set of str
+        As for :func:`excluded_parts`.
 
     Returns
     -------
     list of str
-        ``names`` in order, each followed by the parts of its link
-        (``"components"``) not given yet.
+        ``names`` in order, each followed by the parts (``"components"``)
+        of the links it takes parts of (:func:`excluded_parts`) that it does
+        not take itself and that are not given yet.
     """
     links = (table or {}).get("links") or {}
     out = []
     for name in names:
         out.append(name)
-        for entry in links.values():
-            parts = [str(p) for p in entry.get("components") or ()]
-            if name in parts:
-                out.extend(parts)
+        for link, taken in excluded_parts(table, name, full_names).items():
+            out.extend(str(p) for p in links[link].get("components") or ()
+                       if str(p) not in taken)
     return list(dict.fromkeys(out))
 
 
