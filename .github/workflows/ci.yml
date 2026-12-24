@@ -387,7 +387,13 @@ jobs:
           CHROME_ARGS: '--no-sandbox,--disable-setuid-sandbox,--enable-unsafe-swiftshader,--use-gl=angle,--use-angle=swiftshader,--host-resolver-rules=MAP unpkg.com ~NOTFOUND,--proxy-server=127.0.0.1:9'
           E2E_DIAG_DIR: ${{ runner.temp }}/e2e-diag
           NODE_OPTIONS: --import ./diag.mjs
-        run: node verify_subassembly_ui.mjs http://localhost:8093
+        # verify_type_sync: after a type change (a hip that re-hangs links
+        # when fixed, a mimic master and follower) every joint of the page
+        # is the served URDF's
+        run: |
+          node verify_subassembly_ui.mjs http://localhost:8093
+          node verify_type_sync.mjs http://localhost:8093 --mimic \
+            --joint body_servo_krs_1__KRS3300_1__small_diameter_hornB_1
 
       - name: Server log (on failure)
         if: failure()

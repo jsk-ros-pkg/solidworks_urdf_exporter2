@@ -5,20 +5,19 @@ import {
 import { viewer } from './dom.js';
 import { isMultiDof, playRows, rows } from './joint-rows.js';
 import { selectLink } from './link-info.js';
-import { loadRobot } from './load.js';
+import { loadRobot, servedUrdfUrl } from './load.js';
 import { buildPlayRows, withJointOpSuppressed } from './play-mode.js';
 import { refreshHistory } from './root-frame.js';
 import { op } from './session-log.js';
 import { packageState, selectionState, treeState } from './state.js';
 import { THREE } from './three-setup.js';
 import { buildJointRows } from './tree.js';
-// set joint type(s).  A fixed<->movable flip NEVER changes topology (same links,
-// joint names and tree -- only the joint's type + <axis>/<limit> presence; the
-// exporter even writes a ghost <axis> on fixed joints), so we apply it INSTANTLY
-// in the live model and persist (patch joints.yaml + rebuild URDF) in the
+// set joint type(s).  A type change is applied INSTANTLY to the edited joint
+// in the live model and persisted (patch joints.yaml + rebuild URDF) in the
 // BACKGROUND -- no full reload / mesh re-parse on the happy path, hence no lag.
-// The rebuild can still move the child's frame; once it is saved the live
-// model takes the rebuilt frame in place too (see moveChildFrame).
+// The page never guesses what the rebuild changed: once it is saved, the live
+// model is compared with the served URDF, joint by joint (syncWithBuiltUrdf),
+// and takes in place what it can, or loads the robot again.
 // Same trust-the-client pattern as root-frame edits.  The sidebar dropdown /
 // box-select / panel all funnel through here.
 
@@ -64,13 +63,11 @@ function patchJointTypeLive(j, type) {
 // the live joint takes every one of them from the rebuilt URDF
 const JOINT_FILE_TAGS = ['limit', 'dynamics', 'safety_controller',
   'calibration', 'mimic', 'axis'];
-// take what the rebuilt URDF says about joint `j` (`xml`: its <joint>
-// element from /api/set_types) into the live joint: its URDF node, the
+// take what the rebuilt URDF says about joint `j` (`built`: its <joint>
+// element in the served URDF) into the live joint: its URDF node, the
 // loader's range and axis.  Meshes and the frame are left as they are.
-function takeRebuiltJoint(j, xml) {
+function takeRebuiltJoint(j, built) {
   delete j.awaitingFile;
-  const built = xml && new DOMParser().parseFromString(xml, 'application/xml')
-    .documentElement;
   if (!built || built.tagName !== 'joint' || !j.urdfNode) { return; }
   for (const tag of JOINT_FILE_TAGS) {
     kidEl(j, tag)?.remove();
@@ -146,6 +143,13 @@ function originMatrix(xyz, rpy) {
   return new THREE.Matrix4().compose(new THREE.Vector3(...three(xyz)),
     new THREE.Quaternion().setFromEuler(new THREE.Euler(r, p, y, 'ZYX')), ONE);
 }
+// a local transform as URDF <origin> attributes
+function matrixOrigin(m) {
+  const p = new THREE.Vector3(), q = new THREE.Quaternion();
+  m.decompose(p, q, new THREE.Vector3());
+  const e = new THREE.Euler().setFromQuaternion(q, 'ZYX');
+  return { xyz: p.toArray().join(' '), rpy: [e.x, e.y, e.z].join(' ') };
+}
 function setOriginAttrs(j, origin) {
   let el = kidEl(j, 'origin');
   if (!el && j.urdfNode) {
@@ -166,12 +170,10 @@ function premultiply(obj, m) {
       .premultiply(m).decompose(obj.origPosition, obj.origQuaternion, new THREE.Vector3());
   }
 }
-// move joint `j`'s child frame to where the rebuilt URDF has it; `origins` is
-// /api/set_types' joint name -> {xyz, rpy, axis}.  Returns whether it moved.
-function moveChildFrame(j, origins) {
-  const built = origins[j.name];
+// move joint `j`'s child frame to where the rebuilt URDF has it (`built`:
+// {xyz, rpy, axis} of its <joint> there).  Returns whether it moved.
+function moveChildFrame(j, built) {
   const el = kidEl(j, 'origin');
-  if (!built) { return false; }
   const live = [...three(el?.getAttribute('xyz')), ...three(el?.getAttribute('rpy'))];
   const want = [...three(built.xyz), ...three(built.rpy)];
   if (live.every((v, i) => Math.abs(v - want[i]) <= FRAME_TOL)) { return false; }
@@ -198,18 +200,127 @@ function moveChildFrame(j, origins) {
   const link = j.children.find(c => c.isURDFLink);
   for (const c of link?.children ?? []) {
     if (!(c.isURDFVisual || c.isURDFCollider || c.isURDFJoint)) { continue; }
+    if (c.isURDFJoint) {
+      // its <origin> now says where it really is; the sync compares that
+      // with the rebuilt URDF when it comes to this joint
+      const o = kidEl(c, 'origin');
+      setOriginAttrs(c, matrixOrigin(originMatrix(o?.getAttribute('xyz'),
+        o?.getAttribute('rpy')).premultiply(Dinv)));
+    }
     premultiply(c, Dinv);
-    if (c.isURDFJoint && origins[c.name]) { setOriginAttrs(c, origins[c.name]); }
   }
   j.matrixWorldNeedsUpdate = true;
   return true;
+}
+
+// ---- the page follows the served URDF ----------------------------------
+// After an edit that changed the live model without reloading it, this is the
+// one place that says what the page shows: the URDF the server just built.
+// Every joint of the page is compared with it (type, parent, child, origin,
+// axis, limit, mimic and the other joint elements).  What the loaded model
+// can take in place is taken; anything else -- other links or joints, a joint
+// hung elsewhere, a mimic coupling or a type urdf-loader builds as another
+// class -- loads the robot again, with its pose.
+const IN_PLACE_TYPES = new Set(['fixed', 'revolute', 'continuous', 'prismatic']);
+const childEl = (el, tag) => [...el.children].find(e => e.tagName === tag);
+const linkOf = (el, tag) => childEl(el, tag)?.getAttribute('link') ?? null;
+const serial = el => (el ? new XMLSerializer().serializeToString(el) : '');
+
+// what the served URDF says, set against the live robot: the joints to take
+// in place in tree order (parents first), or null when only a reload can
+// show it
+export function planBuiltSync(robot, doc) {
+  const root = doc?.documentElement;
+  if (!root || root.tagName !== 'robot') { return null; }
+  const built = new Map([...root.children].filter(e => e.tagName === 'joint')
+    .map(e => [e.getAttribute('name'), e]));
+  const links = new Set([...root.children].filter(e => e.tagName === 'link')
+    .map(e => e.getAttribute('name')));
+  const live = Object.values(robot.joints);
+  const sameSet = (a, b) => a.size === b.size && [...a].every(x => b.has(x));
+  if (!sameSet(links, new Set(Object.keys(robot.links)))
+      || !sameSet(new Set(built.keys()), new Set(live.map(j => j.name)))) {
+    return null;
+  }
+  const todo = [];
+  for (const j of live) {
+    const el = built.get(j.name), node = j.urdfNode;
+    if (!node) { return null; }
+    if (linkOf(el, 'parent') !== linkOf(node, 'parent')
+        || linkOf(el, 'child') !== linkOf(node, 'child')) { return null; }
+    const type = el.getAttribute('type');
+    if (type !== j.jointType
+        && !(IN_PLACE_TYPES.has(type) && IN_PLACE_TYPES.has(j.jointType))) {
+      return null;
+    }
+    const mim = childEl(el, 'mimic')?.getAttribute('joint') ?? null;
+    if (mim !== (j.mimicJoint ?? null)) { return null; }
+    todo.push(j);
+  }
+  // parents first: a joint's frame moved in place re-expresses its children
+  const depth = j => { let d = 0; for (let p = j.parent; p; p = p.parent) { d++; } return d; };
+  todo.sort((a, b) => depth(a) - depth(b));
+  return todo.map(j => ({ joint: j, el: built.get(j.name) }));
+}
+
+// take the served URDF's joint `el` into live joint `j`; whether it changed
+function takeBuiltJoint(j, el) {
+  const type = el.getAttribute('type');
+  const o = childEl(el, 'origin'), ax = childEl(el, 'axis');
+  const differs = j.awaitingFile || type !== j.jointType
+    || JOINT_FILE_TAGS.some(tag => serial(kidEl(j, tag)) !== serial(childEl(el, tag)));
+  if (type !== j.jointType) { patchJointTypeLive(j, type); }
+  const moved = moveChildFrame(j, { xyz: o?.getAttribute('xyz') ?? '0 0 0',
+    rpy: o?.getAttribute('rpy') ?? '0 0 0', axis: ax?.getAttribute('xyz') ?? null });
+  if (differs) { takeRebuiltJoint(j, el); }
+  return differs || moved;
+}
+
+export async function syncWithBuiltUrdf() {
+  const robot = viewer.robot, info = packageState.currentInfo;
+  if (!robot || !info) { return; }
+  let doc = null;
+  try {
+    const resp = await fetch(servedUrdfUrl(info));
+    if (resp.ok) {
+      doc = new DOMParser().parseFromString(await resp.text(), 'application/xml');
+    }
+  } catch { doc = null; }
+  if (viewer.robot !== robot) { return; }    // loaded again meanwhile
+  // a type change made meanwhile is not in this URDF; its save syncs
+  if (typeSavesWaiting > 0) { return; }
+  const plan = planBuiltSync(robot, doc);
+  if (!plan) {
+    loadRobot(packageState.currentInfo, { keepPose: true });
+    return;
+  }
+  let changed = false;
+  for (const { joint, el } of plan) { changed = takeBuiltJoint(joint, el) || changed; }
+  if (changed) { refreshAfterTypeChange(); }
 }
 
 // serialize the background persists: the editor server is threaded, so two
 // overlapping /api/set_types calls would race the shared joints.yaml + build()
 export let typePersistChain = Promise.resolve();
 
-async function persistTypeChanges(changes, { reload = false } = {}) {
+// Type changes are shown at once and saved one after another.  Only the last
+// save of the queue sets the page against what was built: an earlier one
+// would compare the page with a URDF that lacks the changes still waiting,
+// and put them back until their own save ends.  `typeSavesWaiting` counts the
+// saves queued and not done; `afterTypeSaves` gathers what the saves done so
+// far ask of the page (a reload, fresh component data), for that last save.
+let typeSavesWaiting = 0;
+let afterTypeSaves = { reload: false, compMeta: false };
+
+// the one way a type change is queued for saving
+function queueTypeSave(changes, opts) {
+  typeSavesWaiting += 1;
+  typePersistChain = typePersistChain
+    .then(() => persistTypeChanges(changes, opts));
+}
+
+// POST one type change; what it asks of the page once the queue is saved
+async function saveTypeChanges(changes, { reload = false } = {}) {
   try {
     const resp = await fetch('/api/set_types', {
       method: 'POST',
@@ -226,31 +337,38 @@ async function persistTypeChanges(changes, { reload = false } = {}) {
       log(t('types.saved', { n: r.applied.length }), 'ok');
       // a mass-only toggle changes geometry (strip/restore + fold), so the
       // optimistic patch was skipped -- reload to show the new link set
-      if (reload && packageState.currentInfo) {
-        await refreshCompMeta();
-        loadRobot(packageState.currentInfo, { keepPose: true });
-        return;
-      }
-      // the in-place patch kept each joint's old frame and offered none of
-      // its range or physics: take the rebuilt frame where the rebuild moved
-      // it, and everything the file says about each changed joint
-      const origins = r.origins ?? {};
-      for (const ch of changes) {
-        const j = viewer.robot?.joints[ch.name];
-        if (!j) { continue; }
-        moveChildFrame(j, origins);
-        takeRebuiltJoint(j, r.joints?.[ch.name]);
-      }
-      refreshAfterTypeChange();
-      return;
+      if (reload) { return { reload: true, compMeta: true }; }
     }
-    // anything the optimistic view changed but the file did NOT accept -> resync
-    // the live model from the server's URDF so the editor never drifts.
-    if (packageState.currentInfo) { loadRobot(packageState.currentInfo, { keepPose: true }); }
+    return { reload: false, compMeta: false };
   } catch (e) {
     log(t('types.applyFail', { e: e.message ?? e }), 'err');
-    if (packageState.currentInfo) { loadRobot(packageState.currentInfo, { keepPose: true }); }
+    return { reload: true, compMeta: false };
   }
+}
+
+async function persistTypeChanges(changes, opts) {
+  let need;
+  try {
+    need = await saveTypeChanges(changes, opts);
+  } finally {
+    typeSavesWaiting -= 1;
+  }
+  afterTypeSaves = { reload: afterTypeSaves.reload || need.reload,
+                     compMeta: afterTypeSaves.compMeta || need.compMeta };
+  if (typeSavesWaiting > 0) { return; }          // a later save shows the page
+  const { reload, compMeta } = afterTypeSaves;
+  afterTypeSaves = { reload: false, compMeta: false };
+  if (!packageState.currentInfo) { return; }
+  if (reload) {
+    if (compMeta) { await refreshCompMeta(); }
+    loadRobot(packageState.currentInfo, { keepPose: true });
+    return;
+  }
+  // the rebuild may change more than the edited joints (a mirrored copy,
+  // links re-hung below a joint that turned fixed), and anything the
+  // optimistic view changed but the file did NOT accept must go back: the
+  // page takes what was built, whatever it is
+  await syncWithBuiltUrdf();
 }
 
 export function applyTypeChanges(changes) {
@@ -269,8 +387,7 @@ export function applyTypeChanges(changes) {
     // floating reopens, now with its coordinate fields.
     if (massOnly) { selectionState.reselectAfterLoad = null; }
     log(t('types.applied', { n: changes.length }));
-    typePersistChain = typePersistChain
-      .then(() => persistTypeChanges(changes, { reload: true }));
+    queueTypeSave(changes, { reload: true });
     return true;
   }
   // 1. optimistic in-place patch (instant)
@@ -286,8 +403,7 @@ export function applyTypeChanges(changes) {
   refreshAfterTypeChange();
   log(t('types.applied', { n: patched.length }));
   // 2. persist + rebuild URDF in the background (serialized)
-  typePersistChain = typePersistChain
-    .then(() => persistTypeChanges(changes));
+  queueTypeSave(changes);
   return true;                         // the panel/rows were rebuilt in place
 }
 
