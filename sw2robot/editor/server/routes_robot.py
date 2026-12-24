@@ -5,8 +5,9 @@ import math
 import os
 import urllib.parse
 
-from sw2robot._text_io import (
-    open_lf,
+from sw2robot.exporter.model import (
+    safe_name,
+    unique_name,
 )
 from sw2robot.exporter.names import (
     package_names,
@@ -14,11 +15,14 @@ from sw2robot.exporter.names import (
 )
 
 from .commit import (
-    _commit_and_build,
-    _commit_yaml,
+    Robot,
+    Want,
     _hist,
-    _rebuild,
-    _restore_yaml,
+    edit_package,
+    step_history,
+    want_ports,
+    want_root,
+    want_root_frame,
 )
 from .export import (
     _read_root_pose,
@@ -76,6 +80,16 @@ from .yamldoc import (
     _read_cfg,
     _yaml_config,
 )
+
+
+def _port_parent(robot, port):
+    """The link the port ``port`` of ``robot`` hangs from."""
+    return robot.by_child[port].find("parent").get("link")
+
+
+def _ports_on(robot, link):
+    """How many ports of ``robot`` hang from ``link``."""
+    return sum(_port_parent(robot, n) == link for n in robot.ports())
 
 
 class RobotRoutes:
@@ -194,9 +208,9 @@ class RobotRoutes:
                              preview["known_links"])
                 variant_robot_name(graph.robot_name, preview["name"],
                                    _yaml_config(new_txt))
-                _commit_yaml(cls.pkg_dir, yml, new_txt,
+                edit_package(cls.pkg_dir, yml, new_txt,
                              f"variant {preview['name']}: "
-                             f"{path.rsplit('/', 1)[-1]}", cls.urdf_rel)
+                             f"{path.rsplit('/', 1)[-1]}", cls.urdf_rel, kind="variant")
             fresh = _variant_preview_cached(cls.pkg_dir, graph, yml, new_txt,
                                             preview["name"], cls.urdf_rel)
         except (ValueError, VariantError) as e:
@@ -378,9 +392,11 @@ class RobotRoutes:
                               f"configuration fixes it), so "
                               f"'{body.get('link')}' cannot be the "
                               f"root; joints.yaml not changed"}, 409)
-        err = _commit_and_build(
+        err = edit_package(
             cls.pkg_dir, yml, txt, f"re-root to {new_root}",
-            cls.urdf_rel)
+            cls.urdf_rel, kind="root", wants=[want_root(
+                new_root, Robot.served(cls.pkg_dir, cls.urdf_rel),
+                new_root)]).error
         if err is not None:
             return self._send_json(
                 {"error": f"rebuild failed, joints.yaml not "
@@ -437,6 +453,7 @@ class RobotRoutes:
         M_old[:3, 3] = (M_old[:3, :3]
                         @ (np.asarray(xyz0, float)
                            + np.asarray([0, 0, z0], float)))
+        M_cur = M_old.copy()        # the pose the root has now
         p = np.asarray(body.get("xyz") or [0, 0, 0], float)
         zdir = body.get("zdir")
         D = np.eye(4)
@@ -487,9 +504,12 @@ class RobotRoutes:
                 return self._send_json(
                     {"error": f"{e}; joints.yaml not changed"}, 409)
         txt = doc.text
-        err = _commit_and_build(
+        # asking for the pose the root already has moves nothing
+        moved = not np.allclose(M_new, M_cur, atol=1e-6)
+        err = edit_package(
             cls.pkg_dir, yml, txt, "root frame change",
-            cls.urdf_rel)
+            cls.urdf_rel, kind="root_pose",
+            wants=[want_root_frame("root", moved)]).error
         if err is not None:
             return self._send_json(
                 {"error": f"rebuild failed, joints.yaml not "
@@ -559,9 +579,9 @@ class RobotRoutes:
                 # refuses it with the reason, as without a mirror
                 planes = []
         txt = doc.text
-        err = _commit_and_build(
+        err = edit_package(
             cls.pkg_dir, yml, txt, f"sw2urdf_config: {mode}",
-            cls.urdf_rel)
+            cls.urdf_rel, kind="sw2urdf").error
         if err is not None:
             return self._send_json(
                 {"error": f"rebuild failed, joints.yaml not "
@@ -652,17 +672,40 @@ class RobotRoutes:
                 doc.set_map_entry(mapkey, key, new, at="start")
         txt = doc.text
 
-        def _build_and_check():
-            # the rebuilt URDF must carry the new name: a rename the
-            # build does not apply is not kept
-            _rebuild(cls.pkg_dir, yml)
-            if not reset and new not in _urdf_names(
-                    cls.pkg_dir, cls.urdf_rel, tag):
-                raise ValueError(f"the build did not name a {kind} "
-                                 f"'{new}'")
-
-        err = _commit_and_build(cls.pkg_dir, yml, txt, commit_label,
-                                cls.urdf_rel, build=_build_and_check)
+        # the rebuilt URDF must carry the new name: a rename the build
+        # does not apply is not kept
+        names_of = (lambda r: r.links) if tag == "link" \
+            else (lambda r: r.by_name)
+        def reset_done(_b, after):
+            # back to the name the build gives it: gone, or the default
+            # is the name it had (the saved file renames it no more)
+            if old not in names_of(after):
+                return True
+            cfg = after.cfg
+            if port is not None:
+                field = "name" if kind == "link" else "joint_name"
+                return not any(isinstance(p, dict) and p.get(field) == old
+                               for p in cfg.get("ports") or ())
+            if is_root:
+                return not cfg.get("root_link_name")
+            return key not in (cfg.get(mapkey) or {})
+        wants = [Want(
+            old, lambda b, a: set(), reset_done,
+            f"the build still names a {kind} '{old}'")] if reset else [Want(
+            new, lambda b, a: set(),
+            lambda b, after: ((after.link_of(key) == new
+                               or (is_root and after.root == new)
+                               # a port's link has no part to resolve
+                               or (port is not None and new in after.links))
+                              if tag == "link"
+                              else new in after.by_name and old in b.by_name
+                              and after.by_name[new].find("child").get(
+                                  "link") == after.link_of(
+                                      b.by_name[old].find("child").get(
+                                          "link"))),
+            f"the build did not name a {kind} '{new}'")]
+        err = edit_package(cls.pkg_dir, yml, txt, commit_label,
+                           cls.urdf_rel, kind="rename", wants=wants).error
         if err is not None:
             return self._send_json(
                 {"error": f"rebuild failed, joints.yaml not "
@@ -762,9 +805,22 @@ class RobotRoutes:
             item["joint_name"] = jname
         doc.append_list_item("ports", item)
         txt = doc.text
-        err = _commit_and_build(
+        def port_added(b, a):
+            # one port more, hanging from the link asked, named as asked --
+            # or as the build numbers that name when another link has it
+            # (the new port is the last link it names)
+            new = a.ports() - b.ports()
+            parent = a.link_of(comp)
+            return len(a.ports()) == len(b.ports()) + 1 and any(
+                a.by_child[n].find("parent").get("link") == parent
+                and (not pname or n == unique_name(
+                    safe_name(pname), set(a.links) - {n}))
+                for n in new)
+        err = edit_package(
             cls.pkg_dir, yml, txt, f"add port on {comp[:30]}",
-            cls.urdf_rel)
+            cls.urdf_rel, kind="port", wants=[want_ports(
+                pname or comp, port_added,
+                f"the rebuilt robot has no new port on '{comp}'")]).error
         if err is not None:
             return self._send_json(
                 {"error": f"rebuild failed, joints.yaml not "
@@ -804,9 +860,14 @@ class RobotRoutes:
             return self._send_json({"error": f"no port '{pname}'"}, 400)
         doc.remove_list_item("ports", idx)
         txt = doc.text
-        err = _commit_and_build(
+        err = edit_package(
             cls.pkg_dir, yml, txt, f"remove port {pname}",
-            cls.urdf_rel)
+            cls.urdf_rel, kind="port", wants=[want_ports(
+                pname, lambda b, a: pname in b.ports() and len(
+                    a.ports()) == len(b.ports()) - 1 and _ports_on(
+                        a, _port_parent(b, pname)) == _ports_on(
+                        b, _port_parent(b, pname)) - 1,
+                f"the rebuilt robot still has port '{pname}'")]).error
         if err is not None:
             return self._send_json(
                 {"error": f"rebuild failed, joints.yaml not "
@@ -835,13 +896,25 @@ class RobotRoutes:
         doc = _parse_doc(txt)
         if not (doc.has(("link_names",)) or doc.has(("joint_names",))):
             return self._send_json({"ok": True, "reset": 0})
+        shown = _read_cfg(txt)
         _repoint_mimic_masters(doc, package_names(txt).stale_joint_displays())
         doc.remove_section("link_names")
         doc.remove_section("joint_names")
         txt = doc.text
-        err = _commit_and_build(
+        # no name link_names: / joint_names: gave is left (a default name
+        # that happens to be one of them aside)
+        gone = {tag: {str(v) for v in (shown.get(f"{tag}_names") or {})
+                      .values()} - {str(k) for k in (
+                          shown.get(f"{tag}_names") or {})}
+                for tag in ("link", "joint")}
+        err = edit_package(
             cls.pkg_dir, yml, txt, "reset all names",
-            cls.urdf_rel)
+            cls.urdf_rel, kind="rename", wants=[Want(
+                "names", lambda b, a: set(),
+                lambda _b, a: not (gone["link"] & set(a.links)
+                                   or gone["joint"] & set(a.by_name)),
+                "the build still gives a link or joint a name of "
+                "link_names: / joint_names:")]).error
         if err is not None:
             return self._send_json(
                 {"error": f"rebuild failed, joints.yaml not "
@@ -868,25 +941,16 @@ class RobotRoutes:
                  "redo": len(_um["redo"])})
         name = os.path.splitext(os.path.basename(cls.urdf_rel))[0]
         yml = os.path.join(cls.pkg_dir, name + ".joints.yaml")
-        h = _hist(cls.pkg_dir)
-        if not h[src]:
+        label, err = step_history(cls.pkg_dir, yml, src)
+        if label is None:
             return self._send_json({"error": f"nothing to {src}"},
                                    400)
-        history = {"undo": list(h["undo"]), "redo": list(h["redo"])}
-        label, snap = h[src].pop()
-        with open(yml, encoding="utf-8") as f:
-            current = f.read()
-        h[dst].append((label, current))
-        with open_lf(yml) as f:
-            f.write(snap)
-        try:
-            _rebuild(cls.pkg_dir, yml)
-        except Exception as e:
+        if err is not None:
             # the step did not take: file and history as they were
-            _restore_yaml(cls.pkg_dir, yml, current, history)
             return self._send_json(
-                {"error": f"rebuild failed, {src} not done: {e}"},
+                {"error": f"rebuild failed, {src} not done: {err}"},
                 500)
+        h = _hist(cls.pkg_dir)
         _invalidate_preview_parts()
         print(f"[sw2robot.web] {src}: {label}")
         return self._send_json(

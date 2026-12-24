@@ -114,6 +114,26 @@ def stamped_link_keys(urdf_path):
         Empty when there is no URDF or none of its links is stamped (an
         older build).
     """
+    return {name: fields["key"]
+            for name, fields in link_stamps(urdf_path).items()
+            if fields.get("key")}
+
+
+def link_stamps(urdf_path):
+    """``{URDF link name: stamp fields}`` of a built URDF: what the build
+    recorded of each link in its ``<!-- sw2robot ... -->`` stamp
+    (:func:`~sw2robot.exporter.pbr.provenance`: ``key``, ``density`` the
+    link is weighed with, ``inertia`` method ...).
+
+    Parameters
+    ----------
+    urdf_path : str or None
+
+    Returns
+    -------
+    dict
+        Empty when there is no URDF; a link without a stamp is left out.
+    """
     import xml.etree.ElementTree as ET
 
     from .pbr import provenance
@@ -127,9 +147,9 @@ def stamped_link_keys(urdf_path):
         return {}
     out = {}
     for link in root.findall("link"):
-        key = provenance(link).get("key")
-        if key and link.get("name"):
-            out[link.get("name")] = key
+        fields = provenance(link)
+        if fields and link.get("name"):
+            out[link.get("name")] = fields
     return out
 
 

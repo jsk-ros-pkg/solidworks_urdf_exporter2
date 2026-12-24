@@ -99,7 +99,7 @@ def _rebuild(pkg_dir, yml):
     build(pkg_dir, config_path=yml, check_geometry=False)
 
 
-def _restore_yaml(pkg_dir, yml, text, history):
+def _restore_yaml(pkg_dir, yml, text, history, build=None):
     """Put back joints.yaml ``text`` and the undo/redo ``history`` an edit
     found, then rebuild so the served URDF is that file's again.
 
@@ -111,6 +111,9 @@ def _restore_yaml(pkg_dir, yml, text, history):
         The joints.yaml text before the edit.
     history : dict
         ``{"undo": [...], "redo": [...]}`` copied before the edit.
+    build : callable, optional
+        The rebuild the edit used (see :func:`_commit_and_build`), so the
+        built files come back as that build makes them.
 
     Returns
     -------
@@ -123,7 +126,10 @@ def _restore_yaml(pkg_dir, yml, text, history):
     h["undo"][:] = history["undo"]
     h["redo"][:] = history["redo"]
     try:
-        _rebuild(pkg_dir, yml)
+        if build is None:
+            _rebuild(pkg_dir, yml)
+        else:
+            build()
     except Exception as e:
         print(f"[sw2robot.web] the restored joints.yaml did not build "
               f"either: {e!r}")
@@ -241,11 +247,11 @@ def _commit_and_build(pkg_dir, yml, new_text, label, urdf_rel=None,
         else:
             build()
     except ConfigError as e:
-        if _restore_yaml(pkg_dir, yml, old_text, history):
+        if _restore_yaml(pkg_dir, yml, old_text, history, build):
             raise JointsYamlRefused([str(e)]) from e
         return e
     except Exception as e:
-        _restore_yaml(pkg_dir, yml, old_text, history)
+        _restore_yaml(pkg_dir, yml, old_text, history, build)
         return e
     return None
 
@@ -294,3 +300,975 @@ def _check_yaml(pkg_dir, yml, new_text, urdf_rel=None):
             added.append(message)
     if added:
         raise JointsYamlRefused(added)
+
+
+# --- the one entry of every edit of a CAD package -----------------------------
+#
+# A handler says what its edit asks of the served robot (one :class:`Want`
+# per item) and how joints.yaml changes (the new text); :func:`edit_package`
+# saves, rebuilds, compares the robot before and after and keeps the edit only
+# when what was asked is there and nothing else changed than the kind of edit
+# may change (:data:`EDIT_KINDS`).  Otherwise joints.yaml, the built files and
+# the undo history are put back as they were.
+#
+# Save, build and restore (rather than build into a copy first): the build
+# reads the package's own joints.yaml and writes its URDF in place, so the
+# normal case costs the one build it costs today, and only a refused edit
+# pays a second build, the one that brings back the files of before.
+
+
+class EditRefused(JointsYamlRefused):
+    """An edit whose rebuilt robot is not what it asked; nothing was kept.
+
+    Parameters
+    ----------
+    reason : str
+        Why the edit was not kept.
+    applied, missed : list
+        The items of the edit whose wish the rebuilt robot had / had not.
+    reasons : dict
+        ``{item: reason}`` of the items not kept.
+    """
+
+    def __init__(self, reason, applied=(), missed=(), reasons=None):
+        super().__init__([reason])
+        self.reason = reason
+        self.applied = list(applied)
+        self.missed = list(missed)
+        self.reasons = dict(reasons or {})
+
+
+def _number(text):
+    """``text`` as a tuple of floats when it is a list of numbers (an
+    ``xyz``, a ``value``), else None."""
+    try:
+        return tuple(float(t) for t in text.split())
+    except (AttributeError, ValueError):
+        return None
+
+
+#: How far a number of the URDF may move between two builds and still be
+#: the same: the build writes computed values with 6 significant digits
+#: (inertials) and frames with 10, so a rebuild of the same file may differ
+#: in the last digit of either, never by more.
+REL_TOL, ABS_TOL = 1e-5, 1e-8
+
+
+def _shape(el):
+    """An element as :func:`_same` compares it: tag, attributes (numbers as
+    floats), text and children, in order."""
+    attrs = tuple(sorted(
+        (k, _number(v) if _number(v) is not None else v)
+        for k, v in el.attrib.items()))
+    return (el.tag, attrs, (el.text or "").strip(),
+            tuple(_shape(c) for c in el))
+
+
+def _close(a, b):
+    """Whether the numbers ``a`` and ``b`` are one up to :data:`REL_TOL` /
+    :data:`ABS_TOL`."""
+    import math
+
+    return math.isclose(a, b, rel_tol=REL_TOL, abs_tol=ABS_TOL)
+
+
+def _same(a, b):
+    """Whether two :func:`_shape` values are one: names and structure
+    exactly, numbers up to :func:`_close`."""
+    if isinstance(a, tuple) and isinstance(b, tuple):
+        return len(a) == len(b) and all(_same(x, y) for x, y in zip(a, b))
+    if isinstance(a, float) and isinstance(b, float):
+        return _close(a, b)
+    return a == b
+
+
+def package_instance_names(pkg_dir):
+    """The full instance names of the graph of ``pkg_dir``
+    (:func:`~sw2robot.exporter.name_index.instance_names`), which tell an
+    ``exclude:`` entry that names a part whole from one matched as part of a
+    name; empty without a graph.json."""
+    from sw2robot.exporter.name_index import instance_names
+    from sw2robot.exporter.state import GraphState
+
+    path = os.path.join(pkg_dir or "", "graph.json")
+    if not pkg_dir or not os.path.isfile(path):
+        return set()
+    return instance_names(GraphState.load(path))
+
+
+class Robot:
+    """The served robot as an edit compares it: joints, links and root.
+
+    Parameters
+    ----------
+    root : xml.etree.ElementTree.Element or None
+        The parsed URDF; None stands for a robot that cannot be read.
+    """
+
+    def __init__(self, root):
+        self.by_name, self.by_child = ({}, {}) if root is None \
+            else _joints_of(root)
+        self.links = {} if root is None else {
+            lk.get("name"): lk for lk in root.findall("link")}
+        children = set(self.by_child)
+        roots = [n for n in self.links if n not in children]
+        self.root = roots[0] if len(roots) == 1 else None
+        self.mirror_of = {}      # generated link -> its mirror_limbs source
+        self.index = None        # LinkIndex of the URDF (Robot.served)
+        self.keyed = set()       # links the build stamped with a key
+        self.stamps = {}         # link -> its stamp fields (link_stamps)
+        self.table = {}          # the served URDF's link table
+        self.pkg_dir = None      # the package (Robot.served)
+        self._full_names = None  # instance_names of its graph, read once
+        self.text = None         # the joints.yaml text of this robot
+        self.mass_only = set()   # links the build made mass-only
+        self.keys = {("root",): self.root}
+        for n, j in self.by_name.items():
+            self.keys[("joint", n)] = _shape(j)
+        for n, lk in self.links.items():
+            self.keys[("link", n)] = _shape(lk)
+
+    @classmethod
+    def served(cls, pkg_dir, urdf_rel):
+        """The robot of the URDF ``urdf_rel`` in ``pkg_dir``."""
+        import xml.etree.ElementTree as ET
+
+        from sw2robot.exporter.link_table import package_table
+        from sw2robot.exporter.names import (
+            link_stamps,
+            served_link_index,
+            stamped_link_keys,
+        )
+
+        from .package import _link_mirror_sources
+
+        path = os.path.join(pkg_dir, urdf_rel)
+        try:
+            robot = cls(ET.parse(path).getroot())
+        except (OSError, ET.ParseError, TypeError):
+            return cls(None)
+        from sw2robot.exporter.ros_export import _read_mass_only
+
+        stamped = stamped_link_keys(path)
+        robot.keyed = set(stamped)
+        robot.stamps = link_stamps(path)
+        robot.mass_only = _read_mass_only(pkg_dir)
+        robot.index = served_link_index(pkg_dir, path)
+        robot.pkg_dir = pkg_dir
+        try:
+            table = package_table(pkg_dir, path) or {}
+        except Exception:
+            table = {}
+        robot.table = {"links": {
+            n: e for n, e in (table.get("links") or {}).items()
+            if n in robot.links}, "excluded": table.get("excluded") or {}}
+        # mirrored_from names the source by its key; the robot by URDF name
+        by_key = {k: n for n, k in stamped.items()}
+        robot.mirror_of = {
+            copy: src if src in robot.links else by_key.get(src, src)
+            for copy, src in _link_mirror_sources(pkg_dir, urdf_rel).items()}
+        return robot
+
+    def link_of(self, ref):
+        """The URDF link a joints.yaml reference ``ref`` (a key, a
+        SolidWorks or URDF name) reaches in this robot, as the build
+        resolves it (:meth:`~sw2robot.exporter.linkref.LinkIndex.match`);
+        None when it reaches none (an excluded part, an unknown name)."""
+        if self.index is None:
+            return ref if ref in self.links else None
+        key = self.index.match(ref).key
+        entry = self.index.entries.get(key) if key else None
+        name = entry.output if entry is not None else None
+        return name if name in self.links else None
+
+    def links_of_part(self, ref):
+        """Every URDF link that holds a part the ``exclude:`` entry ``ref``
+        takes away, as the link table says
+        (:func:`~sw2robot.exporter.link_table.excluded_parts`): a
+        sub-assembly the build expands is held by several links, and an
+        SW2URDF add-in link holds several parts under a key of its own.
+        Without a table, the link :meth:`link_of` reaches."""
+        from sw2robot.exporter.link_table import excluded_parts
+
+        if not self.table.get("links"):
+            n = self.link_of(ref)
+            return set() if n is None else {n}
+        return set(excluded_parts(self.table, ref, self.full_names()))
+
+    def excludes(self, ref):
+        """Whether the build of this robot took out a part that the
+        ``exclude:`` entry ``ref`` names and no other entry of
+        :attr:`cfg` does, as the link table records it
+        (:func:`~sw2robot.exporter.link_table.excluded_by`); without a
+        table, whether ``ref`` reaches no link (:meth:`link_of`)."""
+        from sw2robot.exporter.link_table import excluded_by
+
+        if not self.table.get("links"):
+            return self.link_of(ref) is None
+        others = [str(e) for e in self.cfg.get("exclude") or ()
+                  if str(e) != str(ref)]
+        return bool(excluded_by(self.table, ref, self.full_names(), others))
+
+    def holders(self, parts):
+        """The URDF links whose link table entry lists one of ``parts``."""
+        return {n for n, e in self.table.get("links", {}).items()
+                if parts.intersection(map(str, e.get("components") or ()))}
+
+    def parts_of(self, link):
+        """The parts the link table lists for ``link``."""
+        e = self.table.get("links", {}).get(link) or {}
+        return {str(p) for p in e.get("components") or ()}
+
+    def full_names(self):
+        """The full instance names of the package's graph
+        (:func:`~sw2robot.exporter.name_index.instance_names`): what an
+        ``exclude:`` entry names whole."""
+        if self._full_names is None:
+            self._full_names = package_instance_names(self.pkg_dir)
+        return self._full_names
+
+    @property
+    def cfg(self):
+        """The joint config of :attr:`text` (``{}`` when unknown)."""
+        from .yamldoc import _yaml_config
+
+        return (_yaml_config(self.text) or {}) if self.text else {}
+
+    def setting(self, section):
+        """``{URDF link: value}`` of the per-link ``section`` of
+        :attr:`cfg`, resolved as the build resolves it."""
+        raw = self.cfg.get(section)
+        if self.index is None or raw is None:
+            return {}
+        if isinstance(raw, dict):
+            by_key = self.index.resolve_map(raw, section, report=None)
+        else:
+            by_key = dict.fromkeys(
+                self.index.resolve_keys(raw, section, report=None), True)
+        outputs = {k: n for n, k in self.index.outputs().items()}
+        return {outputs[k]: v for k, v in by_key.items() if k in outputs}
+
+    def ports(self):
+        """The links the build adds without a part: unstamped, bare leaves
+        on a fixed joint (``ports:``)."""
+        parents = {j.find("parent").get("link")
+                   for j in self.by_name.values()
+                   if j.find("parent") is not None}
+        return {n for n, lk in self.links.items()
+                if n not in self.keyed and n not in parents
+                and n not in self.mirror_of and len(lk) == 0
+                and n in self.by_child
+                and self.by_child[n].get("type") == "fixed"}
+
+    def joint_type(self, child):
+        """The type of the joint ``child`` hangs on, as the editor shows it:
+        ``mass_only`` for a fixed joint whose child the build made
+        mass-only (:attr:`mass_only`), else the URDF type; None when
+        ``child`` hangs on no joint."""
+        j = self.by_child.get(child)
+        if j is None:
+            return None
+        t = j.get("type")
+        return "mass_only" if t == "fixed" and child in self.mass_only \
+            else t
+
+    def changed(self, other):
+        """The keys whose value differs between ``self`` and ``other``:
+        names and structure exactly, numbers up to :func:`_close`."""
+        return {k for k in set(self.keys) | set(other.keys)
+                if not _same(self.keys.get(k), other.keys.get(k))}
+
+    def below(self, link):
+        """``link`` and every link under it, with the joints between."""
+        keys, todo, seen = set(), [link], set()
+        kids = {}
+        for j in self.by_name.values():
+            p = j.find("parent")
+            if p is not None:
+                kids.setdefault(p.get("link"), []).append(j)
+        while todo:
+            lk = todo.pop()
+            if lk is None or lk in seen:
+                continue
+            seen.add(lk)
+            keys.add(("link", lk))
+            for j in kids.get(lk, ()):
+                keys.add(("joint", j.get("name")))
+                todo.append(j.find("child").get("link"))
+        return keys
+
+
+class Want:
+    """What one item of an edit asks of the rebuilt robot.
+
+    Parameters
+    ----------
+    item
+        The item as the handler answers it (a joint's child, a link name).
+    owns : callable
+        ``owns(before, after) -> set`` of the robot keys (:class:`Robot`)
+        the item may change.
+    check : callable, optional
+        ``check(before, after) -> bool``: whether the rebuilt robot has what
+        the item asked; None for an item whose result is only that nothing
+        else moved.
+    reason : str, optional
+        Why the item was not applied when ``check`` is False.
+    """
+
+    def __init__(self, item, owns, check=None, reason=None):
+        self.item, self.owns, self.check = item, owns, check
+        self.reason = reason or "the rebuilt robot does not have it"
+
+
+def want_joint(item, child, check, display=None):
+    """The joint whose child is ``child`` gets what ``check(joint)`` asks.
+
+    ``display(child)``, when given, is the served name of a ``child`` the
+    request gave by its joints.yaml reference
+    (:meth:`~sw2robot.exporter.names.PackageNames.link_display`).
+    """
+    def link(r):
+        return child if child in r.by_child or display is None \
+            else display(child)
+
+    def owns(before, after):
+        return {("joint", r.by_child[link(r)].get("name"))
+                for r in (before, after) if link(r) in r.by_child}
+    return Want(item, owns,
+                lambda before, after: check(after.by_child.get(link(after))))
+
+
+def want_joint_named(item, name, check):
+    """The joint named ``name`` gets what ``check(joint)`` asks."""
+    return Want(item, lambda b, a: {("joint", name)},
+                lambda before, after: check(after.by_name.get(name)))
+
+
+def want_link(item, ref, check=None, reason=None):
+    """The link the joints.yaml reference ``ref`` reaches
+    (:meth:`Robot.link_of`) gets what ``check(before, after)`` asks (the
+    robots; :func:`link_el` gives the link in each).  The item owns that
+    link only; it must be there after the edit."""
+    def owns(before, after):
+        return {("link", n) for n in (before.link_of(ref), after.link_of(ref))
+                if n is not None}
+
+    def ok(before, after):
+        return after.link_of(ref) is not None and (
+            check is None or bool(check(before, after)))
+    return Want(item, owns, ok,
+                reason or f"the rebuilt robot has no link '{ref}' with it")
+
+
+def link_el(robot, ref):
+    """The ``<link>`` element ``ref`` reaches in ``robot``, or None."""
+    name = robot.link_of(ref)
+    return robot.links.get(name) if name is not None else None
+
+
+_INERTIA = ("ixx", "ixy", "ixz", "iyy", "iyz", "izz")
+
+
+def inertial_is(link, entry):
+    """Whether ``link``'s ``<inertial>`` has the values of ``entry`` (any
+    of ``mass``, ``com``, ``ixx`` .. ``izz``), up to :func:`_close`."""
+    inertial = None if link is None else link.find("inertial")
+    if inertial is None:
+        return False
+    got = {}
+    m = inertial.find("mass")
+    if m is not None:
+        got["mass"] = (float(m.get("value")),)
+    o = inertial.find("origin")
+    got["com"] = _number(o.get("xyz", "0 0 0")) if o is not None \
+        else (0.0, 0.0, 0.0)
+    t = inertial.find("inertia")
+    for k in _INERTIA:
+        if t is not None and t.get(k) is not None:
+            got[k] = (float(t.get(k)),)
+    for k, v in entry.items():
+        want = tuple(float(x) for x in v) if isinstance(v, (list, tuple)) \
+            else (float(v),)
+        have = got.get(k)
+        if have is None or len(have) != len(want) or not all(
+                _close(x, y) for x, y in zip(have, want)):
+            return False
+    return True
+
+
+def link_mass(link):
+    """The ``<inertial><mass>`` value of a ``<link>`` element, or None."""
+    m = None if link is None else link.find("inertial/mass")
+    return None if m is None else float(m.get("value"))
+
+
+def want_setting(item, ref, section, value, check=None, reason=None):
+    """A per-link setting: the ``section`` of the saved joint config
+    (:attr:`Robot.cfg` of the robot after the edit) reaches the link ``ref`` with ``value`` (None: reaches it no more), as
+    the build resolves it (:meth:`Robot.setting`), and ``check(before,
+    after)`` holds for that link (see :func:`want_link`)."""
+    def ok(before, after):
+        got = after.setting(section).get(after.link_of(ref))
+        if (got is None) != (value is None):
+            return False
+        if value is not None and got != value and not (
+                isinstance(got, (int, float)) and isinstance(
+                    value, (int, float)) and _close(got, value)):
+            return False
+        return check is None or check(before, after)
+    return want_link(item, ref, ok, reason or (
+        f"{section}: the build does not give link '{ref}' "
+        + ("this value" if value is not None else "its own value back")))
+
+
+def bare(link):
+    """Whether a ``<link>`` element is a bare frame: no visual, collision or
+    inertial."""
+    return link is not None and not any(
+        link.find(t) is not None for t in ("visual", "collision", "inertial"))
+
+
+def want_links(item, refs, check, owns_below=True, reason=None):
+    """An item about the links of the parts ``refs`` as a whole (an
+    exclusion): it owns every link that holds one of them
+    (:meth:`Robot.links_of_part`) and, with ``owns_below``, what hangs from
+    them, before and after; ``check(before, after)`` says whether the
+    rebuilt robot has what was asked."""
+    def owns(before, after):
+        out, shared = set(), set()
+        for r in (before, after):
+            for ref in refs:
+                for n in r.links_of_part(ref):
+                    out |= r.below(n) if owns_below else {("link", n)}
+                    if n in r.by_child:      # the joint it hangs on
+                        out.add(("joint", r.by_child[n].get("name")))
+                    shared |= r.parts_of(n)
+        # a part that shares a link with one of them is held by another
+        # link while that link is gone (an SW2URDF add-in link without its
+        # main part): that link changes too
+        out |= {("link", n) for r in (before, after)
+                for n in r.holders(shared)}
+        # a link left below an excluded one hangs on a joint the build
+        # makes anew from another kept link, under another name: that
+        # joint is the link's, found by its child in each robot
+        for r in (before, after):
+            out |= {("joint", r.by_child[lk].get("name"))
+                    for kind, lk in list(out)
+                    if kind == "link" and lk in r.by_child}
+        return out
+    return Want(item, owns, check, reason)
+
+
+def want_ports(item, check, reason=None):
+    """A ``ports:`` edit: it owns every port link and its joint, before and
+    after -- ports without a ``name:`` are named by their place in the list
+    (dummy_link, dummy_link2 ...), so removing one renames those after
+    it."""
+    def owns(before, after):
+        out = set()
+        for r in (before, after):
+            for n in r.ports():
+                out |= {("link", n), ("joint", r.by_child[n].get("name"))}
+        return out
+    return Want(item, owns, check, reason)
+
+
+def want_mirror(item, ref, on):
+    """``mirror_limbs:`` of the limb from ``ref``: the rebuilt robot has a
+    generated copy of it (``on``) or none.  The item owns the copies and
+    their joints."""
+    def copies(r):
+        src = r.link_of(ref)
+        return {c for c, s in r.mirror_of.items()
+                if src is not None and ("link", s) in r.below(src)}
+
+    def owns(before, after):
+        out = set()
+        for r in (before, after):
+            for c in copies(r):
+                out.add(("link", c))
+                if c in r.by_child:
+                    out.add(("joint", r.by_child[c].get("name")))
+        return out
+    return Want(item, owns,
+                lambda before, after: bool(copies(after)) == on,
+                "the rebuilt robot "
+                + ("has no mirrored copy of the limb" if on
+                   else "still has the mirrored copy of the limb"))
+
+
+def want_root_frame(item, moved):
+    """The root's frame moved (``moved``: the edit asks a move at all): the
+    root link and the joints hanging from it change, nothing else."""
+    def owns(before, after):
+        out = set()
+        for r in (before, after):
+            if r.root is not None:
+                out.add(("link", r.root))
+                out |= {("joint", n) for n, j in r.by_name.items()
+                        if j.find("parent") is not None
+                        and j.find("parent").get("link") == r.root}
+        return out
+
+    def ok(before, after):
+        # the root link's frame is where its visual, collision and
+        # inertial sit, and where the joints hanging from it start; the
+        # build may write a root mesh again in the new frame, leaving the
+        # link's element as it was, so either shows the move -- the
+        # joints' origins, not their range or physics
+        if not moved:
+            return True
+        if after.root is None:
+            return False
+        if ("link", after.root) in before.changed(after):
+            return True
+
+        def origins(r):
+            return {n: _shape(j.find("origin"))
+                    for n, j in r.by_name.items()
+                    if j.find("parent") is not None
+                    and j.find("parent").get("link") == r.root
+                    and j.find("origin") is not None}
+        b, a = origins(before), origins(after)
+        return any(n in b and not _same(b[n], a[n]) for n in a)
+    return Want(item, owns, ok, "the root's frame did not move")
+
+
+def want_root(item, before, ref=None):
+    """The rebuilt robot hangs from another link than ``before`` did, the
+    one ``ref`` reaches (:meth:`Robot.link_of`) when given.
+
+    The served URDF may call its root ``base_link`` whatever part it is, so
+    the new root is seen in the tree, not in a name: a re-root turns at least
+    one joint around, which changes the robot's (parent, child) edges.
+    """
+    def ok(_b, after):
+        if not after.by_name:
+            return False
+        if ref is not None and before.link_of(ref) is not None \
+                and before.link_of(ref) == before.root:
+            # it is the root already: nothing turns
+            return after.link_of(ref) == after.root
+        return _edges(after) != _edges(before) and (
+            ref is None or after.link_of(ref) == after.root)
+    return Want(item, lambda b, a: set(b.keys) | set(a.keys), ok,
+                "the rebuilt robot still hangs from the same root")
+
+
+def _edges(robot):
+    """The (parent, child) link pairs of ``robot``'s joints."""
+    return {(j.find("parent").get("link"), j.find("child").get("link"))
+            for j in robot.by_name.values()
+            if j.find("parent") is not None and j.find("child") is not None}
+
+
+def _with_mirrors(before, after, keys):
+    """``keys`` and the copies ``mirror_limbs:`` makes of them: a generated
+    limb is built from its source, so it changes with it."""
+    out = set(keys)
+    for r in (before, after):
+        for copy, src in r.mirror_of.items():
+            j = r.by_child.get(src)
+            if ("link", src) in keys or (
+                    j is not None and ("joint", j.get("name")) in keys):
+                out.add(("link", copy))
+                if copy in r.by_child:
+                    out.add(("joint", r.by_child[copy].get("name")))
+    return out
+
+
+def _mimic_followers(before, after, owned):
+    """The joints whose ``<mimic>`` follows one of the ``owned`` joints
+    (robot keys)."""
+    joints = {k[1] for k in owned if k[0] == "joint" and len(k) == 2}
+    out = set()
+    for r in (before, after):
+        for n, j in r.by_name.items():
+            m = j.find("mimic")
+            if m is not None and m.get("joint") in joints:
+                out.add(("joint", n))
+    return out
+
+
+def _owned_below(before, after, owned):
+    """Everything below the ``owned`` links and the parent links of the
+    ``owned`` joints: a type change can move the child's frame, and with it
+    what hangs on it, or lump the child into its parent."""
+    out = set()
+    for kind, name in (k for k in owned if len(k) == 2):
+        for r in (before, after):
+            if kind == "link":
+                out |= r.below(name)
+            elif name in r.by_name:
+                out |= r.below(r.by_name[name].find("parent").get("link"))
+    return out
+
+
+def _retyped(before, after, owned):
+    """What a joint edit may change because it changed the type of an
+    ``owned`` joint (:meth:`Robot.joint_type`, mass-only included); empty
+    when it changed none.
+
+    A fixed <-> movable flip moves the child's frame and what is below it,
+    and may lump the child into its parent (or split it off again, giving
+    a mass-only child its shape back); the build chooses its tree by the
+    types, so any joint may turn or be named anew -- but the links
+    elsewhere stay as they were."""
+    children = {r.by_name[n].find("child").get("link")
+                for kind, n in (k for k in owned if len(k) == 2)
+                if kind == "joint" for r in (before, after)
+                if n in r.by_name}
+    if all(before.joint_type(c) == after.joint_type(c) for c in children):
+        return set()
+    return _owned_below(before, after, owned) | {
+        k for k in set(before.keys) | set(after.keys) if k[0] == "joint"}
+
+
+def _same_names(before, after):
+    """A rename may change any key as long as the robot keeps as many
+    joints and links (it renames, it does not add or remove)."""
+    if (len(before.by_name), len(before.links)) == \
+            (len(after.by_name), len(after.links)):
+        return set(before.keys) | set(after.keys)
+    return set()
+
+
+def _root_part(robot):
+    """The key of the part ``robot`` hangs from (None when unknown)."""
+    if robot.index is None or robot.root is None:
+        return robot.root
+    return robot.index.outputs().get(robot.root, robot.root)
+
+
+def _mirror_copies(b, a):
+    """Every link ``mirror_limbs:`` generates, and its joint."""
+    out = set()
+    for r in (b, a):
+        for c in r.mirror_of:
+            out.add(("link", c))
+            if c in r.by_child:
+                out.add(("joint", r.by_child[c].get("name")))
+    return out
+
+
+def _everything(b, a):
+    return set(b.keys) | set(a.keys)
+
+
+#: What else than its items' own keys (their :class:`Want` ``owns``) each
+#: kind of edit may change, as ``kind -> may(before, after, owned) -> set of
+#: keys``.  Every kind may also change the copies ``mirror_limbs:`` makes of
+#: what it owns (:func:`_with_mirrors`).  The kinds that do not rebuild are
+#: in :data:`UNBUILT_SECTIONS` instead.
+EDIT_KINDS = {
+    # a joint's type, range, physics or mimic: that joint, a follower's
+    # mimic, and what a change of the joint's type may change
+    # (:func:`_retyped`) when the edit changed it -- whichever field asked
+    # for it (a range edit can make a joint continuous or revolute)
+    "joint": lambda b, a, owned: _mimic_followers(b, a, owned)
+    | _retyped(b, a, owned),
+    # a per-link setting (mass, density, inertial, colour, collision,
+    # mass-only, frame-only) reaches the one link its key resolves to
+    # (LinkIndex.match); no other link shares it but a mirrored copy
+    "link": lambda b, a, owned: set(),
+    # excluding parts drops their links and what hangs from them (owned),
+    # and the mimic of a joint that followed a dropped one; without a base:
+    # the root is the mate-graph hub, which an exclusion can move to
+    # another part, and then every joint may turn
+    "exclude": lambda b, a, owned: (
+        _everything(b, a) if _root_part(b) != _root_part(a)
+        else _mimic_followers(b, a, owned)),
+    # ports: every port link and joint is owned (they are named by place)
+    "port": lambda b, a, owned: set(),
+    # the root's frame: the root link and the joints from it (owned); a
+    # mirrored limb is reflected through a plane of that frame, so its
+    # copies are made again in it
+    "root_pose": lambda b, a, owned: _mirror_copies(b, a),
+    # a mirrored limb: its copies and their joints (owned)
+    "mirror": lambda b, a, owned: set(),
+    # renaming links or joints changes the names in every joint that has them
+    "rename": lambda b, a, owned: _same_names(b, a),
+    # a change of root turns joints around: the root Want owns everything
+    "root": lambda b, a, owned: set(),
+    # how much of the SW2URDF add-in's configuration the build follows: that
+    # configuration chooses the root, every frame, axis, limit and mass, so
+    # the robot may change anywhere; the edit still must build
+    "sw2urdf": lambda b, a, owned: _everything(b, a),
+}
+
+#: The joints.yaml sections the build of the served robot does not read, by
+#: the kind of edit that writes them.  Those edits save without a rebuild
+#: (it would cost a full build for the same robot) and may change nothing
+#: else; :func:`_built_from` also holds a URDF built from the file as built
+#: from it when the two differ only in these.
+UNBUILT_SECTIONS = {
+    # review badges: the export gate reads them, the build does not
+    "review": ("mass_reviewed", "joint_reviewed"),
+    # a variant's spec is built at export (--variant), never by the editor
+    "variant": None,     # filled below: variants: and its older keys
+}
+
+
+def _unbuilt_sections():
+    from sw2robot.exporter.jointcfg import LEGACY_VARIANT_KEYS
+    from sw2robot.exporter.variant import VARIANTS_KEY
+
+    if UNBUILT_SECTIONS["variant"] is None:
+        UNBUILT_SECTIONS["variant"] = (VARIANTS_KEY, *LEGACY_VARIANT_KEYS)
+    return {s for v in UNBUILT_SECTIONS.values() for s in v}
+
+
+def _build_input(text):
+    """``text`` without the sections the build does not read
+    (:data:`UNBUILT_SECTIONS`): two joints.yaml with the same build input
+    build the same robot."""
+    from .yamldoc import _parse_doc
+
+    doc = _parse_doc(text)
+    for section in sorted(_unbuilt_sections()):
+        doc.remove_section(section)
+    return doc.text
+
+
+class EditResult:
+    """What :func:`edit_package` kept.
+
+    Attributes
+    ----------
+    applied, missed : list
+        The items whose wish the rebuilt robot has / does not have.
+    reasons : dict
+        ``{item: reason}`` for each missed item.
+    error : Exception or None
+        The rebuild's error (joints.yaml then is as it was).
+    robot : Robot
+        The served robot after the edit.
+    """
+
+    def __init__(self, applied=(), missed=(), reasons=None, error=None,
+                 robot=None):
+        self.applied, self.missed = list(applied), list(missed)
+        self.reasons = dict(reasons or {})
+        self.error, self.robot = error, robot
+
+    def reply(self):
+        """The fields the page reads of a batch: ``applied``, ``missed`` and
+        the reason of each missed item."""
+        return {"applied": self.applied, "missed": self.missed,
+                "reasons": {str(k): v for k, v in self.reasons.items()}}
+
+
+def _build_with(pkg_dir, yml, build):
+    """Run the edit's ``build`` (the package's plain rebuild when None)."""
+    if build is None:
+        _rebuild(pkg_dir, yml)
+    else:
+        build()
+
+
+def edit_package(pkg_dir, yml, new_text, label, urdf_rel=None, *, kind,
+                 wants=(), build=None):
+    """Save the joints.yaml ``new_text`` of an edit, rebuild, and keep it only
+    when the rebuilt robot is what the edit asked.
+
+    The rule of a batch: an item whose wish the rebuilt robot does not have
+    and whose keys did not change is reported missed and does not stop the
+    others.  The edit as a whole is refused (and everything put back) when
+    the text changed but no item applied, or when anything changed that no
+    applied item owns and the kind may not change (:data:`EDIT_KINDS`) --
+    including the keys of a missed item, which then was saved wrong.
+
+    When the served URDF is not the build of the joints.yaml on disk, that
+    file is built first, so the robot of before is the file's.  When it does
+    not build (a hand edit the build refuses) there is no robot of before:
+    the edit is kept when its file builds and its items' checks hold.
+
+    Parameters
+    ----------
+    pkg_dir, yml, new_text, label, urdf_rel
+        As for :func:`_commit_yaml`.
+    kind : str
+        A key of :data:`EDIT_KINDS`, or of :data:`UNBUILT_SECTIONS` for an
+        edit that is saved without a rebuild.
+    wants : sequence of Want
+        One per item of the edit.  Empty: the edit only must build and stay
+        within its kind.
+    build : callable, optional
+        As for :func:`_commit_and_build`.
+
+    Returns
+    -------
+    EditResult
+        ``error`` set when the rebuild failed (nothing kept).
+
+    Raises
+    ------
+    JointsYamlRefused
+        As :func:`_commit_and_build`.
+    EditRefused
+        The rebuilt robot was not what the edit asked; nothing was kept.
+    """
+    with open(yml, encoding="utf-8") as f:
+        old_text = f.read()
+    if kind in UNBUILT_SECTIONS:
+        # nothing is built: the items are checked on the saved text
+        robot = Robot.served(pkg_dir, urdf_rel) if urdf_rel else Robot(None)
+        robot.text = new_text
+        missed = [w for w in wants
+                  if w.check is not None and not w.check(robot, robot)]
+        if missed:
+            raise EditRefused(
+                "; ".join(f"{w.item}: {w.reason}" for w in missed), [],
+                [w.item for w in wants], {w.item: w.reason for w in missed})
+        if new_text != old_text:
+            if _build_input(new_text) != _build_input(old_text):
+                raise EditRefused(
+                    f"it changed a setting the build reads, which a {kind} "
+                    f"edit does not own", [], [w.item for w in wants])
+            if urdf_rel and _built_from(pkg_dir, urdf_rel, old_text):
+                _note_served(pkg_dir, urdf_rel, old_text)
+            _commit_yaml(pkg_dir, yml, new_text, label, urdf_rel)
+        return EditResult(applied=[w.item for w in wants])
+    may = EDIT_KINDS[kind]
+    comparable = bool(urdf_rel)
+    if urdf_rel and new_text != old_text \
+            and not _built_from(pkg_dir, urdf_rel, old_text):
+        # the served URDF is not what joints.yaml builds (a package built
+        # before its joints.yaml was written or edited elsewhere): compared
+        # with it, the edit would own changes it did not make
+        try:
+            _build_with(pkg_dir, yml, build)
+        except Exception as e:
+            print(f"[sw2robot.web] joints.yaml does not build as it is "
+                  f"({e!r}); the edit is checked on its own")
+            comparable = False
+    before = Robot.served(pkg_dir, urdf_rel) \
+        if comparable else Robot(None)
+    before.text = old_text
+    h = _hist(pkg_dir)
+    history = {"undo": list(h["undo"]), "redo": list(h["redo"])}
+    saved = new_text != old_text
+    if saved:
+        err = _commit_and_build(pkg_dir, yml, new_text, label, urdf_rel,
+                                build)
+        if err is not None:
+            return EditResult(missed=[w.item for w in wants], error=err,
+                              robot=before)
+        after = Robot.served(pkg_dir, urdf_rel) if urdf_rel else Robot(None)
+        after.text = new_text
+    else:
+        after = before
+    applied, missed, reasons, owned, missed_owned = [], [], {}, set(), set()
+    for w in wants:
+        if w.check is None or w.check(before, after):
+            applied.append(w.item)
+            owned |= w.owns(before, after)
+        else:
+            missed.append(w.item)
+            reasons[w.item] = w.reason
+            missed_owned |= w.owns(before, after)
+    result = EditResult(applied, missed, reasons, robot=after)
+    if not saved or not urdf_rel:
+        return result
+    stray = []
+    if comparable:
+        changed = before.changed(after)
+        allowed = _with_mirrors(before, after,
+                                owned | may(before, after, owned))
+        stray = sorted(changed - allowed, key=str)
+    why = None
+    if stray:
+        wrong = [k for k in stray if k in missed_owned]
+        what = ", ".join(" ".join(k) for k in stray[:6]) + (
+            f" (+{len(stray) - 6})" if len(stray) > 6 else "")
+        why = (f"it changed {what}, which "
+               + ("it did not set to what was asked" if wrong
+                  else "this edit does not own"))
+    elif wants and not applied:
+        why = ("the rebuilt robot has none of what the edit asked"
+               + (": " + "; ".join(f"{k}: {v}" for k, v in reasons.items())
+                  if reasons else ""))
+    if why is not None:
+        _restore_yaml(pkg_dir, yml, old_text, history, build)
+        raise EditRefused(why, [], applied + missed,
+                          {**reasons, **dict.fromkeys(applied, why)})
+    return result
+
+
+# pkg_dir -> (the config digest the served URDF's link table records, the
+# build input of the text with that digest): an edit saved without a
+# rebuild keeps the served robot that of the file
+_served_input = {}
+
+
+def _note_served(pkg_dir, urdf_rel, yml_txt):
+    """Record that the served URDF of ``pkg_dir`` is the build of
+    ``yml_txt`` (see :func:`_built_from`)."""
+    digest = _table_digest(pkg_dir, urdf_rel)
+    if digest is not None:
+        _served_input[pkg_dir] = (digest, _build_input(yml_txt))
+
+
+def _table_digest(pkg_dir, urdf_rel):
+    """The config digest the served URDF's link table records; None when
+    there is no table to tell."""
+    from sw2robot.exporter.link_table import package_table
+
+    try:
+        table = package_table(pkg_dir, os.path.join(pkg_dir, urdf_rel))
+    except Exception:
+        return None
+    return table.get("config") if table else None
+
+
+def _built_from(pkg_dir, urdf_rel, yml_txt):
+    """Whether the served URDF is the build of the joints.yaml ``yml_txt``:
+    its link table (:mod:`sw2robot.exporter.link_table`) records that text,
+    or one that differs from it only in sections the build does not read
+    (:data:`UNBUILT_SECTIONS`) and that an edit without a rebuild replaced.
+    A URDF with no table to tell (an older build) counts as built from it."""
+    from sw2robot.exporter.link_table import config_digest, package_table
+
+    try:
+        table = package_table(pkg_dir, os.path.join(pkg_dir, urdf_rel))
+    except Exception:
+        return True
+    if not table:
+        return True
+    # a table of a build that read no joints.yaml records none
+    digest = table.get("config")
+    if digest == config_digest(yml_txt):
+        return True
+    noted = _served_input.get(pkg_dir)
+    return noted is not None and noted[0] == digest \
+        and noted[1] == _build_input(yml_txt)
+
+
+def step_history(pkg_dir, yml, src):
+    """Undo (``src="undo"``) or redo one edit: write the snapshot, rebuild,
+    and put file and history back when it does not build.
+
+    Returns
+    -------
+    (str or None, Exception or None)
+        The label of the step (None when there is none) and the rebuild's
+        error.
+    """
+    dst = "redo" if src == "undo" else "undo"
+    h = _hist(pkg_dir)
+    if not h[src]:
+        return None, None
+    history = {"undo": list(h["undo"]), "redo": list(h["redo"])}
+    label, snap = h[src].pop()
+    with open(yml, encoding="utf-8") as f:
+        current = f.read()
+    h[dst].append((label, current))
+    with open_lf(yml) as f:
+        f.write(snap)
+    try:
+        _rebuild(pkg_dir, yml)
+    except Exception as e:
+        _restore_yaml(pkg_dir, yml, current, history)
+        return label, e
+    return label, None

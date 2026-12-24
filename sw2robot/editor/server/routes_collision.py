@@ -4,6 +4,8 @@ import os
 import threading
 import time
 
+from sw2robot.exporter.collision import COLLISION_KEY
+
 from .collision import (
     _build_collision,
     _collision_key,
@@ -13,7 +15,8 @@ from .collision import (
     _set_collision_pose,
 )
 from .commit import (
-    _commit_and_build,
+    edit_package,
+    want_setting,
 )
 from .jobs import (
     _coll,
@@ -34,6 +37,7 @@ from .variants import (
 )
 from .yamldoc import (
     _parse_doc,
+    _yaml_config,
 )
 
 
@@ -207,10 +211,15 @@ class CollisionRoutes:
         if txt == before:
             return self._send_json({"link": link, "key": key,
                                     "entry": entry, "changed": False})
-        err = _commit_and_build(
+        # the entry reaches the link it names (key), as the build
+        # resolves it, and changes no other link
+        err = edit_package(
             cls.pkg_dir, yml, txt,
             body.get("label") or f"collision of {link[:30]}",
-            cls.urdf_rel)
+            cls.urdf_rel, kind="link", wants=[want_setting(
+                link, key, COLLISION_KEY,
+                (_yaml_config(txt).get(COLLISION_KEY) or {}).get(key)
+                if entry else None)]).error
         if err is not None:
             return self._send_json(
                 {"error": f"rebuild failed, collision of {link} not "

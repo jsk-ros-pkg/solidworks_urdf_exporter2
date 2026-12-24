@@ -17,9 +17,18 @@ from sw2robot.exporter.names import (
 )
 
 from .commit import (
-    _commit_and_build,
-    _commit_yaml,
+    Want,
+    _close,
     _rebuild,
+    bare,
+    edit_package,
+    inertial_is,
+    link_el,
+    package_instance_names,
+    want_link,
+    want_links,
+    want_mirror,
+    want_setting,
 )
 from .jobs import (
     _invalidate_preview_parts,
@@ -304,7 +313,7 @@ class LinkRoutes:
             # a link of several parts (an SW2URDF add-in link) goes whole:
             # every part its table lists with the one named
             names = link_parts(_link_table(cls.pkg_dir, cls.urdf_rel),
-                               names)
+                               names, package_instance_names(cls.pkg_dir))
         if (_cad_mode(cls.pkg_dir) and body.get("on", True)
                 and not body.get("clear")):
             from sw2robot.exporter.state import GraphState
@@ -332,6 +341,8 @@ class LinkRoutes:
             else (f"exclude {names[0][:30]}"
                   + (f" +{len(names) - 1}" if len(names) > 1
                      else "")))
+        was_excluded = [str(x) for x in
+                        (_yaml_config(txt) or {}).get("exclude") or []]
         # a freshly created exclude: block goes at the top of the file
         doc = _parse_doc(txt)
         excluded = doc.update_list(
@@ -356,9 +367,19 @@ class LinkRoutes:
                 # refuses it with the reason, as without a mirror
                 planes = []
         txt = doc.text
-        err = _commit_and_build(
+        # excluded: no link of these parts is left; restored: the build
+        # takes out no part of each any more
+        on = body.get("on", True) and not body.get("clear")
+        back = was_excluded if body.get("clear") else names
+        wants = [want_links(
+            x, [x], lambda _b, a, x=x: not (
+                a.links_of_part(x) if on else a.excludes(x)),
+            reason=(f"the rebuilt robot still has a link of '{x}'" if on
+                    else f"the build still leaves out a part of '{x}'"))
+            for x in back]
+        err = edit_package(
             cls.pkg_dir, yml, txt, commit_label,
-            cls.urdf_rel)
+            cls.urdf_rel, kind="exclude", wants=wants).error
         if err is not None:
             return self._send_json(
                 {"error": f"rebuild failed, joints.yaml not "
@@ -396,9 +417,23 @@ class LinkRoutes:
             # same weight -- keep them mutually exclusive per link
             _set_number_override(doc, "masses", link, None)
         txt = doc.text
-        err = _commit_and_build(
+
+        def weighed(_b, a):
+            # the build weighs the link with the density asked: it says so
+            # in the link's stamp (what mass that gives is the build's
+            # business -- a mesh's volume, or SolidWorks' mass scaled)
+            if density is None:
+                return True
+            got = a.stamps.get(a.link_of(link), {}).get("density")
+            return got is not None and _close(float(got), float(density))
+        err = edit_package(
             cls.pkg_dir, yml, txt, f"material of {link[:30]}",
-            cls.urdf_rel)
+            cls.urdf_rel, kind="link", wants=[want_setting(
+                link, link, "densities",
+                None if density is None else float(density),
+                weighed,
+                f"the rebuilt link '{link}' does not weigh what density "
+                f"{density} gives")]).error
         if err is not None:
             return self._send_json(
                 {"error": f"rebuild failed, joints.yaml not "
@@ -446,9 +481,14 @@ class LinkRoutes:
         if mass is not None:
             _set_number_override(doc, "densities", link, None)
         txt = doc.text
-        err = _commit_and_build(
+        err = edit_package(
             cls.pkg_dir, yml, txt, f"mass of {link[:30]}",
-            cls.urdf_rel)
+            cls.urdf_rel, kind="link", wants=[want_setting(
+                link, link, "masses", mass,
+                lambda b, a: mass is None or inertial_is(
+                    link_el(a, link), {"mass": mass}),
+                f"the rebuilt link '{link}' does not weigh {mass} kg")]
+        ).error
         if err is not None:
             return self._send_json(
                 {"error": f"rebuild failed, joints.yaml not "
@@ -498,9 +538,13 @@ class LinkRoutes:
         else:
             doc.remove_map_entry("inertial", link)
         txt = doc.text
-        err = _commit_and_build(
+        err = edit_package(
             cls.pkg_dir, yml, txt, f"inertial of {link[:30]}",
-            cls.urdf_rel)
+            cls.urdf_rel, kind="link", wants=[want_link(
+                link, link,
+                lambda _b, a: not entry or inertial_is(link_el(a, link), entry),
+                f"the rebuilt link '{link}' does not have the inertial "
+                f"asked")]).error
         if err is not None:
             return self._send_json(
                 {"error": f"rebuild failed, joints.yaml not "
@@ -566,10 +610,16 @@ class LinkRoutes:
                                    add=links if on else (),
                                    remove=links)
         txt = doc.text
-        _commit_yaml(cls.pkg_dir, yml, txt,
+        edit_package(cls.pkg_dir, yml, txt,
                      f"review mass of {links[0][:30]}"
                      + (f" +{len(links) - 1}" if len(links) > 1
-                        else ""), cls.urdf_rel)
+                        else ""), cls.urdf_rel, kind="review",
+                     wants=[Want(x, lambda b, a: set(),
+                                 lambda _b, a, x=x: (a.link_of(x) in a.setting(
+                                     "mass_reviewed")) == on,
+                                 f"mass_reviewed: the saved list does not "
+                                 f"{'hold' if on else 'drop'} link '{x}'")
+                            for x in links])
         print(f"[sw2robot.web] set_mass_reviewed: {links} on={on}")
         return self._send_json({"link": links[0], "links": links,
                                 "reviewed": on,
@@ -611,14 +661,27 @@ class LinkRoutes:
             # the weight back is leaving frame-only, in the same edit
             doc.update_list("frame_only", remove=[link])
         txt = doc.text
-        err = _commit_and_build(
+        from sw2robot.exporter.ros_export import _read_mass_only
+
+        def mass_only(_b, a):
+            # what the build does for it: mass-only it is or is not; the
+            # build keeps it off on a link that does not hang on a fixed
+            # joint (it warns), which the reply's `applied` says
+            name = a.link_of(link)
+            listed = name in _read_mass_only(cls.pkg_dir)
+            j = a.by_child.get(name)
+            return listed == on or (on and j is not None
+                                    and j.get("type") != "fixed")
+        err = edit_package(
             cls.pkg_dir, yml, txt, f"mass-only {link[:30]}",
-            cls.urdf_rel)
+            cls.urdf_rel, kind="link", wants=[want_link(
+                link, link, mass_only,
+                f"the rebuilt link '{link}' is "
+                f"{'not ' if on else ''}mass-only")]).error
         if err is not None:
             return self._send_json(
                 {"error": f"rebuild failed, joints.yaml not "
                           f"changed: {err}"}, 500)
-        from sw2robot.exporter.ros_export import _read_mass_only
         applied = link in _read_mass_only(cls.pkg_dir)
         _invalidate_preview_parts()
         print(f"[sw2robot.web] set_mass_only: {link} on={on} "
@@ -663,9 +726,13 @@ class LinkRoutes:
             # build would otherwise keep in the file but ignore
             doc.update_list("mass_only", remove=[link])
         txt = doc.text
-        err = _commit_and_build(
+        err = edit_package(
             cls.pkg_dir, yml, txt, f"frame-only {link[:30]}",
-            cls.urdf_rel)
+            cls.urdf_rel, kind="link", wants=[want_link(
+                link, link, lambda _b, a: bare(link_el(a, link)) == on,
+                f"the rebuilt link '{link}' "
+                + ("still has a shape or a weight" if on
+                   else "has no shape and no weight"))]).error
         if err is not None:
             return self._send_json(
                 {"error": f"rebuild failed, joints.yaml not "
@@ -773,8 +840,9 @@ class LinkRoutes:
                 refused.append(hit.group(1).strip())
                 raise ValueError(refused[-1])
 
-        err = _commit_and_build(cls.pkg_dir, yml, txt, commit_label,
-                                cls.urdf_rel, build=_build_checked)
+        err = edit_package(cls.pkg_dir, yml, txt, commit_label,
+                           cls.urdf_rel, build=_build_checked, kind="mirror",
+                           wants=[want_mirror(comp, comp, on)]).error
         out = buf.getvalue()
         print(out, end="")
         if refused:
@@ -850,9 +918,15 @@ class LinkRoutes:
         else:
             doc.remove_map_entry("colors", comp)
         txt = doc.text
-        err = _commit_and_build(
+        # the colour acts where the viewer paints it (and the export bakes
+        # it): the colours resolved to the links they reach
+        err = edit_package(
             cls.pkg_dir, yml, txt, f"color of {comp[:30]}",
-            cls.urdf_rel)
+            cls.urdf_rel, kind="link", wants=[want_link(
+                comp, comp, lambda _b, a: _viewer_colors(
+                    cls.pkg_dir, cls.urdf_rel).get(a.link_of(comp)) == norm,
+                f"the viewer does not paint link '{comp}' "
+                f"{norm or 'its own colour'}")]).error
         if err is not None:
             return self._send_json(
                 {"error": f"rebuild failed, joints.yaml not "

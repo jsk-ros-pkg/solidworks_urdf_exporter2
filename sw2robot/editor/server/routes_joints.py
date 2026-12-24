@@ -15,10 +15,12 @@ from .autolimits import (
     _run_auto_limits,
 )
 from .commit import (
-    _commit_and_build,
-    _commit_yaml,
+    Want,
     _joint_frames_reply,
     _rebuilt_joints,
+    edit_package,
+    want_joint,
+    want_joint_named,
 )
 from .jobs import (
     _invalidate_preview_parts,
@@ -63,6 +65,11 @@ from .urdf_mode import (
 from .yamldoc import (
     _parse_doc,
 )
+
+
+def _type_is(t):
+    """``check(joint)``: the rebuilt joint has type ``t``."""
+    return lambda j: j is not None and j.get("type") == t
 
 
 class JointRoutes:
@@ -187,7 +194,8 @@ class JointRoutes:
                 {"error": "joints.yaml not found"}, 400)
         with open(yml, encoding="utf-8") as f:
             txt = f.read()
-        linv = package_names(txt, cls.pkg_dir).link_row_refs
+        names = package_names(txt, cls.pkg_dir)
+        linv = names.link_row_refs
         doc = _parse_doc(txt)
         changed_yaml = False
         # a bound not sent keeps what the served URDF has
@@ -227,24 +235,23 @@ class JointRoutes:
         if unsaved and not changed_yaml:
             return self._send_json(
                 {"error": "; ".join(unsaved.values())}, 409)
-        if changed_yaml:
-            err = _commit_and_build(
-                cls.pkg_dir, yml, doc.text,
-                f"limits x{len(parsed_limits) - len(no_row)}",
-                cls.urdf_rel)
-            if err is not None:
-                return self._send_json(
-                    {"error": f"rebuild failed, joints.yaml not "
-                              f"changed: {err}"}, 500)
-        _, by_child = _rebuilt_joints(cls.pkg_dir, cls.urdf_rel)
-        applied, missed = [], []
-        for child, lo, hi, cont in parsed_limits:
-            ok = child not in no_row and _limit_in_joint(
-                by_child.get(child), lo, hi, cont)
-            (applied if ok else missed).append(child)
+        res = edit_package(
+            cls.pkg_dir, yml, doc.text,
+            f"limits x{len(parsed_limits) - len(no_row)}",
+            cls.urdf_rel, kind="joint", wants=[
+                want_joint(child, child,
+                           lambda j, lo=lo, hi=hi, cont=cont:
+                           _limit_in_joint(j, lo, hi, cont), names.link_display)
+                for child, lo, hi, cont in parsed_limits
+                if child not in no_row])
+        if res.error is not None:
+            return self._send_json(
+                {"error": f"rebuild failed, joints.yaml not "
+                          f"changed: {res.error}"}, 500)
+        applied, missed = res.applied, res.missed + no_row
         print(f"[sw2robot.web] set_limits: {len(applied)} applied, "
               f"{len(missed)} not matched")
-        return self._send_json({"applied": applied, "missed": missed,
+        return self._send_json({**res.reply(), "missed": missed,
                                 "not_saved": list(unsaved.values())})
 
     def _post_set_physics(self, parsed):
@@ -269,7 +276,8 @@ class JointRoutes:
                 {"error": "joints.yaml not found"}, 400)
         with open(yml, encoding="utf-8") as f:
             txt = f.read()
-        linv = package_names(txt, cls.pkg_dir).link_row_refs
+        names = package_names(txt, cls.pkg_dir)
+        linv = names.link_row_refs
         doc = _parse_doc(txt)
         changed_yaml = False
         refusal = _joint_type_refusal(
@@ -292,24 +300,22 @@ class JointRoutes:
         if unsaved and not changed_yaml:
             return self._send_json(
                 {"error": "; ".join(unsaved.values())}, 409)
-        if changed_yaml:
-            err = _commit_and_build(
-                cls.pkg_dir, yml, doc.text,
-                f"physics x{len(items) - len(no_row)}", cls.urdf_rel)
-            if err is not None:
-                return self._send_json(
-                    {"error": f"rebuild failed, joints.yaml not "
-                              f"changed: {err}"}, 500)
-        _, by_child = _rebuilt_joints(cls.pkg_dir, cls.urdf_rel)
-        applied, missed = [], []
-        for it in items:
-            child = it.get("child")
-            ok = child not in no_row and _physics_in_joint(
-                by_child.get(child), it)
-            (applied if ok else missed).append(child)
+        res = edit_package(
+            cls.pkg_dir, yml, doc.text,
+            f"physics x{len(items) - len(no_row)}", cls.urdf_rel,
+            kind="joint", wants=[
+                want_joint(it.get("child"), it.get("child"),
+                           lambda j, it=it: _physics_in_joint(j, it),
+                           names.link_display)
+                for it in items if it.get("child") not in no_row])
+        if res.error is not None:
+            return self._send_json(
+                {"error": f"rebuild failed, joints.yaml not "
+                          f"changed: {res.error}"}, 500)
+        applied, missed = res.applied, res.missed + no_row
         print(f"[sw2robot.web] set_physics: {len(applied)} applied, "
               f"{len(missed)} not matched")
-        return self._send_json({"applied": applied, "missed": missed,
+        return self._send_json({**res.reply(), "missed": missed,
                                 "not_saved": list(unsaved.values())})
 
     def _post_set_axis(self, parsed):
@@ -361,24 +367,20 @@ class JointRoutes:
             # either
             return self._send_json({"error": "; ".join(unsaved)},
                                    409)
-        if ydoc.text != ytxt:
-            err = _commit_and_build(
-                cls.pkg_dir, yml, ydoc.text,
-                f"flip axis x{len(names)}", cls.urdf_rel)
-            if err is not None:
-                return self._send_json(
-                    {"error": f"rebuild failed, joints.yaml not "
-                              f"changed: {err}"}, 500)
-        by_name, _ = _rebuilt_joints(cls.pkg_dir, cls.urdf_rel)
-        applied, missed = [], []
-        for jn in names:
-            ok = _axis_reversed(before[jn],
-                                _axis_of(by_name.get(jn)))
-            (applied if ok else missed).append(jn)
+        res = edit_package(
+            cls.pkg_dir, yml, ydoc.text,
+            f"flip axis x{len(names)}", cls.urdf_rel, kind="joint",
+            wants=[want_joint_named(
+                jn, jn, lambda j, jn=jn: _axis_reversed(
+                    before[jn], _axis_of(j))) for jn in names])
+        if res.error is not None:
+            return self._send_json(
+                {"error": f"rebuild failed, joints.yaml not "
+                          f"changed: {res.error}"}, 500)
+        applied, missed = res.applied, res.missed
         print(f"[sw2robot.web] set_axis: {len(applied)} flipped, "
               f"{len(missed)} not matched")
-        return self._send_json({"applied": applied, "missed": missed,
-                                "not_saved": []})
+        return self._send_json({**res.reply(), "not_saved": []})
 
     def _post_set_types(self, parsed):
         """POST /api/set_types"""
@@ -400,7 +402,8 @@ class JointRoutes:
         from .. import core
         with open(yml, encoding="utf-8") as f:
             txt = f.read()
-        linv = package_names(txt, cls.pkg_dir).link_row_refs
+        names = package_names(txt, cls.pkg_dir)
+        linv = names.link_row_refs
         doc = _parse_doc(txt)
         applied, missed = [], []
         # "mass_only" is a front-end-only joint type: it maps to a fixed
@@ -436,14 +439,20 @@ class JointRoutes:
             doc.update_list("frame_only", remove=sorted(mass_add))
         txt = doc.text
         if applied:
-            err = _commit_and_build(
+            res = edit_package(
                 cls.pkg_dir, yml, txt, f"joint type x{len(applied)}",
-                cls.urdf_rel)
-            if err is not None:
+                cls.urdf_rel, kind="joint", wants=[
+                    want_joint(i, ch.get("child"), _type_is(
+                        "fixed" if ch.get("type") == "mass_only"
+                        else ch.get("type")), names.link_display)
+                    for i, ch in enumerate(applied)])
+            if res.error is not None:
                 return self._send_json(
                     {"error": f"rebuild failed, joints.yaml not "
-                              f"changed: {err}"}, 500)
+                              f"changed: {res.error}"}, 500)
             _invalidate_preview_parts()
+            missed += [applied[i] for i in res.missed]
+            applied = [applied[i] for i in res.applied]
         print(f"[sw2robot.web] set_types: {len(applied)} applied, "
               f"{len(missed)} not matched")
         by_name, _ = _rebuilt_joints(cls.pkg_dir, cls.urdf_rel)
@@ -474,7 +483,8 @@ class JointRoutes:
                           f"this package once"}, 400)
         with open(yml, encoding="utf-8") as f:
             txt = f.read()
-        linv = package_names(txt, cls.pkg_dir).link_row_refs
+        names = package_names(txt, cls.pkg_dir)
+        linv = names.link_row_refs
         # store each master by its joint key, which a later rename of
         # the master leaves alone (the build maps it to the URDF name);
         # masters an older editor stored by URDF name move over too
@@ -517,26 +527,44 @@ class JointRoutes:
         if unsaved and not saved_any:
             return self._send_json(
                 {"error": "; ".join(unsaved.values())}, 409)
-        if changed_yaml:
-            err = _commit_and_build(
-                cls.pkg_dir, yml, doc.text,
-                f"mimic x{len(changes) - len(no_row)}", cls.urdf_rel)
-            if err is not None:
-                return self._send_json(
-                    {"error": f"rebuild failed, joints.yaml not "
-                              f"changed: {err}"}, 500)
-        _, by_child = _rebuilt_joints(cls.pkg_dir, cls.urdf_rel)
-        applied, missed = [], []
-        for ch, want in wanted:
-            child = ch.get("child")
-            ok = (want is not None and child not in no_row
-                  and _mimic_in_joint(by_child.get(child), *want))
-            (applied if ok else missed).append(ch)
+        served_joints = {j["name"] for j in (parsed_urdf or {}).get(
+            "joints", [])}
+        jid_of = joint_ids_by_child(cls.pkg_dir, cls.urdf_rel, txt)
+        by_id = {}
+        for jn in served_joints:
+            by_id.setdefault(names.joint_key(jn), jn)
+        for c, jid in jid_of.items():
+            by_id.setdefault(jid, next(
+                (j["name"] for j in parsed_urdf["joints"]
+                 if j["child_link"] == c), jid))
+        # a master the request names by its key is checked by the name
+        # the build emits for it
+        wanted = [(ch, want if want is None or want[0] in served_joints
+                   else (by_id.get(want[0], want[0]), *want[1:]))
+                  for ch, want in wanted]
+        wants = [want_joint(i, ch.get("child"),
+                            lambda j, want=want: _mimic_in_joint(j, *want),
+                            names.link_display)
+                 for i, (ch, want) in enumerate(wanted)
+                 if want is not None and ch.get("child") not in no_row]
+        res = edit_package(
+            cls.pkg_dir, yml, doc.text,
+            f"mimic x{len(changes) - len(no_row)}", cls.urdf_rel,
+            kind="joint", wants=wants)
+        if res.error is not None:
+            return self._send_json(
+                {"error": f"rebuild failed, joints.yaml not "
+                          f"changed: {res.error}"}, 500)
+        applied = [wanted[i][0] for i in res.applied]
+        missed = [ch for i, (ch, _w) in enumerate(wanted)
+                  if i not in res.applied]
         print(f"[sw2robot.web] set_mimic: {len(applied)} applied, "
               f"{len(missed)} not matched")
         return self._send_json(
             {"applied": [c.get("child") for c in applied],
              "missed": [c.get("child") for c in missed],
+             "reasons": {wanted[i][0].get("child"): r
+                         for i, r in res.reasons.items()},
              "not_saved": list(unsaved.values())})
 
     def _post_redetect_couplings(self, parsed):
@@ -605,9 +633,22 @@ class JointRoutes:
         if not applied:
             return self._send_json({"detected": 0, "applied": [],
                                     "missed": missed})
-        err = _commit_and_build(
+        # each follower gets its mimic, each driver the range written
+        display = package_names(txt, cls.pkg_dir).link_display
+        wants = [want_joint(c, c, lambda j: j is not None
+                            and j.find("mimic") is not None, display)
+                 for c in applied]
+        for dn in drivers:
+            dj = by_name.get(dn)
+            if dj is not None and dj.lower is not None \
+                    and dj.upper is not None and dj.child not in applied:
+                wants.append(want_joint(
+                    dj.child, dj.child,
+                    lambda j, lo=dj.lower, hi=dj.upper:
+                    _limit_in_joint(j, lo, hi, False), display))
+        err = edit_package(
             cls.pkg_dir, yml, txt, f"re-detect mimic x{len(applied)}",
-            cls.urdf_rel)
+            cls.urdf_rel, kind="joint", wants=wants).error
         if err is not None:
             return self._send_json(
                 {"error": f"rebuild failed, joints.yaml not "
@@ -661,8 +702,13 @@ class JointRoutes:
                                add=[jid] if on else (),
                                remove=[*old, jid])
         txt = doc.text
-        _commit_yaml(cls.pkg_dir, yml, txt,
-                     f"review joint {jid[:30]}", cls.urdf_rel)
+        edit_package(cls.pkg_dir, yml, txt,
+                     f"review joint {jid[:30]}", cls.urdf_rel, kind="review",
+                     wants=[Want(jid, lambda b, a: set(),
+                                 lambda _b, a: (jid in _joint_reviewed_ids(
+                                     a.text)) == on,
+                                 f"joint_reviewed: the saved list does not "
+                                 f"{'hold' if on else 'drop'} '{jid}'")])
         print(f"[sw2robot.web] set_joint_reviewed: {jid} on={on}")
         return self._send_json({"link": link, "joint": jid,
                                 "reviewed": on,
