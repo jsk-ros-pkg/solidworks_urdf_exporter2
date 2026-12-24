@@ -548,6 +548,8 @@
     'jp.mimicMult': { en: 'multiplier', ja: '倍率' },
     'jp.mimicOff': { en: 'offset', ja: 'オフセット' },
     'jp.mimicUnlink': { en: '✕ unlink mimic', ja: '✕ mimic 解除' },
+    'jp.mimicRing': { en: a => `joints.yaml links this joint in a mimic ring (${a.ring}); the build dropped it, so it moves on its own`,
+                      ja: a => `joints.yaml でこの関節は mimic の輪（${a.ring}）になっています。ビルドが外したため単独で動きます` },
     'jp.fixed': { en: 'fixed — pick a type above to add motion', ja: 'fixed — 上で種類を選ぶと可動になります' },
     // physics section (dynamics / safety_controller / calibration + actuator)
     'jp.physics': { en: '⚙ actuator & physics', ja: '⚙ アクチュエータ・物理' },
@@ -592,6 +594,10 @@
     'mimic.fail': { en: a => `mimic apply failed: ${a.e}`, ja: a => `mimic 適用に失敗: ${a.e}` },
     'mimic.unlinking': { en: a => `unlinking mimic on ${a.child} + rebuilding …`, ja: a => `${a.child} の mimic を解除して再ビルド中 …` },
     'mimic.unlinked': { en: 'mimic unlinked ✓', ja: 'mimic を解除しました ✓' },
+    'mimic.ring': { en: a => `mimic not linked: ${a.master} already follows ${a.follower} (${a.ring}) — unlink the mimic of ${a.master} first`,
+                    ja: a => `mimic を連結しませんでした: ${a.master} はすでに ${a.follower} に追従しています（${a.ring}）— 先に ${a.master} の mimic を解除してください` },
+    'mimic.self': { en: a => `mimic not linked: ${a.joint} cannot follow itself`,
+                    ja: a => `mimic を連結しませんでした: ${a.joint} は自分自身に追従できません` },
     // link info
     'li.planeNormal': { en: 'plane normal', ja: '平面法線' },
     'li.jointAxis': { en: 'joint axis', ja: '関節軸' },

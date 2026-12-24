@@ -567,18 +567,11 @@ def check_declared_mimics(joints):
                              "single-DOF master")
         if j.name is not None:
             master_of[j.name] = target
-    for start in master_of:
-        seen = [start]
-        cur = master_of.get(start)
-        while cur is not None:
-            if cur == start:
-                ring = " -> ".join([*seen, start])
-                raise ValueError(f"declared mimics form a cycle ({ring}); "
-                                 "one joint on it must move on its own")
-            if cur in seen:
-                break
-            seen.append(cur)
-            cur = master_of.get(cur)
+    from .modelparts.loops import mimic_rings
+    for ring in mimic_rings(master_of):
+        loop = " -> ".join([*ring, ring[0]])
+        raise ValueError(f"declared mimics form a cycle ({loop}); "
+                         "one joint on it must move on its own")
 
 
 def _urdf_products(data):

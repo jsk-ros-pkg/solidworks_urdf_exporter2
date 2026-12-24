@@ -81,6 +81,7 @@ export async function applyMimic() {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ changes }) });
     const r = await resp.json();
+    if (r.mimic_ring) { logMimicRing(r.mimic_ring); return; }
     if (!resp.ok || r.error) { throw new Error(r.error ?? resp.status); }
     if (r.missed?.length) {
       log(t('mimic.missed', { list: r.missed.join(', ') }), 'wrn');
@@ -90,6 +91,16 @@ export async function applyMimic() {
     refreshHistory();
   } catch (e) {
     log(t('mimic.fail', { e: e.message ?? e }), 'err');
+  }
+}
+// a mimic the server refused because it would close a ring of masters
+// (directly, or through other joints): say why in the page's language
+function logMimicRing(m) {
+  if (m.ring.length === 1) {
+    log(t('mimic.self', { joint: m.ring[0] }), 'err');
+  } else {
+    log(t('mimic.ring', { master: m.master, follower: m.ring[0],
+                          ring: [...m.ring, m.ring[0]].join(' → ') }), 'err');
   }
 }
 // unlink one follower (called from the joint panel of a mimic joint)
@@ -119,6 +130,7 @@ export async function updateMimic(child, master, multiplier, offset) {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ changes: [{ child, master, multiplier, offset }] }) });
     const r = await resp.json();
+    if (r.mimic_ring) { logMimicRing(r.mimic_ring); return; }
     if (!resp.ok || r.error) { throw new Error(r.error ?? resp.status); }
     log(t('mimic.done', { n: 1 }), 'ok');
     loadRobot(packageState.currentInfo, { keepPose: true });

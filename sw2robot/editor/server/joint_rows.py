@@ -437,6 +437,63 @@ def _repoint_mimic_masters(doc, names):
     return count
 
 
+def _mimic_masters(doc):
+    """``{row key: master's row key}`` of the ``joints:`` rows of ``doc``
+    with a mimic, and the :class:`~sw2robot.exporter.jointref.JointIndex`
+    the masters were looked up in.
+
+    Read from the rows, not the built URDF: the build drops a mimic on a
+    ring, so the URDF does not show it.  A master that names no row is
+    kept as written.
+    """
+    from sw2robot.exporter.jointref import JointIndex
+    rows = [r for r in doc.rows() if r.data is not None]
+    names = doc.get(("joint_names",))
+    index = JointIndex.from_rows([r.data for r in rows],
+                                 names if isinstance(names, dict) else None)
+    out = {}
+    for r in rows:
+        m = r.data.get("mimic")
+        if r.key is None or not isinstance(m, dict) or not m.get("joint"):
+            continue
+        out[str(r.key)] = index.match(str(m["joint"])).key or str(m["joint"])
+    return out, index
+
+
+def _mimic_ring_rows(doc):
+    """The rows of ``doc`` whose mimic is on a ring of mimic masters (the
+    build drops those mimics, so only joints.yaml still shows them):
+    ``{row key: ring}``, each ring in mimic order, as
+    :func:`sw2robot.exporter.modelparts.loops.mimic_rings` finds it."""
+    from sw2robot.exporter.modelparts.loops import mimic_rings
+    out = {}
+    for ring in mimic_rings(_mimic_masters(doc)[0]):
+        for k in ring:
+            out[k] = ring
+    return out
+
+
+def _mimic_ring_links(yml_txt, jid_of):
+    """``{child link: ring}`` of the joints whose mimic in the joints.yaml
+    text ``yml_txt`` is on a ring (:func:`_mimic_ring_rows`), each ring
+    by the names the page shows; ``jid_of`` is ``{child link: joint id}``.
+    Empty for text the editor cannot read."""
+    from sw2robot.exporter.jointcfg import ConfigError
+
+    from .yamldoc import _parse_doc
+    try:
+        doc = _parse_doc(yml_txt) if yml_txt else None
+    except ConfigError:
+        doc = None
+    if doc is None:
+        return {}
+    shown = doc.get(("joint_names",))
+    shown = shown if isinstance(shown, dict) else {}
+    rings = _mimic_ring_rows(doc)
+    return {c: [str(shown.get(k, k)) for k in rings[jid]]
+            for c, jid in jid_of.items() if jid in rings}
+
+
 def _set_mimic_yaml(doc, child, master, multiplier, offset, clear, poly=None,
                     live=None):
     """Set or remove the ``mimic:`` of the row whose ``child:`` is the
@@ -467,6 +524,12 @@ def _set_mimic_yaml(doc, child, master, multiplier, offset, clear, poly=None,
     -------
     bool
         Whether the row was found.
+
+    Raises
+    ------
+    sw2robot.exporter.modelparts.loops.MimicRingError
+        When ``master`` already follows this row's joint, directly or
+        through others, or is it; ``doc`` is left unchanged.
     """
     row = _row_by_child(doc, child, live)
     if row is None:
@@ -484,6 +547,10 @@ def _set_mimic_yaml(doc, child, master, multiplier, offset, clear, poly=None,
         if str(master) in getattr(live, "reversed_joints", ()):
             m = _negated_mimic(m, follower=True)
         multiplier, offset, poly = m["multiplier"], m["offset"], m["poly"]
+        from sw2robot.exporter.modelparts.loops import check_mimic_ring
+        masters, index = _mimic_masters(doc)
+        check_mimic_ring(masters, row.key,
+                         index.match(str(master)).key or str(master))
         doc.set_mimic(row, master, multiplier, offset,
                       poly=list(poly) if poly else None)
     return True

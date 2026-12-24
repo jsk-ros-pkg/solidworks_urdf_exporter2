@@ -9,6 +9,7 @@ from sw2robot.exporter.model import (
     safe_name,
     unique_name,
 )
+from sw2robot.exporter.modelparts.loops import MimicRingError
 from sw2robot.exporter.names import (
     package_names,
     rename_inverse,
@@ -232,6 +233,9 @@ class RobotRoutes:
                 if _um["state"] is not None else None)
         try:
             result = fn(_um["state"], *args)
+        except MimicRingError as e:
+            return self._send_json(
+                e.reply(getattr(e, "child", e.follower), _um["state"].effective_name), 409)
         except (ValueError, TypeError) as e:
             return self._send_json({"error": str(e)}, 400)
         if snap is not None:

@@ -71,6 +71,9 @@ def test_continuous_drops_pair_below_mimic_block():
 
 def test_mimic_tool_then_limit_keeps_one_pair():
     doc = ws._parse_doc(_YAML)
+    # arm_2 follows arm_1 in _YAML: unlink it, or arm_1 following arm_2
+    # would close a ring of mimics, which is refused
+    assert ws._set_mimic_yaml(doc, "arm_2", None, 1.0, 0.0, True)
     assert ws._set_mimic_yaml(doc, "arm_1", "base__arm_2", 1.0, 0.0, False)
     out = doc.text
     # mimic block goes after the row's lower/upper, not between type: and them
