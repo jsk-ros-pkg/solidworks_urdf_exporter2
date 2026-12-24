@@ -790,7 +790,8 @@ def _produce_mjcf_package(pkg_dir, robot_name, out_root, *, pkg,
             pkg_dir, robot_name, staging, colors=colors,
             collision=collision, coacd_quality=coacd_quality,
             merge_fixed=merge_fixed, loop_closures=loop_closures,
-            zero_origins=True, mass_only=mass_only, urdf_text=urdf_text)
+            zero_origins=True, mass_only=mass_only, urdf_text=urdf_text,
+            free_root=floating_base)
         urdf_dir = os.path.join(ros_pkg, "urdf")
         urdfs = sorted(f for f in os.listdir(urdf_dir) if f.endswith(".urdf"))
         if not urdfs:

@@ -3,9 +3,11 @@ axis) stays in the kinematic tree but exports as a BARE coordinate frame -- no
 visual, no collision, no inertial.  Covers the writer, the build_model config
 key (incl. that it works on a movable joint, unlike mass_only), the
 dropped-geometry check that must not flag it, and the editor's yaml plumbing."""
+import os
 import xml.etree.ElementTree as ET
 
 import numpy as np
+import pytest
 
 
 def _eye():
@@ -297,3 +299,88 @@ def test_mjcf_package_gives_a_moving_frame_only_body_some_mass(tmp_path):
     body = next(b for b in ET.fromstring(xml).iter("body")
                 if b.get("name") == "dummy_axis")
     assert float(body.find("inertial").get("mass")) > 1e-15
+
+
+def _bare_root_package(tmp_path, plate_mass=None):
+    """A built package whose root 'base' has no <inertial>, with a 'plate'
+    fixed to it (carrying ``plate_mass`` when given) and an 'arm' on a
+    hinge."""
+    plate = "" if plate_mass is None else (
+        f'<inertial><origin xyz="0 0 0" rpy="0 0 0"/>'
+        f'<mass value="{plate_mass}"/><inertia ixx="0.001" ixy="0" ixz="0"'
+        f' iyy="0.001" iyz="0" izz="0.001"/></inertial>')
+    urdf = f"""<?xml version="1.0"?>
+<robot name="demo">
+  <link name="base"/>
+  <link name="plate">{plate}</link>
+  <link name="arm">
+    <inertial><origin xyz="0 0 0.1" rpy="0 0 0"/><mass value="0.5"/>
+      <inertia ixx="0.001" ixy="0" ixz="0" iyy="0.001" iyz="0" izz="0.001"/>
+    </inertial>
+  </link>
+  <joint name="base__plate" type="fixed">
+    <origin xyz="0 0 0.05" rpy="0 0 0"/>
+    <parent link="base"/><child link="plate"/>
+  </joint>
+  <joint name="base__arm" type="revolute">
+    <origin xyz="0 0 0.1" rpy="0 0 0"/>
+    <parent link="base"/><child link="arm"/>
+    <axis xyz="1 0 0"/><limit lower="-1" upper="1" effort="1" velocity="1"/>
+  </joint>
+</robot>
+"""
+    pkg = tmp_path / "demo"
+    (pkg / "urdf").mkdir(parents=True)
+    (pkg / "urdf" / "demo.urdf").write_text(urdf, encoding="utf-8")
+    return pkg
+
+
+def _links(files):
+    urdf = next(data for arc, data in files if arc.endswith(".urdf"))
+    return {ln.get("name"): ln for ln in ET.fromstring(urdf).findall("link")}
+
+
+def test_a_free_root_with_no_mass_is_weighed_and_a_fixed_one_is_not(
+        tmp_path, capsys):
+    """The root of a free-base model moves although no URDF joint says so:
+    it gets the negligible <inertial>, and is reported like the others.  A
+    root fixed to the world (and so the ROS package) stays bare."""
+    from sw2robot.exporter.ros_export import (
+        NEGLIGIBLE_MASS,
+        build_ros_description,
+    )
+    pkg = _bare_root_package(tmp_path)
+    fixed = _links(build_ros_description(str(pkg), "demo"))
+    assert fixed["base"].find("inertial") is None
+    assert "base" not in capsys.readouterr().out
+    free = _links(build_ros_description(str(pkg), "demo", free_root=True))
+    assert float(free["base"].find("inertial/mass").get("value")) == \
+        NEGLIGIBLE_MASS
+    assert "given a negligible one" in capsys.readouterr().out
+    assert free["plate"].find("inertial") is None
+
+
+def test_a_free_root_whose_fixed_child_has_mass_is_left_as_it_is(tmp_path):
+    """Links held together by fixed joints are one body: the plate's mass
+    is the free root's, and nothing is added."""
+    from sw2robot.exporter.ros_export import build_ros_description
+    pkg = _bare_root_package(tmp_path, plate_mass=0.3)
+    free = _links(build_ros_description(str(pkg), "demo", free_root=True))
+    assert free["base"].find("inertial") is None
+    assert float(free["plate"].find("inertial/mass").get("value")) == 0.3
+
+
+@pytest.mark.parametrize("floating_base", [True, False])
+def test_mjcf_package_of_a_root_with_no_mass_loads(tmp_path, floating_base):
+    """A root with no mass of its own exports for MuJoCo with a free base
+    as with a fixed one, and MuJoCo loads what is written."""
+    mujoco = pytest.importorskip("mujoco")
+    from sw2robot.exporter.mjcf_export import write_mjcf_package
+    pkg = _bare_root_package(tmp_path)
+    out = write_mjcf_package(str(pkg), "demo", str(tmp_path / "out"),
+                             floating_base=floating_base, add_ground=False)
+    xml = next(os.path.join(d, f) for d, _, fs in os.walk(out) for f in fs
+               if f == "demo.xml")
+    model = mujoco.MjModel.from_xml_path(xml)
+    assert (model.jnt_type == mujoco.mjtJoint.mjJNT_FREE).any() == \
+        floating_base

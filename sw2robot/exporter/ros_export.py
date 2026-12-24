@@ -163,6 +163,9 @@ SENSOR_FRAME_SUFFIX = "_frame"
 # simulator needs some mass on a moving body (see _weigh_moving_frames)
 NEGLIGIBLE_MASS = 1e-6
 NEGLIGIBLE_INERTIA = 1e-9
+# the URDF root name scikit-robot's urdf_to_mjcf takes as MuJoCo's own world
+# body: it makes no body of it (see free_base_link)
+MJCF_WORLD_LINK = "world"
 # Gazebo sensor types that report readings in a frame (their gz_frame_id)
 _FRAMED_SENSOR_TYPES = ("imu",)
 
@@ -369,20 +372,93 @@ def _fixed_parents(root):
     return up
 
 
-def _weigh_moving_frames(root):
-    """Give each link with no ``<inertial>`` on a moving joint a negligible
-    one (:data:`NEGLIGIBLE_MASS`, :data:`NEGLIGIBLE_INERTIA`).
+def free_base_link(root):
+    """The link whose body gets the free joint when the URDF is converted to
+    MJCF with a free base, or None when no body gets one.
+
+    This is where scikit-robot's ``urdf_to_mjcf(floating_base=True)`` puts
+    its ``<freejoint>``.  A root named :data:`MJCF_WORLD_LINK` is MuJoCo's own
+    world body, not a body of the model: its only child gets the free joint
+    (a ``world_link:`` root), and with several children it is ambiguous, so
+    none does and the robot stays welded.  A root of any other name (a
+    ``world_link:`` named after a frame included) is a body and gets it
+    itself.
+
+    Parameters
+    ----------
+    root : xml.etree.ElementTree.Element
+        The ``<robot>`` element, as it goes to the converter.
+
+    Returns
+    -------
+    str or None
+    """
+    top = urdf_root_link(root)
+    if top != MJCF_WORLD_LINK:
+        return top
+    children = [joint.find("child").get("link")
+                for joint in root.findall("joint")
+                if joint.find("parent").get("link") == top]
+    return children[0] if len(children) == 1 else None
+
+
+def _moving_bodies(root, free_root=False):
+    """The links that head a moving body of the output, each with the links
+    held to it by fixed joints (one rigid body in a simulator).
+
+    A body moves when its head is the child of a joint that is not fixed, or
+    when ``free_root`` says the base is free and its head is the link that
+    gets MuJoCo's free joint (:func:`free_base_link`; the joint is added on
+    the way to the MJCF and is in no joint of the URDF).
+
+    Returns
+    -------
+    dict of str to list of str
+        ``{head link: [head link, its fixed descendants...]}``.
+    """
+    moving = [joint.find("child").get("link") for joint in root.findall("joint")
+              if joint.get("type") != "fixed"]
+    heads = {name: [name] for name in moving}
+    base = free_base_link(root) if free_root else None
+    if base is not None and base not in heads:
+        fixed_children = {}
+        for joint in root.findall("joint"):
+            if joint.get("type") == "fixed":
+                fixed_children.setdefault(
+                    joint.find("parent").get("link"), []).append(
+                    joint.find("child").get("link"))
+        group, todo = [], [base]
+        while todo:
+            name = todo.pop()
+            if name in group:
+                continue
+            group.append(name)
+            todo.extend(fixed_children.get(name, ()))
+        heads[base] = group
+    return heads
+
+
+def _weigh_moving_frames(root, free_root=False):
+    """Give each moving body with no ``<inertial>`` a negligible one
+    (:data:`NEGLIGIBLE_MASS`, :data:`NEGLIGIBLE_INERTIA`) on its head link.
 
     A ``frame_only:`` link (or a hidden part kept as a frame) has no
     ``<inertial>`` by request.  On a fixed joint that is fine, but on a
     moving one MuJoCo refuses the model (``mjMINVAL``) and Gazebo's
-    URDF-to-SDF converter drops the link and every link below it.  Returns
-    the names of the links given one."""
-    moving = {joint.find("child").get("link") for joint in root.findall("joint")
-              if joint.get("type") != "fixed"}
+    URDF-to-SDF converter drops the link and every link below it.  Which
+    bodies move is :func:`_moving_bodies`'s answer; ``free_root`` counts the
+    body that gets a free-base model's free joint among them.  That body is
+    weighed only when none of the links fixed to it has mass; a link on a
+    moving joint is weighed when it has none itself.  Returns the names of
+    the links given one."""
+    bodies = _moving_bodies(root, free_root)
+    links = {link.get("name"): link for link in root.findall("link")}
     weighed = []
     for link in root.findall("link"):
-        if link.get("name") not in moving or link.find("inertial") is not None:
+        group = bodies.get(link.get("name"))
+        if group is None or any(
+                links[n].find("inertial") is not None
+                for n in group if n in links):
             continue
         inertial = ET.SubElement(link, "inertial")
         ET.SubElement(inertial, "origin", xyz="0 0 0", rpy="0 0 0")
@@ -2557,7 +2633,7 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
                           zero_origins=True, progress=None, should_cancel=None,
                           materials=None, url_style="package", glb_up="z",
                           gazebo_sensors=None, mass_only=None, urdf_text=None, combine_link_meshes=False,
-                          share_part_meshes=False):
+                          share_part_meshes=False, free_root=False):
     """``pkg_dir`` (a built package) -> ``[(arcname, bytes), ...]`` for a portable
     ROS package, all behind ``package://`` URLs.  The package is named
     ``pkg_name`` if given (validated, see :func:`ros_pkg_name`), else
@@ -2607,6 +2683,10 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
 
     Set share_part_meshes to reuse repeated compatible part meshes and
     retain their URDF origins. The default bakes mesh origins to zero.
+
+    Set free_root when the URDF is on its way to a free-base model (MuJoCo's
+    free joint): the body that gets it (:func:`free_base_link`) then moves
+    and needs some mass, see :func:`_weigh_moving_frames`.  The ROS and Isaac packages leave it off.
 
     ``collision`` chooses how ``<collision>`` geometry is produced: ``'copy'``
     (default) reuses the visual mesh as one STL (the current behaviour);
@@ -2782,7 +2862,7 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
         gz_placements = gz_sensor_placements(gazebo_sensors)
     else:
         _fold()
-    weighed = _weigh_moving_frames(root)
+    weighed = _weigh_moving_frames(root, free_root)
     if weighed:
         print(f"note: {len(weighed)} link(s) with no <inertial> on a moving "
               f"joint given a negligible one ({NEGLIGIBLE_MASS:g} kg): "
@@ -3307,7 +3387,7 @@ def write_ros_description_package(pkg_dir, robot_name, dest_dir,
                                   ctx_fmt=None, materials=None, glb_up="z",
                                   gazebo_sensors=None, mass_only=None,
                                   urdf_text=None, combine_link_meshes=False,
-                                  share_part_meshes=False):
+                                  share_part_meshes=False, free_root=False):
     """Write the ROS package under ``dest_dir`` and return its directory path.
     The package is named ``pkg_name`` if given, else ``<robot_name>_description``;
     the URDF inside is named ``urdf_name`` if given, else the package name, and
@@ -3320,7 +3400,10 @@ def write_ros_description_package(pkg_dir, robot_name, dest_dir,
     (per-context mesh format, default ``.dae`` visual + ``.stl`` collision)
     ``materials`` (per-link PBR overrides for ``glb`` visuals) and ``glb_up``
     (``"y"`` writes ``.glb`` in the glTF Y-up convention), ``gazebo_sensors``,
-    ``mass_only`` and ``urdf_text`` are passed through to :func:`build_ros_description`."""
+    ``mass_only``, ``urdf_text`` and ``free_root`` (the base is free, so
+    the body that gets the free joint moves: see
+    :func:`_weigh_moving_frames`) are passed through
+    to :func:`build_ros_description`."""
     pkg = ros_pkg_name(robot_name, pkg_name)
     files = build_ros_description(pkg_dir, robot_name, email=email,
                                   ros_version=ros_version, pkg_name=pkg,
@@ -3336,7 +3419,8 @@ def write_ros_description_package(pkg_dir, robot_name, dest_dir,
                                   gazebo_sensors=gazebo_sensors,
                                   mass_only=mass_only, urdf_text=urdf_text,
                                   combine_link_meshes=combine_link_meshes,
-                                  share_part_meshes=share_part_meshes)
+                                  share_part_meshes=share_part_meshes,
+                                  free_root=free_root)
     _write_files(dest_dir, files)
     return os.path.join(os.path.abspath(dest_dir), pkg)
 
