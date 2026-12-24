@@ -22,7 +22,12 @@ from ..mate_relation import (
     _mate_entities,
     mate_relation,
 )
-from ..name_index import NameIndex, names_cad_part, names_expanded
+from ..name_index import (
+    NameIndex,
+    names_cad_part,
+    names_split_joint,
+    names_split_link,
+)
 from .limits import _axis_cos, _carried_limit_misfit, _contact_point_on_axis
 from .loops import (
     _auto_loop_mimic,
@@ -312,14 +317,15 @@ LINK_SECTIONS = ("densities", "masses", "inertial", "mass_only",
                  "frame_only", "colors", "materials", "collision")
 
 
-def check_link_refs(config, index, cad_names, not_generated=()):
+def check_link_refs(config, index, cad_names, not_generated=(), comps=()):
     """Stop the build on a per-link entry that names no link and no part.
 
     A key of a per-link section (:data:`LINK_SECTIONS`) resolves through
     ``index`` (the built model's links, the mirrored ones included).  One
     naming nothing there that names a part of the CAD graph (excluded,
-    dropped by a variant) or a sub-assembly this build expands (a variant
-    checks those against its normal build) is a setting for a link this
+    dropped by a variant) or a link this build splits (a sub-assembly it
+    expands, or a mirrored copy of one; a variant checks those against its
+    normal build) is a setting for a link this
     build does not make, and is left alone; one naming no part at all (a misspelt or stale name)
     is a ``ConfigError``: its setting would otherwise be dropped with a
     warning line.
@@ -337,6 +343,9 @@ def check_link_refs(config, index, cad_names, not_generated=()):
         (:func:`~.limb_mirror.mirror_limbs` reports with ``skip``).  An entry
         naming a link one of them would have made names nothing because of
         that entry, so the error says why each was not generated.
+    comps : sequence of Component, optional
+        The built components, for a link this build splits
+        (:func:`~.name_index.names_split_link`).
 
     Raises
     ------
@@ -356,7 +365,9 @@ def check_link_refs(config, index, cad_names, not_generated=()):
         for ref in refs:
             if (index.match(ref).how == "none"
                     and not names_cad_part(ref, cad_names)
-                    and not names_expanded(ref, index.entries)):
+                    and not names_split_link(ref, index.entries, comps,
+                                             config.get("mirror_limbs"),
+                                             cad_names)):
                 bad.append(f"{section}: '{ref}' names no link and no part of "
                            "the assembly -- fix or remove the entry")
     if bad:
@@ -396,7 +407,7 @@ def _names_part_pair(ref, cad_names):
     return False
 
 
-def check_joint_refs(config, model_index, cad_names):
+def check_joint_refs(config, model_index, cad_names, comps=()):
     """Stop the build on a per-joint entry that names no joint and no row,
     or several joints.
 
@@ -411,6 +422,12 @@ def check_joint_refs(config, model_index, cad_names):
     ``<mimic>`` of a missing joint.  One naming several joints (a pair
     written the other way round by two rows) is a ``ConfigError`` too.
 
+    The ``mirror_limbs:`` copy of such a joint, or of any joint of a limb
+    whose root this build splits, names a joint of the normal build that
+    this build does not make either (:func:`~.name_index.names_split_joint`,
+    the one place that decides it), and is left alone as well: a variant
+    builds from this model and checks it there.
+
     Parameters
     ----------
     config : dict
@@ -419,6 +436,16 @@ def check_joint_refs(config, model_index, cad_names):
         The built model's joints (:meth:`~.jointref.JointIndex.from_joints`).
     cad_names : set of str
         :func:`cad_part_names` of the graph.
+    comps : sequence of Component, optional
+        The built components, for a joint this build does not make because
+        it splits a link (:func:`~.name_index.names_split_joint`).
+
+    Returns
+    -------
+    list of tuple
+        ``(where, ref)`` for each reference left alone because it names a
+        joint this build does not make as it splits a link
+        (``RobotModel.split_joint_refs``).
 
     Raises
     ------
@@ -433,30 +460,43 @@ def check_joint_refs(config, model_index, cad_names):
     rows = rows if isinstance(rows, list) else []
     row_index = JointIndex.from_rows(rows, names)
 
-    def problem(ref):
+    def names_joint(ref):
+        return (model_index.match(ref).how != "none"
+                or row_index.match(ref).how != "none"
+                or _names_part_pair(ref, cad_names))
+
+    keys = [c.link_name for c in comps]
+
+    split = []
+
+    def problem(ref, where):
         m = model_index.match(ref)
         if m.how == "ambiguous":
             return m.note
-        if (m.how == "none" and row_index.match(ref).how == "none"
-                and not _names_part_pair(ref, cad_names)):
-            return f"'{ref}' names no joint and no joints: row"
-        return None
+        if names_joint(ref):
+            return None
+        if names_split_joint(ref, names_joint, keys, comps,
+                             config.get("mirror_limbs"), cad_names):
+            split.append((where, str(ref)))
+            return None
+        return f"'{ref}' names no joint and no joints: row"
 
     bad = []
     for ref in names:
-        why = problem(ref)
+        why = problem(ref, "joint_names")
         if why:
             bad.append(f"joint_names: {why} -- fix or remove the entry")
     from ..jointref import row_id
     for row in rows:
         mimic = row.get("mimic") if isinstance(row, dict) else None
         if isinstance(mimic, dict) and mimic.get("joint"):
-            why = problem(mimic["joint"])
+            where = f"joint '{row_id(row)}' mimic"
+            why = problem(mimic["joint"], where)
             if why:
-                bad.append(f"joint '{row_id(row)}' mimic: {why} -- fix the "
-                           "mimic's `joint:`")
+                bad.append(f"{where}: {why} -- fix the mimic's `joint:`")
     if bad:
         raise _config_error("; ".join(bad))
+    return split
 
 
 def _quiet(*_args, **_kwargs):

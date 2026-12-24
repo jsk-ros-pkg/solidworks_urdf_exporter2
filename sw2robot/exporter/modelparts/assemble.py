@@ -930,7 +930,8 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
         ports = resolve_ports(comps, config.get("ports"), index=link_index,
                               deferred=deferred_ports,
                               positions=port_positions,
-                              cad_names=cad_names) + ports
+                              cad_names=cad_names,
+                              mirror_specs=config.get("mirror_limbs")) + ports
     closures_out = []
     # authored link frames (CoordSys) -> anchors, so the URDF comes out in
     # the frames the SW2URDF config declares
@@ -1113,7 +1114,9 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
         placed = list(zip(port_positions, model.ports))
         for i, entry in deferred_ports:
             late = resolve_ports(model.components, [entry], index=index,
-                                 cad_names=cad_names)
+                                 cad_names=cad_names,
+                                 mirror_specs=(config or {}).get(
+                                     "mirror_limbs"))
             placed += [(i, p) for p in late]
         placed.sort(key=lambda ip: ip[0])
         model.ports = ([p for _i, p in placed]
@@ -1123,7 +1126,8 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
     from ..jointref import JointIndex
     jindex = JointIndex.from_joints(model.joints, joint_names)
     if config:
-        check_joint_refs(config, jindex, cad_names)
+        model.split_joint_refs = check_joint_refs(config, jindex, cad_names,
+                                                  model.components)
     model.joint_names = jindex.resolve_map(joint_names, "joint_names",
                                            keep_unknown=True)
     resolve_mimic_masters(model.joints, joint_names, index=jindex)
@@ -1132,5 +1136,5 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
     if config:
         from ..linkref import model_index
         check_link_refs(config, model_index(model, config.get("link_names")),
-                        cad_names, not_generated)
+                        cad_names, not_generated, model.components)
     return model

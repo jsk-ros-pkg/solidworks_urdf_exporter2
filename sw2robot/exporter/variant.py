@@ -1124,6 +1124,46 @@ def normal_link_parts(expanded, normal, link):
     return [c for c in expanded.components if made_of(c, comp)]
 
 
+def normal_link_group(expanded, normal, plan, link, what):
+    """The parts of the normal build's ``link`` and the one variant link
+    they all fold into.
+
+    Parameters
+    ----------
+    expanded, normal : RobotModel
+    plan : VariantPlan
+    link : str
+        A component link name of ``normal`` (:func:`normal_link_parts`).
+    what : str
+        The setting placed on ``link``, for the error.
+
+    Returns
+    -------
+    tuple
+        ``(parts, group)``: the Components of ``expanded`` and their
+        variant link.
+
+    Raises
+    ------
+    VariantError
+        When the variant splits ``link`` over several links (or none).
+    """
+    parts = normal_link_parts(expanded, normal, link)
+    groups = sorted({plan.group_of[c.link_name] for c in parts})
+    if not groups:
+        raise VariantError(
+            f"{what} is on {link!r}, a link of the normal build none of "
+            "whose parts this variant makes (such as a mirror_limbs: copy "
+            "in a limb whose root the variant splits); put it on a link "
+            "of the variant, or keep that sub-assembly whole in this "
+            "variant")
+    if len(groups) != 1:
+        raise VariantError(
+            f"{what} is on {link!r}, which this variant splits over "
+            f"{groups}; put it on one of their parts")
+    return parts, groups[0]
+
+
 def _setting_names(config, key):
     """The link names under the per-link setting ``key`` of ``config``.
 
@@ -1360,6 +1400,13 @@ def plan_variant(model, graph, spec, config=None, normal_model=None):
                    "it is expanded so that link keeps its part",
                    subassembly=row["name"])
     _check_link_settings(plan, model, graph, config, normal_model)
+    for where, ref in getattr(model, "split_joint_refs", ()):
+        _issue(plan, "error", "unmade_joint_setting",
+               f"{where}: {ref!r} names a joint of the normal build that "
+               "this variant does not make (a mirror_limbs: copy in a limb "
+               "whose root the variant splits), so the setting would be "
+               "lost; remove it, or keep that sub-assembly whole in this "
+               "variant", key=where, joint=ref)
 
     joints = {j.name: j for j in model.joints}
     children = {}
@@ -2345,14 +2392,9 @@ def variant_gz_sensors(entries, normal, expanded, plan, model,
         if link not in normal_comps:
             out.append(entry)           # a frame link, or not the model's
             continue
-        parts = normal_link_parts(expanded, normal, link)
-        groups = sorted({plan.group_of[c.link_name] for c in parts})
-        if len(groups) != 1:
-            raise VariantError(
-                f"gazebo_sensors: {entry.get('name')!r} is on {link!r}, which "
-                f"this variant splits over {groups or 'no link'}; put it on "
-                "one of their parts")
-        group = groups[0]
+        parts, group = normal_link_group(
+            expanded, normal, plan, link,
+            f"gazebo_sensors: {entry.get('name')!r}")
         T = np.linalg.inv(plan.frames[group]) @ normal_frames[link]
         # a contact sensor on a link other parts are folded into (even one
         # that keeps its name and frame, as the root does) still has to
@@ -2506,16 +2548,9 @@ def _refolded_ports(expanded, plan, config, normal_model):
         if port is None or port.parent_link not in normal_comps:
             continue                    # the normal build warned already
         link = port.parent_link
-        sub = normal_comps[link].name
-        parts = [c.link_name for c in expanded.components
-                 if c.name == sub] \
-            + subassembly_member_links(expanded, sub)
-        groups = sorted({plan.group_of[m] for m in parts})
-        if len(groups) != 1:
-            raise VariantError(
-                f"ports: {name!r} is on {link!r}, which this variant splits "
-                f"over {groups or 'no link'}; put it on one of their parts")
-        m = parts[0]
+        parts, _group = normal_link_group(expanded, normal, plan, link,
+                                          f"ports: {name!r}")
+        m = parts[0].link_name
         xyz, rpy = matrix_to_xyz_rpy(
             np.linalg.inv(W[m]) @ normal_frames[link]
             @ _pose_matrix(port.xyz, port.rpy))
