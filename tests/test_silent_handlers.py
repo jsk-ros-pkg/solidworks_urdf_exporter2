@@ -35,7 +35,7 @@ ALLOWED = {
     ("exporter/mate_relation.py", "_concentric_axis_of"): (1, NOT_YET),
     ("exporter/mate_relation.py", "mate_relation"): (1, NOT_YET),
     ("exporter/mesh.py", "_compose_from_parts"): (1, NOT_YET),
-    ("exporter/mesh.py", "_compose_from_parts.walk"): (3, NOT_YET),
+    ("exporter/mesh.py", "_compose_from_parts.walk"): (2, NOT_YET),
     ("exporter/mesh.py", "_export_by_opening"): (2, NOT_YET),
     ("exporter/mesh.py", "_refresh_mass_with_config"): (1, NOT_YET),
     ("exporter/mesh.py", "_texture_files"): (2, NOT_YET),

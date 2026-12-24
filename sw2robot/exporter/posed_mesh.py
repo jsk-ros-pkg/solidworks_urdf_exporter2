@@ -32,6 +32,7 @@ from sw2robot._cached_file import make_once, write_bytes
 from . import report
 from .instance_tree import instances_subassembly
 from .state import package_path
+from .write_failure import raise_if_not_written
 
 # A part is drawn elsewhere when a matrix entry of its pose (metres, and
 # rotation-matrix entries) differs by more than this from its document's.
@@ -105,9 +106,16 @@ class _PartMeshes:
     def digest(self, mesh_file):
         """The SHA-256 of the file's bytes."""
         if mesh_file not in self._digests:
-            with open(self.path(mesh_file), "rb") as f:
-                self._digests[mesh_file] = hashlib.file_digest(
-                    f, "sha256").digest()
+            try:
+                with open(self.path(mesh_file), "rb") as f:
+                    self._digests[mesh_file] = hashlib.file_digest(
+                        f, "sha256").digest()
+            except OSError as e:
+                # a read, not a write: it must not stop the build as an
+                # output that could not be written
+                raise _Unreadable(
+                    f"the mesh {mesh_file!r} of one of its parts cannot be "
+                    f"read ({type(e).__name__}: {e})") from e
         return self._digests[mesh_file]
 
     def placed(self, part):
@@ -210,7 +218,11 @@ def pose_whole_instances(comps, tree, mass, meshes_dir):
             except _Unreadable as e:
                 why = str(e)
             except OSError as e:
-                why = f"its shape could not be written ({e})"
+                # a shape that cannot be written stops the build, as any
+                # output file does (see write_failure)
+                raise_if_not_written(e, "posing a sub-assembly mesh",
+                                     meshes_dir)
+                raise
         if why is not None:
             report.note(
                 "cad",

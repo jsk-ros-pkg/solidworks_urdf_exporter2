@@ -35,6 +35,7 @@ from .mesh import (
     _SAVE_OPTS,
     _unique_part_names,
     active_config,
+    export_failed,
     export_meshes,
     export_part_mesh,
     export_subgraph_meshes,
@@ -65,12 +66,12 @@ from .swcom import (
     as_iface,
     doc_type_for,
     ensure_alive,
-    raise_if_dead,
     safe_call,
     safe_prop,
     solidworks_job_lock,
 )
 from .urdf_writer import replace_text, write_ros_package
+from .write_failure import OutputNotWritten, raise_if_save_refused
 
 GRAPH_FILE = "graph.json"
 
@@ -348,6 +349,32 @@ def _activate_configuration(sw, doc, md, names, name):
         raise ValueError(f"SolidWorks did not activate configuration {name!r}")
 
 
+def _save_assembly_mesh(doc, whole, assembly_path, _say):
+    """Save the whole assembly's 3DXML to ``whole``; return its file name, or
+    None when SolidWorks wrote nothing.  A file that could not be written
+    stops the run (:func:`~.mesh.export_failed`)."""
+    try:
+        ext = as_iface(doc.Extension, "IModelDocExtension")
+        res = ext.SaveAs(whole, 0, _SAVE_OPTS, None, 0, 0)
+        ok = res[0] if isinstance(res, (tuple, list)) else res
+        if not (ok and os.path.exists(whole)):
+            raise_if_save_refused(whole, "the full-assembly mesh export")
+            return None
+        # this one SaveAs does not go through _save_3dxml, so give it the
+        # same treatment: a part used with two configurations lands as two
+        # same-named Reference3D nodes that collapse into one when the file
+        # is read back (see mesh._dedupe_reference_names)
+        n_dup = _unique_part_names(whole)
+        if n_dup:
+            _say(f"assembly mesh: disambiguated {n_dup} config "
+                 f"variant(s) sharing a part name")
+        return os.path.basename(whole)
+    except Exception as e:
+        export_failed(e, "the full-assembly mesh export", assembly_path, whole)
+        print(f"      assembly 3dxml raised {e!r}")
+        return None
+
+
 def _capture_assembly(sw, assembly_path, pkg_dir, meshes_dir, robot_name,
                       _say, _part, scan_part_frames, doc, cfgs, used_cfg):
     """Read the open ``doc`` into ``pkg_dir`` (graph.json + meshes)."""
@@ -447,28 +474,11 @@ def _capture_assembly(sw, assembly_path, pkg_dir, meshes_dir, robot_name,
                                     by_path=by_path, used=mesh_prefixes)
     ensure_alive(sw, "mesh export")
     _say("exporting full assembly mesh ...")
-    whole_rel = None
     # absolute: SolidWorks resolves a relative SaveAs path against its OWN cwd,
     # not ours, so a relative `-o output` dir fails the export (see _save_3dxml)
     whole = os.path.abspath(
         os.path.join(pkg_dir, robot_name + "_assembly.3dxml"))
-    try:
-        ext = as_iface(doc.Extension, "IModelDocExtension")
-        res = ext.SaveAs(whole, 0, _SAVE_OPTS, None, 0, 0)
-        ok = res[0] if isinstance(res, (tuple, list)) else res
-        if ok and os.path.exists(whole):
-            # this one SaveAs does not go through _save_3dxml, so give it the
-            # same treatment: a part used with two configurations lands as two
-            # same-named Reference3D nodes that collapse into one when the file
-            # is read back (see mesh._dedupe_reference_names)
-            n_dup = _unique_part_names(whole)
-            if n_dup:
-                _say(f"assembly mesh: disambiguated {n_dup} config "
-                     f"variant(s) sharing a part name")
-            whole_rel = os.path.basename(whole)
-    except Exception as e:
-        raise_if_dead(e, "the full-assembly mesh export", assembly_path)
-        print(f"      assembly 3dxml raised {e!r}")
+    whole_rel = _save_assembly_mesh(doc, whole, assembly_path, _say)
 
     if other_configurations:
         _say("reading sub-assemblies in their other configurations ...")
@@ -627,7 +637,36 @@ def extract(assembly_path, out_dir=None, robot_name=None, visible=False,
                 run(sw_own)
 
     print(f"  graph: {os.path.join(pkg_dir, GRAPH_FILE)}")
+    _report_parts_without_mesh(pkg_dir)
     return pkg_dir
+
+
+def parts_without_mesh(graph):
+    """Names of the part components of ``graph`` (graph.json's content) that
+    have no mesh, top level first, then inside sub-assemblies.  The graph
+    does not say why (no geometry in SolidWorks, a missing part file, an
+    export that raised); the log of the run does."""
+    comps = list(graph.get("components") or [])
+    for sub in (graph.get("subassemblies") or {}).values():
+        comps += sub.get("components") or []
+    names = []
+    for c in comps:
+        if c.get("part_path") and not c.get("mesh_file") \
+                and c.get("name") not in names:
+            names.append(c.get("name"))
+    return names
+
+
+def _report_parts_without_mesh(pkg_dir):
+    # the last lines of the run, so a part left out is not lost in the log
+    path = os.path.join(pkg_dir, GRAPH_FILE)
+    if not os.path.exists(path):
+        return
+    with open(path, encoding="utf-8") as f:
+        names = parts_without_mesh(json.load(f))
+    if names:
+        print(f"  {len(names)} part(s) have no mesh (the log above says "
+              f"why): {', '.join(names)}")
 
 
 def _assembly_configurations(sw, assembly_path):
@@ -1695,7 +1734,7 @@ def main():
     visual_format, collision_format = _ros_mesh_formats(args)
     try:
         _export_from_args(args, visual_format, collision_format)
-    except SolidWorksUnavailable as e:
+    except (SolidWorksUnavailable, OutputNotWritten) as e:
         # a SolidWorks that could not be reached or died mid-extract: say so
         # and fail, instead of building from a package that is not real
         print(f"error: {e}", file=sys.stderr)
