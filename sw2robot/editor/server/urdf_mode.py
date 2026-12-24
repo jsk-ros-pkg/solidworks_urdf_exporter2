@@ -21,6 +21,7 @@ from .jobs import (
 from .joint_values import (
     _PHYS_ELEMS,
     _PHYS_KEYS,
+    _range_type,
     _requested_limit,
 )
 from .package import (
@@ -312,7 +313,7 @@ def _um_served_joints(state):
         state, sanitize=False, fold_mass_only=False)))[0]
 
 
-def _um_set_limits(state, limits):
+def _um_set_limits(state, limits, sweep=False):
     from .. import core
     applied, missed = [], []
     served = None
@@ -328,8 +329,11 @@ def _um_set_limits(state, limits):
             # a bound not sent keeps what the served (overlaid) URDF has
             if served is None:
                 served = _um_served_joints(state)
-            core.set_limits(state, j, *_requested_limit(
-                lm, served.get(state.effective_name(j))))
+            built = served.get(state.effective_name(j))
+            have = built.get("type") if built is not None else None
+            if _range_type(have, sweep) != have:
+                core.set_joint_type(state, j, _range_type(have, sweep))
+            core.set_limits(state, j, *_requested_limit(lm, built))
         applied.append(child)
     _um_save(state)
     return {"applied": applied, "missed": missed}

@@ -432,7 +432,7 @@ autolimitsBtn.addEventListener('click', async () => {
     const resp = await fetch('/api/set_limits', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ limits: results }) });
+      body: JSON.stringify({ limits: results, sweep: true }) });
     const r = await resp.json();
     if (!resp.ok || r.error) { throw new Error(r.error ?? resp.status); }
     if (r.missed?.length) {

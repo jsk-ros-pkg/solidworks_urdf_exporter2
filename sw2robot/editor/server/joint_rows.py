@@ -604,7 +604,8 @@ def _set_joint_physics_yaml(doc, child, phys, live=None):
     return 1
 
 
-def _set_joint_limit(doc, child, lower, upper, continuous, live=None):
+def _set_joint_limit(doc, child, lower, upper, continuous, live=None,
+                     jtype=None):
     """Set the range of the row whose ``child:`` is ``child``.
 
     ``continuous`` sets ``type: continuous`` (its ``# mates: ...`` comment
@@ -623,6 +624,9 @@ def _set_joint_limit(doc, child, lower, upper, continuous, live=None):
         The range (rad or m).
     continuous : bool
         Make the joint continuous instead.
+    jtype : str, optional
+        The type the row gets with its range (see
+        :func:`~.joint_values._range_type`); None keeps it.
 
     Returns
     -------
@@ -640,5 +644,7 @@ def _set_joint_limit(doc, child, lower, upper, continuous, live=None):
             # the row is written the other way round: the build turns
             # its range to the joint's sense again
             lower, upper = -upper, -lower
+        if jtype is not None and row.data.get("type") != jtype:
+            doc.set_type(row, jtype)
         doc.set_limits(row, lower, upper)
     return 1
