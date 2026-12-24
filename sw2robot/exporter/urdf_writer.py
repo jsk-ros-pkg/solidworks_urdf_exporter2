@@ -18,14 +18,19 @@ from __future__ import annotations
 
 import copy
 import os
-import tempfile
-import time
 from xml.sax.saxutils import quoteattr
 
 import numpy as np
 from skrobot.coordinates.math import rpy2homogeneous
 from skrobot.utils.inertia import validate_inertia
 
+# how often a replace Windows refuses is retried: the one default of
+# sw2robot._cached_file, named here for callers that know it from here
+from sw2robot._cached_file import (
+    REPLACE_ATTEMPTS,  # noqa: F401
+    REPLACE_WAIT_S,  # noqa: F401
+    replace_file,
+)
 from sw2robot._text_io import open_lf
 
 from . import names as _names
@@ -381,13 +386,6 @@ def _port_xml(port, rn=lambda n: n, link_name=None, joint_name=None):
     ])
 
 
-# How often, and how long apart, replace_text retries a replace that Windows
-# refuses because a reader has the file open (os.replace raises
-# PermissionError there; POSIX never does).
-REPLACE_ATTEMPTS = 40
-REPLACE_WAIT_S = 0.05
-
-
 def replace_text(path, text):
     """Write ``text`` to ``path`` so a concurrent reader sees the old file or
     the new one, never a truncated one.
@@ -409,27 +407,15 @@ def replace_text(path, text):
     Raises
     ------
     PermissionError
-        Windows still refused the replace after :data:`REPLACE_ATTEMPTS`
-        tries, because a reader kept the file open; the target is unchanged.
+        Windows still refused the replace after
+        :data:`sw2robot._cached_file.REPLACE_ATTEMPTS` tries, because a
+        reader kept the file open; the target is unchanged.
     """
-    directory = os.path.dirname(path) or "."
-    os.makedirs(directory, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(
-        dir=directory, prefix=f".{os.path.basename(path)}.", suffix=".tmp")
-    try:
-        with open_lf(fd) as f:
+    def write(tmp):
+        with open_lf(tmp) as f:
             f.write(text)
-        for attempt in range(REPLACE_ATTEMPTS):
-            try:
-                os.replace(tmp, path)
-                return
-            except PermissionError:
-                if attempt == REPLACE_ATTEMPTS - 1:
-                    raise
-                time.sleep(REPLACE_WAIT_S)
-    finally:
-        if os.path.exists(tmp):
-            os.unlink(tmp)
+
+    replace_file(path, write)
 
 
 def write_urdf(model, urdf_path, **kwargs):

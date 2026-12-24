@@ -27,6 +27,8 @@ import re
 
 import numpy as np
 
+from sw2robot._cached_file import make_once, write_bytes
+
 from . import report
 from .instance_tree import instances_subassembly
 from .state import package_path
@@ -150,15 +152,13 @@ def _posed_mesh(mesh_file, parts, meshes, meshes_dir):
         mesh_file.replace("\\", "/")))[0]
     out = mesh_out_path(
         meshes_dir, f"{stem}{_POSED}{key.hexdigest()[:_DIGEST_CHARS]}", ".glb")
-    if not os.path.exists(out):
+    def write(tmp):
         whole = trimesh.util.concatenate(
             [meshes.placed(p) for p in parts])
         whole.units = "meter"
-        os.makedirs(meshes_dir, exist_ok=True)
-        tmp = f"{out}.{os.getpid()}.part"
-        with open(tmp, "wb") as f:
-            f.write(whole.export(file_type="glb"))
-        os.replace(tmp, out)
+        write_bytes(tmp, whole.export(file_type="glb"))
+
+    make_once(out, write)
     return posixpath.join("meshes", os.path.basename(out))
 
 

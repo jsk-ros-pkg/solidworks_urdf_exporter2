@@ -836,8 +836,8 @@ class _Handler(JointRoutes, LinkRoutes, RobotRoutes, CollisionRoutes, ExportRout
         """Make saved configuration ``body["configuration"]`` the package's
         active one and rebuild from its snapshot; a failed rebuild puts the
         previous selection back."""
+        from sw2robot._cached_file import replace_bytes
         from sw2robot.exporter import snapshots
-        from sw2robot.exporter.ros_export import _atomic_write
 
         cls = type(self)
         pkg = cls.pkg_dir
@@ -858,7 +858,7 @@ class _Handler(JointRoutes, LinkRoutes, RobotRoutes, CollisionRoutes, ExportRout
                 done = True
             finally:
                 if not done:
-                    _atomic_write(path, previous)
+                    replace_bytes(path, previous)
                     snapshots.activate(pkg, index)
                     _rebuild(pkg, yml)
         return self._send_json(self._info())

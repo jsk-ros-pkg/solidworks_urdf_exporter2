@@ -25,6 +25,7 @@ import os
 import sys
 from pathlib import Path
 
+from sw2robot._cached_file import replace_bytes, replace_file
 from sw2robot._text_io import open_lf
 
 from . import jointcfg
@@ -264,9 +265,12 @@ def _part_frames_cache_save(pkg_dir, frames, scanned):
             "size": st.st_size,
             "frames": [cs.model_dump() for cs in (frames.get(src) or [])],
         }
-    try:
-        with open_lf(os.path.join(pkg_dir, PART_FRAMES_CACHE)) as f:
+    def write(tmp):
+        with open_lf(tmp) as f:
             json.dump({"version": 1, "parts": parts}, f, indent=1)
+
+    try:
+        replace_file(os.path.join(pkg_dir, PART_FRAMES_CACHE), write)
     except OSError as e:
         print(f"      note: part-frame cache not written ({e!r})")
 
@@ -1181,9 +1185,7 @@ def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
     if not config_path:
         jointcfg.write_template(model, tmpl)
     elif not os.path.exists(tmpl):
-        from .ros_export import _atomic_write
-
-        _atomic_write(tmpl, config_bytes)
+        replace_bytes(tmpl, config_bytes)
     elif not os.path.samefile(config_path, tmpl):
         # The package's copy may hold edits (the editor saves there), so an
         # outside --config never replaces it; say that the two differ.

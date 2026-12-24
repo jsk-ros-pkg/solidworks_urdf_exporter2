@@ -62,9 +62,10 @@ import json
 import math
 import os
 import re
-import threading
 
 import numpy as np
+
+from sw2robot._cached_file import make_once, replace_bytes, write_bytes
 
 # the joint config's top-level key
 COLLISION_KEY = "collision"
@@ -605,18 +606,6 @@ def apply_collision_config(comps, config, warn=True, index=None):
 
 
 # ------------------------------------------------- generated mesh parts
-_cache_locks = {}
-_cache_locks_guard = threading.Lock()
-
-
-def _key_lock(key):
-    with _cache_locks_guard:
-        lock = _cache_locks.get(key)
-        if lock is None:
-            lock = _cache_locks[key] = threading.Lock()
-        return lock
-
-
 def _write_if_changed(path, data):
     try:
         with open(path, "rb") as f:
@@ -624,9 +613,7 @@ def _write_if_changed(path, data):
                 return
     except OSError:
         pass
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path, "wb") as f:
-        f.write(data)
+    replace_bytes(path, data)
 
 
 def _hull_parts(src, cache_dir):
@@ -637,15 +624,9 @@ def _hull_parts(src, cache_dir):
         digest = hashlib.sha1(f.read())
     digest.update(json.dumps([MODE_HULL]).encode())
     path = os.path.join(cache_dir, "hull", digest.hexdigest()[:16] + ".stl")
-    with _key_lock(path):
-        try:
-            with open(path, "rb") as f:
-                return [f.read()]
-        except OSError:
-            pass
-        data = _hull_part_stls(src)[0]
-        _write_if_changed(path, data)
-        return [data]
+    make_once(path, lambda tmp: write_bytes(tmp, _hull_part_stls(src)[0]))
+    with open(path, "rb") as f:
+        return [f.read()]
 
 
 def generated_parts(src, spec, cache_dir):
