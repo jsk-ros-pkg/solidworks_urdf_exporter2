@@ -245,7 +245,11 @@ def _link_xml(comp, ros_pkg=None, rn=lambda n: n, mesh_dir=None, density=None):
     return "\n".join(lines), method, problems
 
 
-def _world_link_xml(model, rn, name="world", frame=None):
+#: The name of a ``world_link: true`` root link.
+WORLD_LINK_NAME = "world"
+
+
+def _world_link_xml(model, rn, name=WORLD_LINK_NAME, frame=None):
     """A massless root link ``name`` and the fixed joint placing the base link
     at its assembly pose (metres), in a Z-up world when ``up_axis`` is z.
 
@@ -430,7 +434,7 @@ def write_urdf(model, urdf_path, **kwargs):
 
 def render_urdf(model, urdf_path, ros_pkg=None, density=None,
                 link_overrides=None, joint_overrides=None, world_link=False,
-                world_link_name="world", world_frame=None,
+                world_link_name=WORLD_LINK_NAME, world_frame=None,
                 emitted_names=None):
     """The URDF text of ``model`` as it would be written to ``urdf_path``
     (which locates the package's meshes for the inertials; nothing is
