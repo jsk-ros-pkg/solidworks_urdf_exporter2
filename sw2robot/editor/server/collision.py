@@ -1,4 +1,5 @@
 """The collision model behind the live check and the preview."""
+import logging
 import os
 
 from sw2robot.exporter import joint_types
@@ -16,6 +17,8 @@ from .urdf_mode import (
     _um_live_urdf,
     _um_materialized,
 )
+
+logger = logging.getLogger(__name__)
 
 # scikit-robot (>=0.5.4) gives a URDF planar / floating joint as many
 # coordinates as joint_types.dof says (PlanarJoint [u, v, theta],
@@ -135,7 +138,7 @@ def _build_collision(urdf_path, key, pkg_dir=None, multi_dof=None):
         with _coll_lock:
             if _coll["key"] == key:
                 _coll.update(ctx=None, building=False, error=repr(e))
-        print(f"[sw2robot.web] collision model FAILED: {e!r}")
+        logger.error(f"[sw2robot.web] collision model FAILED: {e!r}")
 
 
 def _run_coll_preview_job(pkg_dir, robot_name, urdf_rel, quality, mode="coacd"):
@@ -193,4 +196,4 @@ def _run_coll_preview_job(pkg_dir, robot_name, urdf_rel, quality, mode="coacd"):
         with _coll_preview_lock:
             _coll_preview_job.update(running=False, error=repr(e))
         _prog_finish(error=repr(e))
-        print(f"[sw2robot.web] collision preview FAILED: {e!r}")
+        logger.error(f"[sw2robot.web] collision preview FAILED: {e!r}")

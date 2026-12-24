@@ -101,6 +101,10 @@ def main(argv=None):
     The installed wrapper does ``sys.exit(main())``, which turns anything but
     an int or None into a printed message and exit status 1, so this returns
     the status and leaves the state to :func:`run`."""
+    from sw2robot._log import configure_cli_logging
+
+    configure_cli_logging()
+
     run(argv)
     return 0
 

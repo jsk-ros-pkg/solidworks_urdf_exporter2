@@ -17,3 +17,13 @@ def _no_background_mesh_conversion(monkeypatch):
     except ImportError:
         return
     monkeypatch.setattr(webserver, "_preconvert_meshes", lambda _pkg: None)
+
+
+@pytest.fixture(autouse=True, scope="session")
+def _reports_on_stdout_as_a_command_shows_them():
+    """The ``sw2robot`` loggers' reports go to stdout as under a command
+    (:func:`sw2robot._log.configure_cli_logging`), whatever test ran first:
+    a test that reads what the user sees in the terminal sees them too."""
+    from sw2robot._log import configure_cli_logging
+
+    configure_cli_logging()

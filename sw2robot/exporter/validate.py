@@ -10,6 +10,7 @@ Geometry-based so it catches every mechanism, not just config suppression: it
 places each component's own exported mesh at the component's world and checks
 whether the assembled URDF actually has surface there.
 """
+import logging
 import os
 import xml.etree.ElementTree as ET
 
@@ -19,6 +20,8 @@ from .inertia import mesh_scale_to_metres
 from .instance_tree import InstanceTree, instances_subassembly
 from .posed_mesh import file_mesh_stem
 from .state import package_path
+
+logger = logging.getLogger(__name__)
 
 # Below this many meshes a pool costs more to start than it saves, and past
 # this many workers the vertex arrays coming back cost more than the extra
@@ -174,7 +177,7 @@ def warn_dropped_geometry(pkg_dir, urdf_path, graph, tol_mm=0.1, min_frac=0.15,
                     # pickling drops the read-only flag _load_glb_verts set
                     _seen[path] = _verts_of(path, *got)
         except Exception as e:
-            print(f"      note: mesh decode fell back to one core ({e!r})")
+            logger.warning(f"      note: mesh decode fell back to one core ({e!r})")
 
     # --- assembled scene point cloud, in the URDF root frame ---------------
     try:

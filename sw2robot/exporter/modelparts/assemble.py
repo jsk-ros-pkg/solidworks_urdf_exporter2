@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 
 import numpy as np
@@ -78,6 +79,8 @@ from .sw2urdf import (
     _sw2urdf_sanitized_link_names,
 )
 from .tree import apply_declared_joints, choose_base, resolve_directed, resolve_ports
+
+logger = logging.getLogger(__name__)
 
 
 def from_graph(graph, exclude=None, expand=None, no_expand=None,
@@ -617,7 +620,7 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
                 if sw2_mode in ("require", "sw2urdf_compat"):
                     raise RuntimeError(
                         f"sw2urdf_config={sw2_mode} but " + str(e)) from e
-                print("      !!! SW2URDF config warning: "
+                logger.warning("      !!! SW2URDF config warning: "
                       f"{e}; falling back to normal mate inference")
                 sw2cfg = None
                 sw2_link_names = None

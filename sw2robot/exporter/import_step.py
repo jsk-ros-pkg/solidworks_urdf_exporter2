@@ -748,6 +748,10 @@ def import_step(step_path, out_dir=None, robot_name=None, verbose=False):
 
 
 def main(argv=None):
+    from sw2robot._log import configure_cli_logging
+
+    configure_cli_logging()
+
     ap = argparse.ArgumentParser(
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter)

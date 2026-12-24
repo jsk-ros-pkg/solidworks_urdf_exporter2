@@ -1729,6 +1729,10 @@ def _alias(text):
 
 
 def main(argv=None):
+    from sw2robot._log import configure_cli_logging
+
+    configure_cli_logging()
+
     ap = argparse.ArgumentParser(
         prog="sw2robot-pack",
         description="Copy an assembly and every file it references into "

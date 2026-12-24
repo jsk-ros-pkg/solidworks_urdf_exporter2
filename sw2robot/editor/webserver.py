@@ -26,6 +26,7 @@ import argparse
 import http.server
 import importlib
 import json
+import logging
 import os
 import posixpath
 import socket
@@ -35,6 +36,7 @@ import threading
 import time
 import urllib.parse
 
+from sw2robot._log import configure_cli_logging
 from sw2robot._text_io import (
     open_lf,
 )
@@ -203,6 +205,8 @@ from .server.yamldoc import (  # noqa: F401
     _read_cfg,
     _yaml_config,
 )
+
+logger = logging.getLogger(__name__)
 
 DEFAULT_PORT = 8090
 
@@ -386,7 +390,7 @@ def _run_extract(sldasm, configuration=None):
         _job["cancelled"] = True
         _job["log"].append("cancelled by user; resetting SolidWorks session ...")
         _prog_log("cancelled by user; resetting SolidWorks session ...")
-        print("[sw2robot.web] extract CANCELLED by user")
+        logger.info("[sw2robot.web] extract CANCELLED by user")
         try:
             _shutdown_sw()
         except Exception:
@@ -401,7 +405,7 @@ def _run_extract(sldasm, configuration=None):
         _job["error"] = f"{type(e).__name__}: {e}"
         _job["running"] = False          # clear BEFORE _prog_finish (see above)
         _prog_finish(error=f"{type(e).__name__}: {e}")
-        print(f"[sw2robot.web] extract FAILED: {e!r}")
+        logger.error(f"[sw2robot.web] extract FAILED: {e!r}")
         traceback.print_exc()     # full traceback -> the exact failing line
         # Drop the cached session on anything that smells like a lost/failed
         # SolidWorks connection -- a couldn't-start/license error, a COM RPC
@@ -468,13 +472,13 @@ class _Handler(JointRoutes, LinkRoutes, RobotRoutes, CollisionRoutes, ExportRout
         A package file that cannot be read (joints.yaml, graph.json, the
         URDF, a sidecar) is the user's to repair, and the message names it:
         400.  Anything else is the server's failure: 500."""
-        print(f"[sw2robot.web] {self.path}: {exc!r}")
+        logger.error(f"[sw2robot.web] {self.path}: {exc!r}")
         code = 400 if isinstance(exc, (ConfigError, PackageFileError)) else 500
         try:
             self._send_json({"error": str(exc) or type(exc).__name__}, code)
         except OSError as e:
             # the client is gone, or the route had begun its answer
-            print(f"[sw2robot.web] {self.path}: the error was not sent: {e!r}")
+            logger.warning(f"[sw2robot.web] {self.path}: the error was not sent: {e!r}")
 
     def _send_file(self, path):
         ext = os.path.splitext(path)[1].lower()
@@ -962,7 +966,7 @@ class _Handler(JointRoutes, LinkRoutes, RobotRoutes, CollisionRoutes, ExportRout
         except BrokenPipeError:
             pass
         except EditRefused as e:
-            print(f"[sw2robot.web] {self.path}: edit not kept: {e.reason}")
+            logger.error(f"[sw2robot.web] {self.path}: edit not kept: {e.reason}")
             return self._send_json(
                 {"error": f"the edit was not saved: {e.reason}",
                  "applied": e.applied, "missed": e.missed,
@@ -970,14 +974,14 @@ class _Handler(JointRoutes, LinkRoutes, RobotRoutes, CollisionRoutes, ExportRout
                  "reasons": {str(k): v for k, v in e.reasons.items()}},
                 409)
         except JointsYamlRefused as e:
-            print(f"[sw2robot.web] {self.path}: joints.yaml left unchanged, "
+            logger.error(f"[sw2robot.web] {self.path}: joints.yaml left unchanged, "
                   f"the edit would add: {e}")
             return self._send_json(
                 {"error": "the edit would leave joints.yaml broken, so it "
                           f"was not saved: {e}",
                  "problems": e.problems}, 409)
         except ConfigError as e:
-            print(f"[sw2robot.web] {self.path}: joints.yaml not edited: {e}")
+            logger.error(f"[sw2robot.web] {self.path}: joints.yaml not edited: {e}")
             return self._send_json(
                 {"error": f"joints.yaml cannot be edited: {e}"}, 400)
         except Exception as e:
@@ -1312,7 +1316,7 @@ def _make_start_menu_shortcut(target):
         sc.Description = "sw2robot web editor"
         sc.save()
     except Exception as e:
-        print(f"[sw2robot.web] start-menu shortcut skipped: {e!r}")
+        logger.warning(f"[sw2robot.web] start-menu shortcut skipped: {e!r}")
 
 
 def _relocate_to_install_dir():
@@ -1373,7 +1377,7 @@ def _relocate_to_install_dir():
               f"(was running from a synced folder)")
         return True
     except Exception as e:
-        print(f"[sw2robot.web] relocate skipped: {e!r}")
+        logger.warning(f"[sw2robot.web] relocate skipped: {e!r}")
         return False
 
 
@@ -1384,6 +1388,8 @@ def main():
         from ._autolimits_cli import main as _autolimits_main
         del sys.argv[1]                       # _autolimits_cli reads argv[1:]
         return _autolimits_main()
+
+    configure_cli_logging()
 
     # before anything else, move out of a OneDrive/Dropbox-synced folder so the
     # self-update never rewrites a binary the sync client is watching

@@ -1,4 +1,5 @@
 """Write joints.yaml, rebuild, and put it back when the build refuses it."""
+import logging
 import os
 import re
 
@@ -8,6 +9,9 @@ from sw2robot._text_io import (
 from sw2robot.exporter.jointcfg import (
     ConfigError,
 )
+from sw2robot.exporter.package_file import PackageFileError
+
+logger = logging.getLogger(__name__)
 
 # undo/redo: every persistent edit is a joints.yaml rewrite, so history is
 # simply labelled snapshots of the yaml text, per package
@@ -131,7 +135,7 @@ def _restore_yaml(pkg_dir, yml, text, history, build=None):
         else:
             build()
     except Exception as e:
-        print(f"[sw2robot.web] the restored joints.yaml did not build "
+        logger.error(f"[sw2robot.web] the restored joints.yaml did not build "
               f"either: {e!r}")
         return False
     return True
@@ -417,8 +421,9 @@ class Robot:
         self.index = None        # LinkIndex of the URDF (Robot.served)
         self.keyed = set()       # links the build stamped with a key
         self.stamps = {}         # link -> its stamp fields (link_stamps)
-        self.table = {}          # the served URDF's link table
-        self.frames = {}         # CAD frame link -> its cad_frame (table)
+        self._table = {}         # the served URDF's link table (table)
+        self._table_error = None  # why it cannot be made (table)
+        self._frames = {}        # CAD frame link -> its cad_frame (table)
         self.pkg_dir = None      # the package (Robot.served)
         self._full_names = None  # instance_names of its graph, read once
         self.text = None         # the joints.yaml text of this robot
@@ -434,6 +439,8 @@ class Robot:
         """The robot of the URDF ``urdf_rel`` in ``pkg_dir``."""
         import xml.etree.ElementTree as ET
 
+        import yaml
+
         from sw2robot.exporter.link_table import package_table
         from sw2robot.exporter.names import (
             link_stamps,
@@ -441,7 +448,7 @@ class Robot:
             stamped_link_keys,
         )
 
-        from .package import _link_mirror_sources
+        from .package import _joints_yaml_path
 
         path = os.path.join(pkg_dir, urdf_rel)
         try:
@@ -458,24 +465,66 @@ class Robot:
         robot.pkg_dir = pkg_dir
         try:
             table = package_table(pkg_dir, path) or {}
-        except Exception as e:
+        except (OSError, ValueError, yaml.YAMLError) as e:
             # a joints.yaml the build refuses must stay editable: the robot
-            # is compared without its table, and the reason is said
-            print(f"[sw2robot.web] the link table of {path} cannot be made "
-                  f"({e!r}); the robot is read without it")
-            table = {}
-        robot.table = {"links": {
+            # is read without its table, and a check that needs the table
+            # raises why it is missing (Robot.table) instead of judging an
+            # edit without it
+            robot._table_error = e if isinstance(e, PackageFileError) \
+                else PackageFileError(_joints_yaml_path(pkg_dir, urdf_rel),
+                                      f"the link table of {urdf_rel} cannot "
+                                      f"be made from it: {e}")
+            return robot._with_mirrors(pkg_dir, urdf_rel, stamped)
+        robot._table = {"links": {
             n: e for n, e in (table.get("links") or {}).items()
             if n in robot.links}, "excluded": table.get("excluded") or {}}
-        robot.frames = {n: tuple(f) for n, f in
-                        (table.get("frames") or {}).items()
-                        if n in robot.links and n in robot.by_child}
+        robot._frames = {n: tuple(f) for n, f in
+                         (table.get("frames") or {}).items()
+                         if n in robot.links and n in robot.by_child}
+        return robot._with_mirrors(pkg_dir, urdf_rel, stamped)
+
+    def _with_mirrors(self, pkg_dir, urdf_rel, stamped):
+        """``self`` with :attr:`mirror_of` read from the package."""
+        from .package import _link_mirror_sources
+
         # mirrored_from names the source by its key; the robot by URDF name
         by_key = {k: n for n, k in stamped.items()}
-        robot.mirror_of = {
-            copy: src if src in robot.links else by_key.get(src, src)
+        self.mirror_of = {
+            copy: src if src in self.links else by_key.get(src, src)
             for copy, src in _link_mirror_sources(pkg_dir, urdf_rel).items()}
-        return robot
+        return self
+
+    @property
+    def table(self):
+        """The served URDF's link table (empty for a robot without a
+        package).
+
+        Raises
+        ------
+        PackageFileError
+            The package has a table but it cannot be made (a joints.yaml
+            the build refuses): a check that needs it refuses the edit
+            with this reason rather than judge it without the table.
+        """
+        if self._table_error is not None:
+            raise self._table_error
+        return self._table
+
+    @property
+    def frames(self):
+        """CAD frame link -> its cad_frame, from :attr:`table` (which
+        raises when it cannot be made)."""
+        if self._table_error is not None:
+            raise self._table_error
+        return self._frames
+
+    @table.setter
+    def table(self, value):
+        self._table, self._table_error = value, None
+
+    @frames.setter
+    def frames(self, value):
+        self._frames = value
 
     def link_of(self, ref):
         """The URDF link a joints.yaml reference ``ref`` (a key, a
@@ -1225,7 +1274,7 @@ def edit_package(pkg_dir, yml, new_text, label, urdf_rel=None, *, kind,
         try:
             _build_with(pkg_dir, yml, build)
         except Exception as e:
-            print(f"[sw2robot.web] joints.yaml does not build as it is "
+            logger.warning(f"[sw2robot.web] joints.yaml does not build as it is "
                   f"({e!r}); the edit is checked on its own")
             comparable = False
     before = Robot.served(pkg_dir, urdf_rel) \
@@ -1244,25 +1293,18 @@ def edit_package(pkg_dir, yml, new_text, label, urdf_rel=None, *, kind,
         after.text = new_text
     else:
         after = before
-    applied, missed, reasons, owned, missed_owned = [], [], {}, set(), set()
-    for w in wants:
-        if w.check is None or w.check(before, after):
-            applied.append(w.item)
-            owned |= w.owns(before, after)
-        else:
-            missed.append(w.item)
-            reasons[w.item] = w.reason
-            missed_owned |= w.owns(before, after)
-    result = EditResult(applied, missed, reasons, robot=after)
+    try:
+        result, stray, missed_owned = _judge(
+            wants, before, after, may, comparable and saved and urdf_rel)
+    except PackageFileError:
+        # a check needs a link table that cannot be made: the edit is not
+        # judged without it, so it is not kept
+        if saved:
+            _restore_yaml(pkg_dir, yml, old_text, history, build)
+        raise
     if not saved or not urdf_rel:
         return result
-    stray = []
-    if comparable:
-        changed = before.changed(after)
-        allowed = _with_frames(before, after, _with_mirrors(
-            before, after, owned | may(before, after, owned))) \
-            | _renamed_frames(before, after)
-        stray = sorted(changed - allowed, key=str)
+    applied, missed, reasons = result.applied, result.missed, result.reasons
     why = None
     if stray:
         wrong = [k for k in stray if k in missed_owned]
@@ -1280,6 +1322,36 @@ def edit_package(pkg_dir, yml, new_text, label, urdf_rel=None, *, kind,
         raise EditRefused(why, [], applied + missed,
                           {**reasons, **dict.fromkeys(applied, why)})
     return result
+
+
+def _judge(wants, before, after, may, compare):
+    """The items of an edit judged on ``before`` and ``after``
+    (:func:`edit_package`): ``(EditResult, stray keys, keys the missed
+    items own)``; the stray keys only when ``compare``.
+
+    Raises
+    ------
+    PackageFileError
+        A check needs a link table that cannot be made (:attr:`Robot.table`).
+    """
+    applied, missed, reasons, owned, missed_owned = [], [], {}, set(), set()
+    for w in wants:
+        if w.check is None or w.check(before, after):
+            applied.append(w.item)
+            owned |= w.owns(before, after)
+        else:
+            missed.append(w.item)
+            reasons[w.item] = w.reason
+            missed_owned |= w.owns(before, after)
+    stray = []
+    if compare:
+        changed = before.changed(after)
+        allowed = _with_frames(before, after, _with_mirrors(
+            before, after, owned | may(before, after, owned))) \
+            | _renamed_frames(before, after)
+        stray = sorted(changed - allowed, key=str)
+    return (EditResult(applied, missed, reasons, robot=after), stray,
+            missed_owned)
 
 
 # pkg_dir -> (the config digest the served URDF's link table records, the
@@ -1317,7 +1389,7 @@ def _built_from(pkg_dir, urdf_rel, yml_txt):
     try:
         table = package_table(pkg_dir, os.path.join(pkg_dir, urdf_rel))
     except Exception as e:
-        print(f"[sw2robot.web] {urdf_rel} is not known to be the build of "
+        logger.warning(f"[sw2robot.web] {urdf_rel} is not known to be the build of "
               f"joints.yaml: its link table cannot be made ({e!r})")
         return False
     if not table:

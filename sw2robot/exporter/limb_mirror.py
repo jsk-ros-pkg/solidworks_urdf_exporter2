@@ -54,6 +54,7 @@ CAD when it did not.
 
 from __future__ import annotations
 
+import logging
 import os
 import posixpath
 
@@ -66,6 +67,8 @@ from .joint_types import is_rotary
 from .jointref import JointIdentity, JointIndex
 from .mirror import reflect_inertial
 from .state import package_path
+
+logger = logging.getLogger(__name__)
 
 # Which base_link plane the limbs are reflected through.  A humanoid's sagittal
 # plane is the XZ one (y -> -y) for the usual x-forward / z-up convention, so
@@ -285,7 +288,7 @@ def mirror_mesh_file(src_path, dst_path, signs):
     try:
         mesh = _load_mesh_metres(src_path)
     except Exception as e:
-        print(f"      WARN: cannot mirror mesh {os.path.basename(src_path)}: "
+        logger.warning(f"      WARN: cannot mirror mesh {os.path.basename(src_path)}: "
               f"{e!r}")
         return None
     mesh.apply_transform(_reflection(signs))
@@ -346,7 +349,7 @@ def _mirror_meshes(jobs):
             with ProcessPoolExecutor(max_workers=workers) as pool:
                 return dict(pool.map(_mirror_one, ordered))
         except Exception as e:
-            print(f"      note: mirroring meshes fell back to one core ({e!r})")
+            logger.warning(f"      note: mirroring meshes fell back to one core ({e!r})")
     return dict(_mirror_one(j) for j in jobs)
 
 

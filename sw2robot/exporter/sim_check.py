@@ -232,6 +232,10 @@ def _report(mjcf_path, seconds, reached, findings):
 
 
 def main(argv=None):
+    from sw2robot._log import configure_cli_logging
+
+    configure_cli_logging()
+
     from .check import format_report
 
     ap = argparse.ArgumentParser(description=__doc__,

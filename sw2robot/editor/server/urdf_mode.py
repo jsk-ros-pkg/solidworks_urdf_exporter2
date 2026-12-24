@@ -1,6 +1,7 @@
 """Edits of a plain URDF, kept as an overlay (no CAD behind it)."""
 import contextlib
 import json
+import logging
 import os
 import posixpath
 import re
@@ -33,6 +34,8 @@ from .package import (
     _urdf_link_masses,
     _urdf_link_mesh_bytes,
 )
+
+logger = logging.getLogger(__name__)
 
 # --- URDF-input editing mode -------------------------------------------------
 # A package WITHOUT a graph.json is a plain URDF the user opened directly: there
@@ -112,7 +115,7 @@ def _sw2urdf_status(pkg_dir, urdf_rel):
 def _status_error(out, err):
     """Record on the status ``out`` (and in the server log) a package file
     that could not be read, so it never reads as "not configured"."""
-    print(f"[sw2robot.web] {err}")
+    logger.warning(f"[sw2robot.web] {err}")
     out["error"] = "; ".join(filter(None, (out.get("error"), str(err))))
 
 

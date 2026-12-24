@@ -1,5 +1,6 @@
 """Read what a package folder holds: its URDF, links, masses, notes and colours."""
 import json
+import logging
 import os
 import posixpath
 import re
@@ -22,6 +23,8 @@ from .commit import (
 from .yamldoc import (
     _read_cfg,
 )
+
+logger = logging.getLogger(__name__)
 
 
 def _graph_origin(pkg_dir):
@@ -81,7 +84,7 @@ def _clear_mesh_cache(pkg_dir):
     except FileNotFoundError:
         pass                      # already invalid; the re-extract redoes them
     except OSError as e:
-        print(f"[sw2robot.web] could not invalidate the mesh cache: {e!r}")
+        logger.warning(f"[sw2robot.web] could not invalidate the mesh cache: {e!r}")
         return 0, 0
     return n, size
 

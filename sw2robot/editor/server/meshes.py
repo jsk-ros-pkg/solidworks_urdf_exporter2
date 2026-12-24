@@ -1,8 +1,11 @@
 """Convert CAD meshes to what the page can read."""
+import logging
 import os
 import threading
 
 from ..._cached_file import make_once
+
+logger = logging.getLogger(__name__)
 
 _CTYPES = {
     ".html": "text/html; charset=utf-8",
@@ -66,7 +69,7 @@ def _preconvert_meshes(pkg_dir):
                             _convert_3dxml_to_glb(src)
                             n += 1
                     except Exception as e:
-                        print(f"[sw2robot.web] preconvert {f}: {e!r}")
+                        logger.warning(f"[sw2robot.web] preconvert {f}: {e!r}")
         if n:
             print(f"[sw2robot.web] preconverted {n} meshes to glb")
     threading.Thread(target=run, daemon=True).start()

@@ -1,4 +1,5 @@
 """The SolidWorks process that the editor starts and reaps."""
+import logging
 import os
 import sys
 import time
@@ -9,6 +10,8 @@ from .jobs import (
 from .paths import (
     _DATA_DIR,
 )
+
+logger = logging.getLogger(__name__)
 
 # warm SolidWorks session kept across extractions: starting SolidWorks is
 # by far the slowest stage (~1-2 min), so pay it once per server lifetime
@@ -92,7 +95,7 @@ def _record_spawned_pid(pid):
         with open(_SW_PID_FILE, "a", encoding="utf-8") as f:
             f.write(f"{pid}\n")
     except OSError as e:
-        print(f"[sw2robot.web] could not record spawned SW pid: {e!r}")
+        logger.warning(f"[sw2robot.web] could not record spawned SW pid: {e!r}")
 
 
 def _reap_pid_file(path):
@@ -312,7 +315,7 @@ def _configurations_of_locked(cad_path):
     try:
         return configuration_names(cad_path, sw=own), "attached"
     except Exception as e:
-        print(f"[sw2robot.web] configuration list failed: {e!r}")
+        logger.warning(f"[sw2robot.web] configuration list failed: {e!r}")
         return [], "unavailable"
     finally:
         own.shutdown()           # attach mode leaves the user's SolidWorks alone
