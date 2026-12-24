@@ -7,6 +7,7 @@ import { mountCollisionPanel, unmountCollisionPanel } from './collision-edit.js'
 import { viewer } from './dom.js';
 import { _tintLink, savedMats } from './frames.js';
 import { playRows, rows } from './joint-rows.js';
+import { takesAxis } from './joint-types.js';
 import {
   _colorTint, applyLinkColor, beginColorPreview, hiddenLinks, recentColors,
   setLinkColor, toggleLinkVisible,
@@ -70,7 +71,7 @@ export function fillLinkInfo(name) {
     jParentLink = [...(j.urdfNode?.children ?? [])]
       .find(e => e.tagName === 'parent')?.getAttribute('link')
       ?? (j.parent?.name ?? '');
-    if (j.axis && j.jointType !== 'fixed' && j.jointType !== 'floating') {
+    if (j.axis && takesAxis(j.jointType)) {
       add(t(j.jointType === 'planar' ? 'li.planeNormal' : 'li.jointAxis'), `(${[...j.axis.toArray()]
         .map(x => x.toFixed(2)).join(', ')})`);
     }

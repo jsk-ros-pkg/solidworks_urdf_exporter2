@@ -53,8 +53,8 @@ from .geometry import (
     urdf_origin_matrix,
 )
 from .inertia import mesh_scale_to_metres
+from .joint_types import is_multi_dof, is_single_dof
 from .linkref import LinkIndex, graph_components, link_key
-from .state import MULTI_DOF_URDF_JOINT_TYPES, SINGLE_DOF_JOINT_TYPES
 from .urdf_writer import (
     CMAKELISTS,
     CMAKELISTS_ROS2,
@@ -936,7 +936,7 @@ def _ros2_control_files(urdf_text, root, pkg, urdf_stem, spawn_z=0.0,
                                  xml_declaration=True, encoding="utf-8")
 
     driven = [j for j in parse_urdf_content(urdf_text)["joints"]
-              if j["type"] in SINGLE_DOF_JOINT_TYPES
+              if is_single_dof(j["type"])
               and not j["is_mimic"]]
     joints = [j["name"] for j in driven]
     # every name is ${prefix}-ed and the plugin is a xacro parameter, so the
@@ -961,7 +961,7 @@ def _ros2_control_files(urdf_text, root, pkg, urdf_stem, spawn_z=0.0,
     spawn = ', "joint_trajectory_controller"' if joints else ""
     unsupported = [f"{j.get('name')} ({j.get('type')})"
                    for j in root.findall("joint")
-                   if j.get("type") in MULTI_DOF_URDF_JOINT_TYPES]
+                   if is_multi_dof(j.get("type"))]
     if unsupported:
         # URDF-to-SDF conversion can silently weld these joints.
         message = "Gazebo URDF spawning cannot preserve these joints: " + ", ".join(unsupported)
@@ -3233,7 +3233,7 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
                       .encode("utf-8")))
         # Multi-DOF travel is unbounded and this package cannot spawn it in
         # Gazebo. Still emit the description and the non-Gazebo launch files.
-        supports_gz = not any(j.get("type") in MULTI_DOF_URDF_JOINT_TYPES
+        supports_gz = not any(is_multi_dof(j.get("type"))
                               for j in root.findall("joint"))
         spawn_z = (_gz_spawn_z(files, f"{pkg}/urdf/{urdf_stem}.urdf", pkg)
                    if supports_gz else 0.0)

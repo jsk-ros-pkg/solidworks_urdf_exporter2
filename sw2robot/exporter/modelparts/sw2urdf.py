@@ -5,6 +5,7 @@ from __future__ import annotations
 import numpy as np
 from skrobot.coordinates.math import rpy2homogeneous
 
+from ..joint_types import MOVABLE_JOINT_TYPES, MULTI_DOF_URDF_JOINT_TYPES
 from ..mate_relation import mate_relation
 from ..name_index import below, within
 from ..rigid_groups import SW2URDF as SW2URDF_GROUP
@@ -14,7 +15,7 @@ from ..rigid_groups import (
     fixed_rows,
     sw2urdf_groups,
 )
-from .records import _MOVABLE_TYPES, Component, safe_name
+from .records import Component, safe_name
 from .tree import resolve_directed
 
 
@@ -725,12 +726,12 @@ def _joint_type_summary(joints):
     as if nothing moved.
     """
     count = {t: sum(1 for j in joints if j.jtype == t)
-             for t in (*_MOVABLE_TYPES, "planar", "floating")}
+             for t in MOVABLE_JOINT_TYPES}
     parts = [f"{count['revolute']} revolute"]
     if count["continuous"]:
         parts.append(f"{count['continuous']} continuous")
     parts.append(f"{count['prismatic']} prismatic")
-    parts.extend(f"{count[t]} {t}" for t in ("planar", "floating") if count[t])
+    parts.extend(f"{count[t]} {t}" for t in MULTI_DOF_URDF_JOINT_TYPES if count[t])
     parts.append(f"{len(joints) - sum(count.values())} fixed")
     return ", ".join(parts)
 

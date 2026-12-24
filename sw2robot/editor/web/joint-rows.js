@@ -6,7 +6,7 @@ import { packageState, selectionState } from './state.js';
 // ---- joint rows: slider (movable) + type select + bulk checkbox ---------
 export function fmt(v) { return (Math.abs(v) < 1e-10 ? 0 : v).toFixed(2); }
 export const rows = new Map();        // joint name -> row record
-export const isMultiDof = type => type === 'planar' || type === 'floating';
+export { isMultiDof } from './joint-types.js';
 
 export function multiDofFields(joint) {
   const labels = joint.jointType === 'planar'

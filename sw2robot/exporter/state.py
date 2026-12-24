@@ -43,6 +43,11 @@ from pydantic import (
 
 from sw2robot._text_io import open_lf
 
+from .joint_types import (
+    MULTI_DOF_URDF_JOINT_TYPES as MULTI_DOF_URDF_JOINT_TYPES,  # still imported from here
+)
+from .joint_types import SINGLE_DOF_JOINT_TYPES, JointType, is_single_dof
+
 # Bump when a change would make an older sw2robot misread a new graph.json.
 # Files written before the field existed load as version 1.
 # 3: a component's sw_inertia holds URDF's products of inertia (-int xy dm);
@@ -76,13 +81,8 @@ _SW_MATE_TYPES_BEFORE_4 = {
 # it: a joint an AI agent proposed deserves a check a CAD joint feature may not.
 Provenance = Literal["cad", "inferred", "user", "ai"]
 
-# URDF's single-DOF types, plus the multi-DOF ones a CAD joint can be.  URDF
-# cannot express the latter; the build keeps them FIXED and says so.
-JointType = Literal["fixed", "revolute", "continuous", "prismatic",
-                    "cylindrical", "planar", "ball", "floating"]
-SINGLE_DOF_JOINT_TYPES = ("revolute", "continuous", "prismatic")
-MULTI_DOF_URDF_JOINT_TYPES = ("planar", "floating")
-URDF_JOINT_TYPES = ("fixed", *SINGLE_DOF_JOINT_TYPES, *MULTI_DOF_URDF_JOINT_TYPES)
+# The joint types and what each one is: see joint_types (re-exported here for
+# the modules that import them from state).
 
 # a point or direction in space
 Vec3 = Annotated[list[float], Field(min_length=3, max_length=3)]
@@ -336,14 +336,14 @@ class DeclaredJoint(BaseModel):
                              f"{self.parent!r}")
         given = [k for k in ("effort", "velocity", "mimic")
                  if getattr(self, k) is not None]
-        if given and self.type not in SINGLE_DOF_JOINT_TYPES:
+        if given and not is_single_dof(self.type):
             raise ValueError(f"joint {self.name!r}: a {self.type} joint has "
                              f"no {'/'.join(given)}; only a single-DOF joint "
                              "does")
         if self.mimic is not None and self.name is not None \
                 and self.mimic.joint == self.name:
             raise ValueError(f"joint {self.name!r} mimics itself")
-        if self.type in SINGLE_DOF_JOINT_TYPES:
+        if is_single_dof(self.type):
             if self.axis_dir is None \
                     or not any(abs(float(x)) > 1e-12 for x in self.axis_dir):
                 raise ValueError(f"joint {self.name!r}: a {self.type} joint "
@@ -561,7 +561,7 @@ def check_declared_mimics(joints):
         if len(found) > 1:
             raise ValueError(f"joint {label!r} mimics {target!r}, which "
                              f"{len(found)} declared joints are named")
-        if found[0].type not in SINGLE_DOF_JOINT_TYPES:
+        if not is_single_dof(found[0].type):
             raise ValueError(f"joint {label!r} mimics {target!r}, a "
                              f"{found[0].type} joint; a mimic needs a "
                              "single-DOF master")

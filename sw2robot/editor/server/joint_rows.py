@@ -6,6 +6,7 @@ import re
 from sw2robot.exporter.instance_tree import (
     instanced_file,
 )
+from sw2robot.exporter.joint_types import URDF_JOINT_TYPES, takes_axis
 from sw2robot.exporter.names import (
     package_names,
 )
@@ -263,8 +264,7 @@ def _flip_in_package_yaml(doc, urdf_txt, joint_name, pkg_dir=None,
     head = m.group(0)[:m.group(0).index(">") + 1]
     tm = re.search(r'\btype="([^"]*)"', head)
     cm = re.search(r'<child\b[^>]*\blink="([^"]*)"', m.group(1))
-    if not cm or not tm or tm.group(1) not in ("revolute", "continuous",
-                                                "prismatic", "planar"):
+    if not cm or not tm or not takes_axis(tm.group(1)):
         return
     child = package_names(doc.text, pkg_dir).link_row_refs.get(
         cm.group(1), cm.group(1))
@@ -618,7 +618,7 @@ def _unsaved_joint_edits(pkg_dir, urdf_rel, children, what):
             for c in children if c in by_child}
 
 
-def _joint_type_refusal(pkg_dir, urdf_rel, children, allowed, what):
+def _joint_type_refusal(pkg_dir, urdf_rel, children, applies, what):
     """Why an edit cannot apply to the joints of ``children``, or None.
 
     A range belongs to a revolute or prismatic joint and the actuator and
@@ -632,25 +632,27 @@ def _joint_type_refusal(pkg_dir, urdf_rel, children, allowed, what):
         The package and its served URDF.
     children : list of str
         The URDF child links the edit names.
-    allowed : tuple of str
-        The joint types the edit applies to.
+    applies : callable
+        Whether the edit applies to a joint type: a question of
+        ``exporter/joint_types.py`` (``has_range``, ``is_single_dof``).
     what : str
         What the edit sets ("a range", "physics").
 
     Returns
     -------
     str or None
-        The message; None when every joint found has an allowed type
+        The message; None when the edit applies to every joint found
         (children with no joint are left to be reported as not matched).
     """
     parsed = _parse_urdf(pkg_dir, urdf_rel)
     by_child = {j["child_link"]: j for j in (parsed or {}).get("joints", [])}
     bad = [by_child[c] for c in children
-           if c in by_child and by_child[c]["type"] not in allowed]
+           if c in by_child and not applies(by_child[c]["type"])]
     if not bad:
         return None
+    types = " or ".join(t for t in URDF_JOINT_TYPES if applies(t))
     return "; ".join(f"'{j['name']}' is {j['type']}: {what} needs a "
-                     f"{' or '.join(allowed)} joint" for j in bad)
+                     f"{types} joint" for j in bad)
 
 
 def _set_joint_physics_yaml(doc, child, phys, live=None):

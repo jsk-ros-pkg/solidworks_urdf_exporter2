@@ -5,10 +5,11 @@ from __future__ import annotations
 import numpy as np
 
 from .. import report as _report
+from ..joint_types import is_rotary, is_single_dof
 from ..jointref import JointIdentity, pair_key
 from ..mate_relation import _COUPLING_MATES, _perp_basis, canonical_sign, mate_relation
 from .limits import _carried_limit_misfit
-from .records import _MOVABLE_TYPES, safe_name
+from .records import safe_name
 
 
 def _auto_mimic(comps, adjacency, parent_of, edge_info):
@@ -26,7 +27,7 @@ def _auto_mimic(comps, adjacency, parent_of, edge_info):
         cur = name
         for par in _parent_chain(parent_of, name):
             info = edge_info.get((cur, par))
-            if info and info["type"] in _MOVABLE_TYPES:
+            if info and is_single_dof(info["type"]):
                 return (cur, par)
             cur = par
         return None
@@ -231,7 +232,7 @@ def _auto_loop_mimic(comps, adjacency, parent_of, edge_info, base):
     movable_tree = {}
     for child, par in parent_of.items():
         info = edge_info.get((child, par), {})
-        if info.get("type") in _MOVABLE_TYPES and info.get("axis") is not None:
+        if is_single_dof(info.get("type")) and info.get("axis") is not None:
             movable_tree[(child, par)] = info
         else:
             uf[find(child)] = find(par)
@@ -248,7 +249,7 @@ def _auto_loop_mimic(comps, adjacency, parent_of, edge_info, base):
         if key in tree_pairs:
             continue
         jt, ax, _note = mate_relation(rec).joint
-        if jt not in _MOVABLE_TYPES or ax is None:
+        if not is_single_dof(jt) or ax is None:
             continue                          # only a movable loop closure
         # The ends in name order: which end comes first sets the way round
         # the ring is walked, so the first hinge's axis sign and the plane
@@ -304,7 +305,7 @@ def _auto_loop_mimic(comps, adjacency, parent_of, edge_info, base):
             continue
         # a four-bar of hinges: a slide in the loop (a slider-crank) moves
         # by a length, which a turn's multiplier does not give
-        if any(h["type"] not in ("revolute", "continuous") for h in hinges):
+        if any(not is_rotary(h["type"]) for h in hinges):
             continue
         if ground not in groups:
             continue                          # a free-floating loop -- skip
@@ -603,7 +604,7 @@ def _collect_loop_closures(comps, adjacency, parent_of, edge_info, base):
     movable_tree = {}
     for child, par in parent_of.items():
         info = edge_info.get((child, par), {})
-        if info.get("type") in _MOVABLE_TYPES and info.get("axis") is not None:
+        if is_single_dof(info.get("type")) and info.get("axis") is not None:
             movable_tree[(child, par)] = info
         else:
             uf[find(child)] = find(par)
@@ -649,7 +650,7 @@ def _collect_loop_closures(comps, adjacency, parent_of, edge_info, base):
                 and limits_a_joint(rec["limit_joint"], *sorted(key)):
             continue
         jt, ax, _n = mate_relation(rec).joint
-        if jt not in _MOVABLE_TYPES or ax is None:
+        if not is_single_dof(jt) or ax is None:
             continue
         # ``key`` is a frozenset, iterated in string-hash order (which
         # changes from process to process): sort for a stable link_a / link_b
@@ -768,7 +769,7 @@ def resolve_mimic_masters(joints, joint_names=None, index=None):
                     print(f"      note: joint '{j.name}' mimic: {m.note}")
                 j.mimic = dict(mimic, joint=m.key)
             target = by_id.get(m.key)
-            if target is not None and target.jtype not in _MOVABLE_TYPES:
+            if target is not None and not is_single_dof(target.jtype):
                 # a variant drops a mimic of a joint it freezes the same way
                 # (variant.variant_model); the editor refuses such a master
                 why = ("never moves" if target.jtype == "fixed" else

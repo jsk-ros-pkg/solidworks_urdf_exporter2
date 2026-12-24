@@ -20,6 +20,7 @@ from __future__ import annotations
 import numpy as np
 
 from ..instance_tree import InstanceTree
+from ..joint_types import at_most_one_dof, is_single_dof
 from ..jointcfg import CALIBRATION_RANGE, SAFETY_RANGE, turned_range
 from ..name_index import below, within
 from ._common import (
@@ -778,7 +779,7 @@ def reconstruct_sw2urdf_config_from_payload(payload, components,
         joint_name = unique_joint_name(joint_name, child_link_name)
 
         joint_type = str(joint.get("type") or "revolute").strip().lower()
-        if joint_type not in ("revolute", "continuous", "prismatic", "fixed"):
+        if not at_most_one_dof(joint_type):
             _warn("payload step 3 warning: unknown joint type "
                   f"{joint_type!r} for {joint_name!r}; using 'fixed'")
             joint_type = "fixed"
@@ -814,7 +815,7 @@ def reconstruct_sw2urdf_config_from_payload(payload, components,
                 if problem is None:
                     axis_direction = _unit(axis_xyz)
             if axis_direction is None:
-                if joint_type in ("revolute", "continuous", "prismatic"):
+                if is_single_dof(joint_type):
                     _warn("payload step 3 failed: movable joint "
                           f"{joint_name!r} has no usable axis data "
                           f"({problem})")

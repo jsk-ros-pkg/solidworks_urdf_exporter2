@@ -62,6 +62,7 @@ from skrobot.coordinates.math import rpy2homogeneous
 
 from . import report
 from .geometry import matrix_to_xyz_rpy
+from .joint_types import is_rotary
 from .jointref import JointIdentity, JointIndex
 from .mirror import reflect_inertial
 from .state import package_path
@@ -76,9 +77,6 @@ PLANES = {
     "xy": (1.0, 1.0, -1.0),
 }
 DEFAULT_PLANE = "xz"
-
-# Joint types whose axis is an AXIAL vector (see the module docstring).
-_AXIAL_JOINTS = ("revolute", "continuous")
 
 
 def _reflection(signs):
@@ -240,7 +238,7 @@ def mirror_axis(axis, signs, jtype):
     if axis is None:
         return None
     reflected = np.asarray(signs, float) * np.asarray(axis, float)
-    if jtype in _AXIAL_JOINTS:
+    if is_rotary(jtype):        # its axis is an AXIAL vector (module docstring)
         reflected = -reflected
     return [round(float(v), 8) for v in reflected]
 

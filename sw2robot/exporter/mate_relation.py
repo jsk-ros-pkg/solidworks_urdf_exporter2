@@ -24,6 +24,7 @@ from functools import cached_property
 import numpy as np
 
 from . import report as _report
+from .joint_types import is_single_dof
 
 
 def classify_edge(types, axis):
@@ -727,9 +728,6 @@ _ORIENTATION_ONLY_MATES = {"PARALLEL", "PERPENDICULAR", "ANGLE"}
 # joint's bearing rather than a bolt circle around it.
 _BEARING_RADIAL_TOL = 0.003
 
-# The joint types that move.
-_MOVING = ("revolute", "continuous", "prismatic")
-
 # What the mates alone leave free between the two parts (MateRelation.dof).
 RIGID = "rigid"          # nothing: the mates fix the pair
 TURNING = "turning"      # one turn about a line
@@ -825,7 +823,7 @@ class MateRelation:
     @property
     def movable(self):
         """Whether the inferred joint moves."""
-        return self.joint[0] in _MOVING
+        return is_single_dof(self.joint[0])
 
     @property
     def welded_fastener(self):

@@ -74,6 +74,7 @@ from skrobot.coordinates.math import (
 from . import representation
 from .geometry import matrix_to_xyz_rpy
 from .instance_tree import find_subgraph, instanced_file, level_anchors
+from .joint_types import has_range, is_movable, is_rotary, is_single_dof, takes_axis
 from .jointcfg import (
     CALIBRATION_RANGE,
     JOINT_TYPES,
@@ -86,7 +87,6 @@ from .model import UNDRIVEN, _negated_mimic
 from .name_index import below, rule_matches, within
 from .representation import RepresentationPolicy
 from .rigid_groups import lumped_links, variant_group
-from .state import MULTI_DOF_URDF_JOINT_TYPES, SINGLE_DOF_JOINT_TYPES
 
 VARIANTS_KEY = "variants"
 # the variant the deprecated top-level sub-assembly keys are read as
@@ -96,12 +96,9 @@ LEGACY_KEYS = LEGACY_VARIANT_KEYS
 MODES = ("auto", "expand", "no_expand")
 DEFAULT_MODE = "no_expand"
 ORIGIN_KINDS = ("link", "subassembly_coordinate_system", "coordinate_system")
-MOVABLE = (*SINGLE_DOF_JOINT_TYPES, *MULTI_DOF_URDF_JOINT_TYPES)
 # two joints move about (or along) one line within these (metres, |cos|)
 _COAXIAL_TOL = 2e-3
 _COAXIAL_PARALLEL = 0.999
-_ROTARY = ("revolute", "continuous")
-_LIMITED = ("revolute", "prismatic")
 
 # the joint config's per-link settings, each key resolved to one link by
 # linkref.LinkIndex (model.apply_link_overrides, collision, ros_export)
@@ -1078,7 +1075,7 @@ def _opened_riders(model, name):
         link = m
         while True:
             j = parent_joint.get(link)
-            if j is None or j.jtype in MOVABLE or j.parent not in members:
+            if j is None or is_movable(j.jtype) or j.parent not in members:
                 break
             if held(j.parent):
                 out[m] = j.parent
@@ -1407,7 +1404,7 @@ def plan_variant(model, graph, spec, config=None, normal_model=None):
             up = parent_joint[link]
             if up.name in dropped or group_of[up.parent] != group:
                 break
-            if up.jtype in MOVABLE:
+            if is_movable(up.jtype):
                 out.append(up)
             link = up.parent
         return out
@@ -1437,7 +1434,7 @@ def plan_variant(model, graph, spec, config=None, normal_model=None):
     def rigidly_joined(a, b):
         """No movable joint on the expanded tree's path between links."""
         path = path_between(a, b)
-        return path is not None and all(j.jtype not in MOVABLE
+        return path is not None and all(not is_movable(j.jtype)
                                         for j in path)
 
     frames = {}
@@ -1451,16 +1448,15 @@ def plan_variant(model, graph, spec, config=None, normal_model=None):
 
     def same_motion(j, k):
         """``j`` and ``k`` turn about (or slide along) one line."""
-        rot = ("revolute", "continuous")
-        if (j.axis is None or k.axis is None or j.jtype not in SINGLE_DOF_JOINT_TYPES
-                or k.jtype not in SINGLE_DOF_JOINT_TYPES
-                or (j.jtype in rot) != (k.jtype in rot)):
+        if (j.axis is None or k.axis is None or not is_single_dof(j.jtype)
+                or not is_single_dof(k.jtype)
+                or is_rotary(j.jtype) != is_rotary(k.jtype)):
             return False
         pj, dj = world_axis(j)
         pk, dk = world_axis(k)
         if abs(float(dj @ dk)) < _COAXIAL_PARALLEL:
             return False
-        return (j.jtype not in rot
+        return (not is_rotary(j.jtype)
                 or _distance_to_line(pk, pj, dj) <= _COAXIAL_TOL)
 
     def held_by_one_mount(cands):
@@ -1474,7 +1470,7 @@ def plan_variant(model, graph, spec, config=None, normal_model=None):
         repeating, locked)``, or None when an entry would move ``g`` some
         other way or hold still a joint a motor may turn.
         """
-        fixed = [k for k in cands if k.jtype not in MOVABLE]
+        fixed = [k for k in cands if not is_movable(k.jtype)]
         if not fixed:
             return None
         chosen = min(fixed, key=lambda k: len(chain_up(k.parent)))
@@ -1485,8 +1481,8 @@ def plan_variant(model, graph, spec, config=None, normal_model=None):
             path = path_between(chosen.parent, k.parent)
             if path is None:
                 return None
-            moving = [j for j in path if j.jtype in MOVABLE]
-            if k.jtype in MOVABLE:
+            moving = [j for j in path if is_movable(j.jtype)]
+            if is_movable(k.jtype):
                 if not moving:
                     locked[k.name] = k
                     continue
@@ -1521,7 +1517,7 @@ def plan_variant(model, graph, spec, config=None, normal_model=None):
         cands, drivers = [], []
         for j in crossing_into(g):
             cands.append(j.name)
-            if j.jtype not in MOVABLE:
+            if not is_movable(j.jtype):
                 drivers.extend(d.name for d in drivers_above(j))
         groups[g]["candidates"] = list(dict.fromkeys(cands + drivers))
         groups[g]["drivers"] = list(dict.fromkeys(drivers))
@@ -1589,13 +1585,13 @@ def plan_variant(model, graph, spec, config=None, normal_model=None):
     for j in order:
         a, b = group_of[j.parent], group_of[j.child]
         if (a == b or j.name in dropped or b in explicit
-                or b == plan.base_link or j.jtype in MOVABLE):
+                or b == plan.base_link or is_movable(j.jtype)):
             continue
         ls = spec.links.get(b)
         if ls is not None and ls.parent and ls.parent != a:
             continue
         crossing = [k for k in crossing_into(b) if group_of[k.parent] == a]
-        if any(k.jtype in MOVABLE for k in crossing):
+        if any(is_movable(k.jtype) for k in crossing):
             continue
         above = drivers_above(j)
         if above:
@@ -1607,7 +1603,7 @@ def plan_variant(model, graph, spec, config=None, normal_model=None):
         if g == plan.base_link:
             for k in incoming:
                 plan.cut.append(k.name)
-                if k.jtype in MOVABLE:
+                if is_movable(k.jtype):
                     _issue(plan, "error", "cycle",
                            f"{k.name!r} ({k.jtype}) enters the root link "
                            f"{g}; list it in drop_joints",
@@ -1651,7 +1647,7 @@ def plan_variant(model, graph, spec, config=None, normal_model=None):
                        link=g, links=[g])
                 continue
             parents = sorted({group_of[k.parent] for k in cands})
-            all_fixed = all(k.jtype not in MOVABLE for k in cands)
+            all_fixed = all(not is_movable(k.jtype) for k in cands)
             if len(cands) == 1 or (len(parents) == 1 and all_fixed):
                 chosen = cands[0]
             elif all_fixed and all(rigidly_joined(cands[0].parent, k.parent)
@@ -1666,15 +1662,15 @@ def plan_variant(model, graph, spec, config=None, normal_model=None):
                        link=g, parents=parents,
                        candidates=[k.name for k in cands])
             elif (not all_fixed
-                  and any(k.jtype not in MOVABLE for k in cands)
+                  and any(not is_movable(k.jtype) for k in cands)
                   and all(rigidly_joined(cands[0].parent, k.parent)
                           for k in cands[1:])):
                 # g is fixed to a body that also holds the other side of each
                 # movable joint into g, so none of them can move: take the
                 # fixed joint nearest the root, as for rigid parents
-                chosen = min((k for k in cands if k.jtype not in MOVABLE),
+                chosen = min((k for k in cands if not is_movable(k.jtype)),
                              key=lambda k: len(chain_up(k.parent)))
-                locked = [k.name for k in cands if k.jtype in MOVABLE]
+                locked = [k.name for k in cands if is_movable(k.jtype)]
                 _issue(plan, "warning", "locked_joint",
                        f"{g} is fixed to {group_of[chosen.parent]}, which "
                        f"moves as one body with the other side of "
@@ -1718,7 +1714,7 @@ def plan_variant(model, graph, spec, config=None, normal_model=None):
         for k in incoming:
             if k is not chosen:
                 plan.cut.append(k.name)
-                _issue(plan, "warning" if k.jtype in MOVABLE else "info",
+                _issue(plan, "warning" if is_movable(k.jtype) else "info",
                        "cut", f"{k.name!r} ({k.jtype}) into {g} is left out; "
                        f"{chosen.name!r} is its boundary joint",
                        link=g, joint=k.name)
@@ -1831,7 +1827,7 @@ def _own_joint_mount(group, incoming, group_of, children, parent_joint,
     """
     name = group["subassembly"]
     if (name is None or not incoming
-            or any(j.jtype in MOVABLE for j in incoming)):
+            or any(is_movable(j.jtype) for j in incoming)):
         return None
     parents = {group_of[j.parent] for j in incoming}
     if len(parents) != 1:
@@ -1846,7 +1842,7 @@ def _own_joint_mount(group, incoming, group_of, children, parent_joint,
             up = parent_joint[link]
             if group_of[up.parent] != g:
                 break
-            if up.jtype in MOVABLE:
+            if is_movable(up.jtype):
                 movers[up.name] = up
             link = up.parent
     if len(movers) != 1:
@@ -1860,7 +1856,7 @@ def _own_joint_mount(group, incoming, group_of, children, parent_joint,
         return None
     for x in mounted:
         up = parent_joint.get(x)
-        if up is not None and up.parent in mounted and up.jtype in MOVABLE:
+        if up is not None and up.parent in mounted and is_movable(up.jtype):
             return None
     return driver, mounted, parents.pop()
 
@@ -1950,7 +1946,7 @@ def _plan_joints(plan, model, graph, joints):
                "lower": None, "upper": None, "effort": None,
                "velocity": None, "axis_source": None, "reversed": False}
         plan.joints[g] = out
-        if jtype not in (*SINGLE_DOF_JOINT_TYPES, "planar"):
+        if not takes_axis(jtype):
             continue
         line = None
         if js.axis_reference:
@@ -1967,7 +1963,7 @@ def _plan_joints(plan, model, graph, joints):
         elif js.axis is not None:
             direction = F[:3, :3] @ np.asarray(js.axis, float)
             out["axis_source"] = ("axis", None)
-        elif src.jtype in (*SINGLE_DOF_JOINT_TYPES, "planar") and src.axis is not None:
+        elif takes_axis(src.jtype) and src.axis is not None:
             direction = W[src.child][:3, :3] @ np.asarray(src.axis, float)
             line = W[src.child][:3, 3]
             out["axis_source"] = ("joint", name)
@@ -1983,7 +1979,7 @@ def _plan_joints(plan, model, graph, joints):
                    f"{g}: the joint axis has no direction", link=g)
             continue
         direction = direction / norm
-        if jtype in _ROTARY and line is not None:
+        if is_rotary(jtype) and line is not None:
             off = _distance_to_line(F[:3, 3], line, direction)
             if off > ON_AXIS_TOLERANCE:
                 _issue(plan, "error", "origin_off_axis",
@@ -2005,7 +2001,7 @@ def _plan_joints(plan, model, graph, joints):
         for key in ("lower", "upper", "effort", "velocity"):
             value = getattr(js, key)
             if value is None and (same or key in ("effort", "velocity")) \
-                    and src.jtype in SINGLE_DOF_JOINT_TYPES:
+                    and is_single_dof(src.jtype):
                 if flipped and key in ("lower", "upper"):
                     other = getattr(src, "upper" if key == "lower"
                                     else "lower")
@@ -2013,12 +2009,12 @@ def _plan_joints(plan, model, graph, joints):
                 else:
                     value = getattr(src, key)
             out[key] = value
-        if jtype in _LIMITED and (out["lower"] is None
+        if has_range(jtype) and (out["lower"] is None
                                   or out["upper"] is None):
             _issue(plan, "error", "missing_limits",
                    f"{g}: a {jtype} joint needs lower and upper limits",
                    link=g, joint=name)
-        elif (jtype in _LIMITED and out["lower"] > out["upper"]):
+        elif (has_range(jtype) and out["lower"] > out["upper"]):
             # one limit configured, the other taken from the source joint
             _issue(plan, "error", "inverted_limits",
                    f"{g}: lower {out['lower']:g} is above upper "
@@ -2160,7 +2156,7 @@ def variant_model(model, plan, name=None, joint_names=None):
             joints.append(_fixed_joint(f"{g}__lump__{m}", g, m, xyz, rpy))
     lumped = lumped_links(groups, {m: m for m in comp_by_link})
     movable = {plan.boundary[g] for g, j in plan.joints.items()
-               if j["type"] in SINGLE_DOF_JOINT_TYPES}
+               if is_single_dof(j["type"])}
     # the source joints whose coordinate the variant turns to -q
     turned = {plan.boundary[g] for g, j in plan.joints.items()
               if j["reversed"]}
@@ -2173,7 +2169,7 @@ def variant_model(model, plan, name=None, joint_names=None):
         spec = plan.joints[g]
         xyz, rpy = matrix_to_xyz_rpy(
             np.linalg.inv(plan.frames[p]) @ plan.frames[g])
-        mimic = src.mimic if spec["type"] in SINGLE_DOF_JOINT_TYPES else None
+        mimic = src.mimic if is_single_dof(spec["type"]) else None
         master = str(mimic.get("joint")) if mimic else None
         if mimic and internal.get(master, master) not in movable:
             print(f"      variant: {src.name} no longer mimics "
@@ -2182,8 +2178,8 @@ def variant_model(model, plan, name=None, joint_names=None):
         if mimic:
             mimic = _turned_mimic(mimic, spec["reversed"],
                                   internal.get(master, master) in turned)
-        movable_src = (src.jtype in SINGLE_DOF_JOINT_TYPES
-                       and spec["type"] in SINGLE_DOF_JOINT_TYPES)
+        movable_src = (is_single_dof(src.jtype)
+                       and is_single_dof(spec["type"]))
         safety = src.safety if movable_src else None
         calibration = src.calibration if movable_src else None
         if spec["reversed"]:

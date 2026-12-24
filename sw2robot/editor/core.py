@@ -28,7 +28,14 @@ import zipfile
 from pathlib import Path
 
 from sw2robot.exporter.geometry import fmt_joint_num
-from sw2robot.exporter.state import MULTI_DOF_URDF_JOINT_TYPES, URDF_JOINT_TYPES
+from sw2robot.exporter.joint_types import (
+    URDF_JOINT_TYPES,
+    can_mimic,
+    has_range,
+    is_multi_dof,
+    is_single_dof,
+    takes_axis,
+)
 
 from .state import RobotCompilerState
 
@@ -635,7 +642,7 @@ def reverse_direction(state: RobotCompilerState, joint: str) -> None:
             setattr(e, f, turned.get(k))
     # only revolute/prismatic joints carry a travel range -- don't fabricate a
     # degenerate [0, 0] limit on a continuous/fixed joint that has none
-    if state.effective_type(parsed) in ("revolute", "prismatic"):
+    if has_range(state.effective_type(parsed)):
         lo = e.lower if e.lower is not None else parsed.get("lower_limit", 0.0)
         hi = e.upper if e.upper is not None else parsed.get("upper_limit", 0.0)
         e.lower, e.upper = -hi, -lo
@@ -841,7 +848,7 @@ def _apply_joint_physics(je, edit) -> None:
     """Bake the overlay's ``<dynamics>`` / ``<safety_controller>`` /
     ``<calibration>`` onto a movable joint element.  Each element is (re)built
     from the set fields, or removed when the overlay clears them all."""
-    if je.get("type") not in ("revolute", "prismatic", "continuous"):
+    if not is_single_dof(je.get("type")):
         return
     for tag, pairs in _PHYSICS_ELEMENTS:
         attrs = {attr: getattr(edit, fld) for attr, fld in pairs
@@ -894,11 +901,11 @@ def build_urdf(state: RobotCompilerState, sanitize: bool = True,
             continue
         if e.jtype:
             je.set("type", e.jtype)
-            if e.jtype in ("fixed", "continuous", *MULTI_DOF_URDF_JOINT_TYPES):
+            if not has_range(e.jtype):
                 tags = ["limit"]
-                if e.jtype in ("fixed", "floating"):
+                if not takes_axis(e.jtype):
                     tags.append("axis")
-                if e.jtype in MULTI_DOF_URDF_JOINT_TYPES:
+                if is_multi_dof(e.jtype):
                     tags.extend(("mimic", "dynamics", "safety_controller", "calibration"))
                 for tag in tags:
                     el = je.find(tag)
@@ -906,8 +913,7 @@ def build_urdf(state: RobotCompilerState, sanitize: bool = True,
                         je.remove(el)
         # backfill the <axis> BEFORE the flip, so flipping a joint that this same
         # edit just made movable (it had no axis) still takes effect
-        if je.get("type") in ("revolute", "prismatic", "continuous", "planar") \
-                and je.find("axis") is None:
+        if takes_axis(je.get("type")) and je.find("axis") is None:
             ET.SubElement(je, "axis").set("xyz", "0 0 1")
         if e.flip_axis:
             ax = je.find("axis")
@@ -918,14 +924,14 @@ def build_urdf(state: RobotCompilerState, sanitize: bool = True,
             je.set("name", e.rename)
         _edits_limit = any(v is not None for v in
                            (e.lower, e.upper, e.effort, e.velocity))
-        if _edits_limit and je.get("type") in ("revolute", "prismatic", "continuous"):
+        if _edits_limit and is_single_dof(je.get("type")):
             lim = je.find("limit")
             if lim is None:
                 lim = ET.SubElement(je, "limit")
                 lim.set("effort", "10")
                 lim.set("velocity", "3.14")
             # continuous joints carry no lower/upper, only effort/velocity
-            if je.get("type") != "continuous":
+            if has_range(je.get("type")):
                 if e.lower is not None:
                     lim.set("lower", fmt_joint_num(e.lower))
                 if e.upper is not None:
@@ -934,7 +940,7 @@ def build_urdf(state: RobotCompilerState, sanitize: bool = True,
                 lim.set("effort", fmt_joint_num(e.effort))
             if e.velocity is not None:
                 lim.set("velocity", fmt_joint_num(e.velocity))
-        if e.mimic_joint and je.get("type") not in ("fixed", *MULTI_DOF_URDF_JOINT_TYPES):
+        if e.mimic_joint and can_mimic(je.get("type")):
             mim = je.find("mimic")
             if mim is None:
                 mim = ET.SubElement(je, "mimic")
@@ -946,7 +952,7 @@ def build_urdf(state: RobotCompilerState, sanitize: bool = True,
         # the type edit didn't supply one (the <axis> was backfilled above), so
         # the type change alone never yields an invalid URDF.
         ftype = je.get("type")
-        if ftype in ("revolute", "prismatic") and je.find("limit") is None:
+        if has_range(ftype) and je.find("limit") is None:
             lim = ET.SubElement(je, "limit")
             lim.set("lower", "-3.14159" if ftype == "revolute" else "0")
             lim.set("upper", "3.14159" if ftype == "revolute" else "0.1")
@@ -957,7 +963,7 @@ def build_urdf(state: RobotCompilerState, sanitize: bool = True,
 
     # A scalar mimic cannot follow a joint with several coordinates.
     multi_dof = {je.get("name") for je in root.findall("joint")
-                 if je.get("type") in MULTI_DOF_URDF_JOINT_TYPES}
+                 if is_multi_dof(je.get("type"))}
     for je in root.findall("joint"):
         mim = je.find("mimic")
         if mim is not None:

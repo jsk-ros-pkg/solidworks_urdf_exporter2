@@ -128,8 +128,8 @@ import yaml
 from sw2robot._text_io import open_lf
 
 from .geometry import fmt_joint_num
+from .joint_types import URDF_JOINT_TYPES, has_range
 from .jointref import JointIndex, pair_key, row_id
-from .state import URDF_JOINT_TYPES
 
 
 def _yaml_joint_num(value):
@@ -260,7 +260,7 @@ def write_template(model, path):
         # WITHOUT a SolidWorks limit mate (a promoted concentric slide) has no
         # other home for its limits, so omitting them here silently reset it to
         # the default on the next build.  continuous joints have no endpoints.
-        if j.jtype in ("revolute", "prismatic") \
+        if has_range(j.jtype) \
                 and j.lower is not None and j.upper is not None:
             lines.append(f"    lower: {_yaml_joint_num(j.lower)}")
             lines.append(f"    upper: {_yaml_joint_num(j.upper)}")

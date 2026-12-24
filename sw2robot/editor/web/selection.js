@@ -4,6 +4,7 @@ import {
 import { markHelper } from './bootstrap.js';
 import { viewer } from './dom.js';
 import { makeTriad } from './frames.js';
+import { EDITOR_JOINT_TYPES, isEditorOnly, isMovable, URDF_JOINT_TYPES } from './joint-types.js';
 import {
   attachInlineRename, isMultiDof, multiDofFields, previewJoint, rows,
   wireJointSliderKeys, wireMultiDofFields,
@@ -98,10 +99,12 @@ export function showSelectionVisuals(name) {
 
 // --- in-viewer joint editor: clicking a link surfaces its parent joint so the
 // type and angle can be edited right on the model (no scrolling the sidebar) --
-const JTYPES = ['revolute', 'continuous', 'prismatic', 'planar', 'floating', 'fixed'];
+// the URDF types, the movable ones first
+const JTYPES = [...URDF_JOINT_TYPES.filter(isMovable),
+                ...URDF_JOINT_TYPES.filter(ty => !isMovable(ty))];
 // the type dropdowns also offer "mass-only": a fixed joint whose child link
 // keeps its weight but drops its geometry (value 'mass_only', shown 'mass-only')
-const JTYPES_SEL = [...JTYPES, 'mass_only'];
+const JTYPES_SEL = [...JTYPES, ...EDITOR_JOINT_TYPES.filter(isEditorOnly)];
 // one name per type, shared by the bulk editor and the joint menus: the
 // catalog's type-button names, the English keyword in brackets
 const TYPE_KEYS = {
