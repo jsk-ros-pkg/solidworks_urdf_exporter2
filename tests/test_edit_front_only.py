@@ -14,13 +14,14 @@ STEPS = ("rfile", "Content-Length", "edit_package", "joints.yaml")
 # not edits of joints.yaml: a live query, a fit that returns primitives,
 # undo/redo
 NOT_EDITS = {"_post_collision", "_post_collision_fit", "_post_undo"}
-# edits not moved onto the front yet; this list only gets shorter
-LEFT = {"_post_set_collision", "_post_set_base", "_post_set_root_pose",
-        "_post_set_sw2urdf_mode", "_post_rename", "_post_add_port",
-        "_post_remove_port", "_post_reset_names"}
+# edits not moved onto the front yet; this list only gets shorter.
+# set_sw2urdf_mode refuses an unknown mode before it looks for a package,
+# and the front refuses a request without a package first
+LEFT = {"_post_set_sw2urdf_mode"}
 # modules whose edits are all on the front: their edit functions do not
 # do the front's steps either
-MOVED = ("routes_joints.py", "routes_links.py")
+MOVED = ("routes_joints.py", "routes_links.py", "routes_robot.py",
+         "routes_collision.py")
 
 
 def _handlers():
@@ -56,12 +57,19 @@ def test_the_moved_modules_leave_reading_and_saving_to_the_front():
 
 
 def test_each_moved_handler_is_one_entry_of_its_table():
-    from sw2robot.editor.server import routes_joints, routes_links
+    from sw2robot.editor.server import (
+        routes_collision,
+        routes_joints,
+        routes_links,
+        routes_robot,
+    )
 
     tables = {"routes_joints.py": routes_joints.JOINT_EDITS,
-              "routes_links.py": routes_links.LINK_EDITS}
+              "routes_links.py": routes_links.LINK_EDITS,
+              "routes_robot.py": routes_robot.ROBOT_EDITS,
+              "routes_collision.py": routes_collision.COLLISION_EDITS}
     for fname, name, seg in _handlers():
-        if fname in tables:
+        if fname in tables and name not in LEFT | NOT_EDITS:
             key = name.removeprefix("_post_")
             assert key in tables[fname], name
             assert f'["{key}"]' in seg, name

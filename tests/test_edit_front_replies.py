@@ -60,6 +60,59 @@ GOOD = {
     "set_mirror_limb": {"link": K, "prefix": "m_"},
     "set_color": {"link": K, "color": "#ff0000"},
     "set_inertial": {"link": K, "mass": 0.5},
+    "set_base": {"link": K},
+    "set_root_pose": {"xyz": [0, 0, 0.1], "zdir": [0, 0, 1]},
+    "set_sw2urdf_mode": {"mode": "off"},
+    "rename": {"kind": "link", "old": K, "new": "arm_renamed"},
+    "add_port": {"link": K, "xyz": [0, 0, 0.01], "zdir": [0, 0, 1],
+                 "name": "tip"},
+    "remove_port": {"name": "tip"},
+    "reset_names": {},
+    "set_collision": {"link": K, "entry": {"mode": "none"}},
+}
+# done before each case of an edit (the port remove_port drops, the name
+# reset_names resets); "_bare" in a body of OWN leaves it out
+SETUP = {
+    "remove_port": ("add_port", GOOD["add_port"]),
+    "reset_names": ("rename", {"kind": "joint", "old": J,
+                               "new": "joint_renamed"}),
+}
+# the refusals (and answers) of an edit's own, beside CASES
+OWN = {
+    "set_root_pose": {
+        "absolute": {"absolute": {"rpy": [0, 0, 1.0], "xyz": [0, 0, 0.2]}},
+        "rpy": {"rpy": [0, 0, 1.5707963]},
+    },
+    "set_sw2urdf_mode": {
+        "bad_mode": {"mode": "bogus"},
+        "compat_without_payload": {"mode": "sw2urdf_compat"},
+    },
+    "rename": {
+        "bad_kind": {"kind": "plate", "old": K, "new": "a"},
+        "no_old": {"kind": "link", "new": "a"},
+        "invalid_name": {"kind": "link", "old": K, "new": "1bad"},
+        "taken_name": {"kind": "link", "old": K, "new": K2},
+        "same_name": {"kind": "link", "old": K, "new": K},
+        "reset": {"kind": "link", "old": K, "new": ""},
+        "joint": {"kind": "joint", "old": J, "new": "joint_renamed"},
+    },
+    "add_port": {
+        "bad_xyz": {"link": K, "xyz": [0, "a", 0]},
+        "bad_rpy": {"link": K, "rpy": [0, 0]},
+        "bad_zdir": {"link": K, "zdir": [0, 0, "inf"]},
+        "bad_name": {"link": K, "name": "1tip"},
+        "bad_joint_name": {"link": K, "joint_name": "a b"},
+        "rpy": {"link": K, "rpy": [0, 0, 1.0]},
+    },
+    "remove_port": {"absent": {"name": "nope"}},
+    "reset_names": {"nothing_to_reset": {"_bare": True}},
+    "set_collision": {
+        "bad_entry": {"link": K, "entry": {"mode": "bogus"}},
+        "unchanged": {"link": K, "entry": None},
+        "labelled": {"link": K, "entry": {"mode": "none"},
+                     "label": "my label"},
+    },
+    "set_base": {"no_link": {}},
 }
 CASES = ("good", "no_package", "no_yaml", "unknown", "malformed", "refused")
 
@@ -158,6 +211,7 @@ def _refusing_build(yml):
 
 
 def _run(base, built, tmp_path, mode, handler, case):
+    own = OWN.get(handler, {}).get(case)
     pkg = tmp_path / f"{mode}_{case}"
     shutil.copytree(built[mode], pkg)
     yml = pkg / "levers.joints.yaml"
@@ -168,7 +222,13 @@ def _run(base, built, tmp_path, mode, handler, case):
         _get(base, "/api/open?path="
              + urllib.parse.quote(str(pkg / "urdf" / "levers.urdf")))
     names = _names(pkg)
-    body = _fill(GOOD[handler], names)
+    if handler in SETUP and not (own or {}).get("_bare"):
+        path, setup = SETUP[handler]
+        with contextlib.redirect_stdout(io.StringIO()):
+            _post(base, f"/api/{path}", json.dumps(_fill(setup, names))
+                  .encode())
+    body = _fill(GOOD[handler] if own is None else own, names)
+    body.pop("_bare", None)
     if case == "unknown":
         body = _fill(GOOD[handler], dict.fromkeys(names, "nothing"))
     data = b"{not json" if case == "malformed" else json.dumps(body).encode()
@@ -193,8 +253,9 @@ def _run(base, built, tmp_path, mode, handler, case):
 @pytest.mark.parametrize("mode", ["cad", "urdf"])
 @pytest.mark.parametrize("handler", sorted(GOOD))
 def test_an_edit_answers_as_recorded(base, built, tmp_path, mode, handler):
+    cases = (*CASES, *OWN.get(handler, ()))
     got = {case: _run(base, built, tmp_path, mode, handler, case)
-           for case in CASES}
+           for case in cases}
     key = f"{mode} {handler}"
     golden = json.loads(GOLDEN.read_text("utf-8")) if GOLDEN.exists() else {}
     if RECORD:
@@ -206,5 +267,6 @@ def test_an_edit_answers_as_recorded(base, built, tmp_path, mode, handler):
             f.write("\n")
         return
     assert key in golden, f"{key} was not recorded"
-    for case in CASES:
+    assert set(got) == set(golden[key]), key
+    for case in cases:
         assert got[case] == golden[key][case], (key, case)

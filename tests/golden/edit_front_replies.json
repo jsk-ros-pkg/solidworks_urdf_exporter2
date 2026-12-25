@@ -1,4 +1,163 @@
 {
+ "cad add_port": {
+  "bad_joint_name": {
+   "joints_yaml": {
+    "levers.joints.yaml": "f490241206fd644e"
+   },
+   "reply": {
+    "error": "invalid joint_name 'a b' -- letters / digits / underscore, not starting with a digit"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "bad_name": {
+   "joints_yaml": {
+    "levers.joints.yaml": "f490241206fd644e"
+   },
+   "reply": {
+    "error": "invalid name '1tip' -- letters / digits / underscore, not starting with a digit"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "bad_rpy": {
+   "joints_yaml": {
+    "levers.joints.yaml": "f490241206fd644e"
+   },
+   "reply": {
+    "error": "rpy must be 3 finite numbers"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "bad_xyz": {
+   "joints_yaml": {
+    "levers.joints.yaml": "f490241206fd644e"
+   },
+   "reply": {
+    "error": "xyz must be 3 finite numbers"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "bad_zdir": {
+   "joints_yaml": {
+    "levers.joints.yaml": "f490241206fd644e"
+   },
+   "reply": {
+    "error": "zdir must be 3 finite numbers"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "good": {
+   "joints_yaml": {
+    "levers.joints.yaml": "1f3be89f992542f5"
+   },
+   "reply": {
+    "name": "tip",
+    "ok": true,
+    "parent": "Lever_1",
+    "rpy": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "xyz": [
+     0.0,
+     0.0,
+     0.01
+    ]
+   },
+   "sidecar": {},
+   "status": 200,
+   "undo": 1
+  },
+  "malformed": {
+   "joints_yaml": {
+    "levers.joints.yaml": "f490241206fd644e"
+   },
+   "reply": {
+    "error": "Expecting property name enclosed in double quotes: line 1 column 2 (char 1)"
+   },
+   "sidecar": {},
+   "status": 500,
+   "undo": 0
+  },
+  "no_package": {
+   "joints_yaml": {
+    "levers.joints.yaml": "f490241206fd644e"
+   },
+   "reply": {
+    "error": "no package/link"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "no_yaml": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "joints.yaml not found"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "refused": {
+   "joints_yaml": {
+    "levers.joints.yaml": "f490241206fd644e"
+   },
+   "reply": {
+    "error": "rebuild failed, joints.yaml not changed: the build refuses this joints.yaml"
+   },
+   "sidecar": {},
+   "status": 500,
+   "undo": 0
+  },
+  "rpy": {
+   "joints_yaml": {
+    "levers.joints.yaml": "c504faad9ec249ed"
+   },
+   "reply": {
+    "name": "",
+    "ok": true,
+    "parent": "Lever_1",
+    "rpy": [
+     0.0,
+     0.0,
+     1.0
+    ],
+    "xyz": [
+     0.0,
+     0.0,
+     0.0
+    ]
+   },
+   "sidecar": {},
+   "status": 200,
+   "undo": 1
+  },
+  "unknown": {
+   "joints_yaml": {
+    "levers.joints.yaml": "f490241206fd644e"
+   },
+   "reply": {
+    "error": "the edit would leave joints.yaml broken, so it was not saved: the settings that refer to what the edit changed cannot follow it: ports: parent 'nothing': names no link of the model -- fix the port's parent in the joint config",
+    "problems": [
+     "the settings that refer to what the edit changed cannot follow it: ports: parent 'nothing': names no link of the model -- fix the port's parent in the joint config"
+    ]
+   },
+   "sidecar": {},
+   "status": 409,
+   "undo": 0
+  }
+ },
  "cad redetect_couplings": {
   "good": {
    "joints_yaml": {
@@ -71,6 +230,318 @@
    "sidecar": {},
    "status": 200,
    "undo": 0
+  }
+ },
+ "cad remove_port": {
+  "absent": {
+   "joints_yaml": {
+    "levers.joints.yaml": "1f3be89f992542f5"
+   },
+   "reply": {
+    "error": "no port 'nope'"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 1
+  },
+  "good": {
+   "joints_yaml": {
+    "levers.joints.yaml": "f490241206fd644e"
+   },
+   "reply": {
+    "name": "tip",
+    "ok": true
+   },
+   "sidecar": {},
+   "status": 200,
+   "undo": 2
+  },
+  "malformed": {
+   "joints_yaml": {
+    "levers.joints.yaml": "1f3be89f992542f5"
+   },
+   "reply": {
+    "error": "Expecting property name enclosed in double quotes: line 1 column 2 (char 1)"
+   },
+   "sidecar": {},
+   "status": 500,
+   "undo": 1
+  },
+  "no_package": {
+   "joints_yaml": {
+    "levers.joints.yaml": "1f3be89f992542f5"
+   },
+   "reply": {
+    "error": "no package/name"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 1
+  },
+  "no_yaml": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "joints.yaml not found"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "refused": {
+   "joints_yaml": {
+    "levers.joints.yaml": "1f3be89f992542f5"
+   },
+   "reply": {
+    "error": "rebuild failed, joints.yaml not changed: the build refuses this joints.yaml"
+   },
+   "sidecar": {},
+   "status": 500,
+   "undo": 1
+  },
+  "unknown": {
+   "joints_yaml": {
+    "levers.joints.yaml": "f490241206fd644e"
+   },
+   "reply": {
+    "name": "tip",
+    "ok": true
+   },
+   "sidecar": {},
+   "status": 200,
+   "undo": 2
+  }
+ },
+ "cad rename": {
+  "bad_kind": {
+   "joints_yaml": {
+    "levers.joints.yaml": "f490241206fd644e"
+   },
+   "reply": {
+    "error": "kind ('link'|'joint') and old required"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "good": {
+   "joints_yaml": {
+    "levers.joints.yaml": "180f0ae5bdd6b2c4"
+   },
+   "reply": {
+    "kind": "link",
+    "new": "arm_renamed",
+    "ok": true,
+    "old": "Lever_1"
+   },
+   "sidecar": {},
+   "status": 200,
+   "undo": 1
+  },
+  "invalid_name": {
+   "joints_yaml": {
+    "levers.joints.yaml": "f490241206fd644e"
+   },
+   "reply": {
+    "error": "invalid name '1bad' -- letters / digits / underscore, not starting with a digit"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "joint": {
+   "joints_yaml": {
+    "levers.joints.yaml": "427da2b048537745"
+   },
+   "reply": {
+    "kind": "joint",
+    "new": "joint_renamed",
+    "ok": true,
+    "old": "Plate_1__Lever_1"
+   },
+   "sidecar": {},
+   "status": 200,
+   "undo": 1
+  },
+  "malformed": {
+   "joints_yaml": {
+    "levers.joints.yaml": "f490241206fd644e"
+   },
+   "reply": {
+    "error": "Expecting property name enclosed in double quotes: line 1 column 2 (char 1)"
+   },
+   "sidecar": {},
+   "status": 500,
+   "undo": 0
+  },
+  "no_old": {
+   "joints_yaml": {
+    "levers.joints.yaml": "f490241206fd644e"
+   },
+   "reply": {
+    "error": "kind ('link'|'joint') and old required"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "no_package": {
+   "joints_yaml": {
+    "levers.joints.yaml": "f490241206fd644e"
+   },
+   "reply": {
+    "error": "no package open"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "no_yaml": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "joints.yaml not found -- re-extract once"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "refused": {
+   "joints_yaml": {
+    "levers.joints.yaml": "f490241206fd644e"
+   },
+   "reply": {
+    "error": "rebuild failed, joints.yaml not changed: the build refuses this joints.yaml"
+   },
+   "sidecar": {},
+   "status": 500,
+   "undo": 0
+  },
+  "reset": {
+   "joints_yaml": {
+    "levers.joints.yaml": "f490241206fd644e"
+   },
+   "reply": {
+    "kind": "link",
+    "new": "",
+    "ok": true,
+    "old": "Lever_1"
+   },
+   "sidecar": {},
+   "status": 200,
+   "undo": 0
+  },
+  "same_name": {
+   "joints_yaml": {
+    "levers.joints.yaml": "f490241206fd644e"
+   },
+   "reply": {
+    "kind": "link",
+    "new": "Lever_1",
+    "ok": true,
+    "old": "Lever_1"
+   },
+   "sidecar": {},
+   "status": 200,
+   "undo": 0
+  },
+  "taken_name": {
+   "joints_yaml": {
+    "levers.joints.yaml": "f490241206fd644e"
+   },
+   "reply": {
+    "error": "'Lever_2' already names another link"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "unknown": {
+   "joints_yaml": {
+    "levers.joints.yaml": "f490241206fd644e"
+   },
+   "reply": {
+    "error": "no link 'nothing'"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  }
+ },
+ "cad reset_names": {
+  "good": {
+   "joints_yaml": {
+    "levers.joints.yaml": "f490241206fd644e"
+   },
+   "reply": {
+    "ok": true
+   },
+   "sidecar": {},
+   "status": 200,
+   "undo": 2
+  },
+  "malformed": {
+   "joints_yaml": {
+    "levers.joints.yaml": "f490241206fd644e"
+   },
+   "reply": {
+    "ok": true
+   },
+   "sidecar": {},
+   "status": 200,
+   "undo": 2
+  },
+  "no_package": {
+   "joints_yaml": {
+    "levers.joints.yaml": "427da2b048537745"
+   },
+   "reply": {
+    "error": "no package open"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 1
+  },
+  "no_yaml": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "joints.yaml not found"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "nothing_to_reset": {
+   "joints_yaml": {
+    "levers.joints.yaml": "f490241206fd644e"
+   },
+   "reply": {
+    "ok": true,
+    "reset": 0
+   },
+   "sidecar": {},
+   "status": 200,
+   "undo": 0
+  },
+  "refused": {
+   "joints_yaml": {
+    "levers.joints.yaml": "427da2b048537745"
+   },
+   "reply": {
+    "error": "rebuild failed, joints.yaml not changed: the build refuses this joints.yaml"
+   },
+   "sidecar": {},
+   "status": 500,
+   "undo": 1
+  },
+  "unknown": {
+   "joints_yaml": {
+    "levers.joints.yaml": "f490241206fd644e"
+   },
+   "reply": {
+    "ok": true
+   },
+   "sidecar": {},
+   "status": 200,
+   "undo": 2
   }
  },
  "cad set_axis": {
@@ -148,6 +619,205 @@
    },
    "sidecar": {},
    "status": 200,
+   "undo": 0
+  }
+ },
+ "cad set_base": {
+  "good": {
+   "joints_yaml": {
+    "levers.joints.yaml": "1181e452471dacd5"
+   },
+   "reply": {
+    "base": "Lever_1",
+    "flipped": 1,
+    "frame_settings_moved": [],
+    "mirror_planes_renamed": [],
+    "ranges_reversed": [
+     "Plate_1__Lever_1"
+    ],
+    "variant_root_settings_dropped": []
+   },
+   "sidecar": {},
+   "status": 200,
+   "undo": 1
+  },
+  "malformed": {
+   "joints_yaml": {
+    "levers.joints.yaml": "f490241206fd644e"
+   },
+   "reply": {
+    "error": "Expecting property name enclosed in double quotes: line 1 column 2 (char 1)"
+   },
+   "sidecar": {},
+   "status": 500,
+   "undo": 0
+  },
+  "no_link": {
+   "joints_yaml": {
+    "levers.joints.yaml": "f490241206fd644e"
+   },
+   "reply": {
+    "error": "no package/link"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "no_package": {
+   "joints_yaml": {
+    "levers.joints.yaml": "f490241206fd644e"
+   },
+   "reply": {
+    "error": "no package/link"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "no_yaml": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "joints.yaml not found"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "refused": {
+   "joints_yaml": {
+    "levers.joints.yaml": "f490241206fd644e"
+   },
+   "reply": {
+    "error": "rebuild failed, joints.yaml not changed: the build refuses this joints.yaml"
+   },
+   "sidecar": {},
+   "status": 500,
+   "undo": 0
+  },
+  "unknown": {
+   "joints_yaml": {
+    "levers.joints.yaml": "f490241206fd644e"
+   },
+   "reply": {
+    "error": "'nothing' is not a part of the assembly (a generated link, a port or a frame), so it cannot be the root"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  }
+ },
+ "cad set_collision": {
+  "bad_entry": {
+   "joints_yaml": {
+    "levers.joints.yaml": "f490241206fd644e"
+   },
+   "reply": {
+    "error": "collision.Lever_1.mode must be one of ['mesh', 'hull', 'coacd', 'file', 'none'], got 'bogus'"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "good": {
+   "joints_yaml": {
+    "levers.joints.yaml": "49478e272fcc7b35"
+   },
+   "reply": {
+    "changed": true,
+    "entry": {
+     "mode": "none"
+    },
+    "key": "Lever_1",
+    "link": "Lever_1"
+   },
+   "sidecar": {},
+   "status": 200,
+   "undo": 1
+  },
+  "labelled": {
+   "joints_yaml": {
+    "levers.joints.yaml": "49478e272fcc7b35"
+   },
+   "reply": {
+    "changed": true,
+    "entry": {
+     "mode": "none"
+    },
+    "key": "Lever_1",
+    "link": "Lever_1"
+   },
+   "sidecar": {},
+   "status": 200,
+   "undo": 1
+  },
+  "malformed": {
+   "joints_yaml": {
+    "levers.joints.yaml": "f490241206fd644e"
+   },
+   "reply": {
+    "error": "Expecting property name enclosed in double quotes: line 1 column 2 (char 1)"
+   },
+   "sidecar": {},
+   "status": 500,
+   "undo": 0
+  },
+  "no_package": {
+   "joints_yaml": {
+    "levers.joints.yaml": "f490241206fd644e"
+   },
+   "reply": {
+    "error": "no package/link"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "no_yaml": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "joints.yaml not found"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "refused": {
+   "joints_yaml": {
+    "levers.joints.yaml": "f490241206fd644e"
+   },
+   "reply": {
+    "error": "rebuild failed, collision of Lever_1 not changed: the build refuses this joints.yaml"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "unchanged": {
+   "joints_yaml": {
+    "levers.joints.yaml": "f490241206fd644e"
+   },
+   "reply": {
+    "changed": false,
+    "entry": {},
+    "key": "Lever_1",
+    "link": "Lever_1"
+   },
+   "sidecar": {},
+   "status": 200,
+   "undo": 0
+  },
+  "unknown": {
+   "joints_yaml": {
+    "levers.joints.yaml": "f490241206fd644e"
+   },
+   "reply": {
+    "error": "the edit would leave joints.yaml broken, so it was not saved: the settings that refer to what the edit changed cannot follow it: collision: 'nothing' names no link and no part of the assembly -- fix or remove the entry",
+    "problems": [
+     "the settings that refer to what the edit changed cannot follow it: collision: 'nothing' names no link and no part of the assembly -- fix or remove the entry"
+    ]
+   },
+   "sidecar": {},
+   "status": 409,
    "undo": 0
   }
  },
@@ -1175,6 +1845,237 @@
    "undo": 0
   }
  },
+ "cad set_root_pose": {
+  "absolute": {
+   "joints_yaml": {
+    "levers.joints.yaml": "7a99478949f809e9"
+   },
+   "reply": {
+    "mirror_planes_renamed": [],
+    "rpy": [
+     0.0,
+     0.0,
+     1.0
+    ],
+    "xyz": [
+     0.0,
+     0.0,
+     0.2
+    ]
+   },
+   "sidecar": {},
+   "status": 200,
+   "undo": 1
+  },
+  "good": {
+   "joints_yaml": {
+    "levers.joints.yaml": "308efe79ab3347b8"
+   },
+   "reply": {
+    "mirror_planes_renamed": [],
+    "rpy": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "xyz": [
+     0.0,
+     0.0,
+     0.1
+    ]
+   },
+   "sidecar": {},
+   "status": 200,
+   "undo": 1
+  },
+  "malformed": {
+   "joints_yaml": {
+    "levers.joints.yaml": "f490241206fd644e"
+   },
+   "reply": {
+    "error": "Expecting property name enclosed in double quotes: line 1 column 2 (char 1)"
+   },
+   "sidecar": {},
+   "status": 500,
+   "undo": 0
+  },
+  "no_package": {
+   "joints_yaml": {
+    "levers.joints.yaml": "f490241206fd644e"
+   },
+   "reply": {
+    "error": "no package open"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "no_yaml": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "joints.yaml not found"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "refused": {
+   "joints_yaml": {
+    "levers.joints.yaml": "f490241206fd644e"
+   },
+   "reply": {
+    "error": "rebuild failed, joints.yaml not changed: the build refuses this joints.yaml"
+   },
+   "sidecar": {},
+   "status": 500,
+   "undo": 0
+  },
+  "rpy": {
+   "joints_yaml": {
+    "levers.joints.yaml": "2a8270a012beb587"
+   },
+   "reply": {
+    "mirror_planes_renamed": [],
+    "rpy": [
+     0.0,
+     0.0,
+     1.5707963
+    ],
+    "xyz": [
+     0.0,
+     0.0,
+     0.0
+    ]
+   },
+   "sidecar": {},
+   "status": 200,
+   "undo": 1
+  },
+  "unknown": {
+   "joints_yaml": {
+    "levers.joints.yaml": "308efe79ab3347b8"
+   },
+   "reply": {
+    "mirror_planes_renamed": [],
+    "rpy": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "xyz": [
+     0.0,
+     0.0,
+     0.1
+    ]
+   },
+   "sidecar": {},
+   "status": 200,
+   "undo": 1
+  }
+ },
+ "cad set_sw2urdf_mode": {
+  "bad_mode": {
+   "joints_yaml": {
+    "levers.joints.yaml": "f490241206fd644e"
+   },
+   "reply": {
+    "error": "unknown mode 'bogus'; use one of auto, off, require, sw2urdf_compat"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "compat_without_payload": {
+   "joints_yaml": {
+    "levers.joints.yaml": "f490241206fd644e"
+   },
+   "reply": {
+    "error": "this package carries no embedded SW2URDF payload to migrate",
+    "sw2urdf": {
+     "marker": null,
+     "mode": "auto",
+     "payload": false
+    }
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "good": {
+   "joints_yaml": {
+    "levers.joints.yaml": "edafca15351b98b5"
+   },
+   "reply": {
+    "mirror_planes_renamed": [],
+    "sw2urdf": {
+     "marker": null,
+     "mode": "off",
+     "payload": false
+    }
+   },
+   "sidecar": {},
+   "status": 200,
+   "undo": 1
+  },
+  "malformed": {
+   "joints_yaml": {
+    "levers.joints.yaml": "f490241206fd644e"
+   },
+   "reply": {
+    "error": "Expecting property name enclosed in double quotes: line 1 column 2 (char 1)"
+   },
+   "sidecar": {},
+   "status": 500,
+   "undo": 0
+  },
+  "no_package": {
+   "joints_yaml": {
+    "levers.joints.yaml": "f490241206fd644e"
+   },
+   "reply": {
+    "error": "no package open"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "no_yaml": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "joints.yaml not found"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "refused": {
+   "joints_yaml": {
+    "levers.joints.yaml": "f490241206fd644e"
+   },
+   "reply": {
+    "error": "rebuild failed, joints.yaml not changed: the build refuses this joints.yaml"
+   },
+   "sidecar": {},
+   "status": 500,
+   "undo": 0
+  },
+  "unknown": {
+   "joints_yaml": {
+    "levers.joints.yaml": "edafca15351b98b5"
+   },
+   "reply": {
+    "mirror_planes_renamed": [],
+    "sw2urdf": {
+     "marker": null,
+     "mode": "off",
+     "payload": false
+    }
+   },
+   "sidecar": {},
+   "status": 200,
+   "undo": 1
+  }
+ },
  "cad set_types": {
   "good": {
    "joints_yaml": {
@@ -1279,6 +2180,116 @@
    "undo": 0
   }
  },
+ "urdf add_port": {
+  "bad_joint_name": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "joints.yaml not found"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "bad_name": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "joints.yaml not found"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "bad_rpy": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "joints.yaml not found"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "bad_xyz": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "joints.yaml not found"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "bad_zdir": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "joints.yaml not found"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "good": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "joints.yaml not found"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "malformed": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "Expecting property name enclosed in double quotes: line 1 column 2 (char 1)"
+   },
+   "sidecar": {},
+   "status": 500,
+   "undo": 0
+  },
+  "no_package": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "no package/link"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "no_yaml": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "joints.yaml not found"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "refused": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "joints.yaml not found"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "rpy": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "joints.yaml not found"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "unknown": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "joints.yaml not found"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  }
+ },
  "urdf redetect_couplings": {
   "good": {
    "joints_yaml": {},
@@ -1333,6 +2344,277 @@
    "sidecar": {},
    "status": 400,
    "undo": 0
+  }
+ },
+ "urdf remove_port": {
+  "absent": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "joints.yaml not found"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "good": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "joints.yaml not found"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "malformed": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "Expecting property name enclosed in double quotes: line 1 column 2 (char 1)"
+   },
+   "sidecar": {},
+   "status": 500,
+   "undo": 0
+  },
+  "no_package": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "no package/name"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "no_yaml": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "joints.yaml not found"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "refused": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "joints.yaml not found"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "unknown": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "joints.yaml not found"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  }
+ },
+ "urdf rename": {
+  "bad_kind": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "kind ('link'|'joint') and old required"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "good": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "link rename is not yet supported in URDF-input mode"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "invalid_name": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "invalid name '1bad' -- letters / digits / underscore, not starting with a digit"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "joint": {
+   "joints_yaml": {},
+   "reply": {
+    "kind": "joint",
+    "new": "joint_renamed",
+    "old": "Plate_1__Lever_1"
+   },
+   "sidecar": {
+    "levers.sw2robot.json": "f7cf546712e40dcb"
+   },
+   "status": 200,
+   "undo": 1
+  },
+  "malformed": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "Expecting property name enclosed in double quotes: line 1 column 2 (char 1)"
+   },
+   "sidecar": {},
+   "status": 500,
+   "undo": 0
+  },
+  "no_old": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "kind ('link'|'joint') and old required"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "no_package": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "no package open"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "no_yaml": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "link rename is not yet supported in URDF-input mode"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "refused": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "link rename is not yet supported in URDF-input mode"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "reset": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "link rename is not yet supported in URDF-input mode"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "same_name": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "link rename is not yet supported in URDF-input mode"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "taken_name": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "link rename is not yet supported in URDF-input mode"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "unknown": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "link rename is not yet supported in URDF-input mode"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  }
+ },
+ "urdf reset_names": {
+  "good": {
+   "joints_yaml": {},
+   "reply": {
+    "ok": true,
+    "reset": 1
+   },
+   "sidecar": {
+    "levers.sw2robot.json": "90f486d4616a63f5"
+   },
+   "status": 200,
+   "undo": 2
+  },
+  "malformed": {
+   "joints_yaml": {},
+   "reply": {
+    "ok": true,
+    "reset": 1
+   },
+   "sidecar": {
+    "levers.sw2robot.json": "90f486d4616a63f5"
+   },
+   "status": 200,
+   "undo": 2
+  },
+  "no_package": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "no package open"
+   },
+   "sidecar": {
+    "levers.sw2robot.json": "f7cf546712e40dcb"
+   },
+   "status": 400,
+   "undo": 1
+  },
+  "no_yaml": {
+   "joints_yaml": {},
+   "reply": {
+    "ok": true,
+    "reset": 1
+   },
+   "sidecar": {
+    "levers.sw2robot.json": "90f486d4616a63f5"
+   },
+   "status": 200,
+   "undo": 2
+  },
+  "nothing_to_reset": {
+   "joints_yaml": {},
+   "reply": {
+    "ok": true,
+    "reset": 0
+   },
+   "sidecar": {},
+   "status": 200,
+   "undo": 0
+  },
+  "refused": {
+   "joints_yaml": {},
+   "reply": {
+    "ok": true,
+    "reset": 1
+   },
+   "sidecar": {
+    "levers.sw2robot.json": "90f486d4616a63f5"
+   },
+   "status": 200,
+   "undo": 2
+  },
+  "unknown": {
+   "joints_yaml": {},
+   "reply": {
+    "ok": true,
+    "reset": 1
+   },
+   "sidecar": {
+    "levers.sw2robot.json": "90f486d4616a63f5"
+   },
+   "status": 200,
+   "undo": 2
   }
  },
  "urdf set_axis": {
@@ -1406,6 +2688,154 @@
    },
    "sidecar": {},
    "status": 200,
+   "undo": 0
+  }
+ },
+ "urdf set_base": {
+  "good": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "joints.yaml not found"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "malformed": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "Expecting property name enclosed in double quotes: line 1 column 2 (char 1)"
+   },
+   "sidecar": {},
+   "status": 500,
+   "undo": 0
+  },
+  "no_link": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "no package/link"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "no_package": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "no package/link"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "no_yaml": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "joints.yaml not found"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "refused": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "joints.yaml not found"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "unknown": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "joints.yaml not found"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  }
+ },
+ "urdf set_collision": {
+  "bad_entry": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "collision geometry is set in a CAD package's joints.yaml"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "good": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "collision geometry is set in a CAD package's joints.yaml"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "labelled": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "collision geometry is set in a CAD package's joints.yaml"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "malformed": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "Expecting property name enclosed in double quotes: line 1 column 2 (char 1)"
+   },
+   "sidecar": {},
+   "status": 500,
+   "undo": 0
+  },
+  "no_package": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "no package/link"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "no_yaml": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "collision geometry is set in a CAD package's joints.yaml"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "refused": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "collision geometry is set in a CAD package's joints.yaml"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "unchanged": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "collision geometry is set in a CAD package's joints.yaml"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "unknown": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "collision geometry is set in a CAD package's joints.yaml"
+   },
+   "sidecar": {},
+   "status": 400,
    "undo": 0
   }
  },
@@ -2268,6 +3698,159 @@
    },
    "sidecar": {},
    "status": 200,
+   "undo": 0
+  }
+ },
+ "urdf set_root_pose": {
+  "absolute": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "joints.yaml not found"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "good": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "joints.yaml not found"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "malformed": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "Expecting property name enclosed in double quotes: line 1 column 2 (char 1)"
+   },
+   "sidecar": {},
+   "status": 500,
+   "undo": 0
+  },
+  "no_package": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "no package open"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "no_yaml": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "joints.yaml not found"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "refused": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "joints.yaml not found"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "rpy": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "joints.yaml not found"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "unknown": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "joints.yaml not found"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  }
+ },
+ "urdf set_sw2urdf_mode": {
+  "bad_mode": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "unknown mode 'bogus'; use one of auto, off, require, sw2urdf_compat"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "compat_without_payload": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "this package carries no embedded SW2URDF payload to migrate",
+    "sw2urdf": {
+     "marker": null,
+     "mode": "auto",
+     "payload": false
+    }
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "good": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "joints.yaml not found"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "malformed": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "Expecting property name enclosed in double quotes: line 1 column 2 (char 1)"
+   },
+   "sidecar": {},
+   "status": 500,
+   "undo": 0
+  },
+  "no_package": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "no package open"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "no_yaml": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "joints.yaml not found"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "refused": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "joints.yaml not found"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "unknown": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "joints.yaml not found"
+   },
+   "sidecar": {},
+   "status": 400,
    "undo": 0
   }
  },
