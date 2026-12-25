@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import numpy as np
 
+from .. import read_failures
 from .. import report as _report
 from ..inertia import solidworks_solid_volume
 from ..mass_model import combine, in_frame, record_inertial, scale_mass
@@ -15,7 +16,7 @@ from ..mate_relation import (
     RIGID,
     mate_relation,
 )
-from ..swcom import as_iface, safe_prop
+from ..swcom import as_iface, raise_if_dead, safe_prop
 
 
 def _sw_mass_props(mp):
@@ -39,8 +40,11 @@ def _sw_mass_props(mp):
     # attribute is simply absent and this is a no-op.
     try:
         mp.UseSystemUnits = True
-    except Exception:
-        pass
+    except Exception as e:
+        # absent on the classic IMassProperty, which is SI already: an
+        # ordinary answer.  Which exception that is has not been checked on
+        # a real SolidWorks, so only a dead one stops here.
+        raise_if_dead(e, "reading mass properties")
 
     def _arr(names, n):
         # SolidWorks' typelib spells these "Principle*" (sic); some builds
@@ -54,7 +58,10 @@ def _sw_mass_props(mp):
                     try:
                         v = getattr(mp, name)(*args)
                         break
-                    except Exception:
+                    except Exception as e:
+                        # this build spells or marshals it otherwise: try
+                        # the next form (a dead SolidWorks stops the run)
+                        raise_if_dead(e, "reading mass properties")
                         v = None
             try:
                 vals = [float(x) for x in v]
@@ -68,7 +75,9 @@ def _sw_mass_props(mp):
         for name in ("PrincipalAxesOfInertia", "PrincipleAxesOfInertia"):
             try:
                 vals = [float(x) for x in getattr(mp, name)(k)]
-            except Exception:
+            except Exception as e:
+                # the other spelling, or no per-axis getter on this build
+                raise_if_dead(e, "reading mass properties")
                 continue
             if len(vals) == 3:
                 return vals
@@ -157,14 +166,16 @@ def _part_appearance(md):
         ext = as_iface(md, "IModelDoc2").Extension
         ext = as_iface(ext, "IModelDocExtension")
         mats = ext.GetRenderMaterials2(1, None)        # swThisDisplayState
-    except Exception:
+    except Exception as e:
+        read_failures.record(read_failures.APPEARANCE, _doc_path(md), e)
         return None
     if not mats:
         return None
     for mat in mats:
         try:
             name = getattr(mat, "FileName", None)
-        except Exception:
+        except Exception as e:
+            read_failures.record(read_failures.APPEARANCE, _doc_path(md), e)
             name = None
         if not name:
             continue
@@ -194,16 +205,21 @@ def _part_material(md):
         if isinstance(res, (tuple, list)):
             res = next((x for x in res if x), None)
         material = str(res) if res else None
-    except Exception:
-        pass
+    except Exception as e:
+        read_failures.record(read_failures.MATERIAL, _doc_path(md), e)
     try:
         mp = _mass_property(md)
         d = getattr(mp, "Density", None)
         if d and d > 1.0:               # kg/m^3
             density = float(d)
-    except Exception:
-        pass
+    except Exception as e:
+        read_failures.record(read_failures.MATERIAL, _doc_path(md), e)
     return material, density
+
+
+def _doc_path(md):
+    """The file of the document ``md``, to name it in a failed read."""
+    return safe_prop(md, "GetPathName")
 
 
 def _mass_property(md):
@@ -239,7 +255,8 @@ def _sw_props_of(md):
             sw = (sw or {})
             sw["overridden"] = True
         return sw
-    except Exception:
+    except Exception as e:
+        read_failures.record(read_failures.MASS, _doc_path(md), e)
         return None
 
 

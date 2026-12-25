@@ -8,6 +8,7 @@ import os
 
 import numpy as np
 
+from .. import read_failures
 from ..geometry import transform_to_matrix
 from ..instance_tree import instanced_file, split_subgraph_key, subgraph_key
 from ..state import (
@@ -49,8 +50,8 @@ def _sw2urdf_attribute_string(attribute, parameter_name):
         return None
     try:
         return str(value)
-    except Exception:
-        return None
+    except (TypeError, ValueError):
+        return None             # a value with no text form: no string
 
 
 def _sw2urdf_attribute_payload_xml(attribute):
@@ -185,6 +186,8 @@ def resolve_sw2urdf_pids(doc, payload_xml):
             obj = extension.GetObjectByPersistReference3(
                 VARIANT(pythoncom.VT_ARRAY | pythoncom.VT_UI1, raw), err)
         except Exception as exc:
+            # counted, and told once after the loop with the first failure
+            raise_if_dead(exc, "resolving SW2URDF component IDs")
             obj = None
             failure = failure or exc
         current = safe_prop(obj, "Name2") if obj is not None else None
@@ -516,13 +519,24 @@ def capture_deep_worlds(doc, solving_out=None):
             mode = _component_solving(ct)
             if mode is not None:
                 solving_out[name] = mode
-        if not safe_prop(ct, "Visible"):
+        if safe_call(ct, "GetSuppression") == 0:
+            continue            # not in the robot, and holds no transform
+        visible = safe_prop(ct, "Visible")
+        if not visible:
             hidden.append(name)
-        td = safe_prop(ct, "Transform2")
-        try:
-            world = transform_to_matrix(td.ArrayData)
-        except Exception:
-            continue
+            # a hidden component is left out of the build (but for an anchor,
+            # which keeps its frame when it has one): no transform is no loss
+            td = safe_prop(ct, "Transform2")
+            try:
+                world = transform_to_matrix(td.ArrayData)
+            except Exception as e:
+                raise_if_dead(e, "reading a hidden component's placement",
+                              name)
+                continue
+        else:
+            world = read_failures.component_world(ct, name)
+            if world is None:   # recorded
+                continue
         out[name] = [float(x) for x in world.flatten()]
     if hidden:
         print(f"      {len(hidden)} HIDDEN components recorded")

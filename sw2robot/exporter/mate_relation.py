@@ -697,7 +697,8 @@ def _concentric_axis_of(rec):
     """
     try:
         recs = _dedup_geo(rec.get("mates") or [])
-    except Exception:
+    except Exception as e:
+        _report.note("cad", f"mates could not be read ({e!r}); its concentric axis is not used")
         return None
     locked = None
     for m in recs:
@@ -860,7 +861,8 @@ class MateRelation:
             return None
         try:
             return _classify_geometry(self.geometry)[1]
-        except Exception:
+        except Exception as e:
+            _report.note("cad", f"mates could not be read ({e!r}); no free axis is read from them")
             return None
 
     @property
@@ -1047,6 +1049,7 @@ def mate_relation(rec):
     if mates:
         try:
             geometry = _geometry(mates)
-        except Exception:
+        except Exception as e:
+            _report.note("cad", f"mates could not be read ({e!r}); their geometry is not used")
             geometry = None
     return MateRelation(rec=rec, geometry=geometry)

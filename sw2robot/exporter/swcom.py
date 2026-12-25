@@ -35,6 +35,8 @@ import shutil
 import sys
 import tempfile
 
+from . import read_failures
+
 # pywin32 is Windows-only and only needed for the SolidWorks `extract` phase.
 # Guard the imports so the SW-free `build` path (model/urdf_writer/editor.core)
 # imports on any OS / a PC without pywin32 -- the COM calls below only run when
@@ -177,8 +179,8 @@ def sldworks_pids():
         out = subprocess.run(
             ["tasklist", "/FI", "IMAGENAME eq SLDWORKS.exe", "/FO", "CSV",
              "/NH"], capture_output=True, text=True, timeout=10).stdout
-    except Exception:
-        return None
+    except (OSError, subprocess.SubprocessError):
+        return None             # no tasklist here, or it hung: unknown
     pids = set()
     for line in out.splitlines():
         parts = [p.strip().strip('"') for p in line.split('","')]
@@ -403,8 +405,8 @@ def _registered_typelib_versions(libid):
                     out.append((int(maj, 16), int(minr or "0", 16)))
                 except ValueError:
                     pass
-    except Exception:
-        pass
+    except (ImportError, OSError):
+        pass                    # no registry, or the type library is not registered
     out.sort(reverse=True)
     return out
 
@@ -431,8 +433,8 @@ def _prepare_gencache():
             try:        # repoint the package too, whatever the import order was
                 import win32com.gen_py as _gp
                 _gp.__path__ = [gen]
-            except Exception:
-                pass
+            except ImportError:
+                pass            # no gen_py package yet: gencache makes it there
         gencache.is_readonly = False
         gencache.GetGeneratePath()      # creates the package + __init__ if absent
     except Exception as e:
@@ -797,10 +799,13 @@ def resolve_lightweight_components(doc, deep=True):
                 try:
                     ct.SetSuppression2(2)                  # fully resolved
                     n += 1
-                except Exception:
-                    pass
-    except Exception:
-        pass
+                except Exception as e:
+                    read_failures.record(read_failures.RESOLVE,
+                                         safe_prop(ct, "Name2"), e)
+    except Exception as e:
+        read_failures.record(read_failures.RESOLVE,
+                             safe_prop(doc, "GetPathName"), e,
+                             "its components could not be walked")
     return n
 
 
@@ -827,10 +832,13 @@ def resolve_suppressed_components(doc, deep=True):
                     if safe_call(ct, "GetSuppression") != 0:
                         n += 1
                         names.append(nm)
-                except Exception:
-                    pass
-    except Exception:
-        pass
+                except Exception as e:
+                    # most often its file cannot be found: it stays out
+                    read_failures.record(read_failures.RESOLVE, nm, e)
+    except Exception as e:
+        read_failures.record(read_failures.RESOLVE,
+                             safe_prop(doc, "GetPathName"), e,
+                             "its components could not be walked")
     return n, names
 
 
@@ -864,8 +872,8 @@ class SolidWorks:
         if attach:
             try:
                 pythoncom.CoInitialize()
-            except Exception:
-                pass
+            except pythoncom.com_error:
+                pass    # this thread's apartment is set up already
             _require_typelibs()
             try:
                 self.app = win32com.client.GetActiveObject(
@@ -894,8 +902,8 @@ class SolidWorks:
         # calling it again is harmless (returns S_FALSE).
         try:
             pythoncom.CoInitialize()
-        except Exception:
-            pass
+        except pythoncom.com_error:
+            pass    # this thread's apartment is set up already
         _require_typelibs()  # load typelibs first so Dispatch returns typed
         before = sldworks_pids()
         try:
@@ -962,8 +970,8 @@ class SolidWorks:
         runner's SolidWorks."""
         try:
             pythoncom.CoInitialize()
-        except Exception:
-            pass
+        except pythoncom.com_error:
+            pass    # this thread's apartment is set up already
         _require_typelibs()
         app = rot_solidworks(pid)
         if app is None:
@@ -1143,8 +1151,10 @@ class SolidWorks:
             try:
                 # WarnUser=True opens a modal confirmation that blocks unattended runs.
                 asm.ResolveAllLightWeightComponents(False)
-            except Exception:
-                pass
+            except Exception as e:
+                # often a no-op here anyway: the per-component resolve below
+                # does the work and reports what it could not resolve
+                raise_if_dead(e, "resolving lightweight components", path)
             # Components SAVED lightweight survive both the 0x80 open flag
             # and the bulk resolve above -- resolve them one by one (see
             # resolve_lightweight_components).
@@ -1216,8 +1226,8 @@ class SolidWorks:
         for p in paths:
             try:
                 d = os.path.dirname(os.path.abspath(str(p)))
-            except Exception:
-                continue
+            except (TypeError, ValueError):
+                continue        # not a path (an embedded NUL, no text form)
             key = os.path.normcase(d)
             if d and key not in seen and os.path.isdir(d):
                 seen.add(key)
@@ -1289,8 +1299,8 @@ class SolidWorks:
                         p = os.path.join(parent, d)
                         if os.path.isdir(p) and p != src_dir:
                             cand.append(p)
-                except Exception:
-                    pass
+                except OSError:
+                    pass        # an unreadable parent adds no siblings
                 # the real folders of every referenced part, wherever they
                 # live -- this is what lets a DISTANT shared library resolve
                 # (parent-subfolder scan above only reaches parts near the

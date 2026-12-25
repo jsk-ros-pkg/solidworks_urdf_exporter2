@@ -29,7 +29,7 @@ from pathlib import Path
 from sw2robot._cached_file import replace_bytes, replace_file
 from sw2robot._text_io import open_lf
 
-from . import jointcfg
+from . import jointcfg, read_failures
 from .instance_tree import split_subgraph_key
 from .link_table import write_link_table
 from .mesh import (
@@ -109,8 +109,8 @@ def _tolerant_console():
     for stream in (sys.stdout, sys.stderr):
         try:
             stream.reconfigure(errors="backslashreplace")
-        except Exception:
-            pass
+        except (AttributeError, ValueError, OSError):
+            pass    # a stream that cannot be reconfigured keeps its encoding
 
 
 def _pkg_paths(assembly_path, out_dir, robot_name):
@@ -208,6 +208,7 @@ def _extract_part_into(sw, part_path, pkg_dir, meshes_dir, robot_name, _say):
         sw2urdf_marker=sw2urdf_marker,
         sw2urdf_config_xml=sw2urdf_config_xml)
     graph.sw2urdf_pid_names = resolve_sw2urdf_pids(doc, sw2urdf_config_xml)
+    graph.read_failures = read_failures.collected()
     graph.save(os.path.join(pkg_dir, GRAPH_FILE))
     sw.close_doc(doc)
     return pkg_dir
@@ -528,6 +529,7 @@ def _capture_assembly(sw, assembly_path, pkg_dir, meshes_dir, robot_name,
                            part_coordinate_systems=part_coordinate_systems,
                            configuration=used_cfg, configurations=cfgs)
     graph.sw2urdf_pid_names = sw2urdf_pid_names
+    graph.read_failures = read_failures.collected()
     graph.save(os.path.join(pkg_dir, GRAPH_FILE))
     _part_frames_cache_save(pkg_dir, part_coordinate_systems,
                             part_frames_scanned)
@@ -616,16 +618,20 @@ def extract(assembly_path, out_dir=None, robot_name=None, visible=False,
             names = _assembly_configurations(session, assembly_path)
             if len(names) > 1:
                 def one(dest, name):
-                    _extract_into(session, assembly_path, str(dest),
-                                  str(dest / "meshes"), robot_name, _say,
-                                  _part, configuration=name,
-                                  scan_part_frames=scan_part_frames,
-                                  snapshot=True)
+                    # each configuration's graph keeps its own failed reads
+                    with read_failures.collecting(tell=_say):
+                        _extract_into(session, assembly_path, str(dest),
+                                      str(dest / "meshes"), robot_name, _say,
+                                      _part, configuration=name,
+                                      scan_part_frames=scan_part_frames,
+                                      snapshot=True)
 
                 return snapshots.capture(pkg_dir, names, configuration, one, _say)
-        _extract_into(session, assembly_path, pkg_dir, meshes_dir, robot_name,
-                      _say, _part, configuration=configuration,
-                      scan_part_frames=scan_part_frames)
+        # failed reads are told once, when the reading ends (read_failures)
+        with read_failures.collecting(tell=_say):
+            _extract_into(session, assembly_path, pkg_dir, meshes_dir,
+                          robot_name, _say, _part, configuration=configuration,
+                          scan_part_frames=scan_part_frames)
         # the saved configurations no longer match the package root
         Path(pkg_dir, snapshots.INDEX).unlink(missing_ok=True)
 
@@ -864,17 +870,23 @@ def refresh_frames(target, out_dir=None, robot_name=None, visible=False,
         finally:
             sw_sess.close_doc(doc)
 
-    # same job lock and job-scoped settings (search folders) as extract()
-    if sw is not None:
-        with solidworks_job_lock(progress=_say), sw.api_batch():
-            _refresh_into(sw)
-    else:
-        with solidworks_job_lock(progress=_say):
-            sw_ctx = (SolidWorks(attach=True) if attach
-                      else SolidWorks(visible=visible))
-            with sw_ctx as sw_own, sw_own.api_batch():
-                _refresh_into(sw_own)
+    # same job lock and job-scoped settings (search folders) as extract();
+    # failed reads are told once, when the reading ends (read_failures)
+    with read_failures.collecting(tell=_say) as failed:
+        if sw is not None:
+            with solidworks_job_lock(progress=_say), sw.api_batch():
+                _refresh_into(sw)
+        else:
+            with solidworks_job_lock(progress=_say):
+                sw_ctx = (SolidWorks(attach=True) if attach
+                          else SolidWorks(visible=visible))
+                with sw_ctx as sw_own, sw_own.api_batch():
+                    _refresh_into(sw_own)
 
+    # only the frames were read again: what else failed at the extraction stays
+    kept = [f for f in graph.read_failures if f.kind != "frame"]
+    graph.read_failures = kept + [f for f in read_failures.as_states(failed)
+                                  if f not in kept]
     graph.save(graph_path)
     if index:
         graph.save(str(snapshots.snapshot_dir(pkg_dir, index, graph.configuration)
@@ -1129,6 +1141,8 @@ def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
             snapshots.activate(pkg_dir, index)
         print(f"[build] configuration {index['active']!r} from its saved snapshot")
         graph = GraphState.load(os.path.join(pkg_dir, GRAPH_FILE))
+    # what the extraction could not read, in this build's report too
+    read_failures.report_in_build(graph)
     robot_name = graph.robot_name
     urdf_path = os.path.join(pkg_dir, "urdf", robot_name + ".urdf")
 

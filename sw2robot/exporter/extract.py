@@ -58,6 +58,9 @@ def main():
                          "SolidWorks; one more extraction per configuration.  "
                          "Not with --attach")
     args = ap.parse_args()
+    from sw2robot._log import configure_cli_logging
+
+    configure_cli_logging()
     import os
     if args.refresh is None and os.path.isdir(args.assembly):
         # without --refresh the positional is a CAD FILE; a bare directory

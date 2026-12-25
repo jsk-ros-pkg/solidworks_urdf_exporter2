@@ -10,6 +10,7 @@ import re
 import numpy as np
 from skrobot.coordinates.math import matrix_relative
 
+from .. import read_failures
 from .. import report as _report
 from ..geometry import matrix_to_xyz_rpy, transform_to_matrix
 from ..instance_tree import InstanceTree
@@ -383,7 +384,7 @@ def extract_components(doc, exclude=None, progress=None,
                 _show_config(md, config)
                 props = _read_part_props(md, is_assembly=is_asm)
         except Exception as e:
-            raise_if_dead(e, "reading mass properties", path)
+            read_failures.record(read_failures.MASS, path, e)
         # Walking a part's feature tree is by far the most expensive thing in an
         # extraction: measured 121 s of a 410 s run on a 62-part assembly (4514
         # features, ~1.25 s per FeatureManager.GetFeatures plus ~10 ms per
@@ -402,9 +403,7 @@ def extract_components(doc, exclude=None, progress=None,
                 try:
                     frames = extract_coordinate_systems(md)
                 except Exception as e:
-                    raise_if_dead(e, "reading coordinate systems", path)
-                    print(f"      WARN: coordinate systems of "
-                          f"{os.path.basename(path)} could not be read: {e!r}")
+                    read_failures.record(read_failures.FRAMES, path, e)
                     frames = []
                 if frames:
                     part_coordinate_systems_out[path] = frames
@@ -426,15 +425,16 @@ def extract_components(doc, exclude=None, progress=None,
             continue
         path = safe_prop(ct, "GetPathName")
         is_asm = bool(path and path.lower().endswith(".sldasm"))
-        tdata = safe_prop(ct, "Transform2")
-        try:
-            world = transform_to_matrix(tdata.ArrayData)
-        except Exception:
+        world = read_failures.component_world(ct, name)
+        if world is None:       # recorded; placed at the origin as before
             world = np.eye(4)
         fixed = bool(safe_call(ct, "IsFixed"))
         try:
             dof = ct.GetRemainingDOFs()[0]
-        except Exception:
+        except Exception as e:
+            # informational only (nothing is built from it); a dead
+            # SolidWorks stops the run
+            raise_if_dead(e, "reading remaining DOFs", name)
             dof = None
         ln = unique_name(safe_name(name), used)
         if progress:
@@ -951,7 +951,9 @@ def _face_normal_world(face):
     try:
         n = transform_to_matrix(tdata.ArrayData)[:3, :3] @ np.asarray(
             list(normal)[:3], float)
-    except Exception:
+    except Exception as e:
+        # the caller warns that the hinge's angle faces could not be read
+        raise_if_dead(e, "reading a hinge mate face", name)
         return None
     norm = float(np.linalg.norm(n))
     if norm < 1e-9:
