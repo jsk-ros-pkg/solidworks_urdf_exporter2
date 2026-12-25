@@ -23,6 +23,7 @@ localhost.  No third-party server deps; mesh conversion reuses trimesh which
 sw2robot.exporter already requires.
 """
 import argparse
+import errno
 import http.server
 import importlib
 import json
@@ -1088,9 +1089,73 @@ class _EditorServer(socketserver.ThreadingTCPServer):
     instead of leaving it to be retried, so on a busy machine (the accept
     thread short of CPU) a script such as i18n.js fails to load and the page
     comes up without it.
+
+    This class is the one place that decides whether a port is free for the
+    editor; ``_bind`` and ``_bind_free_port`` only ask it by binding.
+
+    A port is free when only connections the last server closed are left
+    there (TIME_WAIT, kept 30-60 s; the page holds keep-alive connections,
+    so closing the editor always leaves some).  ``allow_reuse_address``
+    decides that by platform: on Linux and macOS SO_REUSEADDR lets the bind
+    pass TIME_WAIT.  On Windows SO_REUSEADDR would let a second server
+    listen on the same port, so it stays off there; Windows binds a port in
+    TIME_WAIT without it.  SO_EXCLUSIVEADDRUSE is not set: it can make that
+    same bind fail while TIME_WAIT connections remain, which is the failure
+    this avoids.
+
+    A port is NOT free when another program listens where ``localhost``
+    leads.  The wildcard bind alone does not say so everywhere: on macOS
+    (BSD rules) SO_REUSEADDR lets a wildcard socket be bound beside another
+    program's listener on 127.0.0.1, and then localhost answers from that
+    program.  So :meth:`server_bind` first asks each of
+    :data:`LOCALHOST_ADDRESSES` with a bind of its own (same options); every
+    platform refuses the exact address and port of a live listener.  What
+    remains: a program that starts listening between that question and
+    ``listen()`` is not seen, and on macOS a listener on a specific
+    non-loopback address is not refused (localhost still reaches the editor).
     """
 
     request_queue_size = 128
+    allow_reuse_address = os.name != "nt"
+    #: ``(family, host)`` pairs where ``localhost`` can lead, asked before
+    #: the wildcard bind.  The IPv6 wildcard is here because an IPv6-only
+    #: listener there takes ``::1`` and, on macOS, a bind of ``::1`` beside
+    #: it would pass.  The IPv4 wildcard is the server's own bind.
+    LOCALHOST_ADDRESSES = (
+        (socket.AF_INET, "127.0.0.1"),
+        (socket.AF_INET6, "::1"),
+        (socket.AF_INET6, "::"),
+    )
+
+    def server_bind(self):
+        port = self.server_address[1]
+        if port:            # port 0 means "any free one": nothing to ask
+            for family, host in self.LOCALHOST_ADDRESSES:
+                self._refuse_if_taken(family, host, port)
+        super().server_bind()
+
+    def _refuse_if_taken(self, family, host, port):
+        """Raise OSError when ``host``/``port`` cannot be bound with the
+        options the server itself binds with, i.e. another socket listens
+        there."""
+        try:
+            probe = socket.socket(family, socket.SOCK_STREAM)
+        except OSError as e:
+            if e.errno == errno.EAFNOSUPPORT:
+                return      # no IPv6 here: nobody can listen on it
+            raise
+        with probe:
+            if self.allow_reuse_address:
+                probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            if family == socket.AF_INET6:
+                probe.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+            try:
+                probe.bind((host, port))
+            except OSError as e:
+                if e.errno in (errno.EADDRNOTAVAIL, errno.EAFNOSUPPORT):
+                    return  # the system has no such address: nobody listens
+                raise OSError(e.errno, f"another socket holds {host} port "
+                                       f"{port}: {e.strerror}") from e
 
 
 def mesh_versions(pkg_dir, paths, resolve):
@@ -1129,7 +1194,10 @@ def _bind_free_port(handler, port, tries=20, wait_first=0.0):
     port: the instance we are replacing is still mid-exit, so retry ``port`` for
     a moment before walking forward -- that way the browser tab that reloads
     after the update reconnects at the same URL instead of finding the new
-    server on a drifted port."""
+    server on a drifted port.  The wait is for the old instance's LISTENER
+    (it exits about a second after starting the relaunch); the connections it
+    leaves in TIME_WAIT do not hold the port (see :class:`_EditorServer`), so
+    the bind succeeds as soon as that listener is gone."""
     last = None
     if wait_first > 0:
         deadline = time.time() + wait_first
@@ -1159,7 +1227,8 @@ def _bind(handler, port, explicit, reclaim_port, wait_first=None):
     If one was named, drifting hands the caller a server on an address it never
     asked for while whatever already owns the requested one keeps answering
     there; a script that then talks to the port it asked for reaches the wrong
-    server and nothing says so.  So: named port, or PortInUse.
+    server and nothing says so.  So: named port, or PortInUse.  Whether a
+    port is taken is decided by :class:`_EditorServer` alone.
 
     A self-update relaunch names the port it is reclaiming and must still
     drift -- the instance it replaces is mid-exit, hence the wait."""
