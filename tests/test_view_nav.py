@@ -1,4 +1,4 @@
-"""View orientation menu on the space bar and a navigation gizmo (#12).
+"""View orientation menu on the space bar and a navigation gizmo (#574).
 
 Space over the viewer opens a menu of the standard views, and a small axis
 widget in a viewer corner snaps the camera to an axis when clicked.  Both must
