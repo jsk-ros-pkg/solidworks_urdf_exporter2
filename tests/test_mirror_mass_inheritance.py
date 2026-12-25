@@ -522,9 +522,11 @@ def test_identical_materials_do_not_produce_a_not_inherited_line(monkeypatch):
         "mass": 0.005 if doc == "mirror" else 0.0049,
         "com": [0, 0, 0], "inertia": (1, 0, 0, 1, 0, 1), "overridden": False})
 
+    monkeypatch.setattr(mirror, "unit_density_props", lambda doc: None)
     plan = mirror._plan_for_part(
         None, "/cad/mir.SLDPRT",
-        lambda p: "mirror" if p.endswith("mir.SLDPRT") else "source")
+        lambda p: mirror.read_part(
+            "mirror" if p.endswith("mir.SLDPRT") else "source"))
     assert plan is None
 
 
@@ -542,9 +544,11 @@ def test_a_different_material_still_gets_reported(monkeypatch):
         "mass": 0.080 if doc == "mirror" else 0.084,
         "com": [0, 0, 0], "inertia": (1, 0, 0, 1, 0, 1), "overridden": False})
 
+    monkeypatch.setattr(mirror, "unit_density_props", lambda doc: None)
     plan = mirror._plan_for_part(
         None, "/cad/mir.SLDPRT",
-        lambda p: "mirror" if p.endswith("mir.SLDPRT") else "source")
+        lambda p: mirror.read_part(
+            "mirror" if p.endswith("mir.SLDPRT") else "source"))
     assert plan and "sets its own material" in plan["skip"]
 
 
@@ -562,3 +566,183 @@ def test_read_props_takes_the_four_values_read_part_props_returns(monkeypatch):
     props = mirror._read_props(object())
     assert props["material"] == "PLA" and props["density"] == 1240.0
     assert props["mass"] == 0.25 and props["overridden"] is False
+
+
+# ------------------------------------------- documents open at once, at most one
+
+_GEOM = (1e-4, [0.0, 0.0, 0.01], (1e-6, 0.0, 0.0, 1e-6, 0.0, 1e-6))
+
+
+class _CountingApp:
+    """A SolidWorks that counts the documents open at once.
+
+    ``held`` paths are open in the session before the pass starts.  Every
+    ``*mir_*`` part is a mirror copy of ``source_of[path]``.
+    """
+
+    def __init__(self, source_of, held=(), fail_read=()):
+        self.source_of = source_of
+        self.open = {p.lower() for p in held}
+        self.held = set(self.open)
+        self.peak = len(self.open)
+        self.opens = []
+        self.fail_read = {p.lower() for p in fail_read}
+
+    def GetDocuments(self):
+        return [_Doc(p) for p in sorted(self.open)]
+
+    def GetDocumentDependencies2(self, path, *_):
+        src = self.source_of.get(path)
+        return ("src", src, "asm", "/cad/top.SLDASM") if src else None
+
+    def OpenDoc6(self, path, *_):
+        self.opens.append(path.lower())
+        self.open.add(path.lower())
+        self.peak = max(self.peak, len(self.open))
+        return _Doc(path)
+
+    def CloseDoc(self, title):
+        match = [p for p in self.open if p.endswith(title.lower())]
+        assert len(match) == 1 and match[0] not in self.held, title
+        self.open.discard(match[0])
+
+
+class _Doc:
+    def __init__(self, path):
+        self.path = path
+
+    def GetPathName(self):
+        return self.path
+
+    def GetTitle(self):
+        return self.path.rsplit("/", 1)[-1]
+
+
+def _counting(monkeypatch, app):
+    from sw2robot.exporter import mirror
+
+    def open_doc6(a, path, dtype, options=0):
+        return a.OpenDoc6(path), 0, 0
+
+    def read_props(doc):
+        if doc.path.lower() in app.fail_read:
+            raise ValueError(f"cannot read {doc.path}")
+        mirrored = "mir_" in doc.path
+        return {"material": None if mirrored else "PLA",
+                "density": DEFAULT if mirrored else 1240.0,
+                "mass": 1.0 if mirrored else 0.124,
+                "com": [0.0, 0.0, 0.01],
+                "inertia": (1e-6, 0.0, 0.0, 1e-6, 0.0, 1e-6),
+                "overridden": False}
+
+    monkeypatch.setattr(mirror, "open_doc6", open_doc6)
+    monkeypatch.setattr(mirror, "as_iface", lambda o, name: o)
+    monkeypatch.setattr(mirror, "has_mirror_feature",
+                        lambda doc: "mir_" in doc.path)
+    monkeypatch.setattr(mirror, "_read_props", read_props)
+    monkeypatch.setattr(mirror, "unit_density_props", lambda doc: _GEOM)
+
+
+DEFAULT = 1000.0
+
+
+def test_a_hundred_mirrored_parts_never_hold_more_than_one_open(monkeypatch):
+    from sw2robot.exporter.mirror import apply_mirror_mass_inheritance
+
+    source_of = {f"/cad/mir_plate{i}.SLDPRT": f"/cad/plate{i}.SLDPRT"
+                 for i in range(100)}
+    app = _CountingApp(source_of)
+    _counting(monkeypatch, app)
+    comps = [_component(f"plate{i}", p, mass=1.0)
+             for i, p in enumerate(source_of)]
+    reports = apply_mirror_mass_inheritance(app, comps)
+
+    assert app.peak == 1
+    assert app.open == set()
+    assert len(reports) == 100 and all("skip" not in r for r in reports)
+    assert all(c.sw_mass == pytest.approx(0.124) for c in comps)
+
+
+def test_a_shared_source_is_read_once_and_closed(monkeypatch):
+    from sw2robot.exporter.mirror import apply_mirror_mass_inheritance
+
+    source_of = {"/cad/mir_arm.SLDPRT": "/cad/base.SLDPRT",
+                 "/cad/mir_plate.SLDPRT": "/cad/base.SLDPRT",
+                 # a source that is itself a mirror copy
+                 "/cad/mir_mir_arm.SLDPRT": "/cad/mir_arm.SLDPRT"}
+    app = _CountingApp(source_of)
+    _counting(monkeypatch, app)
+    comps = [_component(p.rsplit("/", 1)[-1], p, mass=1.0) for p in source_of]
+    apply_mirror_mass_inheritance(app, comps)
+
+    assert app.peak == 1 and app.open == set()
+    assert sorted(app.opens) == sorted(set(app.opens))     # each opened once
+    assert comps[0].sw_mass == pytest.approx(0.124)
+    assert comps[1].sw_mass == pytest.approx(0.124)
+
+
+def test_a_document_the_session_held_is_not_closed(monkeypatch):
+    from sw2robot.exporter.mirror import apply_mirror_mass_inheritance
+
+    source_of = {"/cad/mir_arm.SLDPRT": "/cad/base.SLDPRT"}
+    app = _CountingApp(source_of, held=["/cad/base.SLDPRT"])
+    _counting(monkeypatch, app)
+    comp = _component("arm", "/cad/mir_arm.SLDPRT", mass=1.0)
+    apply_mirror_mass_inheritance(app, [comp])
+
+    assert app.open == {"/cad/base.sldprt"}
+    assert comp.sw_mass == pytest.approx(0.124)
+
+
+def test_a_document_whose_read_raises_is_closed(monkeypatch, capsys):
+    from sw2robot.exporter.mirror import apply_mirror_mass_inheritance
+
+    source_of = {"/cad/mir_arm.SLDPRT": "/cad/base.SLDPRT",
+                 "/cad/mir_plate.SLDPRT": "/cad/plate.SLDPRT"}
+    app = _CountingApp(source_of, fail_read=["/cad/base.SLDPRT"])
+    _counting(monkeypatch, app)
+    arm = _component("arm", "/cad/mir_arm.SLDPRT", mass=1.0)
+    plate = _component("plate", "/cad/mir_plate.SLDPRT", mass=1.0)
+    apply_mirror_mass_inheritance(app, [arm, plate])
+
+    assert app.peak == 1 and app.open == set()
+    assert arm.sw_mass == 1.0                      # unchanged, and said so
+    assert "cannot read /cad/base.SLDPRT" in capsys.readouterr().out
+    assert plate.sw_mass == pytest.approx(0.124)
+
+
+def test_a_source_that_does_not_open_is_told(monkeypatch):
+    """The copy keeps a wrong mass then, so it is a failed read, not only a
+    line in the report."""
+    from sw2robot.exporter import mirror, read_failures
+
+    app = _CountingApp({"/cad/mir_arm.SLDPRT": "/cad/base.SLDPRT"})
+    _counting(monkeypatch, app)
+    opened = mirror.open_doc6
+    monkeypatch.setattr(
+        mirror, "open_doc6",
+        lambda a, path, *rest: (None, 2, 0) if path.endswith("/base.SLDPRT")
+        else opened(a, path, *rest))
+    arm = _component("arm", "/cad/mir_arm.SLDPRT", mass=1.0)
+    with read_failures.collecting() as failed:
+        reports = mirror.apply_mirror_mass_inheritance(app, [arm])
+    assert "could not be opened" in reports[0]["skip"] and arm.sw_mass == 1.0
+    ((part, why),) = failed[read_failures.MIRROR]
+    assert part == "mir_arm.SLDPRT" and "base.SLDPRT" in why
+
+
+def test_a_document_that_does_not_close_is_told_and_the_check_goes_on(
+        monkeypatch, capsys):
+    from sw2robot.exporter.mirror import apply_mirror_mass_inheritance
+
+    app = _CountingApp({"/cad/mir_arm.SLDPRT": "/cad/base.SLDPRT"})
+    _counting(monkeypatch, app)
+
+    def refuses(_title):
+        raise RuntimeError("busy")
+
+    app.CloseDoc = refuses
+    arm = _component("arm", "/cad/mir_arm.SLDPRT", mass=1.0)
+    apply_mirror_mass_inheritance(app, [arm])
+    assert arm.sw_mass == pytest.approx(0.124)
+    assert "could not close base.SLDPRT" in capsys.readouterr().out

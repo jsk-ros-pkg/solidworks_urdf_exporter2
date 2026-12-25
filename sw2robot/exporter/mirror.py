@@ -55,6 +55,7 @@ from .swcom import (
     as_iface,
     doc_type_for,
     open_doc6,
+    raise_if_dead,
     safe_call,
     safe_prop,
 )
@@ -422,13 +423,25 @@ def _read_props(doc):
             "overridden": bool(sw.get("overridden"))}
 
 
-def _plan_for_part(app, path, doc_of_path):
+def read_part(doc):
+    """Every value the mirror check reads from one part document.
+
+    Read in one go so the document can be closed straight after: each part
+    held open costs the SolidWorks process GDI objects, and with some sixty
+    of them open at once it can no longer open the next one and then dies.
+    """
+    return {"mirror_feature": has_mirror_feature(doc),
+            "props": _read_props(doc),
+            "unit": unit_density_props(doc)}
+
+
+def _plan_for_part(app, path, part_of_path):
     """Everything needed to fix one mirrored part file, or None.
 
-    ``doc_of_path(path)`` returns an open ``IModelDoc2`` for a part path (or
-    None).  The plan carries the copy's WRONG properties as well as the
-    corrected ones, because a sub-assembly holding a mirror copy is repaired by
-    swapping one for the other inside its total.
+    ``part_of_path(path)`` returns :func:`read_part`'s values for a part path,
+    or None when it could not be opened.  The plan carries the copy's WRONG
+    properties as well as the corrected ones, because a sub-assembly holding a
+    mirror copy is repaired by swapping one for the other inside its total.
 
     A ``"skip"`` key instead of a correction means the pair WAS a mirror but
     something did not check out; the caller reports it rather than dropping it.
@@ -436,16 +449,20 @@ def _plan_for_part(app, path, doc_of_path):
     source_path = mirror_source_path(app, path)
     if not source_path:
         return None
-    mirror_doc = doc_of_path(path)
-    if mirror_doc is None or not has_mirror_feature(mirror_doc):
+    mirror_part = part_of_path(path)
+    if mirror_part is None or not mirror_part["mirror_feature"]:
         return None
-    source_doc = doc_of_path(source_path)
-    if source_doc is None:
+    source_part = part_of_path(source_path)
+    if source_part is None:
+        read_failures.record(
+            read_failures.MIRROR, path,
+            detail=f"its source {os.path.basename(source_path)} could not "
+                   "be opened")
         return {"source": source_path,
                 "skip": f"its source {os.path.basename(source_path)} "
                         f"could not be opened"}
-    mirror = _read_props(mirror_doc)
-    source = _read_props(source_doc)
+    mirror = mirror_part["props"]
+    source = source_part["props"]
     reason = inheritance_reason(mirror, source)
     if reason is None:
         # Worth a line only when the copy really does name a DIFFERENT material
@@ -468,8 +485,7 @@ def _plan_for_part(app, path, doc_of_path):
     if source.get("com") is None or source.get("inertia") is None:
         return {"source": source_path,
                 "skip": "the source exposes no usable inertia tensor"}
-    signs = solve_reflections(unit_density_props(source_doc),
-                              unit_density_props(mirror_doc))
+    signs = solve_reflections(source_part["unit"], mirror_part["unit"])
     if not signs:
         return {"source": source_path,
                 "skip": "no reflection maps the source's geometry onto the "
@@ -595,17 +611,24 @@ def apply_mirror_mass_inheritance(app, comps, subassemblies=None):
         print(f"      WARN: cannot list the open SolidWorks documents ({e!r}); "
               "a document this pass opens may close one the session held")
 
-    docs = {}
-    opened = []
+    # The VALUES of each part are kept, never the document: a document this
+    # pass opened is closed as soon as it has been read, so the number open at
+    # once stays at one however many mirrored parts the assembly holds.
+    parts = {}
 
-    def doc_of_path(path):
+    def part_of_path(path):
         key = (path or "").lower()
-        if key not in docs:
+        if key not in parts:
             md, _err, _warn = open_doc6(app, path, doc_type_for(path), 1 | 2)
-            docs[key] = md
-            if md is not None and key not in session:
-                opened.append(md)
-        return docs[key]
+            if md is None:
+                parts[key] = None
+            else:
+                try:
+                    parts[key] = read_part(md)
+                finally:
+                    if key not in session:
+                        _close_doc(app, md, path)
+        return parts[key]
 
     plans = {}
 
@@ -613,7 +636,7 @@ def apply_mirror_mass_inheritance(app, comps, subassemblies=None):
         key = (path or "").lower()
         if key not in plans:
             try:
-                plans[key] = _plan_for_part(app, path, doc_of_path)
+                plans[key] = _plan_for_part(app, path, part_of_path)
             except Exception as e:
                 # a SolidWorks that died fails every later part the same way:
                 # record stops the run rather than extract a package with no
@@ -686,67 +709,72 @@ def apply_mirror_mass_inheritance(app, comps, subassemblies=None):
 
     reports = []
     seen_skips = set()
-    try:
-        # parts first: repairing a sub-assembly reads its children's plans
-        for component in every:
-            if instances_subassembly(component) or not component.part_path:
-                continue
-            plan = plan_for(component.part_path)
-            if not plan:
-                continue
-            if plan.get("skip"):
-                key = (component.link_name, plan["source"])
-                if key not in seen_skips:
-                    seen_skips.add(key)
-                    reports.append({"link": component.link_name,
-                                    "source": plan["source"],
-                                    "skip": plan["skip"]})
-                continue
-            before = component.sw_mass
-            component.sw_mass = plan["mass"]
-            component.sw_com = list(plan["com"])
-            component.sw_inertia = list(plan["inertia"])
-            component.mass_inherited_from = os.path.basename(plan["source"])
-            reports.append({"link": component.link_name,
-                            "source": plan["source"], "before": before,
-                            "after": plan["mass"], "reason": plan["reason"],
-                            "top": id(component) in top_level})
-        for component in every:
-            if not instanced_file(component):
-                continue
-            fixed = fixed_sub(key_of(component))
-            sources = sorted(sources_inside(key_of(component)))
-            if fixed is None:
-                # it DOES hold a corrected copy, but its own total could not be
-                # rebuilt (no inertia tensor on the assembly document): say so,
-                # because the link is still carrying the wrong weight
-                key = (component.link_name, "|".join(sources))
-                if sources and key not in seen_skips:
-                    seen_skips.add(key)
-                    reports.append({
-                        "link": component.link_name, "source": sources[0],
-                        "skip": "it holds a mirror copy, but the sub-assembly "
-                                "document exposes no usable inertia tensor to "
-                                "correct its total with"})
-                continue
-            before = component.sw_mass
-            component.sw_mass, component.sw_com = fixed[0], list(fixed[1])
-            component.sw_inertia = list(fixed[2])
-            component.mass_inherited_from = ", ".join(sources)
-            reports.append({
-                "link": component.link_name,
-                "source": sources[0] if sources else component.part_path,
-                "before": before, "after": fixed[0],
-                "top": id(component) in top_level,
-                "reason": "a mirrored part inside it had lost its source's "
-                          "settings, so SolidWorks summed the wrong weight"})
-    finally:
-        for md in opened:
-            try:
-                app.CloseDoc(safe_prop(as_iface(md, "IModelDoc2"), "GetTitle"))
-            except Exception:
-                pass    # cleanup: a document left open harms nothing here
+    # parts first: repairing a sub-assembly reads its children's plans
+    for component in every:
+        if instances_subassembly(component) or not component.part_path:
+            continue
+        plan = plan_for(component.part_path)
+        if not plan:
+            continue
+        if plan.get("skip"):
+            key = (component.link_name, plan["source"])
+            if key not in seen_skips:
+                seen_skips.add(key)
+                reports.append({"link": component.link_name,
+                                "source": plan["source"],
+                                "skip": plan["skip"]})
+            continue
+        before = component.sw_mass
+        component.sw_mass = plan["mass"]
+        component.sw_com = list(plan["com"])
+        component.sw_inertia = list(plan["inertia"])
+        component.mass_inherited_from = os.path.basename(plan["source"])
+        reports.append({"link": component.link_name,
+                        "source": plan["source"], "before": before,
+                        "after": plan["mass"], "reason": plan["reason"],
+                        "top": id(component) in top_level})
+    for component in every:
+        if not instanced_file(component):
+            continue
+        fixed = fixed_sub(key_of(component))
+        sources = sorted(sources_inside(key_of(component)))
+        if fixed is None:
+            # it DOES hold a corrected copy, but its own total could not be
+            # rebuilt (no inertia tensor on the assembly document): say so,
+            # because the link is still carrying the wrong weight
+            key = (component.link_name, "|".join(sources))
+            if sources and key not in seen_skips:
+                seen_skips.add(key)
+                reports.append({
+                    "link": component.link_name, "source": sources[0],
+                    "skip": "it holds a mirror copy, but the sub-assembly "
+                            "document exposes no usable inertia tensor to "
+                            "correct its total with"})
+            continue
+        before = component.sw_mass
+        component.sw_mass, component.sw_com = fixed[0], list(fixed[1])
+        component.sw_inertia = list(fixed[2])
+        component.mass_inherited_from = ", ".join(sources)
+        reports.append({
+            "link": component.link_name,
+            "source": sources[0] if sources else component.part_path,
+            "before": before, "after": fixed[0],
+            "top": id(component) in top_level,
+            "reason": "a mirrored part inside it had lost its source's "
+                      "settings, so SolidWorks summed the wrong weight"})
     return reports
+
+
+def _close_doc(app, md, path):
+    """Close a document the mirror check opened itself."""
+    try:
+        app.CloseDoc(safe_prop(as_iface(md, "IModelDoc2"), "GetTitle"))
+    except Exception as e:      # a COM error: no common base to import here
+        raise_if_dead(e, "mirror check (closing)", path)
+        # its values are already read, so the check itself is unharmed; the
+        # user is told because the document stays open in SolidWorks
+        print(f"      WARN: mirror check could not close "
+              f"{os.path.basename(path or '?')}: {e!r}")
 
 
 def print_mirror_report(reports):
