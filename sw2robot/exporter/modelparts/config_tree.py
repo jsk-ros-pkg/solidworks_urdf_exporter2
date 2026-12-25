@@ -741,22 +741,29 @@ def _config_tree(comps, adjacency, base, directed, chain, say=print,
     # Mirror / sibling fallback: a joint whose child got no axis (a SolidWorks
     # mirror-feature copy, or a wheel mated only by coincident planes) inherits
     # its mated twin's axis.  The config already supplies the joint TYPE here, so
-    # only the axis is filled (inherit_type left off).
-    _mirror_axis_fallback(comps, edge_info)
+    # only the axis is filled (inherit_type left off).  A twin lends the
+    # axis its mates give even when its row keeps none (a floating row), so
+    # that its type does not decide whether the others move.
+    _mirror_axis_fallback(comps, edge_info, sources={
+        (ch, pa): _lent_axis(adjacency.get(frozenset((ch, pa)), {}), info,
+                             by_name[ch], by_name[pa])
+        for (ch, pa), info in edge_info.items()})
     # A movable joint the user asked for that STILL has no axis -- no CAD mate
     # (or a fully-constrained DISTANCE-locked one) and no mirror twin -- defaults
     # to world +Z through the child origin, so flipping a joint to prismatic /
     # revolute actually MOVES instead of silently snapping back to fixed.  Point
     # it with axis_dir (e.g. [0,1,0]).  EXCEPT a part whose same-part twin DID
     # resolve an axis: that one was left axis-less on purpose (ambiguous mirror).
-    axed_parts = {by_name[ch].part_path
-                  for (ch, _pa), info in edge_info.items()
-                  if info.get("axis") is not None and by_name.get(ch)
-                  and by_name[ch].part_path}
+    # The evidence is another instance's; the child's own mates are not.
+    axed_by_part = {}
+    for (ch, pa), info in edge_info.items():
+        if by_name.get(ch) and by_name[ch].part_path and _cad_gave_axis(
+                adjacency.get(frozenset((ch, pa)), {}), info):
+            axed_by_part.setdefault(by_name[ch].part_path, set()).add(ch)
     for (child, parent), info in edge_info.items():
         if is_single_dof(info["type"]) and info.get("axis") is None:
             cp = by_name[child].part_path
-            if cp and cp in axed_parts:
+            if cp and axed_by_part.get(cp, set()) - {child}:
                 continue                      # ambiguous mirror twin -- leave it
             # through the child the row names (turned around: the parent)
             at = by_name[parent if info.get("reversed") else child]
@@ -794,6 +801,68 @@ def _config_tree(comps, adjacency, base, directed, chain, say=print,
     _carry_limits(adjacency, parent_of, edge_info, by_name, say=say)
     _say_defaulted_axes(edge_info, say)
     return parent_of, edge_info
+
+
+def _lent_axis(rec, info, child, parent):
+    """The axis a configured edge's child lends its same-part twins in
+    :func:`_mirror_axis_fallback`: the edge's own axis, else -- when the
+    CAD gave it one (:func:`_cad_gave_axis`) and the row keeps none, as a
+    floating row does -- the axis the mates give (:func:`_row_axis`).
+
+    Parameters
+    ----------
+    rec : dict
+        The pair's mate edge record.
+    info : dict
+        The edge's ``edge_info`` entry.
+    child, parent : Component
+        The edge's ends.
+
+    Returns
+    -------
+    tuple or None
+        ``(point, direction)``, or None when the child lends no axis.
+    """
+    if info.get("axis") is not None:
+        return info["axis"]
+    if not _cad_gave_axis(rec, info):
+        return None
+    return _row_axis(rec, info["type"], child, parent)
+
+
+def _cad_gave_axis(rec, info):
+    """Whether the CAD gave this edge's child an axis.
+
+    The one test of "a same-part twin got its axis from the CAD", which
+    makes an axis-less twin an ambiguous mirror copy left without the +Z
+    default.  It is a fact of the pair's mates: a limit mate or declared
+    joint, a CAD reference axis, the concentric mate axis or the axis the
+    mate geometry leaves free (:attr:`MateRelation.has_axis`, the sources
+    :func:`_row_axis` reads) -- whatever the row's type, so that an edit of
+    one twin's type cannot turn the other twin's joint fixed or movable.
+    Nothing of the row counts: not the type, not a direction the user
+    wrote in ``axis_dir`` (a twin with a CAD axis and an ``axis_dir`` still
+    counts), not a planar joint's normal (often the invented +Z), not the
+    axis a row bound to an expanded sub-assembly got (its parts' mates are
+    read for a movable row only).
+
+    An axis the child inherited from its own same-part twin through
+    :func:`_mirror_axis_fallback` counts as from the CAD too: it is that
+    part's axis carried into this pose.
+
+    Parameters
+    ----------
+    rec : dict
+        The pair's mate edge record (empty when the pair has no mate).
+    info : dict
+        The edge's ``edge_info`` entry of the configured tree.
+
+    Returns
+    -------
+    bool
+    """
+    return bool(info.get("mirrored_axis")) or (
+        bool(rec) and mate_relation(rec).has_axis)
 
 
 def _say_lock_override(d, jtype, ax, parent, child, say):

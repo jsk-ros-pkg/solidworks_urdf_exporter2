@@ -1058,15 +1058,25 @@ def _retyped(before, after, owned):
     and may lump the child into its parent (or split it off again, giving
     a mass-only child its shape back); the build chooses its tree by the
     types, so any joint may turn or be named anew -- but the links
-    elsewhere stay as they were."""
+    elsewhere stay as they were.  Except their types: a joint that is not
+    owned keeps its URDF type (a joint coupled by mimic may still change,
+    through :func:`_mimic_followers`)."""
     children = {r.by_name[n].find("child").get("link")
                 for kind, n in (k for k in owned if len(k) == 2)
                 if kind == "joint" for r in (before, after)
                 if n in r.by_name}
     if all(before.joint_type(c) == after.joint_type(c) for c in children):
         return set()
-    return _owned_below(before, after, owned) | {
+    may = _owned_below(before, after, owned) | {
         k for k in set(before.keys) | set(after.keys) if k[0] == "joint"}
+    return {k for k in may if k in owned or k[0] != "joint"
+            or not _type_changed(before, after, k[1])}
+
+
+def _type_changed(before, after, name):
+    """Whether the joint ``name`` is in both robots with another URDF type."""
+    b, a = before.by_name.get(name), after.by_name.get(name)
+    return b is not None and a is not None and b.get("type") != a.get("type")
 
 
 def _same_names(before, after):
