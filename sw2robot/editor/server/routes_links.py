@@ -202,12 +202,15 @@ class LinkRoutes:
         links = {}
         for dl in names:
             key = inv.get(dl, dl)
-            # the key the config and the review name this link by
+            # the key the config, the build and the save name this link
+            # by -- the link table's, for a part, a link of several parts,
+            # a part of an expanded sub-assembly and a generated copy alike.
+            # Every per-link setting of the row is looked up by it; only
+            # what the CAD part itself says (material, SolidWorks mass, path)
+            # needs a component behind the link
             ck, held = nodes.get(dl, (key, []))
             node = held[0] if held else None
             c = node.record if node is not None else None
-            if c is None:
-                ck = None
             cur = urdf_masses.get(dl)
             if cur is None and c is not None:
                 cur = c.sw_mass
@@ -216,15 +219,14 @@ class LinkRoutes:
                 "material": c.material if c else None,
                 "density": c.density if c else None,
                 "name": node.path if c else None,
-                "override": overrides.get(ck) if c else None,
+                "override": overrides.get(ck),
                 "color": colors.get(dl),
                 "sw_mass": c.sw_mass if c else None,
                 "current_mass": cur,
-                "mass": mass_overrides.get(ck) if c else None,
+                "mass": mass_overrides.get(ck),
                 # the `inertial:` entry (measured values) and the
                 # centre of mass and tensor the URDF carries now
-                "inertial": inertial_entries.get(
-                    ck if c else key),
+                "inertial": inertial_entries.get(ck),
                 "urdf_inertial": urdf_inertials.get(dl),
                 "mass_overridden_in_sw": bool(
                     getattr(c, "sw_mass_overridden", False)) if c else False,
@@ -237,13 +239,11 @@ class LinkRoutes:
                 # the material/name columns are empty by nature
                 "mirrored_from": mirror_sources.get(dl),
                 "default_mass": (ck in default_links) if c else False,
-                "reviewed": bool(c and ck in reviewed),
+                "reviewed": ck in reviewed,
                 "parent_joint": joint_types.get(dl),
                 # the per-link "export this part's shape/weight" switch
                 # (off = a bare coordinate frame in the URDF)
-                "frame_only": bool(
-                    key in frame_only
-                    or (c and ck in frame_only)),
+                "frame_only": ck in frame_only,
                 # keyed by the parent joint's id, so a renamed link
                 # or a re-rooted joint keeps its note and its
                 # acknowledgement
