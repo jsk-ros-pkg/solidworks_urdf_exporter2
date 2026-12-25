@@ -298,15 +298,25 @@ class SolidWorksBusy(RuntimeError):
 def dedicated_pid():
     """The SolidWorks process id pinned by ``$SOLIDWORKS_PID``, or None.
 
-    Raises ValueError for a value that is not a process id: silently ignoring
-    it would send the job to whatever SolidWorks Dispatch returns -- possibly
-    another runner's."""
-    raw = os.environ.get(SW_PID_ENV, "").strip()
-    if not raw:
+    None only when the variable is unset.  Raises :class:`SolidWorksPinError`
+    for a value that is not a process id -- including an empty or blank one,
+    which is what ``export SOLIDWORKS_PID=$(sw2robot-solidworks start)`` leaves
+    when ``start`` fails: silently ignoring it would send the job to whatever
+    SolidWorks Dispatch returns -- possibly another runner's.
+
+    This is the one place that reads the variable; everything that decides
+    from it (job lock, session, attach, readiness checks) asks here."""
+    raw = os.environ.get(SW_PID_ENV)
+    if raw is None:
         return None
-    if not raw.isdigit():
-        raise ValueError(f"${SW_PID_ENV}={raw!r} is not a process id")
-    return int(raw)
+    pid = raw.strip()
+    if not pid:
+        raise SolidWorksPinError(
+            f"${SW_PID_ENV} is set but empty -- 'sw2robot-solidworks start' "
+            f"probably failed; unset {SW_PID_ENV} if no pin is wanted")
+    if not pid.isdigit():
+        raise SolidWorksPinError(f"${SW_PID_ENV}={raw!r} is not a process id")
+    return int(pid)
 
 
 @contextlib.contextmanager
@@ -867,6 +877,12 @@ class SolidWorksUnavailable(RuntimeError):
     license because the license server is unreachable.  Raised instead of
     caching a dead instance that would never recover even once the license is
     restored."""
+
+
+class SolidWorksPinError(SolidWorksUnavailable, ValueError):
+    """``$SOLIDWORKS_PID`` is set but is not a process id (see
+    :func:`dedicated_pid`).  A SolidWorksUnavailable, so every command reports
+    it as one ``error:`` line before any SolidWorks is touched."""
 
 
 # HRESULTs a COM call returns once the SolidWorks process behind the proxy is

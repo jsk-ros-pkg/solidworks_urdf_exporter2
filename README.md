@@ -1006,7 +1006,7 @@ Every SolidWorks client normally gets the same SLDWORKS.exe, so agents running
 side by side would edit each other's documents. Give each one its own:
 
 ```bash
-pid=$(sw2robot-solidworks start)    # safe to run many at once: starts queue up
+pid=$(sw2robot-solidworks start) || exit 1   # safe to run many at once: starts queue up
 export SOLIDWORKS_PID=$pid          # every sw2robot session now uses that process
 sw2urdf-extract robot.SLDASM        # ... the agent's work
 sw2robot-solidworks stop "$pid"     # refuses while a document has unsaved changes
@@ -1022,7 +1022,9 @@ The same in PowerShell. `start` reports its progress on stderr and prints only
 the pid on stdout, so keep stderr out of the captured value:
 
 ```powershell
-$env:SOLIDWORKS_PID = (sw2robot-solidworks start 2>$null | Select-Object -Last 1).Trim()
+$swpid = sw2robot-solidworks start 2>$null | Select-Object -Last 1
+if ($LASTEXITCODE -ne 0) { exit 1 }   # no pin: stop rather than share
+$env:SOLIDWORKS_PID = $swpid.Trim()
 sw2urdf-extract robot.SLDASM
 sw2robot-solidworks stop $env:SOLIDWORKS_PID
 ```
