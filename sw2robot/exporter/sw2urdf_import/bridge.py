@@ -17,8 +17,11 @@ root, or with children, it becomes a frame-only link of the tree, keyed by
 
 from __future__ import annotations
 
+import math
+
 import numpy as np
 
+from .. import report
 from ..instance_tree import InstanceTree
 from ..joint_types import at_most_one_dof, is_single_dof
 from ..jointcfg import CALIBRATION_RANGE, SAFETY_RANGE, turned_range
@@ -137,9 +140,31 @@ def _payload_float(value):
     if value is None:
         return None
     try:
-        return float(value)
+        number = float(value)
     except (TypeError, ValueError):
         return None
+    # NaN / inf state no value; the joints.yaml refuses them, so they must
+    # not be carried into one
+    return number if math.isfinite(number) else None
+
+
+def _ordered_limits(joint_rec):
+    """Put the add-in's ``lower``/``upper`` of ``joint_rec`` in order.
+
+    The one place the add-in's limits are read: everything later (URDF,
+    joints.yaml, editor, mirrored or turned joints) sees the ordered pair,
+    so it is reported here once per joint and nowhere else.
+    """
+    lo = joint_rec.get("lower")
+    up = joint_rec.get("upper")
+    if lo is None or up is None or lo <= up:
+        return
+    name = joint_rec.get("name")
+    report.note("corrected",
+                f"joint {name!r}: the SW2URDF add-in's limits are the wrong "
+                f"way round (lower {lo:g}, upper {up:g}); using lower "
+                f"{up:g}, upper {lo:g}", subject=name)
+    joint_rec["lower"], joint_rec["upper"] = up, lo
 
 
 def _payload_number_dict(data, numeric_keys, text_keys=()):
@@ -891,6 +916,7 @@ def reconstruct_sw2urdf_config_from_payload(payload, components,
             for key in ("lower", "upper", "effort", "velocity"):
                 if key in limit:
                     joint_rec[key] = limit[key]
+            _ordered_limits(joint_rec)
 
         dynamics = _payload_number_dict(joint.get("dynamics"),
                                         ("damping", "friction"))
