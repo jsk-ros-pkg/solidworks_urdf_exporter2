@@ -1,4 +1,4 @@
-// ---- CAD sub-assembly groups in the link tree (issue #62) -----------------
+// ---- CAD sub-assembly groups in the link tree (issue #596) -----------------
 // The "subassembly" tree mode shows one collapsible header row per CAD
 // sub-assembly instance, nested as in the FeatureManager tree, with the link
 // rows inside.  It changes only the view: the build never reads any of this.
