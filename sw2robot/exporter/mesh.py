@@ -28,6 +28,7 @@ from sw2robot._text_io import open_lf
 from . import read_failures, write_failure
 from .instance_tree import instances_subassembly, split_subgraph_key
 from .swcom import (
+    SW_DOC_PART,
     SW_OPEN_SILENT,
     SW_SAVEAS_COPY,
     SW_SAVEAS_SILENT,
@@ -911,6 +912,7 @@ def export_meshes(app, doc, comps, meshes_dir, progress=None, by_path=None,
               f"configurations -> per-instance meshes")
     n = 0
     for comp in comps:
+        why = []
         path = comp.part_path
         cfg = getattr(comp, "configuration", None)
         key = _mkey(path, cfg)
@@ -958,12 +960,15 @@ def export_meshes(app, doc, comps, meshes_dir, progress=None, by_path=None,
                 # _compose_from_parts already do.
                 _show_config(md, cfg)
                 ok = _save_3dxml(md, out)
+                if not ok:
+                    why.append(_why_empty(md, path))
             except Exception as e:
                 export_failed(e, "mesh export", path, out)
+                why.append((read_failures.MESH_EXPORT, repr(e)))
                 print(f"  {comp.name}: in-session export failed ({e!r}); "
                       f"opening file")
         if not ok:
-            ok = _export_by_opening(app, path, out, config=cfg)
+            ok = _export_by_opening(app, path, out, config=cfg, why=why)
         if not ok and instances_subassembly(comp):
             # 3DXML of a sub-assembly doc reliably comes out EMPTY however it
             # is opened; compose the mesh from its child PARTS instead (parts
@@ -972,6 +977,8 @@ def export_meshes(app, doc, comps, meshes_dir, progress=None, by_path=None,
             print(f"  composing {comp.link_name}.glb from child parts ...")
             ok = _compose_from_parts(app, md, path, out,
                                      meshes_dir=meshes_dir, by_path=by_path)
+            if not ok:
+                why.append(_COMPOSED_NOTHING)
         if ok:
             rel = posixpath.join("meshes", os.path.basename(out))
             by_path[key] = rel
@@ -987,6 +994,7 @@ def export_meshes(app, doc, comps, meshes_dir, progress=None, by_path=None,
             print(f"  FAILED mesh for {comp.name} ({os.path.basename(path)}) "
                   f"[suppr={st} in-session-md="
                   f"{'OK' if md is not None else 'None'}]")
+            _no_mesh(path, why)
     return n
 
 
@@ -1008,10 +1016,14 @@ def export_part_mesh(md, comp, meshes_dir):
         comp.mesh_file = posixpath.join("meshes", os.path.basename(out))
         return 1
     ok = False
+    why = []
     try:
         ok = _save_3dxml(md, out)
+        if not ok:
+            why.append(_why_empty(md, comp.part_path))
     except Exception as e:
         export_failed(e, "mesh export", comp.part_path, out)
+        why.append((read_failures.MESH_EXPORT, repr(e)))
         print(f"  part mesh in-session export failed ({e!r})")
     if ok:
         comp.mesh_file = posixpath.join("meshes", os.path.basename(out))
@@ -1021,6 +1033,7 @@ def export_part_mesh(md, comp, meshes_dir):
         return 1
     print(f"  FAILED part mesh for {comp.name} "
           f"({os.path.basename(comp.part_path)})")
+    _no_mesh(comp.part_path, why)
     return 0
 
 
@@ -1092,6 +1105,7 @@ def export_subgraph_meshes(app, subgraphs, meshes_dir, by_path=None,
             out = mesh_out_path(meshes_dir, base)
             ok = False
             reused = False
+            why = []
             # only a mesh the manifest records as THIS config may be reused
             for cand in (out, mesh_out_path(meshes_dir, base, ".glb")):
                 record = manifest.get(os.path.basename(cand))
@@ -1106,12 +1120,14 @@ def export_subgraph_meshes(app, subgraphs, meshes_dir, by_path=None,
                     out, ok, reused = cand, True, True
                     break
             if not ok:
-                ok = _export_by_opening(app, p, out, config=cfg)
+                ok = _export_by_opening(app, p, out, config=cfg, why=why)
             if not ok and p.lower().endswith(".sldasm"):
                 out = mesh_out_path(meshes_dir, base, ".glb")
                 print(f"  composing {base}.glb from child parts ...")
                 ok = _compose_from_parts(app, None, p, out,
                                          meshes_dir=meshes_dir, by_path=by_path)
+                if not ok:
+                    why.append(_COMPOSED_NOTHING)
             if ok:
                 rel = posixpath.join("meshes", os.path.basename(out))
                 by_path[key] = rel
@@ -1126,6 +1142,7 @@ def export_subgraph_meshes(app, subgraphs, meshes_dir, by_path=None,
             else:
                 print(f"  FAILED sub-mesh for {sc.name} "
                       f"({os.path.basename(p)})")
+                _no_mesh(p, why)
     return n
 
 
@@ -1326,16 +1343,52 @@ def export_failed(exc, step, source, out):
     raise_if_not_written(exc, step, out)
 
 
-def _export_by_opening(app, path, out, config=None):
+#: why a sub-assembly composed from its parts has no mesh
+_COMPOSED_NOTHING = (read_failures.MESH_EXPORT,
+                     "composing it from its parts gave no mesh")
+
+
+def _why_empty(md, path):
+    """Why the export of the open ``md`` (of ``path``) wrote no usable mesh,
+    as ``(reason, detail)`` for :func:`_no_mesh`: a part without a solid
+    body is an ordinary part, any other is a failed export."""
+    if doc_type_for(path) == SW_DOC_PART:
+        try:
+            bodies = as_iface(md, "IPartDoc").GetBodies2(0, False)
+        except Exception as e:      # COM errors of any kind
+            raise_if_dead(e, "reading the solid bodies", path)
+            return (read_failures.MESH_EXPORT,
+                    f"wrote nothing; its bodies could not be read ({e!r})")
+        if not bodies:
+            return read_failures.NO_SOLID, "no solid body"
+    return read_failures.MESH_EXPORT, "SolidWorks wrote nothing usable"
+
+
+def _no_mesh(path, why):
+    """Record (:mod:`.read_failures`) why the part file ``path`` got no mesh:
+    the reason the last try gave (``why``, ``[(reason, detail)]``)."""
+    reason, detail = why[-1]
+    read_failures.record(reason, path, detail=detail)
+
+
+def _export_by_opening(app, path, out, config=None, why=None):
     """Open ``path`` (a component's identity), switch it to ``config`` and
-    save its 3DXML to ``out``; whether that was done."""
+    save its 3DXML to ``out``; whether that was done.  When it was not, the
+    reason is added to ``why`` (see :func:`_no_mesh`)."""
+    if why is None:
+        why = []
     if not os.path.exists(session_path(path)):
         print(f"  part file missing: {session_path(path)}")
+        # named as the user knows it, not by the session's copy
+        why.append((read_failures.PART_FILE, f"{os.path.basename(path)} "
+                    "was not found"))
         return False
     # 0x80 inside _open_doc = swOpenDocOptions_OverrideDefaultLoadLightweight:
     # force a fully resolved load even when the system default is lightweight
     md = _open_doc(app, path)
     if md is None:
+        why.append((read_failures.PART_OPEN,
+                    "SolidWorks could not open it (the log says why)"))
         return False
     try:
         # a sub-assembly opened silent may come up LIGHTWEIGHT; saving it
@@ -1361,13 +1414,17 @@ def _export_by_opening(app, path, out, config=None):
         # the file opens on its SAVED active configuration; the instance may
         # reference a different one (length variants) -- switch before saving
         _show_config(md, config)
-        return _save_3dxml(md, out)
+        if _save_3dxml(md, out):
+            return True
+        why.append(_why_empty(md, path))
+        return False
     except Exception as e:
         if is_dead_com_error(e):
             _crash_suspects.update(_recent_opens)
             print(f"  SolidWorks DIED exporting "
                   f"{os.path.basename(path)}; blacklisted for the retry")
         export_failed(e, "mesh export", path, out)
+        why.append((read_failures.MESH_EXPORT, repr(e)))
         print(f"  export raised for {os.path.basename(path)}: {e!r}")
         return False
     finally:

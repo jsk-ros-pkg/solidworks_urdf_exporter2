@@ -148,7 +148,7 @@ def _no_com(monkeypatch):
 @pytest.fixture(autouse=True)
 def _export(monkeypatch):
     """A part's mesh names the file, the configuration and the shape."""
-    def fake(app, path, out, config=None):
+    def fake(app, path, out, config=None, **_kw):
         doc = app and app.docs.get(path)
         if doc:
             _show_config(doc, config)
