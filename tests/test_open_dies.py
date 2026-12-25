@@ -159,6 +159,8 @@ def _capture_with_no_components(monkeypatch, tmp_path, app):
     sw = _Session()
     sw.app = app
     sw.close_doc = closed.append
+    sw.open_error = lambda _path: None
+    sw.search_folders = lambda _path: []
     export._capture_assembly(sw, "base.SLDASM", str(tmp_path),
                              str(tmp_path / "meshes"), "base", lambda m: None,
                              None, False, object(), [], None)

@@ -31,7 +31,7 @@ from pathlib import Path
 from sw2robot._cached_file import replace_bytes, replace_file
 from sw2robot._text_io import open_lf
 
-from . import jointcfg, read_failures
+from . import dropped, jointcfg, read_failures
 from .instance_tree import split_subgraph_key
 from .link_table import write_link_table
 from .mesh import (
@@ -453,6 +453,10 @@ def _capture_assembly(sw, assembly_path, pkg_dir, meshes_dir, robot_name,
              "--part-frames, or without a full re-extract: "
              "sw2urdf-extract <pkg_dir> --refresh frames --attach")
     frames_out = part_coordinate_systems if scan_part_frames else None
+    # a component whose file is missing or broken comes back suppressed,
+    # like one suppressed on purpose: tell those (read_failures)
+    dropped.report_dropped(doc, sw.open_error(assembly_path),
+                           sw.search_folders(assembly_path))
     comps, adjacency, ground = extract_graph(
         doc, robot_name, assembly_path, progress=_part,
         part_coordinate_systems_out=frames_out,

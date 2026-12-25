@@ -1344,6 +1344,8 @@ class SolidWorks:
                   "(references already resolved)")
             doc = existing
             self._hold(doc, opened=False)
+            # not opened by us: no error value (see open_error)
+            self._open_errors()[os.path.normcase(path)] = None
         t1 = t0
         if doc is None:
             self._close_leftover_copies()
@@ -1447,6 +1449,9 @@ class SolidWorks:
                     f"OpenDoc6 failed for {tmp} "
                     f"(errors={ecode}, warnings={wcode})")
             self._hold(doc, opened=True)
+            # kept: a file SolidWorks did not find comes back as a
+            # suppressed component, told apart by this (see .dropped)
+            self._open_errors()[os.path.normcase(path)] = ecode
         t2 = _time.time()
         t3 = t2
         if doc_type_for(path) == SW_DOC_ASSEMBLY:
@@ -1496,6 +1501,27 @@ class SolidWorks:
         # look like an assembly with no components (see ensure_alive)
         ensure_alive(self, "opening the assembly")
         return doc
+
+    def _open_errors(self):
+        errors = getattr(self, "_open_error_of", None)
+        if errors is None:
+            errors = self._open_error_of = {}
+        return errors
+
+    def open_error(self, path):
+        """The error value ``OpenDoc6`` gave when :meth:`open_copy` opened
+        ``path``; None when the document was reused (the user's own, or one
+        the session held) or not opened here: there is none then."""
+        key = os.path.normcase(os.path.abspath(session_path(path)))
+        return self._open_errors().get(key)
+
+    def search_folders(self, path):
+        """Where SolidWorks looks for a file that ``path`` references,
+        besides its saved path: the folder of ``path``, then the search
+        folders :meth:`_register_search_folders` set."""
+        here = os.path.dirname(os.path.abspath(session_path(path)))
+        return list(dict.fromkeys(
+            [here, *getattr(self, "_search_folder_list", ())]))
 
     def _reference_paths(self, src_path):
         """The stored path of every file this assembly references, read from
@@ -1626,6 +1652,7 @@ class SolidWorks:
             prev_list = [p for p in str(prev).split(";") if p]
             merged = list(dict.fromkeys(cand + prev_list))
             folders = ";".join(merged)
+            self._search_folder_list = merged
             try:
                 self.app.SetUserPreferenceToggle(
                     constants.swUseFolderSearchRules, True)
