@@ -15,10 +15,13 @@ from .package import (
     _default_mass_names,
     _read_colors,
 )
+from .package_lock import (
+    package_lock,
+)
 from .urdf_mode import (
     _um,
     _um_colors,
-    _um_materialized,
+    _um_export_urdf,
 )
 from .variants import (
     _require_variant,
@@ -468,7 +471,9 @@ def _export_params(pkg_dir, urdf_rel, robot_name, params):
     variant_output`, through the variant preview) runs, not from the files a
     rebuild left on disk; the joint config's ``materials:`` go with it, as
     the CLI's ``--ros-pkg`` passes them.  A URDF opened directly (the
-    overlay) is returned unchanged.
+    overlay) is packaged from the overlay rendered in memory
+    (:func:`_um_export_params`).  Callers take it under the package's lock,
+    through :func:`_export_snapshot`.
 
     Parameters
     ----------
@@ -496,7 +501,7 @@ def _export_params(pkg_dir, urdf_rel, robot_name, params):
         (an invalid config, an output that fails the check).
     """
     if not _cad_mode(pkg_dir):
-        return robot_name, params
+        return robot_name, _um_export_params(pkg_dir, params)
     if not (params.get("variant") or ""):
         return robot_name, _normal_export_params(pkg_dir, urdf_rel, params)
     from sw2robot.exporter.state import GraphState
@@ -530,6 +535,60 @@ def _export_params(pkg_dir, urdf_rel, robot_name, params):
     return variant_robot, out
 
 
+def _um_export_params(pkg_dir, params):
+    """:func:`_export_params` for a URDF opened directly: the overlay
+    rendered in memory (:func:`_um_export_urdf`) and the sidecars beside it
+    read now, so the job never reads the opened file again and nothing
+    writes over it.
+
+    Raises
+    ------
+    ValueError
+        When no overlay is loaded for the package, or a sidecar cannot be
+        read (:class:`~sw2robot.exporter.package_file.PackageFileError`).
+    """
+    from sw2robot.exporter.ros_export import (
+        _read_gz_sensors,
+        _read_loop_closures,
+        _read_mass_only,
+    )
+    state = _um["state"]
+    if state is None:
+        raise ValueError(f"no URDF overlay is loaded for {pkg_dir}")
+    out = dict(params, urdf_text=_um_export_urdf(state),
+               mass_only=_read_mass_only(pkg_dir),
+               loop_closures=_read_loop_closures(pkg_dir))
+    if out.get("target") != "mujoco":
+        out["gazebo_sensors"] = _read_gz_sensors(pkg_dir)
+    return out
+
+
+def _export_colors(pkg_dir, urdf_rel):
+    """``{link -> '#RRGGBB'}`` the export repaints meshes with: the joint
+    config's ``colors:`` of a CAD package, the overlay's of a URDF."""
+    return (_read_colors(pkg_dir, urdf_rel) if _cad_mode(pkg_dir)
+            else _um_colors(_um["state"]))
+
+
+def _export_snapshot(pkg_dir, urdf_rel, robot_name, params):
+    """``(robot name, export params, colours)``: everything an export
+    packages, taken at one moment under the package's lock.
+
+    The job then reads only this and the mesh files (replaced whole), so an
+    edit made while it runs is neither in the zip nor lost.  The lock is held
+    only while the state is taken, never during the mesh conversion, and
+    nothing here waits for another thread (see :mod:`.package_lock`).
+
+    Raises
+    ------
+    _VariantExportError, ValueError
+        As :func:`_export_params`.
+    """
+    with package_lock(pkg_dir):
+        robot, out = _export_params(pkg_dir, urdf_rel, robot_name, params)
+        return robot, out, _export_colors(pkg_dir, urdf_rel)
+
+
 def _normal_export_params(pkg_dir, urdf_rel, params):
     """:func:`_export_params` for the normal robot of a CAD package: the
     joints.yaml built as the editor's rebuild builds it (:func:`_rebuild`)."""
@@ -558,8 +617,10 @@ def _normal_export_params(pkg_dir, urdf_rel, params):
     return result
 
 
-def _run_export(pkg_dir, robot_name, urdf_rel, params, gen):
-    """Background ZIP export; stashes the bytes for /api/export/zip/download.
+def _run_export(pkg_dir, robot_name, colors, params, gen):
+    """Background ZIP export of the state :func:`_export_snapshot` took
+    (``robot_name``, ``colors``, ``params``); stashes the bytes for
+    /api/export/zip/download.
     ``gen`` is this job's progress generation: cancelling abandons in-flight
     CoACD parts, so their late progress reports must not touch a newer job."""
     from sw2robot.exporter.ros_export import ExportCancelled
@@ -576,14 +637,9 @@ def _run_export(pkg_dir, robot_name, urdf_rel, params, gen):
         _prog_stage(name, frac=((done / total) if (total and done) else None))
         _prog_update(sub=(f"{done}/{total}" if total else (detail or "")))
     try:
-        # URDF-input mode keeps the on-disk URDF pristine and serves edits live;
-        # materialize them so the exporter picks them up (no-op in CAD mode)
-        colors = (_read_colors(pkg_dir, urdf_rel) if _cad_mode(pkg_dir)
-                  else _um_colors(_um["state"]))
-        with _um_materialized(pkg_dir, urdf_rel):
-            pkg, data = _export_target(pkg_dir, robot_name, colors, params,
-                                       progress=_bp,
-                                       should_cancel=_export_cancel.is_set)
+        pkg, data = _export_target(pkg_dir, robot_name, colors, params,
+                                   progress=_bp,
+                                   should_cancel=_export_cancel.is_set)
         fname = _export_fname(robot_name, pkg, params)
         with _export_lock:
             _export_out.update(data=data, fname=fname)

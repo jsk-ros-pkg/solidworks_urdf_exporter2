@@ -13,9 +13,16 @@ from .jobs import (
     _prog_stage,
     _prog_update,
 )
+from .package import (
+    _cad_mode,
+)
+from .package_lock import (
+    package_lock,
+)
 from .urdf_mode import (
+    _um,
+    _um_export_urdf,
     _um_live_urdf,
-    _um_materialized,
 )
 
 logger = logging.getLogger(__name__)
@@ -141,7 +148,32 @@ def _build_collision(urdf_path, key, pkg_dir=None, multi_dof=None):
         logger.error(f"[sw2robot.web] collision model FAILED: {e!r}")
 
 
-def _run_coll_preview_job(pkg_dir, robot_name, urdf_rel, quality, mode="coacd"):
+def _preview_urdf_text(pkg_dir, urdf_rel):
+    """The URDF text a collision preview reads, taken under the package's lock
+    when it starts: the built URDF of a CAD package, the overlay rendered in
+    memory for a URDF opened directly (as the export packages it).  Nothing
+    is written to the package to get it.
+
+    Raises
+    ------
+    OSError
+        When the CAD package's URDF cannot be read.
+    ValueError
+        When no overlay is loaded for a URDF package.
+    """
+    with package_lock(pkg_dir):
+        if _cad_mode(pkg_dir):
+            with open(os.path.join(pkg_dir, *urdf_rel.split("/")),
+                      encoding="utf-8") as f:
+                return f.read()
+        if _um["state"] is None:
+            raise ValueError(f"no URDF overlay is loaded for {pkg_dir}")
+        return _um_export_urdf(_um["state"])
+
+
+def _run_coll_preview_job(pkg_dir, robot_name, urdf_text, quality, mode="coacd"):
+    """Background collision preview of ``urdf_text`` (see
+    :func:`_preview_urdf_text`)."""
     from sw2robot.exporter.ros_export import collision_preview_glbs
 
     def _on_start(link):                  # a link's decomposition began
@@ -173,12 +205,10 @@ def _run_coll_preview_job(pkg_dir, robot_name, urdf_rel, quality, mode="coacd"):
         with _coll_preview_lock:
             return _coll_preview_job["cancel"]
     try:
-        # materialise URDF-mode edits to disk for the job (no-op in CAD mode),
-        # restoring the pristine base when it ends
-        with _um_materialized(pkg_dir, urdf_rel):
-            collision_preview_glbs(pkg_dir, robot_name, quality=quality, mode=mode,
+        collision_preview_glbs(pkg_dir, robot_name, quality=quality, mode=mode,
                                progress=_progress, on_start=_on_start,
-                               should_cancel=_should_cancel)
+                               should_cancel=_should_cancel,
+                               urdf_text=urdf_text)
         with _coll_preview_lock:
             stopped = _coll_preview_job["cancel"]
             _coll_preview_job.update(running=False, current=None, inflight=[],

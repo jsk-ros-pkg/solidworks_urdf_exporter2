@@ -989,9 +989,10 @@ def test_export_zip_stl_visual_emits_material(server):
     assert "<material" in exported and 'rgba="1 0 0 1"' in exported
 
 
-def test_export_materializes_overlay_then_restores(server):
-    """The on-disk URDF stays pristine while serving live, but the export window
-    temporarily materializes the overlay so the ROS exporter picks edits up."""
+def test_export_snapshot_carries_overlay_disk_stays_pristine(server):
+    """The on-disk URDF stays pristine; the export takes the overlay rendered
+    in memory, so the ROS exporter picks the edits up without the file being
+    written."""
     import os
 
     from sw2robot.editor import webserver
@@ -1000,13 +1001,16 @@ def test_export_materializes_overlay_then_restores(server):
     state = webserver._um["state"]
     disk = Path(state.urdf_path)
     rel = os.path.relpath(state.urdf_path, state.package_dir).replace("\\", "/")
+    before = disk.read_bytes()
 
     # match "<material" (the baked colour element), not the word "material":
     # the provenance "<!-- sw2robot material=... -->" comment carries it too.
     assert "<material" not in disk.read_text(encoding="utf-8")  # pristine on disk
-    with webserver._um_materialized(state.package_dir, rel):
-        assert "<material" in disk.read_text(encoding="utf-8")  # edits visible
-    assert "<material" not in disk.read_text(encoding="utf-8")  # restored
+    _, params, colors = webserver._export_snapshot(
+        state.package_dir, rel, "fingertip", {"target": "ros"})
+    assert "<material" in params["urdf_text"]                   # edits carried
+    assert colors == {TIP_LINK: "#ff0000"}
+    assert disk.read_bytes() == before                          # never written
 
 
 def test_coacd_preview_endpoints(server, monkeypatch):
@@ -1023,7 +1027,7 @@ def test_coacd_preview_endpoints(server, monkeypatch):
 
     def fake_preview(pkg_dir, robot_name, quality="balanced", progress=None,
                      urdf_path=None, should_cancel=None, on_start=None,
-                     max_workers=None, mode="coacd"):
+                     max_workers=None, mode="coacd", urdf_text=None):
         pdir = os.path.join(pkg_dir, "meshes", ".coacd_cache", "preview")
         os.makedirs(pdir, exist_ok=True)
         out = {}
@@ -1074,7 +1078,7 @@ def test_collision_preview_hull_mode(server, monkeypatch):
 
     def fake_preview(pkg_dir, robot_name, quality="balanced", progress=None,
                      urdf_path=None, should_cancel=None, on_start=None,
-                     max_workers=None, mode="coacd"):
+                     max_workers=None, mode="coacd", urdf_text=None):
         seen["mode"] = mode
         pdir = os.path.join(pkg_dir, "meshes", ".coacd_cache", "preview")
         os.makedirs(pdir, exist_ok=True)
@@ -1117,7 +1121,7 @@ def test_coacd_cancel_stops_at_link_boundary(server, monkeypatch):
 
     def slow_preview(pkg_dir, robot_name, quality="balanced", progress=None,
                      urdf_path=None, should_cancel=None, on_start=None,
-                     max_workers=None, mode="coacd"):
+                     max_workers=None, mode="coacd", urdf_text=None):
         pdir = os.path.join(pkg_dir, "meshes", ".coacd_cache", "preview")
         os.makedirs(pdir, exist_ok=True)
         out = {}
