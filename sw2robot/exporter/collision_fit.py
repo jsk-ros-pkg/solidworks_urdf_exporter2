@@ -57,6 +57,8 @@ REPORT_PRIMITIVE_SAMPLES = 400
 REPORT_SEED = 0
 # a primitive surface point counts as inside another primitive within this
 UNION_SURFACE_EPS_M = 1e-9
+# margin on a primitive's bounding radius against rounding (metres)
+BOUNDING_SLACK_M = 1e-9
 
 DEFAULT_SPHERE_PREFIX = "fit_sphere"
 DEFAULT_CAPSULE_PREFIX = "fit_capsule"
@@ -478,7 +480,12 @@ def primitive_signed_distance(prim, points):
     -------
     numpy.ndarray
     """
-    M = prim.matrix()
+    return _local_signed_distance(prim, prim.matrix(), points)
+
+
+def _local_signed_distance(prim, M, points):
+    """:func:`primitive_signed_distance` with the pose ``M`` already built;
+    the one place that computes a primitive's distance."""
     local = (np.asarray(points, float) - M[:3, 3]) @ M[:3, :3]
     if prim.type == SPHERE:
         return np.linalg.norm(local, axis=1) - prim.radius
@@ -495,6 +502,58 @@ def primitive_signed_distance(prim, points):
     outside = np.linalg.norm(np.maximum(d, 0.0), axis=1)
     inside = np.minimum(d.max(axis=1), 0.0)
     return outside + inside
+
+
+def _bounding_radius(prim):
+    """Radius of a sphere round the primitive's origin that holds the
+    primitive and :func:`primitive_mesh` of it."""
+    if prim.type == SPHERE:
+        return float(prim.radius)
+    if prim.type == CAPSULE:
+        return prim.length / 2.0 + prim.radius
+    if prim.type == "cylinder":
+        return float(np.hypot(prim.radius, prim.length / 2.0))
+    return float(np.linalg.norm(prim.size)) / 2.0
+
+
+class _PrimitiveSet:
+    """Primitives with their poses and bounding spheres built once, so a
+    point is only tested against primitives near it."""
+
+    def __init__(self, prims):
+        self.prims = list(prims)
+        self.matrices = [p.matrix() for p in self.prims]
+        self.centres = np.array([M[:3, 3] for M in self.matrices], float)
+        self.radii = np.array([_bounding_radius(p) for p in self.prims])
+
+    def distance(self, i, points):
+        return _local_signed_distance(self.prims[i], self.matrices[i], points)
+
+    def union(self, points):
+        """Signed distance to the union of the primitives."""
+        return np.min(np.stack([self.distance(j, points)
+                                for j in range(len(self.prims))]), axis=0)
+
+    def inside_another(self, points, owner, eps):
+        """Which ``points`` lie more than ``eps`` inside a primitive other
+        than their ``owner`` (an index per point).
+
+        A primitive is at a positive distance from every point outside its
+        bounding sphere, so each primitive is asked only about the points
+        inside that sphere: one evaluation per primitive."""
+        from scipy.spatial import cKDTree
+
+        inside = np.zeros(len(points), bool)
+        if not len(points):
+            return inside
+        hits = cKDTree(points).query_ball_point(
+            self.centres, self.radii + BOUNDING_SLACK_M + eps)
+        for j, idx in enumerate(hits):
+            idx = np.asarray(idx, int)
+            idx = idx[(owner[idx] != j) & ~inside[idx]]
+            if len(idx):
+                inside[idx] = self.distance(j, points[idx]) <= -eps
+        return inside
 
 
 def primitive_mesh(prim):
@@ -525,8 +584,7 @@ def primitive_mesh(prim):
 
 def union_signed_distance(prims, points):
     """Signed distance to the union of ``prims`` (positive outside all)."""
-    return np.min(np.stack([primitive_signed_distance(p, points)
-                            for p in prims]), axis=0)
+    return _PrimitiveSet(prims).union(points)
 
 
 def fit_report(mesh, prims):
@@ -552,15 +610,14 @@ def fit_report(mesh, prims):
         raise FitError("no primitives to measure")
     surface = np.vstack([np.asarray(mesh.vertices),
                          _surface_samples(mesh, REPORT_SURFACE_SAMPLES)])
-    uncovered = float(max(0.0, union_signed_distance(prims, surface).max()))
-    outer = []
-    for i, p in enumerate(prims):
-        pts = _surface_samples(primitive_mesh(p), REPORT_PRIMITIVE_SAMPLES)
-        others = [q for j, q in enumerate(prims) if j != i]
-        if others:
-            pts = pts[union_signed_distance(others, pts) > -UNION_SURFACE_EPS_M]
-        outer.append(pts)
-    outer = np.vstack(outer)
+    pset = _PrimitiveSet(prims)
+    uncovered = float(max(0.0, pset.union(surface).max()))
+    samples = [_surface_samples(primitive_mesh(p), REPORT_PRIMITIVE_SAMPLES)
+               for p in prims]
+    owner = np.repeat(np.arange(len(prims)), [len(x) for x in samples])
+    samples = np.vstack(samples)
+    outer = samples[~pset.inside_another(samples, owner,
+                                         UNION_SURFACE_EPS_M)]
     overreach = 0.0
     if len(outer):
         signed = trimesh.proximity.signed_distance(mesh, outer)  # + inside
