@@ -58,11 +58,14 @@ from .urdf_mode import (
     SW2URDF_MODES,
     _sw2urdf_status,
     _um,
+    _um_drop_no_edits,
     _um_meaning,
     _um_overlay_json,
+    _um_put_back,
     _um_rename,
     _um_reset_names,
     _um_restore,
+    _um_save,
 )
 from .variant_edits import (
     _apply_variant_body,
@@ -225,10 +228,18 @@ class RobotRoutes:
     def _um_reply(self, fn, *args):
         """Run a URDF-mode edit and JSON-reply, turning a bad-input error into a
         400 the editor surfaces (rather than the generic 500) -- TypeError covers
-        a malformed body, e.g. a null in the com/inertia arrays.  Snapshots the
-        pre-edit overlay for undo, but only once the edit actually succeeds
-        and the robot it means differs from before (:func:`_um_meaning`): an
-        edit that changes nothing adds no undo step and keeps the redo steps."""
+        a malformed body, e.g. a null in the com/inertia arrays.
+
+        The one place that keeps or drops an edit.  Once the edit succeeds
+        and the robot it means differs from before (:func:`_um_meaning`), the
+        pre-edit overlay becomes an undo step and the overlay is saved to the
+        sidecar, without the entries that change nothing
+        (:func:`_um_drop_no_edits`).  An edit that changes nothing puts the
+        overlay back as it was and writes nothing, so the sidecar (or its
+        absence) stays as it was, no undo step is added and the redo steps
+        are kept.  The setters do not save; one whose reply reads the overlay
+        returns a function of the state, called here on the overlay that is
+        kept."""
         st = _um["state"]
         snap = _um_overlay_json(st) if st is not None else None
         meant = _um_meaning(st) if st is not None else None
@@ -239,10 +250,18 @@ class RobotRoutes:
                 e.reply(getattr(e, "child", e.follower), _um["state"].effective_name), 409)
         except (ValueError, TypeError) as e:
             return self._send_json({"error": str(e)}, 400)
-        if snap is not None and meant != _um_meaning(st):
-            _um["undo"].append(snap)
-            del _um["undo"][:-50]
-            _um["redo"].clear()
+        if snap is not None:
+            now = _um_meaning(st)
+            if meant != now:
+                _um["undo"].append(snap)
+                del _um["undo"][:-50]
+                _um["redo"].clear()
+                _um_drop_no_edits(st, now)
+                _um_save(st)
+            else:
+                st = _um_put_back(snap)
+        if callable(result):
+            result = result(st)
         return self._send_json(result)
 
     def _get_root_pose(self, path, query, cls):

@@ -7,7 +7,7 @@ REST/WebSocket payload without change.
 
 from __future__ import annotations
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, field_serializer, model_validator
 
 from sw2robot.exporter.joint_types import is_single_dof
 
@@ -113,6 +113,17 @@ class RobotCompilerState(BaseModel):
     edits: dict[str, JointEdit] = Field(default_factory=dict)
     # per-link overlay (colour / inertial), keyed by the link's ORIGINAL name
     link_edits: dict[str, LinkEdit] = Field(default_factory=dict)
+
+    @field_serializer("edits", "link_edits")
+    def _sorted_overlay(self, value: dict, _info):
+        """The overlays are keyed by name, so their order means nothing; write
+        them sorted so a dump (the .sw2robot.json sidecar, ``--state-out``,
+        the URDF-mode undo snapshot) depends only on the edits it holds, not
+        on the order an edit, undo or redo inserted them.  An entry with
+        nothing set is left out, as it means the same as no entry
+        (:meth:`_Edit.is_empty`).  ``joints``/``links`` keep the URDF's
+        order."""
+        return {k: value[k] for k in sorted(value) if not value[k].is_empty()}
 
     def edit_for(self, joint_name: str) -> JointEdit:
         """Get (creating if needed) the overlay for ``joint_name``."""
