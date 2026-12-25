@@ -65,29 +65,13 @@ def _unpacks_whole_key(node):
             and v.func.id in ("tuple", "list") and len(v.args) == 1)
 
 
-# (file, function) allowed to take the set order. The row signs of the global
-# solve follow it on purpose for now: a later verdict depends on them.
-_ALLOWED = {("sw2robot/exporter/modelparts/solver.py", "system")}
-
-
-def _functions_and_nodes(tree):
-    """``(name of the innermost enclosing function, node)`` for every node."""
-    stack = [(None, tree)]
-    while stack:
-        func, node = stack.pop()
-        yield func, node
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            func = node.name
-        stack.extend((func, child) for child in ast.iter_child_nodes(node))
-
-
 def test_no_set_unpacked_in_exporter():
     found = []
     for path in EXPORTER.rglob("*.py"):
         rel = path.relative_to(ROOT).as_posix()
         tree = ast.parse(path.read_text(encoding="utf-8"))
-        for func, node in _functions_and_nodes(tree):
-            if _unpacks_whole_key(node) and (rel, func) not in _ALLOWED:
+        for node in ast.walk(tree):
+            if _unpacks_whole_key(node):
                 found.append(f"{rel}:{node.lineno}")
     assert not found, ("split frozenset keys with state.edge_ends: "
                        + ", ".join(found))

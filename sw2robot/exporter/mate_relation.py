@@ -25,6 +25,7 @@ import numpy as np
 
 from . import report as _report
 from .joint_types import is_single_dof
+from .state import edge_ends
 
 
 def classify_edge(types, axis):
@@ -152,10 +153,11 @@ def _mate_entities(m):
 
 
 def _axis_entity(ents):
-    """First entity with a usable direction (axis or normal)."""
-    for et, p, d in ents:
+    """First entity with a usable direction (axis or normal), with its index:
+    ``(i, etype, point, dir)``."""
+    for i, (et, p, d) in enumerate(ents):
         if d is not None:
-            return et, p, d
+            return i, et, p, d
     return None
 
 
@@ -176,14 +178,59 @@ def _con_dirs(row_u, e, f):
     return _row_rot(row_u), ("r", np.asarray(e, float), np.asarray(f, float))
 
 
+def _owning_end(owner, ends):
+    """The end of an edge that owns the mate entity of ``owner`` (a component
+    name or a path below one), or None when neither does."""
+    hits = [e for e in ends
+            if owner and (owner == e or owner.startswith(e + "/"))]
+    return max(hits, key=len) if hits else None
+
+
+def mate_form_ends(key, m, holder):
+    """The parts a mate's finite forms read as first and second.
+
+    Parameters
+    ----------
+    key : frozenset
+        The edge.
+    m : dict
+        The mate record; ``m["owners"][i]`` names the part that owns entity
+        ``i``.
+    holder : int or None
+        The entity the first part owns (:func:`_mate_constraints`).
+
+    Returns
+    -------
+    tuple
+        ``(first, second)``.  The owner of ``holder`` is first; when only
+        another entity's owner is known, its part is second.  When no owner
+        names an end (a lock the build added, a record without owners) the
+        forms are read in :func:`edge_ends` order: nothing tells the parts'
+        entities apart then, and the one order keeps the reading the same in
+        every process.
+    """
+    ends = edge_ends(key)
+    owners = list(m.get("owners") or [])
+    if holder is not None:
+        mine = _owning_end(owners[holder], ends) \
+            if holder < len(owners) else None
+        if mine is not None:
+            return mine, next(e for e in ends if e != mine)
+        for i, o in enumerate(owners):
+            other = _owning_end(o, ends) if i != holder else None
+            if other is not None:
+                return next(e for e in ends if e != other), other
+    return ends
+
+
 def _mate_rows(m, axes_out, flags):
     """Constraint rows (list of 6-vectors) for one deduped mate record."""
-    return [row for row, _ in _mate_constraints(m, axes_out, flags)]
+    return [row for row, _ in _mate_constraints(m, axes_out, flags)[0]]
 
 
 def _mate_constraints(m, axes_out, flags):
     """Constraint rows of one deduped mate record, each with the finite form
-    it linearises.
+    it linearises, and the entity whose part is the forms' first part.
 
     A row is a 6-vector on the relative twist (see :func:`_row_trans`).  Its
     finite form says what the mate keeps at any pose, not only at the saved
@@ -192,22 +239,36 @@ def _mate_constraints(m, axes_out, flags):
     direction ``e`` of the first part keeps its angle to direction ``f`` of
     the second.  :func:`_lock_moves_beyond_first_order` uses it to move the
     assembly a finite step.
+
+    Which part is the first one is a property of the mate, not of the order
+    the two parts are listed in: the plane of a line held in a plane belongs
+    to one part and the line to the other, and the two readings differ past
+    first order.  The first part is the one that owns the entity returned
+    here (``m["owners"][i]``).
+
+    Returns
+    -------
+    tuple
+        ``(constraints, i)``: the ``(row, form)`` list, and the index of the
+        entity the first part owns -- the plane, the axis or the first
+        direction the forms are read off; None when no entity is (a LOCK,
+        whose forms hold either way round).
     """
     t = m["type"]
     ents = _mate_entities(m)
     if t in _COUPLING_MATES:
         flags.add("coupling")
-        return []
+        return [], None
     if t == "LOCK":
         eye = np.eye(3)
         return [_con_rot(eye[i], eye[(i + 1) % 3]) for i in range(3)] + \
-               [_con_trans(e, np.zeros(3)) for e in eye]
+               [_con_trans(e, np.zeros(3)) for e in eye], None
 
     ax = _axis_entity(ents)
     if ax is None:
         flags.add("partial")
-        return []
-    _, p, d = ax
+        return [], None
+    i_ax, _, p, d = ax
 
     if t in ("CONCENTRIC", "HINGE"):
         axes_out.append((p, d))
@@ -220,11 +281,11 @@ def _mate_constraints(m, axes_out, flags):
             # Lock rotation: no turn about the axis; the slide along it is
             # left to the other mates, as in SolidWorks
             rows.append(_con_dirs(d, u2, u1))
-        return rows
+        return rows, i_ax
 
     if t == "PARALLEL":
         u1, u2 = _perp_basis(d)
-        return [_con_rot(u1, d), _con_rot(u2, d)]
+        return [_con_rot(u1, d), _con_rot(u2, d)], i_ax
 
     if t in ("PERPENDICULAR", "ANGLE"):
         dirs = [dd for _, _, dd in ents if dd is not None]
@@ -232,50 +293,53 @@ def _mate_constraints(m, axes_out, flags):
             w = np.cross(dirs[0], dirs[1])
             n = np.linalg.norm(w)
             if n > 1e-9:
-                return [_con_dirs(w / n, dirs[0], dirs[1])]
+                return [_con_dirs(w / n, dirs[0], dirs[1])], i_ax
         flags.add("partial")
-        return []
+        return [], None
 
     if t in ("COINCIDENT", "DISTANCE", "WIDTH", "SYMMETRIC", "TANGENT"):
         etypes = [et for et, _, _ in ents]
-        planes = [(pp, dd) for et, pp, dd in ents
+        planes = [(i, pp, dd) for i, (et, pp, dd) in enumerate(ents)
                   if et == _ET_PLANE and dd is not None]
-        lines = [(pp, dd) for et, pp, dd in ents
+        lines = [(i, pp, dd) for i, (et, pp, dd) in enumerate(ents)
                  if et in (_ET_LINE, _ET_CYL, _ET_CIRCLE) and dd is not None]
-        points = [pp for et, pp, _ in ents if et in (_ET_POINT, None)]
+        points = [(i, pp) for i, (et, pp, _) in enumerate(ents)
+                  if et in (_ET_POINT, None)]
         if len(planes) >= 1 and not lines and (_ET_POINT not in etypes):
-            n, pp = planes[0][1], planes[0][0]
+            i_pl, pp, n = planes[0]
             if t == "TANGENT":
-                return [_con_trans(n, pp)]
+                return [_con_trans(n, pp)], i_pl
             u1, u2 = _perp_basis(n)
-            return [_con_trans(n, pp), _con_rot(u1, n), _con_rot(u2, n)]
+            return [_con_trans(n, pp), _con_rot(u1, n), _con_rot(u2, n)], i_pl
         if planes and lines:                  # line constrained into a plane
-            n = planes[0][1]
-            lp, ld = lines[0]
+            i_pl, _, n = planes[0]
+            _, lp, ld = lines[0]
             w = np.cross(ld, n)
             rows = [_con_trans(n, lp)]
             if np.linalg.norm(w) > 1e-9:
                 rows.append(_con_dirs(w / np.linalg.norm(w), n, ld))
-            return rows
+            return rows, i_pl
         if planes and _ET_POINT in etypes:    # point held on a plane
-            return [_con_trans(planes[0][1], planes[0][0])]
+            i_pl, pp, n = planes[0]
+            return [_con_trans(n, pp)], i_pl
         if len(lines) >= 2 and t == "COINCIDENT":   # edge-on-edge = axis
-            lp, ld = lines[0]
+            i_ln, lp, ld = lines[0]
             axes_out.append((lp, ld))
             u1, u2 = _perp_basis(ld)
             return [_con_trans(u1, lp), _con_trans(u2, lp),
-                    _con_rot(u1, ld), _con_rot(u2, ld)]
+                    _con_rot(u1, ld), _con_rot(u2, ld)], i_ln
         if len(points) >= 2 and t == "COINCIDENT":  # point-on-point
-            return [_con_trans(e, points[0]) for e in np.eye(3)]
+            i_pt, pp = points[0]
+            return [_con_trans(e, pp) for e in np.eye(3)], i_pt
         # unknown entity combination: fall back to plane-like if any dir
         if t != "TANGENT":
             u1, u2 = _perp_basis(d)
-            return [_con_trans(d, p), _con_rot(u1, d), _con_rot(u2, d)]
+            return [_con_trans(d, p), _con_rot(u1, d), _con_rot(u2, d)], i_ax
         flags.add("partial")
-        return []
+        return [], None
 
     flags.add("partial")                      # unmodelled mate type
-    return []
+    return [], None
 
 
 def _cluster_axes(axes):

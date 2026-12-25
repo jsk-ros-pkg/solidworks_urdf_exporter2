@@ -14,6 +14,7 @@ from ..mate_relation import (
     _edge_is_weak,
     _mate_constraints,
     canonical_basis,
+    mate_form_ends,
     mate_relation,
 )
 from ..name_index import NameIndex
@@ -910,17 +911,16 @@ def _global_solve_bodies(idx, forms):
     idx : dict
         Part name -> its own number.
     forms : dict
-        Edge -> ``(row, finite form)`` of each mate in the global system.
+        Edge -> ``(row, (first part, second part, finite form))`` of each
+        mate in the global system (see :func:`mate_form_ends`).
 
     Returns
     -------
     dict
         Part name -> the number of its body.
     """
-    cons = []
-    for key, own in forms.items():
-        a, b = edge_ends(key)
-        cons += [(idx[a], idx[b], form) for _, form in own]
+    cons = [(idx[first], idx[second], form)
+            for own in forms.values() for _, (first, second, form) in own]
     body = _lock_probe_rigid_bodies(cons)
     return {n: body.get(i, i) for n, i in idx.items()}
 
@@ -1041,7 +1041,8 @@ def _solve_globally(idx, keys, forms, out_forms, welded, adjacency, edge,
     keys : list of frozenset
         The edges to judge.
     forms, out_forms : dict
-        Edge -> ``(row, finite form)`` of each of its mates: the mates of the
+        Edge -> ``(row, (first part, second part, finite form))`` of each of
+        its mates (see :func:`mate_form_ends`): the mates of the
         assembly, and those left out of the solve.
     welded : set of str
         Parts the build welds as fasteners on every pair.
@@ -1062,15 +1063,12 @@ def _solve_globally(idx, keys, forms, out_forms, welded, adjacency, edge,
     def system(group):
         """The rows of the whole system, and their finite forms."""
         for key in keys:
-            # The sign of each row follows the set order on purpose, for now:
-            # one verdict later in this solve depends on it, so `edge_ends`
-            # would flip a joint. Only this place may take the set order.
-            a, b = tuple(key)
-            for r6, form in group.get(key, ()):
+            a, b = edge_ends(key)
+            for r6, (first, second, form) in group.get(key, ()):
                 row = np.zeros(6 * n_body)
                 row[6 * idx[a]:6 * idx[a] + 6] = -r6
                 row[6 * idx[b]:6 * idx[b] + 6] = r6
-                yield key, row, (idx[a], idx[b], form)
+                yield key, row, (idx[first], idx[second], form)
     solved = list(system(forms))
     held_out = [(row, con) for _, row, con in system(out_forms)]
     row_keys = [key for key, _, _ in solved]
@@ -1226,9 +1224,11 @@ def _demote_globally_locked(comps, adjacency, edge):
             continue
         axes, flags = [], set()
         for m in recs:
-            for r6, form in _mate_constraints(m, axes, flags):
+            constraints, holder = _mate_constraints(m, axes, flags)
+            ends = mate_form_ends(key, m, holder)
+            for r6, form in constraints:
                 (out_forms if left_out else forms).setdefault(
-                    key, []).append((r6, form))
+                    key, []).append((r6, (*ends, form)))
     if not forms:
         return
     # (part -> number, edges to judge) of each system solved by itself
