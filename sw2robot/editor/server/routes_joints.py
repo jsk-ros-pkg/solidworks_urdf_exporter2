@@ -3,9 +3,7 @@ import os
 import threading
 
 from sw2robot.exporter.joint_types import (
-    can_mimic,
     has_range,
-    is_editor_type,
     is_single_dof,
 )
 from sw2robot.exporter.modelparts.loops import MimicRingError
@@ -39,6 +37,13 @@ from .jobs import (
     _prog_finish,
     _prog_start,
 )
+from .joint_edits import (
+    decide_axis,
+    decide_limits,
+    decide_mimic,
+    decide_physics,
+    decide_types,
+)
 from .joint_rows import (
     _flip_in_package_yaml,
     _joint_type_refusal,
@@ -56,12 +61,9 @@ from .joint_values import (
     _limit_in_joint,
     _mimic_in_joint,
     _physics_in_joint,
-    _range_type,
-    _requested_limit,
 )
 from .package import (
     _joint_reviewed_ids,
-    _parse_urdf,
     _refuse_shapeless_with_collision,
 )
 from .urdf_mode import (
@@ -209,76 +211,81 @@ class JointRoutes:
 
 # --- the edits (see edit_front.py) -------------------------------------------
 
+def _served(ctx):
+    """``(by_name, by_child)`` of the URDF the editor serves (the edits made
+    so far included), for both kinds of package."""
+    return _rebuilt_joints(ctx.pkg_dir,
+                           _um_live_urdf(ctx.pkg_dir, ctx.urdf_rel)[1])
+
+
 def _limits_before(ctx, body):
-    """The ranges asked and the joints whose type a range changes, checked
-    on the URDF the editor serves (the edits made so far included), for
-    both kinds of package, before the way of saving is chosen; a bound not
-    sent keeps what that URDF has."""
-    limits = body.get("limits") or []
-    # the auto-limits sweep marks its request: a continuous joint it
-    # found a range for is saved revolute (_range_type)
-    sweep = bool(body.get("sweep"))
-    _, served_rel = _um_live_urdf(ctx.pkg_dir, ctx.urdf_rel)
-    _, served = _rebuilt_joints(ctx.pkg_dir, served_rel)
+    """The ranges asked (:func:`decide_limits`), checked on the served URDF
+    for both kinds of package before the way of saving is chosen: a range
+    on a joint that has none is refused."""
     try:
-        parsed_limits = [
-            (lm.get("child"),
-             *((0.0, 0.0) if lm.get("continuous") else
-               _requested_limit(lm, served.get(lm.get("child")))),
-             bool(lm.get("continuous")))
-            for lm in limits]
+        decided = decide_limits(body.get("limits") or [], _served(ctx),
+                                bool(body.get("sweep")))
     except ValueError as e:
         raise refuse(str(e)) from e
-    new_type = {}
-    for c, _lo, _hi, cont in parsed_limits:
-        have = (served[c].get("type")
-                if served.get(c) is not None else None)
-        if not cont and _range_type(have, sweep) != have:
-            new_type[c] = _range_type(have, sweep)
     refusal = _joint_type_refusal(
-        ctx.pkg_dir, served_rel,
-        [c for c, _lo, _hi, cont in parsed_limits
-         if not cont and c not in new_type],
+        ctx.pkg_dir, _um_live_urdf(ctx.pkg_dir, ctx.urdf_rel)[1],
+        [d.key for d in decided
+         if not d.values["continuous"] and d.values["type"] is None],
         has_range, "a range")
     if refusal is not None:
         raise refuse(refusal, 409)
-    return parsed_limits, new_type
+    return decided
+
+
+def _unsaved_or_refuse(ctx, no_row, changed_yaml, what):
+    """The edits joints.yaml has no row for (:func:`_unsaved_joint_edits`);
+    a request of which nothing could be saved is refused."""
+    unsaved = _unsaved_joint_edits(ctx.pkg_dir, ctx.urdf_rel, no_row, what)
+    if unsaved and not changed_yaml:
+        raise refuse("; ".join(unsaved.values()), 409)
+    return unsaved
+
+
+def _save_rows(ctx, decided, write, what):
+    """Write each decided change that is not missed with ``write(doc, row
+    ref, decided)``; -> ``(written, no_row, unsaved)``, ``no_row`` the
+    children missed or without a row."""
+    linv = ctx.names.link_row_refs
+    written, no_row, changed_yaml = [], [], False
+    for d in decided:
+        ky = None if d.missed else write(ctx.doc, linv.get(d.key, d.key), d)
+        changed_yaml = changed_yaml or bool(ky)
+        (written if ky else no_row).append(d)
+    unsaved = _unsaved_or_refuse(ctx, [d.key for d in no_row],
+                                 changed_yaml, what)
+    return written, [d.key for d in no_row], unsaved
+
+
+def _row_reply(route, unsaved, no_row):
+    def reply(res):
+        applied, missed = res.applied, res.missed + no_row
+        print(f"[sw2robot.web] {route}: {len(applied)} applied, "
+              f"{len(missed)} not matched")
+        return {**res.reply(), "missed": missed,
+                "not_saved": list(unsaved.values())}
+    return reply
 
 
 def _set_limits(ctx, body):
     # the range goes into joints.yaml, the package is rebuilt, and a joint
     # counts as applied when the rebuilt URDF has the range
-    parsed_limits, new_type = ctx.before
-    names = ctx.names
-    linv = names.link_row_refs
-    doc = ctx.doc
-    changed_yaml = False
-    no_row = []
     live = ctx.live
-    for child, lo, hi, cont in parsed_limits:
-        ky = _set_joint_limit(doc, linv.get(child, child),
-                              lo, hi, cont, live, new_type.get(child))
-        changed_yaml = changed_yaml or bool(ky)
-        if not ky:
-            no_row.append(child)
-    unsaved = _unsaved_joint_edits(ctx.pkg_dir, ctx.urdf_rel,
-                                   no_row, "limits")
-    if unsaved and not changed_yaml:
-        raise refuse("; ".join(unsaved.values()), 409)
-
-    def reply(res):
-        applied, missed = res.applied, res.missed + no_row
-        print(f"[sw2robot.web] set_limits: {len(applied)} applied, "
-              f"{len(missed)} not matched")
-        return {**res.reply(), "missed": missed,
-                "not_saved": list(unsaved.values())}
+    written, no_row, unsaved = _save_rows(
+        ctx, ctx.before, lambda doc, row, d: _set_joint_limit(
+            doc, row, d.values["lower"], d.values["upper"],
+            d.values["continuous"], live, d.values["type"]), "limits")
     return Save(
-        f"limits x{len(parsed_limits) - len(no_row)}", "joint", [
-            want_joint(child, child,
-                       lambda j, lo=lo, hi=hi, cont=cont:
-                       _limit_in_joint(j, lo, hi, cont), names.link_display)
-            for child, lo, hi, cont in parsed_limits
-            if child not in no_row], reply)
+        f"limits x{len(written)}", "joint", [
+            want_joint(d.key, d.key,
+                       lambda j, v=d.values: _limit_in_joint(
+                           j, v["lower"], v["upper"], v["continuous"]),
+                       ctx.names.link_display)
+            for d in written], _row_reply("set_limits", unsaved, no_row))
 
 
 def _physics_before(ctx, body):
@@ -294,40 +301,19 @@ def _physics_before(ctx, body):
 
 def _set_physics(ctx, body):
     # effort/velocity + <dynamics>/<safety_controller>/<calibration> per
-    # joint (matched by child).  An item carries only the fields to change:
-    # a null field clears it, one not sent is kept.  Applied = in the
-    # rebuilt URDF.
-    items = body.get("physics") or []
-    names = ctx.names
-    linv = names.link_row_refs
-    doc = ctx.doc
-    changed_yaml = False
-    no_row = []
+    # joint (matched by child).  Applied = in the rebuilt URDF.  Only the
+    # fields sent are written: the row keeps the others itself.
     live = ctx.live
-    for it in items:
-        child = it.get("child")
-        ky = _set_joint_physics_yaml(
-            doc, linv.get(child, child), it, live)
-        changed_yaml = changed_yaml or bool(ky)
-        if not ky:
-            no_row.append(child)
-    unsaved = _unsaved_joint_edits(ctx.pkg_dir, ctx.urdf_rel,
-                                   no_row, "physics")
-    if unsaved and not changed_yaml:
-        raise refuse("; ".join(unsaved.values()), 409)
-
-    def reply(res):
-        applied, missed = res.applied, res.missed + no_row
-        print(f"[sw2robot.web] set_physics: {len(applied)} applied, "
-              f"{len(missed)} not matched")
-        return {**res.reply(), "missed": missed,
-                "not_saved": list(unsaved.values())}
+    written, no_row, unsaved = _save_rows(
+        ctx, decide_physics(body.get("physics") or [], _served(ctx)),
+        lambda doc, row, d: _set_joint_physics_yaml(
+            doc, row, d.values["sent"], live), "physics")
     return Save(
-        f"physics x{len(items) - len(no_row)}", "joint", [
-            want_joint(it.get("child"), it.get("child"),
-                       lambda j, it=it: _physics_in_joint(j, it),
-                       names.link_display)
-            for it in items if it.get("child") not in no_row], reply)
+        f"physics x{len(written)}", "joint", [
+            want_joint(d.key, d.key,
+                       lambda j, it=d.item: _physics_in_joint(j, it),
+                       ctx.names.link_display)
+            for d in written], _row_reply("set_physics", unsaved, no_row))
 
 
 def _set_axis(ctx, body):
@@ -340,15 +326,17 @@ def _set_axis(ctx, body):
     with open(os.path.join(ctx.pkg_dir, ctx.urdf_rel),
               encoding="utf-8") as f:
         utxt = f.read()
-    by_name, _ = _rebuilt_joints(ctx.pkg_dir, ctx.urdf_rel)
-    before = {jn: _axis_of(by_name.get(jn)) for jn in joints}
+    served = _rebuilt_joints(ctx.pkg_dir, ctx.urdf_rel)
+    before = {jn: _axis_of(served[0].get(jn)) for jn in joints}
     unsaved = []
     try:
         ydoc = ctx.doc
         live = ctx.live
-        for jn in joints:
+        for d in decide_axis(joints, served):
+            if d.missed:
+                continue
             try:
-                _flip_in_package_yaml(ydoc, utxt, jn, ctx.pkg_dir, live)
+                _flip_in_package_yaml(ydoc, utxt, d.key, ctx.pkg_dir, live)
             except _UnsavedJointEdit as e:
                 unsaved.append(str(e))
     except Exception as e:
@@ -370,32 +358,23 @@ def _set_axis(ctx, body):
 
 
 def _set_types(ctx, body):
-    changes = body.get("changes") or []
     names = ctx.names
     linv = names.link_row_refs
     doc = ctx.doc
     applied, missed = [], []
-    # "mass_only" is a front-end-only joint type: it maps to a fixed joint
-    # PLUS the child component on the `mass_only:` list (weight kept,
-    # geometry dropped).  Picking any real type clears it.
     live = ctx.live
     mass_add, mass_remove = set(), set()
-    for ch in changes:
-        c, t = ch.get("child"), ch.get("type")
-        c = linv.get(c, c)
-        if not is_editor_type(t) or not c:
-            missed.append(ch)
-            continue
-        eff = "fixed" if t == "mass_only" else t
+    for d in decide_types(body.get("changes") or []):
+        c = linv.get(d.key, d.key)
         # match by CHILD only: in a spanning tree each link is a child
         # exactly once, and the URDF renames the root link to base_link
         # while the yaml keeps the component name -- so the parent is NOT a
         # reliable key
-        row = _row_by_child(doc, c, live)
+        row = None if d.missed else _row_by_child(doc, c, live)
         if row is not None:
-            doc.set_type(row, eff)
-            (mass_add if t == "mass_only" else mass_remove).add(c)
-        (applied if row is not None else missed).append(ch)
+            doc.set_type(row, d.values["type"])
+            (mass_add if d.values["mass_only"] else mass_remove).add(c)
+        (applied if row is not None else missed).append(d)
     if mass_add:
         _refuse_shapeless_with_collision(
             ctx.pkg_dir, ctx.urdf_rel, ctx.txt, mass_add, "mass_only")
@@ -410,8 +389,10 @@ def _set_types(ctx, body):
         print(f"[sw2robot.web] set_types: {len(applied)} applied, "
               f"{len(missed)} not matched")
         by_name, _ = _rebuilt_joints(ctx.pkg_dir, ctx.urdf_rel)
-        return {"applied": [c.get("name") for c in applied],
-                "missed": [c.get("name") for c in missed],
+        # by the joint name the page sent (a plain URDF answers by child:
+        # a difference test_joint_edit_parity.py lists)
+        return {"applied": [d.item.get("name") for d in applied],
+                "missed": [d.item.get("name") for d in missed],
                 **_joint_frames_reply(by_name)}
     if not applied:
         # nothing to save: answered without a rebuild
@@ -423,10 +404,9 @@ def _set_types(ctx, body):
                       missed + [applied[i] for i in res.missed])
     return Save(
         f"joint type x{len(applied)}", "joint", [
-            want_joint(i, ch.get("child"), _type_is(
-                "fixed" if ch.get("type") == "mass_only"
-                else ch.get("type")), names.link_display)
-            for i, ch in enumerate(applied)], reply)
+            want_joint(i, d.key, _type_is(d.values["type"]),
+                       names.link_display)
+            for i, d in enumerate(applied)], reply)
 
 
 def _set_mimic(ctx, body):
@@ -437,85 +417,65 @@ def _set_mimic(ctx, body):
     txt = ctx.txt
     names = ctx.names
     linv = names.link_row_refs
+    served = _rebuilt_joints(ctx.pkg_dir, ctx.urdf_rel)
+    decided = decide_mimic(changes, served)
     # store each master by its joint key, which a later rename of the
     # master leaves alone (the build maps it to the URDF name); masters an
     # older editor stored by URDF name move over too
-    parsed_urdf = _parse_urdf(ctx.pkg_dir, ctx.urdf_rel)
-    # a joint that is not one scalar (fixed, planar, floating) neither
-    # follows nor leads a mimic: the same can_mimic the overlay asks
-    no_mimic = [j for j in (parsed_urdf or {}).get("joints", [])
-                if not can_mimic(j["type"])]
-    no_mimic_names = {j["name"] for j in no_mimic}
-    no_mimic_children = {j["child_link"] for j in no_mimic}
     jkeys = package_names(txt).stale_joint_displays()
     doc = ctx.doc
     _repoint_mimic_masters(doc, jkeys)
     live = ctx.live
-    wanted = []            # (change, (master, mult, off, clear))
     no_row, saved_any = [], False
-    for ch in changes:
-        child = ch.get("child")
-        master = ch.get("master")
-        clear = bool(ch.get("clear"))
-        if not child or (not clear and (
-            not master or master in no_mimic_names
-            or child in no_mimic_children
-        )):
-            wanted.append((ch, None))
+    for d in decided:
+        if d.missed:
             continue
-        mult = float(ch.get("multiplier", 1.0))
-        off = float(ch.get("offset", 0.0))
+        v = d.values
         try:
-            ky = _set_mimic_yaml(doc, linv.get(child, child),
-                                 jkeys.get(master, master), mult,
-                                 off, clear, live=live)
+            ky = _set_mimic_yaml(doc, linv.get(d.key, d.key),
+                                 jkeys.get(v["master"], v["master"]),
+                                 v["multiplier"], v["offset"], v["clear"],
+                                 live=live)
         except MimicRingError as e:
             # refused before the build, which would drop every mimic on
             # the ring; nothing of this request is saved
             shown = doc.get(("joint_names",))
             shown = shown if isinstance(shown, dict) else {}
             raise Answer(e.reply(
-                child, lambda k, shown=shown: str(shown.get(k, k))),
+                d.key, lambda k, shown=shown: str(shown.get(k, k))),
                 409) from e
         if ky:
             saved_any = True
         else:
-            no_row.append(child)
-        wanted.append((ch, (master, mult, off, clear)))
-    unsaved = _unsaved_joint_edits(ctx.pkg_dir, ctx.urdf_rel,
-                                   no_row, "mimic")
-    if unsaved and not saved_any:
-        raise refuse("; ".join(unsaved.values()), 409)
-    served_joints = {j["name"] for j in (parsed_urdf or {}).get(
-        "joints", [])}
-    jid_of = joint_ids_by_child(ctx.pkg_dir, ctx.urdf_rel, txt)
-    by_id = {}
-    for jn in served_joints:
-        by_id.setdefault(names.joint_key(jn), jn)
-    for c, jid in jid_of.items():
-        by_id.setdefault(jid, next(
-            (j["name"] for j in parsed_urdf["joints"]
-             if j["child_link"] == c), jid))
+            no_row.append(d.key)
+    unsaved = _unsaved_or_refuse(ctx, no_row, saved_any, "mimic")
     # a master the request names by its key is checked by the name the
     # build emits for it
-    wanted = [(ch, want if want is None or want[0] in served_joints
-               else (by_id.get(want[0], want[0]), *want[1:]))
-              for ch, want in wanted]
-    wants = [want_joint(i, ch.get("child"),
-                        lambda j, want=want: _mimic_in_joint(j, *want),
-                        names.link_display)
-             for i, (ch, want) in enumerate(wanted)
-             if want is not None and ch.get("child") not in no_row]
+    jid_of = joint_ids_by_child(ctx.pkg_dir, ctx.urdf_rel, txt)
+    by_id = {}
+    for jn in served[0]:
+        by_id.setdefault(names.joint_key(jn), jn)
+    for c, jid in jid_of.items():
+        j = served[1].get(c)
+        by_id.setdefault(jid, j.get("name") if j is not None else jid)
+
+    def emitted(master):
+        return master if master in served[0] else by_id.get(master, master)
+    wants = [want_joint(i, d.key, lambda j, v=d.values: _mimic_in_joint(
+                 j, emitted(v["master"]), v["multiplier"], v["offset"],
+                 v["clear"]), names.link_display)
+             for i, d in enumerate(decided)
+             if not d.missed and d.key not in no_row]
 
     def reply(res):
-        applied = [wanted[i][0] for i in res.applied]
-        missed = [ch for i, (ch, _w) in enumerate(wanted)
+        applied = [decided[i].item for i in res.applied]
+        missed = [d.item for i, d in enumerate(decided)
                   if i not in res.applied]
         print(f"[sw2robot.web] set_mimic: {len(applied)} applied, "
               f"{len(missed)} not matched")
         return {"applied": [c.get("child") for c in applied],
                 "missed": [c.get("child") for c in missed],
-                "reasons": {wanted[i][0].get("child"): r
+                "reasons": {decided[i].key: r
                             for i, r in res.reasons.items()},
                 "not_saved": list(unsaved.values())}
     return Save(f"mimic x{len(changes) - len(no_row)}", "joint", wants,

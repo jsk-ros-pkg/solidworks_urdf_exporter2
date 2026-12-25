@@ -270,3 +270,59 @@ def test_an_edit_answers_as_recorded(base, built, tmp_path, mode, handler):
     assert set(got) == set(golden[key]), key
     for case in cases:
         assert got[case] == golden[key][case], (key, case)
+
+
+def _run_steps(base, built, tmp_path, mode, steps):
+    """The parity cases of test_joint_edit_parity.py, replayed on one kind
+    of package: each step's status and reply, then the bytes of joints.yaml
+    and the sidecar and the undo depth."""
+    import test_joint_edit_parity as parity
+    pkg = tmp_path / mode
+    shutil.copytree(built[mode], pkg)
+    yml = pkg / "levers.joints.yaml"
+    webserver._history.clear()
+    with contextlib.redirect_stdout(io.StringIO()):
+        _get(base, "/api/open?path="
+             + urllib.parse.quote(str(pkg / "urdf" / "levers.urdf")))
+    root = ET.parse(pkg / "urdf" / "levers.urdf").getroot()
+    js = [j for j in root.findall("joint") if j.get("type") == "revolute"]
+    names = {parity.A: js[0].find("child").get("link"),
+             parity.JA: js[0].get("name"),
+             parity.B: js[1].find("child").get("link"),
+             parity.JB: js[1].get("name")}
+    back = {v: k for k, v in names.items()}
+    replies = []
+    for route, body in steps:
+        with contextlib.redirect_stdout(io.StringIO()):
+            status, text = _post(base, f"/api/{route}",
+                                 json.dumps(_fill(body, names)).encode())
+        reply = json.loads(text.replace(str(pkg), "<pkg>"))
+        replies.append([status, _fill(reply, back)])
+    return {"replies": replies,
+            "joints_yaml": _digest([yml] if yml.exists() else [], pkg),
+            "sidecar": _digest(pkg.rglob("*.sw2robot.json"), pkg),
+            "undo": len(_get(base, "/api/history")["undo"])}
+
+
+def _parity_cases():
+    import test_joint_edit_parity as parity
+    return sorted(parity.CASES)
+
+
+@pytest.mark.parametrize("mode", ["cad", "urdf"])
+@pytest.mark.parametrize("case", _parity_cases())
+def test_a_joint_edit_sequence_answers_as_recorded(base, built, tmp_path,
+                                                   mode, case):
+    import test_joint_edit_parity as parity
+    got = _run_steps(base, built, tmp_path, mode, parity.CASES[case])
+    key = f"{mode} steps: {case}"
+    golden = json.loads(GOLDEN.read_text("utf-8")) if GOLDEN.exists() else {}
+    if RECORD:
+        golden[key] = got
+        with open(GOLDEN, "w", encoding="utf-8", newline="\n") as f:
+            json.dump(dict(sorted(golden.items())), f, indent=1,
+                      sort_keys=True, ensure_ascii=False)
+            f.write("\n")
+        return
+    assert key in golden, f"{key} was not recorded"
+    assert got == golden[key], key
