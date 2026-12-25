@@ -940,6 +940,30 @@ def lightweight_count(doc):
     return n if isinstance(n, int) and not isinstance(n, bool) else None
 
 
+def suppression_state(ct, kind, part):
+    """``IComponent2.GetSuppression`` of ``ct`` (swComponentSuppressionState_e:
+    0 suppressed, 1 lightweight, 2 fully resolved, 3 resolved, 4 fully
+    lightweight), or None after recording why it could not be read.
+
+    :func:`safe_call` answers None both for a call that raised and for one
+    that answered nothing, so a caller that skips on "not lightweight" would
+    skip a failed read without a word.  Here a failure is recorded as
+    ``kind`` (:func:`read_failures.record`, which stops the run when
+    SolidWorks is gone) and a real answer is an int.  One COM call, as
+    before."""
+    try:
+        attr = ct.GetSuppression
+        state = attr() if callable(attr) and not is_com(attr) else attr
+    except Exception as e:      # COM errors of any kind; record sorts dead out
+        read_failures.record(kind, part, e)
+        return None
+    if not isinstance(state, int) or isinstance(state, bool):
+        read_failures.record(kind, part, detail=(
+            f"SolidWorks gave no suppression state ({state!r})"))
+        return None
+    return state
+
+
 def resolve_lightweight_components(doc, deep=True):
     """Force-resolve LIGHTWEIGHT components one by one; return the count.
 
@@ -959,7 +983,9 @@ def resolve_lightweight_components(doc, deep=True):
     n = 0
     for c in comps:
         ct = as_iface(c, "IComponent2")
-        if safe_call(ct, "GetSuppression") != 1:       # not lightweight
+        state = suppression_state(ct, read_failures.RESOLVE,
+                                  safe_prop(ct, "Name2"))
+        if state != 1:          # not lightweight, or recorded as unreadable
             continue
         try:
             ct.SetSuppression2(2)                      # fully resolved
@@ -989,8 +1015,9 @@ def resolve_suppressed_components(doc, deep=True):
     try:
         for c in list(safe_call(doc, "GetComponents", not deep) or []):
             ct = as_iface(c, "IComponent2")
-            if safe_call(ct, "GetSuppression") == 0:       # config-suppressed
-                nm = safe_prop(ct, "Name2")
+            nm = safe_prop(ct, "Name2")
+            if suppression_state(ct, read_failures.RESOLVE, nm) == 0:
+                # config-suppressed (an unreadable state is recorded)
                 try:
                     ct.SetSuppression2(2)                  # fully resolved
                     if safe_call(ct, "GetSuppression") != 0:
@@ -1290,8 +1317,13 @@ class SolidWorks:
             # lightweight returns that same hollow stub -> empty 3DXML).
             # ResolveAllLightWeightComponents below is kept as a second chance
             # but on some installs it returns instantly without resolving.
-            doc, ecode, wcode = open_doc6(self.app, tmp, doc_type_for(tmp),
-                                          SW_OPEN_SILENT | 0x80)
+            try:
+                doc, ecode, wcode = open_doc6(
+                    self.app, tmp, doc_type_for(tmp), SW_OPEN_SILENT | 0x80)
+            except Exception as e:
+                # a SolidWorks that died while opening is told as such
+                raise_if_dead(e, "opening the assembly", path)
+                raise
             if doc is None:
                 # 65536 = swFileWithSameTitleAlreadyOpen: a doc with this title
                 # is already open in the reused session (we copy under a unique
@@ -1353,6 +1385,9 @@ class SolidWorks:
         print(f"      open timing: copy {t1 - t0:.1f}s | OpenDoc6 "
               f"{t2 - t1:.1f}s | resolve {t3 - t2:.1f}s | rebuild "
               f"{t4 - t3:.1f}s")
+        # the reads above answer None once SolidWorks is gone, which would
+        # look like an assembly with no components (see ensure_alive)
+        ensure_alive(self, "opening the assembly")
         return doc
 
     def _reference_paths(self, src_path):

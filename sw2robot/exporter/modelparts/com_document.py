@@ -526,7 +526,7 @@ def capture_deep_worlds(doc, solving_out=None):
             if mode is not None:
                 solving_out[name] = mode
         if safe_call(ct, "GetSuppression") == 0:
-            continue            # not in the robot, and holds no transform
+            continue            # not in the robot (it may still hold a transform)
         visible = safe_prop(ct, "Visible")
         if not visible:
             hidden.append(name)
