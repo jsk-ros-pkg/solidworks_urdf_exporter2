@@ -22,7 +22,9 @@ exception to :func:`~sw2robot.exporter.swcom.raise_if_dead` first, which
 stops the run.
 
 A question whose failure is an ordinary answer (a member this SolidWorks
-version does not have, a suppressed component) is not recorded here.
+version does not have, a component suppressed on purpose) is not recorded
+here; a component returned as suppressed because its file is missing or
+broken is (:mod:`.dropped`).
 
 A part that gets no mesh is recorded here too, by the mesh export, with why
 (:data:`GEOMETRY`).  Which parts of a package have no mesh, and why, is
@@ -50,11 +52,20 @@ PLACEMENT = ("reading the placement", "the part may sit in the wrong place")
 MIRROR = ("mirror check", "a mirrored part may keep a wrong mass")
 FRAMES = ("reading coordinate systems", "its frames are missing")
 RESOLVE = ("resolving a component", "it may be missing or hollow")
+#: a component SolidWorks returned as suppressed because its file is
+#: missing or broken (:mod:`.dropped`); the robot is written without it
+MISSING_FILE = ("finding a component's file",
+                "the robot is written without it; put it back beside the "
+                "assembly or suppress it on purpose, then extract again")
+BROKEN_FILE = ("reading a component's file",
+               "the robot is written without it; repair or replace the "
+               "file, or suppress it on purpose, then extract again")
 
 #: the name each kind has in ``graph.json`` (:class:`~.state.ReadFailure`)
 KINDS = {"mass": MASS, "material": MATERIAL, "appearance": APPEARANCE,
          "placement": PLACEMENT, "mirror": MIRROR, "frame": FRAMES,
-         "component": RESOLVE}
+         "component": RESOLVE, "missing_file": MISSING_FILE,
+         "broken_file": BROKEN_FILE}
 
 #: why a part has no mesh: (what was being done, what it means or what to
 #: do, why in a few words, whether the user is warned).  The mesh export
