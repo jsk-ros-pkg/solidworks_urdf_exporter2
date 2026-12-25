@@ -62,6 +62,7 @@ from .swcom import (
     PACK_MARKER,
     SW_DOC_ASSEMBLY,
     doc_type_for,
+    is_embedded,
     resolve_lightweight_components,
     safe_call,
     safe_prop,
@@ -82,26 +83,11 @@ DRIVE_FOLDER_NAMES = (
 )
 
 
-#: A component kept INSIDE its parent assembly (a STEP imported into the
-#: assembly, a virtual component) is stored as a path in a temporary folder,
-#: ``...\Temp\swx<pid>\IC~~\`` or ``VC~~``.  SolidWorks writes it out to a
-#: fresh such folder named after its own process each time the parent
-#: opens: MEVIUS stored ``swx8964`` and, opened by SolidWorks pid 6156,
-#: loaded those components fully from ``swx6156`` (sw-asus, 2026-12-05).
-#: So the stored path never exists, and nothing has to be copied.
-EMBEDDED = re.compile(r"(?i)\\swx\d+\\[iv]c~~\\")
-
-
 #: A Toolbox part: SolidWorks' standard-part library, under its data
 #: folder's ``browser`` (``C:\\SOLIDWORKS Data 2024\\browser\\jis\\...`` on
 #: sw-asus, 2026-12-05).  The assembly does not list it as a reference and
 #: SolidWorks loads it from the library on any PC with Toolbox installed.
 TOOLBOX = re.compile(r"(?i)\\solidworks data[^\\]*\\browser\\")
-
-
-def is_embedded(path):
-    """True for a component that travels inside its parent assembly."""
-    return bool(EMBEDDED.search(path or ""))
 
 
 class PackError(RuntimeError):
@@ -247,7 +233,7 @@ def plan(document, references, out_dir, aliases=(), exists=os.path.exists,
         ``unloaded_pick``: kept namesakes that no component loads;
         ``below_stood_in``: stored references that only stood-in files
         refer to, copied all the same; ``embedded``: references kept inside their
-        parent (:data:`EMBEDDED`), which need no copy; ``beside``: stored
+        parent (:func:`.swcom.is_embedded`), which need no copy; ``beside``: stored
         references found by name beside their referrer rather than at any
         stored form.
     """

@@ -662,6 +662,7 @@ def _leaves_an_unnamed_document(app, monkeypatch):
 def test_an_unnamed_document_left_by_the_source_is_closed(project,
                                                           monkeypatch):
     tmp_path, paths, refs = project
+    monkeypatch.setattr(P, "resolve_lightweight_components", lambda doc: 0)
     app = FakeApp(refs)
     _leaves_an_unnamed_document(app, monkeypatch)
     out = tmp_path / "out"
@@ -1542,6 +1543,7 @@ def test_documents_titled_alike_are_all_closed(project, monkeypatch):
     """A title hides the extension, so a part and an assembly of one name
     share it, and ``CloseDoc`` by that title closes one of them only: the
     source assembly stayed open with what it brought in."""
+    monkeypatch.setattr(P, "resolve_lightweight_components", lambda doc: 0)
     tmp_path, paths, refs = project
     unit_part = os.path.join(os.path.dirname(paths["top"]), "top.SLDPRT")
     open(unit_part, "w").write("top part")

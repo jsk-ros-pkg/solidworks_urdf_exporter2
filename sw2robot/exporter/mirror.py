@@ -58,6 +58,7 @@ from .swcom import (
     raise_if_dead,
     safe_call,
     safe_prop,
+    session_path,
 )
 
 # swFeatureNameID_e / GetTypeName2 for "Insert > Mirror Part".  The feature's
@@ -303,11 +304,14 @@ def mirror_source_path(app, part_path):
 
     Returns None for a part with no external reference at all (the common
     case), which is why this is cheap enough to call on every part.
+    ``part_path`` is the component's identity: the file read is the one
+    :func:`~.swcom.session_path` says holds it now.
     """
     if not part_path:
         return None
     try:
-        dep = app.GetDocumentDependencies2(part_path, False, False, False)
+        dep = app.GetDocumentDependencies2(session_path(part_path),
+                                           False, False, False)
     except Exception as e:
         read_failures.record(read_failures.MIRROR, part_path, e,
                              "its references could not be read")
@@ -626,7 +630,7 @@ def apply_mirror_mass_inheritance(app, comps, subassemblies=None):
                 try:
                     parts[key] = read_part(md)
                 finally:
-                    if key not in session:
+                    if str(session_path(path)).lower() not in session:
                         _close_doc(app, md, path)
         return parts[key]
 
