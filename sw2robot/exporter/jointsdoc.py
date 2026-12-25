@@ -14,8 +14,19 @@ node tree :func:`yaml.compose` builds for it; every node carries the
 character span it came from.  An edit is a splice of the text inside those
 spans -- a value replaced, an entry's lines removed, a new entry's lines
 inserted at the mapping's own indent -- so every byte the edit does not
-touch stays as it was, and the text is parsed again after each edit so the
-spans of the next one are fresh.
+touch stays as it was.
+
+The spans of the next edit have to be fresh, yet one editor request may
+touch hundreds of rows, and reading the whole file again after each change
+would make it cost rows times file size.  So a change is read again only
+in the unit it falls in -- one top-level entry, or one item of a top-level
+block list (a ``joints:`` row) -- and the units after it move by the
+change's length: each node's marks are kept relative to the start of its
+unit (:class:`_Anchor`).  A unit stands alone in block YAML, so its lines
+read alone as they read in the file; when that cannot be shown (the change
+crosses units, adds or removes one, or the file uses anchors and aliases)
+the whole text is read again, as it always was.  A public edit is all or
+nothing: one that raises leaves the document as it was.
 
 Values are given as Python data.  New fragments are written in the style of
 the file: the key indent of the mapping they join, the file's sequence
@@ -34,6 +45,8 @@ Example
 >>> new_text = doc.text
 """
 
+import bisect
+import functools
 import re
 from dataclasses import dataclass, field
 
@@ -44,6 +57,7 @@ from sw2robot.exporter.jointcfg import (
     ConfigError,
     compose,
     loads,
+    read_yaml,
 )
 from sw2robot.exporter.jointref import pair_key
 
@@ -362,6 +376,189 @@ def _negate_text(text):
     return "-" + t
 
 
+_MERGE_TAG = "tag:yaml.org,2002:merge"
+
+
+def _row_of(i, j):
+    """The :class:`Row` of item ``i`` of ``joints:``, whose data is ``j``."""
+    if not isinstance(j, dict):
+        return Row(index=i)
+    if "parent" in j and "child" in j:
+        pa, ch = j["parent"], j["child"]
+    elif isinstance(j.get("between"), list) and len(j["between"]) == 2:
+        pa, ch = j["between"]
+    else:
+        pa = ch = None
+    name = j.get("name")
+    key = name if name else (pair_key(pa, ch) if pa is not None
+                             and ch is not None else None)
+    return Row(index=i, parent=pa, child=ch, name=name, key=key, data=j)
+
+
+def _copy_data(v):
+    """A copy of loaded YAML data that shares no list, dict or set with
+    ``v`` (scalars are immutable and kept)."""
+    if isinstance(v, dict):
+        return {k: _copy_data(x) for k, x in v.items()}
+    if isinstance(v, list):
+        return [_copy_data(x) for x in v]
+    if isinstance(v, set):
+        return set(v)
+    return v
+
+
+class _Anchor:
+    """Where one unit of the text starts (the first line of a top-level
+    entry, or the ``-`` line of an item of a top-level block list).
+
+    The marks of the unit's nodes are kept relative to it, so a change
+    before the unit moves them all by moving the anchor.
+    """
+
+    __slots__ = ("pos",)
+
+    def __init__(self, pos):
+        self.pos = pos
+
+
+class _Mark:
+    """A node's mark kept relative to its unit's :class:`_Anchor`; it has
+    the ``index`` and ``column`` of a PyYAML mark."""
+
+    __slots__ = ("anchor", "column", "rel")
+
+    def __init__(self, anchor, index, column):
+        self.anchor = anchor
+        self.rel = index - anchor.pos
+        self.column = column
+
+    @property
+    def index(self):
+        return self.anchor.pos + self.rel
+
+
+@dataclass
+class _Entry:
+    """One top-level entry as a unit: its anchor, its key in the data and,
+    when its value is a block list whose items each start their own line,
+    the anchors of those items (else None)."""
+
+    anchor: _Anchor
+    key: object
+    items: list = None
+
+
+def _nodes(node):
+    """Every node under ``node`` (itself included), each once, and whether
+    one was met twice (an alias)."""
+    seen, out, stack = set(), [], [node]
+    shared = False
+    while stack:
+        n = stack.pop()
+        if id(n) in seen:
+            shared = True
+            continue
+        seen.add(id(n))
+        out.append(n)
+        if isinstance(n, yaml.MappingNode):
+            for k, v in n.value:
+                stack += (k, v)
+        elif isinstance(n, yaml.SequenceNode):
+            stack += n.value
+    return out, shared
+
+
+def _wrap(nodes, anchor, offset):
+    """Make the marks of ``nodes`` relative to ``anchor``; a mark at
+    ``i`` is at ``offset + i`` of the document's text."""
+    for n in nodes:
+        n.start_mark = _Mark(anchor, offset + n.start_mark.index,
+                             n.start_mark.column)
+        n.end_mark = _Mark(anchor, offset + n.end_mark.index,
+                           n.end_mark.column)
+
+
+def _clean_bol(text, i):
+    """The start of the line holding ``i`` when only indentation comes
+    before ``i`` on it, else None."""
+    bol = text.rfind("\n", 0, i) + 1
+    return bol if not text[bol:i].strip(" ") else None
+
+
+def _plan_entry(text, k, v, key, offset):
+    """The :class:`_Entry` of the entry ``k: v`` (marks not yet wrapped;
+    ``offset`` added to them), with its nodes' marks wrapped; None when
+    its key does not start its line or it holds an alias."""
+    start = _clean_bol(text, offset + k.start_mark.index)
+    if start is None:
+        return None
+    items = None
+    item_nodes = []
+    if isinstance(v, yaml.SequenceNode) and not _is_flow(v) and v.value:
+        items = []
+        for it in v.value:
+            dash = text.rindex("-", 0, offset + it.start_mark.index)
+            bol = _clean_bol(text, dash)
+            if bol is None:
+                items = None
+                break
+            items.append(_Anchor(bol))
+    entry = _Entry(_Anchor(start), key, items)
+    if items is None:
+        nodes, shared = _nodes(v)
+        nodes.append(k)
+    else:
+        nodes, shared = [k, v], False
+        for it, anchor in zip(v.value, items):
+            item_nodes.append((_nodes(it), anchor))
+            shared = shared or item_nodes[-1][0][1]
+    if shared or _nodes(k)[1]:
+        return None
+    _wrap(nodes, entry.anchor, offset)
+    for (inner, _), anchor in item_nodes:
+        _wrap(inner, anchor, offset)
+    return entry
+
+
+def _same_key(a, b):
+    return type(a) is type(b) and a == b
+
+
+def _read_fragment(text):
+    """``(node, data)`` of a part of a joints.yaml, or None when it does
+    not read (the whole text is then read, and reports the error with
+    the file's own line numbers)."""
+    try:
+        node = compose(text)
+        data = read_yaml(text, lambda loader: loader.get_single_data())[0]
+    except (yaml.YAMLError, ConfigError):
+        return None
+    return node, data
+
+
+def _atomic(method):
+    """Make a public edit all or nothing: when it raises, the document is
+    put back to the text it had before (a step that already changed the
+    text is undone)."""
+    @functools.wraps(method)
+    def edit(self, *args, **kwargs):
+        if self._editing:
+            return method(self, *args, **kwargs)
+        before = self._text
+        self._editing = True
+        done = False
+        try:
+            result = method(self, *args, **kwargs)
+            done = True
+            return result
+        finally:
+            self._editing = False
+            if not done and self._text != before:
+                self._set_text(before)
+    edit.atomic = True
+    return edit
+
+
 class JointsDoc:
     """A joint config's text with structural, minimal-splice edits.
 
@@ -381,6 +578,7 @@ class JointsDoc:
     """
 
     def __init__(self, text):
+        self._editing = False
         self._set_text(text)
 
     @classmethod
@@ -397,8 +595,9 @@ class JointsDoc:
     @property
     def data(self):
         """The current text as :func:`sw2robot.exporter.jointcfg.loads`
-        reads it (``{}`` for an empty document)."""
-        return self._data
+        reads it (``{}`` for an empty document); a copy, so changing it
+        does not change the document."""
+        return _copy_data(self._data)
 
     def _set_text(self, text):
         """Read the whole ``text`` and make it the current state."""
@@ -423,18 +622,195 @@ class JointsDoc:
         self._text = text
         self._root = root
         self._data = data
+        self._units = self._plan(text, root, data)
+        self._derived()
+
+    def _derived(self):
+        """What follows from the text and the node tree."""
         self._nl = "\r\n" if "\r\n" in self._text else "\n"
         off = _seq_offset(self._root)
         self._seq_off = _DEFAULT_SEQ_OFFSET if off is None else off
 
+    @staticmethod
+    def _plan(text, root, data):
+        """The units of a document just read (:class:`_Entry` per
+        top-level entry), its marks made relative to them; None when a
+        change must always be read with the whole text (no block mapping
+        at the root, a merge key or an alias, a key not starting its
+        line)."""
+        if not isinstance(root, yaml.MappingNode) or not root.value \
+                or not isinstance(data, dict) \
+                or len(data) != len(root.value) \
+                or any(k.tag == _MERGE_TAG for k, _v in root.value) \
+                or _nodes(root)[1]:
+            return None
+        units = []
+        for (k, v), key in zip(root.value, data):
+            entry = _plan_entry(text, k, v, key, 0)
+            if entry is None:
+                return None
+            units.append(entry)
+        # the root's own marks: its start never moves (no change reaches
+        # above its first unit without a full read), its end is the end
+        units.append(_Anchor(len(text)))
+        root.start_mark = _Mark(_Anchor(0), root.start_mark.index,
+                                root.start_mark.column)
+        root.end_mark = _Mark(units[-1], root.end_mark.index,
+                              root.end_mark.column)
+        return units
+
     def _splice(self, edits):
         """Apply ``[(start, end, new_text), ...]`` (non-overlapping) and
-        parse the result."""
+        read the result: in the units the edits fall in when they can be
+        read alone (:meth:`_splice_units`), else the whole text."""
         text = self._text
         for start, end, new in sorted(edits, key=lambda e: e[0], reverse=True):
             text = text[:start] + new + text[end:]
-        if text != self._text:
+        if text != self._text and not self._splice_units(edits, text):
             self._set_text(text)
+
+    # -- units -----------------------------------------------------------------
+    def _entry_end(self, j):
+        k, v = self._root.value[j]
+        return self._eol(max(self._content_end(k), self._content_end(v)) - 1)
+
+    def _unit_at(self, start, end):
+        """``(j, i)`` of the unit holding ``text[start:end]``: item ``i``
+        of top-level entry ``j``, or ``i`` None for the entry itself; None
+        when no unit holds it.  A position where one unit ends and the
+        next starts belongs to the first."""
+        for j, entry in enumerate(self._units[:-1]):
+            if start < entry.anchor.pos:
+                return None
+            if end > self._entry_end(j):
+                continue
+            if entry.items is not None:
+                at = bisect.bisect_left([a.pos for a in entry.items], start)
+                for i in (at - 1, at):
+                    if 0 <= i < len(entry.items) \
+                            and entry.items[i].pos <= start \
+                            and end <= self._unit_span(j, i)[1]:
+                        return j, i
+            return j, None
+        return None
+
+    def _unit_span(self, j, i):
+        if i is None:
+            return self._units[j].anchor.pos, self._entry_end(j)
+        item = self._root.value[j][1].value[i]
+        return (self._units[j].items[i].pos,
+                self._eol(self._content_end(item) - 1))
+
+    def _splice_units(self, edits, text):
+        """Take the edits that made ``text`` by reading only the units
+        they fall in; False (nothing changed) when that cannot be shown to
+        read as the whole text would.
+
+        A unit's lines read alone as in the file when they still start
+        and end whole lines, read as exactly one entry (or item) at the
+        unit's column with its key, and hold no alias: block YAML closes
+        every node inside its own indentation, and the lines after the
+        unit start at the unit's column or left of it.
+        """
+        if self._units is None:
+            return False
+        groups = {}
+        for start, end, new in edits:
+            unit = self._unit_at(start, end)
+            if unit is None:
+                return False
+            groups.setdefault(unit, 0)
+            groups[unit] += len(new) - (end - start)
+        if any((j, None) in groups for j, i in groups if i is not None):
+            return False                      # an entry and one of its items
+        order = sorted(groups, key=lambda u: self._unit_span(*u)[0])
+        shift, reads = 0, []
+        for j, i in order:
+            start, end = self._unit_span(j, i)
+            start, end = start + shift, end + shift + groups[(j, i)]
+            shift += groups[(j, i)]
+            if end < len(text) and not text.endswith("\n", 0, end):
+                return False
+            got = self._read_unit(j, i, text, start, end)
+            if got is None:
+                return False
+            reads.append(got)
+        self._commit_units(order, groups, reads, text)
+        return True
+
+    def _read_unit(self, j, i, text, start, end):
+        """The unit ``(j, i)`` read from ``text[start:end]``, its marks
+        made relative to its anchors (see :meth:`_splice_units`), or None
+        when it does not read as one."""
+        got = _read_fragment(text[start:end])
+        if got is None:
+            return None
+        node, data = got
+        if i is not None:
+            seq = self._root.value[j][1]
+            if not isinstance(node, yaml.SequenceNode) or _is_flow(node) \
+                    or len(node.value) != 1 \
+                    or node.start_mark.column != seq.start_mark.column \
+                    or not isinstance(data, list) or len(data) != 1:
+                return None
+            item = node.value[0]
+            nodes, shared = _nodes(item)
+            dash = text.rindex("-", 0, start + item.start_mark.index)
+            bol = _clean_bol(text, dash)
+            if shared or bol is None:
+                return None
+            return nodes, bol, start, data[0]
+        if not isinstance(node, yaml.MappingNode) or _is_flow(node) \
+                or len(node.value) != 1 \
+                or node.start_mark.column != self._root.start_mark.column \
+                or not isinstance(data, dict) or len(data) != 1:
+            return None
+        (k, v), (key, value) = node.value[0], next(iter(data.items()))
+        if k.tag == _MERGE_TAG or not _same_key(key, self._units[j].key):
+            return None
+        entry = _plan_entry(text, k, v, key, start)
+        if entry is None:
+            return None
+        return entry, (k, v), value
+
+    def _commit_units(self, order, groups, reads, text):
+        """Put the units read by :meth:`_read_unit` in place and move the
+        anchors after each by its change."""
+        edited = {}
+        for j, i in order:
+            anchor = (self._units[j].anchor if i is None
+                      else self._units[j].items[i])
+            edited[id(anchor)] = groups[(j, i)]
+        shift = 0
+        for entry in self._units[:-1]:
+            for anchor in [entry.anchor, *(entry.items or ())]:
+                anchor.pos += shift
+                shift += edited.get(id(anchor), 0)
+        self._units[-1].pos += shift
+        data = dict(self._data)
+        for (j, i), got in zip(order, reads):
+            entry = self._units[j]
+            if i is not None:
+                nodes, bol, start, value = got
+                anchor = entry.items[i]
+                anchor.pos = bol
+                _wrap(nodes, anchor, start)
+                seq = self._root.value[j][1]
+                seq.value[i] = nodes[0]
+                seq.end_mark.rel += groups[(j, i)]
+                rows = data[entry.key]
+                if rows is self._data[entry.key]:
+                    rows = data[entry.key] = list(rows)
+                rows[i] = value
+            else:
+                # only the entry's own nodes hold its anchors
+                new, pair, value = got
+                self._units[j] = new
+                self._root.value[j] = pair
+                data[entry.key] = value
+        self._text = text
+        self._data = data
+        self._derived()
 
     # -- text geometry ---------------------------------------------------------
     def _bol(self, i):
@@ -517,8 +893,12 @@ class JointsDoc:
         Returns
         -------
         object
-            The value as :func:`yaml.safe_load` reads it.
+            The value as :func:`yaml.safe_load` reads it (a copy).
         """
+        return _copy_data(self._get(path, default))
+
+    def _get(self, path, default=None):
+        """:meth:`get` without the copy, for this class's own reading."""
         cur = self._data
         for p in path:
             if isinstance(cur, dict):
@@ -588,6 +968,7 @@ class JointsDoc:
         return parent, i
 
     # -- primitives ----------------------------------------------------------
+    @_atomic
     def delete(self, path):
         """Remove the mapping entry or list item at ``path``.
 
@@ -659,6 +1040,7 @@ class JointsDoc:
         else:
             self._splice([(prev_end, end, "")])
 
+    @_atomic
     def replace_value(self, path, value):
         """Replace the whole value at ``path`` with ``value``.
 
@@ -725,6 +1107,7 @@ class JointsDoc:
             end = self._eol_bare(self._content_end(v) - 1)
             self._splice([(first, end, block)])
 
+    @_atomic
     def insert_entry(self, path, key, value, after=None, at="end"):
         """Add ``key: value`` to the mapping at ``path``.
 
@@ -846,6 +1229,7 @@ class JointsDoc:
         e = end_of(j)
         self._splice([(e, e, ", " + item_text)])
 
+    @_atomic
     def insert_item(self, path, index, value):
         """Insert ``value`` into the list at ``path`` before ``index``
         (``len`` or None appends).
@@ -899,6 +1283,7 @@ class JointsDoc:
         self._insert_lines_after(self._content_end(node.value[index - 1]),
                                  lines)
 
+    @_atomic
     def set_value(self, path, value, after=None, at="end"):
         """Make the value at ``path`` equal ``value``, touching only what
         differs.
@@ -935,7 +1320,7 @@ class JointsDoc:
                     f"no item {path[-1]} in {'.'.join(map(str, path[:-1]))}")
             self.insert_entry(path[:-1], path[-1], value, after=after, at=at)
             return
-        cur = self.get(path)
+        cur = self._get(path)
         want = _plain(value)
         if _same(cur, want):
             return
@@ -978,6 +1363,7 @@ class JointsDoc:
             self.delete((*path, i))
         return True
 
+    @_atomic
     def append_item(self, path, value):
         """Append ``value`` to the list at ``path`` (created when absent).
 
@@ -990,6 +1376,7 @@ class JointsDoc:
         """
         self.insert_item(path, None, value)
 
+    @_atomic
     def remove_item(self, path, index):
         """Remove item ``index`` of the list at ``path``.
 
@@ -1003,6 +1390,7 @@ class JointsDoc:
         self.delete((*tuple(path), index))
 
     # -- top-level sections ----------------------------------------------------
+    @_atomic
     def set_section(self, section, value, at="end", uncomment=False):
         """Set the top-level ``section:`` to ``value`` (None removes it).
 
@@ -1056,11 +1444,13 @@ class JointsDoc:
             pos = nxt
         return None
 
+    @_atomic
     def remove_section(self, section):
         """Remove the top-level ``section:`` and its block, if present."""
         if self.has((section,)):
             self.delete((section,))
 
+    @_atomic
     def set_map_entry(self, section, key, value, at="end"):
         """Set ``section: {key: value}``, keeping the section's other
         entries; the section is created when absent.
@@ -1082,6 +1472,7 @@ class JointsDoc:
             return
         self.set_value((section, key), value)
 
+    @_atomic
     def remove_map_entry(self, section, key):
         """Remove ``key`` from the top-level mapping ``section``; the
         section goes when it is left empty.
@@ -1100,6 +1491,7 @@ class JointsDoc:
             self.delete((section, key))
         return True
 
+    @_atomic
     def set_list(self, section, items, at="end"):
         """Set the top-level list ``section:`` to ``items``; an empty list
         removes the section.  Kept items keep their lines; a flow list
@@ -1120,6 +1512,7 @@ class JointsDoc:
             return
         self.set_value((section,), items, at=at)
 
+    @_atomic
     def update_list(self, section, add=(), remove=(), clear=False, at="end"):
         """Add / remove names in a top-level list of strings (``mass_only``,
         ``frame_only``, ``exclude`` ...).
@@ -1144,7 +1537,7 @@ class JointsDoc:
         list of str
             The resulting members.
         """
-        old = self.get((section,))
+        old = self._get((section,))
         old = [str(x) for x in old] if isinstance(old, list) else []
         drop = {str(x) for x in add} | {str(x) for x in remove}
         new = [] if clear else [x for x in old if x not in drop] \
@@ -1153,6 +1546,7 @@ class JointsDoc:
             self.set_list(section, new, at=at)
         return new
 
+    @_atomic
     def append_list_item(self, section, item, at="end"):
         """Append ``item`` to the top-level list ``section`` (created when
         absent, at ``at``)."""
@@ -1161,6 +1555,7 @@ class JointsDoc:
             return
         self.append_item((section,), item)
 
+    @_atomic
     def remove_list_item(self, section, index):
         """Remove item ``index`` of the top-level list ``section``; the
         section goes when it is left empty.
@@ -1187,24 +1582,17 @@ class JointsDoc:
         Returns
         -------
         list of Row
+            Their ``data`` are copies: changing one does not change the
+            document.
         """
-        out = []
-        for i, j in enumerate(self.get((JOINTS_KEY,)) or []):
-            if not isinstance(j, dict):
-                out.append(Row(index=i))
-                continue
-            if "parent" in j and "child" in j:
-                pa, ch = j["parent"], j["child"]
-            elif isinstance(j.get("between"), list) and len(j["between"]) == 2:
-                pa, ch = j["between"]
-            else:
-                pa = ch = None
-            name = j.get("name")
-            key = name if name else (pair_key(pa, ch) if pa is not None
-                                     and ch is not None else None)
-            out.append(Row(index=i, parent=pa, child=ch, name=name, key=key,
-                           data=j))
-        return out
+        return self._rows(copy=True)
+
+    def _rows(self, copy=False):
+        """:meth:`rows`; ``copy`` False shares the data with the
+        document, for this class's own reading."""
+        rows = self._get((JOINTS_KEY,)) or []
+        return [_row_of(i, _copy_data(j) if copy else j)
+                for i, j in enumerate(rows)]
 
     def row(self, child=None, key=None):
         """The row whose ``child`` and/or key match.
@@ -1222,7 +1610,7 @@ class JointsDoc:
             The last matching row (the one the build reads last), or None.
         """
         hit = None
-        for r in self.rows():
+        for r in self._rows():
             if child is not None and str(r.child) != str(child):
                 continue
             if key is not None and str(key) != str(r.key):
@@ -1230,20 +1618,38 @@ class JointsDoc:
             if child is None and key is None:
                 continue
             hit = r
-        return hit
+        return None if hit is None else self.row_at(hit.index)
+
+    def row_at(self, index):
+        """Row ``index`` of ``joints:`` (its data a copy), or None.
+
+        Parameters
+        ----------
+        index : int
+
+        Returns
+        -------
+        Row or None
+        """
+        rows = self._get((JOINTS_KEY,))
+        if not isinstance(rows, list) or not 0 <= index < len(rows):
+            return None
+        return _row_of(index, _copy_data(rows[index]))
 
     def _ri(self, row):
         i = row.index if isinstance(row, Row) else int(row)
-        rows = self.get((JOINTS_KEY,))
+        rows = self._get((JOINTS_KEY,))
         if not isinstance(rows, list) or not 0 <= i < len(rows) \
                 or not isinstance(rows[i], dict):
             raise JointsDocError(f"no joint row {i}")
         return (JOINTS_KEY, i)
 
+    @_atomic
     def set_row_value(self, row, key, value, after=None):
         """Set ``key: value`` on a row (see :meth:`set_value`)."""
         self.set_value((*self._ri(row), key), value, after=after)
 
+    @_atomic
     def remove_row_key(self, row, key):
         """Remove ``key`` from a row; returns whether it was there."""
         p = (*self._ri(row), key)
@@ -1262,6 +1668,7 @@ class JointsDoc:
                 best = (i, k)
         return None if best is None else best[1]
 
+    @_atomic
     def set_limits(self, row, lower, upper):
         """Give a row exactly one ``lower:`` / ``upper:`` pair.
 
@@ -1292,6 +1699,7 @@ class JointsDoc:
                           after=("type", "child", "between", "parent"))
         self.insert_entry(p, "upper", up, after="lower")
 
+    @_atomic
     def clear_limits(self, row):
         """Remove a row's ``lower:`` / ``upper:``, wherever they are."""
         p = self._ri(row)
@@ -1299,12 +1707,14 @@ class JointsDoc:
             if self.has((*p, k)):
                 self.delete((*p, k))
 
+    @_atomic
     def set_type(self, row, jtype):
         """Set a row's ``type:`` (its inline comment kept); a row without
         one gets it after ``child:``."""
         self.set_value((*self._ri(row), "type"), str(jtype),
                        after=("child", "between", "parent"))
 
+    @_atomic
     def set_mimic(self, row, joint, multiplier, offset, poly=None):
         """Make a row follow ``joint``.
 
@@ -1329,7 +1739,7 @@ class JointsDoc:
              "offset": format_number(offset, "g")}
         if poly is not None:
             m["poly"] = Flow([format_number(x, None) for x in poly])
-        if isinstance(self.get((*p, "mimic")), dict):
+        if isinstance(self._get((*p, "mimic")), dict):
             self.set_value((*p, "mimic"), m)
             return
         if self.has((*p, "mimic")):
@@ -1339,10 +1749,12 @@ class JointsDoc:
                           after=self._last_present(
                               p, ("type", "lower", "upper")) or "child")
 
+    @_atomic
     def clear_mimic(self, row):
         """Remove a row's ``mimic:``; returns whether it had one."""
         return self.remove_row_key(row, "mimic")
 
+    @_atomic
     def set_physics(self, row, **keys):
         """Set or remove a row's actuator / physics keys.
 
@@ -1378,6 +1790,7 @@ class JointsDoc:
                 val = format_number(v, "g")
             self.set_value((*p, k), val)
 
+    @_atomic
     def toggle_flip_axis(self, row):
         """Toggle a row's ``flip_axis``: a true one is removed, else
         ``flip_axis: true`` is set (a new key at the row's end).  Only the
@@ -1390,21 +1803,24 @@ class JointsDoc:
             The new flag.
         """
         p = self._ri(row)
-        if self.get((*p, "flip_axis")) is True:
+        if self._get((*p, "flip_axis")) is True:
             self.delete((*p, "flip_axis"))
             return False
         self.set_value((*p, "flip_axis"), True)
         return True
 
+    @_atomic
     def set_name(self, row, name):
         """Set a row's ``name:`` (new: after ``child:``)."""
         self.set_value((*self._ri(row), "name"), str(name),
                        after=("child", "between", "parent"))
 
+    @_atomic
     def clear_name(self, row):
         """Remove a row's ``name:``; returns whether it had one."""
         return self.remove_row_key(row, "name")
 
+    @_atomic
     def swap_parent_child(self, row):
         """Swap a row's two ends (``parent``/``child`` or the legacy
         ``between`` pair), each value's text moved as written, so swapping
@@ -1418,8 +1834,8 @@ class JointsDoc:
         p = self._ri(row)
         if self.has((*p, "parent")) and self.has((*p, "child")):
             a, b = self._node((*p, "parent")), self._node((*p, "child"))
-        elif isinstance(self.get((*p, "between")), list) \
-                and len(self.get((*p, "between"))) == 2:
+        elif isinstance(self._get((*p, "between")), list) \
+                and len(self._get((*p, "between"))) == 2:
             a, b = self._node((*p, "between", 0)), self._node((*p, "between", 1))
         else:
             raise JointsDocError(f"joint row {p[1]} has no parent/child")
@@ -1431,6 +1847,7 @@ class JointsDoc:
         self._splice([(a.start_mark.index, self._content_end(a), tb),
                       (b.start_mark.index, self._content_end(b), ta)])
 
+    @_atomic
     def reverse_sense(self, row, master_names=()):
         """Rewrite what a row stores in its joint's + sense for ``-q``.
 
@@ -1461,7 +1878,7 @@ class JointsDoc:
         def num_text(path):
             node = self._node(path)
             if not isinstance(node, yaml.ScalarNode) or node.style \
-                    or not _is_number(self.get(path)):
+                    or not _is_number(self._get(path)):
                 raise JointsDocError(
                     f"{'.'.join(map(str, path))} is not a plain number")
             return node, self._text[node.start_mark.index:
@@ -1502,7 +1919,7 @@ class JointsDoc:
 
         def resign_mimic(rp, follower):
             mp = (*rp, "mimic")
-            mimic = self.get(mp)
+            mimic = self._get(mp)
             if not isinstance(mimic, dict):
                 return
             for k in ("multiplier", "offset"):
@@ -1517,7 +1934,7 @@ class JointsDoc:
 
         resign_mimic(p, follower=False)
         names = {str(n) for n in master_names if n}
-        for r in self.rows():
+        for r in self._rows():
             mm = r.data.get("mimic") if r.data else None
             if r.index != p[1] and isinstance(mm, dict) \
                     and str(mm.get("joint")) in names:
@@ -1543,14 +1960,14 @@ class JointsDoc:
         from sw2robot.exporter.jointref import JointIndex, row_id
 
         i = self._ri(row)[1]
-        data = self.data or {}
+        data = self._data or {}
         rows = data.get(JOINTS_KEY) or []
         names = data.get("joint_names")
         index = JointIndex.from_rows(
             rows, names if isinstance(names, dict) else None)
         me = row_id(rows[i])
         out = set()
-        for r in self.rows():
+        for r in self._rows():
             mm = r.data.get("mimic") if r.data else None
             if r.index == i or not isinstance(mm, dict) \
                     or not mm.get("joint"):
@@ -1559,6 +1976,7 @@ class JointsDoc:
                 out.add(str(mm["joint"]))
         return out
 
+    @_atomic
     def reverse_row(self, row, axis_follows_child=False, key_of=None,
                     axis_point=None):
         """Swap a row's parent and child, keeping its joint and its motion.
@@ -1621,7 +2039,7 @@ class JointsDoc:
         """
         key_of = key_of or pair_key
         i = self._ri(row)[1]
-        r = self.rows()[i]
+        r = _row_of(i, self._get((JOINTS_KEY, i)))
         if r.parent is None or r.child is None:
             raise JointsDocError(f"joint row {i} has no parent/child")
         old_id = str(r.name) if r.name else key_of(r.parent, r.child)

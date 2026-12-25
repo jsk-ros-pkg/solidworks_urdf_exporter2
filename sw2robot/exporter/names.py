@@ -443,8 +443,27 @@ def package_names(yml_txt, pkg_dir=None, urdf_rel=None):
     -------
     PackageNames
     """
+    return config_names(_load_cfg(yml_txt), pkg_dir, urdf_rel)
+
+
+def config_names(cfg, pkg_dir=None, urdf_rel=None):
+    """The :class:`PackageNames` of a joint config already read (an edit's
+    :attr:`~sw2robot.exporter.jointsdoc.JointsDoc.data`, say), so an edit
+    that asks after each change does not read its text again.
+
+    Parameters
+    ----------
+    cfg : dict or None
+        The joint config; None for text that does not load.
+    pkg_dir, urdf_rel : str, optional
+        As for :func:`package_names`.
+
+    Returns
+    -------
+    PackageNames
+    """
     pkg_dir = str(pkg_dir) if pkg_dir else None
-    return PackageNames(_load_cfg(yml_txt), pkg_dir, built_urdf_path(pkg_dir),
+    return PackageNames(cfg, pkg_dir, built_urdf_path(pkg_dir),
                         served_urdf_path(pkg_dir, urdf_rel))
 
 
