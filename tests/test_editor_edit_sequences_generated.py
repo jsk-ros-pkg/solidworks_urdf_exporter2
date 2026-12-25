@@ -258,7 +258,8 @@ def _run(seed, built, tmp_path, monkeypatch):
 
     # the modules that call edit_package: the edit front saves for the
     # handlers moved onto it
-    mods = (edit_front, routes_collision, routes_robot)
+    mods = [m for m in (edit_front, routes_collision, routes_robot)
+            if hasattr(m, "edit_package")]
     for m in mods:
         monkeypatch.setattr(m, "edit_package", compared)
     # each sequence meets on one link and draws from a few routes

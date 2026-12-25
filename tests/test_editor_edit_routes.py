@@ -143,10 +143,17 @@ def _routes():
 def _front_routes():
     """The route methods of the edits on the edit front whose CAD function
     saves (an entry whose CAD way is a refusal saves nothing)."""
-    from sw2robot.editor.server import routes_joints, routes_links
+    from sw2robot.editor.server import (
+        routes_collision,
+        routes_joints,
+        routes_links,
+        routes_robot,
+    )
 
     return {f"_post_{key}"
-            for table in (routes_joints.JOINT_EDITS, routes_links.LINK_EDITS)
+            for table in (routes_joints.JOINT_EDITS, routes_links.LINK_EDITS,
+                          routes_robot.ROBOT_EDITS,
+                          routes_collision.COLLISION_EDITS)
             for key, edit in table.items() if callable(edit.cad)}
 
 
@@ -182,7 +189,8 @@ def test_a_text_that_lands_elsewhere_is_refused(route, built, tmp_path,
 
     # the modules that call edit_package: the edit front saves for the
     # handlers moved onto it
-    mods = (edit_front, routes_collision, routes_robot)
+    mods = [m for m in (edit_front, routes_collision, routes_robot)
+            if hasattr(m, "edit_package")]
     real = commit.edit_package
     pkg = tmp_path / built.name
     shutil.copytree(built, pkg)

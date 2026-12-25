@@ -16,8 +16,14 @@ from .collision import (
     _set_collision_pose,
 )
 from .commit import (
-    edit_package,
     want_setting,
+)
+from .edit_front import (
+    Answer,
+    Edit,
+    Save,
+    refuse,
+    run_edit,
 )
 from .jobs import (
     _coll,
@@ -40,7 +46,6 @@ from .variants import (
     _set_link_collision_yaml,
 )
 from .yamldoc import (
-    _parse_doc,
     _yaml_config,
 )
 
@@ -190,55 +195,7 @@ class CollisionRoutes:
 
     def _post_set_collision(self, parsed):
         """POST /api/set_collision"""
-        # one link's `collision:` entry (mode + primitives); entry
-        # None clears it.  Validated, saved with an undo step, and
-        # rebuilt -- a build the entry breaks (a missing file, CoACD
-        # not installed) rolls the config back and says why.
-        cls = type(self)
-        n = int(self.headers.get("Content-Length", 0))
-        body = json.loads(self.rfile.read(n) or b"{}")
-        link = body.get("link")
-        if not cls.pkg_dir or not link:
-            return self._send_json({"error": "no package/link"}, 400)
-        if not _cad_mode(cls.pkg_dir):
-            return self._send_json(
-                {"error": "collision geometry is set in a CAD "
-                          "package's joints.yaml"}, 400)
-        name = os.path.splitext(os.path.basename(cls.urdf_rel))[0]
-        yml = os.path.join(cls.pkg_dir, name + ".joints.yaml")
-        if not os.path.exists(yml):
-            return self._send_json(
-                {"error": "joints.yaml not found"}, 400)
-        with open(yml, encoding="utf-8") as f:
-            before = f.read()
-        try:
-            doc = _parse_doc(before)
-            key, entry = _set_link_collision_yaml(
-                doc, link, body.get("entry"), key=body.get("key"),
-                pkg_dir=cls.pkg_dir)
-        except ValueError as e:
-            return self._send_json({"error": str(e)}, 400)
-        txt = doc.text
-        if txt == before:
-            return self._send_json({"link": link, "key": key,
-                                    "entry": entry, "changed": False})
-        # the entry reaches the link it names (key), as the build
-        # resolves it, and changes no other link
-        err = edit_package(
-            cls.pkg_dir, yml, txt,
-            body.get("label") or f"collision of {link[:30]}",
-            cls.urdf_rel, kind="link", wants=[want_setting(
-                link, key, COLLISION_KEY,
-                (_yaml_config(txt).get(COLLISION_KEY) or {}).get(key)
-                if entry else None)]).error
-        if err is not None:
-            return self._send_json(
-                {"error": f"rebuild failed, collision of {link} not "
-                          f"changed: {err}"}, 400)
-        _invalidate_preview_parts()
-        print(f"[sw2robot.web] set_collision: {link} ({key}) -> {entry}")
-        return self._send_json({"link": link, "key": key,
-                                "entry": entry, "changed": True})
+        return run_edit(self, COLLISION_EDITS["set_collision"])
 
     def _post_collision_fit(self, parsed):
         """POST /api/collision/fit"""
@@ -283,3 +240,52 @@ class CollisionRoutes:
         return self._send_json(
             {"link": link, "primitives": [p.to_config() for p in prims],
              "report": report})
+
+
+# --- the edits (see edit_front.py) -------------------------------------------
+
+def _set_collision(ctx, body):
+    """One link's ``collision:`` entry (mode + primitives); entry None
+    clears it.  Validated, saved with an undo step, and rebuilt -- a build
+    the entry breaks (a missing file, CoACD not installed) rolls the config
+    back and says why."""
+    link = body.get("link")
+    try:
+        doc = ctx.doc
+        key, entry = _set_link_collision_yaml(
+            doc, link, body.get("entry"), key=body.get("key"),
+            pkg_dir=ctx.pkg_dir)
+    except ValueError as e:
+        raise refuse(str(e)) from e
+    txt = doc.text
+    if txt == ctx.txt:
+        raise Answer({"link": link, "key": key, "entry": entry,
+                      "changed": False})
+
+    def checked(res):
+        # a failed build is answered as this edit's own 400
+        if res.error is not None:
+            raise refuse(f"rebuild failed, collision of {link} not "
+                         f"changed: {res.error}")
+
+    def reply(_res):
+        _invalidate_preview_parts()
+        print(f"[sw2robot.web] set_collision: {link} ({key}) -> {entry}")
+        return {"link": link, "key": key, "entry": entry, "changed": True}
+    # the entry reaches the link it names (key), as the build
+    # resolves it, and changes no other link
+    return Save(
+        body.get("label") or f"collision of {link[:30]}", "link",
+        [want_setting(link, key, COLLISION_KEY,
+                      (_yaml_config(txt).get(COLLISION_KEY) or {}).get(key)
+                      if entry else None)],
+        reply, checked=checked)
+
+
+#: The collision edits: the CAD function and the plain-URDF one of each.
+COLLISION_EDITS = {
+    "set_collision": Edit(
+        cad=_set_collision,
+        urdf="collision geometry is set in a CAD package's joints.yaml",
+        needs=lambda b: b.get("link"), needs_message="no package/link"),
+}
