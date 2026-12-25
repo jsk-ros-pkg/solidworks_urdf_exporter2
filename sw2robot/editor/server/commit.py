@@ -59,6 +59,20 @@ def _urdf_joint_names(path):
     return set(re.findall(r'<joint\b[^>]*?\bname="([^"]*)"', txt))
 
 
+def _check_room(pkg_dir):
+    """Raise :class:`~sw2robot.exporter.write_failure.OutputFolderTooLong`
+    unless the package folder is short enough for what a save and its
+    rebuild write (:func:`~sw2robot.exporter.output_room.check_run_fits`,
+    the rule the build asks too); before the save writes anything."""
+    from sw2robot.exporter.output_room import check_run_fits
+    from sw2robot.exporter.state import GraphState
+
+    path = os.path.join(pkg_dir or "", "graph.json")
+    if not pkg_dir or not os.path.isfile(path):
+        return
+    check_run_fits(pkg_dir, GraphState.load(path).robot_name, "save")
+
+
 def _commit_yaml(pkg_dir, yml, new_text, label, urdf_rel=None):
     """Write ``new_text`` to joints.yaml unless it adds a problem.
 
@@ -88,8 +102,11 @@ def _commit_yaml(pkg_dir, yml, new_text, label, urdf_rel=None):
     ------
     JointsYamlRefused
         ``new_text`` has a problem the current file does not.
+    OutputFolderTooLong
+        The package folder is too long for the files the rebuild writes.
     """
     _check_yaml(pkg_dir, yml, new_text, urdf_rel)
+    _check_room(pkg_dir)
     _snapshot(pkg_dir, yml, label)
     replace_text(yml, new_text)
 

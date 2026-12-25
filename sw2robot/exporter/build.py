@@ -5,8 +5,10 @@
 from __future__ import annotations
 
 import argparse
+import sys
 
 from .export import _add_ros_mesh_format_args, _ros_mesh_formats, build
+from .write_failure import OutputNotWritten
 
 
 def main():
@@ -75,6 +77,17 @@ def main():
     args = ap.parse_args()
     visual_format, collision_format = _ros_mesh_formats(args)
     exclude = [x.strip() for x in args.exclude.split(",")] if args.exclude else None
+    try:
+        _build_from_args(args, visual_format, collision_format, exclude)
+    except OutputNotWritten as e:
+        # an output that cannot be written (or a folder too long for them):
+        # one line, and a failed run
+        print(f"error: {e}", file=sys.stderr)
+        return 1
+    return 0
+
+
+def _build_from_args(args, visual_format, collision_format, exclude):
     build(args.pkg_dir, config_path=args.config, base_hint=args.base,
           exclude=exclude, ros_pkg=args.ros_pkg or args.ros2,
           ros_version=2 if args.ros2 else 1, ros_pkg_name=args.ros_pkg_name,
@@ -94,4 +107,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

@@ -41,6 +41,7 @@ from .mesh import (
     export_meshes,
     export_part_mesh,
     export_subgraph_meshes,
+    save_as_into,
     stamp_3dxml_headers,
     verify_meshes,
 )
@@ -60,6 +61,7 @@ from .model import (
     safe_name,
     to_graph_state,
 )
+from .output_room import check_run_fits
 from .state import CoordinateSystemState, GraphState
 from .swcom import (
     SW_DOC_PART,
@@ -376,21 +378,28 @@ def _save_assembly_mesh(doc, whole, assembly_path, _say):
     """Save the whole assembly's 3DXML to ``whole``; return its file name, or
     None when SolidWorks wrote nothing.  A file that could not be written
     stops the run (:func:`~.mesh.export_failed`)."""
+    step = "the full-assembly mesh export"
     try:
         ext = as_iface(doc.Extension, "IModelDocExtension")
-        res = ext.SaveAs(whole, 0, _SAVE_OPTS, None, 0, 0)
-        ok = res[0] if isinstance(res, (tuple, list)) else res
-        if not (ok and os.path.exists(whole)):
-            raise_if_save_refused(whole, "the full-assembly mesh export")
+
+        def save(short):
+            res = ext.SaveAs(short, 0, _SAVE_OPTS, None, 0, 0)
+            ok = res[0] if isinstance(res, (tuple, list)) else res
+            if not (ok and os.path.exists(short)):
+                raise_if_save_refused(whole, step, short)
+                return False
+            # this SaveAs does not go through _save_3dxml, so give it the
+            # same treatment: a part used with two configurations lands as
+            # two same-named Reference3D nodes that collapse into one when
+            # the file is read back (see mesh._dedupe_reference_names)
+            n_dup = _unique_part_names(short)
+            if n_dup:
+                _say(f"assembly mesh: disambiguated {n_dup} config "
+                     f"variant(s) sharing a part name")
+            return True
+
+        if not save_as_into(whole, save, step):
             return None
-        # this one SaveAs does not go through _save_3dxml, so give it the
-        # same treatment: a part used with two configurations lands as two
-        # same-named Reference3D nodes that collapse into one when the file
-        # is read back (see mesh._dedupe_reference_names)
-        n_dup = _unique_part_names(whole)
-        if n_dup:
-            _say(f"assembly mesh: disambiguated {n_dup} config "
-                 f"variant(s) sharing a part name")
         return os.path.basename(whole)
     except Exception as e:
         export_failed(e, "the full-assembly mesh export", assembly_path, whole)
@@ -630,6 +639,9 @@ def extract(assembly_path, out_dir=None, robot_name=None, visible=False,
 
     assembly_path = os.path.abspath(assembly_path)
     robot_name, pkg_dir = _pkg_paths(assembly_path, out_dir, robot_name)
+    # before SolidWorks is asked for anything and anything is written: is
+    # the folder short enough for the package (extracted, then built)?
+    check_run_fits(pkg_dir, robot_name, "extraction", extract=True)
     meshes_dir = os.path.join(pkg_dir, "meshes")
     os.makedirs(meshes_dir, exist_ok=True)
 
@@ -1164,8 +1176,20 @@ def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
     _tolerant_console()
     from . import snapshots
 
+    config_bytes = Path(config_path).read_bytes() if config_path else None
+    config = jointcfg.loads(config_bytes.decode("utf-8")) if config_bytes is not None else None
     index = snapshots.read(pkg_dir)
     graph = GraphState.load(os.path.join(pkg_dir, GRAPH_FILE))
+    # before anything is written: is the folder short enough for it all?
+    from .variant import variant_robot_name
+    check_run_fits(
+        pkg_dir, graph.robot_name, "build",
+        urdf_stem=None if variant is None
+        else variant_robot_name(graph.robot_name, variant, config),
+        ros_pkg=ros_pkg, ros_pkg_name=ros_pkg_name,
+        ros_urdf_name=ros_urdf_name, isaac=isaac,
+        isaac_pkg_name=isaac_pkg_name, mujoco=mujoco,
+        mujoco_pkg_name=mujoco_pkg_name, mujoco_name=mujoco_name)
     if index and index["active"] != graph.configuration:
         source = snapshots.snapshot_dir(pkg_dir, index, index["active"])
         with snapshots.publication(Path(pkg_dir), source):
@@ -1177,8 +1201,6 @@ def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
     robot_name = graph.robot_name
     urdf_path = os.path.join(pkg_dir, "urdf", robot_name + ".urdf")
 
-    config_bytes = Path(config_path).read_bytes() if config_path else None
-    config = jointcfg.loads(config_bytes.decode("utf-8")) if config_bytes is not None else None
     # a variant reads its own `density:` (its settings may replace the shared one)
     density_arg = density
     # density (kg/m^3) for the auto-computed link inertias: explicit arg wins,
@@ -1541,6 +1563,13 @@ def export(assembly_path, out_dir=None, robot_name=None, visible=False,
            world_link=None, glb_up="z", variant=None,
            collision_format="stl", combine_link_meshes=False,
            all_configurations=False, share_part_meshes=False):
+    # the whole run (the build's packages too) before the extraction starts
+    _name, pkg = _pkg_paths(os.path.abspath(assembly_path), out_dir,
+                            robot_name)
+    check_run_fits(pkg, _name, "export", extract=True, ros_pkg=ros_pkg,
+                   ros_pkg_name=ros_pkg_name, ros_urdf_name=ros_urdf_name,
+                   isaac=isaac, isaac_pkg_name=isaac_pkg_name, mujoco=mujoco,
+                   mujoco_pkg_name=mujoco_pkg_name, mujoco_name=mujoco_name)
     pkg_dir = extract(assembly_path, out_dir, robot_name, visible,
                       configuration=configuration, attach=attach,
                       scan_part_frames=scan_part_frames,
