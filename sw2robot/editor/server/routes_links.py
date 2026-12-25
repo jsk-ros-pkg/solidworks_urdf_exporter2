@@ -45,6 +45,11 @@ from .joint_rows import (
     _part_names,
     frames_riding_on,
 )
+from .link_edits import (
+    decide_color,
+    decide_mass_only,
+    mass_only_lists,
+)
 from .mirror import (
     _keep_mirror_planes,
     _MirrorPlaneMoved,
@@ -612,20 +617,17 @@ def _set_mass_only(ctx, body):
     # only" and warns otherwise.  Rebuilds.
     from sw2robot.exporter.ros_export import _read_mass_only
 
-    link = body.get("link")
-    on = bool(body.get("on", True))
-    link = ctx.names.link_keys.get(link, link)
+    d = decide_mass_only(body)
+    on = d.values["on"]
+    link = ctx.names.link_keys.get(d.key, d.key)
     if on:
         _refuse_shapeless_with_collision(
             ctx.pkg_dir, ctx.urdf_rel, ctx.txt, [link], "mass_only")
     doc = ctx.doc
-    doc.update_list("mass_only", add=[link] if on else (),
-                    remove=() if on else [link])
-    if on:
-        # mass-only and frame-only are two ways to drop the shape, and the
-        # build lets frame-only win: asking for the weight back is leaving
-        # frame-only, in the same edit
-        doc.update_list("frame_only", remove=[link])
+    for name, (add, remove) in mass_only_lists(
+            [link] if on else (), () if on else [link]).items():
+        if add or remove:
+            doc.update_list(name, add=add, remove=remove)
 
     def mass_only(_b, a):
         # what the build does for it: mass-only it is or is not; the build
@@ -788,13 +790,10 @@ def _set_mirror_limb(ctx, body):
 
 def _color_check(ctx, body):
     """The colour asked as '#rrggbb', None to remove the override."""
-    color = body.get("color")         # None / '' removes the override
-    if not color:
-        return None
-    h = str(color).strip().lstrip("#").lower()
-    if not re.fullmatch(r"[0-9a-f]{6}", h):
-        raise refuse(f"invalid color {color!r}: want #RRGGBB")
-    return "#" + h
+    try:
+        return decide_color(body, None).values["color"]
+    except ValueError as e:
+        raise refuse(str(e)) from e
 
 
 def _set_color(ctx, body):
@@ -865,7 +864,7 @@ LINK_EDITS = {
         needs=_link, needs_message="no package/link"),
     "set_color": Edit(
         cad=_set_color, check=_color_check,
-        urdf=(_um_set_color, lambda b: (b.get("link"), b.get("color"))),
+        urdf=(_um_set_color, lambda b: (b,)),
         needs=_link, needs_message="no package/link"),
     "set_inertial": Edit(
         cad="inertial editing is only available in URDF-input mode",

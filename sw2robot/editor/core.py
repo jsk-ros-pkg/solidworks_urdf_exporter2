@@ -73,7 +73,15 @@ __all__ = [
 ]
 
 JOINT_TYPES = URDF_JOINT_TYPES
-_SAFE_NAME = re.compile(r"^[A-Za-z_][0-9A-Za-z_]*$")
+#: what a link or joint name the editor gives may be: letters, digits and
+#: underscore, not starting with a digit (the one rule; the editor's
+#: server/link_edits.py asks :func:`name_is_valid`)
+NAME_PATTERN = re.compile(r"^[A-Za-z_][0-9A-Za-z_]*$")
+
+
+def name_is_valid(name: str) -> bool:
+    """Whether ``name`` may name a link or joint (:data:`NAME_PATTERN`)."""
+    return bool(NAME_PATTERN.match(name))
 
 
 # --------------------------------------------------------------- topology
@@ -485,7 +493,7 @@ def _require_link(state, link):
 def rename_joint(state: RobotCompilerState, joint: str, new_name: str) -> None:
     _require_joint(state, joint)
     new_name = (new_name or "").strip()
-    if not _SAFE_NAME.match(new_name):
+    if not name_is_valid(new_name):
         raise ValueError(f"invalid joint name '{new_name}' "
                          f"(letters/digits/underscore, not starting with a digit)")
     for other in (j["name"] for j in state.joints):
@@ -704,14 +712,30 @@ def set_color(state: RobotCompilerState, link: str, color: str | None) -> None:
     ``<visual><material>`` by :func:`build_urdf`).  ``color=None`` / ``''``
     clears the override (keeping whatever the base URDF carries)."""
     _require_link(state, link)
-    if not color:
+    color = hex_color(color)
+    if color is None:
         if link in state.link_edits:     # clear without creating a stray entry
             state.link_edits[link].color = None
         return
+    state.link_edit_for(link).color = color
+
+
+def hex_color(color) -> str | None:
+    """A colour as sent (``'#RRGGBB'``, ``'rrggbb'``, padded or upper case)
+    as ``'#rrggbb'``; None for none (``None`` / ``''``, which removes an
+    override).
+
+    Raises
+    ------
+    ValueError
+        Not six hex digits.
+    """
+    if not color:
+        return None
     h = str(color).strip().lstrip("#").lower()
     if not _HEX6.fullmatch(h):
         raise ValueError(f"invalid color {color!r}: want #RRGGBB")
-    state.link_edit_for(link).color = "#" + h
+    return "#" + h
 
 
 def set_mass_only(state: RobotCompilerState, link: str, on: bool = True) -> None:
@@ -736,6 +760,26 @@ def set_inertial(state: RobotCompilerState, link: str,
     _require_link(state, link)
     # validate EVERYTHING before touching state, so a rejected request leaves no
     # partial override behind (matches the fail-fast contract of the setters)
+    mass, com, inertia = inertial_values(mass, com, inertia)
+    e = state.link_edit_for(link)
+    if mass is not None:
+        e.mass = mass
+    if com is not None:
+        e.com = com
+    if inertia is not None:
+        e.inertia = inertia
+
+
+def inertial_values(mass=None, com=None, inertia=None):
+    """``(mass, com, inertia)`` of an inertial override, checked and as
+    floats; a None is a value not set (the base URDF's is kept).
+
+    Raises
+    ------
+    ValueError, TypeError
+        A value that is not a number, a list of the wrong length, a mass
+        that is not finite and > 0, or a tensor no simulator takes.
+    """
     if mass is not None:
         mass = float(mass)
         if not math.isfinite(mass) or mass <= 0:
@@ -758,13 +802,7 @@ def set_inertial(state: RobotCompilerState, link: str,
         probs = validate_inertia(mass if mass is not None else 1.0, inertia)
         if probs:
             raise ValueError("invalid inertia: " + "; ".join(probs))
-    e = state.link_edit_for(link)
-    if mass is not None:
-        e.mass = mass
-    if com is not None:
-        e.com = com
-    if inertia is not None:
-        e.inertia = inertia
+    return mass, com, inertia
 
 
 # --------------------------------------------------------------- validation
