@@ -456,6 +456,9 @@ def _capture_assembly(sw, assembly_path, pkg_dir, meshes_dir, robot_name,
     sw2urdf_pid_names = resolve_sw2urdf_pids(doc, sw2urdf_config_xml)
     _say(f"found {len(comps)} components, {len(adjacency)} mate pairs")
     if not comps:
+        # a SolidWorks that died leaves no components either: say so, not
+        # that the part files are missing
+        ensure_alive(sw, "reading the components")
         sw.close_doc(doc)
         raise ValueError(
             "no usable components -- SolidWorks opened the assembly but every "
