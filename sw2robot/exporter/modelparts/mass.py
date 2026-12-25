@@ -16,6 +16,7 @@ from ..mate_relation import (
     RIGID,
     mate_relation,
 )
+from ..pbr import is_color_appearance as pbr_is_color
 from ..swcom import as_iface, raise_if_dead, safe_prop
 
 
@@ -156,12 +157,12 @@ def _part_appearance(md):
     the ``materials`` library folder (``metal/aluminum/satin finish
     aluminum``), or None.
 
-    Read with ``IModelDocExtension.GetRenderMaterials2(swThisDisplayState)``;
-    the first appearance is the part-level one on every part checked (a
-    part-only colour comes back as ``color.p2m``, which :mod:`pbr` treats as
-    "unknown finish").  The appearance is the one thing that tells a PBR
+    Read with ``IModelDocExtension.GetRenderMaterials2(swThisDisplayState)``.
+    SolidWorks gives that list in a different order each time the file is
+    opened, so the entry is chosen by :func:`_appearance_rank`, never by its
+    place in the list.  The appearance is the one thing that tells a PBR
     renderer chrome from ABS -- see :mod:`sw2robot.exporter.pbr`.
-    Best-effort: any COM failure leaves it None."""
+    Best-effort: a COM failure is recorded (``read_failures.APPEARANCE``)."""
     try:
         ext = as_iface(md, "IModelDoc2").Extension
         ext = as_iface(ext, "IModelDocExtension")
@@ -171,6 +172,7 @@ def _part_appearance(md):
         return None
     if not mats:
         return None
+    ranked = []
     for mat in mats:
         try:
             name = getattr(mat, "FileName", None)
@@ -179,15 +181,71 @@ def _part_appearance(md):
             name = None
         if not name:
             continue
-        name = str(name).replace("\\", "/")
-        marker = "/materials/"
-        i = name.lower().rfind(marker)
-        if i >= 0:
-            name = name[i + len(marker):]
-        if name.lower().endswith(".p2m"):
-            name = name[:-4]
-        return name
-    return None
+        name = _appearance_path(name)
+        ranked.append((_appearance_rank(md, mat, name), name))
+    return min(ranked)[1] if ranked else None
+
+
+def _appearance_path(name):
+    """``name`` (a ``.p2m`` file) as its path under ``materials``."""
+    name = str(name).replace("\\", "/")
+    marker = "/materials/"
+    i = name.lower().rfind(marker)
+    if i >= 0:
+        name = name[i + len(marker):]
+    if name.lower().endswith(".p2m"):
+        name = name[:-4]
+    return name
+
+
+def _appearance_rank(md, mat, name):
+    """Sort key of one appearance entry of the part ``md``; the smallest wins.
+
+    The appearance stands for the finish of the WHOLE part (see
+    :mod:`sw2robot.exporter.pbr`), so, in this order:
+
+    1. an entry attached to the part itself, before one on a body, feature
+       or face;
+    2. the entry attached to the most entities;
+    3. an entry that names a finish before ``color``, which tells nothing
+       about it (``pbr`` would then fall back to the material);
+    4. the path, case-folded, then as is -- a fixed order of what the part
+       holds, independent of the list.
+
+    ``IRenderMaterial.GetEntitiesCount`` / ``GetEntities`` are documented to
+    give the number of / the entities the appearance is applied to; that a
+    part-level entry lists the part document itself as its one entity is
+    assumed.  Two COM calls at most per entry, nothing per face.  A
+    SolidWorks without these members ranks by 3-4 only; a call that raises
+    is recorded and counts as nothing attached."""
+    count = _render_material_call(md, mat, "GetEntitiesCount")
+    try:
+        count = int(count or 0)
+    except (TypeError, ValueError):
+        count = 0
+    on_part = False
+    if count == 1:
+        ents = _render_material_call(md, mat, "GetEntities")
+        on_part = any(e is md or e == md for e in (ents or ()))
+    is_color = pbr_is_color(name)
+    return (not on_part, -count, is_color, name.casefold(), name)
+
+
+def _render_material_call(md, mat, member):
+    """``mat.member()``, or None when this SolidWorks lacks it (silently: the
+    rank falls back to the fixed order) or it fails (recorded)."""
+    try:
+        fn = getattr(mat, member)
+    except AttributeError:
+        return None
+    except Exception as e:
+        read_failures.record(read_failures.APPEARANCE, _doc_path(md), e)
+        return None
+    try:
+        return fn() if callable(fn) else fn
+    except Exception as e:
+        read_failures.record(read_failures.APPEARANCE, _doc_path(md), e)
+        return None
 
 
 def _part_material(md):
