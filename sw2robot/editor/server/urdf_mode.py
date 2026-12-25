@@ -499,7 +499,10 @@ def _um_set_physics(state, items):
         for key in ("effort", "velocity"):
             if key in d.values["sent"]:
                 v = d.values["sent"][key]
-                setattr(e, key, None if v is None else float(v))
+                if v is None:
+                    e.take_away(key)      # null clears the base's value too
+                else:
+                    setattr(e, key, float(v))
         core.set_joint_physics(state, j, **fields(d))
         applied.append(d.key)
     return {"applied": applied, "missed": missed}
