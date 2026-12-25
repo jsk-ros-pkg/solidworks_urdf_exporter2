@@ -4,6 +4,7 @@ graph, limit / hinge / width mates and extract_graph.
 
 from __future__ import annotations
 
+import functools
 import os
 import re
 
@@ -17,7 +18,14 @@ from ..instance_tree import InstanceTree
 from ..mate_relation import _ET_CIRCLE, _ET_CYL, _ET_LINE
 from ..name_index import ExcludeList, below
 from ..state import CoordinateSystemState
-from ..swcom import as_iface, raise_if_dead, safe_call, safe_prop
+from ..swcom import (
+    as_iface,
+    component_identity,
+    per_document,
+    raise_if_dead,
+    safe_call,
+    safe_prop,
+)
 from .mass import _read_part_props
 from .records import (
     CONCENTRIC,
@@ -327,7 +335,8 @@ def _props_of(comp):
 
 def extract_components(doc, exclude=None, progress=None,
                        part_coordinate_systems_out=None,
-                       part_frames_scanned=None, known_props=None):
+                       part_frames_scanned=None, known_props=None,
+                       owner_path=None):
     """``progress(link_name)`` -- if given -- is called as each component is
     about to be read (its material/mass-property lookup is the per-part cost),
     so a UI can show WHICH part the (multi-minute) load is on, not just a stage.
@@ -350,7 +359,12 @@ def extract_components(doc, exclude=None, progress=None,
 
     ``known_props`` -- ``{_props_key(path, configuration): _props_of(...)}`` of
     documents read before: they are not shown in that configuration and read
-    again."""
+    again.
+
+    ``owner_path`` -- the identity of ``doc`` (default its ``GetPathName``):
+    each component's ``part_path`` is its
+    :func:`~sw2robot.exporter.swcom.component_identity` under it."""
+    owner_path = owner_path or safe_prop(doc, "GetPathName")
     raw = list(safe_call(doc, "GetComponents", True) or [])
     # an entry naming a top-level instance exactly is that instance only
     exclude = ExcludeList.of(exclude, {
@@ -423,7 +437,7 @@ def extract_components(doc, exclude=None, progress=None,
         if exclude.names(name):
             n_excluded += 1
             continue
-        path = safe_prop(ct, "GetPathName")
+        path = component_identity(safe_prop(ct, "GetPathName"), owner_path)
         is_asm = bool(path and path.lower().endswith(".sldasm"))
         world = read_failures.component_world(ct, name)
         if world is None:       # recorded; placed at the origin as before
@@ -537,6 +551,66 @@ def _concentric_lock_rotations(doc):
         could be read.
     """
     out = {}
+    for mf in mate_features(doc):
+        if mf.type_name != "MateConcentric":
+            continue
+        data = as_iface(safe_call(mf.feature, "GetDefinition"),
+                        "IConcentricMateFeatureData")
+        locked = _com_int(safe_prop(data, "LockRotation"))
+        if locked is None or mf.mate is None:
+            continue
+        owners, points, dirs = [], [], []
+        for owner, eg in mf.entities:
+            if eg is not None:
+                owners.append(owner)
+                points.append(eg[1])
+                dirs.append(eg[2])
+        out[_mate_key(owners, points, dirs)] = bool(locked)
+    return out
+
+
+class MateFeature:
+    """One feature of a document's MateGroup, read once.
+
+    ``feature`` is the ``IFeature``, wrapped where it was obtained;
+    ``type_name`` its ``GetTypeName2``.  ``name``, ``mate`` (the wrapped
+    ``IMate2`` of ``GetSpecificFeature2``), ``mate_type`` and ``entities``
+    are read the first time a user asks and kept for the next one, so the
+    number of COM calls does not grow with the number of users."""
+
+    def __init__(self, feature, type_name):
+        self.feature = feature
+        self.type_name = type_name
+
+    @functools.cached_property
+    def name(self):
+        return safe_prop(self.feature, "Name") or ""
+
+    @functools.cached_property
+    def mate(self):
+        return as_iface(safe_call(self.feature, "GetSpecificFeature2"),
+                        "IMate2")
+
+    @functools.cached_property
+    def mate_type(self):
+        return (_com_int(safe_prop(self.mate, "Type"))
+                if self.mate is not None else None)
+
+    @functools.cached_property
+    def entities(self):
+        """``[(owner Name2 or None, _entity_geo or None)]`` per mate entity."""
+        out = []
+        for i in range(safe_call(self.mate, "GetMateEntityCount") or 0):
+            me = as_iface(safe_call(self.mate, "MateEntity", i),
+                          "IMateEntity2")
+            rc = as_iface(safe_prop(me, "ReferenceComponent"), "IComponent2")
+            out.append((safe_prop(rc, "Name2") if rc else None,
+                        _entity_geo(me) if me is not None else None))
+        return out
+
+
+def _walk_mate_features(doc):
+    out = []
     feat = safe_call(doc, "FirstFeature")
     guard = 0
     while feat is not None and guard < 100000:
@@ -546,31 +620,22 @@ def _concentric_lock_rotations(doc):
             sub = safe_call(fi, "GetFirstSubFeature")
             while sub is not None:
                 sfi = as_iface(sub, "IFeature")
-                if safe_call(sfi, "GetTypeName2") == "MateConcentric":
-                    data = as_iface(safe_call(sfi, "GetDefinition"),
-                                    "IConcentricMateFeatureData")
-                    locked = _com_int(safe_prop(data, "LockRotation"))
-                    mate = as_iface(safe_call(sfi, "GetSpecificFeature2"),
-                                    "IMate2")
-                    if locked is not None and mate is not None:
-                        owners, points, dirs = [], [], []
-                        for i in range(safe_call(mate, "GetMateEntityCount")
-                                       or 0):
-                            me = as_iface(safe_call(mate, "MateEntity", i),
-                                          "IMateEntity2")
-                            rc = as_iface(safe_prop(me, "ReferenceComponent"),
-                                          "IComponent2")
-                            eg = _entity_geo(me)
-                            if eg is not None:
-                                owners.append(safe_prop(rc, "Name2")
-                                              if rc else "")
-                                points.append(eg[1])
-                                dirs.append(eg[2])
-                        out[_mate_key(owners, points, dirs)] = bool(locked)
+                out.append(MateFeature(sfi, safe_call(sfi, "GetTypeName2")))
                 sub = safe_call(sfi, "GetNextSubFeature")
-            break
+            break                     # an assembly has one MateGroup
         feat = safe_call(fi, "GetNextFeature")
     return out
+
+
+def mate_features(doc):
+    """The features of ``doc``'s MateGroup, in order, as :class:`MateFeature`.
+
+    The one walk of a document's mate features: the concentric lock options,
+    the dof folder and the limit / hinge / width mates all read this list.
+    Inside :func:`~sw2robot.exporter.swcom.extraction_scope` it is walked
+    once per document and shown configuration (see
+    :func:`~sw2robot.exporter.swcom.per_document`)."""
+    return per_document(doc, "mate_features", _walk_mate_features)
 
 
 def _com_int(v):
@@ -629,21 +694,14 @@ DOF_FOLDER_NAME = os.environ.get("SW2URDF_DOF_FOLDER", "dof")
 _DOF_ACTIVE = False        # set by extract_graph when the top assembly has one
 
 
-def _mate_edge(sfi, name_set):
-    """``(edge, mate_type_name)`` a mate FEATURE connects, or ``(None, None)``."""
-    m2 = as_iface(safe_call(sfi, "GetSpecificFeature2"), "IMate2")
-    if m2 is None:
+def _mate_edge(mf, name_set):
+    """``(edge, mate_type_name)`` a :class:`MateFeature` connects, or
+    ``(None, None)``."""
+    if mf.mate is None:
         return None, None
-    mtype = _com_int(safe_prop(m2, "Type"))
-    mname = MATE_TYPES.get(mtype, str(mtype))
-    ne = safe_call(m2, "GetMateEntityCount") or 0
+    mname = MATE_TYPES.get(mf.mate_type, str(mf.mate_type))
     tops = []
-    for i in range(ne):
-        me = as_iface(safe_call(m2, "MateEntity", i), "IMateEntity2")
-        if me is None:
-            continue
-        rc = as_iface(safe_prop(me, "ReferenceComponent"), "IComponent2")
-        rn = safe_prop(rc, "Name2") if rc else None
+    for rn, _geo in mf.entities:
         top = _top_level(rn) if rn else None
         if top in name_set:
             tops.append(top)
@@ -660,32 +718,20 @@ def read_dof_edges(doc, name_set, folder_name=None):
     folder_name = folder_name or DOF_FOLDER_NAME
     found = False
     edges = {}                                    # frozenset(edge) -> set(mate types)
-    feat = safe_call(doc, "FirstFeature")
-    guard = 0
-    while feat is not None and guard < 100000:
-        guard += 1
-        fi = as_iface(feat, "IFeature")
-        if safe_call(fi, "GetTypeName2") == "MateGroup":
-            stack = []
-            sub = safe_call(fi, "GetFirstSubFeature")
-            while sub is not None:
-                sfi = as_iface(sub, "IFeature")
-                tn = safe_call(sfi, "GetTypeName2")
-                nm = safe_prop(sfi, "Name") or ""
-                if tn == "FtrFolder":
-                    if "EndTag" in nm:            # closes the innermost open folder
-                        if stack:
-                            stack.pop()
-                    else:                         # a folder START
-                        stack.append(nm)
-                        if nm == folder_name:
-                            found = True
-                elif folder_name in stack:        # a mate inside the dof folder
-                    e, mt = _mate_edge(sfi, name_set)
-                    if e is not None:
-                        edges.setdefault(e, set()).add(mt)
-                sub = safe_call(sfi, "GetNextSubFeature")
-        feat = safe_call(fi, "GetNextFeature")
+    stack = []
+    for mf in mate_features(doc):
+        if mf.type_name == "FtrFolder":
+            if "EndTag" in mf.name:               # closes the innermost open folder
+                if stack:
+                    stack.pop()
+            else:                                 # a folder START
+                stack.append(mf.name)
+                if mf.name == folder_name:
+                    found = True
+        elif folder_name in stack:                # a mate inside the dof folder
+            e, mt = _mate_edge(mf, name_set)
+            if e is not None:
+                edges.setdefault(e, set()).add(mt)
     return found, edges
 
 
@@ -826,21 +872,19 @@ def build_mate_graph(doc, comps):
     return adjacency, ground
 
 
-def _limit_joint_from_feature(sfi, name_set):
+def _limit_joint_from_feature(mf, name_set):
     """A LimitDistance/LimitAngle mate FEATURE -> a joint spec, or None.
 
     A SolidWorks *limit* mate (a DISTANCE/ANGLE mate with min != max) is a real
     slider / hinge -- it lets the part travel between min..max.  Our geometric
     classifier only sees a plain DISTANCE/ANGLE constraint and over-fixes it, so
     we read the feature data: which two components, the axis, and the min/max
-    travel (which become the URDF joint limits, relative to the assembled pose)."""
-    mate2 = as_iface(safe_call(sfi, "GetSpecificFeature2"), "IMate2")
-    if mate2 is None:
-        return None
-    mtype = _com_int(safe_prop(mate2, "Type"))
+    travel (which become the URDF joint limits, relative to the assembled pose).
+    ``mf`` is a :class:`MateFeature`."""
+    mtype = mf.mate_type
     if mtype not in (5, 6):                       # 5=DISTANCE, 6=ANGLE
         return None
-    defn = safe_call(sfi, "GetDefinition")
+    defn = safe_call(mf.feature, "GetDefinition")
     if defn is None:
         return None
     if mtype == 5:
@@ -862,13 +906,8 @@ def _limit_joint_from_feature(sfi, name_set):
     if not (hi - lo) > 1e-9:                       # min==max -> a fixed mate
         return None
 
-    ne = safe_call(mate2, "GetMateEntityCount") or 0
-    ents = []                              # [(top_name, full_name, geo)]
-    for i in range(ne):
-        me = as_iface(safe_call(mate2, "MateEntity", i), "IMateEntity2")
-        rc = as_iface(safe_prop(me, "ReferenceComponent"), "IComponent2")
-        rn = safe_prop(rc, "Name2") if rc else None
-        ents.append((_top_level(rn) if rn else None, rn, _entity_geo(me)))
+    ents = [(_top_level(rn) if rn else None, rn, geo)  # [(top, full, geo)]
+            for rn, geo in mf.entities]
     pair = list(dict.fromkeys(t for t, _, _ in ents if t in name_set))
     if len(pair) != 2:
         return None
@@ -961,7 +1000,7 @@ def _face_normal_world(face):
     return _top_level(name), name, n / norm
 
 
-def _hinge_joint_from_feature(sfi, name_set):
+def _hinge_joint_from_feature(mf, name_set):
     """A Hinge mate FEATURE with angle limits -> a revolute joint spec, or None.
 
     A Hinge's pin already makes a revolute joint; with *Specify angle limits*
@@ -974,11 +1013,11 @@ def _hinge_joint_from_feature(sfi, name_set):
     component ``a`` (the first face's) turning +axis grows the mate angle.
     A hinge without limits gives None and stays free; one whose limits cannot
     be read gives None with a warning."""
-    mate2 = as_iface(safe_call(sfi, "GetSpecificFeature2"), "IMate2")
-    if mate2 is None or _com_int(safe_prop(mate2, "Type")) != SW_MATE_HINGE:
+    if mf.mate_type != SW_MATE_HINGE:
         return None
-    label = safe_prop(sfi, "Name") or "Hinge"
-    d = as_iface(safe_call(sfi, "GetDefinition"), "IHingeMateFeatureData")
+    label = mf.name or "Hinge"
+    d = as_iface(safe_call(mf.feature, "GetDefinition"),
+                 "IHingeMateFeatureData")
     on = safe_prop(d, "AngleSelection") if d is not None else None
     if on is None:
         print(f"      WARN: hinge mate {label!a}: its definition could "
@@ -1001,9 +1040,7 @@ def _hinge_joint_from_feature(sfi, name_set):
     faces = [_face_normal_world(f) for f in
              (safe_call(d, "EntitiesToMate", SW_HINGE_ANGLE_ENTITIES) or ())]
     pins = []
-    for i in range(safe_call(mate2, "GetMateEntityCount") or 0):
-        geo = _entity_geo(as_iface(safe_call(mate2, "MateEntity", i),
-                                   "IMateEntity2"))
+    for _rn, geo in mf.entities:
         if geo is not None and geo[0] in _AXIS_ENTITY_TYPES:
             pins.append(geo)
     if (len(faces) != 2 or any(f is None for f in faces)
@@ -1038,7 +1075,7 @@ SW_MATE_WIDTH = 11            # swMateType_e.swMateWIDTH
 SW_MATE_WIDTH_FREE = 1        # swMateWidthOptions_e.swMateWidth_Free
 
 
-def _width_joint_from_feature(sfi, name_set):
+def _width_joint_from_feature(mf, name_set):
     """A free WIDTH mate FEATURE -> a prismatic joint spec, or None.
 
     A free width mate keeps a tab (two parallel faces on one component)
@@ -1051,24 +1088,17 @@ def _width_joint_from_feature(sfi, name_set):
     ``a`` is the tab's component (its +axis motion is the joint value), ``b``
     the outer one.  Centred / dimensioned / percent width mates hold the tab
     in place and give no joint."""
-    mate2 = as_iface(safe_call(sfi, "GetSpecificFeature2"), "IMate2")
-    if mate2 is None:
+    if mf.mate_type != SW_MATE_WIDTH:
         return None
-    if _com_int(safe_prop(mate2, "Type")) != SW_MATE_WIDTH:
-        return None
-    data = as_iface(safe_call(sfi, "GetDefinition"), "IWidthMateFeatureData")
+    data = as_iface(safe_call(mf.feature, "GetDefinition"),
+                    "IWidthMateFeatureData")
     if _com_int(safe_prop(data, "ConstraintType")) != SW_MATE_WIDTH_FREE:
         return None
-    ne = safe_call(mate2, "GetMateEntityCount") or 0
-    if ne != 4:
+    if len(mf.entities) != 4:
         return None
     sides = {}                             # top component -> [(full name, geo)]
-    for i in range(ne):
-        me = as_iface(safe_call(mate2, "MateEntity", i), "IMateEntity2")
-        rc = as_iface(safe_prop(me, "ReferenceComponent"), "IComponent2")
-        rn = safe_prop(rc, "Name2") if rc else None
+    for rn, geo in mf.entities:
         top = _top_level(rn) if rn else None
-        geo = _entity_geo(me)
         if top not in name_set or geo is None:
             return None
         sides.setdefault(top, []).append((rn, geo))
@@ -1158,29 +1188,19 @@ def extract_limit_joints(doc, comps):
     over-constrained geometric classification on those edges."""
     name_set = {c.name for c in comps}
     out, widths = [], []
-    feat = safe_call(doc, "FirstFeature")
-    guard = 0
-    while feat is not None and guard < 100000:
-        guard += 1
-        fi = as_iface(feat, "IFeature")
-        if safe_call(fi, "GetTypeName2") == "MateGroup":
-            sub = safe_call(fi, "GetFirstSubFeature")
-            while sub is not None:
-                sfi = as_iface(sub, "IFeature")
-                try:
-                    spec = (_limit_joint_from_feature(sfi, name_set)
-                            or _hinge_joint_from_feature(sfi, name_set))
-                    width = (None if spec else
-                             _width_joint_from_feature(sfi, name_set))
-                except Exception as e:
-                    spec = width = None
-                    print(f"      WARN: limit-mate read failed: {e!r}")
-                if spec:
-                    out.append(spec)
-                if width:
-                    widths.append(width)
-                sub = safe_call(sfi, "GetNextSubFeature")
-        feat = safe_call(fi, "GetNextFeature")
+    for mf in mate_features(doc):
+        try:
+            spec = (_limit_joint_from_feature(mf, name_set)
+                    or _hinge_joint_from_feature(mf, name_set))
+            width = (None if spec else
+                     _width_joint_from_feature(mf, name_set))
+        except Exception as e:
+            spec = width = None
+            print(f"      WARN: limit-mate read failed: {e!r}")
+        if spec:
+            out.append(spec)
+        if width:
+            widths.append(width)
     out = _merge_width_travel(out, widths)
     for spec in out:
         _snap_limit_noise(spec)
@@ -1210,7 +1230,7 @@ def extract_graph(doc, robot_name, source_assembly, progress=None,
     :func:`extract_components`), as are ``part_coordinate_systems_out`` and
     ``part_frames_scanned``."""
     comps = extract_components(
-        doc, progress=progress,
+        doc, progress=progress, owner_path=source_assembly,
         part_coordinate_systems_out=part_coordinate_systems_out,
         part_frames_scanned=part_frames_scanned)
     # DOF-folder mode: if the top assembly marks its real joints in a 'dof' mate

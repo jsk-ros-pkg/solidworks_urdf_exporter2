@@ -20,6 +20,7 @@ prop / environment object / single rigid body in a simulator.
 from __future__ import annotations
 
 import argparse
+import functools
 import json
 import logging
 import os
@@ -67,8 +68,11 @@ from .swcom import (
     as_iface,
     doc_type_for,
     ensure_alive,
+    extraction_scope,
     safe_call,
     safe_prop,
+    saved_in,
+    show_configuration,
     solidworks_job_lock,
 )
 from .urdf_writer import replace_text, write_ros_package
@@ -217,6 +221,19 @@ def _extract_part_into(sw, part_path, pkg_dir, meshes_dir, robot_name, _say):
 PART_FRAMES_CACHE = "part_frames_cache.json"
 
 
+def _saved_stat(path):
+    """``os.stat`` of the file the component ``path`` is saved in
+    (:func:`~.swcom.saved_in`: a component kept inside its parent assembly
+    is saved in that parent), or None when that file cannot be found."""
+    source = saved_in(path)
+    if source is None:
+        return None
+    try:
+        return os.stat(source)
+    except OSError:
+        return None
+
+
 def _part_frames_cache_load(pkg_dir):
     """``(frames, scanned)`` remembered from an earlier extraction here.
 
@@ -227,6 +244,9 @@ def _part_frames_cache_load(pkg_dir):
     (mtime, size), the same rule the mesh cache uses.  ``scanned`` maps
     ``lower-cased path -> path`` and deliberately INCLUDES the parts that have
     no coordinate system: those are the ones worth not walking again.
+
+    The paths are component identities; (mtime, size) are those of the file
+    the part is saved in (:func:`_saved_stat`).
     """
     frames, scanned = {}, {}
     try:
@@ -236,9 +256,8 @@ def _part_frames_cache_load(pkg_dir):
         return frames, scanned          # no cache / unreadable: just re-scan
     for key, rec in (data.get("parts") or {}).items():
         src = rec.get("path") or key
-        try:
-            st = os.stat(src)
-        except OSError:
+        st = _saved_stat(src)
+        if st is None:
             continue                    # moved or deleted -> re-scan
         if st.st_size != rec.get("size") or st.st_mtime != rec.get("mtime"):
             continue                    # edited -> re-scan
@@ -260,9 +279,8 @@ def _part_frames_cache_save(pkg_dir, frames, scanned):
     """
     parts = {}
     for key, src in scanned.items():
-        try:
-            st = os.stat(src)
-        except OSError:
+        st = _saved_stat(src)
+        if st is None:
             continue                    # a temp copy that is already gone
         parts[key] = {
             "path": src,
@@ -321,7 +339,7 @@ def _extract_into(sw, assembly_path, pkg_dir, meshes_dir, robot_name, _say,
         if len(cfgs) > 1:
             _say(f"assembly configurations: {cfgs} (saved-active: {active!r})")
         if configuration and configuration != active:
-            if md.ShowConfiguration2(configuration):
+            if show_configuration(md, configuration):
                 _say(f"switched to configuration {configuration!r}")
             else:
                 print(f"      WARN: configuration {configuration!r} not found; "
@@ -345,7 +363,8 @@ def _activate_configuration(sw, doc, md, names, name):
     if str(safe_prop(doc, "GetTitle")) in getattr(sw, "_reused_titles", set()):
         raise ValueError("Close the open assembly to extract configurations from a copy")
     active = str(md.ConfigurationManager.ActiveConfiguration.Name)
-    if name not in names or (active != name and not md.ShowConfiguration2(name)):
+    if name not in names or (active != name
+                             and not show_configuration(md, name)):
         raise ValueError(f"cannot activate configuration {name!r}")
     if not md.EditRebuild3():
         raise ValueError(f"cannot rebuild configuration {name!r}")
@@ -379,6 +398,18 @@ def _save_assembly_mesh(doc, whole, assembly_path, _say):
         return None
 
 
+def _in_extraction_scope(fn):
+    """Run ``fn`` in :func:`~sw2robot.exporter.swcom.extraction_scope`, so
+    what is read once per document (the mate features) is read once per
+    extraction."""
+    @functools.wraps(fn)
+    def run(*args, **kwargs):
+        with extraction_scope():
+            return fn(*args, **kwargs)
+    return run
+
+
+@_in_extraction_scope
 def _capture_assembly(sw, assembly_path, pkg_dir, meshes_dir, robot_name,
                       _say, _part, scan_part_frames, doc, cfgs, used_cfg):
     """Read the open ``doc`` into ``pkg_dir`` (graph.json + meshes)."""

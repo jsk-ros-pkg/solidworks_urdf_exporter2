@@ -31,9 +31,11 @@ from __future__ import annotations
 import contextlib
 import ntpath
 import os
+import re
 import shutil
 import sys
 import tempfile
+import threading
 
 from . import read_failures
 
@@ -541,11 +543,157 @@ def as_iface(obj, iface_name):
     # The generated DispatchBaseClass wants a raw pythoncom PyIDispatch, NOT a
     # win32com CDispatch wrapper.  SolidWorks dual interfaces expose every
     # method's dispid through the one IDispatch, so no QueryInterface is needed.
+    if isinstance(obj, cls):
+        # already wrapped as this interface where it was obtained: wrapping
+        # again would only repeat the QueryInterface
+        return obj
     raw = getattr(obj, "_oleobj_", obj)
     try:
         return cls(raw)
     except Exception:
         return obj
+
+#: The temporary folder ``...\\Temp\\swx<pid>`` in which SolidWorks puts
+#: a component kept INSIDE its parent assembly (an imported STEP under
+#: ``IC~~``, a virtual component under ``VC~~``).  It is named after the
+#: SolidWorks process, so it changes at every start of SolidWorks.
+_SESSION_FOLDER = re.compile(r"(?i)^.*\\swx\d+(?=\\[iv]c~~\\)")
+
+#: A component kept inside its parent, as ``GetPathName`` gives it
+#: (``...\\swx<pid>\\IC~~\\...``, also what older graph.json files hold) or
+#: as :func:`component_identity` gives it (``<parent>.SLDASM\\IC~~\\...``).
+EMBEDDED = re.compile(r"(?i)\\(?:swx\d+|[^\\]+\.sldasm)\\[iv]c~~\\")
+
+#: ``component_identity(...).lower() -> GetPathName`` in this SolidWorks
+#: session, so a document can still be opened by its identity.
+_SESSION_PATHS = {}
+
+
+def component_identity(path, owner):
+    """What names the component file ``path`` in graph.json and the caches.
+
+    ``path`` is the component's ``GetPathName``; ``owner`` the identity of
+    the assembly that holds it.  A component kept inside its parent lives in
+    ``...\\Temp\\swx<pid>``, which changes with every SolidWorks process: its
+    identity puts the owner in place of that folder
+    (``C:\\robot\\top.SLDASM\\VC~~\\plate^top.SLDPRT``), so it is the same
+    from run to run, and two of one name in different parents stay two.
+    Every other path is its own identity."""
+    match = _SESSION_FOLDER.match(path or "")
+    if match is None or not owner:
+        return path
+    identity = str(owner) + path[match.end():]
+    _SESSION_PATHS[identity.lower()] = path
+    return identity
+
+
+def session_path(path):
+    """Which file on disk holds the component ``path`` now.
+
+    ``path`` names a component as graph.json and the caches do (a
+    :func:`component_identity`): every place that looks at the file, opens it
+    or hands it to SolidWorks asks here.  For a component kept inside its
+    parent that is where this SolidWorks session wrote it out; it is not
+    known before the session met the component, and then ``path`` itself
+    comes back (no such file).  Any other path is itself."""
+    return _SESSION_PATHS.get(str(path).lower(), path) if path else path
+
+
+def is_embedded(path):
+    """True for a component kept inside its parent assembly (:data:`EMBEDDED`),
+    named by its identity or by the session's temporary file."""
+    return bool(EMBEDDED.search(path or ""))
+
+
+#: The nearest parent of an embedded component's identity that is a real
+#: file: the part in front of the first ``<assembly>.SLDASM\\IC~~\\`` or
+#: ``...\\VC~~\\`` (what follows can only be more embedded components).
+_SAVED_IN = re.compile(r"(?i)^(.*?\.sldasm)(?=\\[iv]c~~\\)")
+
+
+def saved_in(path):
+    """The file on disk whose change says the component ``path`` changed.
+
+    A component kept inside its parent is saved in that parent: its
+    session's temporary file is written anew at every start of SolidWorks,
+    so its age says nothing.  For its identity that is the nearest parent
+    that is a real file; for a temporary path of the session (no parent
+    known -- an older graph.json, or a component met without its owner) it is
+    None: the file that holds it cannot be found.  Any other path is itself.
+    """
+    if not is_embedded(path):
+        return path
+    match = _SAVED_IN.match(path)
+    return match.group(1) if match else None
+
+
+#: What :func:`per_document` keeps for the extraction running on this
+#: thread: ``{(path, configuration, what): value}``, or no attribute outside
+#: :func:`extraction_scope`.
+_SCOPE = threading.local()
+
+
+@contextlib.contextmanager
+def extraction_scope():
+    """Keep what :func:`per_document` reads until the extraction ends.
+
+    Nested scopes share the outermost one.  :meth:`SolidWorks.close_doc`
+    drops a closed document's entries, so no wrapped object outlives its
+    document."""
+    outer = getattr(_SCOPE, "cache", None)
+    if outer is None:
+        _SCOPE.cache = {}
+    try:
+        yield
+    finally:
+        if outer is None:
+            del _SCOPE.cache
+
+
+def _document_key(doc):
+    """``(path, configuration)`` that names what ``doc`` shows, or None for
+    a document without a path (it cannot be told from another)."""
+    path = safe_prop(doc, "GetPathName")
+    if not path:
+        return None
+    config = safe_call(as_iface(doc, "IModelDoc2"), "GetActiveConfiguration")
+    return (str(path).lower(), safe_prop(config, "Name"))
+
+
+def per_document(doc, what, read):
+    """``read(doc)``, read once per document and shown configuration inside
+    :func:`extraction_scope`; read every time outside one."""
+    cache = getattr(_SCOPE, "cache", None)
+    key = _document_key(doc) if cache is not None else None
+    if key is None:
+        return read(doc)
+    key = (*key, what)
+    if key not in cache:
+        cache[key] = read(doc)
+    return cache[key]
+
+
+def forget_document(doc):
+    """Drop what :func:`per_document` keeps for ``doc`` (it is closing, or
+    shows another configuration)."""
+    cache = getattr(_SCOPE, "cache", None)
+    path = safe_prop(doc, "GetPathName") if cache else None
+    if path:
+        for key in [k for k in cache if k[0] == str(path).lower()]:
+            del cache[key]
+
+
+def show_configuration(doc, name):
+    """``doc.ShowConfiguration2(name)`` on ``doc``, an ``IModelDoc2``: what
+    it returns, or what it raises.
+
+    What :func:`per_document` kept for ``doc`` is dropped first, in every
+    configuration: showing another configuration rebuilds the document, and
+    the COM objects read before (mate features) may then point at what is
+    gone -- also once the first configuration is shown again."""
+    forget_document(doc)
+    return doc.ShowConfiguration2(name)
+
 
 # swDocumentTypes_e
 SW_DOC_PART = 1
@@ -598,6 +746,7 @@ def byref_long(initial=0):
 def open_doc6(app, path, dtype, options=SW_OPEN_SILENT):
     """``IModelDoc2.OpenDoc6`` -> ``(doc, error_code, warning_code)``, tolerant of
     the way win32com marshals its two ``[out]`` long params across versions.
+    ``path`` may be a :func:`component_identity`.
 
     The historical approach passes ``VARIANT(VT_BYREF|VT_I4)`` objects; pywin32
     >= ~311 then raises ``TypeError: int() argument ... not 'VARIANT'`` while
@@ -605,6 +754,7 @@ def open_doc6(app, path, dtype, options=SW_OPEN_SILENT):
     gen_py wrapper builds the byref itself and returns the updated values
     alongside the document.  (A real COM failure -- e.g. an RPC disconnect when
     SolidWorks dies -- is NOT a TypeError, so it propagates to the caller.)"""
+    path = session_path(path)
     try:
         errors, warnings = byref_long(), byref_long()
         doc = app.OpenDoc6(path, dtype, options, "", errors, warnings)
@@ -782,6 +932,14 @@ def _require_typelibs():
     return mod
 
 
+def lightweight_count(doc):
+    """How many components of the assembly ``doc`` are lightweight, asked
+    once (``IAssemblyDoc.GetLightWeightComponentCount``); None when the
+    answer is not to be had."""
+    n = safe_call(as_iface(doc, "IAssemblyDoc"), "GetLightWeightComponentCount")
+    return n if isinstance(n, int) and not isinstance(n, bool) else None
+
+
 def resolve_lightweight_components(doc, deep=True):
     """Force-resolve LIGHTWEIGHT components one by one; return the count.
 
@@ -790,22 +948,28 @@ def resolve_lightweight_components(doc, deep=True):
     components then report ``GetModelDoc2 = None`` and vanish from mass
     properties and meshes (a whole-sub-assembly 3DXML writes them as HOLES).
     ``SetSuppression2`` works per component without activation.  ``deep``
-    walks nested children too (GetComponents(False))."""
+    walks nested children too (GetComponents(False)).
+
+    The assembly is asked first whether it has any lightweight component
+    (:func:`lightweight_count`); the components are asked one by one only
+    when it has, or when it cannot say."""
+    comps = list(safe_call(doc, "GetComponents", not deep) or [])
+    if not comps or lightweight_count(doc) == 0:
+        return 0
     n = 0
-    try:
-        for c in list(safe_call(doc, "GetComponents", not deep) or []):
-            ct = as_iface(c, "IComponent2")
-            if safe_call(ct, "GetSuppression") == 1:       # lightweight
-                try:
-                    ct.SetSuppression2(2)                  # fully resolved
-                    n += 1
-                except Exception as e:
-                    read_failures.record(read_failures.RESOLVE,
-                                         safe_prop(ct, "Name2"), e)
-    except Exception as e:
-        read_failures.record(read_failures.RESOLVE,
-                             safe_prop(doc, "GetPathName"), e,
-                             "its components could not be walked")
+    for c in comps:
+        ct = as_iface(c, "IComponent2")
+        if safe_call(ct, "GetSuppression") != 1:       # not lightweight
+            continue
+        try:
+            ct.SetSuppression2(2)                      # fully resolved
+        except Exception as e:
+            # the other components still resolve; this one exports as before,
+            # without its geometry
+            read_failures.record(read_failures.RESOLVE,
+                                 safe_prop(ct, "Name2"), e)
+            continue
+        n += 1
     return n
 
 
@@ -1028,7 +1192,7 @@ class SolidWorks:
         External part references (absolute paths, e.g. on a shared drive) still
         resolve from the copy.  Returns the opened ModelDoc2.
         """
-        path = os.path.abspath(path)
+        path = os.path.abspath(session_path(path))
         if not os.path.exists(path):
             raise FileNotFoundError(path)
         if os.path.isdir(path):
@@ -1455,6 +1619,7 @@ class SolidWorks:
             print(f"      leaving {title} open (borrowed from your "
                   f"SolidWorks session)")
             return
+        forget_document(doc)
         try:
             self.app.CloseDoc(title)
         except Exception:

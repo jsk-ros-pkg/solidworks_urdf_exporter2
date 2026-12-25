@@ -29,12 +29,17 @@ from .swcom import (
     SW_SAVEAS_COPY,
     SW_SAVEAS_SILENT,
     as_iface,
+    component_identity,
     doc_type_for,
     is_dead_com_error,
+    is_embedded,
     open_doc6,
     raise_if_dead,
     safe_call,
     safe_prop,
+    saved_in,
+    session_path,
+    show_configuration,
 )
 from .write_failure import raise_if_not_written, raise_if_save_refused
 
@@ -550,18 +555,26 @@ def _cache_is_fresh(cand, source_path):
     until the user wipes ``%TEMP%\\sw2robot\\output``.  Comparing mtimes lets an
     edit since the last extract force a fresh export.
 
+    The source is the file the part is saved in (:func:`~.swcom.saved_in`):
+    for a component kept inside its parent assembly, that parent.
+
     If the source mtime can't be read (part moved/renamed away), fall back to
-    reusing the cache -- we could not re-export it anyway."""
+    reusing the cache -- we could not re-export it anyway.  Not so for a
+    component kept inside its parent: when the parent's file cannot be found
+    its age is unknown, and the cache is not fresh."""
     try:
         if not (os.path.exists(cand)
                 and os.path.getsize(cand) >= _MIN_MESH_BYTES):
             return False
     except OSError:
         return False
+    source = saved_in(source_path)
+    if source is None:
+        return False
     try:
-        return os.path.getmtime(cand) >= os.path.getmtime(source_path)
+        return os.path.getmtime(cand) >= os.path.getmtime(source)
     except OSError:
-        return True
+        return not is_embedded(source_path)
 
 
 # meshes/<MANIFEST>: which (part file, configuration) produced each cached
@@ -972,7 +985,7 @@ def _compose_from_parts(app, md, path, out_glb, meshes_dir=None, by_path=None):
 
     When ``meshes_dir``/``by_path`` are given, each child PART is ALSO persisted
     as its own part-local ``.glb`` and registered in ``by_path`` (keyed by its
-    file path).  A standalone cold open of these parts reliably comes up empty,
+    :func:`~.swcom.component_identity` under ``path``).  A standalone cold open of these parts reliably comes up empty,
     so this in-session walk is the only place their geometry exports -- saving
     it here gives a build-time sub-assembly expansion real per-child visuals
     (otherwise every expanded leaf link is mesh-less and vanishes)."""
@@ -1019,12 +1032,15 @@ def _compose_from_parts(app, md, path, out_glb, meshes_dir=None, by_path=None):
             print(f"    compose: could not persist part mesh "
                   f"{os.path.basename(cpath)}: {e!r}")
 
-    def walk(doc_md, T_parent):
+    def walk(doc_md, T_parent, owner):
+        # ``owner`` is the identity of ``doc_md``: its children are named
+        # as extract_components names them, so a part met here and in
+        # export_meshes / export_subgraph_meshes has one key in ``by_path``
         for c in list(safe_call(doc_md, "GetComponents", True) or []):
             ct = as_iface(c, "IComponent2")
             if safe_call(ct, "GetSuppression") == 0:
                 continue
-            cpath = safe_prop(ct, "GetPathName")
+            cpath = component_identity(safe_prop(ct, "GetPathName"), owner)
             if not cpath:
                 continue
             T = T_parent
@@ -1034,7 +1050,7 @@ def _compose_from_parts(app, md, path, out_glb, meshes_dir=None, by_path=None):
             cmd = safe_call(ct, "GetModelDoc2")
             if cpath.lower().endswith(".sldasm"):
                 if cmd is not None:
-                    walk(cmd, T)
+                    walk(cmd, T, cpath)
                 else:
                     # nested sub-assembly not in memory: open it ourselves,
                     # otherwise its whole branch (motors etc.) silently
@@ -1042,7 +1058,7 @@ def _compose_from_parts(app, md, path, out_glb, meshes_dir=None, by_path=None):
                     sub = _open_doc(app, cpath)
                     if sub is not None:
                         try:
-                            walk(sub, T)
+                            walk(sub, T, cpath)
                         finally:
                             try:
                                 app.CloseDoc(safe_prop(sub, "GetTitle"))
@@ -1090,7 +1106,7 @@ def _compose_from_parts(app, md, path, out_glb, meshes_dir=None, by_path=None):
                       f"{os.path.basename(cpath)}: {e!r}")
 
     try:
-        walk(md, np.eye(4))
+        walk(md, np.eye(4), path)
     finally:
         if opened is not None:
             try:
@@ -1143,7 +1159,7 @@ def _show_config(md, config):
     if active_config(md) == str(config):
         return
     try:
-        as_iface(md, "IModelDoc2").ShowConfiguration2(config)
+        show_configuration(as_iface(md, "IModelDoc2"), config)
     except Exception as e:
         raise_if_dead(e, f"switching to configuration {config!r}",
                       safe_prop(md, "GetPathName"))
@@ -1160,8 +1176,10 @@ def export_failed(exc, step, source, out):
 
 
 def _export_by_opening(app, path, out, config=None):
-    if not os.path.exists(path):
-        print(f"  part file missing: {path}")
+    """Open ``path`` (a component's identity), switch it to ``config`` and
+    save its 3DXML to ``out``; whether that was done."""
+    if not os.path.exists(session_path(path)):
+        print(f"  part file missing: {session_path(path)}")
         return False
     # 0x80 inside _open_doc = swOpenDocOptions_OverrideDefaultLoadLightweight:
     # force a fully resolved load even when the system default is lightweight

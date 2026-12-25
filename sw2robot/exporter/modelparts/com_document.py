@@ -22,7 +22,13 @@ from ..state import (
     SourceInfo,
     SubGraph,
 )
-from ..swcom import as_iface, raise_if_dead, safe_call, safe_prop
+from ..swcom import (
+    as_iface,
+    raise_if_dead,
+    safe_call,
+    safe_prop,
+    show_configuration,
+)
 from .com_parts import (
     _component_solving,
     _coordsys_owner_component,
@@ -572,7 +578,7 @@ def _show_subgraph_config(md, path, cfg):
     spacer) or are suppressed -- reading the saved-active state then extracts
     the wrong internals."""
     try:
-        as_iface(md, "IModelDoc2").ShowConfiguration2(cfg)
+        show_configuration(as_iface(md, "IModelDoc2"), cfg)
     except Exception as e:
         raise_if_dead(e, f"switching to configuration {cfg!r}", path)
         print(f"      WARN: could not switch {os.path.basename(path)} to "
@@ -588,7 +594,7 @@ def _read_subgraph(md, key, out, progress=None, coordinate_systems_out=None,
     sub-assemblies among them, as ``(part_path, component, configuration)``."""
     path, config = split_subgraph_key(key)
     subcomps = extract_components(
-        md, progress=progress,
+        md, progress=progress, owner_path=path,
         part_coordinate_systems_out=part_coordinate_systems_out,
         part_frames_scanned=part_frames_scanned, known_props=known_props)
     subadj, subground = build_mate_graph(md, subcomps)
