@@ -78,7 +78,7 @@
   #navgizmo [data-axis] { cursor: pointer; }
   #navgizmo .rear circle { fill-opacity: .45; stroke: #ddd; stroke-width: 1; }
   #navgizmo [data-axis]:is(:hover, :focus-visible) circle { stroke: white; stroke-width: 2; }
-  #navgizmo text { fill: white; font: bold 10px system-ui, sans-serif;
+  #navgizmo text { fill: white; font: bold var(--text-tiny) var(--editor-font);
     text-anchor: middle; dominant-baseline: central; pointer-events: none; }
   urdf-manipulator { position: absolute; inset: 0; display: block;
     /* renderer is alpha:0, so this IS the 3D background (SolidWorks-ish) */
