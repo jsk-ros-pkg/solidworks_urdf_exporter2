@@ -1178,6 +1178,102 @@ def _build_input(text):
     return doc.text
 
 
+class Followed:
+    """What :func:`follow_edit` changed in an edit's joints.yaml besides the
+    edit: ``moved`` (poses re-expressed in a link frame that moved) and
+    ``dropped`` (``<variant>: <link>`` settings of a link that became a
+    variant's root)."""
+
+    def __init__(self, moved=(), dropped=()):
+        self.moved, self.dropped = list(moved), list(dropped)
+
+    def reply(self):
+        return {"frame_settings_moved": self.moved,
+                "variant_root_settings_dropped": self.dropped}
+
+
+def follow_edit(pkg_dir, old_text, new_text):
+    """The one follow-up of every edit of joints.yaml: the settings that
+    refer to what the edit changed follow it.
+
+    The rule: a pose joints.yaml gives in a link's frame (``collision:``,
+    ``ports:``, ``gazebo_sensors:``, ``inertial:``) stays where it was on the
+    part when an edit moves that frame (a type, axis or mimic change, a
+    re-root, an exclude ...), and a build variant's settings that would name
+    what the edit removed do not stop it building.  The robot before and
+    after the edit is compared by
+    :func:`~.variant_edits._move_link_frame_settings`; the variant roots by
+    :func:`~.variant_edits._drop_root_variant_settings`.  Settings of a link
+    whose parts are excluded are kept (bringing the parts back brings them
+    back): a variant build sets them aside
+    (:func:`sw2robot.exporter.variant.plan_variant`).
+
+    :func:`edit_package` calls it on every edit it saves, so a handler
+    cannot leave it out; undo and redo put back a file as it was and do
+    not.  An edit that changes nothing the build reads returns
+    ``new_text`` as it is.
+
+    Returns
+    -------
+    (str, Followed)
+
+    Raises
+    ------
+    JointsYamlRefused
+        The poses cannot be carried into the new frames.
+    """
+    from sw2robot.exporter.jointsdoc import JointsDocError
+
+    graph_path = os.path.join(pkg_dir or "", "graph.json")
+    if not pkg_dir or not os.path.isfile(graph_path):
+        return new_text, Followed()
+    try:
+        old_input = _build_input(old_text)
+    except JointsDocError:
+        # the file before the edit does not parse (an edit that repairs
+        # it): no setting of it is in a frame or names a link to follow
+        return new_text, Followed()
+    if _build_input(new_text) == old_input:
+        return new_text, Followed()
+    from sw2robot.exporter.state import GraphState
+    from sw2robot.exporter.variant import variant_names
+
+    from .variant_edits import (
+        _drop_root_variant_settings,
+        _frame_models,
+        _move_link_frame_settings,
+    )
+    from .yamldoc import _parse_doc, _yaml_config
+
+    doc = _parse_doc(new_text)
+    graph = GraphState.load(graph_path)
+    before = _yaml_config(old_text) or {}
+    meshes_dir = os.path.join(pkg_dir, "meshes")
+    built = []
+
+    def models():
+        # the two models both halves compare, built once and only when
+        # one of them needs them
+        if not built:
+            built.append(_frame_models(graph, before, doc.data or {},
+                                       meshes_dir))
+        return built[0]
+
+    try:
+        moved = _move_link_frame_settings(doc, graph, before, meshes_dir,
+                                          models=models)
+        dropped = []
+        if variant_names(_yaml_config(doc.text)):
+            mb, ma = models()
+            if mb.base_link != ma.base_link:
+                dropped = _drop_root_variant_settings(doc, graph)
+    except ValueError as e:
+        raise JointsYamlRefused(
+            [f"the settings that refer to what the edit changed cannot "
+             f"follow it: {e}"]) from e
+    return doc.text, Followed(moved, dropped)
+
+
 class EditResult:
     """What :func:`edit_package` kept.
 
@@ -1198,6 +1294,7 @@ class EditResult:
         self.applied, self.missed = list(applied), list(missed)
         self.reasons = dict(reasons or {})
         self.error, self.robot = error, robot
+        self.followed = Followed()
 
     def reply(self):
         """The fields the page reads of a batch: ``applied``, ``missed`` and
@@ -1277,6 +1374,16 @@ def edit_package(pkg_dir, yml, new_text, label, urdf_rel=None, *, kind,
                 _note_served(pkg_dir, urdf_rel, old_text)
             _commit_yaml(pkg_dir, yml, new_text, label, urdf_rel)
         return EditResult(applied=[w.item for w in wants])
+    new_text, followed = follow_edit(pkg_dir, old_text, new_text)
+    result = _edit_built(pkg_dir, yml, old_text, new_text, label, urdf_rel,
+                         kind, wants, build)
+    result.followed = followed
+    return result
+
+
+def _edit_built(pkg_dir, yml, old_text, new_text, label, urdf_rel, kind,
+                wants, build):
+    """:func:`edit_package` of an edit the editor rebuilds."""
     may = EDIT_KINDS[kind]
     comparable = bool(urdf_rel)
     if urdf_rel and new_text != old_text \

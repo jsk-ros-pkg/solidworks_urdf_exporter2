@@ -984,7 +984,8 @@ class VariantPlan:
     joint's expanded name, ``promoted`` lists the variant links whose
     boundary joint was taken from inside the parent group, ``cut`` lists
     joints left out because another joint enters the same link, and
-    ``frames`` holds each variant link's world frame.  ``issues`` are dicts
+    ``frames`` holds each variant link's world frame.  ``excluded_links`` is
+    :func:`excluded_link_names`.  ``issues`` are dicts
     with ``severity`` (``error`` | ``warning`` | ``info``), ``code`` and
     ``message``; any error makes the plan unbuildable.
     """
@@ -1003,6 +1004,13 @@ class VariantPlan:
     joints: dict = field(default_factory=dict)
     issues: list = field(default_factory=list)
     rows: list = field(default_factory=list)
+    excluded_links: dict = field(default_factory=dict)
+
+    @property
+    def links_without_exclude(self):
+        """The variant links there would be were nothing excluded in the
+        normal robot (:func:`excluded_link_names`)."""
+        return _links_without_exclude(self.groups, self.excluded_links)
 
     @property
     def ok(self):
@@ -1290,6 +1298,102 @@ def _check_link_settings(plan, model, graph, config, normal_model=None):
                link=k, parts=[c.link_name for c in parts], missing=missing)
 
 
+def excluded_link_names(model, graph, rows):
+    """The links of a variant that only the normal robot's ``exclude:``
+    removes.
+
+    Parameters
+    ----------
+    model : RobotModel
+        The expanded model, built with the normal robot's ``exclude:``
+        (``model.excluded`` holds the instance paths it removed).
+    graph : GraphState
+        The CAD graph.
+    rows : list of dict
+        :func:`subassembly_rows` of the variant.
+
+    Returns
+    -------
+    dict
+        Name -> the variant link it would be part of, for every name that
+        would be a link of the expanded model or of the variant if nothing
+        were excluded, and one of whose parts is excluded: an excluded
+        part's link (itself, or the link of the sub-assembly the variant
+        collapses it into) and each collapsed sub-assembly's link (itself).
+        A name absent from the plan's groups but mapped to itself is a
+        variant link whose parts are all excluded.  A sub-assembly the
+        variant expands is no link of it, excluded or not.
+    """
+    excluded = set(getattr(model, "excluded", ()))
+    if not excluded:
+        return {}
+    key_of = dict(zip(getattr(model, "excluded", ()),
+                      getattr(model, "excluded_keys", ())))
+    collapsed = [r for r in rows if r["collapsed"]]
+    from .instance_tree import InstanceTree
+
+    out = {}
+    for node in InstanceTree(graph):
+        if node.link_name is None or any(c.link_name for c in node.children):
+            continue                    # dropped, or no part of its own
+        up = node
+        while up is not None and up.path not in excluded:
+            up = up.parent
+        if up is None:
+            continue
+        link = key_of.get(node.path, node.link_name)
+        row = next((r for r in collapsed if within(node.path, r["name"])),
+                   None)
+        group = link if row is None else row["link_name"]
+        out.setdefault(link, group)
+        out.setdefault(group, group)
+    return out
+
+
+def _links_without_exclude(groups, gone):
+    """``groups``' links and those only ``exclude:`` removes (``gone``,
+    :func:`excluded_link_names`)."""
+    return set(groups) | {name for name, g in gone.items() if name == g}
+
+
+def _set_aside_excluded(spec, gone, groups):
+    """``spec`` without the settings that name what only ``exclude:``
+    removes (:func:`excluded_link_names`), and what was set aside.
+
+    The settings of a variant link whose parts are all excluded, a
+    ``parent:`` naming such a link, and an ``origin: {link: ...}`` naming an
+    excluded part of a link that stays are left out of the build; they
+    stay in the file.  Returns the spec and ``(message, issue fields)``
+    pairs, one per setting left out.
+    """
+    whole = _links_without_exclude(groups, gone)
+
+    def removed(name):
+        return name in whole and name not in groups
+
+    links, notes = {}, []
+    for link, ls in spec.links.items():
+        if removed(link):
+            notes.append((f"settings for {link!r} not applied",
+                          {"link": link}))
+            continue
+        if ls.parent and removed(ls.parent):
+            notes.append((f"{link}: parent {ls.parent!r} not applied",
+                          {"link": link, "parent": ls.parent}))
+            ls = replace(ls, parent=None)
+        if (ls.origin is not None and ls.origin[0] == "link"
+                and gone.get(ls.origin[1]) == link
+                and ls.origin[1] != link):
+            notes.append((f"{link}: origin link {ls.origin[1]!r} not "
+                          "applied", {"link": link,
+                                      "origin_link": ls.origin[1]}))
+            ls = replace(ls, origin=None)
+        links[link] = ls
+    if not notes:
+        return spec, notes
+    return replace(spec, links=links), notes
+
+
 def _alias_links(spec, alias):
     """``spec`` with its per-link settings keyed by ``alias``'s targets.
 
@@ -1381,8 +1485,18 @@ def plan_variant(model, graph, spec, config=None, normal_model=None):
             del groups[m]
             group_of[m] = carrier
             groups[carrier]["members"].append(m)
+    # settings that name a link whose parts the normal robot excludes are
+    # kept in the file (bringing the parts back brings them back) but not
+    # applied; a name that is no link at all stays an error below
+    gone = excluded_link_names(model, graph, rows)
+    spec, set_aside = _set_aside_excluded(spec, gone, groups)
     plan = VariantPlan(spec=spec, base_link=group_of[model.base_link],
-                       group_of=group_of, groups=groups, rows=rows)
+                       group_of=group_of, groups=groups, rows=rows,
+                       excluded_links=gone)
+    for message, extra in set_aside:
+        _issue(plan, "info", "excluded_link_settings",
+               f"{_where(spec.name, 'links')}: {message}, its parts are "
+               "excluded", **extra)
     for key, link in both:
         _issue(plan, "error", "duplicate_link_setting",
                f"{_where(spec.name, 'links')} has settings for both {key!r} "

@@ -66,8 +66,6 @@ from .urdf_mode import (
 )
 from .variant_edits import (
     _apply_variant_body,
-    _drop_root_variant_settings,
-    _move_link_frame_settings,
     _tidy_spec,
 )
 from .variants import (
@@ -365,21 +363,6 @@ class RobotRoutes:
             except ValueError as e:
                 return self._send_json(
                     {"error": f"{e}; joints.yaml not changed"}, 409)
-        dropped, frame_moved = [], []
-        if graph_path:
-            from sw2robot.exporter.state import GraphState
-
-            gs = GraphState.load(graph_path)
-            try:
-                frame_moved = _move_link_frame_settings(
-                    doc, gs, _yaml_config(txt),
-                    meshes_dir=os.path.join(
-                        os.path.dirname(graph_path), "meshes"))
-            except ValueError as e:
-                return self._send_json(
-                    {"error": f"re-root: {e}; joints.yaml not "
-                              f"changed"}, 400)
-            dropped = _drop_root_variant_settings(doc, gs)
         txt = doc.text
         if graph_path:
             # the build may root elsewhere whatever `base:` says (the
@@ -399,11 +382,15 @@ class RobotRoutes:
                               f"configuration fixes it), so "
                               f"'{body.get('link')}' cannot be the "
                               f"root; joints.yaml not changed"}, 409)
-        err = edit_package(
+        # the poses in the moved link frames and the settings of the
+        # variants' new root follow in edit_package (follow_edit)
+        res = edit_package(
             cls.pkg_dir, yml, txt, f"re-root to {new_root}",
             cls.urdf_rel, kind="root", wants=[want_root(
                 new_root, Robot.served(cls.pkg_dir, cls.urdf_rel),
-                new_root)]).error
+                new_root)])
+        err = res.error
+        dropped, frame_moved = res.followed.dropped, res.followed.moved
         if err is not None:
             return self._send_json(
                 {"error": f"rebuild failed, joints.yaml not "
