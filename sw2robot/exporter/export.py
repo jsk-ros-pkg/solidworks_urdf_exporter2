@@ -1264,9 +1264,10 @@ def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
     closures = out.closures
     cside = os.path.join(pkg_dir, "loop_closures.yaml")
     if closures:
-        with open_lf(cside) as f:
-            f.write("# Closed-loop closures for loop_closure_relay (runtime IK).\n")
-            _yaml.safe_dump(closures, f, sort_keys=False, default_flow_style=None)
+        replace_text(cside,
+                     "# Closed-loop closures for loop_closure_relay (runtime IK).\n"
+                     + _yaml.safe_dump(closures, sort_keys=False,
+                                       default_flow_style=None))
     elif os.path.exists(cside):
         os.remove(cside)
 
@@ -1277,10 +1278,10 @@ def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
     # (emitted) URDF link names, so they match the on-disk URDF directly.
     mside = os.path.join(pkg_dir, "mass_only.yaml")
     if out.mass_only:
-        with open_lf(mside) as f:
-            f.write("# Mass-only links: weight kept, geometry dropped; folded "
-                    "into their fixed parent on export.\n")
-            _yaml.safe_dump(sorted(out.mass_only), f)
+        replace_text(mside,
+                     "# Mass-only links: weight kept, geometry dropped; folded "
+                     "into their fixed parent on export.\n"
+                     + _yaml.safe_dump(sorted(out.mass_only)))
     elif os.path.exists(mside):
         os.remove(mside)
 
@@ -1290,10 +1291,10 @@ def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
     # sensor names its frame link (placed above).
     sside = os.path.join(pkg_dir, GZ_SENSORS_SIDECAR)
     if out.sensors:
-        with open_lf(sside) as f:
-            f.write("# Gazebo sensors for the ROS 2 export (joint config "
-                    "`gazebo_sensors:`).\n")
-            _yaml.safe_dump(out.sensors, f, sort_keys=False)
+        replace_text(sside,
+                     "# Gazebo sensors for the ROS 2 export (joint config "
+                     "`gazebo_sensors:`).\n"
+                     + _yaml.safe_dump(out.sensors, sort_keys=False))
     elif os.path.exists(sside):
         os.remove(sside)
 

@@ -3,9 +3,7 @@ import logging
 import os
 import re
 
-from sw2robot._text_io import (
-    open_lf,
-)
+from sw2robot._cached_file import replace_text
 from sw2robot.exporter.jointcfg import (
     ConfigError,
 )
@@ -93,8 +91,7 @@ def _commit_yaml(pkg_dir, yml, new_text, label, urdf_rel=None):
     """
     _check_yaml(pkg_dir, yml, new_text, urdf_rel)
     _snapshot(pkg_dir, yml, label)
-    with open_lf(yml) as f:
-        f.write(new_text)
+    replace_text(yml, new_text)
 
 
 def _rebuild(pkg_dir, yml):
@@ -124,8 +121,7 @@ def _restore_yaml(pkg_dir, yml, text, history, build=None):
     bool
         Whether the restored joints.yaml built.
     """
-    with open_lf(yml) as f:
-        f.write(text)
+    replace_text(yml, text)
     h = _hist(pkg_dir)
     h["undo"][:] = history["undo"]
     h["redo"][:] = history["redo"]
@@ -1422,8 +1418,7 @@ def step_history(pkg_dir, yml, src):
     with open(yml, encoding="utf-8") as f:
         current = f.read()
     h[dst].append((label, current))
-    with open_lf(yml) as f:
-        f.write(snap)
+    replace_text(yml, snap)
     try:
         _rebuild(pkg_dir, yml)
     except Exception as e:

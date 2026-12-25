@@ -29,7 +29,8 @@ from skrobot.utils.inertia import validate_inertia
 from sw2robot._cached_file import (
     REPLACE_ATTEMPTS,  # noqa: F401
     REPLACE_WAIT_S,  # noqa: F401
-    replace_file,
+    replace_file,  # noqa: F401
+    replace_text,
 )
 from sw2robot._text_io import open_lf
 
@@ -389,38 +390,6 @@ def _port_xml(port, rn=lambda n: n, link_name=None, joint_name=None):
         f'    <child link="{link_name}"/>',
         "  </joint>",
     ])
-
-
-def replace_text(path, text):
-    """Write ``text`` to ``path`` so a concurrent reader sees the old file or
-    the new one, never a truncated one.
-
-    Opening the target with ``"w"`` empties it before the new text lands; a
-    reader in that window (the editor's collision fit or auto-limits reading
-    the URDF while a save rebuilds it) parses an empty file.  The text goes
-    to a temporary file in the same directory instead, then ``os.replace``
-    swaps it in.  The temporary name starts with ``.`` and ends in ``.tmp``,
-    so nothing that looks for ``*.urdf`` picks it up.
-
-    Parameters
-    ----------
-    path : str
-        The file to write.
-    text : str
-        Its new content.
-
-    Raises
-    ------
-    PermissionError
-        Windows still refused the replace after
-        :data:`sw2robot._cached_file.REPLACE_ATTEMPTS` tries, because a
-        reader kept the file open; the target is unchanged.
-    """
-    def write(tmp):
-        with open_lf(tmp) as f:
-            f.write(text)
-
-    replace_file(path, write)
 
 
 def write_urdf(model, urdf_path, **kwargs):

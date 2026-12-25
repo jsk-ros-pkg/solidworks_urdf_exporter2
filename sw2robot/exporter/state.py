@@ -41,7 +41,7 @@ from pydantic import (
     model_validator,
 )
 
-from sw2robot._text_io import open_lf
+from sw2robot._cached_file import replace_text
 
 from .joint_types import (
     MULTI_DOF_URDF_JOINT_TYPES as MULTI_DOF_URDF_JOINT_TYPES,  # still imported from here
@@ -502,8 +502,7 @@ class GraphState(BaseModel):
         return self
 
     def save(self, path):
-        with open_lf(path) as f:
-            f.write(self.model_dump_json(indent=2))
+        replace_text(path, self.model_dump_json(indent=2))
 
     @classmethod
     def load(cls, path):
