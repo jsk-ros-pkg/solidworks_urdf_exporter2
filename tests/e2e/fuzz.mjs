@@ -35,6 +35,7 @@
 // "uv run python"; CI sets "python"), FUZZ_SW2ROBOT_SRC (a checkout to run
 // the editor from instead of this one).
 import puppeteer from 'puppeteer-core';
+import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import net from 'node:net';
@@ -349,11 +350,21 @@ function pageInstrument(DENY_SEL, TRANSIENT_SEL) {
     const t = document.getElementById('selname')?.textContent ?? '';
     return t.replace(/^\S+\s/, '') || null;
   };
+  // a tree row is told apart by the link it stands for (data-link, as the
+  // page itself does), a CAD group header by its group key; `text` is only
+  // what the row shows (a short name inside a group), for messages
   const ctxOf = el => {
+    const group = el.closest('#joints .cadgroup');
+    if (group) {
+      return { type: 'group', name: group.dataset.groupKey,
+               text: group.querySelector('.gname')?.textContent ?? '', root: group };
+    }
     const row = el.closest('#joints .joint');
     if (row) {
-      const nm = row.querySelector('.jname')?.textContent ?? '';
-      return { type: 'row', name: nm, root: row };
+      const text = row.querySelector('.jname')?.textContent ?? '';
+      // rows that stand for no link (hints, the preview slider card) are
+      // one of a kind: what they show is all there is to tell them apart
+      return { type: 'row', name: row.dataset.link ?? text, text, root: row };
     }
     if (el.closest('#linkinfo')) {
       return { type: 'link', name: fz.selected(),
@@ -416,7 +427,7 @@ function pageInstrument(DENY_SEL, TRANSIENT_SEL) {
     const same = [...ctx.root.querySelectorAll('*')]
       .filter(e => e !== ctx.root && sigOf(e) === sig && ctxOf(e).name === ctx.name);
     const nth = Math.max(0, same.indexOf(el));
-    const info = { ctx: { type: ctx.type, name: ctx.name }, sig, nth, kind,
+    const info = { ctx: { type: ctx.type, name: ctx.name, text: ctx.text }, sig, nth, kind,
                    overlay: el.closest('#renamelist,#masslist,#exclpop')?.id ?? null,
                    // view or tool state the editor never saves (a pose, a
                    // fit tool's settings): a reload resets it by design
@@ -799,8 +810,9 @@ export function makeSession({ browser, editor, workDir }) {
         .forEach(e => e.removeAttribute('data-fz-target'));
       // a row a tree filter hides (e.g. "only the classifier's guesses")
       // cannot be clicked: treat the link as out of reach
-      const el = [...document.querySelectorAll('#joints .jname')]
-        .find(e => e.textContent === name && e.getClientRects().length);
+      const el = [...document.querySelectorAll(
+        `#joints .joint[data-link="${CSS.escape(name)}"] .jname`)]
+        .find(e => e.getClientRects().length);
       if (!el) { return false; }
       el.scrollIntoView({ block: 'center' });
       el.setAttribute('data-fz-target', '1');
@@ -917,11 +929,16 @@ export async function generateAction(S, r) {
   return act;
 }
 
+// a context for messages: its identity, and the text it shows when that differs
+// (replays recorded before rows had an identity carry no text)
+const ctxLabel = ctx => `${ctx.type}:${ctx.name}` +
+  (ctx.text && ctx.text !== ctx.name ? ` ("${ctx.text}")` : '');
+
 const describeAction = a => {
   if (a.kind === 'key') { return `key ${a.key}`; }
   if (a.kind === 'viewerClick') { return `click 3D ${a.link ?? '(empty space)'}`; }
   if (!a.loc) { return a.kind; }
-  const where = a.loc.ctx.type === 'doc' ? '' : `${a.loc.ctx.type}:${a.loc.ctx.name} `;
+  const where = a.loc.ctx.type === 'doc' ? '' : `${ctxLabel(a.loc.ctx)} `;
   const v = a.value === undefined ? '' : ` = ${JSON.stringify(a.value)}`;
   return `${a.kind} ${where}${a.loc.sig}#${a.loc.nth}${v}` +
     (a.commit ? ` +${a.commit}` : '') + (a.label ? `  "${a.label}"` : '');
@@ -1410,12 +1427,12 @@ export async function runSequence({ browser, example, workRoot, oracle, outDir, 
             const again = await S.eval(l => window.__fz.readValue(l), a.loc).catch(() => null);
             if (again !== null && valuesMatch(entered, again, resolved)) {
               fail('persist', `stale-after-edit:${a.loc.sig}`,
-                `${a.loc.ctx.type}:${a.loc.ctx.name} ${a.loc.sig} was set to ${entered} and the file`
+                `${ctxLabel(a.loc.ctx)} ${a.loc.sig} was set to ${entered} and the file`
                 + ` changed, but the rebuilt UI showed ${shown} until the tree was redrawn`);
               expect.push({ loc: a.loc, value: again, c: resolved, opener: overlayOpener[a.overlay] });
             } else {
               fail('persist', `not-shown:${a.loc.sig}`,
-                `${a.loc.ctx.type}:${a.loc.ctx.name} ${a.loc.sig} was set to ${entered} and the file`
+                `${ctxLabel(a.loc.ctx)} ${a.loc.sig} was set to ${entered} and the file`
                 + ` changed, but the UI shows ${again ?? shown}`);
             }
           }
@@ -1435,8 +1452,11 @@ export async function runSequence({ browser, example, workRoot, oracle, outDir, 
           logLines.push('      reload: check the edit persisted');
           for (const e of expect) {
             if (e.rename) {
+              // a renamed link's row is found by its new identity: inside a
+              // group the row shows a shorter name
               const seen = await S.eval(n => [...document.querySelectorAll('.jname,.jp-name,.renamable')]
                 .some(el => el.textContent.trim() === n)
+                || !!document.querySelector(`#joints .joint[data-link="${CSS.escape(n)}"]`)
                 || Object.keys(document.getElementById('viewer').robot?.joints ?? {}).includes(n), e.rename);
               if (!seen) {
                 fail('persist', `rename:${e.loc.sig}`,
@@ -1463,14 +1483,14 @@ export async function runSequence({ browser, example, workRoot, oracle, outDir, 
                 const again = await S.eval(l => window.__fz.readValue(l), e.loc);
                 if (again !== null && valuesMatch(e.value, again, e.c)) {
                   fail('persist', `stale-after-reload:${e.loc.sig}`,
-                    `${e.loc.ctx.type}:${e.loc.ctx.name} ${e.loc.sig} showed ${JSON.stringify(e.value)}`
+                    `${ctxLabel(e.loc.ctx)} ${e.loc.sig} showed ${JSON.stringify(e.value)}`
                     + ` after the edit, ${JSON.stringify(shown)} right after a reload, and`
                     + ` ${JSON.stringify(again)} once the tree is redrawn`);
                   continue;
                 }
               }
               fail('persist', `value:${e.loc.sig}`,
-                `${e.loc.ctx.type}:${e.loc.ctx.name} ${e.loc.sig} showed ${JSON.stringify(e.value)}`
+                `${ctxLabel(e.loc.ctx)} ${e.loc.sig} showed ${JSON.stringify(e.value)}`
                 + ` after the edit, ${JSON.stringify(shown)} after a reload`);
             }
           }
@@ -1654,6 +1674,33 @@ function parseArgs(argv) {
   return o;
 }
 
+// two tree rows that show the same short name (rows inside different CAD
+// groups) must stay two targets: the fuzzer tells them apart by their link
+export async function checkRowIdentity(browser) {
+  const page = await browser.newPage();
+  try {
+    await page.evaluateOnNewDocument(pageInstrument, DENY, TRANSIENT);
+    await page.goto('about:blank');
+    await page.setContent('<div id="joints">' +
+      '<div class="joint root" data-link="base"><div class="row1"><span class="jname">base</span></div></div>' +
+      ['arm_a__plate', 'arm_b__plate'].map(l =>
+        `<div class="joint" data-link="${l}"><div class="row1"><span class="jname">plate</span>` +
+        '<input type="checkbox" class="geo" checked></div></div>').join('') + '</div>');
+    const res = await page.evaluate(() => {
+      const geo = window.__fz.enumerate().filter(d => d.sig === 'input.geo[type=checkbox]');
+      const second = geo.find(d => d.ctx.name === 'arm_b__plate');
+      if (!second) { return { geo }; }
+      window.__fz.resolve({ ctx: second.ctx, sig: second.sig, nth: second.nth });
+      return { geo, hit: document.querySelector('[data-fz-target]')?.closest('.joint')?.dataset.link };
+    });
+    const names = res.geo.map(d => `${d.ctx.name}/${d.ctx.text}`).sort();
+    assert.deepEqual(names, ['arm_a__plate/plate', 'arm_b__plate/plate']);
+    assert.equal(res.hit, 'arm_b__plate');
+  } finally {
+    await page.close().catch(() => {});
+  }
+}
+
 async function main() {
   const o = parseArgs(process.argv.slice(2));
   if (o.replay) { process.exit(await replayFile(path.resolve(o.replay))); }
@@ -1682,6 +1729,10 @@ async function main() {
   const totals = {};
   let ran = 0;
   try {
+    if (o.smoke) {
+      await checkRowIdentity(browser);
+      console.log('row identity: rows with the same text are told apart');
+    }
     for (const job of jobs) {
       if (Date.now() - t0 > o.timeBudget) { console.log('time budget spent'); break; }
       const tag = `${job.example.name} seed ${job.seed}`;

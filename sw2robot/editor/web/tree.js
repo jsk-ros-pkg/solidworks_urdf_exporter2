@@ -238,6 +238,7 @@ async function renderSubassemblyTreeRows(robot, movable) {
     for (const row of treeRows) {
       const el = document.createElement('div');
       el.className = 'joint subasmrow';
+      el.dataset.link = row.link;
       el.style.marginLeft = (Math.max(0, Number(row.depth || 0)) * 14) + 'px';
       const marker = row.root ? '⌂' : '·';
       const memberLinks = row.member_links || [];
@@ -739,6 +740,7 @@ function renderJointRows(robot) {
   for (const rootName of rootList.sort()) {
     const head = document.createElement('div');
     head.className = 'joint root';
+    head.dataset.link = rootName;
     head.innerHTML = `<div class="row1"><span class="caret">⌂</span>` +
       `<span class="jname" style="color:#fff;font-weight:bold;` +
       `cursor:pointer" title="${t('row.rootLinkTitle')}">${rootName}</span>` +
