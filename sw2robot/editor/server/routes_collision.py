@@ -10,6 +10,7 @@ from .collision import (
     _build_collision,
     _collision_key,
     _link_poses,
+    _preview_urdf_text,
     _run_coll_preview_job,
     _select_collision_model,
     _set_collision_pose,
@@ -30,6 +31,9 @@ from .jobs import (
 )
 from .package import (
     _cad_mode,
+)
+from .package_lock import (
+    holding_open_package,
 )
 from .variants import (
     _collision_payload,
@@ -114,6 +118,13 @@ class CollisionRoutes:
         with _coll_preview_lock:
             if _coll_preview_job["running"]:
                 return self._send_json({"error": "already running"}, 409)
+        try:
+            with holding_open_package(lambda: cls.pkg_dir) as pkg_dir:
+                robot_name = cls.robot_name
+                urdf_text = _preview_urdf_text(pkg_dir, cls.urdf_rel)
+        except (OSError, ValueError) as e:
+            return self._send_json(
+                {"error": f"cannot read the URDF to preview: {e}"}, 400)
         if not _prog_start("collision", ["build collision preview"]):
             return self._send_json(
                 {"error": "a job is already running"}, 409)
@@ -123,7 +134,7 @@ class CollisionRoutes:
         try:
             threading.Thread(
                 target=_run_coll_preview_job,
-                args=(cls.pkg_dir, cls.robot_name, cls.urdf_rel, quality,
+                args=(pkg_dir, robot_name, urdf_text, quality,
                       mode),
                 daemon=True).start()
         except Exception as e:

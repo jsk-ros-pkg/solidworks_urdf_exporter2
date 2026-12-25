@@ -2140,7 +2140,7 @@ def _bake_origins(root, pkg_dir, own_pkgs, cache, shifts=None, part_frames=()):
 
 def collision_preview_glbs(pkg_dir, robot_name, quality="balanced", progress=None,
                        urdf_path=None, should_cancel=None, on_start=None,
-                       max_workers=None, mode="coacd"):
+                       max_workers=None, mode="coacd", urdf_text=None):
     """Build a colour-coded convex-collision preview GLB per link under
     ``meshes/.coacd_cache/preview/`` (the convex part(s), each a distinct colour,
     the collision ``<origin>`` baked in so the GLB sits at the link frame).
@@ -2166,7 +2166,10 @@ def collision_preview_glbs(pkg_dir, robot_name, quality="balanced", progress=Non
 
     ``should_cancel`` is an optional zero-arg predicate; once it returns true no
     further links are started (in-flight ones finish -- CoACD can't be
-    interrupted mid-link).  Raises a clear error if CoACD is unavailable."""
+    interrupted mid-link).  Raises a clear error if CoACD is unavailable.
+
+    ``urdf_text``, when given, is the URDF to preview instead of the file at
+    ``urdf_path`` (a state the caller took, as ``build_ros_description``'s)."""
     import threading
     from concurrent.futures import ThreadPoolExecutor, as_completed
 
@@ -2194,8 +2197,11 @@ def collision_preview_glbs(pkg_dir, robot_name, quality="balanced", progress=Non
     preview_dir = os.path.join(cache_dir, "preview")
     os.makedirs(preview_dir, exist_ok=True)
     own_pkgs = _own_pkg_names(pkg_dir)
-    urdf_path = urdf_path or os.path.join(pkg_dir, "urdf", robot_name + ".urdf")
-    root = ET.parse(urdf_path).getroot()
+    if urdf_text is not None:
+        root = ET.fromstring(urdf_text)
+    else:
+        urdf_path = urdf_path or os.path.join(pkg_dir, "urdf", robot_name + ".urdf")
+        root = ET.parse(urdf_path).getroot()
     links = root.findall("link")
     total = len(links)
     if max_workers is None:

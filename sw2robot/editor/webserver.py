@@ -70,6 +70,7 @@ from .server.commit import (  # noqa: F401
 from .server.export import (  # noqa: F401
     _export_gate,
     _export_params,
+    _export_snapshot,
     _export_target,
     _export_zip,
     _parse_export_query,
@@ -180,7 +181,6 @@ from .server.urdf_mode import (  # noqa: F401
     _um_colors,
     _um_live_urdf,
     _um_load,
-    _um_materialized,
     _um_set_types,
 )
 from .server.variant_edits import (  # noqa: F401

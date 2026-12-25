@@ -1,5 +1,4 @@
 """Edits of a plain URDF, kept as an overlay (no CAD behind it)."""
-import contextlib
 import json
 import logging
 import os
@@ -276,33 +275,6 @@ def _um_live_urdf(pkg_dir, urdf_rel):
     return live_path, live_rel
 
 
-@contextlib.contextmanager
-def _um_materialized(pkg_dir, urdf_rel):
-    """Temporarily write the overlay-applied URDF to disk so on-disk readers (the
-    ROS exporter) see URDF-mode edits, then restore the pristine base.  The
-    served URDF is normally computed on the fly (disk stays pristine); export is
-    the one path that reads the file directly.  A no-op in CAD mode."""
-    if _cad_mode(pkg_dir) or _um["state"] is None:
-        yield
-        return
-    from .. import core
-    served = os.path.join(pkg_dir, urdf_rel)
-    # build the edited URDF BEFORE replacing `served` -- build_urdf reads the
-    # pristine base from that same path
-    edited = core.build_urdf(_um["state"], sanitize=False)
-    try:
-        with open(served, encoding="utf-8") as f:
-            pristine = f.read()
-    except OSError:
-        pristine = None
-    try:
-        replace_text(served, edited)
-        yield
-    finally:
-        if pristine is not None:
-            replace_text(served, pristine)
-
-
 def _um_joint_by_child(state, child):
     """Map a child-link name (what the limits/types/mimic UI sends) to its joint
     name (what the overlay is keyed by); None if no joint has that child."""
@@ -390,6 +362,14 @@ def _um_components(state, pkg_dir=None, urdf_rel=None):
             "mass_only": mass_only, "urdf_masses": urdf_masses,
             "urdf_mesh_bytes": mesh_bytes, "urdf_mesh_missing": mesh_missing,
             "default_mass_links": []}
+
+
+def _um_export_urdf(state):
+    """The URDF text an export or a collision preview of the overlay packages:
+    the overlay applied, names kept as the user's file has them, mass-only
+    links folded.  Rendered in memory; the opened file is never written."""
+    from .. import core
+    return core.build_urdf(state, sanitize=False)
 
 
 def _um_served_urdf(state):

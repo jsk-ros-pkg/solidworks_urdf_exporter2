@@ -11,8 +11,13 @@ package from its first read to its answer.
 Requests that only read never take it, so they never wait for a build; they
 see each file before or after an edit because the package's files are put in
 place whole (:func:`sw2robot._cached_file.replace_file`).  The long jobs
-(extraction, export, collision preview) do not take it either: an edit would
-wait minutes for them, and one made during a preview drops its late parts.
+(extraction, export, collision preview) do not hold it while they run: an
+edit would wait minutes for them, and one made during a preview drops its late
+parts.  An export or a preview takes everything it reads but the mesh files
+under the lock when it starts (:func:`.export._export_snapshot`,
+:func:`.collision._preview_urdf_text`), in the request that starts it and
+before its thread exists, then works on that copy: an edit made meanwhile is
+kept and is not in the job, and no job writes the package's own files.
 
 The lock is re-entrant: a handler that calls another handler takes it again
 without waiting for itself.  Nothing that holds it waits for another thread that

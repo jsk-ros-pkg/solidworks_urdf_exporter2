@@ -10,7 +10,7 @@ from .export import (
     _export_gate,
     _export_lock,
     _export_out,
-    _export_params,
+    _export_snapshot,
     _export_stages,
     _export_target,
     _parse_export_query,
@@ -25,14 +25,8 @@ from .jobs import (
 from .meshes import (
     _convert_3dxml_to_glb,
 )
-from .package import (
-    _cad_mode,
-    _read_colors,
-)
-from .urdf_mode import (
-    _um,
-    _um_colors,
-    _um_materialized,
+from .package_lock import (
+    holding_open_package,
 )
 
 
@@ -70,8 +64,11 @@ class ExportRoutes:
         if err:
             return self._send_json({"error": err[0]}, err[1])
         try:
-            robot_name, params = _export_params(
-                cls.pkg_dir, cls.urdf_rel, cls.robot_name, params)
+            # the package that is open once its lock is free: another one may
+            # be opened while this request waits
+            with holding_open_package(lambda: cls.pkg_dir) as pkg_dir:
+                robot_name, params, colors = _export_snapshot(
+                    pkg_dir, cls.urdf_rel, cls.robot_name, params)
         except _VariantExportError as e:
             return self._send_json(
                 {"error": str(e), "validation": e.validation}, 400)
@@ -81,12 +78,8 @@ class ExportRoutes:
         if gate:
             return self._send_json(gate[0], gate[1])
         try:
-            colors = (_read_colors(cls.pkg_dir, cls.urdf_rel)
-                      if _cad_mode(cls.pkg_dir)
-                      else _um_colors(_um["state"]))
-            with _um_materialized(cls.pkg_dir, cls.urdf_rel):
-                pkg, data = _export_target(cls.pkg_dir, robot_name,
-                                           colors, params)
+            pkg, data = _export_target(pkg_dir, robot_name,
+                                       colors, params)
         except ValueError as e:
             return self._send_json({"error": str(e)}, 400)
         fname = _export_fname(robot_name, pkg, params)
@@ -108,8 +101,11 @@ class ExportRoutes:
         if err:
             return self._send_json({"error": err[0]}, err[1])
         try:
-            robot_name, params = _export_params(
-                cls.pkg_dir, cls.urdf_rel, cls.robot_name, params)
+            # the package that is open once its lock is free: another one may
+            # be opened while this request waits
+            with holding_open_package(lambda: cls.pkg_dir) as pkg_dir:
+                robot_name, params, colors = _export_snapshot(
+                    pkg_dir, cls.urdf_rel, cls.robot_name, params)
         except _VariantExportError as e:
             return self._send_json(
                 {"error": str(e), "validation": e.validation}, 400)
@@ -128,8 +124,7 @@ class ExportRoutes:
         try:
             threading.Thread(
                 target=_run_export,
-                args=(cls.pkg_dir, robot_name, cls.urdf_rel,
-                      params, gen),
+                args=(pkg_dir, robot_name, colors, params, gen),
                 daemon=True).start()
         except Exception as e:
             # the worker never ran, so it can't release the guard --
