@@ -202,9 +202,22 @@
       <div class="lb-log"></div>
       <button id="lbstop" data-i18n="ui.coacdstop">■ stop</button>
     </div>
-    <div id="selbar" style="position:absolute;left:8px;z-index:5;
-         top:calc(var(--views-bottom, 36px) + 4px);
-         display:none;gap:4px;align-items:center;background:#22252bdd;
+    <!-- the one column for every box opened at the viewer's top left, under
+         the view buttons: it stacks them so none covers another (style.css
+         #ovcol).  The mimic bar, the end-coords panel (endcoords-gizmo.js),
+         the selection bar and the link information all live in it. -->
+    <div id="ovcol">
+    <div id="mimicbar" style="display:none;align-items:center;
+         gap:8px;background:#33255edd;color:#e9ddff;border:1px solid #8c6fd0;
+         border-radius:6px;padding:5px 12px;font-size: var(--text-label);
+         box-shadow:0 2px 10px #0006">
+      <span id="mimicbartext"></span>
+      <button id="mimicapply" data-i18n="ui.mimicapply"
+              style="background:#6a4fb0;color:#fff;
+              border-color:#9b80e0">適用 (Enter)</button>
+      <button id="mimiccancel">✕</button>
+    </div>
+    <div id="selbar" style="display:none;gap:4px;align-items:center;background:#22252bdd;
          border:1px solid #444;border-radius:4px;padding:4px 8px;
          font-size: var(--text-label)">
       <span id="selname" style="color:#55d6ff"></span>
@@ -215,16 +228,7 @@
       <button id="selroot" data-i18n="ui.selroot">⌂ make root</button>
       <button id="seldesel">✕</button>
     </div>
-    <div id="mimicbar" style="position:absolute;left:50%;top:8px;
-         transform:translateX(-50%);z-index:7;display:none;align-items:center;
-         gap:8px;background:#33255edd;color:#e9ddff;border:1px solid #8c6fd0;
-         border-radius:6px;padding:5px 12px;font-size: var(--text-label);
-         box-shadow:0 2px 10px #0006">
-      <span id="mimicbartext"></span>
-      <button id="mimicapply" data-i18n="ui.mimicapply"
-              style="background:#6a4fb0;color:#fff;
-              border-color:#9b80e0">適用 (Enter)</button>
-      <button id="mimiccancel">✕</button>
+    <div id="linkinfo"></div>
     </div>
     <div id="boxsel" style="position:absolute;z-index:6;display:none;
          border:1px dashed #7ad; background:#7ad2; pointer-events:none"></div>
@@ -260,7 +264,6 @@
         <span class="ico">🗑</span><span data-i18n="ui.bulkDelete">Delete</span></button>
       <button id="bulkclose" style="margin-left:4px">✕</button>
     </div>
-    <div id="linkinfo"></div>
     <div id="keyoverlay" aria-hidden="true"></div>
   </div>
   <!-- synthetic pointer shown only during replay (glides to each action) -->

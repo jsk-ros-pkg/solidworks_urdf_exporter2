@@ -38,7 +38,7 @@ export function fillLinkInfo(name) {
   // the innerHTML rebuild below so the element (and its listeners) survives.
   const selbar = document.getElementById('selbar');
   if (selbar && selbar.parentElement === el) {
-    document.getElementById('viewwrap').appendChild(selbar);
+    el.before(selbar);                           // its place in #ovcol
   }
   const j = link.parent?.isURDFJoint ? link.parent : null;
   const box = ownLinkBox(link, new THREE.Box3());

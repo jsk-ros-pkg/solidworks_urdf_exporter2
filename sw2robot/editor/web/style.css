@@ -189,17 +189,29 @@
                          border-radius: 3px; padding: 0 3px; flex-shrink: 0; }
   #seleye.off { filter: grayscale(1); opacity: .5; }
   .joint.hiddenlink .jname { opacity: .4; text-decoration: line-through; }
+  /* the single place that positions the boxes opened at the viewer's top left
+     (mimic bar, end-coords panel, selection bar, link information): one
+     column under the view buttons that stacks them, so none covers another or
+     the buttons, and that scrolls when the window is low.  The boxes themselves
+     carry no coordinates.  The column lets clicks through between its cards,
+     so orbit/drag still work beside them. */
+  #ovcol { position: absolute; left: 8px; z-index: 5;
+           top: calc(var(--views-bottom, 36px) + 4px);
+           max-height: calc(100% - var(--views-bottom, 36px) - 12px);
+           /* ends left of the orientation gizmo (top right) */
+           max-width: calc(100% - var(--navgizmo-size) - 24px); box-sizing: border-box;
+           display: flex; flex-direction: column; align-items: flex-start;
+           gap: 4px; overflow-y: auto; pointer-events: none; }
+  #ovcol > * { pointer-events: auto; flex-shrink: 0; }
+  #mimicbar { max-width: 100%; box-sizing: border-box; }
   #linkinfo { border: 1px solid #456; border-radius: 4px; padding: 6px 8px;
               background: #1c2228cc; font-size: calc(var(--text-compact) + .5px); display: none;
-              position: absolute; top: calc(var(--views-bottom, 36px) + 40px);
-              left: 8px; z-index: 5; width: 280px; overflow-y: auto;
-              max-height: calc(100vh - var(--update-bar-h, 0px)
-                               - var(--views-bottom, 36px) - 56px);
-              /* interactive so the card scrolls (a tall per-link panel -- joint
-                 editor + colour + inertial -- can exceed the viewport) and all
-                 its controls are clickable; orbit/drag still work everywhere
-                 outside this small top-left card */
-              pointer-events: auto; }
+              width: 280px;
+              /* takes what the column leaves and scrolls itself (a tall
+                 per-link panel -- joint editor + colour + inertial -- can
+                 exceed the viewport); the column scrolls only when even its
+                 minimum does not fit */
+              flex-shrink: 1; min-height: 120px; overflow-y: auto; }
   #linkinfo h2 { font-size: var(--text-label); margin: 0 0 4px; color: #7fd0ff; }
   #linkinfo fieldset.li-readonly { border: none; margin: 0; padding: 0; min-width: 0;
     pointer-events: none; opacity: 0.6; }
@@ -529,9 +541,7 @@
                      cursor: pointer; }
   #loadbar #lbstop:disabled { opacity: .5; cursor: default; }
   /* end-coords placement panel (Blender-style gizmo HUD) */
-  #ecpanel { position: absolute; left: 8px; z-index: 8;
-             top: calc(var(--views-bottom, 36px) + 8px);
-             display: none; width: 212px; background: #1b2128f2;
+  #ecpanel { display: none; width: 212px; background: #1b2128f2;
              border: 1px solid #3a5168; border-radius: 8px; padding: 9px 10px;
              color: #dde; font-size: var(--text-compact); box-shadow: 0 4px 18px #0008; }
   #ecpanel .ec-hd { font-size: var(--text-base); color: #9fd0ff; margin-bottom: 3px; }
