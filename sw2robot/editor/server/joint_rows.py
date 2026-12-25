@@ -8,7 +8,7 @@ from sw2robot.exporter.instance_tree import (
 )
 from sw2robot.exporter.joint_types import URDF_JOINT_TYPES, takes_axis
 from sw2robot.exporter.names import (
-    package_names,
+    config_names,
 )
 
 from .joint_values import (
@@ -136,7 +136,7 @@ def _row_by_child(doc, child, live=None):
     child_rows = getattr(live, "child_rows", {}) if live is not None else {}
     at = child_rows.get(str(child)) if child else None
     if at is not None:
-        row = next((r for r in doc.rows() if r.index == at), None)
+        row = doc.row_at(at)
     else:
         row = doc.row(child=child) if child else None
         if _row_reversed(row, live):
@@ -266,9 +266,11 @@ def _flip_in_package_yaml(doc, urdf_txt, joint_name, pkg_dir=None,
     cm = re.search(r'<child\b[^>]*\blink="([^"]*)"', m.group(1))
     if not cm or not tm or not takes_axis(tm.group(1)):
         return
-    child = package_names(doc.text, pkg_dir).link_row_refs.get(
+    # the names of the doc as edited so far, without reading its text again
+    cfg = doc.data
+    child = config_names(cfg, pkg_dir).link_row_refs.get(
         cm.group(1), cm.group(1))
-    key = package_names(doc.text).joint_keys.get(joint_name, joint_name)
+    key = config_names(cfg).joint_keys.get(joint_name, joint_name)
     if not _flip_joint_in_yaml(doc, child, {joint_name, key}, live):
         # flipping only the URDF would be undone by the next rebuild
         raise _UnsavedJointEdit(f"'{joint_name}' has no joints.yaml entry "
