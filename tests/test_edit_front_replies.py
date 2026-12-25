@@ -17,6 +17,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import shutil
 import socket
 import threading
@@ -122,13 +123,16 @@ def _post(base, path, data):
 
 def _digest(paths, pkg):
     """A short hash of each file's bytes, the package's own path left out
-    (the sidecar names the URDF it overlays)."""
+    (the sidecar names the URDF it overlays, below it with the separators of
+    the system)."""
     out = {}
     for p in sorted(paths):
         data = p.read_bytes()
         for where in {str(pkg), str(pkg).replace(os.sep, "/"),
                       json.dumps(str(pkg))[1:-1]}:
             data = data.replace(where.encode("utf-8"), b"<pkg>")
+        data = re.sub(rb'<pkg>[^"]*', lambda m: m.group(0).replace(
+            b"\\\\", b"/"), data)
         out[p.name] = hashlib.sha256(data).hexdigest()[:16]
     return out
 
