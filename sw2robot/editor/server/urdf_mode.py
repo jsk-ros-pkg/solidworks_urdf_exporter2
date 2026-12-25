@@ -7,7 +7,6 @@ import re
 import urllib.parse
 
 from sw2robot._cached_file import replace_text
-from sw2robot.exporter.joint_types import can_mimic, is_editor_type, takes_axis
 
 from .commit import (
     _joint_frames_reply,
@@ -16,12 +15,14 @@ from .commit import (
 from .jobs import (
     _invalidate_preview_parts,
 )
-from .joint_values import (
-    _PHYS_ELEMS,
-    _PHYS_KEYS,
-    _range_type,
-    _requested_limit,
+from .joint_edits import (
+    decide_axis,
+    decide_limits,
+    decide_mimic,
+    decide_physics,
+    decide_types,
 )
+from .joint_values import _PHYS_KEYS
 from .package import (
     PackageFileError,
     _cad_mode,
@@ -444,86 +445,79 @@ def _um_served_joints(state):
     return _joints_of(ET.fromstring(_um_served_urdf(state)))[0]
 
 
+def _um_served(state):
+    """``(by_name, by_child)`` of the URDF the editor is served, what the
+    decide functions of :mod:`.joint_edits` read."""
+    import xml.etree.ElementTree as ET
+    return _joints_of(ET.fromstring(_um_served_urdf(state)))
+
+
 def _um_set_limits(state, limits, sweep=False):
     from .. import core
     applied, missed = [], []
-    served = None
-    for lm in limits:
-        child = lm.get("child")
-        j = _um_joint_by_child(state, child)
+    for d in decide_limits(limits, _um_served(state), sweep):
+        j = None if d.missed else _um_joint_by_child(state, d.key)
         if not j:
-            missed.append(child)
+            missed.append(d.key)
             continue
-        if lm.get("continuous"):
+        v = d.values
+        if v["continuous"]:
             core.set_joint_type(state, j, "continuous")
         else:
-            # a bound not sent keeps what the served (overlaid) URDF has
-            if served is None:
-                served = _um_served_joints(state)
-            built = served.get(state.effective_name(j))
-            have = built.get("type") if built is not None else None
-            if _range_type(have, sweep) != have:
-                core.set_joint_type(state, j, _range_type(have, sweep))
-            core.set_limits(state, j, *_requested_limit(lm, built))
-        applied.append(child)
+            if v["type"] is not None:
+                core.set_joint_type(state, j, v["type"])
+            core.set_limits(state, j, v["lower"], v["upper"])
+        applied.append(d.key)
     return {"applied": applied, "missed": missed}
 
 
 def _um_set_physics(state, items):
     """URDF-mode: apply effort/velocity + dynamics/safety/calibration to the
-    overlay (each null clears its field, one not sent is kept), mirroring
-    _um_set_limits."""
+    overlay (each null clears its field, one not sent is kept)."""
     from .. import core
     applied, missed = [], []
-    served = _um_served_joints(state)
+    decided = decide_physics(items, _um_served(state))
 
-    def fields(j, it):
-        # the overlay rebuilds each element from its own fields: a field not
-        # sent takes the value the served joint has, so the edit keeps it
-        out = {k: it[k] for k in _PHYS_KEYS if k in it}
-        built = served.get(state.effective_name(j))
-        for tag, pairs in _PHYS_ELEMS:
-            el = None if built is None else built.find(tag)
-            for attr, k in pairs:
-                if k not in out and el is not None and el.get(attr) is not None:
-                    out[k] = float(el.get(attr))
-        return out
+    def fields(d):
+        # the overlay rebuilds each element from its own fields, so a field
+        # not sent is written with the value the joint keeps
+        return {**d.values["kept"],
+                **{k: v for k, v in d.values["sent"].items()
+                   if k in _PHYS_KEYS}}
 
     # every item first: a refused one must not leave the others half-set
-    for it in items:
-        j = _um_joint_by_child(state, it.get("child"))
+    for d in decided:
+        j = None if d.missed else _um_joint_by_child(state, d.key)
         if j:
-            core.check_joint_physics(state, j, **fields(j, it))
-    for it in items:
-        child = it.get("child")
-        j = _um_joint_by_child(state, child)
+            core.check_joint_physics(state, j, **fields(d))
+    for d in decided:
+        j = None if d.missed else _um_joint_by_child(state, d.key)
         if not j:
-            missed.append(child)
+            missed.append(d.key)
             continue
         e = state.edit_for(j)
         for key in ("effort", "velocity"):
-            if key in it:
-                v = it[key]
+            if key in d.values["sent"]:
+                v = d.values["sent"][key]
                 setattr(e, key, None if v is None else float(v))
-        core.set_joint_physics(state, j, **fields(j, it))
-        applied.append(child)
+        core.set_joint_physics(state, j, **fields(d))
+        applied.append(d.key)
     return {"applied": applied, "missed": missed}
 
 
 def _um_set_types(state, changes):
     from .. import core
     applied, missed = [], []
-    for ch in changes:
-        child, t = ch.get("child"), ch.get("type")
-        j = _um_joint_by_child(state, child)
-        # "mass_only" is a front-end-only joint type -> fixed joint + the child
-        # link flagged mass-only; any real type clears the flag.
-        if not j or not is_editor_type(t):
-            missed.append(ch)
+    for d in decide_types(changes):
+        j = None if d.missed else _um_joint_by_child(state, d.key)
+        if not j:
+            missed.append(d.item)
             continue
-        core.set_joint_type(state, j, "fixed" if t == "mass_only" else t)
-        core.set_mass_only(state, child, t == "mass_only")
-        applied.append(child)
+        core.set_joint_type(state, j, d.values["type"])
+        core.set_mass_only(state, d.key, d.values["mass_only"])
+        # by child (a CAD package answers by joint name: a difference
+        # test_joint_edit_parity.py lists)
+        applied.append(d.key)
     if applied:
         _invalidate_preview_parts()
     return {"applied": applied, "missed": missed,
@@ -539,57 +533,47 @@ def _um_set_mimic(state, changes):
     applied, missed = [], []
     # a change that closes a ring of mimics refuses the whole request
     before = copy.deepcopy(state.edits)
-    for ch in changes:
-        child = ch.get("child")
-        j = _um_joint_by_child(state, child)
+    for d in decide_mimic(changes, _um_served(state)):
+        j = None if d.missed else _um_joint_by_child(state, d.key)
         if not j:
-            missed.append(child)
+            missed.append(d.key)
             continue
-        jd = next((x for x in state.joints if x["name"] == j), None)
-        if not ch.get("clear") and (jd is None
-                                    or not can_mimic(state.effective_type(jd))):
-            missed.append(child)           # a fixed joint can't follow a mimic
-            continue
+        v = d.values
         try:
-            if ch.get("clear"):
+            if v["clear"]:
                 core.clear_mimic(state, j)
             else:
-                # the UI sends the master's CURRENT (effective) name; the overlay
-                # is keyed by original names, so map it back before validating
-                master = ch.get("master")
+                # the overlay is keyed by original names: the master's
+                # served (effective) name is mapped back
                 master = next((m["name"] for m in state.joints
-                               if state.effective_name(m["name"]) == master),
-                              master)
-                core.set_mimic(state, j, master,
-                               float(ch.get("multiplier", 1.0)),
-                               float(ch.get("offset", 0.0)))
+                               if state.effective_name(m["name"])
+                               == v["master"]), v["master"])
+                core.set_mimic(state, j, master, v["multiplier"],
+                               v["offset"])
         except MimicRingError as e:
             state.edits = before
-            e.child = child
+            e.child = d.key
             raise
         except ValueError:
-            missed.append(child)
+            # a master the overlay does not have
+            missed.append(d.key)
             continue
-        applied.append(child)
+        applied.append(d.key)
     return {"applied": applied, "missed": missed}
 
 
 def _um_set_axis(state, joints):
     from .. import core
     applied, missed = [], []
-    # the UI posts CURRENT (effective) joint names; the overlay is keyed by
-    # original names, so map each back before flipping (as mimic/rename do);
-    # a joint with no <axis> (fixed, floating) has nothing to flip, as the
-    # build of a CAD package finds
-    by_effective = {state.effective_name(j["name"]): j["name"] for j in state.joints
-                    if takes_axis(state.effective_type(j))}
-    for jn in joints:
-        orig = by_effective.get(jn)
-        if orig is None:
-            missed.append(jn)
+    # the overlay is keyed by original names: each served (effective) name
+    # is mapped back before flipping
+    orig = {state.effective_name(j["name"]): j["name"] for j in state.joints}
+    for d in decide_axis(joints, _um_served(state)):
+        if d.missed or d.key not in orig:
+            missed.append(d.key)
             continue
-        core.reverse_direction(state, orig)  # flip axis + remap limits (self-inverse)
-        applied.append(jn)
+        core.reverse_direction(state, orig[d.key])  # self-inverse
+        applied.append(d.key)
     return {"applied": applied, "missed": missed}
 
 

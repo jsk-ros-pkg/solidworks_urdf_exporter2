@@ -2180,6 +2180,1117 @@
    "undo": 0
   }
  },
+ "cad steps: axis good": {
+  "joints_yaml": {
+   "levers.joints.yaml": "ecb122270f4167f2"
+  },
+  "replies": [
+   [
+    200,
+    {
+     "applied": [
+      "{JA}"
+     ],
+     "missed": [],
+     "not_saved": [],
+     "reasons": {}
+    }
+   ]
+  ],
+  "sidecar": {},
+  "undo": 1
+ },
+ "cad steps: axis of a follower and its master": {
+  "joints_yaml": {
+   "levers.joints.yaml": "987b323a7724fd0f"
+  },
+  "replies": [
+   [
+    200,
+    {
+     "applied": [
+      "{A}"
+     ],
+     "missed": [],
+     "not_saved": [],
+     "reasons": {}
+    }
+   ],
+   [
+    200,
+    {
+     "applied": [
+      "{B}"
+     ],
+     "missed": [],
+     "not_saved": [],
+     "reasons": {}
+    }
+   ],
+   [
+    200,
+    {
+     "applied": [
+      "{JA}",
+      "{JB}"
+     ],
+     "missed": [],
+     "not_saved": [],
+     "reasons": {}
+    }
+   ]
+  ],
+  "sidecar": {},
+  "undo": 3
+ },
+ "cad steps: axis of fixed": {
+  "joints_yaml": {
+   "levers.joints.yaml": "f922beb3085451ae"
+  },
+  "replies": [
+   [
+    200,
+    {
+     "applied": [
+      "{JA}"
+     ],
+     "joints": {
+      "Plate_1__Lever_1": "<joint name=\"Plate_1__Lever_1\" type=\"fixed\">\n    <origin xyz=\"0 0 0.0075\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_1\" />\n    <axis xyz=\"0 0 1\" />\n    \n    \n  </joint>",
+      "Plate_1__Lever_2": "<joint name=\"Plate_1__Lever_2\" type=\"revolute\">\n    <origin xyz=\"0.3 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_2\" />\n    <axis xyz=\"0 0 -1\" />\n    <limit lower=\"-3.141592\" upper=\"3.141592\" effort=\"10\" velocity=\"3.14\" />\n    \n    \n    \n  </joint>"
+     },
+     "missed": [],
+     "origins": {
+      "Plate_1__Lever_1": {
+       "axis": "0 0 1",
+       "rpy": "0 0 0",
+       "xyz": "0 0 0.0075"
+      },
+      "Plate_1__Lever_2": {
+       "axis": "0 0 -1",
+       "rpy": "0 0 0",
+       "xyz": "0.3 0 0.005"
+      }
+     }
+    }
+   ],
+   [
+    200,
+    {
+     "applied": [],
+     "missed": [
+      "{JA}"
+     ],
+     "not_saved": [],
+     "reasons": {
+      "Plate_1__Lever_1": "the rebuilt robot does not have it"
+     }
+    }
+   ]
+  ],
+  "sidecar": {},
+  "undo": 1
+ },
+ "cad steps: axis of planar": {
+  "joints_yaml": {
+   "levers.joints.yaml": "77015e4801590979"
+  },
+  "replies": [
+   [
+    200,
+    {
+     "applied": [
+      "{JA}"
+     ],
+     "joints": {
+      "Plate_1__Lever_1": "<joint name=\"Plate_1__Lever_1\" type=\"planar\">\n    <origin xyz=\"0 0 0.006369616873\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_1\" />\n    <axis xyz=\"0 0 1\" />\n    \n    \n  </joint>",
+      "Plate_1__Lever_2": "<joint name=\"Plate_1__Lever_2\" type=\"revolute\">\n    <origin xyz=\"0.3 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_2\" />\n    <axis xyz=\"0 0 -1\" />\n    <limit lower=\"-3.141592\" upper=\"3.141592\" effort=\"10\" velocity=\"3.14\" />\n    \n    \n    \n  </joint>"
+     },
+     "missed": [],
+     "origins": {
+      "Plate_1__Lever_1": {
+       "axis": "0 0 1",
+       "rpy": "0 0 0",
+       "xyz": "0 0 0.006369616873"
+      },
+      "Plate_1__Lever_2": {
+       "axis": "0 0 -1",
+       "rpy": "0 0 0",
+       "xyz": "0.3 0 0.005"
+      }
+     }
+    }
+   ],
+   [
+    200,
+    {
+     "applied": [
+      "{JA}"
+     ],
+     "missed": [],
+     "not_saved": [],
+     "reasons": {}
+    }
+   ]
+  ],
+  "sidecar": {},
+  "undo": 2
+ },
+ "cad steps: axis one unknown": {
+  "joints_yaml": {
+   "levers.joints.yaml": "ecb122270f4167f2"
+  },
+  "replies": [
+   [
+    200,
+    {
+     "applied": [
+      "{JA}"
+     ],
+     "missed": [
+      "nothing"
+     ],
+     "not_saved": [],
+     "reasons": {
+      "nothing": "the rebuilt robot does not have it"
+     }
+    }
+   ]
+  ],
+  "sidecar": {},
+  "undo": 1
+ },
+ "cad steps: axis twice": {
+  "joints_yaml": {
+   "levers.joints.yaml": "f490241206fd644e"
+  },
+  "replies": [
+   [
+    200,
+    {
+     "applied": [
+      "{JA}"
+     ],
+     "missed": [],
+     "not_saved": [],
+     "reasons": {}
+    }
+   ],
+   [
+    200,
+    {
+     "applied": [
+      "{JA}"
+     ],
+     "missed": [],
+     "not_saved": [],
+     "reasons": {}
+    }
+   ]
+  ],
+  "sidecar": {},
+  "undo": 2
+ },
+ "cad steps: limits continuous and back": {
+  "joints_yaml": {
+   "levers.joints.yaml": "1ea85cd159975d72"
+  },
+  "replies": [
+   [
+    200,
+    {
+     "applied": [
+      "{A}"
+     ],
+     "missed": [],
+     "not_saved": [],
+     "reasons": {}
+    }
+   ],
+   [
+    409,
+    {
+     "error": "'Plate_1__Lever_1' is continuous: a range needs a revolute or prismatic joint"
+    }
+   ]
+  ],
+  "sidecar": {},
+  "undo": 1
+ },
+ "cad steps: limits good": {
+  "joints_yaml": {
+   "levers.joints.yaml": "c7da627c84d03fe1"
+  },
+  "replies": [
+   [
+    200,
+    {
+     "applied": [
+      "{A}"
+     ],
+     "missed": [],
+     "not_saved": [],
+     "reasons": {}
+    }
+   ]
+  ],
+  "sidecar": {},
+  "undo": 1
+ },
+ "cad steps: limits lower not sent": {
+  "joints_yaml": {
+   "levers.joints.yaml": "9206b0d49a6690f1"
+  },
+  "replies": [
+   [
+    200,
+    {
+     "applied": [
+      "{A}"
+     ],
+     "missed": [],
+     "not_saved": [],
+     "reasons": {}
+    }
+   ]
+  ],
+  "sidecar": {},
+  "undo": 1
+ },
+ "cad steps: limits on fixed": {
+  "joints_yaml": {
+   "levers.joints.yaml": "f922beb3085451ae"
+  },
+  "replies": [
+   [
+    200,
+    {
+     "applied": [
+      "{JA}"
+     ],
+     "joints": {
+      "Plate_1__Lever_1": "<joint name=\"Plate_1__Lever_1\" type=\"fixed\">\n    <origin xyz=\"0 0 0.0075\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_1\" />\n    <axis xyz=\"0 0 1\" />\n    \n    \n  </joint>",
+      "Plate_1__Lever_2": "<joint name=\"Plate_1__Lever_2\" type=\"revolute\">\n    <origin xyz=\"0.3 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_2\" />\n    <axis xyz=\"0 0 -1\" />\n    <limit lower=\"-3.141592\" upper=\"3.141592\" effort=\"10\" velocity=\"3.14\" />\n    \n    \n    \n  </joint>"
+     },
+     "missed": [],
+     "origins": {
+      "Plate_1__Lever_1": {
+       "axis": "0 0 1",
+       "rpy": "0 0 0",
+       "xyz": "0 0 0.0075"
+      },
+      "Plate_1__Lever_2": {
+       "axis": "0 0 -1",
+       "rpy": "0 0 0",
+       "xyz": "0.3 0 0.005"
+      }
+     }
+    }
+   ],
+   [
+    409,
+    {
+     "error": "'Plate_1__Lever_1' is fixed: a range needs a revolute or prismatic joint"
+    }
+   ]
+  ],
+  "sidecar": {},
+  "undo": 1
+ },
+ "cad steps: limits one unknown": {
+  "joints_yaml": {
+   "levers.joints.yaml": "5177e44d3623e2e2"
+  },
+  "replies": [
+   [
+    200,
+    {
+     "applied": [
+      "{A}"
+     ],
+     "missed": [
+      "nothing"
+     ],
+     "not_saved": [],
+     "reasons": {}
+    }
+   ]
+  ],
+  "sidecar": {},
+  "undo": 1
+ },
+ "cad steps: limits sweep on continuous": {
+  "joints_yaml": {
+   "levers.joints.yaml": "09da4c1016f9cda8"
+  },
+  "replies": [
+   [
+    200,
+    {
+     "applied": [
+      "{A}"
+     ],
+     "missed": [],
+     "not_saved": [],
+     "reasons": {}
+    }
+   ],
+   [
+    200,
+    {
+     "applied": [
+      "{A}"
+     ],
+     "missed": [],
+     "not_saved": [],
+     "reasons": {}
+    }
+   ]
+  ],
+  "sidecar": {},
+  "undo": 2
+ },
+ "cad steps: mimic cleared": {
+  "joints_yaml": {
+   "levers.joints.yaml": "f490241206fd644e"
+  },
+  "replies": [
+   [
+    200,
+    {
+     "applied": [
+      "{B}"
+     ],
+     "missed": [],
+     "not_saved": [],
+     "reasons": {}
+    }
+   ],
+   [
+    200,
+    {
+     "applied": [
+      "{B}"
+     ],
+     "missed": [],
+     "not_saved": [],
+     "reasons": {}
+    }
+   ]
+  ],
+  "sidecar": {},
+  "undo": 2
+ },
+ "cad steps: mimic good": {
+  "joints_yaml": {
+   "levers.joints.yaml": "92f3730c03f2f2f8"
+  },
+  "replies": [
+   [
+    200,
+    {
+     "applied": [
+      "{B}"
+     ],
+     "missed": [],
+     "not_saved": [],
+     "reasons": {}
+    }
+   ]
+  ],
+  "sidecar": {},
+  "undo": 1
+ },
+ "cad steps: mimic multiplier not sent": {
+  "joints_yaml": {
+   "levers.joints.yaml": "54ad836d6d85f5b5"
+  },
+  "replies": [
+   [
+    200,
+    {
+     "applied": [
+      "{B}"
+     ],
+     "missed": [],
+     "not_saved": [],
+     "reasons": {}
+    }
+   ]
+  ],
+  "sidecar": {},
+  "undo": 1
+ },
+ "cad steps: mimic of a fixed master": {
+  "joints_yaml": {
+   "levers.joints.yaml": "f922beb3085451ae"
+  },
+  "replies": [
+   [
+    200,
+    {
+     "applied": [
+      "{JA}"
+     ],
+     "joints": {
+      "Plate_1__Lever_1": "<joint name=\"Plate_1__Lever_1\" type=\"fixed\">\n    <origin xyz=\"0 0 0.0075\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_1\" />\n    <axis xyz=\"0 0 1\" />\n    \n    \n  </joint>",
+      "Plate_1__Lever_2": "<joint name=\"Plate_1__Lever_2\" type=\"revolute\">\n    <origin xyz=\"0.3 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_2\" />\n    <axis xyz=\"0 0 -1\" />\n    <limit lower=\"-3.141592\" upper=\"3.141592\" effort=\"10\" velocity=\"3.14\" />\n    \n    \n    \n  </joint>"
+     },
+     "missed": [],
+     "origins": {
+      "Plate_1__Lever_1": {
+       "axis": "0 0 1",
+       "rpy": "0 0 0",
+       "xyz": "0 0 0.0075"
+      },
+      "Plate_1__Lever_2": {
+       "axis": "0 0 -1",
+       "rpy": "0 0 0",
+       "xyz": "0.3 0 0.005"
+      }
+     }
+    }
+   ],
+   [
+    200,
+    {
+     "applied": [],
+     "missed": [
+      "{B}"
+     ],
+     "not_saved": [],
+     "reasons": {}
+    }
+   ]
+  ],
+  "sidecar": {},
+  "undo": 1
+ },
+ "cad steps: mimic of a floating master": {
+  "joints_yaml": {
+   "levers.joints.yaml": "9367c9852298243c"
+  },
+  "replies": [
+   [
+    200,
+    {
+     "applied": [
+      "{JA}"
+     ],
+     "joints": {
+      "Plate_1__Lever_1": "<joint name=\"Plate_1__Lever_1\" type=\"floating\">\n    <origin xyz=\"0 0 0.0075\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_1\" />\n    \n    \n  </joint>",
+      "Plate_1__Lever_2": "<joint name=\"Plate_1__Lever_2\" type=\"revolute\">\n    <origin xyz=\"0.3 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_2\" />\n    <axis xyz=\"0 0 -1\" />\n    <limit lower=\"-3.141592\" upper=\"3.141592\" effort=\"10\" velocity=\"3.14\" />\n    \n    \n    \n  </joint>"
+     },
+     "missed": [],
+     "origins": {
+      "Plate_1__Lever_1": {
+       "axis": null,
+       "rpy": "0 0 0",
+       "xyz": "0 0 0.0075"
+      },
+      "Plate_1__Lever_2": {
+       "axis": "0 0 -1",
+       "rpy": "0 0 0",
+       "xyz": "0.3 0 0.005"
+      }
+     }
+    }
+   ],
+   [
+    200,
+    {
+     "applied": [],
+     "missed": [
+      "{B}"
+     ],
+     "not_saved": [],
+     "reasons": {}
+    }
+   ]
+  ],
+  "sidecar": {},
+  "undo": 1
+ },
+ "cad steps: mimic on a fixed follower": {
+  "joints_yaml": {
+   "levers.joints.yaml": "f922beb3085451ae"
+  },
+  "replies": [
+   [
+    200,
+    {
+     "applied": [
+      "{JA}"
+     ],
+     "joints": {
+      "Plate_1__Lever_1": "<joint name=\"Plate_1__Lever_1\" type=\"fixed\">\n    <origin xyz=\"0 0 0.0075\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_1\" />\n    <axis xyz=\"0 0 1\" />\n    \n    \n  </joint>",
+      "Plate_1__Lever_2": "<joint name=\"Plate_1__Lever_2\" type=\"revolute\">\n    <origin xyz=\"0.3 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_2\" />\n    <axis xyz=\"0 0 -1\" />\n    <limit lower=\"-3.141592\" upper=\"3.141592\" effort=\"10\" velocity=\"3.14\" />\n    \n    \n    \n  </joint>"
+     },
+     "missed": [],
+     "origins": {
+      "Plate_1__Lever_1": {
+       "axis": "0 0 1",
+       "rpy": "0 0 0",
+       "xyz": "0 0 0.0075"
+      },
+      "Plate_1__Lever_2": {
+       "axis": "0 0 -1",
+       "rpy": "0 0 0",
+       "xyz": "0.3 0 0.005"
+      }
+     }
+    }
+   ],
+   [
+    200,
+    {
+     "applied": [],
+     "missed": [
+      "{A}"
+     ],
+     "not_saved": [],
+     "reasons": {}
+    }
+   ]
+  ],
+  "sidecar": {},
+  "undo": 1
+ },
+ "cad steps: mimic one unknown": {
+  "joints_yaml": {
+   "levers.joints.yaml": "54ad836d6d85f5b5"
+  },
+  "replies": [
+   [
+    200,
+    {
+     "applied": [
+      "{B}"
+     ],
+     "missed": [
+      "nothing"
+     ],
+     "not_saved": [],
+     "reasons": {}
+    }
+   ]
+  ],
+  "sidecar": {},
+  "undo": 1
+ },
+ "cad steps: mimic ring": {
+  "joints_yaml": {
+   "levers.joints.yaml": "54ad836d6d85f5b5"
+  },
+  "replies": [
+   [
+    200,
+    {
+     "applied": [
+      "{B}"
+     ],
+     "missed": [],
+     "not_saved": [],
+     "reasons": {}
+    }
+   ],
+   [
+    409,
+    {
+     "error": "the mimic was not saved: joint 'Plate_1__Lever_2' already follows 'Plate_1__Lever_1' (mimic ring Plate_1__Lever_1 -> Plate_1__Lever_2 -> Plate_1__Lever_1); unlink the mimic of 'Plate_1__Lever_2' first",
+     "mimic_ring": {
+      "child": "{A}",
+      "master": "{JB}",
+      "ring": [
+       "{JA}",
+       "{JB}"
+      ]
+     }
+    }
+   ]
+  ],
+  "sidecar": {},
+  "undo": 1
+ },
+ "cad steps: physics field not sent and cleared": {
+  "joints_yaml": {
+   "levers.joints.yaml": "97fc11b5b3c02595"
+  },
+  "replies": [
+   [
+    200,
+    {
+     "applied": [
+      "{A}"
+     ],
+     "missed": [],
+     "not_saved": [],
+     "reasons": {}
+    }
+   ],
+   [
+    200,
+    {
+     "applied": [
+      "{A}"
+     ],
+     "missed": [],
+     "not_saved": [],
+     "reasons": {}
+    }
+   ]
+  ],
+  "sidecar": {},
+  "undo": 2
+ },
+ "cad steps: physics good": {
+  "joints_yaml": {
+   "levers.joints.yaml": "0f5b268d2433fd56"
+  },
+  "replies": [
+   [
+    200,
+    {
+     "applied": [
+      "{A}"
+     ],
+     "missed": [],
+     "not_saved": [],
+     "reasons": {}
+    }
+   ]
+  ],
+  "sidecar": {},
+  "undo": 1
+ },
+ "cad steps: physics on fixed": {
+  "joints_yaml": {
+   "levers.joints.yaml": "f922beb3085451ae"
+  },
+  "replies": [
+   [
+    200,
+    {
+     "applied": [
+      "{JA}"
+     ],
+     "joints": {
+      "Plate_1__Lever_1": "<joint name=\"Plate_1__Lever_1\" type=\"fixed\">\n    <origin xyz=\"0 0 0.0075\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_1\" />\n    <axis xyz=\"0 0 1\" />\n    \n    \n  </joint>",
+      "Plate_1__Lever_2": "<joint name=\"Plate_1__Lever_2\" type=\"revolute\">\n    <origin xyz=\"0.3 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_2\" />\n    <axis xyz=\"0 0 -1\" />\n    <limit lower=\"-3.141592\" upper=\"3.141592\" effort=\"10\" velocity=\"3.14\" />\n    \n    \n    \n  </joint>"
+     },
+     "missed": [],
+     "origins": {
+      "Plate_1__Lever_1": {
+       "axis": "0 0 1",
+       "rpy": "0 0 0",
+       "xyz": "0 0 0.0075"
+      },
+      "Plate_1__Lever_2": {
+       "axis": "0 0 -1",
+       "rpy": "0 0 0",
+       "xyz": "0.3 0 0.005"
+      }
+     }
+    }
+   ],
+   [
+    409,
+    {
+     "error": "'Plate_1__Lever_1' is fixed: physics needs a revolute or continuous or prismatic joint"
+    }
+   ]
+  ],
+  "sidecar": {},
+  "undo": 1
+ },
+ "cad steps: physics one unknown": {
+  "joints_yaml": {
+   "levers.joints.yaml": "98df648d74154f39"
+  },
+  "replies": [
+   [
+    200,
+    {
+     "applied": [
+      "{A}"
+     ],
+     "missed": [
+      "nothing"
+     ],
+     "not_saved": [],
+     "reasons": {}
+    }
+   ]
+  ],
+  "sidecar": {},
+  "undo": 1
+ },
+ "cad steps: types back to revolute": {
+  "joints_yaml": {
+   "levers.joints.yaml": "f490241206fd644e"
+  },
+  "replies": [
+   [
+    200,
+    {
+     "applied": [
+      "{JA}"
+     ],
+     "joints": {
+      "Plate_1__Lever_1": "<joint name=\"Plate_1__Lever_1\" type=\"fixed\">\n    <origin xyz=\"0 0 0.0075\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_1\" />\n    <axis xyz=\"0 0 1\" />\n    \n    \n  </joint>",
+      "Plate_1__Lever_2": "<joint name=\"Plate_1__Lever_2\" type=\"revolute\">\n    <origin xyz=\"0.3 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_2\" />\n    <axis xyz=\"0 0 -1\" />\n    <limit lower=\"-3.141592\" upper=\"3.141592\" effort=\"10\" velocity=\"3.14\" />\n    \n    \n    \n  </joint>"
+     },
+     "missed": [],
+     "origins": {
+      "Plate_1__Lever_1": {
+       "axis": "0 0 1",
+       "rpy": "0 0 0",
+       "xyz": "0 0 0.0075"
+      },
+      "Plate_1__Lever_2": {
+       "axis": "0 0 -1",
+       "rpy": "0 0 0",
+       "xyz": "0.3 0 0.005"
+      }
+     }
+    }
+   ],
+   [
+    200,
+    {
+     "applied": [
+      "{JA}"
+     ],
+     "joints": {
+      "Plate_1__Lever_1": "<joint name=\"Plate_1__Lever_1\" type=\"revolute\">\n    <origin xyz=\"0 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_1\" />\n    <axis xyz=\"0 0 1\" />\n    <limit lower=\"-3.141592\" upper=\"3.141592\" effort=\"10\" velocity=\"3.14\" />\n    \n    \n    \n  </joint>",
+      "Plate_1__Lever_2": "<joint name=\"Plate_1__Lever_2\" type=\"revolute\">\n    <origin xyz=\"0.3 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_2\" />\n    <axis xyz=\"0 0 -1\" />\n    <limit lower=\"-3.141592\" upper=\"3.141592\" effort=\"10\" velocity=\"3.14\" />\n    \n    \n    \n  </joint>"
+     },
+     "missed": [],
+     "origins": {
+      "Plate_1__Lever_1": {
+       "axis": "0 0 1",
+       "rpy": "0 0 0",
+       "xyz": "0 0 0.005"
+      },
+      "Plate_1__Lever_2": {
+       "axis": "0 0 -1",
+       "rpy": "0 0 0",
+       "xyz": "0.3 0 0.005"
+      }
+     }
+    }
+   ]
+  ],
+  "sidecar": {},
+  "undo": 2
+ },
+ "cad steps: types continuous": {
+  "joints_yaml": {
+   "levers.joints.yaml": "c9eea653379704be"
+  },
+  "replies": [
+   [
+    200,
+    {
+     "applied": [
+      "{JA}"
+     ],
+     "joints": {
+      "Plate_1__Lever_1": "<joint name=\"Plate_1__Lever_1\" type=\"continuous\">\n    <origin xyz=\"0 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_1\" />\n    <axis xyz=\"0 0 1\" />\n    \n    \n    \n  </joint>",
+      "Plate_1__Lever_2": "<joint name=\"Plate_1__Lever_2\" type=\"revolute\">\n    <origin xyz=\"0.3 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_2\" />\n    <axis xyz=\"0 0 -1\" />\n    <limit lower=\"-3.141592\" upper=\"3.141592\" effort=\"10\" velocity=\"3.14\" />\n    \n    \n    \n  </joint>"
+     },
+     "missed": [],
+     "origins": {
+      "Plate_1__Lever_1": {
+       "axis": "0 0 1",
+       "rpy": "0 0 0",
+       "xyz": "0 0 0.005"
+      },
+      "Plate_1__Lever_2": {
+       "axis": "0 0 -1",
+       "rpy": "0 0 0",
+       "xyz": "0.3 0 0.005"
+      }
+     }
+    }
+   ]
+  ],
+  "sidecar": {},
+  "undo": 1
+ },
+ "cad steps: types fixed": {
+  "joints_yaml": {
+   "levers.joints.yaml": "f922beb3085451ae"
+  },
+  "replies": [
+   [
+    200,
+    {
+     "applied": [
+      "{JA}"
+     ],
+     "joints": {
+      "Plate_1__Lever_1": "<joint name=\"Plate_1__Lever_1\" type=\"fixed\">\n    <origin xyz=\"0 0 0.0075\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_1\" />\n    <axis xyz=\"0 0 1\" />\n    \n    \n  </joint>",
+      "Plate_1__Lever_2": "<joint name=\"Plate_1__Lever_2\" type=\"revolute\">\n    <origin xyz=\"0.3 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_2\" />\n    <axis xyz=\"0 0 -1\" />\n    <limit lower=\"-3.141592\" upper=\"3.141592\" effort=\"10\" velocity=\"3.14\" />\n    \n    \n    \n  </joint>"
+     },
+     "missed": [],
+     "origins": {
+      "Plate_1__Lever_1": {
+       "axis": "0 0 1",
+       "rpy": "0 0 0",
+       "xyz": "0 0 0.0075"
+      },
+      "Plate_1__Lever_2": {
+       "axis": "0 0 -1",
+       "rpy": "0 0 0",
+       "xyz": "0.3 0 0.005"
+      }
+     }
+    }
+   ]
+  ],
+  "sidecar": {},
+  "undo": 1
+ },
+ "cad steps: types floating": {
+  "joints_yaml": {
+   "levers.joints.yaml": "9367c9852298243c"
+  },
+  "replies": [
+   [
+    200,
+    {
+     "applied": [
+      "{JA}"
+     ],
+     "joints": {
+      "Plate_1__Lever_1": "<joint name=\"Plate_1__Lever_1\" type=\"floating\">\n    <origin xyz=\"0 0 0.0075\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_1\" />\n    \n    \n  </joint>",
+      "Plate_1__Lever_2": "<joint name=\"Plate_1__Lever_2\" type=\"revolute\">\n    <origin xyz=\"0.3 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_2\" />\n    <axis xyz=\"0 0 -1\" />\n    <limit lower=\"-3.141592\" upper=\"3.141592\" effort=\"10\" velocity=\"3.14\" />\n    \n    \n    \n  </joint>"
+     },
+     "missed": [],
+     "origins": {
+      "Plate_1__Lever_1": {
+       "axis": null,
+       "rpy": "0 0 0",
+       "xyz": "0 0 0.0075"
+      },
+      "Plate_1__Lever_2": {
+       "axis": "0 0 -1",
+       "rpy": "0 0 0",
+       "xyz": "0.3 0 0.005"
+      }
+     }
+    }
+   ]
+  ],
+  "sidecar": {},
+  "undo": 1
+ },
+ "cad steps: types mass_only": {
+  "joints_yaml": {
+   "levers.joints.yaml": "9439c1c6e072eeae"
+  },
+  "replies": [
+   [
+    200,
+    {
+     "applied": [
+      "{JA}"
+     ],
+     "joints": {
+      "Plate_1__Lever_1": "<joint name=\"Plate_1__Lever_1\" type=\"fixed\">\n    <origin xyz=\"0 0 0.0075\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_1\" />\n    <axis xyz=\"0 0 1\" />\n    \n    \n  </joint>",
+      "Plate_1__Lever_2": "<joint name=\"Plate_1__Lever_2\" type=\"revolute\">\n    <origin xyz=\"0.3 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_2\" />\n    <axis xyz=\"0 0 -1\" />\n    <limit lower=\"-3.141592\" upper=\"3.141592\" effort=\"10\" velocity=\"3.14\" />\n    \n    \n    \n  </joint>"
+     },
+     "missed": [],
+     "origins": {
+      "Plate_1__Lever_1": {
+       "axis": "0 0 1",
+       "rpy": "0 0 0",
+       "xyz": "0 0 0.0075"
+      },
+      "Plate_1__Lever_2": {
+       "axis": "0 0 -1",
+       "rpy": "0 0 0",
+       "xyz": "0.3 0 0.005"
+      }
+     }
+    }
+   ]
+  ],
+  "sidecar": {},
+  "undo": 1
+ },
+ "cad steps: types not an editor type": {
+  "joints_yaml": {
+   "levers.joints.yaml": "f490241206fd644e"
+  },
+  "replies": [
+   [
+    200,
+    {
+     "applied": [],
+     "joints": {
+      "Plate_1__Lever_1": "<joint name=\"Plate_1__Lever_1\" type=\"revolute\">\n    <origin xyz=\"0 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_1\" />\n    <axis xyz=\"0 0 1\" />\n    <limit lower=\"-3.141592\" upper=\"3.141592\" effort=\"10\" velocity=\"3.14\" />\n    \n    \n    \n  </joint>",
+      "Plate_1__Lever_2": "<joint name=\"Plate_1__Lever_2\" type=\"revolute\">\n    <origin xyz=\"0.3 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_2\" />\n    <axis xyz=\"0 0 -1\" />\n    <limit lower=\"-3.141592\" upper=\"3.141592\" effort=\"10\" velocity=\"3.14\" />\n    \n    \n    \n  </joint>"
+     },
+     "missed": [
+      "{JA}"
+     ],
+     "origins": {
+      "Plate_1__Lever_1": {
+       "axis": "0 0 1",
+       "rpy": "0 0 0",
+       "xyz": "0 0 0.005"
+      },
+      "Plate_1__Lever_2": {
+       "axis": "0 0 -1",
+       "rpy": "0 0 0",
+       "xyz": "0.3 0 0.005"
+      }
+     }
+    }
+   ]
+  ],
+  "sidecar": {},
+  "undo": 0
+ },
+ "cad steps: types one unknown": {
+  "joints_yaml": {
+   "levers.joints.yaml": "cc76a8ff92f64f04"
+  },
+  "replies": [
+   [
+    200,
+    {
+     "applied": [
+      "{JA}"
+     ],
+     "joints": {
+      "Plate_1__Lever_1": "<joint name=\"Plate_1__Lever_1\" type=\"prismatic\">\n    <origin xyz=\"0 0 0.006369616873\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_1\" />\n    <axis xyz=\"0 0 1\" />\n    <limit lower=\"-3.141592\" upper=\"3.141592\" effort=\"10\" velocity=\"3.14\" />\n    \n    \n    \n  </joint>",
+      "Plate_1__Lever_2": "<joint name=\"Plate_1__Lever_2\" type=\"revolute\">\n    <origin xyz=\"0.3 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_2\" />\n    <axis xyz=\"0 0 -1\" />\n    <limit lower=\"-3.141592\" upper=\"3.141592\" effort=\"10\" velocity=\"3.14\" />\n    \n    \n    \n  </joint>"
+     },
+     "missed": [
+      "nothing"
+     ],
+     "origins": {
+      "Plate_1__Lever_1": {
+       "axis": "0 0 1",
+       "rpy": "0 0 0",
+       "xyz": "0 0 0.006369616873"
+      },
+      "Plate_1__Lever_2": {
+       "axis": "0 0 -1",
+       "rpy": "0 0 0",
+       "xyz": "0.3 0 0.005"
+      }
+     }
+    }
+   ]
+  ],
+  "sidecar": {},
+  "undo": 1
+ },
+ "cad steps: types planar": {
+  "joints_yaml": {
+   "levers.joints.yaml": "cb0ce9c36e27c8c1"
+  },
+  "replies": [
+   [
+    200,
+    {
+     "applied": [
+      "{JA}"
+     ],
+     "joints": {
+      "Plate_1__Lever_1": "<joint name=\"Plate_1__Lever_1\" type=\"planar\">\n    <origin xyz=\"0 0 0.006369616873\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_1\" />\n    <axis xyz=\"0 0 1\" />\n    \n    \n  </joint>",
+      "Plate_1__Lever_2": "<joint name=\"Plate_1__Lever_2\" type=\"revolute\">\n    <origin xyz=\"0.3 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_2\" />\n    <axis xyz=\"0 0 -1\" />\n    <limit lower=\"-3.141592\" upper=\"3.141592\" effort=\"10\" velocity=\"3.14\" />\n    \n    \n    \n  </joint>"
+     },
+     "missed": [],
+     "origins": {
+      "Plate_1__Lever_1": {
+       "axis": "0 0 1",
+       "rpy": "0 0 0",
+       "xyz": "0 0 0.006369616873"
+      },
+      "Plate_1__Lever_2": {
+       "axis": "0 0 -1",
+       "rpy": "0 0 0",
+       "xyz": "0.3 0 0.005"
+      }
+     }
+    }
+   ]
+  ],
+  "sidecar": {},
+  "undo": 1
+ },
+ "cad steps: types prismatic": {
+  "joints_yaml": {
+   "levers.joints.yaml": "cc76a8ff92f64f04"
+  },
+  "replies": [
+   [
+    200,
+    {
+     "applied": [
+      "{JA}"
+     ],
+     "joints": {
+      "Plate_1__Lever_1": "<joint name=\"Plate_1__Lever_1\" type=\"prismatic\">\n    <origin xyz=\"0 0 0.006369616873\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_1\" />\n    <axis xyz=\"0 0 1\" />\n    <limit lower=\"-3.141592\" upper=\"3.141592\" effort=\"10\" velocity=\"3.14\" />\n    \n    \n    \n  </joint>",
+      "Plate_1__Lever_2": "<joint name=\"Plate_1__Lever_2\" type=\"revolute\">\n    <origin xyz=\"0.3 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_2\" />\n    <axis xyz=\"0 0 -1\" />\n    <limit lower=\"-3.141592\" upper=\"3.141592\" effort=\"10\" velocity=\"3.14\" />\n    \n    \n    \n  </joint>"
+     },
+     "missed": [],
+     "origins": {
+      "Plate_1__Lever_1": {
+       "axis": "0 0 1",
+       "rpy": "0 0 0",
+       "xyz": "0 0 0.006369616873"
+      },
+      "Plate_1__Lever_2": {
+       "axis": "0 0 -1",
+       "rpy": "0 0 0",
+       "xyz": "0.3 0 0.005"
+      }
+     }
+    }
+   ]
+  ],
+  "sidecar": {},
+  "undo": 1
+ },
+ "cad steps: types revolute": {
+  "joints_yaml": {
+   "levers.joints.yaml": "f490241206fd644e"
+  },
+  "replies": [
+   [
+    200,
+    {
+     "applied": [
+      "{JA}"
+     ],
+     "joints": {
+      "Plate_1__Lever_1": "<joint name=\"Plate_1__Lever_1\" type=\"revolute\">\n    <origin xyz=\"0 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_1\" />\n    <axis xyz=\"0 0 1\" />\n    <limit lower=\"-3.141592\" upper=\"3.141592\" effort=\"10\" velocity=\"3.14\" />\n    \n    \n    \n  </joint>",
+      "Plate_1__Lever_2": "<joint name=\"Plate_1__Lever_2\" type=\"revolute\">\n    <origin xyz=\"0.3 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_2\" />\n    <axis xyz=\"0 0 -1\" />\n    <limit lower=\"-3.141592\" upper=\"3.141592\" effort=\"10\" velocity=\"3.14\" />\n    \n    \n    \n  </joint>"
+     },
+     "missed": [],
+     "origins": {
+      "Plate_1__Lever_1": {
+       "axis": "0 0 1",
+       "rpy": "0 0 0",
+       "xyz": "0 0 0.005"
+      },
+      "Plate_1__Lever_2": {
+       "axis": "0 0 -1",
+       "rpy": "0 0 0",
+       "xyz": "0.3 0 0.005"
+      }
+     }
+    }
+   ]
+  ],
+  "sidecar": {},
+  "undo": 0
+ },
  "urdf add_port": {
   "bad_joint_name": {
    "joints_yaml": {},
@@ -3995,5 +5106,1060 @@
    "status": 200,
    "undo": 0
   }
+ },
+ "urdf steps: axis good": {
+  "joints_yaml": {},
+  "replies": [
+   [
+    200,
+    {
+     "applied": [
+      "{JA}"
+     ],
+     "missed": []
+    }
+   ]
+  ],
+  "sidecar": {
+   "levers.sw2robot.json": "d8cbe918a32f4e2e"
+  },
+  "undo": 1
+ },
+ "urdf steps: axis of a follower and its master": {
+  "joints_yaml": {},
+  "replies": [
+   [
+    200,
+    {
+     "applied": [
+      "{A}"
+     ],
+     "missed": []
+    }
+   ],
+   [
+    200,
+    {
+     "applied": [
+      "{B}"
+     ],
+     "missed": []
+    }
+   ],
+   [
+    200,
+    {
+     "applied": [
+      "{JA}",
+      "{JB}"
+     ],
+     "missed": []
+    }
+   ]
+  ],
+  "sidecar": {
+   "levers.sw2robot.json": "8aa8492da284036a"
+  },
+  "undo": 3
+ },
+ "urdf steps: axis of fixed": {
+  "joints_yaml": {},
+  "replies": [
+   [
+    200,
+    {
+     "applied": [
+      "{A}"
+     ],
+     "joints": {
+      "Plate_1__Lever_1": "<joint name=\"Plate_1__Lever_1\" type=\"fixed\">\n    <origin xyz=\"0 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_1\" />\n    \n    \n    \n  </joint>",
+      "Plate_1__Lever_2": "<joint name=\"Plate_1__Lever_2\" type=\"revolute\">\n    <origin xyz=\"0.3 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_2\" />\n    <axis xyz=\"0 0 -1\" />\n    <limit lower=\"-3.141592\" upper=\"3.141592\" effort=\"10\" velocity=\"3.14\" />\n    \n    \n    \n  </joint>"
+     },
+     "missed": [],
+     "origins": {
+      "Plate_1__Lever_1": {
+       "axis": null,
+       "rpy": "0 0 0",
+       "xyz": "0 0 0.005"
+      },
+      "Plate_1__Lever_2": {
+       "axis": "0 0 -1",
+       "rpy": "0 0 0",
+       "xyz": "0.3 0 0.005"
+      }
+     }
+    }
+   ],
+   [
+    200,
+    {
+     "applied": [],
+     "missed": [
+      "{JA}"
+     ]
+    }
+   ]
+  ],
+  "sidecar": {
+   "levers.sw2robot.json": "84b53240feb8f304"
+  },
+  "undo": 1
+ },
+ "urdf steps: axis of planar": {
+  "joints_yaml": {},
+  "replies": [
+   [
+    200,
+    {
+     "applied": [
+      "{A}"
+     ],
+     "joints": {
+      "Plate_1__Lever_1": "<joint name=\"Plate_1__Lever_1\" type=\"planar\">\n    <origin xyz=\"0 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_1\" />\n    <axis xyz=\"0 0 1\" />\n    \n    \n    \n  </joint>",
+      "Plate_1__Lever_2": "<joint name=\"Plate_1__Lever_2\" type=\"revolute\">\n    <origin xyz=\"0.3 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_2\" />\n    <axis xyz=\"0 0 -1\" />\n    <limit lower=\"-3.141592\" upper=\"3.141592\" effort=\"10\" velocity=\"3.14\" />\n    \n    \n    \n  </joint>"
+     },
+     "missed": [],
+     "origins": {
+      "Plate_1__Lever_1": {
+       "axis": "0 0 1",
+       "rpy": "0 0 0",
+       "xyz": "0 0 0.005"
+      },
+      "Plate_1__Lever_2": {
+       "axis": "0 0 -1",
+       "rpy": "0 0 0",
+       "xyz": "0.3 0 0.005"
+      }
+     }
+    }
+   ],
+   [
+    200,
+    {
+     "applied": [
+      "{JA}"
+     ],
+     "missed": []
+    }
+   ]
+  ],
+  "sidecar": {
+   "levers.sw2robot.json": "fe1456b425bc429f"
+  },
+  "undo": 2
+ },
+ "urdf steps: axis one unknown": {
+  "joints_yaml": {},
+  "replies": [
+   [
+    200,
+    {
+     "applied": [
+      "{JA}"
+     ],
+     "missed": [
+      "nothing"
+     ]
+    }
+   ]
+  ],
+  "sidecar": {
+   "levers.sw2robot.json": "d8cbe918a32f4e2e"
+  },
+  "undo": 1
+ },
+ "urdf steps: axis twice": {
+  "joints_yaml": {},
+  "replies": [
+   [
+    200,
+    {
+     "applied": [
+      "{JA}"
+     ],
+     "missed": []
+    }
+   ],
+   [
+    200,
+    {
+     "applied": [
+      "{JA}"
+     ],
+     "missed": []
+    }
+   ]
+  ],
+  "sidecar": {
+   "levers.sw2robot.json": "90f486d4616a63f5"
+  },
+  "undo": 2
+ },
+ "urdf steps: limits continuous and back": {
+  "joints_yaml": {},
+  "replies": [
+   [
+    200,
+    {
+     "applied": [
+      "{A}"
+     ],
+     "missed": []
+    }
+   ],
+   [
+    409,
+    {
+     "error": "'Plate_1__Lever_1' is continuous: a range needs a revolute or prismatic joint"
+    }
+   ]
+  ],
+  "sidecar": {
+   "levers.sw2robot.json": "bd5932ba779b6e8c"
+  },
+  "undo": 1
+ },
+ "urdf steps: limits good": {
+  "joints_yaml": {},
+  "replies": [
+   [
+    200,
+    {
+     "applied": [
+      "{A}"
+     ],
+     "missed": []
+    }
+   ]
+  ],
+  "sidecar": {
+   "levers.sw2robot.json": "cc4dcfff74485afc"
+  },
+  "undo": 1
+ },
+ "urdf steps: limits lower not sent": {
+  "joints_yaml": {},
+  "replies": [
+   [
+    200,
+    {
+     "applied": [
+      "{A}"
+     ],
+     "missed": []
+    }
+   ]
+  ],
+  "sidecar": {
+   "levers.sw2robot.json": "d701da356d69bb9f"
+  },
+  "undo": 1
+ },
+ "urdf steps: limits on fixed": {
+  "joints_yaml": {},
+  "replies": [
+   [
+    200,
+    {
+     "applied": [
+      "{A}"
+     ],
+     "joints": {
+      "Plate_1__Lever_1": "<joint name=\"Plate_1__Lever_1\" type=\"fixed\">\n    <origin xyz=\"0 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_1\" />\n    \n    \n    \n  </joint>",
+      "Plate_1__Lever_2": "<joint name=\"Plate_1__Lever_2\" type=\"revolute\">\n    <origin xyz=\"0.3 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_2\" />\n    <axis xyz=\"0 0 -1\" />\n    <limit lower=\"-3.141592\" upper=\"3.141592\" effort=\"10\" velocity=\"3.14\" />\n    \n    \n    \n  </joint>"
+     },
+     "missed": [],
+     "origins": {
+      "Plate_1__Lever_1": {
+       "axis": null,
+       "rpy": "0 0 0",
+       "xyz": "0 0 0.005"
+      },
+      "Plate_1__Lever_2": {
+       "axis": "0 0 -1",
+       "rpy": "0 0 0",
+       "xyz": "0.3 0 0.005"
+      }
+     }
+    }
+   ],
+   [
+    409,
+    {
+     "error": "'Plate_1__Lever_1' is fixed: a range needs a revolute or prismatic joint"
+    }
+   ]
+  ],
+  "sidecar": {
+   "levers.sw2robot.json": "84b53240feb8f304"
+  },
+  "undo": 1
+ },
+ "urdf steps: limits one unknown": {
+  "joints_yaml": {},
+  "replies": [
+   [
+    200,
+    {
+     "applied": [
+      "{A}"
+     ],
+     "missed": [
+      "nothing"
+     ]
+    }
+   ]
+  ],
+  "sidecar": {
+   "levers.sw2robot.json": "23774ba59dbf6124"
+  },
+  "undo": 1
+ },
+ "urdf steps: limits sweep on continuous": {
+  "joints_yaml": {},
+  "replies": [
+   [
+    200,
+    {
+     "applied": [
+      "{A}"
+     ],
+     "missed": []
+    }
+   ],
+   [
+    200,
+    {
+     "applied": [
+      "{A}"
+     ],
+     "missed": []
+    }
+   ]
+  ],
+  "sidecar": {
+   "levers.sw2robot.json": "742a20430449a110"
+  },
+  "undo": 2
+ },
+ "urdf steps: mimic cleared": {
+  "joints_yaml": {},
+  "replies": [
+   [
+    200,
+    {
+     "applied": [
+      "{B}"
+     ],
+     "missed": []
+    }
+   ],
+   [
+    200,
+    {
+     "applied": [
+      "{B}"
+     ],
+     "missed": []
+    }
+   ]
+  ],
+  "sidecar": {
+   "levers.sw2robot.json": "90f486d4616a63f5"
+  },
+  "undo": 2
+ },
+ "urdf steps: mimic good": {
+  "joints_yaml": {},
+  "replies": [
+   [
+    200,
+    {
+     "applied": [
+      "{B}"
+     ],
+     "missed": []
+    }
+   ]
+  ],
+  "sidecar": {
+   "levers.sw2robot.json": "b3cf1ff1031ceb45"
+  },
+  "undo": 1
+ },
+ "urdf steps: mimic multiplier not sent": {
+  "joints_yaml": {},
+  "replies": [
+   [
+    200,
+    {
+     "applied": [
+      "{B}"
+     ],
+     "missed": []
+    }
+   ]
+  ],
+  "sidecar": {
+   "levers.sw2robot.json": "d63ec24f2391a5c0"
+  },
+  "undo": 1
+ },
+ "urdf steps: mimic of a fixed master": {
+  "joints_yaml": {},
+  "replies": [
+   [
+    200,
+    {
+     "applied": [
+      "{A}"
+     ],
+     "joints": {
+      "Plate_1__Lever_1": "<joint name=\"Plate_1__Lever_1\" type=\"fixed\">\n    <origin xyz=\"0 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_1\" />\n    \n    \n    \n  </joint>",
+      "Plate_1__Lever_2": "<joint name=\"Plate_1__Lever_2\" type=\"revolute\">\n    <origin xyz=\"0.3 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_2\" />\n    <axis xyz=\"0 0 -1\" />\n    <limit lower=\"-3.141592\" upper=\"3.141592\" effort=\"10\" velocity=\"3.14\" />\n    \n    \n    \n  </joint>"
+     },
+     "missed": [],
+     "origins": {
+      "Plate_1__Lever_1": {
+       "axis": null,
+       "rpy": "0 0 0",
+       "xyz": "0 0 0.005"
+      },
+      "Plate_1__Lever_2": {
+       "axis": "0 0 -1",
+       "rpy": "0 0 0",
+       "xyz": "0.3 0 0.005"
+      }
+     }
+    }
+   ],
+   [
+    200,
+    {
+     "applied": [],
+     "missed": [
+      "{B}"
+     ]
+    }
+   ]
+  ],
+  "sidecar": {
+   "levers.sw2robot.json": "84b53240feb8f304"
+  },
+  "undo": 1
+ },
+ "urdf steps: mimic of a floating master": {
+  "joints_yaml": {},
+  "replies": [
+   [
+    200,
+    {
+     "applied": [
+      "{A}"
+     ],
+     "joints": {
+      "Plate_1__Lever_1": "<joint name=\"Plate_1__Lever_1\" type=\"floating\">\n    <origin xyz=\"0 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_1\" />\n    \n    \n    \n  </joint>",
+      "Plate_1__Lever_2": "<joint name=\"Plate_1__Lever_2\" type=\"revolute\">\n    <origin xyz=\"0.3 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_2\" />\n    <axis xyz=\"0 0 -1\" />\n    <limit lower=\"-3.141592\" upper=\"3.141592\" effort=\"10\" velocity=\"3.14\" />\n    \n    \n    \n  </joint>"
+     },
+     "missed": [],
+     "origins": {
+      "Plate_1__Lever_1": {
+       "axis": null,
+       "rpy": "0 0 0",
+       "xyz": "0 0 0.005"
+      },
+      "Plate_1__Lever_2": {
+       "axis": "0 0 -1",
+       "rpy": "0 0 0",
+       "xyz": "0.3 0 0.005"
+      }
+     }
+    }
+   ],
+   [
+    200,
+    {
+     "applied": [],
+     "missed": [
+      "{B}"
+     ]
+    }
+   ]
+  ],
+  "sidecar": {
+   "levers.sw2robot.json": "9910e6e355d96ba0"
+  },
+  "undo": 1
+ },
+ "urdf steps: mimic on a fixed follower": {
+  "joints_yaml": {},
+  "replies": [
+   [
+    200,
+    {
+     "applied": [
+      "{A}"
+     ],
+     "joints": {
+      "Plate_1__Lever_1": "<joint name=\"Plate_1__Lever_1\" type=\"fixed\">\n    <origin xyz=\"0 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_1\" />\n    \n    \n    \n  </joint>",
+      "Plate_1__Lever_2": "<joint name=\"Plate_1__Lever_2\" type=\"revolute\">\n    <origin xyz=\"0.3 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_2\" />\n    <axis xyz=\"0 0 -1\" />\n    <limit lower=\"-3.141592\" upper=\"3.141592\" effort=\"10\" velocity=\"3.14\" />\n    \n    \n    \n  </joint>"
+     },
+     "missed": [],
+     "origins": {
+      "Plate_1__Lever_1": {
+       "axis": null,
+       "rpy": "0 0 0",
+       "xyz": "0 0 0.005"
+      },
+      "Plate_1__Lever_2": {
+       "axis": "0 0 -1",
+       "rpy": "0 0 0",
+       "xyz": "0.3 0 0.005"
+      }
+     }
+    }
+   ],
+   [
+    200,
+    {
+     "applied": [],
+     "missed": [
+      "{A}"
+     ]
+    }
+   ]
+  ],
+  "sidecar": {
+   "levers.sw2robot.json": "84b53240feb8f304"
+  },
+  "undo": 1
+ },
+ "urdf steps: mimic one unknown": {
+  "joints_yaml": {},
+  "replies": [
+   [
+    200,
+    {
+     "applied": [
+      "{B}"
+     ],
+     "missed": [
+      "nothing"
+     ]
+    }
+   ]
+  ],
+  "sidecar": {
+   "levers.sw2robot.json": "d63ec24f2391a5c0"
+  },
+  "undo": 1
+ },
+ "urdf steps: mimic ring": {
+  "joints_yaml": {},
+  "replies": [
+   [
+    200,
+    {
+     "applied": [
+      "{B}"
+     ],
+     "missed": []
+    }
+   ],
+   [
+    409,
+    {
+     "error": "the mimic was not saved: joint 'Plate_1__Lever_2' already follows 'Plate_1__Lever_1' (mimic ring Plate_1__Lever_1 -> Plate_1__Lever_2 -> Plate_1__Lever_1); unlink the mimic of 'Plate_1__Lever_2' first",
+     "mimic_ring": {
+      "child": "{A}",
+      "master": "{JB}",
+      "ring": [
+       "{JA}",
+       "{JB}"
+      ]
+     }
+    }
+   ]
+  ],
+  "sidecar": {
+   "levers.sw2robot.json": "d63ec24f2391a5c0"
+  },
+  "undo": 1
+ },
+ "urdf steps: physics field not sent and cleared": {
+  "joints_yaml": {},
+  "replies": [
+   [
+    200,
+    {
+     "applied": [
+      "{A}"
+     ],
+     "missed": []
+    }
+   ],
+   [
+    200,
+    {
+     "applied": [
+      "{A}"
+     ],
+     "missed": []
+    }
+   ]
+  ],
+  "sidecar": {
+   "levers.sw2robot.json": "430c24f56b96751c"
+  },
+  "undo": 2
+ },
+ "urdf steps: physics good": {
+  "joints_yaml": {},
+  "replies": [
+   [
+    200,
+    {
+     "applied": [
+      "{A}"
+     ],
+     "missed": []
+    }
+   ]
+  ],
+  "sidecar": {
+   "levers.sw2robot.json": "f67e62c62aa5bb7f"
+  },
+  "undo": 1
+ },
+ "urdf steps: physics on fixed": {
+  "joints_yaml": {},
+  "replies": [
+   [
+    200,
+    {
+     "applied": [
+      "{A}"
+     ],
+     "joints": {
+      "Plate_1__Lever_1": "<joint name=\"Plate_1__Lever_1\" type=\"fixed\">\n    <origin xyz=\"0 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_1\" />\n    \n    \n    \n  </joint>",
+      "Plate_1__Lever_2": "<joint name=\"Plate_1__Lever_2\" type=\"revolute\">\n    <origin xyz=\"0.3 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_2\" />\n    <axis xyz=\"0 0 -1\" />\n    <limit lower=\"-3.141592\" upper=\"3.141592\" effort=\"10\" velocity=\"3.14\" />\n    \n    \n    \n  </joint>"
+     },
+     "missed": [],
+     "origins": {
+      "Plate_1__Lever_1": {
+       "axis": null,
+       "rpy": "0 0 0",
+       "xyz": "0 0 0.005"
+      },
+      "Plate_1__Lever_2": {
+       "axis": "0 0 -1",
+       "rpy": "0 0 0",
+       "xyz": "0.3 0 0.005"
+      }
+     }
+    }
+   ],
+   [
+    409,
+    {
+     "error": "'Plate_1__Lever_1' is fixed: physics needs a revolute or continuous or prismatic joint"
+    }
+   ]
+  ],
+  "sidecar": {
+   "levers.sw2robot.json": "84b53240feb8f304"
+  },
+  "undo": 1
+ },
+ "urdf steps: physics one unknown": {
+  "joints_yaml": {},
+  "replies": [
+   [
+    200,
+    {
+     "applied": [
+      "{A}"
+     ],
+     "missed": [
+      "nothing"
+     ]
+    }
+   ]
+  ],
+  "sidecar": {
+   "levers.sw2robot.json": "35405831b4e94754"
+  },
+  "undo": 1
+ },
+ "urdf steps: types back to revolute": {
+  "joints_yaml": {},
+  "replies": [
+   [
+    200,
+    {
+     "applied": [
+      "{A}"
+     ],
+     "joints": {
+      "Plate_1__Lever_1": "<joint name=\"Plate_1__Lever_1\" type=\"fixed\">\n    <origin xyz=\"0 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_1\" />\n    \n    \n    \n  </joint>",
+      "Plate_1__Lever_2": "<joint name=\"Plate_1__Lever_2\" type=\"revolute\">\n    <origin xyz=\"0.3 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_2\" />\n    <axis xyz=\"0 0 -1\" />\n    <limit lower=\"-3.141592\" upper=\"3.141592\" effort=\"10\" velocity=\"3.14\" />\n    \n    \n    \n  </joint>"
+     },
+     "missed": [],
+     "origins": {
+      "Plate_1__Lever_1": {
+       "axis": null,
+       "rpy": "0 0 0",
+       "xyz": "0 0 0.005"
+      },
+      "Plate_1__Lever_2": {
+       "axis": "0 0 -1",
+       "rpy": "0 0 0",
+       "xyz": "0.3 0 0.005"
+      }
+     }
+    }
+   ],
+   [
+    200,
+    {
+     "applied": [
+      "{A}"
+     ],
+     "joints": {
+      "Plate_1__Lever_1": "<joint name=\"Plate_1__Lever_1\" type=\"revolute\">\n    <origin xyz=\"0 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_1\" />\n    <axis xyz=\"0 0 1\" />\n    <limit lower=\"-3.141592\" upper=\"3.141592\" effort=\"10\" velocity=\"3.14\" />\n    \n    \n    \n  </joint>",
+      "Plate_1__Lever_2": "<joint name=\"Plate_1__Lever_2\" type=\"revolute\">\n    <origin xyz=\"0.3 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_2\" />\n    <axis xyz=\"0 0 -1\" />\n    <limit lower=\"-3.141592\" upper=\"3.141592\" effort=\"10\" velocity=\"3.14\" />\n    \n    \n    \n  </joint>"
+     },
+     "missed": [],
+     "origins": {
+      "Plate_1__Lever_1": {
+       "axis": "0 0 1",
+       "rpy": "0 0 0",
+       "xyz": "0 0 0.005"
+      },
+      "Plate_1__Lever_2": {
+       "axis": "0 0 -1",
+       "rpy": "0 0 0",
+       "xyz": "0.3 0 0.005"
+      }
+     }
+    }
+   ]
+  ],
+  "sidecar": {
+   "levers.sw2robot.json": "90f486d4616a63f5"
+  },
+  "undo": 2
+ },
+ "urdf steps: types continuous": {
+  "joints_yaml": {},
+  "replies": [
+   [
+    200,
+    {
+     "applied": [
+      "{A}"
+     ],
+     "joints": {
+      "Plate_1__Lever_1": "<joint name=\"Plate_1__Lever_1\" type=\"continuous\">\n    <origin xyz=\"0 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_1\" />\n    <axis xyz=\"0 0 1\" />\n    \n    \n    \n  </joint>",
+      "Plate_1__Lever_2": "<joint name=\"Plate_1__Lever_2\" type=\"revolute\">\n    <origin xyz=\"0.3 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_2\" />\n    <axis xyz=\"0 0 -1\" />\n    <limit lower=\"-3.141592\" upper=\"3.141592\" effort=\"10\" velocity=\"3.14\" />\n    \n    \n    \n  </joint>"
+     },
+     "missed": [],
+     "origins": {
+      "Plate_1__Lever_1": {
+       "axis": "0 0 1",
+       "rpy": "0 0 0",
+       "xyz": "0 0 0.005"
+      },
+      "Plate_1__Lever_2": {
+       "axis": "0 0 -1",
+       "rpy": "0 0 0",
+       "xyz": "0.3 0 0.005"
+      }
+     }
+    }
+   ]
+  ],
+  "sidecar": {
+   "levers.sw2robot.json": "bd5932ba779b6e8c"
+  },
+  "undo": 1
+ },
+ "urdf steps: types fixed": {
+  "joints_yaml": {},
+  "replies": [
+   [
+    200,
+    {
+     "applied": [
+      "{A}"
+     ],
+     "joints": {
+      "Plate_1__Lever_1": "<joint name=\"Plate_1__Lever_1\" type=\"fixed\">\n    <origin xyz=\"0 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_1\" />\n    \n    \n    \n  </joint>",
+      "Plate_1__Lever_2": "<joint name=\"Plate_1__Lever_2\" type=\"revolute\">\n    <origin xyz=\"0.3 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_2\" />\n    <axis xyz=\"0 0 -1\" />\n    <limit lower=\"-3.141592\" upper=\"3.141592\" effort=\"10\" velocity=\"3.14\" />\n    \n    \n    \n  </joint>"
+     },
+     "missed": [],
+     "origins": {
+      "Plate_1__Lever_1": {
+       "axis": null,
+       "rpy": "0 0 0",
+       "xyz": "0 0 0.005"
+      },
+      "Plate_1__Lever_2": {
+       "axis": "0 0 -1",
+       "rpy": "0 0 0",
+       "xyz": "0.3 0 0.005"
+      }
+     }
+    }
+   ]
+  ],
+  "sidecar": {
+   "levers.sw2robot.json": "84b53240feb8f304"
+  },
+  "undo": 1
+ },
+ "urdf steps: types floating": {
+  "joints_yaml": {},
+  "replies": [
+   [
+    200,
+    {
+     "applied": [
+      "{A}"
+     ],
+     "joints": {
+      "Plate_1__Lever_1": "<joint name=\"Plate_1__Lever_1\" type=\"floating\">\n    <origin xyz=\"0 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_1\" />\n    \n    \n    \n  </joint>",
+      "Plate_1__Lever_2": "<joint name=\"Plate_1__Lever_2\" type=\"revolute\">\n    <origin xyz=\"0.3 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_2\" />\n    <axis xyz=\"0 0 -1\" />\n    <limit lower=\"-3.141592\" upper=\"3.141592\" effort=\"10\" velocity=\"3.14\" />\n    \n    \n    \n  </joint>"
+     },
+     "missed": [],
+     "origins": {
+      "Plate_1__Lever_1": {
+       "axis": null,
+       "rpy": "0 0 0",
+       "xyz": "0 0 0.005"
+      },
+      "Plate_1__Lever_2": {
+       "axis": "0 0 -1",
+       "rpy": "0 0 0",
+       "xyz": "0.3 0 0.005"
+      }
+     }
+    }
+   ]
+  ],
+  "sidecar": {
+   "levers.sw2robot.json": "9910e6e355d96ba0"
+  },
+  "undo": 1
+ },
+ "urdf steps: types mass_only": {
+  "joints_yaml": {},
+  "replies": [
+   [
+    200,
+    {
+     "applied": [
+      "{A}"
+     ],
+     "joints": {
+      "Plate_1__Lever_1": "<joint name=\"Plate_1__Lever_1\" type=\"fixed\">\n    <origin xyz=\"0 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_1\" />\n    \n    \n    \n  </joint>",
+      "Plate_1__Lever_2": "<joint name=\"Plate_1__Lever_2\" type=\"revolute\">\n    <origin xyz=\"0.3 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_2\" />\n    <axis xyz=\"0 0 -1\" />\n    <limit lower=\"-3.141592\" upper=\"3.141592\" effort=\"10\" velocity=\"3.14\" />\n    \n    \n    \n  </joint>"
+     },
+     "missed": [],
+     "origins": {
+      "Plate_1__Lever_1": {
+       "axis": null,
+       "rpy": "0 0 0",
+       "xyz": "0 0 0.005"
+      },
+      "Plate_1__Lever_2": {
+       "axis": "0 0 -1",
+       "rpy": "0 0 0",
+       "xyz": "0.3 0 0.005"
+      }
+     }
+    }
+   ]
+  ],
+  "sidecar": {
+   "levers.sw2robot.json": "629112de84b538c7"
+  },
+  "undo": 1
+ },
+ "urdf steps: types not an editor type": {
+  "joints_yaml": {},
+  "replies": [
+   [
+    200,
+    {
+     "applied": [],
+     "joints": {
+      "Plate_1__Lever_1": "<joint name=\"Plate_1__Lever_1\" type=\"revolute\">\n    <origin xyz=\"0 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_1\" />\n    <axis xyz=\"0 0 1\" />\n    <limit lower=\"-3.141592\" upper=\"3.141592\" effort=\"10\" velocity=\"3.14\" />\n    \n    \n    \n  </joint>",
+      "Plate_1__Lever_2": "<joint name=\"Plate_1__Lever_2\" type=\"revolute\">\n    <origin xyz=\"0.3 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_2\" />\n    <axis xyz=\"0 0 -1\" />\n    <limit lower=\"-3.141592\" upper=\"3.141592\" effort=\"10\" velocity=\"3.14\" />\n    \n    \n    \n  </joint>"
+     },
+     "missed": [
+      {
+       "child": "{A}",
+       "name": "{JA}",
+       "type": "weld"
+      }
+     ],
+     "origins": {
+      "Plate_1__Lever_1": {
+       "axis": "0 0 1",
+       "rpy": "0 0 0",
+       "xyz": "0 0 0.005"
+      },
+      "Plate_1__Lever_2": {
+       "axis": "0 0 -1",
+       "rpy": "0 0 0",
+       "xyz": "0.3 0 0.005"
+      }
+     }
+    }
+   ]
+  ],
+  "sidecar": {},
+  "undo": 0
+ },
+ "urdf steps: types one unknown": {
+  "joints_yaml": {},
+  "replies": [
+   [
+    200,
+    {
+     "applied": [
+      "{A}"
+     ],
+     "joints": {
+      "Plate_1__Lever_1": "<joint name=\"Plate_1__Lever_1\" type=\"prismatic\">\n    <origin xyz=\"0 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_1\" />\n    <axis xyz=\"0 0 1\" />\n    <limit lower=\"-3.141592\" upper=\"3.141592\" effort=\"10\" velocity=\"3.14\" />\n    \n    \n    \n  </joint>",
+      "Plate_1__Lever_2": "<joint name=\"Plate_1__Lever_2\" type=\"revolute\">\n    <origin xyz=\"0.3 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_2\" />\n    <axis xyz=\"0 0 -1\" />\n    <limit lower=\"-3.141592\" upper=\"3.141592\" effort=\"10\" velocity=\"3.14\" />\n    \n    \n    \n  </joint>"
+     },
+     "missed": [
+      {
+       "child": "nothing",
+       "name": "nothing",
+       "type": "fixed"
+      }
+     ],
+     "origins": {
+      "Plate_1__Lever_1": {
+       "axis": "0 0 1",
+       "rpy": "0 0 0",
+       "xyz": "0 0 0.005"
+      },
+      "Plate_1__Lever_2": {
+       "axis": "0 0 -1",
+       "rpy": "0 0 0",
+       "xyz": "0.3 0 0.005"
+      }
+     }
+    }
+   ]
+  ],
+  "sidecar": {
+   "levers.sw2robot.json": "96af296d302814ab"
+  },
+  "undo": 1
+ },
+ "urdf steps: types planar": {
+  "joints_yaml": {},
+  "replies": [
+   [
+    200,
+    {
+     "applied": [
+      "{A}"
+     ],
+     "joints": {
+      "Plate_1__Lever_1": "<joint name=\"Plate_1__Lever_1\" type=\"planar\">\n    <origin xyz=\"0 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_1\" />\n    <axis xyz=\"0 0 1\" />\n    \n    \n    \n  </joint>",
+      "Plate_1__Lever_2": "<joint name=\"Plate_1__Lever_2\" type=\"revolute\">\n    <origin xyz=\"0.3 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_2\" />\n    <axis xyz=\"0 0 -1\" />\n    <limit lower=\"-3.141592\" upper=\"3.141592\" effort=\"10\" velocity=\"3.14\" />\n    \n    \n    \n  </joint>"
+     },
+     "missed": [],
+     "origins": {
+      "Plate_1__Lever_1": {
+       "axis": "0 0 1",
+       "rpy": "0 0 0",
+       "xyz": "0 0 0.005"
+      },
+      "Plate_1__Lever_2": {
+       "axis": "0 0 -1",
+       "rpy": "0 0 0",
+       "xyz": "0.3 0 0.005"
+      }
+     }
+    }
+   ]
+  ],
+  "sidecar": {
+   "levers.sw2robot.json": "a949aabb61f7823a"
+  },
+  "undo": 1
+ },
+ "urdf steps: types prismatic": {
+  "joints_yaml": {},
+  "replies": [
+   [
+    200,
+    {
+     "applied": [
+      "{A}"
+     ],
+     "joints": {
+      "Plate_1__Lever_1": "<joint name=\"Plate_1__Lever_1\" type=\"prismatic\">\n    <origin xyz=\"0 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_1\" />\n    <axis xyz=\"0 0 1\" />\n    <limit lower=\"-3.141592\" upper=\"3.141592\" effort=\"10\" velocity=\"3.14\" />\n    \n    \n    \n  </joint>",
+      "Plate_1__Lever_2": "<joint name=\"Plate_1__Lever_2\" type=\"revolute\">\n    <origin xyz=\"0.3 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_2\" />\n    <axis xyz=\"0 0 -1\" />\n    <limit lower=\"-3.141592\" upper=\"3.141592\" effort=\"10\" velocity=\"3.14\" />\n    \n    \n    \n  </joint>"
+     },
+     "missed": [],
+     "origins": {
+      "Plate_1__Lever_1": {
+       "axis": "0 0 1",
+       "rpy": "0 0 0",
+       "xyz": "0 0 0.005"
+      },
+      "Plate_1__Lever_2": {
+       "axis": "0 0 -1",
+       "rpy": "0 0 0",
+       "xyz": "0.3 0 0.005"
+      }
+     }
+    }
+   ]
+  ],
+  "sidecar": {
+   "levers.sw2robot.json": "96af296d302814ab"
+  },
+  "undo": 1
+ },
+ "urdf steps: types revolute": {
+  "joints_yaml": {},
+  "replies": [
+   [
+    200,
+    {
+     "applied": [
+      "{A}"
+     ],
+     "joints": {
+      "Plate_1__Lever_1": "<joint name=\"Plate_1__Lever_1\" type=\"revolute\">\n    <origin xyz=\"0 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_1\" />\n    <axis xyz=\"0 0 1\" />\n    <limit lower=\"-3.141592\" upper=\"3.141592\" effort=\"10\" velocity=\"3.14\" />\n    \n    \n    \n  </joint>",
+      "Plate_1__Lever_2": "<joint name=\"Plate_1__Lever_2\" type=\"revolute\">\n    <origin xyz=\"0.3 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_2\" />\n    <axis xyz=\"0 0 -1\" />\n    <limit lower=\"-3.141592\" upper=\"3.141592\" effort=\"10\" velocity=\"3.14\" />\n    \n    \n    \n  </joint>"
+     },
+     "missed": [],
+     "origins": {
+      "Plate_1__Lever_1": {
+       "axis": "0 0 1",
+       "rpy": "0 0 0",
+       "xyz": "0 0 0.005"
+      },
+      "Plate_1__Lever_2": {
+       "axis": "0 0 -1",
+       "rpy": "0 0 0",
+       "xyz": "0.3 0 0.005"
+      }
+     }
+    }
+   ]
+  ],
+  "sidecar": {},
+  "undo": 0
  }
 }
