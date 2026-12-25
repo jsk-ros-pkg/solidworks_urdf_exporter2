@@ -1381,7 +1381,8 @@ def _shared_instances(a, b):
     return n
 
 
-def _mirror_axis_fallback(comps, edge_info, inherit_type=False):
+def _mirror_axis_fallback(comps, edge_info, inherit_type=False,
+                          sources=None):
     """Give a mate-less child the joint of its mated twin.
 
     A SolidWorks mirror-feature copy or pattern copy carries no mates, so its
@@ -1395,12 +1396,20 @@ def _mirror_axis_fallback(comps, edge_info, inherit_type=False):
     ambiguous and is left untouched).  The nearest twin gives the sign.  With
     ``inherit_type`` the twin's joint TYPE is copied too
     (the auto tree has no mate to type the copy, so a mirrored revolute would
-    otherwise weld as a fixed link)."""
+    otherwise weld as a fixed link).
+
+    ``sources`` maps an edge ``(child, parent)`` to the axis its child
+    lends its twins; by default the edge's own ``axis``.  The configured
+    tree passes the axis its mates give, so that a twin's row type (a
+    floating row has no axis) does not decide whether the others get one."""
     by_name = {c.name: c for c in comps}
-    axis_by_child = {ch: info["axis"] for (ch, _pa), info in edge_info.items()
-                     if info.get("axis") is not None}
-    type_by_child = {ch: info.get("type") for (ch, _pa), info in
-                     edge_info.items() if info.get("axis") is not None}
+    if sources is None:
+        sources = {key: info["axis"] for key, info in edge_info.items()}
+    axis_by_child = {ch: sources[(ch, pa)] for (ch, pa) in edge_info
+                     if sources.get((ch, pa)) is not None}
+    type_by_child = {ch: edge_info[(ch, pa)].get("type")
+                     for (ch, pa) in edge_info
+                     if sources.get((ch, pa)) is not None}
     for (child, parent), info in edge_info.items():
         if info.get("axis") is not None or info.get("declared"):
             continue
