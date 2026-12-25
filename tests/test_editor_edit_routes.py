@@ -126,7 +126,8 @@ ELSEWHERE = {
 
 
 def _routes():
-    """The route methods that save through ``edit_package``."""
+    """The route methods that save through ``edit_package``, by themselves
+    or through the edit front (server/edit_front.py)."""
     out = set()
     for path in SERVER.glob("routes_*.py"):
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
@@ -135,7 +136,18 @@ def _routes():
                     and getattr(c.func, "id", None) == "edit_package"
                     for c in ast.walk(node)):
                 out.add(node.name)
+    out |= _front_routes()
     return out
+
+
+def _front_routes():
+    """The route methods of the edits on the edit front whose CAD function
+    saves (an entry whose CAD way is a refusal saves nothing)."""
+    from sw2robot.editor.server import routes_joints, routes_links
+
+    return {f"_post_{key}"
+            for table in (routes_joints.JOINT_EDITS, routes_links.LINK_EDITS)
+            for key, edit in table.items() if callable(edit.cad)}
 
 
 def test_every_route_has_a_case():
@@ -163,13 +175,14 @@ class _Captured(Exception):
 def test_a_text_that_lands_elsewhere_is_refused(route, built, tmp_path,
                                                 monkeypatch):
     from sw2robot.editor.server import (
+        edit_front,
         routes_collision,
-        routes_joints,
-        routes_links,
         routes_robot,
     )
 
-    mods = (routes_collision, routes_joints, routes_links, routes_robot)
+    # the modules that call edit_package: the edit front saves for the
+    # handlers moved onto it
+    mods = (edit_front, routes_collision, routes_robot)
     real = commit.edit_package
     pkg = tmp_path / built.name
     shutil.copytree(built, pkg)

@@ -321,7 +321,7 @@ def test_every_route_that_saves_joints_yaml_passes_the_step():
     """Each POST_CHANGES handler saves through edit_package (directly or
     through a method of its own), which runs commit.follow_edit, or is on
     NOT_EDITS with the reason."""
-    from sw2robot.editor.server import commit
+    from sw2robot.editor.server import commit, edit_front
 
     assert "follow_edit" in _calls_of(commit.edit_package)
     for handler in sorted(set(webserver.POST_CHANGES.values())):
@@ -333,6 +333,9 @@ def test_every_route_that_saves_joints_yaml_passes_the_step():
             other = getattr(webserver._Handler, name or "", None)
             if callable(other) and name.startswith("_"):
                 calls |= _calls_of(other)
+        if "run_edit" in calls:
+            # the edit front (server/edit_front.py) saves for the handler
+            calls |= _calls_of(edit_front._run)
         assert "edit_package" in calls, handler
 
 
