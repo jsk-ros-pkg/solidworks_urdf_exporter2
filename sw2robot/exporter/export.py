@@ -24,6 +24,7 @@ import functools
 import json
 import logging
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -681,6 +682,7 @@ def extract(assembly_path, out_dir=None, robot_name=None, visible=False,
         # the saved configurations no longer match the package root
         Path(pkg_dir, snapshots.INDEX).unlink(missing_ok=True)
 
+    old_titles = _old_copy_titles(pkg_dir)
     if sw is not None:
         with solidworks_job_lock(progress=_say), sw.api_batch():
             run(sw)
@@ -691,9 +693,54 @@ def extract(assembly_path, out_dir=None, robot_name=None, visible=False,
             with sw_ctx as sw_own, sw_own.api_batch():
                 run(sw_own)
 
+    _drop_old_copy_titles(pkg_dir, old_titles, _say)
     print(f"  graph: {os.path.join(pkg_dir, GRAPH_FILE)}")
     _report_parts_without_mesh(pkg_dir)
     return pkg_dir
+
+
+#: What an older ``SolidWorks.open_copy`` put into the names of the virtual
+#: parts at the top of the assembly: it opened the copy under the title
+#: ``<stem>_sw2urdf_<8 random characters>``, and SolidWorks names a virtual
+#: part after the document that holds it (``plate^<title>-1``).  Group 1 is
+#: the part that changed at every extraction.
+_OLD_COPY_TITLE = re.compile(
+    r"\^[^\"\\^]*?(_sw2urdf_[a-z0-9_]{8})(?=-\d|\.sld)", re.IGNORECASE)
+
+
+def _old_copy_titles(pkg_dir):
+    """The random parts ``pkg_dir``'s graph.json holds in names (see
+    :data:`_OLD_COPY_TITLE`); empty for a new package or a newer one."""
+    try:
+        text = Path(pkg_dir, GRAPH_FILE).read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return set()
+    except (OSError, UnicodeDecodeError) as e:
+        raise OSError(f"cannot read {os.path.join(pkg_dir, GRAPH_FILE)} "
+                      f"to carry its names over: {e!r}") from e
+    return set(_OLD_COPY_TITLE.findall(text))
+
+
+def _drop_old_copy_titles(pkg_dir, titles, say):
+    """Carry the settings of a package extracted by an older sw2robot over to
+    the names this extraction gave: drop each random part ``titles``
+    (:func:`_old_copy_titles` before the extraction) from the package's
+    ``*.yaml`` files, where the user's settings name links, joints and
+    components.  ``plate_robot_sw2urdf_ab12cd34_1`` becomes
+    ``plate_robot_1`` -- the name the copy, which now keeps its file's name,
+    gives.  The random part is unique to one extraction, so nothing else
+    matches it."""
+    if not titles:
+        return
+    for path in sorted(Path(pkg_dir).glob("*.yaml")):
+        data = path.read_bytes()
+        new = data
+        for title in sorted(titles):
+            new = new.replace(title.encode("ascii"), b"")
+        if new != data:
+            replace_bytes(str(path), new)
+            say(f"{path.name}: names of virtual parts renamed from the older "
+                f"random copy title ({', '.join(sorted(titles))} dropped)")
 
 
 def parts_without_mesh(graph):

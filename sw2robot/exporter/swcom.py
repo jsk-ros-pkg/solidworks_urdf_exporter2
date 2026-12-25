@@ -194,6 +194,74 @@ def sldworks_pids():
     return pids
 
 
+def process_alive(pid):
+    """Whether process ``pid`` is running.  Unknown counts as alive: a
+    caller that acts on "dead" (reaps a SolidWorks, closes a copy) must never
+    act on a process that may still be there.
+
+    Never ``os.kill(pid, 0)`` on Windows -- there it calls TerminateProcess."""
+    if sys.platform != "win32":
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return False
+        except OSError:
+            return True        # exists but not ours to signal (EPERM)
+        return True
+    import ctypes
+    from ctypes import wintypes
+    PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+    STILL_ACTIVE = 259
+    ERROR_ACCESS_DENIED = 5
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL,
+                                     wintypes.DWORD)
+    kernel32.GetExitCodeProcess.argtypes = (wintypes.HANDLE,
+                                            ctypes.POINTER(wintypes.DWORD))
+    kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
+    handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+    if not handle:
+        # access denied means the process exists; anything else
+        # (ERROR_INVALID_PARAMETER) means there is no such process
+        return ctypes.get_last_error() == ERROR_ACCESS_DENIED
+    try:
+        code = wintypes.DWORD()
+        if not kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
+            return True
+        return code.value == STILL_ACTIVE
+    finally:
+        kernel32.CloseHandle(handle)
+
+
+#: :meth:`SolidWorks.open_copy` puts its copies in ``sw2urdf_<pid>_<random>``
+#: directly in the temporary folder; ``<pid>`` is the process that made it.
+#: A copy keeps the name of its file (a virtual part is named after the
+#: document that holds it, so the copy's title ends up in stored names): the
+#: folder is what makes it unique, and what tells it is ours.
+COPY_PREFIX = "sw2urdf_"
+_COPY_FOLDER = re.compile(r"(?i)^sw2urdf_(?:(\d+)_)?[a-z0-9_]+$")
+
+
+def _copy_folder(owner_pid):
+    """A new folder for :meth:`SolidWorks.open_copy` to put copies in."""
+    return tempfile.mkdtemp(prefix=f"{COPY_PREFIX}{owner_pid}_")
+
+
+def copy_owner(path):
+    """Who made the copy at ``path`` (a path SolidWorks reports).
+
+    ``(True, pid)`` for a file in a folder :func:`_copy_folder` made,
+    ``(True, None)`` for one in a folder an older sw2robot made (no owner in
+    its name), ``(False, None)`` for every other file."""
+    folder = ntpath.dirname(str(path or ""))
+    match = _COPY_FOLDER.match(ntpath.basename(folder))
+    if match is None or (_win_path_key(ntpath.dirname(folder))
+                         != _win_path_key(tempfile.gettempdir())):
+        return False, None
+    return True, int(match.group(1)) if match.group(1) else None
+
+
 # One SolidWorks job at a time PER SOLIDWORKS PROCESS -- not per PC.
 # Without ``$SOLIDWORKS_PID`` (:data:`SW_PID_ENV`), ``Dispatch`` hands every
 # client the SAME SLDWORKS.exe (see the module docstring), so two concurrent
@@ -660,6 +728,23 @@ def _document_key(doc):
     return (str(path).lower(), safe_prop(config, "Name"))
 
 
+def _doc_key(doc):
+    """What tells the open document ``doc`` from the others in its session:
+    its path (:func:`_win_path_key`), or its title when it has none."""
+    path = safe_prop(doc, "GetPathName")
+    if path:
+        return _win_path_key(str(path))
+    return "title:" + str(safe_prop(doc, "GetTitle") or "").lower()
+
+
+def _same_title(doc, path):
+    """Whether the open document ``doc`` has the title a document of the file
+    ``path`` gets (SolidWorks shows it with or without the extension)."""
+    title = str(safe_prop(doc, "GetTitle") or "")
+    stem = os.path.splitext(ntpath.basename(str(path)))[0]
+    return bool(title) and os.path.splitext(title)[0].lower() == stem.lower()
+
+
 def per_document(doc, what, read):
     """``read(doc)``, read once per document and shown configuration inside
     :func:`extraction_scope`; read every time outside one."""
@@ -897,12 +982,18 @@ class NamesakeOpenError(RuntimeError):
         shown = "; ".join(f"{o} is open, the assembly uses {r}"
                           for o, r in self.conflicts[:3])
         more = len(self.conflicts) - 3
+        copies = sorted({ntpath.dirname(o) for o, _r in self.conflicts
+                         if copy_owner(o)[0]})
         super().__init__(
             "SolidWorks already has a same-named file from another folder "
             f"open ({shown}" + (f"; +{more} more" if more > 0 else "")
             + "). SolidWorks would use that file instead of the assembly's "
             "own. Close the document that holds it, or extract with "
-            "SolidWorks closed, then retry.")
+            "SolidWorks closed, then retry."
+            + (" The files in " + ", ".join(copies) + " are copies "
+               "sw2robot made for an extraction (another run's, or one "
+               "that stopped); unless another sw2robot run is still using "
+               "them, they may be closed without saving." if copies else ""))
 
 
 class SolidWorksTypelibError(SolidWorksUnavailable):
@@ -1074,10 +1165,9 @@ class SolidWorks:
                     "no running SolidWorks to attach to -- start SolidWorks "
                     "(and check its license) first.") from e
             self.visible = True
-            self._open_docs = []
             self._tempdirs = []
             self._sibling_dirs = {}      # src dir -> temp dir holding its siblings
-            self._reused_titles = set()  # docs borrowed from the user's session
+            self._reused_titles = set()  # titles of the docs borrowed now
             if not self._responds():     # attached app is the USER's: don't quit
                 raise SolidWorksUnavailable(
                     "the running SolidWorks is not responding (license "
@@ -1137,10 +1227,9 @@ class SolidWorks:
             except Exception:
                 pass
         self.visible = visible
-        self._open_docs = []
         self._tempdirs = []
         self._sibling_dirs = {}          # src dir -> temp dir holding its siblings
-        self._reused_titles = set()      # docs borrowed from the user's session
+        self._reused_titles = set()      # titles of the docs borrowed now
         # A SolidWorks that launched but can't acquire a license comes back as
         # a COM object that fails every real call.  Catch a wholly unresponsive
         # instance here -- with a clear license warning -- and tear it down, so
@@ -1183,7 +1272,6 @@ class SolidWorks:
         self._shared = False
         self._dedicated_pid = pid
         self.visible = bool(safe_prop(app, "Visible"))
-        self._open_docs = []
         self._tempdirs = []
         self._sibling_dirs = {}
         self._reused_titles = set()
@@ -1230,23 +1318,19 @@ class SolidWorks:
         import time as _time
         t0 = _time.time()
         doc = None
-        # If the SAME assembly is already open in the user's reused session, use
-        # THAT document: it is already fully resolved (the user can see it), so
-        # we extract exactly what SolidWorks shows instead of a fragile copy +
-        # reference re-resolution that can come up with 0 components for a
-        # .SLDASM whose parts live elsewhere.  Read-only: extraction never saves,
-        # and attach mode never closes the user's docs.
-        if getattr(self, "_attached", False):
-            existing = self._find_open_doc(path)
-            if existing is not None:
-                print("      reusing the already-open document from your "
-                      "SolidWorks session (references already resolved)")
-                self._reused_open_doc = True
-                title = safe_prop(existing, "GetTitle")
-                if title:
-                    self._reused_titles.add(str(title))
-                doc = existing
+        # A file this session already holds -- the user's open document in an
+        # attached session, or a sub-assembly that a copy we opened loaded --
+        # is used as it is: it is resolved already, and opening a second copy
+        # of the same name fails (swFileWithSameTitleAlreadyOpen, 65536).
+        existing = self._find_open_doc(path)
+        if existing is not None:
+            print("      reusing the document already open in SolidWorks "
+                  "(references already resolved)")
+            doc = existing
+            self._hold(doc, opened=False)
         t1 = t0
+        if doc is None:
+            self._close_leftover_copies()
         if doc is None and doc_type_for(path) == SW_DOC_ASSEMBLY:
             conflicts = self._namesake_conflicts(path)
             if conflicts:
@@ -1266,18 +1350,20 @@ class SolidWorks:
             tmpdir = self._sibling_dirs.get(src_dir)
             first_for_dir = tmpdir is None
             if first_for_dir:
-                tmpdir = tempfile.mkdtemp(prefix="sw2urdf_")
+                tmpdir = _copy_folder(os.getpid())
                 self._tempdirs.append(tmpdir)
                 self._sibling_dirs[src_dir] = tmpdir
-            # Open the copy under a UNIQUE title so it never clashes with the
-            # SAME assembly already open in the reused session -- OpenDoc6
-            # otherwise fails with swFileWithSameTitleAlreadyOpen (65536).
-            # Referenced parts are resolved by their own names (co-located
-            # below), so renaming the top assembly is safe.
-            stem, ext = os.path.splitext(os.path.basename(path))
-            tmp = os.path.join(tmpdir, f"{stem}_{os.path.basename(tmpdir)}{ext}")
+            # The copy keeps the file's own name: SolidWorks names a virtual
+            # part after the document that holds it (``plate^robot``), and
+            # that name is stored (graph.json, links, meshes, joints.yaml).
+            # The folder is what is unique (one per source folder, see
+            # :data:`COPY_PREFIX`); the file names in it are the source
+            # folder's, so a sibling co-located below IS this copy when a
+            # sub-assembly of the same folder is opened.
+            tmp = os.path.join(tmpdir, os.path.basename(path))
             if not os.path.exists(tmp):
                 shutil.copy2(path, tmp)
+            self._copied(tmp, path)
             # Co-locate the source folder's sibling CAD files in the SAME temp dir
             # so SolidWorks' "same folder as the assembly" rule resolves them by
             # name -- ONCE per folder (the folder's other sub-assemblies reuse
@@ -1301,6 +1387,7 @@ class SolidWorks:
                     if os.path.isfile(s) and not os.path.exists(d):
                         try:
                             shutil.copy2(s, d)
+                            self._copied(d, s)
                             n_sib += 1
                         except OSError:
                             pass
@@ -1325,11 +1412,15 @@ class SolidWorks:
                 raise_if_dead(e, "opening the assembly", path)
                 raise
             if doc is None:
-                # 65536 = swFileWithSameTitleAlreadyOpen: a doc with this title
-                # is already open in the reused session (we copy under a unique
-                # title, so rare -- but a referenced part sharing a title with
-                # the user's open work can still trip it)
+                # 65536 = swFileWithSameTitleAlreadyOpen: a document of this
+                # name from another folder is open (the copy keeps the
+                # file's name; one of this file is reused above)
                 if ecode == 65536:
+                    holders = [(str(safe_prop(d, "GetPathName")), path)
+                               for d in self._session_docs()
+                               if _same_title(d, path)]
+                    if holders:
+                        raise NamesakeOpenError(holders)
                     raise RuntimeError(
                         "SolidWorks refused to open the assembly because a "
                         "document with the same name is already open in your "
@@ -1339,7 +1430,7 @@ class SolidWorks:
                 raise RuntimeError(
                     f"OpenDoc6 failed for {tmp} "
                     f"(errors={ecode}, warnings={wcode})")
-            self._open_docs.append(doc)
+            self._hold(doc, opened=True)
         t2 = _time.time()
         t3 = t2
         if doc_type_for(path) == SW_DOC_ASSEMBLY:
@@ -1551,26 +1642,82 @@ class SolidWorks:
                   f"folders ({e!r})")
 
     def _find_open_doc(self, path):
-        """The already-open ModelDoc2 of the file at ``path``, or None.  Lets a
-        reused session extract from the user's resolved document instead of
-        opening a (possibly unresolvable) copy.
+        """The ModelDoc2 open in this session that is the file at ``path``,
+        or None: the file itself (the user's resolved document in an attached
+        session), or a copy this session made of it (a sub-assembly that the
+        copy of its parent loaded).  :meth:`open_copy` asks here, in every
+        session: SolidWorks holds one document per name, so a second copy of
+        a file it holds cannot be opened.
 
         Matched on the document's full path: two folders often hold an
         assembly of the same name (a Pack and Go, a variant, a backup), and a
         title match would extract the OTHER one.  The title is compared only
         when SolidWorks reports no path for a document."""
-        want_path = _win_path_key(path)
-        want = os.path.splitext(ntpath.basename(path))[0].lower()
+        want = self._source_of(path)
         for d in self._session_docs():
             doc_path = safe_prop(d, "GetPathName")
             if doc_path:
-                if _win_path_key(str(doc_path)) == want_path:
+                if self._source_of(str(doc_path)) == want:
                     return d
                 continue
-            title = safe_prop(d, "GetTitle") or ""
-            if os.path.splitext(str(title))[0].lower() == want:
+            if _same_title(d, path):
                 return d
         return None
+
+    def _copied(self, copy, source):
+        """Remember that the file ``copy`` is this session's copy of
+        ``source`` (see :meth:`_source_of`)."""
+        self.__dict__.setdefault("_copies", {})[_win_path_key(copy)] = \
+            _win_path_key(source)
+
+    def _source_of(self, path):
+        """The file that ``path``, a file this session holds, stands for
+        (normalised by :func:`_win_path_key`): the source of a copy this
+        session made, else ``path`` itself."""
+        key = _win_path_key(path)
+        return self.__dict__.get("_copies", {}).get(key, key)
+
+    def _hold(self, doc, opened):
+        """Count one more user of ``doc``, which :meth:`open_copy` hands out;
+        :meth:`close_doc` gives it back.  ``opened``: this session opened it,
+        and closes it when its last user is done.  Otherwise it is borrowed
+        (the user's document, or one a copy we opened holds): whoever opened
+        it closes it, so it is left open."""
+        uses = self.__dict__.setdefault("_uses", {})
+        key = _doc_key(doc)
+        use = uses.get(key)
+        if use is None:
+            use = uses[key] = {"doc": doc, "users": 0, "opened": opened}
+            if not opened:
+                self.__dict__.setdefault("_reused_titles", set()).add(
+                    str(safe_prop(doc, "GetTitle")))
+        use["users"] += 1
+
+    def _close_leftover_copies(self):
+        """Close the copies a sw2robot run that stopped left open in this
+        SolidWorks: they hold the names a new copy needs.
+
+        Only in a SolidWorks that outlives our runs (attached, or shared).  A
+        document is closed only when it is surely such a leftover: a file in a
+        folder :func:`_copy_folder` made whose owner process is gone, and with
+        no unsaved changes.  Another live run's copies (another process, or
+        the warm session the editor keeps in this one), copies of an older
+        sw2robot (no owner in the folder name) and the user's documents are
+        left; :class:`NamesakeOpenError` then names them."""
+        if not (getattr(self, "_attached", False)
+                or getattr(self, "_shared", False)):
+            return
+        for d in self._session_docs():
+            ours, pid = copy_owner(safe_prop(d, "GetPathName"))
+            if (not ours or pid is None or pid == os.getpid()
+                    or process_alive(pid)):
+                continue
+            if safe_call(as_iface(d, "IModelDoc2"), "GetSaveFlag") is not False:
+                continue            # unsaved changes, or cannot tell
+            print(f"      closing {safe_prop(d, 'GetPathName')}: a copy left "
+                  f"open by a sw2robot run (pid {pid}) that is no longer "
+                  f"running")
+            self._close(d)
 
     def _session_docs(self):
         """Every ModelDoc2 open in this SolidWorks session."""
@@ -1638,27 +1785,46 @@ class SolidWorks:
             if own is None:
                 continue                  # nothing on disk to compare with
             for o in sorted(open_paths):
-                if _win_path_key(o) != _win_path_key(own):
+                if self._source_of(o) != _win_path_key(own):
                     out.append((o, own))
         return out
 
     def close_doc(self, doc):
+        """Give back ``doc``, which :meth:`open_copy` handed out: closed when
+        this session opened it and no other caller still uses it; a borrowed
+        document (see :meth:`_hold`) is left open."""
+        uses = self.__dict__.get("_uses", {})
+        key = _doc_key(doc)
+        use = uses.get(key)
+        if use is not None:
+            use["users"] -= 1
+            if use["users"] > 0:
+                return
+            del uses[key]
+            if not use["opened"]:
+                # closing it would change the user's session, or pull a
+                # sub-assembly out from under the copy that holds it
+                title = str(safe_prop(doc, "GetTitle"))
+                self.__dict__.get("_reused_titles", set()).discard(title)
+                print(f"      leaving {title} open (opened by whoever holds "
+                      f"it, not by this extraction)")
+                return
+        self._close(doc)
+
+    def _close(self, doc):
+        """Close ``doc`` without saving."""
         title = safe_prop(doc, "GetTitle")
         if not title:
-            return
-        # A doc BORROWED from the user's attached session must stay open:
-        # closing it would modify their session AND throw away the resolved
-        # document that makes the next extraction instant (the whole point of
-        # keeping the assembly open while iterating).
-        if title in getattr(self, "_reused_titles", set()):
-            print(f"      leaving {title} open (borrowed from your "
-                  f"SolidWorks session)")
             return
         forget_document(doc)
         try:
             self.app.CloseDoc(title)
-        except Exception:
-            pass
+        except Exception as e:
+            # going on is right: this runs at the end of a use, also from
+            # shutdown while another error is on its way out, which must not
+            # be masked.  A copy left open only keeps its temp file; a later
+            # open reuses it, and a dead SolidWorks fails the next real call.
+            print(f"      WARN: could not close {title}: {e!r}")
 
     # -- lifecycle --------------------------------------------------------
     def shutdown(self):
@@ -1669,10 +1835,13 @@ class SolidWorks:
         copies we opened, never their documents, and do not exit."""
         self._end_api_batch()
         self._restore_search_folders()
+        uses = self.__dict__.pop("_uses", {})
+        self._reused_titles = set()
         if getattr(self, "_attached", False) or getattr(self, "_shared", False):
-            for doc in list(getattr(self, "_open_docs", [])):
-                self.close_doc(doc)
-            self._open_docs = []
+            # only what this session opened, whoever still uses it
+            for use in uses.values():
+                if use["opened"]:
+                    self._close(use["doc"])
         else:
             try:
                 # True == include unsaved; we opened read-only so nothing is
