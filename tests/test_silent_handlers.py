@@ -44,7 +44,6 @@ ALLOWED = {
     ("exporter/mesh.py", "_export_by_opening"): (2, "cleanup, and a bulk resolve that is often a no-op (raise_if_dead; the per-component resolve after it reports)"),
     ("exporter/mesh.py", "_refresh_mass_with_config"): (1, "cleanup after the work is done: a document or session left open harms nothing"),
     ("exporter/mesh.py", "active_config"): (1, 'None means "not known", and _show_config then switches anyway; raise_if_dead stops a dead SolidWorks'),
-    ("exporter/mirror.py", "apply_mirror_mass_inheritance"): (1, "closing a document it opened is cleanup"),
     ("exporter/modelparts/com_document.py", "capture_deep_worlds"): (1, "a hidden component is left out of the build; raise_if_dead stops a dead SolidWorks"),
     ("exporter/modelparts/com_document.py", "resolve_sw2urdf_pids"): (1, "counted and told once after the loop with the first failure; raise_if_dead stops a dead SolidWorks"),
     ("exporter/modelparts/com_parts.py", "_face_normal_world"): (1, "its caller warns that the hinge's angle faces could not be read; raise_if_dead stops a dead SolidWorks"),
