@@ -588,7 +588,7 @@ def _shell_thin_meshes_file(mjcf_path):
     Every body here carries the URDF's ``<inertial>``, so neither change
     touches a mass or an inertia, and a body whose geometry was all such
     pieces stays in the model with its mass.  Without MuJoCo installed nothing
-    is done (the output gate cannot check either).
+    is done; the export says so once (:func:`_produce_mjcf_package`).
 
     Returns
     -------
@@ -596,9 +596,9 @@ def _shell_thin_meshes_file(mjcf_path):
         Notes on what was changed: one line per mesh given shell inertia, one
         line saying how many meshes were left out.
     """
-    try:
-        import mujoco
-    except ImportError:
+    from .output_gate import mujoco_module
+    mujoco = mujoco_module()
+    if mujoco is None:
         return []
     tree = ET.parse(mjcf_path)
     root = tree.getroot()
@@ -689,7 +689,8 @@ def write_mjcf_package(pkg_dir, robot_name, dest_dir, *, pkg_name=None,
                        armature=0.0, self_collision=False, add_ground=True,
                        backemf_damping=True, foot_contacts=None,
                        foot_links=None, imu_sensors=None, home=None,
-                       progress=None, mass_only=None, urdf_text=None):
+                       progress=None, mass_only=None, urdf_text=None,
+                       warn=None):
     """Write a MuJoCo package under ``dest_dir`` and return its directory.
 
     Parameters
@@ -741,6 +742,9 @@ def write_mjcf_package(pkg_dir, robot_name, dest_dir, *, pkg_name=None,
         ``{joint name: angle}`` for the ``home`` keyframe; missing joints are 0.
         The base height in that keyframe is computed so nothing starts below the
         floor.
+    warn : callable or None
+        Called with the one line saying the package was not checked with
+        MuJoCo, when MuJoCo is not installed; printed by default.
 
     Returns
     -------
@@ -758,7 +762,8 @@ def write_mjcf_package(pkg_dir, robot_name, dest_dir, *, pkg_name=None,
         self_collision=self_collision, add_ground=add_ground,
         backemf_damping=backemf_damping, foot_contacts=foot_contacts,
         foot_links=foot_links, imu_sensors=imu_sensors, home=home,
-        progress=progress, mass_only=mass_only, urdf_text=urdf_text)
+        progress=progress, mass_only=mass_only, urdf_text=urdf_text,
+        warn=warn)
     return out_root
 
 
@@ -796,9 +801,16 @@ def _produce_mjcf_package(pkg_dir, robot_name, out_root, *, pkg,
                           add_ground=True, backemf_damping=True,
                           foot_contacts=None, foot_links=None,
                           imu_sensors=None, home=None, progress=None,
-                          mass_only=None, urdf_text=None):
-    """Fill ``out_root`` with the MuJoCo package; return the extras report."""
+                          mass_only=None, urdf_text=None, warn=None):
+    """Fill ``out_root`` with the MuJoCo package; return the extras report.
+
+    ``warn`` gets the line :func:`~.output_gate.mujoco_unchecked_line` once
+    when MuJoCo is not installed (default: printed): the MuJoCo steps are
+    then skipped, and this is the one place that says so.
+    """
     from skrobot.urdf import urdf_to_mjcf
+
+    from .output_gate import mujoco_module, mujoco_unchecked_line
 
     if foot_contacts is None:
         foot_contacts = floating_base
@@ -875,8 +887,10 @@ def _produce_mjcf_package(pkg_dir, robot_name, out_root, *, pkg,
     _set_model_name(mjcf_path, robot_name)
     for line in _balance_inertias_file(mjcf_path, urdf_root):
         print(f"      NOTE: {line}")
-    for line in _shell_thin_meshes_file(mjcf_path):
-        print(f"      NOTE: {line}")
+    has_mujoco = mujoco_module() is not None
+    if has_mujoco:
+        for line in _shell_thin_meshes_file(mjcf_path):
+            print(f"      NOTE: {line}")
 
     # 3. the parts that need to know what the links MEAN: which are feet, and
     #    where the IMU goes.
@@ -886,8 +900,15 @@ def _produce_mjcf_package(pkg_dir, robot_name, out_root, *, pkg,
         foot_links=foot_links, imu_sensors=imu_sensors)
     # nothing leaves as a MuJoCo package that MuJoCo refuses to load
     from .output_gate import require_loadable_mjcf
-    require_loadable_mjcf(
-        mjcf_path, what=f"{pkg}/mjcf/{os.path.basename(mjcf_path)}")
+    what = f"{pkg}/mjcf/{os.path.basename(mjcf_path)}"
+    if has_mujoco:
+        require_loadable_mjcf(mjcf_path, what=what)
+    else:
+        line = mujoco_unchecked_line(what)
+        if warn is None:
+            print(f"      {line}")
+        else:
+            warn(line)
 
     with open_lf(os.path.join(out_root, "README.md")) as f:
         f.write(_README.format(pkg=pkg, robot=robot_name, stem=stem,

@@ -6,6 +6,7 @@ import threading
 from .jobs import (
     _prog_finish,
     _prog_gen,
+    _prog_log,
     _prog_stage,
     _prog_update,
 )
@@ -181,7 +182,8 @@ def _export_mjcf_zip(pkg_dir, robot_name, pkg_name=None, mjcf_name=None,
     to completion in one call rather than reporting per mesh, so progress here is
     per stage, not per file.  ``urdf_text`` / ``mass_only`` /
     ``loop_closures`` package a URDF rendered in memory (a build variant)
-    instead of the on-disk one and its sidecars.
+    instead of the on-disk one and its sidecars.  When MuJoCo is not installed
+    the line saying the package was not checked goes to the export's log.
     """
     import io as _io
     import zipfile
@@ -201,7 +203,8 @@ def _export_mjcf_zip(pkg_dir, robot_name, pkg_name=None, mjcf_name=None,
         colors=colors, collision=collision, coacd_quality=coacd_quality,
         floating_base=floating_base, armature=armature,
         actuator_kp=actuator_kp, progress=_stage, urdf_text=urdf_text,
-        mass_only=mass_only, loop_closures=loop_closures)
+        mass_only=mass_only, loop_closures=loop_closures,
+        warn=_prog_log)
 
     buf = _io.BytesIO()
     n = len(files)

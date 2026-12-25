@@ -451,3 +451,63 @@ def test_a_body_of_only_flat_pieces_keeps_its_body_and_mass(tmp_path):
     assert not (tmp_path / "assets" / "plate.stl").exists()
     model = mujoco.MjModel.from_xml_path(str(mjcf))
     assert model.nbody == 2 and model.body_mass[1] == 1.0
+
+
+def _package_bytes(out):
+    files = {}
+    for dirpath, _dirs, names in os.walk(out):
+        for name in names:
+            path = os.path.join(dirpath, name)
+            with open(path, "rb") as f:
+                files[os.path.relpath(path, out)] = f.read()
+    return files
+
+
+def test_an_export_without_mujoco_says_once_it_was_not_checked(
+        tmp_path, monkeypatch, capsys):
+    import sys
+
+    from sw2robot.exporter.output_gate import MUJOCO_INSTALL
+
+    monkeypatch.setitem(sys.modules, "mujoco", None)    # import fails
+    out, _mjcf, _root = _export(tmp_path / "without")
+    printed = capsys.readouterr().out
+    lines = [ln for ln in printed.splitlines() if "not checked with MuJoCo" in ln]
+    assert len(lines) == 1, printed
+    assert MUJOCO_INSTALL in lines[0] and "thin meshes" in lines[0]
+    assert "rb_mjcf/mjcf/rb.xml" in lines[0]
+
+    monkeypatch.delitem(sys.modules, "mujoco")
+    pytest.importorskip("mujoco")
+    out_with, _m, _r = _export(tmp_path / "with")
+    assert "not checked with MuJoCo" not in capsys.readouterr().out
+    # skipping the check changes no file of the package
+    assert _package_bytes(out) == _package_bytes(out_with)
+
+
+def test_the_editor_export_without_mujoco_logs_the_line_once(
+        tmp_path, monkeypatch):
+    import sys
+
+    from sw2robot.editor.server import export as server_export
+    from sw2robot.editor.server import jobs
+
+    pkg_dir = _make_legged_pkg(tmp_path / "src", robot="rb")
+    monkeypatch.setitem(sys.modules, "mujoco", None)
+    jobs._prog_start("export", ["build MJCF"])
+    try:
+        server_export._export_mjcf_zip(pkg_dir, "rb")
+        log = jobs._prog_snapshot()["log"]
+    finally:
+        jobs._prog_finish()
+    assert sum("not checked with MuJoCo" in ln for ln in log) == 1, log
+
+    monkeypatch.delitem(sys.modules, "mujoco")
+    pytest.importorskip("mujoco")
+    jobs._prog_start("export", ["build MJCF"])
+    try:
+        server_export._export_mjcf_zip(pkg_dir, "rb")
+        log = jobs._prog_snapshot()["log"]
+    finally:
+        jobs._prog_finish()
+    assert not any("not checked with MuJoCo" in ln for ln in log)
