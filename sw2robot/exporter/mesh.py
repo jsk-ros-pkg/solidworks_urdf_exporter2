@@ -618,37 +618,109 @@ def _save_3dxml(model_doc, out_path):
     return True
 
 
-def _cache_is_fresh(cand, source_path):
-    """Whether a cached per-part mesh may be reused instead of re-exported.
+def _mtime_or_none(path):
+    """``os.path.getmtime(path)``, or None when the file cannot be read."""
+    try:
+        return os.path.getmtime(path)
+    except OSError:
+        return None
 
+
+class CadSources:
+    """The files the shape of each component comes from, for one extraction.
+
+    A part's shape comes from the file it is saved in
+    (:func:`~.swcom.saved_in`).  A sub-assembly's comes from its ``.SLDASM``
+    AND every part and assembly below it, at any depth: saving a part inside
+    it leaves the ``.SLDASM`` as it was.  The tree is the one the extraction
+    already read (``subgraphs`` of :func:`~.model.extract_subgraphs`, keyed
+    by file, or by file and configuration), so no COM call is made here; the
+    dict is read when asked, so keys added later (other configurations) count.
+    Each file's mtime is read once per instance, i.e. once per extraction.
+    """
+
+    def __init__(self, subgraphs=None):
+        self._subgraphs = subgraphs if subgraphs is not None else {}
+        self._children = None
+        self._indexed = -1
+        self._mtimes = {}
+
+    def _children_of(self, path):
+        if self._indexed != len(self._subgraphs):
+            self._children = {}
+            for key, value in self._subgraphs.items():
+                file, _config = split_subgraph_key(key)
+                kids = self._children.setdefault(_texture_key(file), [])
+                kids += [c.part_path for c in value[0] if c.part_path]
+            self._indexed = len(self._subgraphs)
+        return self._children.get(_texture_key(path), ())
+
+    def below(self, path):
+        """The component identities below ``path`` at any depth (not
+        ``path`` itself); empty for a part."""
+        seen, out, work = {_texture_key(path)}, [], [path]
+        while work:
+            for child in self._children_of(work.pop()):
+                key = _texture_key(child)
+                if key not in seen:
+                    seen.add(key)
+                    out.append(child)
+                    work.append(child)
+        return out
+
+    def mtime(self, file):
+        key = _texture_key(file)
+        if key not in self._mtimes:
+            self._mtimes[key] = _mtime_or_none(file)
+        return self._mtimes[key]
+
+
+def _cache_is_fresh(cand, source_path, sources=None):
+    """Whether a cached mesh may be reused instead of made again.
+
+    This is THE rule for reusing a file made from CAD; every reuse asks it.
     Reuse only when the cache is real geometry (``>= _MIN_MESH_BYTES``) AND at
-    least as new as its source part file.  The reuse-by-name shortcut speeds up
-    re-runs, but keyed on the part name alone it also survives a CAD EDIT: the
-    edited part re-exports to the same ``<name>.3dxml`` the old (stale) file
-    already occupies, so without this mtime gate the change is silently masked
-    until the user wipes ``%TEMP%\\sw2robot\\output``.  Comparing mtimes lets an
-    edit since the last extract force a fresh export.
+    least as new as every file its shape comes from.  The reuse-by-name
+    shortcut speeds up re-runs, but keyed on the name alone it also survives a
+    CAD EDIT: the edited part re-exports to the same ``<name>.3dxml`` the old
+    (stale) file already occupies, so without this mtime gate the change is
+    silently masked until the user wipes ``%TEMP%\\sw2robot\\output``.
 
-    The source is the file the part is saved in (:func:`~.swcom.saved_in`):
-    for a component kept inside its parent assembly, that parent.
+    The files are the one ``source_path`` is saved in
+    (:func:`~.swcom.saved_in`: for a component kept inside its parent
+    assembly, that parent) and, with ``sources`` (a :class:`CadSources`),
+    the files of everything below it -- for a sub-assembly, its parts and
+    assemblies at any depth.  Without ``sources`` only the first is known.
 
-    If the source mtime can't be read (part moved/renamed away), fall back to
-    reusing the cache -- we could not re-export it anyway.  Not so for a
+    If the own file's mtime can't be read (part moved/renamed away), fall back
+    to reusing the cache -- we could not re-export it anyway.  Not so for a
     component kept inside its parent: when the parent's file cannot be found
-    its age is unknown, and the cache is not fresh."""
+    its age is unknown, and the cache is not fresh.  A file BELOW that cannot
+    be found is left out: SolidWorks cannot load it either, so a new export
+    would not hold its newer shape, and a machine missing one library folder
+    would otherwise export every sub-assembly again on every run."""
     try:
         if not (os.path.exists(cand)
                 and os.path.getsize(cand) >= _MIN_MESH_BYTES):
             return False
+        made = os.path.getmtime(cand)
     except OSError:
         return False
+    mtime = sources.mtime if sources is not None else _mtime_or_none
     source = saved_in(source_path)
     if source is None:
         return False
-    try:
-        return os.path.getmtime(cand) >= os.path.getmtime(source)
-    except OSError:
+    own = mtime(source)
+    if own is None:
         return not is_embedded(source_path)
+    if made < own:
+        return False
+    for child in (sources.below(source_path) if sources is not None else ()):
+        file = saved_in(child)
+        when = mtime(file) if file is not None else None
+        if when is not None and made < when:
+            return False
+    return True
 
 
 # meshes/<MANIFEST>: which (part file, configuration) produced each cached
@@ -802,7 +874,8 @@ def _refresh_mass_with_config(app, comp):
             pass
 
 
-def export_meshes(app, doc, comps, meshes_dir, progress=None, by_path=None):
+def export_meshes(app, doc, comps, meshes_dir, progress=None, by_path=None,
+                  sources=None):
     """Fill ``component.mesh_file`` for every component; return mesh count.
 
     ``progress(done, total, name)`` -- if given -- is called as each unique part
@@ -810,7 +883,8 @@ def export_meshes(app, doc, comps, meshes_dir, progress=None, by_path=None):
     the number of distinct part files (instances share geometry, so it is < the
     component count).  ``by_path`` (part_path -> relative mesh file) may be
     shared with :func:`export_subgraph_meshes` so a part used both at the top
-    level and inside a sub-assembly is exported once."""
+    level and inside a sub-assembly is exported once.  ``sources`` (a
+    :class:`CadSources`) says which files a cached mesh must be as new as."""
     os.makedirs(meshes_dir, exist_ok=True)
 
     # map component Name2 -> live typed IComponent2 (for GetModelDoc2)
@@ -855,7 +929,7 @@ def export_meshes(app, doc, comps, meshes_dir, progress=None, by_path=None):
         # a cached file cannot say WHICH configuration it holds -- the
         # manifest can, so reuse only a mesh recorded as THIS config's
         for cand in (out, mesh_out_path(meshes_dir, comp.link_name, ".glb")):
-            if _cache_is_fresh(cand, path) \
+            if _cache_is_fresh(cand, path, sources) \
                     and _cache_holds_config(meshes_dir, cand, cfg) \
                     and _cache_textures_unchanged(meshes_dir, cand):
                 rel = posixpath.join("meshes", os.path.basename(cand))
@@ -951,7 +1025,7 @@ def export_part_mesh(md, comp, meshes_dir):
 
 
 def export_subgraph_meshes(app, subgraphs, meshes_dir, by_path=None,
-                           used=None, settled=()):
+                           used=None, settled=(), sources=None):
     """Meshes for every sub-assembly-internal component, so a build-time
     expansion has per-child visuals.  ``subgraphs`` is
     ``{key: (comps, adjacency, ground)}``, a key being the file's path, or
@@ -963,10 +1037,13 @@ def export_subgraph_meshes(app, subgraphs, meshes_dir, by_path=None,
 
     For a call per configuration, ``used`` carries the mesh name prefixes
     taken so far, and ``settled`` holds the :func:`_mkey` of the files whose
-    record is not to be read again."""
+    record is not to be read again.  ``sources``: as for
+    :func:`export_meshes`; made from ``subgraphs`` when not given."""
     os.makedirs(meshes_dir, exist_ok=True)
     if by_path is None:
         by_path = {}
+    if sources is None:
+        sources = CadSources(subgraphs)
     # per-instance configs: see export_meshes -- same rule for sub-children
     cfgs_of = {}
     for _pth, (scs, _a, _g) in (subgraphs or {}).items():
@@ -1023,7 +1100,7 @@ def export_subgraph_meshes(app, subgraphs, meshes_dir, by_path=None,
                 # Collision suffixes can shift when the set of sub-assemblies changes.
                 if _texture_key(record["source"]) != _texture_key(p):
                     continue
-                if _cache_is_fresh(cand, p) \
+                if _cache_is_fresh(cand, p, sources) \
                         and _cache_holds_config(meshes_dir, cand, cfg) \
                         and _cache_textures_unchanged(meshes_dir, cand):
                     out, ok, reused = cand, True, True
