@@ -230,6 +230,31 @@ def require_valid_files(files: list[tuple[str, bytes]]) -> None:
                           archive_resolver(arc, members))
 
 
+# what installs MuJoCo: the ``sim`` extra of pyproject.toml
+MUJOCO_INSTALL = "pip install 'sw2robot[sim]'"
+
+
+def mujoco_module():
+    """The ``mujoco`` module, or None when it is not installed.
+
+    The one place that decides whether the MuJoCo steps of an export (the
+    load check here, the thin-mesh correction of
+    :mod:`sw2robot.exporter.mjcf_export`) can run.
+    """
+    try:
+        import mujoco
+    except ImportError:
+        return None
+    return mujoco
+
+
+def mujoco_unchecked_line(what: str) -> str:
+    """The line an export says, once, when MuJoCo is not installed."""
+    return (f"WARN: {what} was not checked with MuJoCo and its thin meshes "
+            f"were not adjusted: MuJoCo is not installed ({MUJOCO_INSTALL}); "
+            "MuJoCo may refuse to load it")
+
+
 def mjcf_problems(mjcf_path: str) -> list[str] | None:
     """Why MuJoCo refuses to load the MJCF at ``mjcf_path``.
 
@@ -244,9 +269,8 @@ def mjcf_problems(mjcf_path: str) -> list[str] | None:
         MuJoCo's error, or empty when the model loads; None when MuJoCo is
         not installed (nothing was checked).
     """
-    try:
-        import mujoco
-    except ImportError:
+    mujoco = mujoco_module()
+    if mujoco is None:
         return None
     try:
         mujoco.MjModel.from_xml_path(mjcf_path)
@@ -268,14 +292,12 @@ def require_loadable_mjcf(mjcf_path: str, what: str | None = None) -> bool:
     Returns
     -------
     bool
-        False when MuJoCo is not installed: the model was not checked, and
-        a line on the console says so.
+        False when MuJoCo is not installed: the model was not checked.  The
+        caller says so (:func:`mujoco_unchecked_line`), once per export.
     """
     what = what or mjcf_path
     problems = mjcf_problems(mjcf_path)
     if problems is None:
-        print(f"      WARN: {what} was not checked: MuJoCo is not "
-              "installed (the `sim` extra)")
         return False
     if problems:
         raise OutputInvalid(what, problems, kind="MJCF")
