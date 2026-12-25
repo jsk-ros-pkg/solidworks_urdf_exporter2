@@ -96,11 +96,15 @@ def from_appearance(appearance):
     """
     if not appearance:
         return None
-    text = str(appearance)
-    base = re.split(r"[/\\]", text)[-1].lower()
-    if base in ("color.p2m", "color"):
+    if is_color_appearance(appearance):
         return None
-    return _guess(text)
+    return _guess(str(appearance))
+
+
+def is_color_appearance(appearance):
+    """True for ``color.p2m``: a picked colour, which names no finish."""
+    base = re.split(r"[/\\]", str(appearance))[-1].lower()
+    return base in ("color.p2m", "color")
 
 
 def from_material(material):
