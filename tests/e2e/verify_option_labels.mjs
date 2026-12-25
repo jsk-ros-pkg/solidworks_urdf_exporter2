@@ -129,9 +129,6 @@ check('tree row type menu keeps the full label in its title',
       JSON.stringify(rowTitles.slice(0, 3)));
 
 // ---- room: tree rows and the bulk area, every language, both text sizes ----
-// jefy has more links than the tree lists ungrouped by default; the rows
-// measured here are the expanded tree's
-await page.select('#treemode', 'expanded');
 await page.waitForFunction(() => document.getElementById('jcheckonly').offsetParent,
   { timeout: 10000 }).catch(() => {});
 const room = () => page.evaluate(() => {

@@ -15,8 +15,7 @@ import { jointLinkOf } from './joint-rows.js';
 import { packageState, treeState } from './state.js';
 import { buildJointRows } from './tree.js';
 
-// models with more links than this open with their groups folded and the
-// tree in subassembly mode
+// models with more links than this open with their groups folded
 export const MANY_LINKS = 50;
 
 const PREFIX = 'sw2robot.tree.';
@@ -29,7 +28,8 @@ function packageId() {
   return info ? `${info.name ?? ''}|${info.urdf ?? ''}` : null;
 }
 
-function readPrefs() {
+// load the open package's remembered state, once
+export function readPrefs() {
   const id = packageId();
   if (id === prefsFor) { return; }
   prefsFor = id;
@@ -38,13 +38,17 @@ function readPrefs() {
   try {
     const raw = JSON.parse(localStorage.getItem(PREFIX + id) || 'null');
     if (raw && typeof raw === 'object') {
-      prefs.mode = raw.mode === 'cad' ? 'subassembly' : raw.mode;
-      if (!['expanded', 'subassembly'].includes(prefs.mode)) { prefs.mode = null; }
+      prefs.mode = ['expanded', 'subassembly'].includes(raw.mode) ? raw.mode : null;
       prefs.open = raw.open && typeof raw.open === 'object' ? raw.open : {};
       prefs.hideFrames = !!raw.hideFrames;
-      if (raw.mode === 'cad') { savePrefs(); }
     }
   } catch { /* storage blocked or bad JSON: start fresh */ }
+  restoreTreeViewMode();
+}
+
+// back to the mode the user chose for this package (the preview card shows its
+// own tree while it is open)
+export function restoreTreeViewMode() {
   treeState.treeViewMode = prefs.mode ?? 'expanded';
 }
 
@@ -60,16 +64,6 @@ function savePrefs() {
 export function hasCadGroups() {
   return Object.values(packageState.compMeta || {})
     .some(m => Array.isArray(m?.cad_path) && m.cad_path.length > 1);
-}
-
-// called by buildJointRows before it picks a mode: load this package's
-// remembered state, and on first sight of a large model start grouped
-export function prepareTreePrefs(robot) {
-  readPrefs();
-  if (!prefs.mode && hasCadGroups()
-      && Object.keys(robot?.links ?? {}).length > MANY_LINKS) {
-    treeState.treeViewMode = 'subassembly';
-  }
 }
 
 export function setTreeViewMode(mode) {
@@ -214,7 +208,18 @@ function allKeys() {
   return out;
 }
 
-function rebuild() { if (viewer.robot) { buildJointRows(viewer.robot); } }
+function rebuild() {
+  if (viewer.robot) { buildJointRows(viewer.robot, { keepPicks: true }); }
+}
+
+// the depth the groups are unfolded to: Infinity when all are open, null when
+// single groups were folded or unfolded by hand
+function shownDepth(levels) {
+  const nLinks = Object.keys(viewer.robot.links).length;
+  const keys = allKeys();
+  return [Infinity, ...levels, 0].find(
+    n => keys.every(({ key, depth }) => isOpen(key, nLinks) === depth < n)) ?? null;
+}
 
 // open the groups above `depth` levels and fold the rest (Infinity: all)
 export function foldToDepth(depth) {
@@ -229,38 +234,34 @@ const toolsEl = document.getElementById('cadtools');
 const depthEl = document.getElementById('treedepth');
 const framesBtn = document.getElementById('treehideframes');
 
-export function syncCadTools(active) {
-  if (!toolsEl) { return; }
+// `usable`: the grouped list is on screen, so folding it shows
+export function syncCadTools(active, usable = false) {
   toolsEl.style.display = active ? 'flex' : 'none';
-  if (!active) { return; }
-  if (depthEl) {
-    let max = 1;
-    for (const { depth } of allKeys()) { max = Math.max(max, depth + 1); }
-    const want = ['', ...Array.from({ length: Math.min(max, 6) }, (_, i) => String(i + 1))];
-    depthEl.innerHTML = '';
-    for (const v of want) {
-      const o = document.createElement('option');
-      o.value = v;
-      o.textContent = v ? t('tree.depthN', { n: v }) : t('tree.depthAll');
-      depthEl.appendChild(o);
-    }
-    depthEl.value = '';
+  for (const el of toolsEl.children) { el.disabled = !usable; }
+  if (!active || !usable) { return; }
+  const deepest = Math.max(0, ...allKeys().map(({ depth }) => depth + 1));
+  const levels = Array.from({ length: Math.min(deepest, 6) }, (_, i) => i + 1);
+  const depth = shownDepth(levels);
+  const option = (value, label) => new Option(label, value, false, value === depth);
+  depthEl.replaceChildren(option(Infinity, t('tree.depthAll')),
+                          ...[0, ...levels].map(n => option(n, t('tree.depthN', { n }))));
+  if (depth === null) {
+    const custom = new Option(t('tree.depthN', { n: '–' }), '', false, true);
+    custom.hidden = true;
+    depthEl.append(custom);
   }
-  if (framesBtn) {
-    framesBtn.classList.toggle('active', hideFrames());
-    framesBtn.style.opacity = hideFrames() ? '1' : '.6';
-  }
+  framesBtn.style.display =
+    [...lastLayout.groups.values()].some(g => g.frames.length) ? '' : 'none';
+  framesBtn.classList.toggle('active', hideFrames());
+  framesBtn.style.opacity = hideFrames() ? '1' : '.6';
 }
 
-document.getElementById('treecollapseall')?.addEventListener('click',
+document.getElementById('treecollapseall').addEventListener('click',
   () => foldToDepth(0));
-document.getElementById('treeexpandall')?.addEventListener('click',
+document.getElementById('treeexpandall').addEventListener('click',
   () => foldToDepth(Infinity));
-depthEl?.addEventListener('change', () => {
-  const v = depthEl.value;
-  foldToDepth(v ? Number(v) : Infinity);
-});
-framesBtn?.addEventListener('click', () => {
+depthEl.addEventListener('change', () => foldToDepth(Number(depthEl.value)));
+framesBtn.addEventListener('click', () => {
   readPrefs();
   prefs.hideFrames = !prefs.hideFrames;
   savePrefs();

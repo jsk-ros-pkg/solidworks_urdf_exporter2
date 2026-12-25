@@ -19,15 +19,8 @@ try {
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
   const url = base + '/?lang=en';
-  const legacy = () => page.evaluate(async () => {
-    const info = await (await fetch('/api/info')).json();
-    const key = 'sw2robot.tree.' + info.name + '|' + info.urdf;
-    localStorage.setItem(key, JSON.stringify({mode: 'cad', open: {'leg_left_krs-1': true}}));
-  });
   if (!yaml) {
     // Fingertip has no sub-assemblies.
-    await page.goto(url, {waitUntil: 'domcontentloaded'});
-    await legacy();
     await waitForEditor(page, url, () =>
       document.querySelector('#log')?.textContent.includes('camera fitted')
       && document.querySelector('#joints .jtypesel'));
@@ -36,42 +29,85 @@ try {
     assert.deepEqual(errors, []);
     console.log('PASS ungrouped fallback');
   } else {
-    const load = () => waitForEditor(page, url, () =>
-      !window.sw2robot?.dump().coverPresent && document.querySelector('#joints .cadgroup'));
-    await load();
+    const load = async () => {
+      await waitForEditor(page, url, () => !window.sw2robot?.dump().coverPresent
+        && document.querySelector('#treemode option[value="subassembly"]:enabled')
+        && document.querySelector('#joints .joint'));
+    };
     const mode = () => page.$eval('#treemode', el => el.value);
+    const depth = () => page.$eval('#treedepth', el => el.selectedOptions[0].textContent);
+    const picks = () => page.$eval('#pickcount', el => el.textContent);
     const count = () => page.$$eval('#joints > .joint', rows => rows.filter(r => r.offsetParent).length);
-    if (screenshot) await page.screenshot({path: screenshot});
+    const group = key => `#joints .cadgroup[data-group-key="${key}"]`;
+    // click() scrolls: rows move under a pointer that stays where it was
+    const click = async selector => { await page.hover(selector); await page.click(selector); };
+    await load();
     assert.deepEqual(await page.$$eval('#treemode option', opts => opts.map(o => o.value)),
       ['expanded', 'subassembly']);
-    assert.equal(await mode(), 'subassembly');
-    await page.select('#treemode', 'expanded');
+    assert.equal(await mode(), 'expanded');
     assert.equal(await page.$('#joints .cadgroup'), null);
+    assert.equal(await page.$eval('#cadtools', el => el.offsetParent), null);
+
     await page.select('#treemode', 'subassembly');
-    await page.click('#treecollapseall');
-    const caret = '#joints .cadgroup .caret';
     assert.equal(await page.$$eval('#joints .cadgroup', rows => rows.length), 5);
+    if (screenshot) await page.screenshot({path: screenshot});
+    const caret = group('leg_left_krs-1') + ' .caret';
     const folded = await count();
-    await page.hover(caret);
-    await page.click(caret);
+    await click(caret);
     const opened = await count();
-    await page.click(caret);
-    const counts = [folded, opened, await count()];
-    console.log('jefy rows', counts);
-    assert.deepEqual(counts, [18, 26, 18]);
+    await click(caret);
+    assert.deepEqual([folded, opened, await count()], [18, 26, 18]);
+
+    // the depth menu says what is shown, and "–" once a group is folded by hand
+    await click('#treeexpandall');
+    assert.equal(await depth(), 'depth: all');
+    await page.select('#treedepth', '1');
+    assert.equal(await depth(), 'depth: 1');
+    await click(caret);
+    assert.equal(await depth(), 'depth: –');
+    await click('#treecollapseall');
+    assert.equal(await depth(), 'depth: 0');
+
+    // folding a group away keeps its ticks, and Set reaches the hidden rows
+    const link = await page.evaluate(() => document.querySelector('#joints .joint[data-group=""]').dataset.link);
+    await click(`#joints .joint[data-link="${link}"] .pick`);
+    await click(caret);
+    const inside = await page.$eval('#joints .joint[data-group="leg_left_krs-1"]', el => el.dataset.link);
+    await click(`#joints .joint[data-link="${inside}"] .pick`);
+    assert.equal(await picks(), '(2)');
+    await click(caret);
+    assert.equal(await page.$(`#joints .joint[data-link="${inside}"]`), null);
+    assert.equal(await picks(), '(2)');
+    // the request itself, not its rebuild: joints.yaml must stay as it was
+    const sent = await page.evaluate(async () => {
+      const real = window.fetch, bodies = [];
+      window.fetch = (input, init) => (init?.method === 'POST'
+        ? (bodies.push(init.body), Promise.resolve(new Response('{"error": "not sent"}', {status: 400})))
+        : real(input, init));
+      document.getElementById('bulktype').value = 'revolute';
+      document.getElementById('bulkset').click();
+      await new Promise(done => setTimeout(done, 300));
+      window.fetch = real;
+      return bodies.join();
+    });
+    assert.ok(sent.includes(link) && sent.includes(inside), sent);
+    await load();                       // the refused edit reloads the robot by itself
+    await page.waitForSelector(caret);
+    await click(caret);
+
+    // a search unfolds by itself, so the fold controls rest
     await page.type('#jfilter', 'small_diameter_hornB');
     await page.waitForSelector('#joints .joint[data-group*="/"]', {visible: true});
-    await legacy();
+    assert.ok(await page.$$eval('#cadtools > *', els => els.every(el => el.disabled)));
+
+    // the mode and the open group are remembered
     await load();
+    await page.waitForSelector('#joints .cadgroup');
     assert.equal(await mode(), 'subassembly');
-    assert.ok(await page.$('.cadgroup[data-group-key="leg_left_krs-1"][data-open="1"]'));
-    assert.equal(await page.evaluate(async () => {
-      const info = await (await fetch('/api/info')).json();
-      return JSON.parse(localStorage.getItem('sw2robot.tree.' + info.name + '|' + info.urdf)).mode;
-    }), 'subassembly');
+    assert.ok(await page.$(group('leg_left_krs-1') + '[data-open="1"]'));
     assert.deepEqual(await readFile(yaml), before);
     assert.deepEqual(errors, []);
-    console.log('PASS legacy preference, nested filter and unchanged YAML', before.length);
+    console.log('PASS groups, depth, kept ticks, search, remembered mode and unchanged YAML', before.length);
   }
 } finally {
   await browser.close();

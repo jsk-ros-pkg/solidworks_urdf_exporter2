@@ -1,3 +1,4 @@
+import { restoreTreeViewMode } from './cad-tree.js';
 import { viewer } from './dom.js';
 import { loadRobot } from './load.js';
 import { refreshHistory } from './root-frame.js';
@@ -416,6 +417,7 @@ export async function openSubassemblyPreview(ov, preparedPayload = null) {
       if (card.isConnected) { return; }
       observer.disconnect();
       if (viewer.robot && !owned.querySelector('[data-subasm-view="preview"]')?.isConnected) {
+        restoreTreeViewMode();
         buildJointRows(viewer.robot);
       }
     });

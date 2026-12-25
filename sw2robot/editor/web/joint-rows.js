@@ -6,6 +6,41 @@ import { packageState, selectionState } from './state.js';
 // ---- joint rows: slider (movable) + type select + bulk checkbox ---------
 export function fmt(v) { return (Math.abs(v) < 1e-10 ? 0 : v).toFixed(2); }
 export const rows = new Map();        // joint name -> row record
+// Ticked joints whose rows a fold has taken out of the list.  They stay ticked:
+// Set and Delete act on them too, and #pickcount counts them.
+const foldedPicks = new Set();
+
+// every ticked joint: { joint, parent, child, type }, `type` as its row shows it
+export function pickedJoints() {
+  const names = [...foldedPicks,
+                 ...[...rows.values()].filter(r => r.pick.checked).map(r => r.joint.name)];
+  return names.map(name => viewer.robot?.joints[name]).filter(Boolean).map(joint => {
+    const child = jointLinkOf(joint, 'child');
+    return { joint, parent: jointLinkOf(joint, 'parent'), child,
+             type: packageState.massOnlyLinks.has(child) ? 'mass_only' : joint.jointType };
+  });
+}
+
+// tick the named joints in the list just built, and no others
+export function restorePicks(names) {
+  foldedPicks.clear();
+  for (const name of names) {
+    const row = rows.get(name);
+    if (row) { row.pick.checked = true; } else { foldedPicks.add(name); }
+  }
+  updatePickCount();
+}
+
+export function pickAllRows(on) {
+  if (!on) { foldedPicks.clear(); }
+  rows.forEach(r => { r.pick.checked = on; });
+  updatePickCount();
+}
+
+export function updatePickCount() {
+  const n = pickedJoints().length;
+  document.getElementById('pickcount').textContent = n ? `(${n})` : '';
+}
 export { isMultiDof } from './joint-types.js';
 
 export function multiDofFields(joint) {
@@ -150,11 +185,11 @@ export function attachInlineRename(el, kind, getOld) {
   if (!el.title) {
     el.title = t('rename.inlineTitle');
   }
-  let editing = false, commit = true, oldVal = '';
+  let editing = false, commit = true, oldVal = '', shown = '';
   el.addEventListener('dblclick', ev => {
     ev.preventDefault(); ev.stopPropagation();
     if (editing) { return; }
-    editing = true; commit = true; oldVal = getOld();
+    editing = true; commit = true; oldVal = getOld(); shown = el.textContent;
     el.contentEditable = 'true'; el.spellcheck = false; el.textContent = oldVal;
     el.focus();
     const sel = window.getSelection(), rng = document.createRange();
@@ -171,7 +206,7 @@ export function attachInlineRename(el, kind, getOld) {
     editing = false;
     el.contentEditable = 'false';
     const v = el.textContent.trim();
-    el.textContent = oldVal;          // revert; a successful (re)name reloads
+    el.textContent = shown;           // revert; a successful (re)name reloads
     // empty -> reset to default; same value -> no-op
     if (commit && v !== oldVal) { doRename(kind, oldVal, v); }
   });

@@ -171,6 +171,9 @@
   .cadgroup[data-group-key$="#frames"] .gname { color: #7fb0a0; font-weight: normal; }
   #cadtools button, #cadtools select { font-size: var(--text-tiny); padding: 1px 6px; }
   #cadtools button.active { background: #26384f; color: #b9d6ff; }
+  #cadtools :disabled { opacity: .4; }
+  #pickcount { color: #cfe3ff; }
+  #pickcount:empty { display: none; }
   .mkroot { font-size: var(--text-tiny); padding: 0 5px; opacity: .35; flex-shrink: 0; }
   .joint:hover .mkroot { opacity: 1; }
   .eye { font-size: var(--text-tiny); padding: 0 3px; opacity: .35; flex-shrink: 0;
@@ -219,6 +222,8 @@
   .joint .row1 { display: flex; align-items: center; gap: 6px; }
   .joint .jname { flex: 1; overflow: hidden; text-overflow: ellipsis;
                   white-space: nowrap; font-size: var(--text-label); }
+  .jname:has(> .nstart) { display: flex; }
+  .jname .nstart { overflow: hidden; text-overflow: ellipsis; }
   /* the root row's "= <component>" note sits next to the name and can take
      the whole row (flex: 1 gives the name no width of its own); keep the
      start of the name visible */

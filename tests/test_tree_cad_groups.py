@@ -98,7 +98,8 @@ _ROWS_JS = r"""
     depth: e.dataset.depth != null ? Number(e.dataset.depth) : null,
     in: e.dataset.group ?? null,
     open: e.dataset.open === '1',
-    link: e.querySelector('.jname')?.textContent ?? null,
+    link: e.dataset.link ?? null,
+    label: e.querySelector('.jname')?.textContent ?? null,
   }))
 """
 
@@ -171,13 +172,13 @@ async def _drive(base, browser):
                 " return Object.fromEntries(Object.entries(r.links)"
                 ".map(([k, v]) => [k, v.cad_path ?? null])); })()")
 
-            # jefy builds to more than 50 links: the tree opens in the CAD
-            # assembly mode with every group folded
+            # the tree opens as it always did; the user picks the grouped mode
             out["initial_mode"] = await cdp.eval(
                 "document.getElementById('treemode').value")
             out["initial"] = await cdp.eval(_ROWS_JS)
 
             out["mode_ok"] = await _set_mode(cdp, "subassembly")
+            out["first_grouped"] = await cdp.eval(_ROWS_JS)
             await _click(cdp, "#treeexpandall")
             await asyncio.sleep(0.3)
             out["expanded"] = await cdp.eval(_ROWS_JS)
@@ -212,7 +213,7 @@ async def _drive(base, browser):
                 out["reveal"] = await cdp.eval(
                     "(() => { const name = " + json.dumps(deep[0]) + ";"
                     " const row = [...document.querySelectorAll('#joints .joint')]"
-                    ".find(e => e.querySelector('.jname')?.textContent === name);"
+                    ".find(e => e.dataset.link === name);"
                     " if (!row || row.offsetParent === null) return { shown: false };"
                     " const box = document.getElementById('joints');"
                     " let sc = box; while (sc && sc.scrollHeight <= sc.clientHeight)"
@@ -304,10 +305,25 @@ def test_components_carry_the_cad_path(tree):
     assert any(v[:2] == ["body_servo_krs-1", "KRS3300-1"] for v in nested.values())
 
 
-def test_large_model_opens_grouped_and_folded(tree):
+def test_the_tree_opens_expanded(tree):
+    assert tree["initial_mode"] == "expanded"
+    assert not any(r["group"] for r in tree["initial"])
+
+
+def test_rows_of_a_group_can_be_told_apart(tree):
+    labels = {}
+    for r in tree["expanded"]:
+        if r["in"]:
+            labels.setdefault(r["in"], []).append(r["label"])
+    assert labels
+    for key, names in labels.items():
+        assert len(set(names)) == len(names), (key, names)
+    assert "small_diameter_hornB_1" in labels["body_servo_krs-1/KRS3300-1"]
+
+
+def test_a_large_model_starts_with_its_groups_folded(tree):
     assert len(tree["cad_paths"]) > 50
-    assert tree["initial_mode"] == "subassembly"
-    groups = [r for r in tree["initial"] if r["group"]]
+    groups = [r for r in tree["first_grouped"] if r["group"]]
     assert groups and all(not r["open"] and r["depth"] == 0 for r in groups), groups
 
 

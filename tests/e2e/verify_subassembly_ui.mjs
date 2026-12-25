@@ -287,7 +287,10 @@ try {
 
 // ---- unresolved issues: a one-line pointer that opens the card -----------
 await page.click('#renamelist .card button:last-child');   // close the card
-await page.waitForSelector('#joints .cadgroup');
+await page.waitForFunction(() => !document.querySelector('#joints .subasmrow')
+  && document.querySelector('#joints .joint'));
+check('closing the card brings the expanded tree back',
+      await page.$eval('#treemode', e => e.value) === 'expanded');
 await page.setRequestInterception(true);
 page.on('request', req => {
   if (!req.url().includes('/api/collapse_preview')) { req.continue(); return; }
