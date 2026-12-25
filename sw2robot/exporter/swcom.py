@@ -1826,6 +1826,49 @@ class SolidWorks:
             # open reuses it, and a dead SolidWorks fails the next real call.
             print(f"      WARN: could not close {title}: {e!r}")
 
+    # -- the copies of one extraction ---------------------------------------
+    def _discard_copies(self):
+        """End the copies :meth:`open_copy` made: they belong to ONE extraction.
+
+        A warm session outlives its jobs (the editor keeps one), while the
+        CAD files may be saved anew between two of them; a copy kept from an
+        earlier job would be read as if it were the file on disk.  So every
+        document of a copy is closed (a document borrowed from the user's
+        session is not: see :meth:`_hold`), and the temp
+        folders are removed and forgotten.  :meth:`api_batch` calls this
+        when a job starts and when it ends, also a failed one."""
+        if self.app is not None:
+            # whoever still uses them: the job is over
+            for use in list(self.__dict__.get("_uses", {}).values()):
+                if use["opened"]:
+                    self._close(use["doc"])
+            # what a copy pulled in by itself (a sub-assembly, a part) is
+            # listed by the session, not in _uses
+            dirs = [_win_path_key(d) + "\\"
+                    for d in getattr(self, "_tempdirs", [])]
+            if dirs:
+                for doc in self._session_docs():
+                    path = _win_path_key(str(safe_prop(doc, "GetPathName") or ""))
+                    if path and path.startswith(tuple(dirs)):
+                        self._close(doc)
+        self._uses = {}
+        self._reused_titles = set()
+        self._remove_copies()
+
+    def _remove_copies(self):
+        """Remove the temp folders of the copies and forget them, so the next
+        :meth:`open_copy` copies the files as they are on disk then.  A folder
+        SolidWorks still locks a file in is kept on the list to be removed
+        later, but it is never handed out again."""
+        from .._cached_file import remove_folder
+        # one try: a folder SolidWorks still locks is tried again after the
+        # next job instead of holding this one up
+        left = [d for d in getattr(self, "_tempdirs", [])
+                if not remove_folder(d, attempts=1)]
+        self._tempdirs = left
+        self._sibling_dirs = {}
+        self._copies = {}
+
     # -- lifecycle --------------------------------------------------------
     def shutdown(self):
         """Close all docs WITHOUT saving and terminate OUR instance only.
@@ -1854,11 +1897,7 @@ class SolidWorks:
             except Exception:
                 pass
         self.app = None
-        # a part a copy pulled in may stay loaded in a session we do not own,
-        # keeping its file locked -- whatever cannot be removed is left
-        for d in getattr(self, "_tempdirs", []):
-            shutil.rmtree(d, ignore_errors=True)
-        self._tempdirs = []
+        self._remove_copies()
 
     def _begin_api_batch(self):
         """Tell SolidWorks an API command is running, for the whole extraction.
@@ -1909,12 +1948,14 @@ class SolidWorks:
         editor keeps one for its whole lifetime), and the next job -- possibly
         another process handed the same SolidWorks by Dispatch -- must see the
         user's settings as its "original", not this job's additions."""
+        self._discard_copies()
         self._begin_api_batch()
         try:
             yield self
         finally:
             self._end_api_batch()
             self._restore_search_folders()
+            self._discard_copies()
 
     def __enter__(self):
         return self
