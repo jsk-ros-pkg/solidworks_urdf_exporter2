@@ -46,6 +46,7 @@ logger = logging.getLogger(__name__)
 # ``rev`` actually changed (see _um_live_urdf).
 # undo/redo in URDF mode snapshot the overlay (edits + link_edits) as JSON, since
 # there is no joints.yaml to snapshot (the CAD path's history mechanism).
+# ``base`` (set once needed) is _um_meaning of the base URDF with no overlay.
 _um = {"state": None, "rev": 0, "live_rev": -1, "undo": [], "redo": []}
 
 
@@ -55,6 +56,7 @@ def _um_close():
     a background collision / auto-limit worker may still be reading it, and the
     file is hidden + gitignored and overwritten on the package's next use."""
     _um.update(state=None, rev=0, live_rev=-1, undo=[], redo=[])
+    _um.pop("base", None)
 
 
 # joints.yaml `sw2urdf_config:` values, and the two YAML spellings that arrive
@@ -124,21 +126,19 @@ def _um_load(pkg_dir, urdf_rel):
     _um["state"] = state
     _um["rev"], _um["live_rev"] = 0, -1
     _um["undo"], _um["redo"] = [], []
+    _um.pop("base", None)
     return state
 
 
 def _um_overlay_json(state):
     """A compact snapshot of just the editable overlay (for undo/redo).
 
-    An entry with nothing set in it (every field at its default) is left
-    out and keys are sorted.  Whether an edit changed anything is not told
-    from this snapshot but from :func:`_um_meaning`."""
-    def entries(edits):
-        return {k: v.model_dump(exclude_defaults=True)
-                for k, v in edits.items() if not v.is_empty()}
-    return json.dumps({"edits": entries(state.edits),
-                       "link_edits": entries(state.link_edits)},
-                      sort_keys=True)
+    Written by the state's own serializer, the one the sidecar is written
+    with, so the snapshot and the file keep and order the same entries.
+    Whether an edit changed anything is not told from this snapshot but
+    from :func:`_um_meaning`."""
+    return state.model_dump_json(include={"edits", "link_edits"},
+                                 exclude_defaults=True)
 
 
 # overlay fields the served URDF does not show: they change the robot
@@ -174,6 +174,58 @@ def _um_meaning(state):
     off_urdf["colors"] = {k: v.color for k, v in state.link_edits.items()
                           if v.color and k in unpainted}
     return _canonical_xml(root, materials), off_urdf
+
+
+def _um_drop_no_edits(state, meant):
+    """Leave out of the overlay what changes nothing: of an entry whose
+    joint or link is served as the base URDF has it, only what the URDF
+    does not show is kept (the part of :func:`_um_meaning` outside the
+    URDF), and an entry left with nothing is dropped.  ``meant`` is
+    :func:`_um_meaning` of ``state`` and stays what it is: when the
+    smaller overlay would change it, the overlay is left as it was.
+
+    So the sidecar holds only the edits that act, whichever way they were
+    reached (a type set and set back, a colour set and reset)."""
+    from ..state import JointEdit, LinkEdit
+    if "base" not in _um:
+        _um["base"] = _um_meaning(state.model_copy(
+            update={"edits": {}, "link_edits": {}}))
+    served, base = _named(meant[0]), _named(_um["base"][0])
+    off = meant[1]
+
+    def as_base(tag, served_name, base_name):
+        el = base.get((tag, _canonical_value(base_name)))
+        return (el is not None
+                and served.get((tag, _canonical_value(served_name))) == el)
+
+    def smaller(edits, tag, name_of, kind, off_fields):
+        out = {}
+        for k, v in edits.items():
+            if as_base(tag, name_of(k), k):
+                v = kind(**off_fields(k))
+            if not v.is_empty():
+                out[k] = v
+        return out
+
+    edits = smaller(state.edits, "joint", state.effective_name, JointEdit,
+                    lambda k: off["edits"].get(k, {}))
+    link_edits = smaller(
+        state.link_edits, "link", str, LinkEdit,
+        lambda k: {**off["link_edits"].get(k, {}),
+                   **({"color": off["colors"][k]} if k in off["colors"]
+                      else {})})
+    if edits == state.edits and link_edits == state.link_edits:
+        return
+    kept = state.edits, state.link_edits
+    state.edits, state.link_edits = edits, link_edits
+    if _um_meaning(state) != meant:
+        state.edits, state.link_edits = kept
+
+
+def _named(canonical):
+    """``{(tag, name): element}`` of the children of a canonical
+    :func:`_canonical_xml` element."""
+    return {(c[0], dict(c[1]).get("name")): c for c in canonical[2]}
 
 
 def _canonical_xml(el, materials):
@@ -223,15 +275,22 @@ def _visual_colour(material, materials):
     return rgba, None if texture is None else texture.get("filename")
 
 
-def _um_restore(snap):
-    """Replace the live overlay with a snapshot's edits/link_edits."""
+def _um_put_back(snap):
+    """Replace the live overlay with a snapshot's edits/link_edits, in
+    memory only."""
     from ..state import JointEdit, LinkEdit
     data = json.loads(snap)
     st = _um["state"]
     st.edits = {k: JointEdit(**v) for k, v in (data.get("edits") or {}).items()}
     st.link_edits = {k: LinkEdit(**v)
                      for k, v in (data.get("link_edits") or {}).items()}
-    _um_save(st)
+    return st
+
+
+def _um_restore(snap):
+    """Replace the live overlay with a snapshot's edits/link_edits and save
+    it (an undo or redo step)."""
+    _um_save(_um_put_back(snap))
 
 
 def _um_save(state):
@@ -407,7 +466,6 @@ def _um_set_limits(state, limits, sweep=False):
                 core.set_joint_type(state, j, _range_type(have, sweep))
             core.set_limits(state, j, *_requested_limit(lm, built))
         applied.append(child)
-    _um_save(state)
     return {"applied": applied, "missed": missed}
 
 
@@ -449,7 +507,6 @@ def _um_set_physics(state, items):
                 setattr(e, key, None if v is None else float(v))
         core.set_joint_physics(state, j, **fields(j, it))
         applied.append(child)
-    _um_save(state)
     return {"applied": applied, "missed": missed}
 
 
@@ -467,7 +524,6 @@ def _um_set_types(state, changes):
         core.set_joint_type(state, j, "fixed" if t == "mass_only" else t)
         core.set_mass_only(state, child, t == "mass_only")
         applied.append(child)
-    _um_save(state)
     if applied:
         _invalidate_preview_parts()
     return {"applied": applied, "missed": missed,
@@ -515,7 +571,6 @@ def _um_set_mimic(state, changes):
             missed.append(child)
             continue
         applied.append(child)
-    _um_save(state)
     return {"applied": applied, "missed": missed}
 
 
@@ -535,16 +590,19 @@ def _um_set_axis(state, joints):
             continue
         core.reverse_direction(state, orig)  # flip axis + remap limits (self-inverse)
         applied.append(jn)
-    _um_save(state)
     return {"applied": applied, "missed": missed}
 
 
 def _um_set_color(state, link, color):
     from .. import core
     core.set_color(state, link, color)      # raises ValueError on a bad hex
-    _um_save(state)
-    le = state.link_edits.get(link)
-    return {"link": link, "color": le.color if le else None}
+
+    def reply(kept):
+        # what the overlay _um_reply keeps holds: none for a colour the
+        # link already has
+        le = kept.link_edits.get(link)
+        return {"link": link, "color": le.color if le else None}
+    return reply
 
 
 def _um_set_inertial(state, body):
@@ -554,12 +612,16 @@ def _um_set_inertial(state, body):
         raise ValueError("link required")
     core.set_inertial(state, link, mass=body.get("mass"),
                       com=body.get("com"), inertia=body.get("inertia"))
-    _um_save(state)
-    le = state.link_edits.get(link)
-    return {"link": link,
-            "mass": le.mass if le else None,
-            "com": le.com if le else None,
-            "inertia": le.inertia if le else None}
+
+    def reply(kept):
+        # what the overlay _um_reply keeps holds: none for the values the
+        # URDF already has
+        le = kept.link_edits.get(link)
+        return {"link": link,
+                "mass": le.mass if le else None,
+                "com": le.com if le else None,
+                "inertia": le.inertia if le else None}
+    return reply
 
 
 def _um_reset_names(state):
@@ -568,7 +630,6 @@ def _um_reset_names(state):
         if e.rename:
             e.rename = None
             n += 1
-    _um_save(state)
     return {"ok": True, "reset": n}
 
 
@@ -587,5 +648,4 @@ def _um_rename(state, kind, old, new):
             state.edits[orig].rename = None
     else:
         core.rename_joint(state, orig, new)
-    _um_save(state)
     return {"kind": kind, "old": old, "new": new}
