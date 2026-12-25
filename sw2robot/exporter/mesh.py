@@ -15,14 +15,17 @@ import json
 import os
 import posixpath
 import re
+import shutil
+import tempfile
+import threading
 import xml.etree.ElementTree as ET
 import zipfile
 from xml.sax.saxutils import escape as xml_escape
 
-from sw2robot._cached_file import replace_file
+from sw2robot._cached_file import remove_folder, replace_file
 from sw2robot._text_io import open_lf
 
-from . import read_failures
+from . import read_failures, write_failure
 from .instance_tree import instances_subassembly, split_subgraph_key
 from .swcom import (
     SW_OPEN_SILENT,
@@ -41,18 +44,28 @@ from .swcom import (
     session_path,
     show_configuration,
 )
-from .write_failure import raise_if_not_written, raise_if_save_refused
+from .write_failure import (
+    OutputNotWritten,
+    raise_if_not_written,
+    raise_if_save_refused,
+    write_room,
+)
 
 _SAVE_OPTS = SW_SAVEAS_SILENT | SW_SAVEAS_COPY  # 3
-# Windows MAX_PATH.  SolidWorks enforces it too: SaveAs to a longer path returns
+# SolidWorks' SaveAs writes no file at a path over 256 characters: it returns
 # swFileSaveError_e 2048 (swFileSaveAsNameExceedsMaxPathLength) and writes
 # NOTHING.  That looked like flaky mesh export -- on one humanoid, 97 of 287
 # meshes "randomly" failed, and which ones changed between runs -- but it is
 # exactly deterministic: every file written was <=245 chars and every file
 # refused was >=257, and the set moved only because two output directories
-# differed by a character.  Since the masses of hull-derived links come from the
-# meshes, dropping some of them also made the exported mass irreproducible.
-_MAX_PATH = 259
+# differed by a character.  So SaveAs never sees the package's path: it writes
+# in a short folder of ours (see save_as_into), and only Python's limit
+# (write_failure.longest_path) applies to the package.  This one matters only
+# when the system temp folder itself is that long.
+_SAVE_AS_MAX_PATH = 256
+# The longest file name (one path component) NTFS and most POSIX file systems
+# take; binds only when long paths are on (write_failure.longest_path).
+_MAX_NAME = 255
 # a 3DXML below this is just the empty-document envelope (no tessellation);
 # lightweight sub-assemblies produce ~850 B files that LOOK successful
 _MIN_MESH_BYTES = 2000
@@ -69,24 +82,39 @@ _recent_opens = []
 _persisted = {}
 
 
+# The fewest characters of a mesh name's stem a cut keeps (hash included):
+# the shortest mesh name mesh_out_path may produce is this plus the extension.
+SHORTEST_CUT = 10
+
+
 def mesh_out_path(meshes_dir, base, ext=".3dxml"):
-    """``meshes_dir/<base><ext>``, with ``base`` shortened if the result would
-    breach :data:`_MAX_PATH`.
+    """``meshes_dir/<base><ext>``, with ``base`` shortened if writing the
+    result would breach the longest path this process can write
+    (:func:`~.write_failure.longest_mesh_path`, asked of :func:`~.write_failure.
+    write_room`, so the temporary file beside it fits too) or the name
+    :data:`_MAX_NAME`.
 
     The names are generated (``<sub-assembly>__<link>``), so they get long
     exactly where assemblies nest deeply -- and the output directory the user
     picked eats into the same budget.  Truncating with a hash of the full name
     keeps them unique and, crucially, STABLE across runs, so the mesh cache
     still recognises its own files.  A name that already fits is returned
-    untouched, so ordinary exports keep the names they have always had."""
-    keep = _MAX_PATH - len(os.path.abspath(meshes_dir)) - 1 - len(ext)
-    if len(base) <= keep:
-        return os.path.join(meshes_dir, base + ext)
+    untouched, so ordinary exports keep the names they have always had.  A
+    folder too long for even the shortest cut name (:data:`SHORTEST_CUT`) is
+    refused before a run starts (:mod:`~.output_room`)."""
+    limit = write_failure.longest_mesh_path()
+    whole = os.path.join(meshes_dir, base + ext)
+    if write_room(whole) <= limit and len(base + ext) <= _MAX_NAME:
+        return whole
+    # a cut name is at least SHORTEST_CUT + len(ext) characters, never
+    # shorter than its temporary file's, so it fits when its length does
+    keep = min(limit - len(os.path.abspath(meshes_dir)) - 1,
+               _MAX_NAME) - len(ext)
     digest = hashlib.md5(base.encode("utf-8")).hexdigest()[:8]
-    if keep < 10:                     # the directory alone is already hopeless
+    if keep < SHORTEST_CUT:           # the directory alone is already hopeless
         print(f"      WARN: {meshes_dir} is too deep for mesh names; "
               f"exports may fail -- use a shorter -o path")
-        keep = 10
+        keep = SHORTEST_CUT
     return os.path.join(meshes_dir, base[:keep - 9] + "_" + digest + ext)
 
 
@@ -497,21 +525,66 @@ def _keep_if_big(export, min_bytes):
     return write
 
 
-def _save_3dxml(model_doc, out_path):
-    # SolidWorks resolves a RELATIVE SaveAs path against ITS OWN working
-    # directory (the SLDWORKS.exe process), not ours -- a `-o output` relative
-    # package dir then fails every export with swGenericSaveError (res=1)
-    # while absolute destinations (temp dirs) work.  Absolutise here, the one
-    # choke point every 3DXML export goes through.
+# SolidWorks saves one file at a time
+_SAVE_AS_LOCK = threading.Lock()
+
+
+def save_as_into(out_path, save_as, step):
+    """Have SolidWorks' SaveAs write ``out_path``, at a short path of ours.
+
+    Every SaveAs goes through here.  ``save_as(short)`` runs SaveAs on
+    ``short``: the fixed name :data:`_SAVE_AS_NAME` (SaveAs picks the format
+    by the extension and writes the file's stem into ``<Title>``, see
+    :data:`_TEMP_TITLE`) in a new folder of ours in the system temp folder,
+    so SolidWorks' own path limit (:data:`_SAVE_AS_MAX_PATH`) never meets the
+    package's path, and an absolute one (SolidWorks resolves a relative path
+    against its own working directory).  ``save_as`` may fix the file there,
+    and returns whether it is to be kept.  The kept file is then copied next
+    to ``out_path`` and put in place by :func:`replace_file`: the temp folder
+    may be on another drive, where ``os.replace`` cannot move it, and a
+    reader never sees a half-written file.  The temp folder is removed
+    whatever happens (a SolidWorks that died mid-SaveAs included), by
+    :func:`remove_folder`: a removal Windows refuses (a virus scanner or
+    SolidWorks still holds the file) is retried, and one still refused is
+    reported and the folder left, never changing what this returns or
+    raises.  A folder a dead run left is not removed here: whether another
+    run's SaveAs still uses it cannot be told.
+
+    Returns whether ``out_path`` was written.  Raises
+    :class:`OutputNotWritten` naming ``out_path`` when it cannot be written
+    (the folder refuses it, the disk is full, the path is too long), or when
+    the temp folder is too long for SaveAs; whatever ``save_as`` raised
+    otherwise."""
     out_path = os.path.abspath(out_path)
-    # write to a temp name and replace on success: a SolidWorks crash
-    # mid-SaveAs must not leave a partial file that later passes the
-    # size-based reuse checks.  SaveAs picks the format by the extension and
-    # writes the file's stem into <Title> (see _TEMP_TITLE), so the temp file
-    # keeps the name _SAVE_AS_NAME, directly in out_path's folder: no longer
-    # than out_path, which mesh_out_path may have cut to exactly _MAX_PATH.
-    # SolidWorks saves one file at a time; replace_file holds the temp name's
-    # lock while it is in use.
+    with _SAVE_AS_LOCK:
+        # in tempfile.gettempdir(), the system temp folder
+        folder = tempfile.mkdtemp(prefix="sw2robot_")
+        try:
+            short = os.path.join(folder, _SAVE_AS_NAME)
+            if len(short) > _SAVE_AS_MAX_PATH:
+                raise OutputNotWritten(
+                    step, out_path,
+                    f"SolidWorks cannot save at {short}: the temporary "
+                    f"folder is longer than its {_SAVE_AS_MAX_PATH}-character "
+                    f"limit; set TEMP to a shorter folder")
+            if not save_as(short):
+                return False
+            try:
+                replace_file(out_path,
+                             lambda tmp: shutil.copyfile(short, tmp))
+            except OSError as e:
+                raise OutputNotWritten(step, out_path, e) from e
+            return True
+        finally:
+            remove_folder(folder)
+
+
+def _save_3dxml(model_doc, out_path):
+    # write at a short temp path and put the file in place on success
+    # (save_as_into, the one choke point every 3DXML export goes through): a
+    # SolidWorks crash mid-SaveAs must not leave a partial file that later
+    # passes the size-based reuse checks.
+    out_path = os.path.abspath(out_path)
     ext = as_iface(model_doc.Extension, "IModelDocExtension")
 
     def write(tmp):
@@ -520,7 +593,7 @@ def _save_3dxml(model_doc, out_path):
         if not (ok and os.path.exists(tmp)):
             # no file: a part without geometry, or a refused write that
             # SaveAs reported only by its result
-            raise_if_save_refused(out_path, "mesh export")
+            raise_if_save_refused(out_path, "mesh export", tmp)
         if not (ok and os.path.exists(tmp)
                 and os.path.getsize(tmp) >= _MIN_MESH_BYTES):
             # say WHY: a res=True but tiny file is the empty-envelope failure
@@ -534,9 +607,10 @@ def _save_3dxml(model_doc, out_path):
         if n:
             print(f"    {os.path.basename(out_path)}: disambiguated {n} "
                   f"config variant(s) sharing a part name")
+        return True
 
     try:
-        replace_file(out_path, write, tmp_name=_SAVE_AS_NAME)
+        save_as_into(out_path, write, "mesh export")
     except _Rejected as e:
         print(f"    3dxml rejected for {os.path.basename(out_path)}: {e}")
         return False

@@ -1,18 +1,24 @@
 """Make a file once, keep it as a cache, and never show a half-written one."""
 import contextlib
 import hashlib
+import logging
 import os
+import shutil
 import threading
 import time
 
 from sw2robot._text_io import open_lf
 
-# How often, and how long apart, a replace that Windows refuses is tried:
-# ``os.replace`` raises PermissionError there while a reader has the target
-# open (Python opens files without delete sharing), where writing in place
-# worked; the editor reads package files while a rebuild rewrites them.
-# POSIX never refuses.  Read at call time, so it is the one default of every
-# function here.
+logger = logging.getLogger(__name__)
+
+# How often, and how long apart, a replace or removal that Windows refuses is
+# tried: ``os.replace`` raises PermissionError there while a reader has the
+# target open (Python opens files without delete sharing), where writing in
+# place worked; the editor reads package files while a rebuild rewrites them.
+# Removing a file another program still holds (a virus scanner, the search
+# indexer, SolidWorks) is refused the same way (WinError 32).  POSIX never
+# refuses.  Read at call time, so it is the one default of every function
+# here.
 REPLACE_ATTEMPTS = 40
 REPLACE_WAIT_S = 0.05
 
@@ -56,6 +62,57 @@ def _remove(tmp):
         pass
 
 
+def _retry_refused(action, attempts=None, wait=None, use_other=None):
+    """Run ``action()``, trying again when Windows refuses it with a
+    ``PermissionError`` (another program has the file open): ``attempts``
+    tries (default :data:`REPLACE_ATTEMPTS`), ``wait`` seconds apart (default
+    :data:`REPLACE_WAIT_S`), unless ``use_other()`` says what is there now
+    will do.  Raises the last ``PermissionError``; any other exception at
+    once."""
+    attempts = REPLACE_ATTEMPTS if attempts is None else attempts
+    wait = REPLACE_WAIT_S if wait is None else wait
+    for attempt in range(attempts):
+        try:
+            action()
+            return
+        except PermissionError:
+            if use_other is not None and use_other():
+                return
+            if attempt == attempts - 1:
+                raise
+            time.sleep(wait)
+
+
+def remove_folder(path, attempts=None, wait=None):
+    """Remove the temporary folder ``path`` with what it holds, as cleanup
+    that never changes the caller's result.
+
+    A removal Windows refuses (another program still holds a file in it) is
+    tried like a refused replace (see :data:`REPLACE_ATTEMPTS`).  A folder
+    that still cannot be removed is reported once, as a warning naming it,
+    and left; nothing is raised, so a ``finally`` that calls this hands on
+    the caller's own return value or exception.
+
+    Returns
+    -------
+    bool
+        Whether ``path`` is gone.
+    """
+    try:
+        _retry_refused(lambda: shutil.rmtree(path), attempts, wait)
+        return True
+    except OSError as e:
+        if not os.path.lexists(path):
+            return True
+        # Going on is right: the folder only held a copy of work that is
+        # either in place already or failed for a reason the caller reports;
+        # a folder left behind costs disk space, not a wrong result.
+        logger.warning(f"could not remove the temporary folder {path} "
+                       f"({e!r}); it was left there and may be deleted "
+                       f"by hand")
+        return False
+
+
 def _write_and_replace(path, write, tmp_name, attempts, wait, use_other):
     """Write ``path`` through a temporary file and put it in place.  The
     caller holds ``path``'s lock.
@@ -68,8 +125,6 @@ def _write_and_replace(path, write, tmp_name, attempts, wait, use_other):
     apart (default :data:`REPLACE_WAIT_S`), unless ``use_other()`` says the
     file now there can be used.  The temporary file is removed on any
     failure."""
-    attempts = REPLACE_ATTEMPTS if attempts is None else attempts
-    wait = REPLACE_WAIT_S if wait is None else wait
     directory = os.path.dirname(path)
     if directory:
         os.makedirs(directory, exist_ok=True)
@@ -81,17 +136,9 @@ def _write_and_replace(path, write, tmp_name, attempts, wait, use_other):
     with held:
         try:
             write(tmp)
-            for attempt in range(attempts):
-                try:
-                    os.replace(tmp, path)
-                    return
-                except PermissionError:
-                    # Windows: another process has the target open
-                    if use_other():
-                        return
-                    if attempt == attempts - 1:
-                        raise
-                    time.sleep(wait)
+            # Windows: another process may have the target open
+            _retry_refused(lambda: os.replace(tmp, path), attempts, wait,
+                           use_other)
         finally:
             _remove(tmp)
 

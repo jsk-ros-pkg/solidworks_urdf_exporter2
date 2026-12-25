@@ -10,6 +10,7 @@ import ast
 import json
 import os
 import pathlib
+import tempfile
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -17,7 +18,7 @@ from concurrent.futures import ThreadPoolExecutor
 import pytest
 
 from sw2robot import _cached_file
-from sw2robot.exporter import collision, mesh, ros_export
+from sw2robot.exporter import collision, mesh, ros_export, write_failure
 
 PKG = pathlib.Path(__file__).resolve().parents[1] / "sw2robot"
 
@@ -247,11 +248,19 @@ def paths_seen(monkeypatch):
     return seen
 
 
+@pytest.fixture
+def classic_max_path(monkeypatch):
+    """Windows without long paths, where the whole path is what cuts a mesh
+    name; with them on, the name's own limit does."""
+    monkeypatch.setattr(write_failure, "_long_paths_enabled", lambda: False)
+
+
 @pytest.mark.parametrize("ext", [".3dxml", ".glb", ".stl"])
 def test_temporary_paths_of_a_max_path_target_are_not_longer(
-        tmp_path, paths_seen, ext):
+        tmp_path, classic_max_path, paths_seen, ext):
     out = mesh.mesh_out_path(str(tmp_path / "meshes"), "arm_" * 80, ext)
-    assert len(out) == mesh._MAX_PATH        # shortened to exactly the limit
+    # shortened to exactly the limit
+    assert len(out) == write_failure.longest_mesh_path()
     written = []
 
     def write(tmp):
@@ -264,16 +273,16 @@ def test_temporary_paths_of_a_max_path_target_are_not_longer(
     _cached_file.replace_file(out, write)
     _cached_file.replace_bytes(out, b"plate")
     assert len(written) == 2 and paths_seen
-    assert max(map(len, written + paths_seen)) <= mesh._MAX_PATH
+    assert max(map(len, written + paths_seen)) <= write_failure.longest_mesh_path()
     assert all(os.path.basename(p).startswith(".")
                and p.endswith(".tmp") for p in written)
 
 
-def test_save_as_writes_beside_a_max_path_target(tmp_path, monkeypatch,
-                                                 paths_seen):
+def test_save_as_writes_beside_a_max_path_target(
+        tmp_path, monkeypatch, classic_max_path, paths_seen):
     monkeypatch.setattr(mesh, "as_iface", lambda obj, _iface: obj)
     out = mesh.mesh_out_path(str(tmp_path / "meshes"), "plate_" * 60)
-    assert len(out) == mesh._MAX_PATH
+    assert len(out) == write_failure.longest_mesh_path()
     saved = []
 
     class Ext:
@@ -287,12 +296,16 @@ def test_save_as_writes_beside_a_max_path_target(tmp_path, monkeypatch,
 
     assert mesh._save_3dxml(Doc(), out)
     mesh._TEXTURES_OF.pop(mesh._texture_key(out), None)
-    # exactly the path SolidWorks always got: the fixed name, no folder
-    assert saved == [os.path.join(os.path.dirname(out), "~sw2robot.3dxml")]
+    # SolidWorks gets the fixed name in a short folder of ours in the system
+    # temp folder, never the package's path
+    (short,) = saved
+    assert os.path.basename(short) == "~sw2robot.3dxml"
+    assert os.path.dirname(os.path.dirname(short)) == tempfile.gettempdir()
+    assert not os.path.exists(os.path.dirname(short))
     # the part-name fix rewrote the SaveAs file before it was put in place
     assert mesh._declared_counts(out) is not None
     assert len(paths_seen) == 4
-    assert max(map(len, saved + paths_seen)) <= mesh._MAX_PATH
+    assert max(map(len, saved + paths_seen)) <= write_failure.longest_mesh_path()
     assert os.listdir(os.path.dirname(out)) == [os.path.basename(out)]
 
 

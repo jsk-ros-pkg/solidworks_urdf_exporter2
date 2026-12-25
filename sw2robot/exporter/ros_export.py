@@ -3432,7 +3432,14 @@ def write_ros_description_package(pkg_dir, robot_name, dest_dir,
 
 
 def _write_files(dest_dir, files):
+    """Write the package ``files`` (``(arc, bytes)``) under ``dest_dir``,
+    after :func:`~.write_failure.check_room` found room for every one of
+    them: names that come from the links are known only here, and a package
+    too long for its folder is not written at all."""
+    from .write_failure import check_room
     root = os.path.abspath(dest_dir)
+    check_room(root, [os.path.join(root, *arc.split("/"))
+                      for arc, _data in files], "package export")
     for arc, data in files:
         dst = os.path.join(root, *arc.split("/"))
         os.makedirs(os.path.dirname(dst), exist_ok=True)
@@ -3467,6 +3474,15 @@ metal shows only what it reflects.
 """
 
 
+def isaac_pkg_name(robot_name, pkg_name=None):
+    """The Isaac Sim package's name: an explicit ``pkg_name`` (validated as
+    by :func:`ros_pkg_name`) or ``<robot_name>_isaac``, sanitized."""
+    if pkg_name:
+        return ros_pkg_name(robot_name, pkg_name)
+    # <robot>_isaac, not ..._description
+    return ros_pkg_name(robot_name + "_isaac", None)[:-len("_description")]
+
+
 def write_isaac_package(pkg_dir, robot_name, dest_dir, pkg_name=None,
                         urdf_name=None, robot_tag=None, colors=None,
                         materials=None, collision="copy",
@@ -3482,10 +3498,7 @@ def write_isaac_package(pkg_dir, robot_name, dest_dir, pkg_name=None,
     ``<robot_name>_isaac``; ``urdf_name`` / ``robot_tag`` / ``colors`` /
     ``materials`` / ``collision`` / ``merge_fixed`` / ``mesh_dir`` /
     ``mass_only`` are as for :func:`write_ros_description_package`."""
-    pkg = ros_pkg_name(robot_name, pkg_name) if pkg_name \
-        else ros_pkg_name(robot_name + "_isaac", None)
-    if not pkg_name:
-        pkg = pkg[:-len("_description")]           # <robot>_isaac, not ..._description
+    pkg = isaac_pkg_name(robot_name, pkg_name)
     urdf_stem = ros_urdf_stem(pkg, urdf_name)
     files = build_ros_description(pkg_dir, robot_name, ros_version=1,
                                   pkg_name=pkg, urdf_name=urdf_name,
