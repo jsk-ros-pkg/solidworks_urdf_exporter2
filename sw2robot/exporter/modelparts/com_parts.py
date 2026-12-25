@@ -17,7 +17,7 @@ from ..geometry import matrix_to_xyz_rpy, transform_to_matrix
 from ..instance_tree import InstanceTree
 from ..mate_relation import _ET_CIRCLE, _ET_CYL, _ET_LINE
 from ..name_index import ExcludeList, below
-from ..state import CoordinateSystemState
+from ..state import CoordinateSystemState, edge_ends
 from ..swcom import (
     as_iface,
     component_identity,
@@ -1457,7 +1457,7 @@ def _warn_unsolved_mates(comps, adjacency, pkg_dir=None):
     # (owner part_path, partner part_path) -> [(owner instance, offset)]
     pattern = {}
     for key, rec in adjacency.items():
-        a, b = tuple(key)
+        a, b = edge_ends(key)
         for g in rec.get("mates", []):
             if g.get("type") != "CONCENTRIC":
                 continue

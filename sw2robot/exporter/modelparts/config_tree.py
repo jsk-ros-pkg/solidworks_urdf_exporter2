@@ -29,6 +29,7 @@ from ..name_index import (
     names_split_joint,
     names_split_link,
 )
+from ..state import edge_ends
 from .limits import _axis_cos, _carried_limit_misfit, _contact_point_on_axis
 from .loops import (
     _auto_loop_mimic,
@@ -1021,7 +1022,7 @@ def _mate_bonds(comps, adjacency, base_name, parent_of, edge_info):
             continue
         if key & pins.keys():
             continue
-        a, b = sorted(key)
+        a, b = edge_ends(key)
         if not rec.get("fastener"):
             relation = mate_relation(rec)
             if not relation.positional:
@@ -1183,7 +1184,7 @@ def _supports_ride_their_parts(comps, adjacency, supports, seen, rides,
             continue
         if not rec.get("fastener") and not mate_relation(rec).positional:
             continue
-        a, b = sorted(key)
+        a, b = edge_ends(key)
         mated.setdefault(a, set()).add(b)
         mated.setdefault(b, set()).add(a)
     changed = True

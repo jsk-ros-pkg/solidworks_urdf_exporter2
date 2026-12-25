@@ -8,6 +8,7 @@ from .. import report as _report
 from ..joint_types import is_rotary, is_single_dof
 from ..jointref import JointIdentity, pair_key
 from ..mate_relation import _COUPLING_MATES, _perp_basis, canonical_sign, mate_relation
+from ..state import edge_ends
 from .limits import _carried_limit_misfit
 from .records import safe_name
 
@@ -39,7 +40,7 @@ def _auto_mimic(comps, adjacency, parent_of, edge_info):
     for key, rec in adjacency.items():
         if not (set(rec.get("types") or []) & _COUPLING_MATES):
             continue
-        a, b = tuple(key)
+        a, b = edge_ends(key)
         partners.setdefault(a, set()).add(b)
         partners.setdefault(b, set()).add(a)
 
@@ -254,7 +255,7 @@ def _auto_loop_mimic(comps, adjacency, parent_of, edge_info, base):
         # The ends in name order: which end comes first sets the way round
         # the ring is walked, so the first hinge's axis sign and the plane
         # basis, and with them the last digits of the fitted coupling.
-        a, b = sorted(key)
+        a, b = edge_ends(key)
         if not (_in_tree(parent_of, base, a)
                 and _in_tree(parent_of, base, b)):
             continue
@@ -647,14 +648,14 @@ def _collect_loop_closures(comps, adjacency, parent_of, edge_info, base):
         if key in tree_pairs:
             continue
         if len(key) == 2 and rec.get("limit_joint") \
-                and limits_a_joint(rec["limit_joint"], *sorted(key)):
+                and limits_a_joint(rec["limit_joint"], *edge_ends(key)):
             continue
         jt, ax, _n = mate_relation(rec).joint
         if not is_single_dof(jt) or ax is None:
             continue
         # ``key`` is a frozenset, iterated in string-hash order (which
         # changes from process to process): sort for a stable link_a / link_b
-        a, b = sorted(key)
+        a, b = edge_ends(key)
         if not (_in_tree(parent_of, base, a)
                 and _in_tree(parent_of, base, b)):
             continue
