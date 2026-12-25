@@ -7,10 +7,7 @@ import posixpath
 import re
 import urllib.parse
 
-from sw2robot._cached_file import replace_file
-from sw2robot._text_io import (
-    open_lf,
-)
+from sw2robot._cached_file import replace_text
 from sw2robot.exporter.joint_types import can_mimic, is_editor_type, takes_axis
 
 from .commit import (
@@ -266,12 +263,8 @@ def _um_live_urdf(pkg_dir, urdf_rel):
         # with '.' so a concurrent _resolve_package never picks it as the URDF.
         data = _um_served_urdf(_um["state"])
 
-        def write(tmp):
-            with open_lf(tmp) as f:
-                f.write(data)
-
         try:
-            replace_file(live_path, write)
+            replace_text(live_path, data)
             _um["live_rev"] = _um["rev"]
         except OSError:
             # tolerate a transient failure (e.g. a Windows lock from a reader)
@@ -294,8 +287,8 @@ def _um_materialized(pkg_dir, urdf_rel):
         return
     from .. import core
     served = os.path.join(pkg_dir, urdf_rel)
-    # build the edited URDF BEFORE truncating `served` -- build_urdf reads the
-    # pristine base from that same path, so opening it "w" first would empty it
+    # build the edited URDF BEFORE replacing `served` -- build_urdf reads the
+    # pristine base from that same path
     edited = core.build_urdf(_um["state"], sanitize=False)
     try:
         with open(served, encoding="utf-8") as f:
@@ -303,13 +296,11 @@ def _um_materialized(pkg_dir, urdf_rel):
     except OSError:
         pristine = None
     try:
-        with open_lf(served) as f:
-            f.write(edited)
+        replace_text(served, edited)
         yield
     finally:
         if pristine is not None:
-            with open_lf(served) as f:
-                f.write(pristine)
+            replace_text(served, pristine)
 
 
 def _um_joint_by_child(state, child):

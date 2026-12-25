@@ -5,6 +5,8 @@ import os
 import threading
 import time
 
+from sw2robot._text_io import open_lf
+
 # How often, and how long apart, a replace that Windows refuses is tried:
 # ``os.replace`` raises PermissionError there while a reader has the target
 # open (Python opens files without delete sharing), where writing in place
@@ -135,6 +137,42 @@ def write_bytes(tmp, data):
     here)."""
     with open(tmp, "wb") as f:
         f.write(data)
+
+
+def write_text(tmp, text):
+    """Write ``text`` to the file ``tmp`` as UTF-8 with LF line ends (a
+    ``write`` for the functions here)."""
+    with open_lf(tmp) as f:
+        f.write(text)
+
+
+def replace_text(path, text):
+    """Write ``text`` to ``path`` so a concurrent reader sees the old file or
+    the new one, never a truncated one.
+
+    Opening the target with ``"w"`` empties it before the new text lands; a
+    reader in that window (the editor's page, collision fit or auto-limits
+    reading a package file while a save rebuilds it) parses an empty file.
+    The text goes to a temporary file in the same directory instead, then
+    ``os.replace`` swaps it in.  The temporary name starts with ``.`` and
+    ends in ``.tmp``, so nothing that looks for the package's files picks it
+    up.
+
+    Parameters
+    ----------
+    path : str
+        The file to write.
+    text : str
+        Its new content.
+
+    Raises
+    ------
+    PermissionError
+        Windows still refused the replace after
+        :data:`sw2robot._cached_file.REPLACE_ATTEMPTS` tries, because a
+        reader kept the file open; the target is unchanged.
+    """
+    replace_file(path, lambda tmp: write_text(tmp, text))
 
 
 def replace_bytes(path, data, attempts=None, wait=None):

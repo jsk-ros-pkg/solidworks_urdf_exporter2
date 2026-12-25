@@ -22,7 +22,7 @@ import os
 from collections.abc import Iterator
 from dataclasses import asdict, dataclass
 
-from sw2robot._text_io import open_lf
+from sw2robot._cached_file import replace_text
 
 #: The kinds of note, and what each means.
 KINDS = {
@@ -154,11 +154,9 @@ def write_report(pkg_dir: str, urdf_path: str, notes: list[Note]) -> str:
             unique.append(n)
     path = report_path(pkg_dir, urdf_path)
     rel = os.path.relpath(os.path.abspath(urdf_path), os.path.abspath(pkg_dir))
-    with open_lf(path) as f:
-        json.dump({"urdf": rel.replace(os.sep, "/"),
-                   "notes": [asdict(n) for n in unique]},
-                  f, indent=1, ensure_ascii=False)
-        f.write("\n")
+    replace_text(path, json.dumps({"urdf": rel.replace(os.sep, "/"),
+                                   "notes": [asdict(n) for n in unique]},
+                                  indent=1, ensure_ascii=False) + "\n")
     return path
 
 

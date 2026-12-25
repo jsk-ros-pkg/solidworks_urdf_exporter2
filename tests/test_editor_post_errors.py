@@ -1,9 +1,7 @@
 """Every POST the editor's page can send gets an answer, also when it cannot be
 done: a handler that raises on its way to the answer closes the connection, and
 the page can only say "Failed to fetch"."""
-import inspect
 import json
-import re
 import shutil
 import threading
 import urllib.error
@@ -21,8 +19,7 @@ JOINT = "fingertip_back_1"
 def _post_paths():
     from sw2robot.editor import webserver
 
-    src = inspect.getsource(webserver._Handler.do_POST)
-    return sorted((set(re.findall(r'"(/api/[a-z0-9_/]+)"', src))
+    return sorted((set(webserver.POST_CHANGES) | set(webserver.POST_READS)
                    | set(webserver.VARIANT_POSTS)) - NOT_SENT)
 
 

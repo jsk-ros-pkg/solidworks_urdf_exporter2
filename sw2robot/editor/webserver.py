@@ -136,6 +136,7 @@ from .server.package import (  # noqa: F401
     _urdf_link_mesh_bytes,
     _urdf_root_link,
 )
+from .server.package_lock import holding_open_package, package_lock
 from .server.paths import (  # noqa: F401
     _DATA_DIR,
     HERE,
@@ -421,6 +422,66 @@ def _run_extract(sldasm, configuration=None):
         hb_stop.set()
 
 
+# Every POST route, and whether it changes the open package (its files or
+# the server's memory of it: undo history, URDF-mode overlay, caches).  A
+# changing route runs under the package's lock (see server/package_lock.py),
+# decided here at the dispatch so a new handler cannot forget it; a path in
+# neither table answers 404.
+POST_CHANGES = {
+    "/api/configuration": "_post_configuration",
+    "/api/set_limits": "_post_set_limits",
+    "/api/set_physics": "_post_set_physics",
+    "/api/set_axis": "_post_set_axis",
+    "/api/set_types": "_post_set_types",
+    "/api/set_mimic": "_post_set_mimic",
+    "/api/redetect_couplings": "_post_redetect_couplings",
+    "/api/set_base": "_post_set_base",
+    "/api/set_root_pose": "_post_set_root_pose",
+    "/api/set_exclude": "_post_set_exclude",
+    "/api/set_sw2urdf_mode": "_post_set_sw2urdf_mode",
+    "/api/set_material": "_post_set_material",
+    "/api/set_masses": "_post_set_masses",
+    "/api/set_link_inertial": "_post_set_link_inertial",
+    "/api/set_mass_reviewed": "_post_set_mass_reviewed",
+    "/api/set_joint_reviewed": "_post_set_joint_reviewed",
+    "/api/set_mass_only": "_post_set_mass_only",
+    "/api/set_collision": "_post_set_collision",
+    "/api/set_frame_only": "_post_set_frame_only",
+    "/api/set_mirror_limb": "_post_set_mirror_limb",
+    "/api/set_color": "_post_set_color",
+    "/api/set_inertial": "_post_set_inertial",
+    "/api/rename": "_post_rename",
+    "/api/add_port": "_post_add_port",
+    "/api/remove_port": "_post_remove_port",
+    "/api/clear_mesh_cache": "_post_clear_mesh_cache",
+    "/api/reset_names": "_post_reset_names",
+    "/api/undo": "_post_undo",
+    "/api/redo": "_post_undo",
+    **dict.fromkeys(sorted(VARIANT_POSTS), "_post_variant"),
+}
+POST_READS = {
+    "/api/collision": "_post_collision",          # a live query, saves nothing
+    "/api/collision/fit": "_post_collision_fit",  # returns primitives only
+    "/api/client_log": "_post_client_log",        # writes the data folder
+    "/api/mesh_versions": "_post_mesh_versions",
+    "/api/update/apply": "_post_update_apply",    # the program, not a package
+}
+# GET routes that change the package; every other GET only reads and never
+# waits for an edit.  Nor do the long jobs (extraction, export, collision
+# preview) hold the lock: an edit or another package would wait minutes.
+GET_CHANGES = {"/api/open"}
+
+
+def _post_route(path):
+    """``(handler name, changes the package)`` of the POST ``path``, or
+    ``None`` when there is no such route."""
+    if path in POST_CHANGES:
+        return POST_CHANGES[path], True
+    if path in POST_READS:
+        return POST_READS[path], False
+    return None
+
+
 class _Handler(JointRoutes, LinkRoutes, RobotRoutes, CollisionRoutes, ExportRoutes,
                http.server.BaseHTTPRequestHandler):
     pkg_dir = None      # current package; set by serve()/api_open
@@ -590,8 +651,9 @@ class _Handler(JointRoutes, LinkRoutes, RobotRoutes, CollisionRoutes, ExportRout
                 return self._send_json(_job)
             if path == "/api/extract/cancel":
                 return self._get_extract_cancel(path, query, cls)
-            if path == "/api/open":
-                return self._get_open(path, query, cls)
+            if path in GET_CHANGES:      # only /api/open
+                with holding_open_package(lambda: cls.pkg_dir):
+                    return self._get_open(path, query, cls)
             if path == "/api/export/zip":
                 return self._get_export_zip(path, query, cls)
             if path == "/api/export/zip/start":
@@ -764,8 +826,17 @@ class _Handler(JointRoutes, LinkRoutes, RobotRoutes, CollisionRoutes, ExportRout
     def _get_open(self, path, query, cls):
         """GET /api/open"""
         target = (query.get("path") or [""])[0]
+        # the open package's lock is held by the dispatch; the new one's is
+        # taken too while it is built and loaded (an export of it may run)
         try:
             pkg, rel = _resolve_package(target)
+        except ValueError as e:
+            return self._send_json({"error": str(e)}, 400)
+        with package_lock(pkg):
+            return self._open_package(pkg, rel, cls)
+
+    def _open_package(self, pkg, rel, cls):
+        try:
             _build_missing_base_urdf(pkg, rel)
         except ValueError as e:
             return self._send_json({"error": str(e)}, 400)
@@ -885,84 +956,39 @@ class _Handler(JointRoutes, LinkRoutes, RobotRoutes, CollisionRoutes, ExportRout
 
     def do_POST(self):
         parsed = urllib.parse.urlparse(self.path)
-        if parsed.path == "/api/configuration":
-            try:
-                n = int(self.headers.get("Content-Length", 0))
-                body = json.loads(self.rfile.read(n) or b"{}")
-            except ValueError as exc:
-                return self._send_json({"error": f"Invalid JSON: {exc}"}, 400)
-            try:
-                return self._switch_configuration(body)
-            except (ValueError, OSError) as exc:
-                return self._send_json({"error": str(exc)}, 500)
-        try:
-            if parsed.path == "/api/collision":
-                return self._post_collision(parsed)
-            if parsed.path == "/api/set_limits":
-                return self._post_set_limits(parsed)
-            if parsed.path == "/api/set_physics":
-                return self._post_set_physics(parsed)
-            if parsed.path == "/api/set_axis":
-                return self._post_set_axis(parsed)
-            if parsed.path == "/api/set_types":
-                return self._post_set_types(parsed)
-            if parsed.path == "/api/set_mimic":
-                return self._post_set_mimic(parsed)
-            if parsed.path == "/api/redetect_couplings":
-                return self._post_redetect_couplings(parsed)
-            if parsed.path in VARIANT_POSTS:
-                return self._variant_post(parsed.path)
-            if parsed.path == "/api/set_base":
-                return self._post_set_base(parsed)
-            if parsed.path == "/api/set_root_pose":
-                return self._post_set_root_pose(parsed)
-            if parsed.path == "/api/client_log":
-                return self._post_client_log(parsed)
-            if parsed.path == "/api/set_exclude":
-                return self._post_set_exclude(parsed)
-            if parsed.path == "/api/set_sw2urdf_mode":
-                return self._post_set_sw2urdf_mode(parsed)
-            if parsed.path == "/api/set_material":
-                return self._post_set_material(parsed)
-            if parsed.path == "/api/set_masses":
-                return self._post_set_masses(parsed)
-            if parsed.path == "/api/set_link_inertial":
-                return self._post_set_link_inertial(parsed)
-            if parsed.path == "/api/set_mass_reviewed":
-                return self._post_set_mass_reviewed(parsed)
-            if parsed.path == "/api/set_joint_reviewed":
-                return self._post_set_joint_reviewed(parsed)
-            if parsed.path == "/api/set_mass_only":
-                return self._post_set_mass_only(parsed)
-            if parsed.path == "/api/set_collision":
-                return self._post_set_collision(parsed)
-            if parsed.path == "/api/collision/fit":
-                return self._post_collision_fit(parsed)
-            if parsed.path == "/api/set_frame_only":
-                return self._post_set_frame_only(parsed)
-            if parsed.path == "/api/set_mirror_limb":
-                return self._post_set_mirror_limb(parsed)
-            if parsed.path == "/api/set_color":
-                return self._post_set_color(parsed)
-            if parsed.path == "/api/set_inertial":
-                return self._post_set_inertial(parsed)
-            if parsed.path == "/api/rename":
-                return self._post_rename(parsed)
-            if parsed.path == "/api/add_port":
-                return self._post_add_port(parsed)
-            if parsed.path == "/api/remove_port":
-                return self._post_remove_port(parsed)
-            if parsed.path == "/api/clear_mesh_cache":
-                return self._post_clear_mesh_cache(parsed)
-            if parsed.path == "/api/mesh_versions":
-                return self._post_mesh_versions(parsed)
-            if parsed.path == "/api/reset_names":
-                return self._post_reset_names(parsed)
-            if parsed.path in ("/api/undo", "/api/redo"):
-                return self._post_undo(parsed)
-            if parsed.path == "/api/update/apply":
-                return self._post_update_apply(parsed)
+        route = _post_route(parsed.path)
+        if route is None:
             return self.send_error(404)
+        handler, changes = route
+        if not changes:
+            return self._dispatch_post(handler, parsed)
+        # a change of the package runs alone, from its first read to its
+        # answer (see server/package_lock.py)
+        with holding_open_package(lambda: type(self).pkg_dir):
+            return self._dispatch_post(handler, parsed)
+
+    def _post_configuration(self, parsed):
+        """POST /api/configuration"""
+        try:
+            n = int(self.headers.get("Content-Length", 0))
+            body = json.loads(self.rfile.read(n) or b"{}")
+        except ValueError as exc:
+            return self._send_json({"error": f"Invalid JSON: {exc}"}, 400)
+        try:
+            return self._switch_configuration(body)
+        except (ValueError, OSError) as exc:
+            return self._send_json({"error": str(exc)}, 500)
+
+    def _post_variant(self, parsed):
+        """POST one of VARIANT_POSTS"""
+        return self._variant_post(parsed.path)
+
+    def _dispatch_post(self, handler, parsed):
+        if handler == "_post_configuration":
+            # answers its own errors (kept as they were)
+            return self._post_configuration(parsed)
+        try:
+            return getattr(self, handler)(parsed)
         except BrokenPipeError:
             pass
         except EditRefused as e:

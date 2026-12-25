@@ -129,7 +129,7 @@ import threading
 
 import yaml
 
-from sw2robot._text_io import open_lf
+from sw2robot._cached_file import replace_text
 
 from .geometry import fmt_joint_num
 from .joint_types import URDF_JOINT_TYPES, has_range
@@ -311,8 +311,7 @@ def write_template(model, path):
     for e in sorted(model.detected_edges, key=lambda x: x["between"]):
         a, b = e["between"]
         lines.append(f"#   {a}  <->  {b}   ({', '.join(e['mates'])})")
-    with open_lf(path) as f:
-        f.write("\n".join(lines) + "\n")
+    replace_text(path, "\n".join(lines) + "\n")
     return path
 
 

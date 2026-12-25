@@ -46,7 +46,7 @@ import io
 import json
 import os
 
-from sw2robot._text_io import open_lf
+from sw2robot._cached_file import replace_text
 
 TABLE_SUFFIX = ".links.json"
 
@@ -277,9 +277,8 @@ def write_link_table(urdf_path, model, urdf_text, yml_txt=None):
     table = {**link_table(model, urdf_text),
              "config": config_digest(yml_txt),
              "urdf": urdf_digest(urdf_text)}
-    with open_lf(table_path(urdf_path)) as f:
-        json.dump(table, f, indent=1, ensure_ascii=False)
-        f.write("\n")
+    replace_text(table_path(urdf_path),
+                 json.dumps(table, indent=1, ensure_ascii=False) + "\n")
 
 
 def rebuilt_table(pkg_dir, urdf_path, yml_txt):
