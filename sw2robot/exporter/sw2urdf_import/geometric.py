@@ -12,6 +12,7 @@ from collections import deque
 
 import numpy as np
 
+from ..state import edge_ends
 from ._common import (
     _axis_line,
     _component_stem,
@@ -203,7 +204,7 @@ def reconstruct_sw2urdf_config_geometric(components, coordinate_systems,
 
     neighbors = {name: [] for name in link_set}
     for pair, axis_name in pair_to_axis.items():
-        a, b = tuple(pair)
+        a, b = edge_ends(pair)
         if a not in link_set or b not in link_set:
             continue
         neighbors[a].append((b, axis_name))

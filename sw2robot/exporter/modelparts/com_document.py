@@ -21,6 +21,7 @@ from ..state import (
     ReferenceAxisState,
     SourceInfo,
     SubGraph,
+    edge_ends,
 )
 from ..swcom import (
     as_iface,
@@ -441,7 +442,7 @@ def _component_states(comps):
 def _mate_edges(adjacency):
     edges = []
     for key, rec in adjacency.items():
-        a, b = tuple(key)
+        a, b = edge_ends(key)
         ax = rec.get("axis")
         mates = [MateGeo(**g) for g in rec.get("mates", [])] or None
         edges.append(MateEdge(

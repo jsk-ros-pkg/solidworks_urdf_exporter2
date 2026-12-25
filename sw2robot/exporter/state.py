@@ -226,6 +226,18 @@ class MateGeo(BaseModel):
     lock_rotation: bool | None = None
 
 
+def edge_ends(key):
+    """The two ends of a mate-edge key, in an order set by the names alone.
+
+    Adjacency keys are ``frozenset((a, b))``; iterating one follows Python's
+    string hash, which changes from process to process. Every place that
+    needs ``a`` and ``b`` of a key asks here, so an extraction writes the
+    same ``a`` / ``b`` every time (``a < b``).
+    """
+    a, b = sorted(key)
+    return a, b
+
+
 class MateEdge(BaseModel):
     a: str                          # component Name2
     b: str

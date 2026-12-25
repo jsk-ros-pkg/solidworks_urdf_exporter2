@@ -26,6 +26,7 @@ from ..name_index import (
     names_split_link,
     shared_instance_depth,
 )
+from ..state import edge_ends
 from .records import (
     Port,
     _cad_lock,
@@ -219,7 +220,7 @@ def _rigid_whole(comps, members, adjacency):
     for key, rec in adjacency.items():
         if len(key) != 2 or not all(m in group for m in key):
             continue
-        a, b = tuple(key)
+        a, b = edge_ends(key)
         if root(a) != root(b) and mate_relation(rec).jtype == "fixed":
             group[root(a)] = root(b)
     if len({root(m) for m in members}) != 1:
@@ -681,11 +682,11 @@ def _merge_group_edges(edge, adjacency, tied):
         return n
     for key in tied:
         if key in edge:
-            a, b = tuple(key)
+            a, b = edge_ends(key)
             root[find(a)] = find(b)
     between = {}
     for key in edge:
-        a, b = tuple(key)
+        a, b = edge_ends(key)
         ga, gb = find(a), find(b)
         if ga != gb:
             between.setdefault(frozenset((ga, gb)), []).append(key)
@@ -774,7 +775,7 @@ def _auto_parent_map(comps, adjacency, base):
     neighbors = {c.name: [] for c in comps}
     edge = {}
     for key, rec in adjacency.items():
-        a, b = tuple(key)
+        a, b = edge_ends(key)
         if a not in neighbors or b not in neighbors:
             continue
         edge[key] = mate_relation(rec).joint

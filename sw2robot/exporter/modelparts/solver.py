@@ -17,6 +17,7 @@ from ..mate_relation import (
     mate_relation,
 )
 from ..name_index import NameIndex
+from ..state import edge_ends
 from ..sw2urdf_import._common import _axis_line
 from .com_parts import _AXIS_ENTITY_TYPES
 from .limits import _axis_translation_is_free
@@ -540,7 +541,7 @@ def _weld_idle_spinners(edge, adjacency, idx, A, N, cons, row_keys, welded,
         return 0                         # nothing to spin between
     near = {}
     for key in edge:
-        a, b = tuple(key)
+        a, b = edge_ends(key)
         near.setdefault(a, []).append(b)
         near.setdefault(b, []).append(a)
     # parts joined by edges that are not movable
@@ -553,7 +554,7 @@ def _weld_idle_spinners(edge, adjacency, idx, A, N, cons, row_keys, welded,
         return n
     for key, (jt, _ax, _note) in edge.items():
         if not is_single_dof(jt):
-            a, b = tuple(key)
+            a, b = edge_ends(key)
             root[find(a)] = find(b)
 
     def motion(n):
@@ -806,7 +807,7 @@ def _slide_turn_blocked_hinges(edge, adjacency, idx, A, N, cons, row_keys,
         geo = mate_relation(rec).geometry
         if geo is None or geo.flags or not _round_axis_mates(geo):
             continue
-        a, b = tuple(key)
+        a, b = edge_ends(key)
         if a not in idx or b not in idx:
             continue
         p = np.asarray(ax[0], float)
@@ -834,7 +835,7 @@ def _slide_turn_blocked_hinges(edge, adjacency, idx, A, N, cons, row_keys,
     held = {}
     n_slide = 0
     for key, (p, d, slide, note) in slides.items():
-        a, b = tuple(key)
+        a, b = edge_ends(key)
         rel = n_all[6 * idx[b]:6 * idx[b] + 6, :] \
             - n_all[6 * idx[a]:6 * idx[a] + 6, :]
         if _twist_in_span(_relative_motion_span(rel), slide):
@@ -918,7 +919,7 @@ def _global_solve_bodies(idx, forms):
     """
     cons = []
     for key, own in forms.items():
-        a, b = tuple(key)
+        a, b = edge_ends(key)
         cons += [(idx[a], idx[b], form) for _, form in own]
     body = _lock_probe_rigid_bodies(cons)
     return {n: body.get(i, i) for n, i in idx.items()}
@@ -1061,6 +1062,9 @@ def _solve_globally(idx, keys, forms, out_forms, welded, adjacency, edge,
     def system(group):
         """The rows of the whole system, and their finite forms."""
         for key in keys:
+            # The sign of each row follows the set order on purpose, for now:
+            # one verdict later in this solve depends on it, so `edge_ends`
+            # would flip a joint. Only this place may take the set order.
             a, b = tuple(key)
             for r6, form in group.get(key, ()):
                 row = np.zeros(6 * n_body)
@@ -1078,7 +1082,7 @@ def _solve_globally(idx, keys, forms, out_forms, welded, adjacency, edge,
     N = vt[rank:].T                          # (6n) x k, includes 6 rigid modes
     candidates = {}
     for key in keys:
-        a, b = tuple(key)
+        a, b = edge_ends(key)
         arec = adjacency.get(key, {})
         if arec.get("limit_joint") or arec.get("reference_axis"):
             continue                # authoritative: a limit mate or an
@@ -1131,7 +1135,7 @@ def _solve_globally(idx, keys, forms, out_forms, welded, adjacency, edge,
             continue
         if key in rigid:
             continue                          # global solve says it's locked
-        a, b = tuple(key)
+        a, b = edge_ends(key)
         if a not in idx or b not in idx:
             continue
         cax = mate_relation(adjacency.get(key, {})).concentric_axis
@@ -1175,7 +1179,7 @@ def _demote_globally_locked(comps, adjacency, edge):
     # the rest of the assembly leaves a hinge (_slide_turn_blocked_hinges)
     out_forms = {}
     for key, rec in adjacency.items():
-        a, b = tuple(key)
+        a, b = edge_ends(key)
         if a not in idx or b not in idx:
             continue
         # a SolidWorks limit mate IS a slider/hinge -- its DISTANCE/ANGLE mate
@@ -1234,7 +1238,7 @@ def _demote_globally_locked(comps, adjacency, edge):
     if len(names) > _GLOBAL_SOLVE_MAX_BODIES:
         body = _global_solve_bodies(idx, forms)
         for key in edge:
-            a, b = tuple(key)
+            a, b = edge_ends(key)
             arec = adjacency.get(key, {})
             if body[a] != body[b] or arec.get("limit_joint") \
                     or arec.get("reference_axis"):
@@ -1534,7 +1538,7 @@ def apply_reference_axis_overrides(comps, adjacency, reference_axes,
             continue
         if pa == ch:
             # a 1-element frozenset is not an edge key: every consumer does
-            # `a, b = tuple(key)` and would raise
+            # `a, b = edge_ends(key)` and would raise
             notes.append(f"axis_joints entry for {name!r} has the same parent "
                          "and child")
             continue

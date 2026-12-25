@@ -18,6 +18,7 @@ from ..mate_relation import _COUPLING_MATES, mate_relation
 from ..name_index import NameIndex, below, expanded_link_name, unique_link
 from ..representation import NO_LOADED_PARTS, RepresentationPolicy
 from ..rigid_groups import whole_instance_inertial
+from ..state import edge_ends
 from .com_parts import _instances
 from .hardware import is_fastener_part
 from .limits import _limit_spec, _posed_limit_offset
@@ -276,7 +277,7 @@ def _lock_mate_less_children(comps, adjacency, ground):
     nbrs = {n: set() for n in names}
     for key in adjacency:
         if len(key) == 2 and all(n in nbrs for n in key):
-            a, b = tuple(key)
+            a, b = edge_ends(key)
             nbrs[a].add(b)
             nbrs[b].add(a)
     anchor_of = {inst: [c.name for c in held]
