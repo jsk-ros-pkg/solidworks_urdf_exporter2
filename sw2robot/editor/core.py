@@ -527,6 +527,12 @@ def mimic_masters(state: RobotCompilerState) -> dict:
     """``{joint: master}`` (original names) of the mimics the export writes:
     the overlay's, else the base URDF's own ``<mimic>`` unless the overlay
     takes it away (:func:`clear_mimic`)."""
+    return {j: m["joint"] for j, m in _mimics_now(state).items()}
+
+
+def _mimics_now(state: RobotCompilerState) -> dict:
+    """``{joint: {"joint", "multiplier", "offset"}}`` (original names) of
+    the mimics the export writes, as :func:`mimic_masters` picks them."""
     out = {}
     try:
         root = ET.parse(state.urdf_path).getroot()
@@ -535,10 +541,15 @@ def mimic_masters(state: RobotCompilerState) -> dict:
     for je in (root.findall("joint") if root is not None else ()):
         mim = je.find("mimic")
         if mim is not None and mim.get("joint"):
-            out[je.get("name")] = mim.get("joint")
+            out[je.get("name")] = {
+                "joint": mim.get("joint"),
+                "multiplier": float(mim.get("multiplier", 1.0)),
+                "offset": float(mim.get("offset", 0.0))}
     for j, e in state.edits.items():
         if e.mimic_joint:
-            out[j] = e.mimic_joint
+            out[j] = {"joint": e.mimic_joint,
+                      "multiplier": e.mimic_multiplier,
+                      "offset": e.mimic_offset}
         elif e.taken_away("mimic_joint"):
             out.pop(j, None)
     return out
@@ -679,8 +690,10 @@ def set_joint_type(state: RobotCompilerState, joint: str, jtype: str) -> None:
 def reverse_direction(state: RobotCompilerState, joint: str) -> None:
     """Reverse the joint's rotation sense: flip the axis AND remap the limits to
     ``[-upper, -lower]`` (negate+swap, so the range stays valid), and the
-    overlay's soft limits and calibration edges the same way.  The physical
-    motion range is preserved; the sign of the joint command is inverted."""
+    overlay's soft limits and calibration edges the same way, and every
+    ``<mimic>`` that names its value (its own and its followers').  The
+    physical motion range is preserved; the sign of the joint command is
+    inverted."""
     from sw2robot.exporter.jointcfg import CALIBRATION_RANGE, SAFETY_RANGE, turned_range
 
     _require_joint(state, joint)
@@ -701,6 +714,17 @@ def reverse_direction(state: RobotCompilerState, joint: str) -> None:
         lo = e.lower if e.lower is not None else parsed.get("lower_limit", 0.0)
         hi = e.upper if e.upper is not None else parsed.get("upper_limit", 0.0)
         e.lower, e.upper = -hi, -lo
+    # the mimics that name this joint's value, its own and its followers',
+    # turned for -q as the CAD side turns them (exporter _turned_mimic)
+    from sw2robot.exporter.variant import _turned_mimic
+    for follower, m in _mimics_now(state).items():
+        own, master = follower == joint, m["joint"] == joint
+        if not (own or master):
+            continue
+        t = _turned_mimic(m, own, master)
+        fe = state.edit_for(follower)
+        fe.mimic_joint = m["joint"]
+        fe.mimic_multiplier, fe.mimic_offset = t["multiplier"], t["offset"]
 
 
 # --------------------------------------------------------------- link edits
