@@ -36,7 +36,6 @@ import xml.etree.ElementTree as ET
 import numpy as np
 from skrobot.utils.convex_decomposition import (
     COACD_PRESETS,
-    convex_decomposition,
     is_coacd_available,
 )
 
@@ -44,6 +43,7 @@ from sw2robot._cached_file import make_once, replace_bytes, write_bytes
 from sw2robot._text_io import open_lf
 
 from . import pbr as _pbr
+from ._coacd import convex_decomposition
 from .collision import is_configured_collision
 from .geometry import (
     fmt_urdf_num,
