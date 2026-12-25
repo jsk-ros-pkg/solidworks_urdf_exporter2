@@ -39,7 +39,8 @@ const served = name => page.evaluate(async name => {
   const jt = await import('/joint-type.js');
   const { packageState } = await import('/state.js');
   let chain;
-  do { chain = jt.typePersistChain; await chain; } while (chain !== jt.typePersistChain);
+  const eq = await import('/edit-queue.js');
+  do { chain = eq.editsSettled(); await chain; } while (chain !== eq.editsSettled());
   const urdf = await fetch(packageState.currentInfo.urdf + '?v=' + Date.now())
     .then(r => r.text());
   const doc = new DOMParser().parseFromString(urdf, 'application/xml');
@@ -74,7 +75,8 @@ const toggle = child => page.evaluate(async child => {
 const panel = name => page.evaluate(async name => {
   const jt = await import('/joint-type.js');
   let chain;
-  do { chain = jt.typePersistChain; await chain; } while (chain !== jt.typePersistChain);
+  const eq = await import('/edit-queue.js');
+  do { chain = eq.editsSettled(); await chain; } while (chain !== eq.editsSettled());
   const v = id => document.querySelector(`.jpanel ${id}`)?.value ?? null;
   const j = document.getElementById('viewer').robot.joints[name];
   return { lo: v('.jp-lo'), hi: v('.jp-hi'), effort: v('.jp-phys[data-key="effort"]'),

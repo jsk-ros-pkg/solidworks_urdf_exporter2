@@ -1,3 +1,4 @@
+import { queueEdit } from './edit-queue.js';
 import { collPreviewRevealColliding } from './coacd-preview.js';
 import { viewer } from './dom.js';
 import { _tintLink, baseTint, savedMats, tintClones } from './frames.js';
@@ -111,28 +112,25 @@ export function applyPersistedColors() {
 
 // persist a colour (or null to clear) and apply it live; mirrors set_material's
 // flow but needs NO rebuild -- the override is purely a viewer/export concern
-export async function setLinkColor(name, hex) {
+export function setLinkColor(name, hex) {
   op('setColor', { link: name, color: hex });
   selectionState.colorPreviewLink = name;          // keep the true colour visible after applying
   if (hex) { applyLinkColor(name, hex); } else { resetLinkColor(name); }
-  try {
-    const resp = await fetch('/api/set_color', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ link: name, color: hex }) });
-    const r = await resp.json();
-    if (!resp.ok || r.error) { throw new Error(r.error ?? resp.status); }
-    if (packageState.compMeta[name]) { packageState.compMeta[name].color = r.color; }
-    if (r.color) { packageState.linkColors[name] = r.color; } else { delete packageState.linkColors[name]; }
-    if (r.color) { pushRecentColor(r.color); }   // remember for the palette
-    log(t('li.colorOk'), 'ok');
-    if (name === selectionState.selectedLink) { selectLink(name); }   // refresh reset-btn state
-  } catch (e) {
-    // nothing was saved: show the colour the link still has
-    const kept = packageState.linkColors[name];
-    if (kept) { applyLinkColor(name, kept); } else { resetLinkColor(name); }
-    log(t('li.colorFail', { e: e.message ?? e }), 'err');
-  }
+  return queueEdit(async post => {
+    try {
+      const r = await post('/api/set_color', { link: name, color: hex });
+      if (packageState.compMeta[name]) { packageState.compMeta[name].color = r.color; }
+      if (r.color) { packageState.linkColors[name] = r.color; } else { delete packageState.linkColors[name]; }
+      if (r.color) { pushRecentColor(r.color); }   // remember for the palette
+      log(t('li.colorOk'), 'ok');
+      if (name === selectionState.selectedLink) { selectLink(name); }   // refresh reset-btn state
+    } catch (e) {
+      // nothing was saved: show the colour the link still has
+      const kept = packageState.linkColors[name];
+      if (kept) { applyLinkColor(name, kept); } else { resetLinkColor(name); }
+      log(t('li.colorFail', { e: e.message ?? e }), 'err');
+    }
+  });
 }
 
 // ---- live self-collision: NEW contacts (not present at the rest pose)

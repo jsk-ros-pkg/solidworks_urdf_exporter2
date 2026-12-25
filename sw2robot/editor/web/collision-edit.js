@@ -1,3 +1,4 @@
+import { queueEdit } from './edit-queue.js';
 import { escAttr, markHelper } from './bootstrap.js';
 import { pickHit } from './camera-reroot.js';
 import { viewer } from './dom.js';
@@ -339,7 +340,8 @@ function commitGizmo() {
 }
 
 // ---- save --------------------------------------------------------------------
-let saveChain = Promise.resolve();
+// saves go in the page's one line of edits (edit-queue.js)
+let lastSave = Promise.resolve();
 let pendingSaves = 0;      // saves queued or in flight
 function save(label) {
   const link = collState.link;
@@ -349,14 +351,10 @@ function save(label) {
   renderCollisionOverlay();
   renderPanel();
   pendingSaves += 1;
-  saveChain = saveChain.then(async () => {
+  lastSave = queueEdit(async post => {
     let failed = false;
     try {
-      const resp = await fetch('/api/set_collision', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ link, key, entry, label }) });
-      const r = await resp.json();
-      if (!resp.ok || r.error) { throw new Error(r.error ?? resp.status); }
+      const r = await post('/api/set_collision', { link, key, entry, label });
       if (r.changed) { log(t('coll.saved', { link }), 'ok'); }
       refreshHistory();
     } catch (e) {
@@ -368,9 +366,9 @@ function save(label) {
     // put a draft the next queued edit already changed back in the panel)
     if (pendingSaves === 0 || failed) { await refreshCollisionConfig(); }
   });
-  return saveChain;
+  return lastSave;
 }
-export function collisionSaveIdle() { return saveChain; }
+export function collisionSaveIdle() { return lastSave; }
 
 // ---- panel -------------------------------------------------------------------
 const num = (cls, v, scale, step = 'any') =>

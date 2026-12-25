@@ -1,7 +1,8 @@
 import { markHelper } from './bootstrap.js';
 import { alignBtn, portBtn, viewer } from './dom.js';
 import { cancelEndcoords } from './endcoords-gizmo.js';
-import { loadRobot } from './load.js';
+import { queueEdit } from './edit-queue.js';
+import { loadGeneration, loadRobot } from './load.js';
 import { refreshHistory, rootDelta, rootPoseApplied } from './root-frame.js';
 import { op } from './session-log.js';
 import { packageState } from './state.js';
@@ -438,7 +439,7 @@ function fitFaceCircle(hit) {
   }
 }
 
-export async function alignRootTo(hit) {
+export function alignRootTo(hit) {
   op('align');
   if (!packageState.currentInfo) {
     log(t('align.needPkg'), 'wrn');
@@ -474,6 +475,25 @@ export async function alignRootTo(hit) {
       .transformDirection(hit.object.matrixWorld);
   }
   clearFaceOverlay();
+  // The pose is worked out when the edit's turn comes (edit-queue.js): an
+  // edit queued before it may move the root frame or load the robot again.
+  // Keep the picked point in the frame of the link it lies on, which both do
+  // not change, and read the link from the robot shown then.
+  let link = hit.object;
+  while (link && !link.isURDFLink) { link = link.parent; }
+  if (!link) { log(t('align.fail', { e: 'no link under the cursor' }), 'err'); return; }
+  const linkName = link.name;
+  const pLink = link.worldToLocal(wPoint.clone());
+  const nLink = nWorld.clone().transformDirection(link.matrixWorld.clone().invert());
+  queueEdit(post => postAlignedRoot(post, linkName, pLink, nLink));
+}
+
+async function postAlignedRoot(post, linkName, pLink, nLink) {
+  const link = viewer.robot?.links[linkName];
+  if (!link) { throw new Error(`link ${linkName} is gone`); }
+  viewer.robot.updateMatrixWorld(true);
+  const wPoint = link.localToWorld(pLink.clone());
+  const nWorld = nLink.clone().transformDirection(link.matrixWorld);
   // robot-local = LOAD-time root frame; convert into the CURRENT root
   // frame (in-place edits move the frame without reloading the URDF)
   const inv = rootDelta.clone().invert();
@@ -487,38 +507,31 @@ export async function alignRootTo(hit) {
     zdir: `${nLocal.x.toFixed(2)}, ${nLocal.y.toFixed(2)}, ${nLocal.z.toFixed(2)}` }));
   statusEl.textContent = t('align.status');
   try {
-    const resp = await fetch('/api/set_root_pose', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ xyz: pLocal.toArray(),
-                             zdir: nLocal.toArray() }) });
-    const r = await resp.json();
-    if (!resp.ok || r.error) { throw new Error(r.error ?? resp.status); }
+    const made = loadGeneration();
+    const r = await post('/api/set_root_pose',
+                         { xyz: pLocal.toArray(), zdir: nLocal.toArray() });
     log(t('align.ok'), 'ok');
-    rootPoseApplied(r);
+    await rootPoseApplied(r, made);
     refreshHistory();
   } catch (e) {
     log(t('align.fail', { e: e.message ?? e }), 'err');
   }
 }
 
-export async function removePort(name) {
+export function removePort(name) {
   op('remove_port');
-  if (!packageState.currentInfo) { return; }
-  log(t('port.removing', { name }));
-  statusEl.textContent = t('port.removeStatus');
-  try {
-    const resp = await fetch('/api/remove_port', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name }) });
-    const r = await resp.json();
-    if (!resp.ok || r.error) { throw new Error(r.error ?? resp.status); }
-    log(t('port.removed', { name }), 'ok');
-    loadRobot(packageState.currentInfo, { keepPose: true });
-    refreshHistory();
-  } catch (e) {
-    log(t('port.removeFail', { e: e.message ?? e }), 'err');
-  }
+  return queueEdit(async post => {
+    if (!packageState.currentInfo) { return; }
+    log(t('port.removing', { name }));
+    statusEl.textContent = t('port.removeStatus');
+    try {
+      await post('/api/remove_port', { name });
+      log(t('port.removed', { name }), 'ok');
+      await loadRobot(packageState.currentInfo, { keepPose: true });
+      refreshHistory();
+    } catch (e) {
+      log(t('port.removeFail', { e: e.message ?? e }), 'err');
+    }
+  });
 }
 

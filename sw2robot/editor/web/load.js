@@ -1,3 +1,4 @@
+import { queueEdit } from './edit-queue.js';
 import {
   addAxisMarkers, applyPoseDrag, axisGlyphs, axisMarkers,
 } from './axis-markers.js';
@@ -88,6 +89,20 @@ function removeLoadCover() {
 }
 
 viewer.addEventListener('geometry-loaded', () => {
+  const gen = startedGen;
+  if (!viewer.robot) {           // the viewer ended this load with no robot
+    loadFailed(gen, t('urdf.seeConsole'));
+    return;
+  }
+  try {
+    showLoadedRobot(gen);
+  } catch (e) {
+    endLoad(gen, false);         // a broken handler must not hold the load open
+    throw e;
+  }
+});
+
+function showLoadedRobot(gen) {
   applyGroupVisualColors(viewer.robot);
   hideLoadbar();
   document.getElementById('loadbackdrop').style.display = 'none';  // new model in
@@ -111,15 +126,19 @@ viewer.addEventListener('geometry-loaded', () => {
     // geometry-loaded will set its scene up.  Hand it the pending restore.
     if (!viewer.robot || viewer.robot !== loaded) {
       if (restore && !loadState.pendingRestore) { loadState.pendingRestore = restore; }
+      endLoad(gen, false);       // cleared away; a newer load ends with its own
       return;
     }
+    let shown = false;
     try {
       setUpLoadedRobot(restore);
+      shown = true;
     } finally {
       // even if a step above threw (the error still surfaces), never leave the
-      // new robot hidden behind a stale cover
+      // new robot hidden behind a stale cover, nor the load open
       loaded.visible = true;
       removeLoadCover();
+      endLoad(gen, shown);
     }
   });
   statusEl.textContent = t('status.summary', {
@@ -128,7 +147,7 @@ viewer.addEventListener('geometry-loaded', () => {
     done: meshStats.done, want: meshStats.want,
     tail: meshStats.fail ? t('status.summaryFail', { n: meshStats.fail })
                          : t('status.summaryOk') });
-});
+}
 
 // scene setup for a robot urdf-viewer has just finished loading; runs in the
 // first frame after geometry-loaded, while the robot is still hidden (above)
@@ -200,12 +219,23 @@ function setUpLoadedRobot(restore) {
     if (viewer.robot.links[rl]) { selectLink(rl); }   // keep the panel open
   }
 }
+// the load ended with no robot (its URDF was not fetched or not parsed, see
+// three-setup.js): say so where the user looks; the next edit still goes on
+function loadFailed(gen, detail) {
+  try {
+    treeState.pendingRobotViewMode = null;
+    removeLoadCover();
+    hideLoadbar();
+    document.getElementById('loadbackdrop').style.display = 'none';
+    const msg = t('urdf.error', { detail });
+    log(msg, 'err');
+    statusEl.textContent = msg;
+  } finally {
+    endLoad(gen, false);         // the failure is what the view shows now
+  }
+}
 viewer.addEventListener('urdf-error', e => {
-  treeState.pendingRobotViewMode = null;
-  removeLoadCover();
-  hideLoadbar();
-  document.getElementById('loadbackdrop').style.display = 'none';
-  log(t('urdf.error', { detail: e.detail ?? t('urdf.seeConsole') }), 'err');
+  loadFailed(startedGen, e.detail ?? t('urdf.seeConsole'));
 });
 
 export function resetPose() {
@@ -308,26 +338,64 @@ function syncOfflineConfigurations(info) {
   picker.value = info.configuration || '';
   picker.onchange = async () => {
     picker.disabled = true;
-    try {
-      const response = await fetch('/api/configuration', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ configuration: picker.value }),
-      });
-      const updated = await response.json();
-      if (!response.ok || updated.error) { throw new Error(updated.error || response.status); }
-      log(t('cfg.switched', { c: updated.configuration }), 'ok');
-      loadRobot(updated);
-    } catch (err) {
-      picker.value = info.configuration || '';
-      log(String(err.message || err), 'err');
-      statusEl.textContent = String(err.message || err);
-    } finally {
-      picker.disabled = false;
-    }
+    const configuration = picker.value;
+    await queueEdit(async post => {
+      try {
+        const updated = await post('/api/configuration', { configuration });
+        log(t('cfg.switched', { c: updated.configuration }), 'ok');
+        await loadRobot(updated);
+      } catch (err) {
+        picker.value = info.configuration || '';
+        log(String(err.message || err), 'err');
+        statusEl.textContent = String(err.message || err);
+      } finally {
+        picker.disabled = false;
+      }
+    });
   };
 }
 
 // ---- loading entry points -----------------------------------------------
+// Each load counts one generation and ends in one place, endLoad, for every
+// way it can end: set up in the scene, its URDF not fetched or not parsed
+// (urdf-error), no robot from the viewer, an exception in our own setup,
+// cleared away, or replaced by a later load (which ends it with its own end).
+// loadRobot's promise resolves once the view has taken the load in (the robot
+// set up, or its failure shown, and the root box holding the root frame it was
+// loaded with) -- or once LOAD_STALL_MS pass with no progress at all, which
+// is said in the log: with no animation frame (a hidden tab) or a URDF
+// request never answered, the load does not end, and an edit waiting for it
+// (edit-queue.js) must not keep the next ones from being sent.
+// loadGeneration() is the generation the view shows, null while the last
+// load is on its way or did not show: an edit that changes the view in place
+// applies only to the generation it was made for (rootPoseApplied).
+const LOAD_STALL_MS = 10000;
+let loadGen = 0;
+let startedGen = 0;              // the load the viewer last started to fetch
+let shownGen = null;
+let loadWaiters = [];
+export function loadGeneration() { return shownGen; }
+viewer.addEventListener('urdf-change', () => { startedGen = loadGen; });
+function endLoad(gen, shown) {
+  if (gen !== loadGen) { return; }   // replaced: the later load ends it
+  const w = loadWaiters;
+  loadWaiters = [];
+  w.forEach(resolve => resolve(shown));
+}
+// `tookIn`, or LOAD_STALL_MS without a mesh requested or answered, said once
+function boundedWait(tookIn) {
+  return new Promise(resolve => {
+    const progress = () => meshStats.want + meshStats.done + meshStats.fail;
+    let seen = progress();
+    const timer = setInterval(() => {
+      if (progress() !== seen) { seen = progress(); return; }
+      clearInterval(timer);
+      log(t('load.stalled', { s: LOAD_STALL_MS / 1000 }), 'wrn');
+      resolve();
+    }, LOAD_STALL_MS);
+    tookIn.then(() => { clearInterval(timer); resolve(); });
+  });
+}
 export function loadRobot(info, { drop = false, keepPose = false,
                            followCamera = false, previewOnly = false,
                            restoreAngles = null, renamed = false } = {}) {
@@ -407,8 +475,14 @@ export function loadRobot(info, { drop = false, keepPose = false,
   document.getElementById('title').textContent = info.name;
   syncOfflineConfigurations(info);
   document.title = `${info.name} — sw2robot`;
+  loadGen += 1;
+  const gen = loadGen;
+  shownGen = null;
+  // a dropped file may set the same URL again, which the viewer ignores
+  const shown = drop ? null : new Promise(resolve => loadWaiters.push(resolve));
+  let rootBox = null;
   if (!drop) {
-    refreshRootBox({ resetBaseline: true });
+    rootBox = refreshRootBox({ resetBaseline: true });
     if (!previewOnly) { refreshCompMeta(); }
   }
   statusEl.textContent = t('status.loadingUrdf');
@@ -418,6 +492,9 @@ export function loadRobot(info, { drop = false, keepPose = false,
   showLoadbar(t('urdf.loadingBar', { name: info.name }), { indet: true, delay: 300 });
   // cache-bust so a rebuilt URDF is never served stale by the browser
   viewer.urdf = drop ? info.urdf : servedUrdfUrl(info);
+  return boundedWait(Promise.all([shown, rootBox]).then(([ok]) => {
+    if (ok && gen === loadGen) { shownGen = gen; }
+  }));
 }
 
 // the URL of the URDF the server builds for `info`, as the viewer loads it

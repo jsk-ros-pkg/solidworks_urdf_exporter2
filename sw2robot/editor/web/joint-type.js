@@ -3,6 +3,7 @@ import {
   hideLoadbar, pollProgress, refreshCompMeta, setProgressStop, showLoadbar,
 } from './capture-progress.js';
 import { viewer } from './dom.js';
+import { queueEdit } from './edit-queue.js';
 import { isMultiDof, playRows, rows } from './joint-rows.js';
 import { atMostOneDof, takesAxis } from './joint-types.js';
 import { selectLink } from './link-info.js';
@@ -292,7 +293,7 @@ export async function syncWithBuiltUrdf() {
   if (typeSavesWaiting > 0) { return; }
   const plan = planBuiltSync(robot, doc);
   if (!plan) {
-    loadRobot(packageState.currentInfo, { keepPose: true });
+    await loadRobot(packageState.currentInfo, { keepPose: true });
     return;
   }
   let changed = false;
@@ -300,11 +301,8 @@ export async function syncWithBuiltUrdf() {
   if (changed) { refreshAfterTypeChange(); }
 }
 
-// serialize the background persists: the editor server is threaded, so two
-// overlapping /api/set_types calls would race the shared joints.yaml + build()
-export let typePersistChain = Promise.resolve();
-
-// Type changes are shown at once and saved one after another.  Only the last
+// Type changes are shown at once and saved one after another, in the page's
+// one line of edits (edit-queue.js).  Only the last
 // save of the queue sets the page against what was built: an earlier one
 // would compare the page with a URDF that lacks the changes still waiting,
 // and put them back until their own save ends.  `typeSavesWaiting` counts the
@@ -316,19 +314,13 @@ let afterTypeSaves = { reload: false, compMeta: false };
 // the one way a type change is queued for saving
 function queueTypeSave(changes, opts) {
   typeSavesWaiting += 1;
-  typePersistChain = typePersistChain
-    .then(() => persistTypeChanges(changes, opts));
+  queueEdit(post => persistTypeChanges(post, changes, opts));
 }
 
 // POST one type change; what it asks of the page once the queue is saved
-async function saveTypeChanges(changes, { reload = false } = {}) {
+async function saveTypeChanges(post, changes, { reload = false } = {}) {
   try {
-    const resp = await fetch('/api/set_types', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ changes }) });
-    const r = await resp.json();
-    if (!resp.ok || r.error) { throw new Error(r.error ?? resp.status); }
+    const r = await post('/api/set_types', { changes });
     refreshHistory();
     if (r.missed?.length) {
       log(t('types.notFound', { list: r.missed.join(', ') }), 'wrn');
@@ -347,10 +339,10 @@ async function saveTypeChanges(changes, { reload = false } = {}) {
   }
 }
 
-async function persistTypeChanges(changes, opts) {
+async function persistTypeChanges(post, changes, opts) {
   let need;
   try {
-    need = await saveTypeChanges(changes, opts);
+    need = await saveTypeChanges(post, changes, opts);
   } finally {
     typeSavesWaiting -= 1;
   }
@@ -362,7 +354,7 @@ async function persistTypeChanges(changes, opts) {
   if (!packageState.currentInfo) { return; }
   if (reload) {
     if (compMeta) { await refreshCompMeta(); }
-    loadRobot(packageState.currentInfo, { keepPose: true });
+    await loadRobot(packageState.currentInfo, { keepPose: true });
     return;
   }
   // the rebuild may change more than the edited joints (a mirrored copy,
@@ -413,28 +405,27 @@ export function applyTypeChanges(changes) {
 // the auto-limit sweep, so a joint with no SolidWorks limit mate is editable too
 // `bounds` holds only the ends the user changed ({lower?, upper?}); the
 // server keeps an end not sent as the file has it
-export async function applyJointLimits(child, bounds) {
+export function applyJointLimits(child, bounds) {
   if (!packageState.currentInfo) {
     selectionState.reselectAfterLoad = null;
-    return;
+    return Promise.resolve();
   }
+  return queueEdit(post => saveJointLimits(post, child, bounds));
+}
+
+async function saveJointLimits(post, child, bounds) {
   log(t('limits.applying'));
   statusEl.textContent = t('status.rebuilding');
   try {
-    await typePersistChain;          // after any type change still being saved
-    const resp = await fetch('/api/set_limits', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ limits: [{ child, ...bounds, continuous: false }] }) });
-    const r = await resp.json();
-    if (!resp.ok || r.error) { throw new Error(r.error ?? resp.status); }
+    const r = await post('/api/set_limits',
+                         { limits: [{ child, ...bounds, continuous: false }] });
     if (!r.applied?.length) {
       log(t('limits.noneMatched', { child }), 'err');
       selectionState.reselectAfterLoad = null;
       return;
     }
     log(t('limits.done'), 'ok');
-    loadRobot(packageState.currentInfo, { keepPose: true });
+    await loadRobot(packageState.currentInfo, { keepPose: true });
     refreshHistory();
   } catch (e) {
     log(t('limits.fail', { e: e.message ?? e }), 'err');
@@ -472,20 +463,20 @@ export function toggleJointFixed() {
 // again to revert).  No yaml rebuild, so it works on any loaded URDF and the
 // export reads it as-is.  Target = the selected link's joint, else the hovered
 // axis (mirrors `t`).
-export async function applyAxisFlip(jointName, child) {
-  if (!packageState.currentInfo) { return; }
+export function applyAxisFlip(jointName, child) {
+  if (!packageState.currentInfo) { return Promise.resolve(); }
+  return queueEdit(post => saveAxisFlip(post, jointName, child));
+}
+
+async function saveAxisFlip(post, jointName, child) {
   log(t('flip.applying', { joint: jointName }));
   try {
-    const resp = await fetch('/api/set_axis', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ joints: [jointName] }) });
-    const r = await resp.json();
-    if (!resp.ok || r.error) { throw new Error(r.error ?? resp.status); }
+    const r = await post('/api/set_axis', { joints: [jointName] });
     if (!r.applied?.length) { log(t('flip.noneMatched'), 'err'); return; }
     log(t('flip.done', { joint: jointName }), 'ok');
     if (r.not_saved?.length) { log(t('flip.notSaved', { joint: jointName }), 'err'); }
     selectionState.reselectAfterLoad = child;            // keep selection/panel after reload
-    loadRobot(packageState.currentInfo, { keepPose: true });
+    await loadRobot(packageState.currentInfo, { keepPose: true });
   } catch (e) {
     log(t('flip.fail', { e: e.message ?? e }), 'err');
   }
@@ -546,18 +537,21 @@ autolimitsBtn.addEventListener('click', async () => {
       return;
     }
     showLoadbar(t('auto.writeBar'), { indet: true });
-    const resp = await fetch('/api/set_limits', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ limits: results, sweep: true }) });
-    const r = await resp.json();
-    if (!resp.ok || r.error) { throw new Error(r.error ?? resp.status); }
-    if (r.missed?.length) {
-      log(t('auto.notMatched', { list: r.missed.join(', ') }), 'wrn');
-    }
-    log(t('auto.applied', { n: r.applied.length }), 'ok');
-    loadRobot(packageState.currentInfo, { keepPose: true });
-    refreshHistory();
+    // the sweep is a long job and did not wait; writing its result is an edit
+    await queueEdit(async post => {
+      try {
+        const r = await post('/api/set_limits', { limits: results, sweep: true });
+        if (r.missed?.length) {
+          log(t('auto.notMatched', { list: r.missed.join(', ') }), 'wrn');
+        }
+        log(t('auto.applied', { n: r.applied.length }), 'ok');
+        await loadRobot(packageState.currentInfo, { keepPose: true });
+        refreshHistory();
+      } catch (e) {
+        hideLoadbar();
+        log(t('auto.fail', { e: e.message ?? e }), 'err');
+      }
+    });
   } catch (e) {
     hideLoadbar();
     log(t('auto.fail', { e: e.message ?? e }), 'err');

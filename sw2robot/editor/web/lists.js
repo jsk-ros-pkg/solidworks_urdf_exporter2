@@ -1,3 +1,4 @@
+import { queueEdit } from './edit-queue.js';
 import { viewer } from './dom.js';
 import { extractFlow } from './export-box.js';
 import { doRename, resetAllNames } from './joint-rows.js';
@@ -120,15 +121,17 @@ export async function clearMeshCacheAndReextract() {
   const src = packageState.currentInfo.source_assembly;
   const cfg = packageState.currentInfo.configuration || '';
   if (!confirm(t('clearmesh.confirm', { name: packageState.currentInfo.name, src }))) { return; }
-  let r;
-  try {
-    const resp = await fetch('/api/clear_mesh_cache', { method: 'POST' });
-    r = await resp.json();
-    if (!resp.ok || r.error) { throw new Error(r.error ?? resp.status); }
-  } catch (e) {
-    log(t('clearmesh.fail', { e: e.message ?? e }), 'err');
-    return;
-  }
+  // clearing is an edit; the extraction after it is a long job and does not
+  // hold the line
+  const r = await queueEdit(async post => {
+    try {
+      return await post('/api/clear_mesh_cache');
+    } catch (e) {
+      log(t('clearmesh.fail', { e: e.message ?? e }), 'err');
+      return null;
+    }
+  });
+  if (!r) { return; }
   log(t('clearmesh.done',
         { n: r.removed, mb: (r.bytes / 1048576).toFixed(1) }), 'ok');
   // re-extract on the SAME configuration this package came from, so the only
@@ -136,27 +139,24 @@ export async function clearMeshCacheAndReextract() {
   extractFlow(src, cfg);
 }
 
-async function toggleSw2urdfVerbatim() {
-  const info = packageState.currentInfo?.sw2urdf;
-  if (!packageState.currentInfo || !info?.payload) { return; }
-  const mode = info.mode === 'sw2urdf_compat' ? 'auto' : 'sw2urdf_compat';
-  op('sw2urdfMode', { mode });
-  log(t('sw2urdf.start', { mode }));
-  try {
-    const resp = await fetch('/api/set_sw2urdf_mode', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ mode }) });
-    const r = await resp.json();
-    if (!resp.ok || r.error) { throw new Error(r.error ?? resp.status); }
-    packageState.currentInfo.sw2urdf = r.sw2urdf ?? { ...info, mode };
-    syncSw2urdfButton();
-    log(t('sw2urdf.ok', { mode: packageState.currentInfo.sw2urdf.mode }), 'ok');
-    loadRobot(packageState.currentInfo, { keepPose: true, followCamera: true });
-    refreshHistory();
-  } catch (e) {
-    log(t('sw2urdf.fail', { e: e.message ?? e }), 'err');
-  }
+function toggleSw2urdfVerbatim() {
+  return queueEdit(async post => {
+    const info = packageState.currentInfo?.sw2urdf;
+    if (!packageState.currentInfo || !info?.payload) { return; }
+    const mode = info.mode === 'sw2urdf_compat' ? 'auto' : 'sw2urdf_compat';
+    op('sw2urdfMode', { mode });
+    log(t('sw2urdf.start', { mode }));
+    try {
+      const r = await post('/api/set_sw2urdf_mode', { mode });
+      packageState.currentInfo.sw2urdf = r.sw2urdf ?? { ...info, mode };
+      syncSw2urdfButton();
+      log(t('sw2urdf.ok', { mode: packageState.currentInfo.sw2urdf.mode }), 'ok');
+      await loadRobot(packageState.currentInfo, { keepPose: true, followCamera: true });
+      refreshHistory();
+    } catch (e) {
+      log(t('sw2urdf.fail', { e: e.message ?? e }), 'err');
+    }
+  });
 }
 document.getElementById('sw2urdfbtn')
   ?.addEventListener('click', toggleSw2urdfVerbatim);

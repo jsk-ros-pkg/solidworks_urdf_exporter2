@@ -1,3 +1,4 @@
+import { queueEdit } from './edit-queue.js';
 import { restoreTreeViewMode } from './cad-tree.js';
 import { viewer } from './dom.js';
 import { loadRobot } from './load.js';
@@ -64,7 +65,7 @@ function cycleBreakChoicesHtml(cycleChoices, nm) {
     rows + `</div>`;
 }
 
-async function setSubassemblyCycleBreakChoice(sourceJoint, previousSourceJoint, ov) {
+function setSubassemblyCycleBreakChoice(sourceJoint, previousSourceJoint, ov) {
   const label = sourceJoint || t('subasm.cycleBreakAuto');
   const target = sourceJoint || previousSourceJoint;
   op('subassembly_cycle_break', {
@@ -72,27 +73,24 @@ async function setSubassemblyCycleBreakChoice(sourceJoint, previousSourceJoint, 
     previous_source_joint: previousSourceJoint,
   });
   log(t('subasm.cycleBreakSetting', { sourceJoint: label }));
-  try {
-    const resp = await fetch('/api/set_subassembly_cycle_break', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(withVariant({
+  return queueEdit(async post => {
+    try {
+      await post('/api/set_subassembly_cycle_break', withVariant({
         source_joint: sourceJoint,
         previous_source_joint: previousSourceJoint,
         drop: !!sourceJoint,
-      })) });
-    const r = await resp.json();
-    if (!resp.ok || r.error) { throw new Error(r.error ?? resp.status); }
-    log(t('subasm.cycleBreakSetOk', { sourceJoint: target || label }), 'ok');
-    refreshHistory();
-    await openSubassemblyPreview(ov);
-    if (viewer.robot && effectiveTreeViewMode() === 'subassembly') {
-      buildJointRows(viewer.robot);
+      }));
+      log(t('subasm.cycleBreakSetOk', { sourceJoint: target || label }), 'ok');
+      refreshHistory();
+      await openSubassemblyPreview(ov);
+      if (viewer.robot && effectiveTreeViewMode() === 'subassembly') {
+        buildJointRows(viewer.robot);
+      }
+    } catch (e) {
+      log(t('subasm.cycleBreakSetFail', { e: e.message ?? e }), 'err');
+      await openSubassemblyPreview(ov);
     }
-  } catch (e) {
-    log(t('subasm.cycleBreakSetFail', { e: e.message ?? e }), 'err');
-    await openSubassemblyPreview(ov);
-  }
+  });
 }
 
 function bindSubassemblyCycleBreakChoices(root, ov) {
@@ -188,26 +186,23 @@ function subasmOverrideLabel(v) {
   return tKeyword('subasm.overrideAuto', 'auto');
 }
 
-async function setSubassemblyMode(name, mode, ov) {
+function setSubassemblyMode(name, mode, ov) {
   op('subassembly_mode', { name, mode });
   log(t('subasm.settingPreview', { name, mode }));
-  try {
-    const resp = await fetch('/api/set_subassembly_mode', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(withVariant({ name, mode })) });
-    const r = await resp.json();
-    if (!resp.ok || r.error) { throw new Error(r.error ?? resp.status); }
-    log(t('subasm.setPreviewOk', { name, mode }), 'ok');
-    refreshHistory();
-    await openSubassemblyList(ov);
-    if (viewer.robot && effectiveTreeViewMode() === 'subassembly') {
-      buildJointRows(viewer.robot);
+  return queueEdit(async post => {
+    try {
+      await post('/api/set_subassembly_mode', withVariant({ name, mode }));
+      log(t('subasm.setPreviewOk', { name, mode }), 'ok');
+      refreshHistory();
+      await openSubassemblyList(ov);
+      if (viewer.robot && effectiveTreeViewMode() === 'subassembly') {
+        buildJointRows(viewer.robot);
+      }
+    } catch (e) {
+      log(t('subasm.setFail', { e: e.message ?? e }), 'err');
+      await openSubassemblyList(ov);
     }
-  } catch (e) {
-    log(t('subasm.setFail', { e: e.message ?? e }), 'err');
-    await openSubassemblyList(ov);
-  }
+  });
 }
 
 // resolves true when the card was drawn, false when the server refused

@@ -41,7 +41,8 @@ const persistedTypes = () => page.evaluate(async () => {
   const { packageState } = await import('/state.js');
   // a persist queued while we waited extends the chain: settle until it stops
   let chain;
-  do { chain = jt.typePersistChain; await chain; } while (chain !== jt.typePersistChain);
+  const eq = await import('/edit-queue.js');
+  do { chain = eq.editsSettled(); await chain; } while (chain !== eq.editsSettled());
   const urdf = await fetch(packageState.currentInfo.urdf + '?v=' + Date.now())
     .then(r => r.text());
   const doc = new DOMParser().parseFromString(urdf, 'application/xml');

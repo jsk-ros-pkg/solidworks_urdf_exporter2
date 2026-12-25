@@ -500,6 +500,7 @@ jobs:
           node verify_combine_link_meshes.mjs http://localhost:8090
           node verify_mesh_identity.mjs http://localhost:8090
           node verify_unlock_physics.mjs http://localhost:8090
+          node verify_edit_order.mjs http://localhost:8090 ../../examples/fingertip/fingertip.joints.yaml
           # LAST on purpose: proving the bare 'f' shortcut still works POSTs
           # /api/set_axis, which edits the served URDF.  The script flips back
           # when the count is odd, but keeping it after the others means no

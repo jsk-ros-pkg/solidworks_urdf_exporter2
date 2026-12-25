@@ -1,3 +1,4 @@
+import { queueEdit } from './edit-queue.js';
 import { fetchComponents, refreshCompMeta } from './capture-progress.js';
 import { viewer } from './dom.js';
 import { loadRobot } from './load.js';
@@ -105,26 +106,25 @@ export async function openMassList() {
 // one per-link edit -> POST -> (optionally) rebuild the robot -> refresh the
 // metadata and repaint both the mass popup and the joint tree.  Shared by the
 // mass panel and the joint rows' frame-only checkbox.
-export async function applyLinkEdit(fetchArgs, { rebuild, okMsg } = {}) {
-  try {
-    const resp = await fetch(...fetchArgs);
-    const r = await resp.json();
-    if (!resp.ok || r.error) { throw new Error(r.error ?? resp.status); }
-    log(okMsg ?? t('mass.setOk'), 'ok');
-    if (rebuild) { loadRobot(packageState.currentInfo, { keepPose: true }); }
-    refreshHistory();             // every edit, rebuilt or not, can be undone
-    await refreshCompMeta();      // repaints the mass popup (see refreshCompMeta)
-    // sync the main tree so a mass-only / frame-only toggle shows there too
-    if (viewer.robot) { buildJointRows(viewer.robot); }
-    return true;
-  } catch (e) {
-    log(t('mass.fail', { e: e.message ?? e }), 'err');
-    return false;
-  }
+export function applyLinkEdit([path, body], { rebuild, okMsg } = {}) {
+  return queueEdit(async post => {
+    try {
+      await post(path, body);
+      log(okMsg ?? t('mass.setOk'), 'ok');
+      if (rebuild) { await loadRobot(packageState.currentInfo, { keepPose: true }); }
+      refreshHistory();             // every edit, rebuilt or not, can be undone
+      await refreshCompMeta();      // repaints the mass popup (see refreshCompMeta)
+      // sync the main tree so a mass-only / frame-only toggle shows there too
+      if (viewer.robot) { buildJointRows(viewer.robot); }
+      return true;
+    } catch (e) {
+      log(t('mass.fail', { e: e.message ?? e }), 'err');
+      return false;
+    }
+  });
 }
-export function postArgs(path, body) { return [path, {
-  method: 'POST', headers: { 'Content-Type': 'application/json' },
-  body: JSON.stringify(body) }]; }
+// the edit applyLinkEdit sends: an editing route and its JSON body
+export function postArgs(path, body) { return [path, body]; }
 
 
 // the `inertial:` fields of one link: what the entry gives as the value, what

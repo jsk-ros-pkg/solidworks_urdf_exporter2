@@ -1,3 +1,4 @@
+import { queueEdit } from './edit-queue.js';
 import { viewer } from './dom.js';
 import { refreshHistory } from './root-frame.js';
 import { op } from './session-log.js';
@@ -168,28 +169,25 @@ export function parentChoicesHtml(parentChoices, nm) {
     rows + `</div>`;
 }
 
-async function setSubassemblyParentChoice(link, parent, ov) {
+function setSubassemblyParentChoice(link, parent, ov) {
   const label = parent || t('subasm.parentAuto');
   const name = link;
   op('subassembly_parent', { link, parent });
   log(t('subasm.parentSetting', { name, parent: label }));
-  try {
-    const resp = await fetch('/api/set_subassembly_parent', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(withVariant({ link, parent })) });
-    const r = await resp.json();
-    if (!resp.ok || r.error) { throw new Error(r.error ?? resp.status); }
-    log(t('subasm.parentSetOk', { name, parent: label }), 'ok');
-    refreshHistory();
-    await openSubassemblyPreview(ov);
-    if (viewer.robot && effectiveTreeViewMode() === 'subassembly') {
-      buildJointRows(viewer.robot);
+  return queueEdit(async post => {
+    try {
+      await post('/api/set_subassembly_parent', withVariant({ link, parent }));
+      log(t('subasm.parentSetOk', { name, parent: label }), 'ok');
+      refreshHistory();
+      await openSubassemblyPreview(ov);
+      if (viewer.robot && effectiveTreeViewMode() === 'subassembly') {
+        buildJointRows(viewer.robot);
+      }
+    } catch (e) {
+      log(t('subasm.parentSetFail', { e: e.message ?? e }), 'err');
+      await openSubassemblyPreview(ov);
     }
-  } catch (e) {
-    log(t('subasm.parentSetFail', { e: e.message ?? e }), 'err');
-    await openSubassemblyPreview(ov);
-  }
+  });
 }
 
 export function bindSubassemblyParentChoices(root, ov) {
@@ -651,39 +649,34 @@ function setCollapsedPreviewControlsDisabled(root, disabled) {
   if (apply) { apply.disabled = disabled; }
 }
 
-export async function applyCollapsedPreviewChoices(root, ov) {
+export function applyCollapsedPreviewChoices(root, ov) {
   if (root.dataset.previewChoicesDirty !== '1') { return; }
   const choices = collapsedPreviewChoicePayload(root);
   op('collapsed_coordinate_choices', choices);
   log(t('subasm.coordinateApplySetting'));
   setCollapsedPreviewControlsDisabled(root, true);
-  try {
-    const resp = await fetch('/api/set_collapsed_preview_choices', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(withVariant(choices)),
-    });
-    const result = await resp.json();
-    if (!resp.ok || result.error) {
-      throw new Error(result.error ?? resp.status);
+  return queueEdit(async post => {
+    try {
+      const result = await post('/api/set_collapsed_preview_choices',
+                                withVariant(choices));
+      log(t('subasm.coordinateApplyOk', {
+        frames: result.frames_applied ?? choices.frames.length,
+        drivers: result.drivers_applied ?? choices.drivers.length,
+        axes: result.axes_applied ?? choices.axes.length,
+        types: result.types_applied ?? choices.types.length,
+      }), 'ok');
+      refreshHistory();
+      await openSubassemblyPreview(ov, result);
+      if (viewer.robot && effectiveTreeViewMode() === 'subassembly') {
+        buildJointRows(viewer.robot);
+      }
+    } catch (e) {
+      log(t('subasm.coordinateApplyFail', { e: e.message ?? e }), 'err');
+      setCollapsedPreviewControlsDisabled(root, false);
+      const apply = root.querySelector('.subasm-preview-apply');
+      if (apply) { apply.disabled = false; }
     }
-    log(t('subasm.coordinateApplyOk', {
-      frames: result.frames_applied ?? choices.frames.length,
-      drivers: result.drivers_applied ?? choices.drivers.length,
-      axes: result.axes_applied ?? choices.axes.length,
-      types: result.types_applied ?? choices.types.length,
-    }), 'ok');
-    refreshHistory();
-    await openSubassemblyPreview(ov, result);
-    if (viewer.robot && effectiveTreeViewMode() === 'subassembly') {
-      buildJointRows(viewer.robot);
-    }
-  } catch (e) {
-    log(t('subasm.coordinateApplyFail', { e: e.message ?? e }), 'err');
-    setCollapsedPreviewControlsDisabled(root, false);
-    const apply = root.querySelector('.subasm-preview-apply');
-    if (apply) { apply.disabled = false; }
-  }
+  });
 }
 
 
