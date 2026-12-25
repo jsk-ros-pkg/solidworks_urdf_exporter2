@@ -7,7 +7,16 @@ REST/WebSocket payload without change.
 
 from __future__ import annotations
 
-from pydantic import BaseModel, Field, field_serializer, model_validator
+from typing import ClassVar
+
+from pydantic import (
+    BaseModel,
+    Field,
+    field_serializer,
+    field_validator,
+    model_serializer,
+    model_validator,
+)
 
 from sw2robot.exporter.joint_types import is_single_dof
 
@@ -20,6 +29,51 @@ PHYSICS_FIELDS = (
 
 
 class _Edit(BaseModel):
+    # The fields whose value the base URDF has is taken away (``<mimic>``
+    # dropped, a ``<limit>`` effort back to the writer's default).  A None
+    # alone means "no edit": the base URDF's value stays.  Only the fields
+    # of :attr:`CLEARABLE` can be here; a sidecar written before this
+    # existed has none, so its Nones read as before.  Set a value and the
+    # field leaves this list (:meth:`__setattr__`).
+    cleared: list[str] = Field(default_factory=list)
+
+    CLEARABLE: ClassVar[tuple[str, ...]] = ()
+
+    def __setattr__(self, name, value):
+        if value is not None and name in self.cleared:
+            super().__setattr__(
+                "cleared", [f for f in self.cleared if f != name])
+        super().__setattr__(name, value)
+
+    @model_serializer(mode="wrap")
+    def _without_no_clear(self, handler):
+        # nothing taken away is written as before ``cleared`` existed
+        out = handler(self)
+        if isinstance(out, dict) and not out.get("cleared", True):
+            out.pop("cleared")
+        return out
+
+    @field_validator("cleared")
+    @classmethod
+    def _clearable(cls, value):
+        bad = [f for f in value if f not in cls.CLEARABLE]
+        if bad:
+            raise ValueError(f"cannot be taken away: {bad}")
+        return sorted(set(value))
+
+    def take_away(self, name: str) -> None:
+        """Take away what the base URDF has for ``name``: the one way an
+        edit says "none" where a None would say "no edit"."""
+        if name not in self.CLEARABLE:
+            raise ValueError(f"{name!r} cannot be taken away")
+        super().__setattr__(name, None)
+        if name not in self.cleared:
+            super().__setattr__("cleared", sorted({*self.cleared, name}))
+
+    def taken_away(self, name: str) -> bool:
+        """Whether ``name`` is taken away (see :meth:`take_away`)."""
+        return name in self.cleared and getattr(self, name) is None
+
     def is_empty(self) -> bool:
         """Nothing set: every field at its default.  Such an entry means the
         same as no entry at all."""
@@ -69,6 +123,8 @@ class JointEdit(_Edit):
     # attribute.  Without it the base URDF's physics stay as they are, so an
     # edit of something else (a rename, a range) never touches them.
     physics: bool = False
+
+    CLEARABLE: ClassVar[tuple[str, ...]] = ("mimic_joint", "effort", "velocity")
 
     @model_validator(mode="before")
     @classmethod

@@ -101,7 +101,7 @@ def _history(base):
 NOOP_EDITS = [
     ("/api/rename", {"kind": "joint", "old": "base_arm", "new": ""}),
     ("/api/reset_names", {}),
-    ("/api/set_mimic", {"changes": [{"child": "plate", "clear": True}]}),
+    ("/api/set_mimic", {"changes": [{"child": "wheel", "clear": True}]}),
     ("/api/set_types", {"changes": [{"child": "nothing", "type": "fixed"}]}),
     ("/api/set_limits", {"limits": [{"child": "nothing", "lower": 0,
                                      "upper": 1}]}),

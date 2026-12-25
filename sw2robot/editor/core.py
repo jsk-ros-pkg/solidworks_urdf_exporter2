@@ -36,6 +36,7 @@ from sw2robot.exporter.joint_types import (
     is_single_dof,
     takes_axis,
 )
+from sw2robot.exporter.urdf_writer import DEFAULT_EFFORT, DEFAULT_VELOCITY
 
 from .state import PHYSICS_FIELDS as _PHYSICS_FIELDS
 from .state import RobotCompilerState
@@ -516,8 +517,8 @@ def set_mimic(state: RobotCompilerState, joint: str, mimic_joint: str,
 
 def mimic_masters(state: RobotCompilerState) -> dict:
     """``{joint: master}`` (original names) of the mimics the export writes:
-    the overlay's, else the base URDF's own ``<mimic>`` (which a cleared
-    overlay mimic leaves in place)."""
+    the overlay's, else the base URDF's own ``<mimic>`` unless the overlay
+    takes it away (:func:`clear_mimic`)."""
     out = {}
     try:
         root = ET.parse(state.urdf_path).getroot()
@@ -530,12 +531,18 @@ def mimic_masters(state: RobotCompilerState) -> dict:
     for j, e in state.edits.items():
         if e.mimic_joint:
             out[j] = e.mimic_joint
+        elif e.taken_away("mimic_joint"):
+            out.pop(j, None)
     return out
 
 
 def clear_mimic(state: RobotCompilerState, joint: str) -> None:
+    """Unlink ``joint``: no ``<mimic>``, neither the overlay's nor the one
+    the base URDF has."""
     _require_joint(state, joint)
-    state.edit_for(joint).mimic_joint = None
+    e = state.edit_for(joint)
+    e.take_away("mimic_joint")
+    e.mimic_multiplier, e.mimic_offset = 1.0, 0.0
 
 
 def set_servo(state: RobotCompilerState, joint: str, servo_id: int,
@@ -907,6 +914,36 @@ def _apply_joint_physics(je, edit) -> None:
             el.set(attr, fmt_joint_num(val))
 
 
+def _apply_limit(je, edit) -> None:
+    """Bake the overlay's range and actuator limits onto a movable joint's
+    ``<limit>``.  A taken-away effort / velocity is the URDF writer's
+    default, as a joint config without one builds; a continuous joint with
+    both taken away has no ``<limit>``, as the writer leaves it."""
+    keys = ("effort", "velocity")
+    gone = [k for k in keys if edit.taken_away(k)]
+    if not is_single_dof(je.get("type")) or not (
+            gone or any(v is not None for v in
+                        (edit.lower, edit.upper, edit.effort, edit.velocity))):
+        return
+    lim = je.find("limit")
+    if not has_range(je.get("type")) and len(gone) == len(keys):
+        if lim is not None:
+            je.remove(lim)
+        return
+    created = lim is None
+    if created:
+        lim = ET.SubElement(je, "limit")
+    defaults = {"effort": DEFAULT_EFFORT, "velocity": DEFAULT_VELOCITY}
+    # continuous joints carry no lower/upper, only effort/velocity
+    bounds = ("lower", "upper") if has_range(je.get("type")) else ()
+    for k in (*bounds, *keys):
+        v = getattr(edit, k)
+        if v is None and (k in gone or created) and k in defaults:
+            v = defaults[k]
+        if v is not None:
+            lim.set(k, fmt_joint_num(v))
+
+
 def build_urdf(state: RobotCompilerState, sanitize: bool = True,
                fold_mass_only: bool = True) -> str:
     """The CAD URDF with the interactive overlay baked in -- per-joint (rename,
@@ -965,26 +1002,11 @@ def build_urdf(state: RobotCompilerState, sanitize: bool = True,
                 _set_xyz(ax, [-v for v in cur])
         if e.rename:
             je.set("name", e.rename)
-        _edits_limit = any(v is not None for v in
-                           (e.lower, e.upper, e.effort, e.velocity))
-        if _edits_limit and is_single_dof(je.get("type")):
-            lim = je.find("limit")
-            if lim is None:
-                lim = ET.SubElement(je, "limit")
-                lim.set("effort", "10")
-                lim.set("velocity", "3.14")
-            # continuous joints carry no lower/upper, only effort/velocity
-            if has_range(je.get("type")):
-                if e.lower is not None:
-                    lim.set("lower", fmt_joint_num(e.lower))
-                if e.upper is not None:
-                    lim.set("upper", fmt_joint_num(e.upper))
-            if e.effort is not None:
-                lim.set("effort", fmt_joint_num(e.effort))
-            if e.velocity is not None:
-                lim.set("velocity", fmt_joint_num(e.velocity))
-        if e.mimic_joint and can_mimic(je.get("type")):
-            mim = je.find("mimic")
+        _apply_limit(je, e)
+        mim = je.find("mimic")
+        if e.taken_away("mimic_joint") and mim is not None:
+            je.remove(mim)
+        elif e.mimic_joint and can_mimic(je.get("type")):
             if mim is None:
                 mim = ET.SubElement(je, "mimic")
             mim.set("joint", e.mimic_joint)
@@ -999,8 +1021,8 @@ def build_urdf(state: RobotCompilerState, sanitize: bool = True,
             lim = ET.SubElement(je, "limit")
             lim.set("lower", "-3.14159" if ftype == "revolute" else "0")
             lim.set("upper", "3.14159" if ftype == "revolute" else "0.1")
-            lim.set("effort", "10")
-            lim.set("velocity", "3.14")
+            lim.set("effort", fmt_joint_num(DEFAULT_EFFORT))
+            lim.set("velocity", fmt_joint_num(DEFAULT_VELOCITY))
         # optional <dynamics>/<safety_controller>/<calibration> from the overlay
         _apply_joint_physics(je, e)
 
