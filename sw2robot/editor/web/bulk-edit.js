@@ -1,6 +1,7 @@
 import { axisGlyphs, axisMarkers, dirsOn } from './axis-markers.js';
-import { viewer } from './dom.js';
-import { rows } from './joint-rows.js';
+import { setTreeViewMode } from './cad-tree.js';
+import { jointsEl, viewer } from './dom.js';
+import { pickAllRows, pickedJoints, rows, updatePickCount } from './joint-rows.js';
 import { applyTypeChanges } from './joint-type.js';
 import { selectLink } from './link-info.js';
 import { loadRobot } from './load.js';
@@ -199,8 +200,8 @@ _jfilterEl.addEventListener('keydown', e => {
 });
 const _treeModeEl = document.getElementById('treemode');
 _treeModeEl?.addEventListener('change', () => {
-  treeState.treeViewMode = _treeModeEl.value === 'subassembly'
-    ? 'subassembly' : 'expanded';
+  const v = _treeModeEl.value;
+  setTreeViewMode(v === 'subassembly' ? v : 'expanded');
   document.getElementById('selall').checked = false;
   if (viewer.robot) { buildJointRows(viewer.robot); }
 });
@@ -208,17 +209,20 @@ syncTreeModeControls();
 
 // bulk select / set
 document.getElementById('selall').addEventListener('change', e => {
-  rows.forEach(r => { r.pick.checked = e.target.checked; });
+  pickAllRows(e.target.checked);
+});
+jointsEl.addEventListener('change', e => {
+  if (e.target.classList.contains('pick')) { updatePickCount(); }
 });
 document.getElementById('bulkset').addEventListener('click', () => {
   // not `t`: that is the i18n lookup used for the messages below
   const type = document.getElementById('bulktype').value;
-  const picked = [...rows.values()].filter(r => r.pick.checked);
+  const picked = pickedJoints();
   if (!picked.length) {
     log(t('bulk.noneSelected'), 'wrn');
     return;
   }
-  const changes = picked.filter(r => r.typeSel.value !== type)
+  const changes = picked.filter(r => r.type !== type)
     .map(r => ({ name: r.joint.name, parent: r.parent, child: r.child, type }));
   if (!changes.length) {
     log(t('bulk.alreadyType', { type }), 'wrn');
@@ -232,7 +236,7 @@ document.getElementById('bulkset').addEventListener('click', () => {
 // restores.  Pairs with the filter: filter to "flange", select-all, Delete.
 document.getElementById('bulkdel').addEventListener('click', () => {
   if (!packageState.currentInfo) { return; }
-  const picked = [...rows.values()].filter(r => r.pick.checked);
+  const picked = pickedJoints();
   if (!picked.length) { log(t('bulk.delNone'), 'wrn'); return; }
   // expand each picked link to its whole subtree, mapped to component names
   const links = new Set();

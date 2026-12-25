@@ -1,3 +1,4 @@
+import { restoreTreeViewMode } from './cad-tree.js';
 import { viewer } from './dom.js';
 import { loadRobot } from './load.js';
 import { refreshHistory } from './root-frame.js';
@@ -409,10 +410,19 @@ export async function openSubassemblyPreview(ov, preparedPayload = null) {
     }
     // the card holds the decisions; the collapsed tree they produce is shown
     // in the tree panel, so bring that into its sub-assembly view
-    if (treeState.treeViewMode !== 'subassembly') {
-      treeState.treeViewMode = 'subassembly';
-      if (viewer.robot) { buildJointRows(viewer.robot); }
-    }
+    treeState.treeViewMode = 'subassembly';
+    if (viewer.robot) { buildJointRows(viewer.robot); }
+    // Other panels can replace this card or remove its container directly.
+    const observer = new MutationObserver(() => {
+      if (card.isConnected) { return; }
+      observer.disconnect();
+      if (viewer.robot && !owned.querySelector('[data-subasm-view="preview"]')?.isConnected) {
+        restoreTreeViewMode();
+        buildJointRows(viewer.robot);
+      }
+    });
+    observer.observe(owned, { childList: true });
+    observer.observe(owned.parentElement, { childList: true });
   } catch (e) {
     log(t('subasm.fail', { e: e.message ?? e }), 'err');
   }

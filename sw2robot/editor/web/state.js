@@ -78,7 +78,7 @@ export const treeState = {
                             // matches -- so select-all / Set / Delete scope
                             // to exactly the matches (see buildJointRows)
   treeViewMode: 'expanded', // expanded = editable URDF tree; subassembly =
-                            // the build variant's tree (collapse_preview)
+                            // CAD groups, or the read-only tree during preview
   robotViewMode: 'normal',  // normal | collapsed_preview
   pendingRobotViewMode: null,
   subasmTreeRequest: 0,     // discard stale async preview responses
@@ -88,6 +88,8 @@ export const treeState = {
                             // subassembly-preview.js; undo / redo call it
                             // (root-frame.js cannot import that module back)
   playMode: false,          // movable-joints-only panel active
+  revealLink: null,         // opens the tree rows that hide a link (tree.js;
+                            // link-info.js cannot import tree.js back)
 };
 
 // What the user has selected / hovered, and the UI hooks that follow it.

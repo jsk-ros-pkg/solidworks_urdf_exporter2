@@ -107,8 +107,20 @@ check('package has collapsed sub-assemblies',
       (api.collapsed_subassemblies || []).length > 0,
       String((api.collapsed_subassemblies || []).length));
 
+// ---- side card: every decision + the summary -----------------------------
+// opened from the expanded tree, so this also proves the card brings the
+// tree panel into its sub-assembly view
+await page.select('#treemode', 'expanded');
+async function openPreview() {
+  await page.click('#subassemblybtn');
+  await page.waitForFunction(() => [...document.querySelectorAll('#renamelist button')]
+    .some(b => b.textContent.includes('preview')), { timeout: 30000 });
+  await page.evaluate(() => [...document.querySelectorAll('#renamelist button')]
+    .find(b => b.textContent.includes('preview')).click());
+  await page.waitForSelector('#renamelist .subasm-preview-apply', { timeout: 30000 });
+}
+await openPreview();
 // ---- tree panel: the collapsed tree only ---------------------------------
-await page.select('#treemode', 'subassembly');
 await page.waitForSelector('#joints .subasmrow', { timeout: 30000 })
   .catch(() => {});
 const treeRows = await page.$$eval('#joints .subasmrow', els => els.length);
@@ -124,18 +136,6 @@ const issueCount = (api.validation?.issues || []).length;
 check('tree panel points at the card only when there are issues',
       treePointer === (issueCount ? 1 : 0), `${treePointer} / ${issueCount}`);
 
-// ---- side card: every decision + the summary -----------------------------
-// opened from the expanded tree, so this also proves the card brings the
-// tree panel into its sub-assembly view
-await page.select('#treemode', 'expanded');
-await page.click('#subassemblybtn');
-await page.waitForFunction(() => [...document.querySelectorAll('#renamelist button')]
-  .some(b => b.textContent.includes('preview')), { timeout: 30000 });
-await page.evaluate(() => [...document.querySelectorAll('#renamelist button')]
-  .find(b => b.textContent.includes('preview')).click());
-await page.waitForSelector('#renamelist .subasm-preview-apply', { timeout: 30000 });
-await page.waitForSelector('#joints .subasmrow', { timeout: 30000 })
-  .catch(() => {});
 check('opening the card shows the collapsed tree in the tree panel',
       await page.$eval('#treemode', e => e.value) === 'subassembly'
       && await page.$$eval('#joints .subasmrow', els => els.length) === treeRows);
@@ -287,6 +287,10 @@ try {
 
 // ---- unresolved issues: a one-line pointer that opens the card -----------
 await page.click('#renamelist .card button:last-child');   // close the card
+await page.waitForFunction(() => !document.querySelector('#joints .subasmrow')
+  && document.querySelector('#joints .joint'));
+check('closing the card brings the expanded tree back',
+      await page.$eval('#treemode', e => e.value) === 'expanded');
 await page.setRequestInterception(true);
 page.on('request', req => {
   if (!req.url().includes('/api/collapse_preview')) { req.continue(); return; }
@@ -298,7 +302,8 @@ page.on('request', req => {
   }).catch(() => req.continue());
 });
 await page.select('#treemode', 'expanded');
-await page.select('#treemode', 'subassembly');
+await page.waitForSelector('#joints .joint');
+await openPreview();
 await page.waitForSelector('#joints .subasm-issues-pointer', { timeout: 30000 })
   .catch(() => {});
 const pointer = await page.$$eval('#joints .subasm-issues-pointer',

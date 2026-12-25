@@ -114,6 +114,19 @@ export function toggleBoxLink(name) {
   refreshBulkbar();
 }
 
+// select a given set of links (a CAD group header in the tree), the same way
+// a box selection does
+export function selectLinksByName(names) {
+  clearBoxSelection();
+  if (selectionState.selectedLink) { selectLink(null); }
+  for (const n of names) {
+    if (viewer.robot?.links?.[n]) { boxSelected.add(n); }
+  }
+  for (const n of boxSelected) { _tintLink(n, 'sel'); }
+  op('boxSelect', { n: boxSelected.size, names: [...boxSelected] });
+  refreshBulkbar();
+}
+
 export function clearBoxSelection() {
   // clear the set FIRST: baseTint() now reports box-selected links as 'sel', so
   // restoring their tint must happen once they are no longer in the set

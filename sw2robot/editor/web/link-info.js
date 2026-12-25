@@ -513,7 +513,13 @@ export function selectLink(linkName) {
     showSelectionVisuals(linkName);
     revealSelectedJointAxis(linkName);    // show this joint's axis (even fixed)
     fillLinkInfo(linkName);
-    const rec = [...rows.values()].find(r => r.child === linkName);
+    // the tree follows: open the CAD group / folded branch that hides the
+    // row (the redraw marks it) and scroll it into view
+    let rec = [...rows.values()].find(r => r.child === linkName);
+    if (!rec || !rec.row.isConnected || rec.row.offsetParent === null) {
+      treeState.revealLink?.(linkName);
+      rec = [...rows.values()].find(r => r.child === linkName);
+    }
     rec?.row.scrollIntoView({ block: 'nearest' });
     if (treeState.playMode) {                       // 3D click -> jump to the play slider
       for (const r of playRows.values()) { r.row.classList.remove('hl'); }
