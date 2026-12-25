@@ -22,6 +22,7 @@ from .commit import (
 )
 from .yamldoc import (
     _read_cfg,
+    _yaml_config,
 )
 
 logger = logging.getLogger(__name__)
@@ -129,14 +130,24 @@ def _resolve_package(path):
     A CAD package (one with graph.json) is the robot graph.json names:
     ``urdf/<robot_name>.urdf``, whichever other URDFs (build variants)
     ``urdf/`` holds, and whether or not that one has been built yet (see
-    :func:`_build_missing_base_urdf`).  Any other directory opens its
-    alphabetically first URDF."""
+    :func:`_build_missing_base_urdf`).  Its other ``.urdf`` files are
+    refused (:func:`_require_cad_robot_urdf`).  Any other directory opens
+    its alphabetically first URDF."""
     path = os.path.abspath(os.path.expanduser(str(path).strip().strip('"')))
-    if os.path.isfile(path) and path.lower().endswith(".urdf"):
+    if path.lower().endswith(".urdf") and not os.path.isdir(path):
         urdf_dir = os.path.dirname(path)
         pkg = os.path.dirname(urdf_dir) \
             if os.path.basename(urdf_dir).lower() == "urdf" else urdf_dir
-        return pkg, os.path.relpath(path, pkg).replace("\\", "/")
+        rel = os.path.relpath(path, pkg).replace("\\", "/")
+        if not os.path.isfile(path) and not _cad_mode(pkg):
+            raise ValueError(f"not a package dir or .urdf file: {path}")
+        if _cad_mode(pkg):
+            # the base robot's URDF opens before it is built, as the folder
+            # does (_build_missing_base_urdf)
+            _require_cad_robot_urdf(pkg, rel)
+            # the base robot's own path, as the folder opens it
+            return pkg, posixpath.join("urdf", _cad_robot_name(pkg) + ".urdf")
+        return pkg, rel
     if os.path.isdir(path):
         for sub in ("urdf", "."):
             d = os.path.normpath(os.path.join(path, sub))
@@ -153,6 +164,64 @@ def _resolve_package(path):
                     return path, rel.replace("\\", "/")
         raise ValueError(f"no *.urdf under {path}")
     raise ValueError(f"not a package dir or .urdf file: {path}")
+
+
+def _package_variant_names(pkg_dir, urdf_rel):
+    """The build variants the joint config of ``urdf_rel``'s robot defines.
+
+    Raises
+    ------
+    PackageFileError
+        When the joint config exists but cannot be read.
+    ValueError
+        When it is not a valid joint config.
+    """
+    from sw2robot.exporter.variant import variant_names
+
+    yml = _joints_yaml_path(pkg_dir, urdf_rel)
+    try:
+        with open(yml, encoding="utf-8") as f:
+            txt = f.read()
+    except FileNotFoundError:
+        txt = ""
+    except OSError as e:
+        raise PackageFileError(yml, e) from e
+    return variant_names(_yaml_config(txt))
+
+
+def _require_cad_robot_urdf(pkg_dir, urdf_rel):
+    """Refuse a ``.urdf`` of a CAD package that is not the robot graph.json
+    names: the editor works from the graph and that robot's joint config,
+    so any other file (a build variant's URDF, a stray copy) would show one
+    robot and edit and export another.
+
+    ``urdf/<robot_name>.urdf`` passes, built or not (file names compared
+    the way the file system does, so case alone differs on Windows only).
+
+    Raises
+    ------
+    ValueError
+        For any other file; for a variant the joint config defines, the
+        message gives the command and the editor steps that open it.
+    """
+    robot = _cad_robot_name(pkg_dir)
+    base = posixpath.join("urdf", robot + ".urdf")
+    if os.path.normcase(urdf_rel) == os.path.normcase(base):
+        return
+    full = os.path.join(pkg_dir, *urdf_rel.split("/"))
+    stem = os.path.splitext(os.path.basename(urdf_rel))[0]
+    if posixpath.dirname(urdf_rel) == "urdf":
+        for name in _package_variant_names(pkg_dir, base):
+            if os.path.normcase(stem) == os.path.normcase(f"{robot}_{name}"):
+                raise ValueError(
+                    f"{full} is the build variant {name!r} of robot "
+                    f"{robot!r}; the editor opens it from its package: "
+                    f"sw2robot-web \"{pkg_dir}\" --variant {name}  (or open "
+                    f"{pkg_dir}, click 'sub-assemblies', choose variant "
+                    f"{name!r}, then 'preview collapse' and 'preview robot')")
+    raise ValueError(
+        f"{full} is not the robot of its package: {pkg_dir} holds robot "
+        f"{robot!r} (graph.json), opened as {base} or as the folder itself")
 
 
 def _build_missing_base_urdf(pkg_dir, urdf_rel):
