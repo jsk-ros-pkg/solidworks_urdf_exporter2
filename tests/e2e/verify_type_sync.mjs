@@ -129,7 +129,7 @@ const settle = () => page.evaluate(async () => {
   window.__jr ??= await import('/joint-rows.js');
   const ld = await import('/state.js');
   for (let i = 0; i < 600; i += 1) {
-    await window.__jt.typePersistChain;
+    await (await import('/edit-queue.js')).editsSettled();
     const r = window.viewer.robot;
     const busy = !r || !r.visible || ld.loadState?.loadCover || ld.loadState?.pendingRestore;
     if (!busy) {
@@ -237,7 +237,8 @@ const rapid = (names, types, { refuse = false, massOnly = false } = {}) =>
       await new Promise(r => setTimeout(r, 5));
     }
     let chain;
-    do { chain = jt.typePersistChain; await chain; } while (chain !== jt.typePersistChain);
+    const eq = await import('/edit-queue.js');
+    do { chain = eq.editsSettled(); await chain; } while (chain !== eq.editsSettled());
     window.fetch = realFetch;
     window.__stopLook = () => { clearInterval(timer); look(); return seen; };
   }, names, types, refuse, massOnly);

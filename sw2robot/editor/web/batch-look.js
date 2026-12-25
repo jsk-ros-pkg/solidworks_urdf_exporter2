@@ -1,3 +1,4 @@
+import { queueEdit } from './edit-queue.js';
 import { markHelper } from './bootstrap.js';
 import { boxSelected, clearBoxSelection } from './box-select.js';
 import { deleteSelectedSubtree } from './bulk-edit.js';
@@ -35,40 +36,43 @@ if (bulkMatSel) {
       `</option>`).join('');
 }
 
-async function bulkSetColor(hex) {       // colour every selected link (no rebuild)
+function bulkSetColor(hex) {             // colour every selected link (no rebuild)
   const links = [...boxSelected];
   if (!links.length) { return; }
-  for (const n of links) {
-    applyLinkColor(n, hex);              // live
-    try {
-      const resp = await fetch('/api/set_color', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ link: n, color: hex }) });
-      const r = await resp.json();
-      if (resp.ok && !r.error) {
+  for (const n of links) { applyLinkColor(n, hex); }   // live
+  return queueEdit(async post => {
+    for (const n of links) {
+      // one link refused does not stop the others; say which
+      try {
+        const r = await post('/api/set_color', { link: n, color: hex });
         packageState.linkColors[n] = r.color; if (packageState.compMeta[n]) { packageState.compMeta[n].color = r.color; }
+      } catch (e) {
+        log(t('bulk.colorLinkFail', { l: n, e: e.message ?? e }), 'err');
       }
-    } catch (_e) { /* per-link failure is non-fatal */ }
-  }
-  pushRecentColor(hex);
-  for (const n of boxSelected) { _tintLink(n, 'sel'); }   // keep the box tint
-  log(t('bulk.colorOk', { n: links.length, hex }), 'ok');
+    }
+    pushRecentColor(hex);
+    for (const n of boxSelected) { _tintLink(n, 'sel'); }   // keep the box tint
+    log(t('bulk.colorOk', { n: links.length, hex }), 'ok');
+  });
 }
 
-async function bulkResetColor() {        // clear the colour override on selection
+function bulkResetColor() {              // clear the colour override on selection
   const links = [...boxSelected];
   if (!links.length) { return; }
-  for (const n of links) {
-    resetLinkColor(n);
-    try {
-      await fetch('/api/set_color', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ link: n, color: null }) });
-    } catch (_e) { /* non-fatal */ }
-    delete packageState.linkColors[n]; if (packageState.compMeta[n]) { packageState.compMeta[n].color = null; }
-  }
-  for (const n of boxSelected) { _tintLink(n, 'sel'); }
-  log(t('bulk.colorReset', { n: links.length }), 'ok');
+  for (const n of links) { resetLinkColor(n); }
+  return queueEdit(async post => {
+    for (const n of links) {
+      // one link refused does not stop the others; say which
+      try {
+        await post('/api/set_color', { link: n, color: null });
+        delete packageState.linkColors[n]; if (packageState.compMeta[n]) { packageState.compMeta[n].color = null; }
+      } catch (e) {
+        log(t('bulk.colorLinkFail', { l: n, e: e.message ?? e }), 'err');
+      }
+    }
+    for (const n of boxSelected) { _tintLink(n, 'sel'); }
+    log(t('bulk.colorReset', { n: links.length }), 'ok');
+  });
 }
 
 async function bulkSetDensity(d) {       // set material density on all (rebuilds)
@@ -79,23 +83,21 @@ async function bulkSetDensity(d) {       // set material density on all (rebuild
   log(t('bulk.densitySet', { n: links.length,
                              d: d == null ? t('li.swValue') : d }));
   statusEl.textContent = t('status.rebuilding');
-  try {
-    for (const n of links) {
-      const resp = await fetch('/api/set_material', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ link: n, density: d }) });
-      const r = await resp.json();
-      if (!resp.ok || r.error) { throw new Error(r.error ?? resp.status); }
+  await queueEdit(async post => {
+    try {
+      for (const n of links) {
+        await post('/api/set_material', { link: n, density: d });
+      }
+      log(t('bulk.densityOk', { n: links.length }), 'ok');
+      clearBoxSelection();
+      await loadRobot(packageState.currentInfo, { keepPose: true });
+      refreshHistory();
+    } catch (e) {
+      log(t('bulk.densityFail', { e: e.message ?? e }), 'err');
+    } finally {
+      ctrls.forEach(e => { e.disabled = false; });
     }
-    log(t('bulk.densityOk', { n: links.length }), 'ok');
-    clearBoxSelection();
-    loadRobot(packageState.currentInfo, { keepPose: true });
-    refreshHistory();
-  } catch (e) {
-    log(t('bulk.densityFail', { e: e.message ?? e }), 'err');
-  } finally {
-    ctrls.forEach(e => { e.disabled = false; });
-  }
+  });
 }
 
 document.getElementById('bulk_color')?.addEventListener('change',

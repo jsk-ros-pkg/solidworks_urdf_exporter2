@@ -1,3 +1,4 @@
+import { queueEdit } from './edit-queue.js';
 import { viewer } from './dom.js';
 import { selectLink } from './link-info.js';
 import { loadRobot } from './load.js';
@@ -136,47 +137,45 @@ export const collapsed = new Set();    // link names folded in the tree (persist
                                 // across rebuilds within the session)
 
 // ---- rename a joint / link (dbl-click in tree/panel, or the ≣ 改名 list) ----
-export async function doRename(kind, oldName, newName) {
+export function doRename(kind, oldName, newName) {
   newName = (newName || '').trim();
   if (newName === oldName) { return false; }   // unchanged
   const reset = newName === '';                // empty -> back to default name
-  try {
-    const resp = await fetch('/api/rename', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ kind, old: oldName, new: newName }) });
-    const r = await resp.json();
-    if (!resp.ok || r.error) { throw new Error(r.error ?? resp.status); }
-    log(reset ? t('rename.resetOk', { kind, name: oldName })
-              : t('rename.ok', { kind, old: oldName, new: newName }), 'ok');
-    refreshHistory();
-    // a link rename invalidates the current selection (its name changed); clear
-    // it so the reload doesn't reference a link that no longer exists
-    selectLink(null);
-    // rebuild with the new name; a renamed joint keeps its angle via its child link
-    loadRobot(packageState.currentInfo, { keepPose: true, renamed: true });
-    return true;
-  } catch (e) {
-    log(t('rename.fail', { reset, e: e.message ?? e }), 'err');
-    return false;
-  }
+  return queueEdit(async post => {
+    try {
+      await post('/api/rename', { kind, old: oldName, new: newName });
+      log(reset ? t('rename.resetOk', { kind, name: oldName })
+                : t('rename.ok', { kind, old: oldName, new: newName }), 'ok');
+      refreshHistory();
+      // a link rename invalidates the current selection (its name changed); clear
+      // it so the reload doesn't reference a link that no longer exists
+      selectLink(null);
+      // rebuild with the new name; a renamed joint keeps its angle via its child link
+      await loadRobot(packageState.currentInfo, { keepPose: true, renamed: true });
+      return true;
+    } catch (e) {
+      log(t('rename.fail', { reset, e: e.message ?? e }), 'err');
+      return false;
+    }
+  });
 }
 
 // revert ALL joint/link names to their defaults (one rebuild)
-export async function resetAllNames() {
+export function resetAllNames() {
   if (!packageState.currentInfo) { return; }
   if (!confirm(t('rename.confirmResetAll'))) { return; }
-  try {
-    const resp = await fetch('/api/reset_names', { method: 'POST' });
-    const r = await resp.json();
-    if (!resp.ok || r.error) { throw new Error(r.error ?? resp.status); }
-    log(t('rename.resetAllOk'), 'ok');
-    refreshHistory();
-    selectLink(null);
-    document.getElementById('renamelist')?.remove();
-    loadRobot(packageState.currentInfo, { keepPose: true });
-  } catch (e) {
-    log(t('rename.resetAllFail', { e: e.message ?? e }), 'err');
-  }
+  return queueEdit(async post => {
+    try {
+      await post('/api/reset_names');
+      log(t('rename.resetAllOk'), 'ok');
+      refreshHistory();
+      selectLink(null);
+      document.getElementById('renamelist')?.remove();
+      await loadRobot(packageState.currentInfo, { keepPose: true });
+    } catch (e) {
+      log(t('rename.resetAllFail', { e: e.message ?? e }), 'err');
+    }
+  });
 }
 
 // double-click a name span -> edit it in place -> Enter commits, Esc cancels

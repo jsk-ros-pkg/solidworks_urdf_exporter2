@@ -30,6 +30,7 @@
     'ver.checking': { en: 'checking for updates…', ja: '更新を確認中…' },
     'ver.latest': { en: 'up to date — click to re-check', ja: '最新です — クリックで再確認' },
     'ver.update': { en: a => `update available: ${a.v}`, ja: a => `更新あり: ${a.v}` },
+    'load.stalled': { en: a => `the view has not finished the reload after ${a.s} s without progress; the next edits are sent anyway, and the robot is drawn when it arrives`, ja: a => `再読み込みが ${a.s} 秒進まないため、次の編集を送ります。ロボットは届きしだい表示します` },
     'load.ok': { en: 'three.js + urdf-loader loaded ✓', ja: 'three.js + urdf-loader を読み込みました ✓' },
     'load.fail': { en: a => `three.js / urdf-loader import failed: ${a.e}`,
                    ja: a => `three.js / urdf-loader の読み込みに失敗: ${a.e}` },
@@ -43,6 +44,8 @@
     'common.openFirst': { en: 'open a package first', ja: 'まずパッケージを開いてください' },
     'common.compFail': { en: a => `cannot show the package's link data (masses, colours, excluded, mass-only and frame-only parts): ${a.e}`,
                          ja: a => `パッケージのリンク情報（質量・色・除外・質量のみ・フレームのみ）を表示できません: ${a.e}` },
+    'edit.failed': { en: a => `edit failed: ${a.e}`, ja: a => `編集に失敗: ${a.e}` },
+    'bulk.colorLinkFail': { en: a => `colour of ${a.l} not saved: ${a.e}`, ja: a => `${a.l} の色を保存できません: ${a.e}` },
     'common.rebuilding': { en: a => `${a.what} + rebuilding …`, ja: a => `${a.what} ・再ビルド中 …` },
     // language toggle
     'lang.title': { en: 'display language', ja: '表示言語' },

@@ -1,3 +1,4 @@
+import { queueEdit } from './edit-queue.js';
 import { boxSelected, clearBoxSelection } from './box-select.js';
 import { pickAxis, pickLink } from './camera-reroot.js';
 import { bulkbarEl, mimicBar } from './dom.js';
@@ -66,7 +67,7 @@ function exitMimicMode() {
   mimicBar.style.display = 'none';
 }
 export function cancelMimic() { log(t('mimic.cancel'), 'wrn'); exitMimicMode(); }
-export async function applyMimic() {
+export function applyMimic() {
   if (!mimicFollowers.size) { cancelMimic(); return; }
   const master = mimicState.mimicMaster, followers = [...mimicFollowers];
   const changes = followers.map(child => ({
@@ -76,22 +77,20 @@ export async function applyMimic() {
   selectionState.reselectAfterLoad = followers[0];     // keep a follower's panel open after
   log(t('mimic.applying', { n: changes.length, master }));
   statusEl.textContent = t('status.rebuilding');
-  try {
-    const resp = await fetch('/api/set_mimic', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ changes }) });
-    const r = await resp.json();
-    if (r.mimic_ring) { logMimicRing(r.mimic_ring); return; }
-    if (!resp.ok || r.error) { throw new Error(r.error ?? resp.status); }
-    if (r.missed?.length) {
-      log(t('mimic.missed', { list: r.missed.join(', ') }), 'wrn');
+  return queueEdit(async post => {
+    try {
+      const r = await post('/api/set_mimic', { changes });
+      if (r.missed?.length) {
+        log(t('mimic.missed', { list: r.missed.join(', ') }), 'wrn');
+      }
+      log(t('mimic.done', { n: r.applied?.length ?? 0 }), 'ok');
+      await loadRobot(packageState.currentInfo, { keepPose: true });
+      refreshHistory();
+    } catch (e) {
+      if (e.answer?.mimic_ring) { logMimicRing(e.answer.mimic_ring); return; }
+      log(t('mimic.fail', { e: e.message ?? e }), 'err');
     }
-    log(t('mimic.done', { n: r.applied?.length ?? 0 }), 'ok');
-    loadRobot(packageState.currentInfo, { keepPose: true });
-    refreshHistory();
-  } catch (e) {
-    log(t('mimic.fail', { e: e.message ?? e }), 'err');
-  }
+  });
 }
 // a mimic the server refused because it would close a ring of masters
 // (directly, or through other joints): say why in the page's language
@@ -104,40 +103,37 @@ function logMimicRing(m) {
   }
 }
 // unlink one follower (called from the joint panel of a mimic joint)
-export async function clearMimic(child) {
+export function clearMimic(child) {
   op('clearMimic', { child });
   selectionState.reselectAfterLoad = child;
   log(t('mimic.unlinking', { child }));
   statusEl.textContent = t('status.rebuilding');
-  try {
-    const resp = await fetch('/api/set_mimic', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ changes: [{ child, clear: true }] }) });
-    const r = await resp.json();
-    if (!resp.ok || r.error) { throw new Error(r.error ?? resp.status); }
-    log(t('mimic.unlinked'), 'ok');
-    loadRobot(packageState.currentInfo, { keepPose: true });
-    refreshHistory();
-  } catch (e) {
-    log(t('mimic.fail', { e: e.message ?? e }), 'err');
-  }
+  return queueEdit(async post => {
+    try {
+      await post('/api/set_mimic', { changes: [{ child, clear: true }] });
+      log(t('mimic.unlinked'), 'ok');
+      await loadRobot(packageState.currentInfo, { keepPose: true });
+      refreshHistory();
+    } catch (e) {
+      if (e.answer?.mimic_ring) { logMimicRing(e.answer.mimic_ring); return; }
+      log(t('mimic.fail', { e: e.message ?? e }), 'err');
+    }
+  });
 }
 // change an existing mimic's multiplier/offset (from the joint panel)
-export async function updateMimic(child, master, multiplier, offset) {
+export function updateMimic(child, master, multiplier, offset) {
   selectionState.reselectAfterLoad = child;
-  try {
-    const resp = await fetch('/api/set_mimic', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ changes: [{ child, master, multiplier, offset }] }) });
-    const r = await resp.json();
-    if (r.mimic_ring) { logMimicRing(r.mimic_ring); return; }
-    if (!resp.ok || r.error) { throw new Error(r.error ?? resp.status); }
-    log(t('mimic.done', { n: 1 }), 'ok');
-    loadRobot(packageState.currentInfo, { keepPose: true });
-    refreshHistory();
-  } catch (e) {
-    log(t('mimic.fail', { e: e.message ?? e }), 'err');
-  }
+  return queueEdit(async post => {
+    try {
+      await post('/api/set_mimic', { changes: [{ child, master, multiplier, offset }] });
+      log(t('mimic.done', { n: 1 }), 'ok');
+      await loadRobot(packageState.currentInfo, { keepPose: true });
+      refreshHistory();
+    } catch (e) {
+      if (e.answer?.mimic_ring) { logMimicRing(e.answer.mimic_ring); return; }
+      log(t('mimic.fail', { e: e.message ?? e }), 'err');
+    }
+  });
 }
 mimicBar.querySelector('#mimicapply').addEventListener('click', applyMimic);
 mimicBar.querySelector('#mimiccancel').addEventListener('click', cancelMimic);

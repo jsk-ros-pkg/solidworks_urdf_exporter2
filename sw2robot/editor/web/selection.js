@@ -1,3 +1,4 @@
+import { queueEdit } from './edit-queue.js';
 import {
   axesOn, axisGlyphs, axisMarkers, ownLinkBox,
 } from './axis-markers.js';
@@ -10,7 +11,7 @@ import {
   wireJointSliderKeys, wireMultiDofFields,
 } from './joint-rows.js';
 import {
-  applyAxisFlip, applyJointLimits, applyTypeChanges, typePersistChain,
+  applyAxisFlip, applyJointLimits, applyTypeChanges,
 } from './joint-type.js';
 import { loadRobot } from './load.js';
 import { clearMimic, updateMimic } from './mimic.js';
@@ -198,29 +199,26 @@ function physicsSectionHtml(j) {
 }
 
 // gather the physics inputs (blank -> null = clear) and POST /api/set_physics
-async function applyPhysics(child, phys) {
-  if (!packageState.currentInfo) { return; }
-  log(t('phys.applying'));
-  statusEl.textContent = t('status.rebuilding');
-  try {
-    await typePersistChain;          // after any type change still being saved
-    const resp = await fetch('/api/set_physics', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ physics: [{ child, ...phys }] }) });
-    const r = await resp.json();
-    if (!resp.ok || r.error) { throw new Error(r.error ?? resp.status); }
-    if (!r.applied?.length) {
-      log(t('limits.noneMatched', { child }), 'err');
+function applyPhysics(child, phys) {
+  return queueEdit(async post => {
+    if (!packageState.currentInfo) { return; }
+    log(t('phys.applying'));
+    statusEl.textContent = t('status.rebuilding');
+    try {
+      const r = await post('/api/set_physics', { physics: [{ child, ...phys }] });
+      if (!r.applied?.length) {
+        log(t('limits.noneMatched', { child }), 'err');
+        selectionState.reselectAfterLoad = null;
+        return;
+      }
+      log(t('phys.done'), 'ok');
+      await loadRobot(packageState.currentInfo, { keepPose: true });
+      refreshHistory();
+    } catch (e) {
+      log(t('phys.fail', { e: e.message ?? e }), 'err');
       selectionState.reselectAfterLoad = null;
-      return;
     }
-    log(t('phys.done'), 'ok');
-    loadRobot(packageState.currentInfo, { keepPose: true });
-    refreshHistory();
-  } catch (e) {
-    log(t('phys.fail', { e: e.message ?? e }), 'err');
-    selectionState.reselectAfterLoad = null;
-  }
+  });
 }
 
 export function jointPanelHtml(j, parentLink, childLink) {

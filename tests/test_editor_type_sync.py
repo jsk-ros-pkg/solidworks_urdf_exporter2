@@ -74,20 +74,19 @@ def test_type_saves_are_queued_in_one_place():
     # the save queue; the save that syncs the page is its persistTypeChanges
     src = (WEB / "joint-type.js").read_text(encoding="utf-8")
     bodies = _function_bodies(src)
-    extends = sorted(n for n, b in bodies.items()
-                     if re.search(r"(?<!let )\btypePersistChain\s*=(?!=)", b))
-    assert extends == ["queueTypeSave"], extends
+    # the page's one line of edits (edit-queue.js); a type save is queued there
+    extends = sorted(n for n, b in bodies.items() if re.search(r"\bqueueEdit\(", b))
+    assert "queueTypeSave" in extends, extends
     callers = sorted(n for n, b in bodies.items() if n != "persistTypeChanges"
                      and re.search(r"\bpersistTypeChanges\(", b))
     assert callers == ["queueTypeSave"], callers
-    post = re.compile(r"fetch\(\s*['\"]/api/set_types")
+    post = re.compile(r"(?:fetch|post)\(\s*['\"]/api/set_types")
     savers = sorted(n for n, b in bodies.items() if post.search(b))
     assert savers == ["saveTypeChanges"], savers
     for path in WEB.glob("*.js"):
         if path.name != "joint-type.js":
             text = path.read_text(encoding="utf-8")
             assert not post.search(text), path.name
-            assert not re.search(r"(?<!let )\btypePersistChain\s*=(?!=)", text), path.name
 
 
 # ------------------------------------------------------------- in the browser
@@ -192,7 +191,7 @@ _SET_TYPE_JS = r"""
   window.__before = viewer.robot;
   jt.applyTypeChanges([{ name: j.name, parent: link('parent'),
                          child: link('child'), type: %s }]);
-  await jt.typePersistChain;
+  await (await import('/edit-queue.js')).editsSettled();
   // a reload the save asked for: wait until the new robot is shown
   const { loadState } = await import('/state.js');
   for (let i = 0; i < 300; i += 1) {
@@ -234,7 +233,8 @@ _RAPID_JS = r"""
     await new Promise(r => setTimeout(r, 5));
   }
   let chain;
-  do { chain = jt.typePersistChain; await chain; } while (chain !== jt.typePersistChain);
+  const eq = await import('/edit-queue.js');
+  do { chain = eq.editsSettled(); await chain; } while (chain !== eq.editsSettled());
   for (let i = 0; i < 300; i += 1) {
     if (viewer.robot?.visible && !loadState.loadCover
         && !loadState.pendingRestore) { break; }

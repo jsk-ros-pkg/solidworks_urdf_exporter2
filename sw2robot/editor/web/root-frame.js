@@ -1,7 +1,7 @@
+import { queueEdit } from './edit-queue.js';
 import { viewer } from './dom.js';
 import { originTriad } from './frames.js';
-import { typePersistChain } from './joint-type.js';
-import { loadRobot } from './load.js';
+import { loadGeneration, loadRobot } from './load.js';
 import { op } from './session-log.js';
 import { packageState, treeState } from './state.js';
 import { THREE } from './three-setup.js';
@@ -83,34 +83,39 @@ export function applyRootPose(rpy, xyz) {
 // reflected through a plane of the root frame, so the server names the same
 // plane in the new frame to keep the copy in place; the generated links'
 // frames and meshes follow the plane's name, so the robot is read again.
-export function rootPoseApplied(r) {
-  applyRootPose(r.rpy, r.xyz);     // in-place: no reload, no flash
-  if (r.mirror_planes_renamed?.length && packageState.currentInfo) {
-    loadRobot(packageState.currentInfo, { keepPose: true });
-  }
-}
-
-async function postRootPose(body, what) {
-  op('rootPose', { what });
-  if (!packageState.currentInfo) {
-    log(t('root.needPkg'), 'wrn');
+// `made` is the load generation the request was sent for (loadGeneration):
+// `rootDelta` is relative to the root frame of that load, so when the robot
+// was loaded again meanwhile, or the view did not show that load (null: on
+// its way, failed or stalled), the pose is not applied in place but read with
+// the new URDF.
+export async function rootPoseApplied(r, made) {
+  if (!packageState.currentInfo) { return; }
+  if (made === null || made !== loadGeneration() || r.mirror_planes_renamed?.length) {
+    await loadRobot(packageState.currentInfo, { keepPose: true });
     return;
   }
-  log(t('root.doing', { what }));
-  try {
-    const resp = await fetch('/api/set_root_pose', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body) });
-    const r = await resp.json();
-    if (!resp.ok || r.error) { throw new Error(r.error ?? resp.status); }
-    rootPoseApplied(r);
-    refreshHistory();
-    log(t('root.ok'), 'ok');
-    statusEl.textContent = t('root.okStatus');
-  } catch (e) {
-    log(t('root.fail', { e: e.message ?? e }), 'err');
-  }
+  applyRootPose(r.rpy, r.xyz);     // in-place: no reload, no flash
+}
+
+function postRootPose(body, what) {
+  op('rootPose', { what });
+  return queueEdit(async post => {
+    if (!packageState.currentInfo) {
+      log(t('root.needPkg'), 'wrn');
+      return;
+    }
+    log(t('root.doing', { what }));
+    try {
+      const made = loadGeneration();
+      const r = await post('/api/set_root_pose', body);
+      await rootPoseApplied(r, made);
+      refreshHistory();
+      log(t('root.ok'), 'ok');
+      statusEl.textContent = t('root.okStatus');
+    } catch (e) {
+      log(t('root.fail', { e: e.message ?? e }), 'err');
+    }
+  });
 }
 
 document.querySelectorAll('#rootbox .rot').forEach(b =>
@@ -148,25 +153,23 @@ export async function refreshHistory() {
   } catch { /* no package yet */ }
 }
 
-export async function doHistory(which) {
+export function doHistory(which) {
   op(which);
-  if (!packageState.currentInfo) { return; }
-  // a type flip persists its yaml+rebuild in the BACKGROUND; let it finish
-  // before undo/redo rebuilds, or the server runs two builds at once
-  await typePersistChain.catch(() => {});
-  try {
-    const resp = await fetch('/api/' + which, { method: 'POST' });
-    const r = await resp.json();
-    if (!resp.ok || r.error) { throw new Error(r.error ?? resp.status); }
-    log(t('hist.done', { which, label: r.label }), 'ok');
-    loadRobot(packageState.currentInfo, { keepPose: true });
-    refreshRootBox();
-    refreshHistory();
-    // the open sub-assembly card shows yaml state the undo just changed
-    treeState.refreshSubasmCard?.();
-  } catch (e) {
-    log(t('hist.fail', { which, e: e.message ?? e }), 'wrn');
-  }
+  // in the line of edits: a type flip still being saved is answered first
+  return queueEdit(async post => {
+    if (!packageState.currentInfo) { return; }
+    try {
+      const r = await post('/api/' + which);
+      log(t('hist.done', { which, label: r.label }), 'ok');
+      await loadRobot(packageState.currentInfo, { keepPose: true });
+      refreshRootBox();
+      refreshHistory();
+      // the open sub-assembly card shows yaml state the undo just changed
+      treeState.refreshSubasmCard?.();
+    } catch (e) {
+      log(t('hist.fail', { which, e: e.message ?? e }), 'wrn');
+    }
+  });
 }
 undoBtn.addEventListener('click', () => doHistory('undo'));
 redoBtn.addEventListener('click', () => doHistory('redo'));

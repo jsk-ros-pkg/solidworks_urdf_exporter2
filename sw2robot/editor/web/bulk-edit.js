@@ -1,3 +1,4 @@
+import { queueEdit } from './edit-queue.js';
 import { axisGlyphs, axisMarkers, dirsOn } from './axis-markers.js';
 import { setTreeViewMode } from './cad-tree.js';
 import { jointsEl, viewer } from './dom.js';
@@ -13,22 +14,19 @@ import {
 } from './state.js';
 import { buildJointRows, syncTreeModeControls } from './tree.js';
 // 🗑 = REALLY remove from the built URDF (yaml exclude:), not just hide
-export async function setExclude(body, what) {
+export function setExclude(body, what) {
   op('exclude', body);
-  log(t('common.rebuilding', { what }));
-  try {
-    const resp = await fetch('/api/set_exclude', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body) });
-    const r = await resp.json();
-    if (!resp.ok || r.error) { throw new Error(r.error ?? resp.status); }
-    log(t('excl.now', { n: r.excluded.length }), 'ok');
-    loadRobot(packageState.currentInfo, { keepPose: true });
-    refreshHistory();
-  } catch (e) {
-    log(t('excl.fail', { e: e.message ?? e }), 'err');
-  }
+  return queueEdit(async post => {
+    log(t('common.rebuilding', { what }));
+    try {
+      const r = await post('/api/set_exclude', body);
+      log(t('excl.now', { n: r.excluded.length }), 'ok');
+      await loadRobot(packageState.currentInfo, { keepPose: true });
+      refreshHistory();
+    } catch (e) {
+      log(t('excl.fail', { e: e.message ?? e }), 'err');
+    }
+  });
 }
 document.getElementById('selexclude').addEventListener('click', () => {
   if (!selectionState.selectedLink || !packageState.currentInfo) { return; }

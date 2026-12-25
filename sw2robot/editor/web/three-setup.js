@@ -87,6 +87,42 @@ function patchMultiDofJoints(URDFJoint) {
   };
 }
 
+// urdf-viewer loads the URDF with no error callback: a URDF that cannot be
+// fetched or parsed is only written to the console, and then the viewer's
+// own onLoad throws on the missing robot ("Cannot read properties of null"),
+// so no event ever says that load is over, and whatever waits for it (the
+// line of edits, edit-queue.js) waits forever.  The loader is given an error
+// callback instead: the viewer that started the load gets an 'urdf-error'
+// event (detail: the message), unless a newer load has replaced that one
+// (the viewer's own check), and its onLoad, with no robot to add, is not run.
+let loadingViewer = null;      // the viewer whose _loadUrdf is running now
+function reportUrdfLoadErrors(URDFLoader, URDFManipulator) {
+  const load = URDFLoader.prototype.load;
+  URDFLoader.prototype.load = function (urdf, onComplete, onProgress, onError) {
+    const el = loadingViewer;
+    if (!el) { return load.call(this, urdf, onComplete, onProgress, onError); }
+    const request = el._requestId;
+    const manager = this.manager;
+    return load.call(this, urdf, onComplete, onProgress, e => {
+      onError?.(e);
+      manager.onLoad = () => {};
+      if (el._requestId === request) {
+        el.dispatchEvent(new CustomEvent('urdf-error',
+          { detail: e?.message ?? String(e) }));
+      }
+    });
+  };
+  const loadUrdf = URDFManipulator.prototype._loadUrdf;
+  URDFManipulator.prototype._loadUrdf = function (pkg, urdf) {
+    loadingViewer = this;
+    try {
+      return loadUrdf.call(this, pkg, urdf);
+    } finally {
+      loadingViewer = null;
+    }
+  };
+}
+
 try {
   THREE = await import('three');
   ({ GLTFLoader } = await import('three/examples/jsm/loaders/GLTFLoader.js'));
@@ -103,6 +139,8 @@ try {
       await import('urdf-loader/urdf-manipulator-element.js');
   patchMultiDofJoints(
       (await import('urdf-loader/URDFClasses.js')).URDFJoint);
+  reportUrdfLoadErrors(
+      (await import('urdf-loader/URDFLoader.js')).default, URDFManipulator);
   log(t('load.ok'), 'ok');
   customElements.define('urdf-manipulator', URDFManipulator);
 } catch (e) {

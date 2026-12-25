@@ -1,3 +1,4 @@
+import { queueEdit } from './edit-queue.js';
 import { ownLinkBox } from './axis-markers.js';
 import { escAttr } from './bootstrap.js';
 import { boxSelected, clearBoxSelection } from './box-select.js';
@@ -303,38 +304,34 @@ export function fillLinkInfo(name) {
   // source toggle: check -> pin an explicit target mass at the current mass;
   // uncheck -> clear it, back to material / density
   const setMass = async (mass) => {
-    try {
-      const resp = await fetch('/api/set_masses', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ link: name, mass }) });
-      const r = await resp.json();
-      if (!resp.ok || r.error) { throw new Error(r.error ?? resp.status); }
-      log(mass != null ? t('mass.setMassOk', { name, m: mass }) : t('mass.setOk'), 'ok');
-      // refresh compMeta FIRST so the reselect below re-renders the popup in the
-      // new state (checkbox / override), not the stale pre-edit one
-      await refreshCompMeta();
-      selectionState.reselectAfterLoad = name;   // reopen this popup when the reload completes
-      loadRobot(packageState.currentInfo, { keepPose: true });
-      refreshHistory();
-    } catch (err) { log(t('mass.fail', { e: err.message ?? err }), 'err'); }
+    await queueEdit(async post => {
+      try {
+        const r = await post('/api/set_masses', { link: name, mass });
+        log(mass != null ? t('mass.setMassOk', { name, m: mass }) : t('mass.setOk'), 'ok');
+        // refresh compMeta FIRST so the reselect below re-renders the popup in the
+        // new state (checkbox / override), not the stale pre-edit one
+        await refreshCompMeta();
+        selectionState.reselectAfterLoad = name;   // reopen this popup when the reload completes
+        await loadRobot(packageState.currentInfo, { keepPose: true });
+        refreshHistory();
+      } catch (err) { log(t('mass.fail', { e: err.message ?? err }), 'err'); }
+    });
   };
   // export shape + weight, or emit a bare frame (same switch as the joint row).
   // Follows setMass' order: refresh the metadata BEFORE the reload so the panel
   // that reopens shows the new state, not the stale pre-edit one.
   el.querySelector('#li_geo')?.addEventListener('change', async e => {
     const off = !e.target.checked;
-    try {
-      const resp = await fetch('/api/set_frame_only', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ link: name, on: off }) });
-      const r = await resp.json();
-      if (!resp.ok || r.error) { throw new Error(r.error ?? resp.status); }
-      log(t(off ? 'row.frameOnlyOn' : 'row.frameOnlyOff', { name }), 'ok');
-      await refreshCompMeta();
-      selectionState.reselectAfterLoad = name;   // reopen this popup when the reload completes
-      loadRobot(packageState.currentInfo, { keepPose: true });
-      refreshHistory();
-    } catch (err) { log(t('mass.fail', { e: err.message ?? err }), 'err'); }
+    await queueEdit(async post => {
+      try {
+        const r = await post('/api/set_frame_only', { link: name, on: off });
+        log(t(off ? 'row.frameOnlyOn' : 'row.frameOnlyOff', { name }), 'ok');
+        await refreshCompMeta();
+        selectionState.reselectAfterLoad = name;   // reopen this popup when the reload completes
+        await loadRobot(packageState.currentInfo, { keepPose: true });
+        refreshHistory();
+      } catch (err) { log(t('mass.fail', { e: err.message ?? err }), 'err'); }
+    });
   });
   // generate / drop the mirrored limb; the server rebuilds and rolls the config
   // back if the build refuses, so a failure here really means nothing changed
@@ -346,26 +343,24 @@ export function fillLinkInfo(name) {
     const label = btn?.textContent;
     if (btn) { btn.disabled = true; btn.textContent = t('li.mirrorBusy'); }
     log(t(payload.on ? 'li.mirrorStart' : 'li.mirrorRemoveStart', { name }));
-    try {
-      const resp = await fetch('/api/set_mirror_limb', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload) });
-      const r = await resp.json();
-      if (!resp.ok || r.error) { throw new Error(r.error ?? resp.status); }
-      log(t(okKey, { name }), 'ok');
-      if (r.shared_joint) {
-        log(t('li.mirrorShared',
-              { joint: r.shared_joint, root: r.suggest_attach_to }), 'warn');
+    await queueEdit(async post => {
+      try {
+        const r = await post('/api/set_mirror_limb', payload);
+        log(t(okKey, { name }), 'ok');
+        if (r.shared_joint) {
+          log(t('li.mirrorShared',
+                { joint: r.shared_joint, root: r.suggest_attach_to }), 'warn');
+        }
+        await refreshCompMeta();
+        selectionState.reselectAfterLoad = name;
+        await loadRobot(packageState.currentInfo, { keepPose: true });
+        refreshHistory();
+      } catch (err) {
+        log(t('li.mirrorFail', { e: err.message ?? err }), 'err');
+        // the panel is only rebuilt on success, so hand the button back here
+        if (btn) { btn.disabled = false; btn.textContent = label; }
       }
-      await refreshCompMeta();
-      selectionState.reselectAfterLoad = name;
-      loadRobot(packageState.currentInfo, { keepPose: true });
-      refreshHistory();
-    } catch (err) {
-      log(t('li.mirrorFail', { e: err.message ?? err }), 'err');
-      // the panel is only rebuilt on success, so hand the button back here
-      if (btn) { btn.disabled = false; btn.textContent = label; }
-    }
+    });
   };
   // repaint the preview as the user tries the planes -- the point of drawing
   // it is to choose from what you see, not from a two-letter name
@@ -412,21 +407,18 @@ export function fillLinkInfo(name) {
     if (d === undefined) { sel.selectedIndex = 0; return; }
     op('setMaterial', { link: name, density: d });
     log(t('li.settingDensity', { name, d: d ?? t('li.swValue') }));
-    try {
-      const resp = await fetch('/api/set_material', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ link: name, density: d }) });
-      const r = await resp.json();
-      if (!resp.ok || r.error) { throw new Error(r.error ?? resp.status); }
-      log(t('li.densityOk'), 'ok');
-      await refreshCompMeta();    // fresh meta so the reselect shows the override
-      selectionState.reselectAfterLoad = name;   // reopen this popup when the reload completes
-      loadRobot(packageState.currentInfo, { keepPose: true });
-      refreshHistory();
-    } catch (e) {
-      log(t('li.densityFail', { e: e.message ?? e }), 'err');
-    }
+    await queueEdit(async post => {
+      try {
+        const r = await post('/api/set_material', { link: name, density: d });
+        log(t('li.densityOk'), 'ok');
+        await refreshCompMeta();    // fresh meta so the reselect shows the override
+        selectionState.reselectAfterLoad = name;   // reopen this popup when the reload completes
+        await loadRobot(packageState.currentInfo, { keepPose: true });
+        refreshHistory();
+      } catch (e) {
+        log(t('li.densityFail', { e: e.message ?? e }), 'err');
+      }
+    });
   });
   el.querySelector('#li_masst')?.addEventListener('change', (e) => {
     const v = e.target.value.trim();
@@ -463,20 +455,18 @@ export function fillLinkInfo(name) {
       const body = { link: name, mass, com, inertia };
       op('setInertial', { link: name });
       log(t('li.settingInertial', { name }));
-      try {
-        const resp = await fetch('/api/set_inertial', {
-          method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(body) });
-        const r = await resp.json();
-        if (!resp.ok || r.error) { throw new Error(r.error ?? resp.status); }
-        log(t('li.inertialOk'), 'ok');
-        loadRobot(packageState.currentInfo, { keepPose: true });   // re-read the edited URDF
-        refreshHistory();
-        const reselect = name;
-        setTimeout(() => selectLink(reselect), 1500);  // reopen panel after rebuild
-      } catch (e) {
-        log(t('li.inertialFail', { e: e.message ?? e }), 'err');
-      }
+      await queueEdit(async post => {
+        try {
+          await post('/api/set_inertial', body);
+          log(t('li.inertialOk'), 'ok');
+          await loadRobot(packageState.currentInfo, { keepPose: true });   // re-read the edited URDF
+          refreshHistory();
+          const reselect = name;
+          setTimeout(() => selectLink(reselect), 1500);  // reopen panel after rebuild
+        } catch (e) {
+          log(t('li.inertialFail', { e: e.message ?? e }), 'err');
+        }
+      });
     });
   }
   dockPanelBelowViews(el, { besideGizmo: true });      // sit under the viewer's button row (was 76px)

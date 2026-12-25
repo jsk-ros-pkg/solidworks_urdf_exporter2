@@ -1,3 +1,4 @@
+import { queueEdit } from './edit-queue.js';
 import { escAttr, urdfInputMode } from './bootstrap.js';
 import { clearBoxSelection, selectLinksByName } from './box-select.js';
 import { highlightJoint } from './bulk-edit.js';
@@ -487,10 +488,10 @@ function renderJointRows(robot) {
         const on = !packageState.compMeta[child]?.joint_reviewed;
         // acknowledgement only -- it changes nothing about the model, so
         // there is no rebuild (same contract as /api/set_mass_reviewed)
-        await fetch('/api/set_joint_reviewed', {
-          method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ link: child, reviewed: on }) });
-        await refreshCompMeta();          // redraws the rows itself
+        await queueEdit(async post => {
+          await post('/api/set_joint_reviewed', { link: child, reviewed: on });
+          await refreshCompMeta();          // redraws the rows itself
+        });
       });
     }
     const geo = row.querySelector('.geo');

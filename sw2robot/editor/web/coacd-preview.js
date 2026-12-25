@@ -7,7 +7,7 @@ import {
 } from './dom.js';
 import { updateCollUI } from './export-names.js';
 import { highlightLink } from './frames.js';
-import { typePersistChain } from './joint-type.js';
+import { editsSettled } from './edit-queue.js';
 import { initCollision } from './link-look.js';
 import { loadRobot } from './load.js';
 import { openMassList } from './mass-editor.js';
@@ -319,7 +319,7 @@ collPreviewGenBtn?.addEventListener('click', async () => {
   const keys = previewKeys;
   startingPreview = true;
   try {
-    await typePersistChain;
+    await editsSettled();        // reads the package the edits so far left
     if (keys !== previewKeys) return;
     await readPreviewInputs(keys);
     if (keys !== previewKeys) return;
