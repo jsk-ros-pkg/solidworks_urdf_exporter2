@@ -18,6 +18,8 @@ from .joint_rows import (
 )
 from .package import (
     _cad_mode,
+    _joints_yaml_path,
+    _package_variant_names,
 )
 from .yamldoc import (
     _yaml_config,
@@ -552,19 +554,12 @@ def _require_variant(pkg_dir, urdf_rel, name):
         For a package without a CAD graph, or a name the config does not
         define (the message lists the names it does).
     """
-    from sw2robot.exporter.variant import variant_names
-
     if not _cad_mode(pkg_dir):
         raise ValueError(f"--variant {name}: build variants need a CAD "
                          f"package (graph.json); {pkg_dir} has none")
-    stem = os.path.splitext(os.path.basename(urdf_rel))[0]
-    yml = os.path.join(pkg_dir, stem + ".joints.yaml")
-    txt = ""
-    if os.path.exists(yml):
-        with open(yml, encoding="utf-8") as f:
-            txt = f.read()
-    names = variant_names(_yaml_config(txt))
+    names = _package_variant_names(pkg_dir, urdf_rel)
     if name not in names:
+        yml = _joints_yaml_path(pkg_dir, urdf_rel)
         raise ValueError(f"--variant {name}: no variant {name!r} in {yml}; "
                          f"it defines {names}")
 
