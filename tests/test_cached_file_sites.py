@@ -248,9 +248,16 @@ def paths_seen(monkeypatch):
     return seen
 
 
+@pytest.fixture
+def classic_max_path(monkeypatch):
+    """Windows without long paths, where the whole path is what cuts a mesh
+    name; with them on, the name's own limit does."""
+    monkeypatch.setattr(write_failure, "_long_paths_enabled", lambda: False)
+
+
 @pytest.mark.parametrize("ext", [".3dxml", ".glb", ".stl"])
 def test_temporary_paths_of_a_max_path_target_are_not_longer(
-        tmp_path, paths_seen, ext):
+        tmp_path, classic_max_path, paths_seen, ext):
     out = mesh.mesh_out_path(str(tmp_path / "meshes"), "arm_" * 80, ext)
     # shortened to exactly the limit
     assert len(out) == write_failure.longest_mesh_path()
@@ -271,8 +278,8 @@ def test_temporary_paths_of_a_max_path_target_are_not_longer(
                and p.endswith(".tmp") for p in written)
 
 
-def test_save_as_writes_beside_a_max_path_target(tmp_path, monkeypatch,
-                                                 paths_seen):
+def test_save_as_writes_beside_a_max_path_target(
+        tmp_path, monkeypatch, classic_max_path, paths_seen):
     monkeypatch.setattr(mesh, "as_iface", lambda obj, _iface: obj)
     out = mesh.mesh_out_path(str(tmp_path / "meshes"), "plate_" * 60)
     assert len(out) == write_failure.longest_mesh_path()
