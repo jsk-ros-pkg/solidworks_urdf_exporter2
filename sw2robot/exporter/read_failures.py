@@ -23,6 +23,12 @@ stops the run.
 
 A question whose failure is an ordinary answer (a member this SolidWorks
 version does not have, a suppressed component) is not recorded here.
+
+A part that gets no mesh is recorded here too, by the mesh export, with why
+(:data:`GEOMETRY`).  Which parts of a package have no mesh, and why, is
+decided by :func:`parts_without_geometry` alone, from the package: the end of
+an extraction (:func:`geometry_lines`) and every build
+(:func:`report_geometry_in_build`) ask it, so they tell the same.
 """
 from __future__ import annotations
 
@@ -30,7 +36,7 @@ import collections
 import contextlib
 import contextvars
 import logging
-import os
+from typing import NamedTuple
 
 from .state import ReadFailure
 
@@ -50,6 +56,29 @@ KINDS = {"mass": MASS, "material": MATERIAL, "appearance": APPEARANCE,
          "placement": PLACEMENT, "mirror": MIRROR, "frame": FRAMES,
          "component": RESOLVE}
 
+#: why a part has no mesh: (what was being done, what it means or what to
+#: do, why in a few words, whether the user is warned).  The mesh export
+#: records the first four (:func:`record`, with the part file);
+#: :func:`parts_without_geometry` decides LEFT_OUT and UNKNOWN.
+PART_FILE = ("finding the part file",
+             "put the file beside the assembly and extract again",
+             "its file was not found", True)
+PART_OPEN = ("opening the part",
+             "open it in SolidWorks to see why, and extract again",
+             "SolidWorks could not open it", True)
+MESH_EXPORT = ("exporting the mesh", "the export of it wrote no usable mesh",
+               "the mesh export failed", True)
+NO_SOLID = ("exporting the mesh", "there is nothing to draw",
+            "it has no solid body", False)
+LEFT_OUT = ("building", "frame_only, mass_only, exclude or hidden",
+            "left out on purpose", False)
+UNKNOWN = ("exporting the mesh", "extract again to see why",
+           "the reason is not recorded", True)
+
+#: the name each recorded reason has in ``graph.json``
+GEOMETRY = {"part_file": PART_FILE, "part_open": PART_OPEN,
+            "mesh_export": MESH_EXPORT, "no_solid": NO_SOLID}
+
 #: how many part names a summary line shows for one kind
 SHOWN_NAMES = 5
 
@@ -63,6 +92,10 @@ def _why(exc, detail):
     return detail or repr(exc)
 
 
+def _warns(kind):
+    return kind[3] if len(kind) > 3 else True
+
+
 def record(kind, part, exc=None, detail=None):
     """Note that reading ``kind`` of ``part`` failed, and go on.
 
@@ -73,6 +106,8 @@ def record(kind, part, exc=None, detail=None):
         ``(step, consequence)``.
     part : str or None
         The component or file it was read for (a path is shown by its name).
+        For a reason of :data:`GEOMETRY` the part file's whole path, kept
+        so: :func:`parts_without_geometry` finds the parts by it.
     exc : BaseException, optional
         What the read raised.  A dead SolidWorks raises
         :class:`~sw2robot.exporter.swcom.SolidWorksDied` from here.
@@ -86,31 +121,52 @@ def record(kind, part, exc=None, detail=None):
     if exc is not None:
         from .swcom import raise_if_dead
         raise_if_dead(exc, kind[0], part)
-    name = os.path.basename(str(part).replace("\\", "/")) if part else "?"
+    if not part:
+        name = "?"
+    elif kind in GEOMETRY.values():
+        name = str(part)
+    else:
+        name = _file_name(part)
     why = _why(exc, detail)
     seen = _open.get()
     if seen is None:
-        log.warning("WARN: %s of %s failed: %s; %s", kind[0], name, why,
-                    kind[1])
+        if _warns(kind):
+            log.warning("WARN: %s of %s failed: %s; %s", kind[0], name, why,
+                        kind[1])
+        else:
+            log.info("%s of %s: %s; %s", kind[0], name, why, kind[1])
         return
     seen.setdefault(kind, []).append((name, why))
+
+
+def _file_name(path):
+    """The name of the file ``path`` (a Windows path too, on any system)."""
+    return str(path).replace("\\", "/").rsplit("/", 1)[-1]
+
+
+def _shown(names):
+    """``names`` (each once, in order) for a line: the first few, then how
+    many more."""
+    names = list(dict.fromkeys(names))
+    more = f" and {len(names) - SHOWN_NAMES} more" \
+        if len(names) > SHOWN_NAMES else ""
+    return ", ".join(names[:SHOWN_NAMES]) + more
 
 
 def summary(failures):
     """The lines telling ``failures`` (``{kind: [(part, why)]}``): one per
     kind, with its count, a few part names and the first reason."""
-    lines = []
-    for kind, items in failures.items():
-        names = list(dict.fromkeys(n for n, _ in items))
-        shown = ", ".join(names[:SHOWN_NAMES])
-        more = f" and {len(names) - SHOWN_NAMES} more" \
-            if len(names) > SHOWN_NAMES else ""
-        lines.append(f"{kind[0]} failed {len(items)} time(s), on {shown}"
-                     f"{more}; {kind[1]} (first: {items[0][1]})")
-    return lines
+    return [f"{kind[0]} failed {len(items)} time(s), on "
+            f"{_shown(n for n, _ in items)}; {kind[1]} "
+            f"(first: {items[0][1]})"
+            for kind, items in failures.items()]
 
 
 def _tell(failures, tell):
+    # a part without a mesh is told from the package, once it is written
+    # (parts_without_geometry), with the parts no failure was recorded for
+    failures = {k: v for k, v in failures.items()
+                if k not in GEOMETRY.values()}
     if not failures:
         return
     count = sum(len(v) for v in failures.values())
@@ -152,7 +208,7 @@ def collecting(tell=None):
 
 def as_states(failures):
     """``{kind: [(part, why)]}`` as the list ``graph.json`` keeps."""
-    names = {kind: name for name, kind in KINDS.items()}
+    names = {kind: name for name, kind in {**KINDS, **GEOMETRY}.items()}
     return [ReadFailure(kind=names[kind], part=part, error=why)
             for kind, items in failures.items() for part, why in items]
 
@@ -170,12 +226,130 @@ def report_in_build(graph):
 
     failures = collections.OrderedDict()
     for f in graph.read_failures:
+        if f.kind in GEOMETRY:
+            continue        # report_geometry_in_build tells these
         # a kind of a newer sw2robot is shown by its name
         kind = KINDS.get(f.kind, (f"reading {f.kind}",
                                   "the robot may be wrong or incomplete there"))
         failures.setdefault(kind, []).append((f.part or "?", f.error))
     for line in summary(failures):
         report.note("cad", f"SolidWorks: {line}")
+
+
+class MeshlessPart(NamedTuple):
+    """A part of the package with no mesh (:func:`parts_without_geometry`)."""
+
+    path: str           #: its full instance path (``"leg-1/bolt-1"``)
+    file: str | None    #: the part file a reason was recorded for
+    has_mass: bool      #: whether SolidWorks gave its mass
+
+
+def parts_without_geometry(graph, exempt=()):
+    """The parts of ``graph`` that have no mesh, by why.
+
+    A part is an instance with a part file and no parts of its own (a
+    sub-assembly whose file was not found counts as one); it has a mesh when
+    its record names one.  So a package whose meshes were deleted from disk
+    to save space is not taken for one whose export failed.
+
+    Parameters
+    ----------
+    graph : GraphState or dict
+        The package's graph (``graph.json`` loaded either way).
+    exempt : collection of str
+        Instance paths left out on purpose by the build
+        (:func:`~.export.dropped_geometry_exempt`): they and every part below
+        them are :data:`LEFT_OUT`, as is a hidden one.
+
+    Returns
+    -------
+    dict
+        ``{reason: [MeshlessPart]}``, a reason being :data:`LEFT_OUT`, one
+        the mesh export recorded for the part's file (:data:`GEOMETRY`), or
+        :data:`UNKNOWN` when none was recorded (a package extracted before
+        the reasons were kept).  Parts are counted by their full instance
+        path: one name in two sub-assemblies is two parts.
+    """
+    from .instance_tree import InstanceTree, _field
+
+    exempt = set(exempt)
+    recorded = {}
+    for f in _field(graph, "read_failures", ()):
+        reason = GEOMETRY.get(_field(f, "kind"))
+        if reason is not None and _field(f, "part"):
+            recorded[_field(f, "part")] = reason
+    found = collections.OrderedDict()
+    for node in InstanceTree(graph):
+        rec = node.record
+        part_path = _field(rec, "part_path")
+        if node.children or not part_path or _field(rec, "mesh_file"):
+            continue
+        up = node
+        while up is not None and up.path not in exempt:
+            up = up.parent
+        if node.effective_hidden or up is not None:
+            reason = LEFT_OUT
+        else:
+            reason = recorded.get(part_path, UNKNOWN)
+        found.setdefault(reason, []).append(MeshlessPart(
+            node.path, part_path if reason in recorded.values() else None,
+            _field(rec, "sw_mass") is not None))
+    return found
+
+
+def geometry_lines(parts, unknown=None):
+    """The lines telling ``parts`` (:func:`parts_without_geometry`): one per
+    reason, with its count, a few part names, and what the URDF does with
+    their mass.
+
+    Parameters
+    ----------
+    parts : dict
+        ``{reason: [MeshlessPart]}``.
+    unknown : str, optional
+        What to say for :data:`UNKNOWN` instead of its own advice (``"the
+        log above says why"`` at the end of the extraction).
+
+    Returns
+    -------
+    list of (str, bool)
+        Each line and whether it warns.
+    """
+    from .mass_model import PLACEHOLDER_INERTIAL
+
+    lines = []
+    for reason, items in parts.items():
+        why, then = reason[2], reason[1]
+        if reason is UNKNOWN and unknown:
+            then = unknown
+        if reason is PART_FILE:
+            why += f" ({_shown(_file_name(p.file) for p in items)})"
+        line = (f"{len(items)} part(s) have no mesh, {why}: "
+                f"{_shown(p.path for p in items)}; {then}")
+        if reason is not LEFT_OUT:
+            weighed = sum(p.has_mass for p in items)
+            if weighed == len(items):
+                line += "; the URDF takes their mass from SolidWorks"
+            else:
+                line += (f"; SolidWorks gave no mass for {len(items) - weighed}"
+                         f" of them, so the URDF gives each a placeholder of "
+                         f"{PLACEHOLDER_INERTIAL['mass']} kg unless the "
+                         "joint config's masses: sets it")
+        lines.append((line, _warns(reason)))
+    return lines
+
+
+def report_geometry_in_build(graph, exempt=()):
+    """Put the parts of ``graph`` without a mesh into the open build report
+    (those that warn) and on the console (the others), like the end of the
+    extraction told them (:func:`parts_without_geometry`)."""
+    from . import report
+
+    for line, warns in geometry_lines(parts_without_geometry(graph, exempt)):
+        if warns:
+            report.note("cad", line)
+        else:
+            print(f"      {line}")
 
 
 def component_world(ct, part):

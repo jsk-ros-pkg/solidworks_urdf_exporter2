@@ -41,7 +41,7 @@ def _comp(link_name, part_path):
 def fake_export(monkeypatch):
     calls = []
 
-    def _fake(app, path, out, config=None):
+    def _fake(app, path, out, config=None, **_kw):
         calls.append((path, out, config))
         body = (str(path) + "\n").encode("utf-8")
         with open(out, "wb") as f:

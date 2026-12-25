@@ -705,7 +705,7 @@ def extract(assembly_path, out_dir=None, robot_name=None, visible=False,
 
     _drop_old_copy_titles(pkg_dir, old_titles, _say)
     print(f"  graph: {os.path.join(pkg_dir, GRAPH_FILE)}")
-    _report_parts_without_mesh(pkg_dir)
+    _report_parts_without_mesh(pkg_dir, _say)
     return pkg_dir
 
 
@@ -753,32 +753,20 @@ def _drop_old_copy_titles(pkg_dir, titles, say):
                 f"random copy title ({', '.join(sorted(titles))} dropped)")
 
 
-def parts_without_mesh(graph):
-    """Names of the part components of ``graph`` (graph.json's content) that
-    have no mesh, top level first, then inside sub-assemblies.  The graph
-    does not say why (no geometry in SolidWorks, a missing part file, an
-    export that raised); the log of the run does."""
-    comps = list(graph.get("components") or [])
-    for sub in (graph.get("subassemblies") or {}).values():
-        comps += sub.get("components") or []
-    names = []
-    for c in comps:
-        if c.get("part_path") and not c.get("mesh_file") \
-                and c.get("name") not in names:
-            names.append(c.get("name"))
-    return names
-
-
-def _report_parts_without_mesh(pkg_dir):
-    # the last lines of the run, so a part left out is not lost in the log
+def _report_parts_without_mesh(pkg_dir, say=print):
+    """Tell ``say`` (the console and the editor's job log) which parts of the
+    package just extracted have no mesh, and why
+    (:func:`~.read_failures.parts_without_geometry`): the last lines of the
+    run, so a part left out is not lost in the log."""
     path = os.path.join(pkg_dir, GRAPH_FILE)
     if not os.path.exists(path):
         return
     with open(path, encoding="utf-8") as f:
-        names = parts_without_mesh(json.load(f))
-    if names:
-        print(f"  {len(names)} part(s) have no mesh (the log above says "
-              f"why): {', '.join(names)}")
+        graph = json.load(f)
+    for line, warns in read_failures.geometry_lines(
+            read_failures.parts_without_geometry(graph),
+            unknown="the log above says why"):
+        say(f"{'WARN: ' if warns else ''}{line}")
 
 
 def _assembly_configurations(sw, assembly_path):
@@ -1319,6 +1307,8 @@ def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
                         own_pkgs=_own_pkg_names(pkg_dir))
     model = out.model
     print(f"      {len(model.components)} links, {len(model.joints)} joints")
+    read_failures.report_geometry_in_build(
+        graph, dropped_geometry_exempt(model, graph))
     # the working URDF keeps URDF-relative mesh paths (our viewer + skrobot
     # auto-limits resolve those); the portable ROS variant is a SEPARATE package.
     # The working URDF KEEPS each mass-only link (geometry stripped) so it stays
@@ -1589,6 +1579,8 @@ def _build_variant(pkg_dir, graph, config, name, package_opts,
                          own_pkgs=_own_pkg_names(pkg_dir),
                          plane_config=shared)
     model, plan = out.model, out.plan
+    read_failures.report_geometry_in_build(
+        graph, dropped_geometry_exempt(model, graph))
     for issue in plan.issues:
         print(f"      {issue['severity']}: {issue['message']}")
     print(f"      {len(model.components) - len(model.lumped_links)} links, "

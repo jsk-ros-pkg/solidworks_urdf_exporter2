@@ -131,7 +131,7 @@ class _Exports:
         self.done = []
         self.scale = scale
 
-        def by_opening(app, path, out, config=None):
+        def by_opening(app, path, out, config=None, why=None):
             self.done.append(path)
             _box(out, self.scale)
             return True
