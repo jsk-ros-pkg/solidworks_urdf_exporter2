@@ -479,7 +479,7 @@ export function fillLinkInfo(name) {
       }
     });
   }
-  dockPanelBelowViews(el);      // sit under the viewer's button row (was 76px)
+  dockPanelBelowViews(el, { besideGizmo: true });      // sit under the viewer's button row (was 76px)
   el.style.display = 'block';   // '' would fall back to the stylesheet's
                                 // display:none and never show
 }

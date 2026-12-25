@@ -192,6 +192,14 @@ function setupGizmo() {
     gizmo.setPointerCapture(ev.pointerId);
   });
 
+  // A click must not leave the focus on the axis, where Space would repeat that
+  // view instead of opening the menu.  It still ends an edit in a text field, as
+  // a click on the canvas does.
+  gizmo.addEventListener('mousedown', ev => {
+    ev.preventDefault();
+    document.activeElement?.blur();
+  });
+
   const offset = new THREE.Vector3();
   const spherical = new THREE.Spherical();
   gizmo.addEventListener('pointermove', ev => {

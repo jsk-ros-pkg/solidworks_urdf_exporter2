@@ -6,10 +6,15 @@ import { expandedNamesIn, shortNames } from './short-names.js';
 import { openSubassemblyPreview } from './subassembly-preview.js';
 import { buildJointRows, effectiveTreeViewMode } from './tree.js';
 // dock a floating list panel (#renamelist / #masslist) just below the viewer's
-// button row (#views), which may wrap to several rows, instead of overlapping it
-export function dockPanelBelowViews(ov) {
-  const v = document.getElementById('views');
-  if (v) { ov.style.top = (v.offsetTop + v.offsetHeight + 6) + 'px'; }
+// button row (#views), which may wrap to several rows, instead of overlapping it.
+// `besideGizmo`: the panel ends left of #navgizmo, so only the row is in its way.
+export function dockPanelBelowViews(ov, { besideGizmo = false } = {}) {
+  const views = document.getElementById('views');
+  const gizmo = document.getElementById('navgizmo');
+  const top = document.getElementById('viewwrap').getBoundingClientRect().top;
+  const bottom = Math.max(...(besideGizmo ? [views] : [views, gizmo])
+    .map(el => el.getBoundingClientRect().bottom - top));
+  ov.style.top = `${bottom + 6}px`;
 }
 
 // every sub-assembly request names the build variant the panel shows; none

@@ -328,6 +328,24 @@ for (const [axis, view] of Object.entries({
   compareView(`gizmo ${axis} matches the ${view} menu view`, button, before, actual);
 }
 
+// A real click, with no blur() in between: the axis must not keep the focus.
+await pickMenuView('iso');
+await page.click('#navgizmo [data-axis="+x"] circle');
+await page.hover('#viewer');
+await page.keyboard.press('Space');
+check('Space opens the view menu right after a click on a gizmo axis', await menuVisible());
+await page.keyboard.press('Escape');
+
+for (const [button, card] of [['#renamelistbtn', '#renamelist'], ['#masslistbtn', '#masslist']]) {
+  await page.click(button);
+  await page.waitForSelector(`${card} .card`, { visible: true });
+  const gap = await page.evaluate(c => document.querySelector(c).getBoundingClientRect().top
+    - document.getElementById('navgizmo').getBoundingClientRect().bottom, card);
+  check(`${card} leaves the whole gizmo free`, gap >= 0, `gap=${gap}`);
+  await page.click(button);
+  await page.evaluate(c => document.querySelector(c)?.remove(), card);
+}
+
 for (const key of ['Enter', 'Space']) {
   const beforeKeyboard = await pickMenuView('iso');
   await page.$eval('#navgizmo [data-axis="+x"]', el => el.focus());
