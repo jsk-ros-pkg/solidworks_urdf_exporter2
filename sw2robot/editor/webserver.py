@@ -1111,8 +1111,9 @@ class _EditorServer(socketserver.ThreadingTCPServer):
     :data:`LOCALHOST_ADDRESSES` with a bind of its own (same options); every
     platform refuses the exact address and port of a live listener.  What
     remains: a program that starts listening between that question and
-    ``listen()`` is not seen, and on macOS a listener on a specific
-    non-loopback address is not refused (localhost still reaches the editor).
+    ``listen()`` is not seen, and on macOS and Windows a listener on a
+    specific address localhost does not lead to (127.0.0.2, a network
+    address) is not refused (localhost still reaches the editor).
     """
 
     request_queue_size = 128

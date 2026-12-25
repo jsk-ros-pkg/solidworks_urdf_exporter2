@@ -61,7 +61,8 @@ def test_unnamed_port_does_not_drift_after_close():
 
 # Where another program may listen.  ``localhost`` leads to 127.0.0.1 and
 # ::1; the wildcards take every address; 127.0.0.2 is another loopback
-# address (Linux has all of 127.0.0.0/8, macOS only 127.0.0.1 by default).
+# address (Linux and Windows have all of 127.0.0.0/8, macOS only 127.0.0.1 by
+# default).
 _LISTEN_ON = [
     (socket.AF_INET, "", None),
     (socket.AF_INET, "127.0.0.1", None),
@@ -74,10 +75,10 @@ _LISTEN_ON = [
 def _listener(family, host, v6only, reuse):
     """A live listener of another program on ``host``, or a skip when the
     system has no such address."""
-    if (sys.platform == "darwin" and host == "127.0.0.2"):
-        pytest.skip("on macOS a wildcard socket may be bound beside a "
-                    "listener on a loopback address localhost does not "
-                    "lead to; only those it leads to are asked")
+    if host == "127.0.0.2" and not sys.platform.startswith("linux"):
+        pytest.skip("on macOS and Windows a wildcard socket may be bound "
+                    "beside a listener on a loopback address localhost does "
+                    "not lead to; only those it leads to are asked")
     try:
         s = socket.socket(family, socket.SOCK_STREAM)
     except OSError as e:
