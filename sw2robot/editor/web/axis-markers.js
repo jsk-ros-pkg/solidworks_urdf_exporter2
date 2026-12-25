@@ -250,6 +250,29 @@ axesBtn.addEventListener('click', () => {
 // would make the viewer wiring import it back from here -- a cycle, and a
 // binding that is not initialised yet when the cycle is traversed.
 const poseBtn = document.getElementById('posedrag');
+// the robot meshes the drag hover lights up: below `joint` down to the next
+// movable joint, never a collider or an editor helper (userData.sw2robotMarker,
+// whose whole subtree is the editor's own).  On: keep the material in
+// __origMaterial (once -- a second hover must not stash the highlight).
+// Off: put back only what was stashed; a mesh added or replaced during the
+// hover has none and keeps the material it came with.
+export function hoverHighlight(joint, on) {
+  (function walk(c) {
+    if (c.isURDFCollider || c.userData?.sw2robotMarker) { return; }
+    if (c.isMesh) {
+      if (on && c.__origMaterial === undefined) {
+        c.__origMaterial = c.material;
+        c.material = viewer.highlightMaterial;
+      } else if (!on && c.__origMaterial !== undefined) {
+        c.material = c.__origMaterial;
+        delete c.__origMaterial;
+      }
+    }
+    if (c === joint || !(c.isURDFJoint && c.jointType !== 'fixed')) {
+      c.children.forEach(walk);
+    }
+  })(joint);
+}
 let _origOnHover, _origOnUnhover;     // the element's hover-highlight callbacks
 let _origDragControls = null;
 const _noopHover = () => {};
@@ -259,7 +282,20 @@ export function applyPoseDrag() {
   dc.enabled = viewState.poseDrag;
   if (dc !== _origDragControls) {
     _origDragControls = dc;
-    _origOnHover = dc.onHover; _origOnUnhover = dc.onUnhover;
+    // the element's own hover (highlightLinkGeometry) swaps EVERY mesh below
+    // the joint, editor helpers included, and on unhover writes back
+    // __origMaterial even on a mesh that arrived mid-hover (a remade axis rod)
+    // -- that mesh is left with material undefined and the render loop throws.
+    // Use hoverHighlight instead: the one place that decides which meshes the
+    // drag hover lights up and restores.
+    const fire = (type, joint) => viewer.dispatchEvent(new CustomEvent(type,
+      { bubbles: true, cancelable: true, detail: joint.name }));
+    _origOnHover = joint => {
+      hoverHighlight(joint, true); fire('joint-mouseover', joint); viewer.redraw();
+    };
+    _origOnUnhover = joint => {
+      hoverHighlight(joint, false); fire('joint-mouseout', joint); viewer.redraw();
+    };
     // urdf-loader's getPrismaticDelta projects the pointer onto the axis
     // transformed by joint.PARENT.matrixWorld -- it drops the joint's own
     // <origin rpy>, so a prismatic with a rotated origin drags the WRONG way

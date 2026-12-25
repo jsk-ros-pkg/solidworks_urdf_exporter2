@@ -101,9 +101,66 @@ const savedB = await persistedTypes();
 check('box-select bulk: the server saved every joint as fixed',
   Object.values(savedB).every(t => t === 'fixed'), JSON.stringify(savedB));
 
+// ---- C) pose mode: change the type of the joint under the pointer ----------
+// The drag hover keeps each lit mesh's material in __origMaterial and puts it
+// back on unhover.  The type change remakes the joint's axis rod and glyph
+// (addAxisMarkers) while the joint is hovered; moving away must not leave any
+// mesh below the robot with material undefined, and the view must still draw.
+await checkboxBulk(picked, 'revolute');
+await persistedTypes();
+await page.evaluate(() => document.getElementById('posedrag').click());
+// find a pixel whose hover lights one of the picked joints, with the real pointer
+const box = await page.evaluate(() => {
+  const r = document.getElementById('viewer').getBoundingClientRect();
+  return { x: r.left, y: r.top, w: r.width, h: r.height };
+});
+let hoverAt = null, hoveredName = null;
+for (let gy = 1; gy < 16 && !hoverAt; gy++) {
+  for (let gx = 1; gx < 16 && !hoverAt; gx++) {
+    const x = box.x + box.w * gx / 16, y = box.y + box.h * gy / 16;
+    await page.mouse.move(x, y);
+    const name = await page.evaluate(() =>
+      document.getElementById('viewer').dragControls.hovered?.name ?? null);
+    if (name && picked.includes(name)) { hoverAt = { x, y }; hoveredName = name; }
+  }
+}
+check('pose mode: the pointer hovers a picked joint', !!hoverAt, String(hoveredName));
+const awayAt = { x: box.x + 2, y: box.y + 2 };
+const brokenMaterials = () => page.evaluate(() => {
+  const bad = [];
+  document.getElementById('viewer').robot.traverse(c => {
+    if (c.isMesh && !c.material) { bad.push(c.name || c.type); }
+  });
+  return bad;
+});
+const frameDrawn = () => page.evaluate(() => new Promise(res => {
+  const v = document.getElementById('viewer');
+  const before = v.renderer.info.render.frame;
+  v.redraw();
+  setTimeout(() => res(v.renderer.info.render.frame > before), 500);
+}));
+if (hoverAt) {
+  const errsBefore = errs.length;
+  await page.mouse.move(hoverAt.x + 1, hoverAt.y);       // still on the joint
+  await checkboxBulk([hoveredName], 'prismatic');         // remakes its markers
+  await persistedTypes();
+  await page.mouse.move(awayAt.x, awayAt.y);
+  const badAway = await brokenMaterials();
+  await page.mouse.move(hoverAt.x, hoverAt.y);
+  await page.mouse.move(awayAt.x, awayAt.y);
+  const badBack = await brokenMaterials();
+  check('pose hover across a type change: every mesh keeps a material',
+    badAway.length === 0 && badBack.length === 0,
+    JSON.stringify({ badAway, badBack }));
+  check('pose hover across a type change: the view is still drawn', await frameDrawn());
+  check('pose hover across a type change: no page errors',
+    errs.length === errsBefore, errs.slice(errsBefore).join(' | '));
+}
+await page.evaluate(() => document.getElementById('posedrag').click());
+
 // ---- restore the types the package was served with ------------------------
+// C left the hovered joint prismatic, so every type is put back
 for (const type of new Set(Object.values(original))) {
-  if (type === 'fixed') { continue; }            // B left every joint fixed
   await checkboxBulk(Object.keys(original).filter(n => original[n] === type), type);
 }
 const restored = await persistedTypes();
