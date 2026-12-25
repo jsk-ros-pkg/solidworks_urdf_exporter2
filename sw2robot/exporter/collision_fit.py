@@ -114,7 +114,13 @@ def link_mesh(urdf_root, pkg_dir, link_name):
     import trimesh
 
     from .geometry import urdf_origin_matrix
-    from .ros_export import _load_mesh_metres, _own_pkg_names, _resolve_mesh
+    from .ros_export import (
+        MeshScaleError,
+        _own_pkg_names,
+        _resolve_mesh,
+        mesh_scale,
+        scaled_mesh_metres,
+    )
 
     link = next((el for el in urdf_root.findall("link")
                  if el.get("name") == link_name), None)
@@ -131,21 +137,11 @@ def link_mesh(urdf_root, pkg_dir, link_name):
         if src is None:
             raise FitError(f"link {link_name!r}: mesh "
                            f"{mesh_el.get('filename')!r} not found")
-        mesh = _load_mesh_metres(src)
-        scale_attr = mesh_el.get("scale")
-        if scale_attr is not None:
-            scale_error = (f"link {link_name!r}: mesh scale must have three finite "
-                           f"components, got {scale_attr!r}")
-            try:
-                scale = np.asarray(scale_attr.split(), dtype=float)
-            except ValueError as exc:
-                raise FitError(scale_error) from exc
-            if scale.shape != (3,) or not np.all(np.isfinite(scale)):
-                raise FitError(scale_error)
-            if np.any(scale == 0):
-                raise FitError(f"link {link_name!r}: mesh scale must be nonzero "
-                               f"on every axis, got {scale_attr!r}")
-            mesh.apply_scale(scale)
+        try:
+            scale = mesh_scale(mesh_el)
+        except MeshScaleError as exc:
+            raise FitError(f"link {link_name!r}: {exc}") from exc
+        mesh = scaled_mesh_metres(src, scale)
         mesh.apply_transform(urdf_origin_matrix(visual.find("origin")))
         parts.append(mesh)
     if not parts:

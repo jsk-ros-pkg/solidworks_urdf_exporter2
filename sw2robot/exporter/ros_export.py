@@ -1155,6 +1155,72 @@ def _load_mesh_metres(src):
     return _decode_mesh_metres(src)[0]
 
 
+class MeshScaleError(ValueError):
+    """A URDF ``<mesh scale>`` that is not three finite, nonzero numbers."""
+
+
+def mesh_scale(mesh_el):
+    """The ``scale`` of a URDF ``<mesh>`` element: three floats, or ``None``
+    when it is absent or ``1 1 1``.
+
+    The shape of a ``<mesh>`` is its file's vertices (metres) times this
+    scale, then its block's ``<origin>`` (:func:`mesh_element_matrix`); every
+    reader of an element's mesh asks here.
+
+    Raises
+    ------
+    MeshScaleError
+        When the attribute is not three finite numbers, or one is zero (the
+        mesh would be flattened and its inverse is needed to keep it in the
+        URDF).
+    """
+    import math
+    text = mesh_el.get("scale")
+    if text is None:
+        return None
+    where = f"(<mesh filename={mesh_el.get('filename')!r}>)"
+    try:
+        scale = tuple(float(x) for x in text.split())
+    except ValueError:
+        scale = ()
+    if len(scale) != 3 or not all(math.isfinite(v) for v in scale):
+        raise MeshScaleError(f"mesh scale must have three finite components, "
+                             f"got {text!r} {where}")
+    if any(v == 0 for v in scale):
+        raise MeshScaleError(f"mesh scale must be nonzero on every axis, "
+                             f"got {text!r} {where}")
+    return None if scale == (1.0, 1.0, 1.0) else scale
+
+
+def mesh_element_matrix(mesh_el, placement):
+    """4x4 that takes a ``<mesh>`` element's file vertices (metres) to where
+    ``placement`` (its block's ``<origin>``, or a baked one) puts them:
+    ``placement @ diag(scale)``.  A negative scale mirrors; trimesh turns
+    the faces back outward when it applies such a matrix."""
+    import numpy as np
+    placement = np.asarray(placement, float)
+    scale = mesh_scale(mesh_el)
+    if scale is None:
+        return placement
+    return placement @ np.diag([*scale, 1.0])
+
+
+def apply_mesh_scale(mesh, scale):
+    """``mesh`` (changed in place) times a :func:`mesh_scale`; ``None``
+    leaves it as it is."""
+    if scale is not None:
+        import numpy as np
+        mesh.apply_transform(np.diag([*map(float, scale), 1.0]))
+    return mesh
+
+
+def scaled_mesh_metres(src, scale):
+    """The mesh file ``src`` in metres times ``scale`` (:func:`mesh_scale`):
+    the shape a ``<mesh>`` element has before its ``<origin>``.  A new mesh
+    each call."""
+    return apply_mesh_scale(_load_mesh_metres(src), scale)
+
+
 # Meshes decoded inside shared_meshes(): (abspath, size, mtime) -> what
 # _decode_mesh_metres returned.  A build reads each source in several places
 # (the dropped-geometry check, the RViz view, the origin baking, the
@@ -1672,13 +1738,18 @@ class _MeshCache:
         a different colour/transform, so they cannot share one object)."""
         return self._ensure(src).copy()
 
-    def measure(self, src):
+    def measure(self, src, scale=None):
         """``(size, centroid)`` -- ``size`` = bounding-box diagonal in metres,
-        ``centroid`` a 3-vector -- disk-cached by source content so a re-export's
+        ``centroid`` a 3-vector -- of the source mesh times ``scale`` (a
+        :func:`mesh_scale`), disk-cached by source content so a re-export's
         origin baking needs no trimesh load.  ``None`` if the mesh won't load."""
         import numpy as np
+        scaled = "" if scale is None else hashlib.sha1(
+            json.dumps([float(v) for v in scale]).encode()).hexdigest()[:12]
         path = os.path.join(
-            self._cache_dir, f"{self.sha(src)}.measure{_MESH_CACHE_VERSION}.json")
+            self._cache_dir,
+            f"{self.sha(src)}{'.' + scaled if scaled else ''}"
+            f".measure{_MESH_CACHE_VERSION}.json")
 
         def read(p):
             try:
@@ -1692,6 +1763,8 @@ class _MeshCache:
 
         def write(tmp):
             m = self._ensure(src)
+            if scale is not None:
+                m = apply_mesh_scale(m.copy(), scale)
             made.append((float(np.linalg.norm(m.extents)),
                          np.asarray(m.centroid, float)))
             size, centroid = made[0]
@@ -1783,9 +1856,10 @@ class _MeshCache:
 # bump when the decomposition output format changes so stale caches are ignored
 _COACD_CACHE_VERSION = 1
 
-def _coacd_part_stls(src, quality, cache_dir, overrides=None):
-    """``[stl_bytes, ...]`` -- the source mesh ``src`` decomposed into convex
-    collision parts (each a watertight STL in metres) per the ``quality`` preset.
+def _coacd_part_stls(src, quality, cache_dir, overrides=None, scale=None):
+    """``[stl_bytes, ...]`` -- the source mesh ``src`` times ``scale`` (a
+    :func:`mesh_scale`) decomposed into convex collision parts (each a
+    watertight STL in metres) per the ``quality`` preset.
 
     ``overrides`` are explicit CoACD parameters (``threshold``,
     ``max_convex_hull``) on top of the preset -- a link's own settings from
@@ -1801,6 +1875,8 @@ def _coacd_part_stls(src, quality, cache_dir, overrides=None):
     keyed = [quality, params, _COACD_CACHE_VERSION]
     if overrides:
         keyed.append(overrides)
+    if scale is not None:
+        keyed.append({"scale": [float(v) for v in scale]})
     h.update(json.dumps(keyed, sort_keys=True).encode())
     key = h.hexdigest()[:16]
     part_dir = os.path.join(cache_dir, key)
@@ -1819,7 +1895,7 @@ def _coacd_part_stls(src, quality, cache_dir, overrides=None):
     def write(tmp):
         # each part is put in place whole; parts.json, the file that says the
         # parts are there, is put in place last
-        parts = convex_decomposition(_load_mesh_metres(src), quality,
+        parts = convex_decomposition(scaled_mesh_metres(src, scale), quality,
                                      **overrides)
         names = []
         for i, part in enumerate(parts):
@@ -1838,23 +1914,24 @@ def _coacd_part_stls(src, quality, cache_dir, overrides=None):
     return out if out else _read_cache()
 
 
-def _hull_part_stls(src):
-    """``[stl_bytes]`` -- the source mesh ``src`` reduced to a SINGLE watertight
-    convex hull (one STL in metres). """
-    hull = _load_mesh_metres(src).convex_hull
+def _hull_part_stls(src, scale=None):
+    """``[stl_bytes]`` -- the source mesh ``src`` times ``scale`` (a
+    :func:`mesh_scale`) reduced to a SINGLE watertight convex hull (one STL in
+    metres). """
+    hull = scaled_mesh_metres(src, scale).convex_hull
     hull.units = "meter"
     return [hull.export(file_type="stl")]
 
 
-def _collision_part_stls(src, mode, quality, cache_dir):
+def _collision_part_stls(src, mode, quality, cache_dir, scale=None):
     """``[stl_bytes, ...]`` -- the convex collision part(s) for ``src`` per the
     selected ``mode``: ``"coacd"`` runs CoACD approximate convex decomposition
     (many parts, slow, disk-cached under ``cache_dir``); ``"hull"`` returns a
     single convex hull (fast, no optional dep).  The single-vs-many distinction
     is the only difference downstream consumers see."""
     if mode == "hull":
-        return _hull_part_stls(src)
-    return _coacd_part_stls(src, quality, cache_dir)
+        return _hull_part_stls(src, scale)
+    return _coacd_part_stls(src, quality, cache_dir, scale=scale)
 
 
 # ------------------------------------------------ primitive collision shapes
@@ -1887,8 +1964,9 @@ def skrobot_primitive_available():
         return False
 
 
-def _fit_collision_primitive(src, primitive_type):
-    """``(params, M)`` for the source mesh ``src`` fitted to a URDF primitive:
+def _fit_collision_primitive(src, primitive_type, scale=None):
+    """``(params, M)`` for the source mesh ``src`` times ``scale`` (a
+    :func:`mesh_scale`) fitted to a URDF primitive:
     ``params`` is scikit-robot's primitive dict (type + dimensions) and ``M`` is
     the 4x4 primitive-origin transform in the mesh (source) frame.  ``oriented=
     None`` lets scikit-robot pick the tighter of an axis-aligned / oriented fit
@@ -1896,7 +1974,7 @@ def _fit_collision_primitive(src, primitive_type):
     voxel IoU."""
     from skrobot.coordinates.math import rpy2homogeneous
     from skrobot.utils import fit_primitive_to_mesh, primitive_params_to_origin
-    mesh = _load_mesh_metres(src)
+    mesh = scaled_mesh_metres(src, scale)
     params = fit_primitive_to_mesh(mesh, primitive_type=primitive_type,
                                    oriented=None)
     xyz, rpy = primitive_params_to_origin(params)
@@ -1927,18 +2005,21 @@ def _primitive_geometry_el(params):
     return geo
 
 
-def _collision_preview_meshes(src, mode, quality, cache_dir):
-    """``[trimesh, ...]`` in the source frame for a link's collision preview:
+def _collision_preview_meshes(src, mode, quality, cache_dir, scale=None):
+    """``[trimesh, ...]`` for a link's collision preview, in the frame of the
+    source mesh times ``scale`` (a :func:`mesh_scale`):
     the convex STL part(s) for ``coacd``/``hull``, or the single fitted primitive
     mesh for a primitive mode."""
     import trimesh
 
     if mode in _PRIMITIVE_MODES:
         from skrobot.utils.primitive_fitting import create_primitive_mesh
-        params, _M = _fit_collision_primitive(src, _PRIMITIVE_MODES[mode])
+        params, _M = _fit_collision_primitive(src, _PRIMITIVE_MODES[mode],
+                                              scale)
         return [create_primitive_mesh(params)]
     return [trimesh.load(io.BytesIO(d), file_type="stl")
-            for d in _collision_part_stls(src, mode, quality, cache_dir)]
+            for d in _collision_part_stls(src, mode, quality, cache_dir,
+                                          scale)]
 
 
 # a fixed high-contrast palette so adjacent convex parts read apart in the viewer.
@@ -1965,7 +2046,7 @@ def _tf_marker_scale(root, pkg_dir, own_pkgs, cache):
                                     own_pkgs=own_pkgs)
         if src is None:
             continue
-        res = cache.measure(src)
+        res = cache.measure(src, mesh_scale(me))
         if res is not None and res[0] > 0.0:
             sizes.append(res[0])
     if not sizes:
@@ -1992,7 +2073,8 @@ def _rviz_view(root, pkg_dir, own_pkgs, cache):
                 continue
             _b, src, _e = _resolve_mesh(pkg_dir, me.get("filename"),
                                         own_pkgs=own_pkgs)
-            res = cache.measure(src) if src is not None else None
+            res = cache.measure(src, mesh_scale(me)) \
+                if src is not None else None
             if res is None or res[0] <= 0.0:
                 continue
             size, centroid = res
@@ -2013,10 +2095,7 @@ def _rviz_view(root, pkg_dir, own_pkgs, cache):
 
 
 def _is_scaled(mesh):
-    try:
-        return tuple(map(float, mesh.get("scale", "1 1 1").split())) != (1, 1, 1)
-    except ValueError:
-        return True
+    return mesh_scale(mesh) is not None
 
 
 def _part_frame_blocks(root, resolve):
@@ -2026,10 +2105,6 @@ def _part_frame_blocks(root, resolve):
         uses = {}
         for block in root.findall(f"link/{context}"):
             meshes = list(block.iter("mesh"))
-            if any(_is_scaled(mesh) for mesh in meshes):
-                # URDF scales local vertices before applying the origin.
-                keep.add(block)
-                continue
             if len(meshes) != 1:
                 continue
             _, src, _ = resolve(meshes[0].get("filename"))
@@ -2087,7 +2162,8 @@ def _bake_origins(root, pkg_dir, own_pkgs, cache, shifts=None, part_frames=()):
                 _b, src, _e = _resolve_mesh(pkg_dir, me.get("filename"),
                                             own_pkgs=own_pkgs)
                 if src is not None:
-                    res = cache.measure(src)   # size + centroid, once (disk-cached)
+                    # size + centroid of the scaled mesh, once (disk-cached)
+                    res = cache.measure(src, mesh_scale(me))
                     if res is not None:
                         size, centroid = res
                         sizes.append(size)
@@ -2220,7 +2296,8 @@ def collision_preview_glbs(pkg_dir, robot_name, quality="balanced", progress=Non
             _b, src, _e = _resolve_mesh(pkg_dir, ms[0].get("filename"),
                                         own_pkgs=own_pkgs)
             if src:
-                blocks.append((src, urdf_origin_matrix(block.find("origin"))))
+                blocks.append((src, mesh_scale(ms[0]),
+                               urdf_origin_matrix(block.find("origin"))))
         (mesh_links if blocks else plain_links).append((name, blocks))
 
     out = {}
@@ -2244,8 +2321,9 @@ def collision_preview_glbs(pkg_dir, robot_name, quality="balanced", progress=Non
             on_start(name)
         scene = trimesh.Scene()
         part_i = 0
-        for src, mat in blocks:
-            for part in _collision_preview_meshes(src, mode, quality, cache_dir):
+        for src, scale, mat in blocks:
+            for part in _collision_preview_meshes(src, mode, quality, cache_dir,
+                                                  scale):
                 part.apply_transform(mat)
                 rgb = _COLLISION_PALETTE[part_i % len(_COLLISION_PALETTE)]
                 part.visual = trimesh.visual.ColorVisuals(
@@ -2586,13 +2664,15 @@ def ros_mesh_dir(mesh_dir=None):
     return "/".join(parts)
 
 
-def _iter_sources(root, pkg_dir, own_pkgs, contexts, skip_configured=False):
+def _iter_sources(root, pkg_dir, own_pkgs, contexts, skip_configured=False,
+                  scaled=False):
     """Yield the resolved source-mesh path for every convertible ``<mesh>`` under
     the given URDF ``contexts`` (``'visual'`` / ``'collision'``) -- used to warm
     the mesh cache (load + measure + convert) in parallel before the serial
     passes.  External/missing refs are skipped (they have no local source), and
     with ``skip_configured`` so are the collisions the joint config's
-    ``collision:`` set (a global collision mode leaves those alone)."""
+    ``collision:`` set (a global collision mode leaves those alone).  With
+    ``scaled``, each item is ``(src, mesh_scale(mesh))`` instead."""
     for link in root.findall("link"):
         for ctx in contexts:
             for block in link.findall(ctx):
@@ -2602,7 +2682,7 @@ def _iter_sources(root, pkg_dir, own_pkgs, contexts, skip_configured=False):
                     _b, src, _e = _resolve_mesh(pkg_dir, mesh.get("filename"),
                                                 own_pkgs=own_pkgs)
                     if src is not None:
-                        yield src
+                        yield (src, mesh_scale(mesh)) if scaled else src
 
 
 class ExportCancelled(Exception):
@@ -2937,16 +3017,17 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
     # source + mode so a source shared by several links is fitted once
     prim_done = {}
 
-    def _emit_collision(base, src):
-        # build the convex collision part STL(s) for a source mesh per the
-        # selected `collision` mode; returns the emitted mesh names (one per
-        # part -- a single hull, or N CoACD parts), or None on error.
-        key = (os.path.abspath(src), collision, coacd_quality)
+    def _emit_collision(base, src, scale):
+        # build the convex collision part STL(s) for a source mesh times its
+        # <mesh scale> per the selected `collision` mode; returns the emitted
+        # mesh names (one per part -- a single hull, or N CoACD parts), or
+        # None on error.
+        key = (os.path.abspath(src), collision, coacd_quality, scale)
         if key in coll_done:
             return coll_done[key]
         try:
             blobs = _collision_part_stls(src, collision, coacd_quality,
-                                         coacd_cache_dir)
+                                         coacd_cache_dir, scale)
         except Exception as e:
             errors.append(f"{base}: {collision} collision failed ({e!r})")
             return None
@@ -2982,7 +3063,7 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
             if src is None:
                 errors.append(f"no source mesh for '{base}'")
                 continue
-            names = _emit_collision(base, src)
+            names = _emit_collision(base, src, mesh_scale(meshes[0]))
             if not names:
                 continue
             m_bake = bake.get(id(meshes[0]))
@@ -2993,16 +3074,21 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
                 nb = copy.deepcopy(block)
                 if m_bake is not None:         # parts are in the source frame:
                     set_urdf_origin(nb, m_bake)  # carry the bake transform here
-                next(nb.iter("mesh")).set("filename", _mesh_url(name))
+                part_mesh = next(nb.iter("mesh"))
+                part_mesh.set("filename", _mesh_url(name))
+                # the parts already carry the <mesh scale>
+                part_mesh.attrib.pop("scale", None)
                 link.insert(idx + k, nb)
 
-    def _fit_primitive_cached(base, src):
-        # fit (once per source+mode) the primitive for `src`; (params, M) or None
-        key = (os.path.abspath(src), collision)
+    def _fit_primitive_cached(base, src, scale):
+        # fit (once per source+scale+mode) the primitive for `src` times its
+        # <mesh scale>; (params, M) or None
+        key = (os.path.abspath(src), collision, scale)
         if key in prim_done:
             return prim_done[key]
         try:
-            res = _fit_collision_primitive(src, _PRIMITIVE_MODES[collision])
+            res = _fit_collision_primitive(src, _PRIMITIVE_MODES[collision],
+                                           scale)
         except Exception as e:
             errors.append(f"{base}: {collision} collision failed ({e!r})")
             return None
@@ -3029,11 +3115,11 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
             if src is None:
                 errors.append(f"no source mesh for '{base}'")
                 continue
-            res = _fit_primitive_cached(base, src)
+            res = _fit_primitive_cached(base, src, mesh_scale(meshes[0]))
             if res is None:
                 continue
             params, M = res
-            # the primitive is fitted in the source frame; place it in the link
+            # the primitive is fitted to the scaled mesh; place it in the link
             # frame via the bake transform (origins were zeroed) or, when origins
             # are kept, via the block's own <origin>
             m_bake = bake.get(id(meshes[0]))
@@ -3052,11 +3138,11 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
     _warm_lock = threading.Lock()
     _warm_state = {"n": 0}
 
-    def _warm_tick(src, total):
+    def _warm_tick(item, total):
         with _warm_lock:
             _warm_state["n"] += 1
             done = _warm_state["n"]
-        _report("collision", done, total, os.path.basename(src))
+        _report("collision", done, total, os.path.basename(item[0]))
 
     if collision == "coacd":
         # CoACD is the heaviest per-mesh op; warm its disk cache for every unique
@@ -3065,17 +3151,19 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
         # so it needs no warming -- _emit_collision builds it inline.
         _coacd_srcs = list(set(
             _iter_sources(root, pkg_dir, own_pkgs, ("collision",),
-                          skip_configured=True)))
+                          skip_configured=True, scaled=True)))
         _report("collision", 0, len(_coacd_srcs))
 
-        def _warm_coacd(src):
+        def _warm_coacd(item):
             if should_cancel and should_cancel():
                 return                      # drain the pool fast once cancelled
+            src, scale = item
             try:
-                _coacd_part_stls(src, coacd_quality, coacd_cache_dir)
+                _coacd_part_stls(src, coacd_quality, coacd_cache_dir,
+                                 scale=scale)
             except Exception:
                 pass                        # the real error resurfaces in _emit_collision
-            _warm_tick(src, len(_coacd_srcs))
+            _warm_tick(item, len(_coacd_srcs))
         _parallel_cancellable(_warm_coacd, _coacd_srcs, should_cancel)
     elif collision in _PRIMITIVE_MODES:
         # primitive fitting voxelises the mesh (auto mode scores several
@@ -3083,20 +3171,21 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
         # parallel so the serial expansion below is all cache hits
         _prim_srcs = list(set(
             _iter_sources(root, pkg_dir, own_pkgs, ("collision",),
-                          skip_configured=True)))
+                          skip_configured=True, scaled=True)))
         _report("collision", 0, len(_prim_srcs))
 
-        def _warm_prim(src):
+        def _warm_prim(item):
             if should_cancel and should_cancel():
                 return                      # drain the pool fast once cancelled
-            key = (os.path.abspath(src), collision)
+            src, scale = item
+            key = (os.path.abspath(src), collision, scale)
             if key not in prim_done:
                 try:
                     prim_done[key] = _fit_collision_primitive(
-                        src, _PRIMITIVE_MODES[collision])
+                        src, _PRIMITIVE_MODES[collision], scale)
                 except Exception:
                     pass                # the real error resurfaces in expansion
-            _warm_tick(src, len(_prim_srcs))
+            _warm_tick(item, len(_prim_srcs))
         _parallel_cancellable(_warm_prim, _prim_srcs, should_cancel)
 
     def _verbatim(job):
@@ -3159,6 +3248,10 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
                     # build wrote from graph.json (a part whose mesh has none)
                     color = override or material_color
                     transform = bake.get(id(mesh))
+                    if transform is not None:
+                        # the origin is baked into the vertices: so is the
+                        # <mesh scale>, which goes from the URDF
+                        transform = mesh_element_matrix(mesh, transform)
                     if fmt == "glb" and glb_up == "y":
                         transform = GLB_Z_TO_Y_UP if transform is None                             else GLB_Z_TO_Y_UP @ transform
                     tkey = None if transform is None else tuple(
@@ -3176,11 +3269,10 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
                             and len(block.findall("geometry/*")) == 1
                             and (ctx != "collision"
                                  or (link.get("name"), block.get("name")) not in sensor_collisions)):
-                        scale = np.diag([*map(float, mesh.get("scale", "1 1 1").split()), 1])
                         placed = bake.get(id(mesh))
                         if placed is None:
                             placed = urdf_origin_matrix(block.find("origin"))
-                        placed = placed @ scale
+                        placed = mesh_element_matrix(mesh, placed)
                         if fmt == "glb" and glb_up == "y":
                             placed = GLB_Z_TO_Y_UP @ placed
                         link_parts.append((block, (src, placed, color, pbr)))
@@ -3199,6 +3291,8 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
                                            "pbr": pbr, "name": name}
                         job_order.append(key)
                     mesh.set("filename", _mesh_url(job["name"]))
+                    if bake.get(id(mesh)) is not None:
+                        mesh.attrib.pop("scale", None)  # baked in above
                     # STL carries no colour, so a <visual> STL would render grey
                     # in RViz.  Emit a URDF <material> instead: the per-link colour
                     # override if set, else a default colour.  dae/glb keep their
