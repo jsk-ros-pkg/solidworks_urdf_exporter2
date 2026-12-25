@@ -1739,15 +1739,18 @@ def main(argv=None):
     ap.add_argument("--visible", action="store_true")
     args = ap.parse_args(argv)
 
-    from .swcom import SolidWorks
-    with SolidWorks(visible=args.visible) as sw:
-        try:
+    from .swcom import SolidWorks, SolidWorksUnavailable
+    try:
+        with SolidWorks(visible=args.visible) as sw:
             report = pack(sw.app, args.document, args.out, args.alias,
                           check=not args.no_check,
                           allow_missing=args.allow_missing)
-        except PackError as e:
-            print(f"[pack] refused: {e}", file=sys.stderr)
-            return 1
+    except PackError as e:
+        print(f"[pack] refused: {e}", file=sys.stderr)
+        return 1
+    except SolidWorksUnavailable as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 1
     print(f"[pack] done: {report['document']}")
     return 0
 

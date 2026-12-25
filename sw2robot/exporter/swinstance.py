@@ -5,11 +5,13 @@ client the same SLDWORKS.exe, and the MCP tools act on its *active* document,
 so one agent's sketch lands in another's part.  The fix is one SolidWorks per
 runner::
 
-    pid=$(sw2robot-solidworks start)       # waits its turn, prints the pid
+    pid=$(sw2robot-solidworks start) || exit 1   # waits its turn, prints the pid
     export SOLIDWORKS_PID=$pid             # every sw2robot session uses it
     ...                                    # the runner's work
     sw2robot-solidworks stop "$pid"
 
+``start`` prints nothing on stdout and exits non-zero when it fails; an empty
+``$SOLIDWORKS_PID`` is refused anyway (see ``swcom.dedicated_pid``).
 ``start`` is safe to run many times at once.  SolidWorks itself is not: three
 SLDWORKS.exe launched at the same moment left ONE running (the others exited
 before registering in the ROT), while three launched one after another all ran

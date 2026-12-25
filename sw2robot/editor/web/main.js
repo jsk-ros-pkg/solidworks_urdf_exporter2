@@ -44,7 +44,12 @@ export function renderSwStatus() {
   if (!st) { return; }
   const el = document.getElementById('swstat');
   const btn = document.getElementById('useactive');
-  if (st.active_assembly) {
+  if (st.pin_error) {
+    // the server's own line ($SOLIDWORKS_PID unusable), the one an extraction
+    // refuses with: it is the real reason, before running/attachable
+    el.textContent = st.pin_error;
+    el.style.color = '#ff8484';  // the log panel's error colour
+  } else if (st.active_assembly) {
     btn.style.display = '';
     btn.title = st.active_assembly;
     // the path/filename is a real on-disk identifier -- never translated

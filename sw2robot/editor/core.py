@@ -313,7 +313,12 @@ def sw_session_status() -> dict:
     """READ-ONLY snapshot of the user's SolidWorks session, for UI guidance.
 
     Returns ``{running, instances, attachable, active_doc, active_assembly,
-    dirty}``.  Never saves, closes or modifies anything.
+    dirty, pin_error}``.  Never saves, closes or modifies anything.
+
+    ``pin_error`` is None, or the message of the :class:`SolidWorksPinError`
+    that ``dedicated_pid()`` raises for an unusable ``$SOLIDWORKS_PID`` -- the
+    same line an extraction refuses with.  It is decided before anything else,
+    whether or not a SolidWorks runs, and nothing is attached to then.
 
     Empirics on this machine: the user's interactive SolidWorks registers in
     the COM Running Object Table only for processes in the SAME login session
@@ -324,8 +329,22 @@ def sw_session_status() -> dict:
     so a dirty active document means the user should save first (themselves;
     this tool never saves)."""
     st = {"running": False, "instances": 0, "attachable": False,
-          "active_doc": None, "active_assembly": None, "dirty": None}
+          "active_doc": None, "active_assembly": None, "dirty": None,
+          "pin_error": None}
     import subprocess
+
+    from sw2robot.exporter.swcom import (
+        SolidWorks,
+        SolidWorksPinError,
+        dedicated_pid,
+        safe_prop,
+    )
+    try:
+        dedicated_pid()
+    except SolidWorksPinError as e:
+        # a status poll answers rather than fails: the page shows this line
+        # in its SolidWorks status, and an extraction refuses with it
+        st["pin_error"] = str(e)
     try:
         out = subprocess.run(
             ["tasklist", "/FI", "IMAGENAME eq SLDWORKS.exe", "/FO", "CSV",
@@ -334,10 +353,9 @@ def sw_session_status() -> dict:
         st["running"] = st["instances"] > 0
     except (OSError, subprocess.SubprocessError):
         pass        # no tasklist (not Windows) or it hung: "not running"
-    if not st["running"]:
+    if not st["running"] or st["pin_error"]:
         return st
     try:
-        from sw2robot.exporter.swcom import SolidWorks, safe_prop
         sw = SolidWorks(attach=True)
     except Exception:
         return st          # running but not attachable from this process
