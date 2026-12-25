@@ -173,7 +173,7 @@ viewwrapEl.addEventListener('click', e => {
   if (fsmodal.style.display !== 'none') { closeFsBrowser(); return; }  // click-away
   // empty viewer surface -> open (the 3D click lands on the <canvas> inside the
   // viewer, not the element itself, so match anything that isn't a UI control)
-  if (!viewer.robot && !e.target.closest('button, input, select, a')) {
+  if (!viewer.robot && !e.target.closest('button, input, select, a, #navgizmo')) {
     openFsBrowser();
   }
 });

@@ -380,7 +380,7 @@ function renderLegend(entries, flagged, stats, missing) {
     }));
   el.querySelectorAll('.heatrow').forEach(r =>
     r.addEventListener('click', () => selectLink(r.dataset.link)));
-  (document.getElementById('viewer').parentElement || document.body).appendChild(el);
+  document.getElementById('navcorner').appendChild(el);
 }
 
 document.getElementById('massheat')?.addEventListener('click', () => {

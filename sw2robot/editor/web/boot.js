@@ -175,7 +175,7 @@
   document.getElementById('title').textContent = t('ui.title');
   statusEl.textContent = t('status.starting');
   document.getElementById('langbar').value = window.__lang;
-  // the view-button row wraps to more rows on a narrow viewer or with long
+  // the view toolbar wraps to more rows on a narrow viewer or with long
   // labels (a language switch re-labels it); the overlays below it are placed
   // from --views-bottom (see style.css #views)
   const views = document.getElementById('views');

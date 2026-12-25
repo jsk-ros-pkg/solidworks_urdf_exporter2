@@ -909,7 +909,18 @@
                      ja: 'まだパッケージが開かれていません — ビューアか 🗄 をクリックして開く（最近のファイル / フルパス貼り付け）' },
     // ---- static HTML (data-i18n / data-i18n-title) ----
     'ui.title': { en: 'sw2robot viewer', ja: 'sw2robot ビューア' },
+    'vm.title': { en: 'View orientation', ja: '表示方向' },
     't.iso': { en: 'isometric', ja: '等角投影' },
+    'vm.iso': { en: 'Isometric', ja: '等角投影' },
+    'vm.front': { en: 'Front', ja: '正面' },
+    'vm.back': { en: 'Back', ja: '背面' },
+    'vm.left': { en: 'Left', ja: '左側面' },
+    'vm.right': { en: 'Right', ja: '右側面' },
+    'vm.top': { en: 'Top', ja: '上面' },
+    'vm.bottom': { en: 'Bottom', ja: '下面' },
+    'vm.normal': { en: 'Normal to selected face', ja: '選択した面に垂直' },
+    't.gizmo': { en: 'Click an axis to set the view or drag to orbit',
+      ja: '軸をクリックして表示方向を変更、ドラッグで視点を回転' },
     't.axes': { en: 'joint axes', ja: '関節軸' },
     't.dirs': { en: 'show + direction (arrow + rotation arc) on every joint; '
                   + 'otherwise it appears only on hover / selection',

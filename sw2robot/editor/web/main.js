@@ -24,6 +24,7 @@ import './joint-type.js';
 import './export-names.js';
 import './coacd-preview.js';
 import './camera-reroot.js';
+import './view-nav.js';
 import './face-pick.js';
 import './endcoords-gizmo.js';
 import './collision-edit.js';
