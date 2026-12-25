@@ -214,8 +214,10 @@ function ecBuildPanel() {
     `<div class="ec-act">` +
       `<button class="ec-place">${t('ec.place')}</button>` +
       `<button class="ec-cancel">${t('ec.cancel')}</button></div>`;
-  // inside the viewer pane (left), not the far-right sidebar
-  document.getElementById('viewwrap').appendChild(ecPanel);
+  // in the viewer's top-left column (index.html #ovcol), which stacks it with
+  // the selection bar and link information instead of over them; first after
+  // the mimic bar, so the tool being used is the box nearest the view buttons
+  document.getElementById('mimicbar').after(ecPanel);
   ecPanel.querySelectorAll('.ec-mode').forEach(b =>
     b.addEventListener('click', () => ecSetMode(b.dataset.m)));
   ecPanel.querySelectorAll('.ec-space').forEach(b =>
