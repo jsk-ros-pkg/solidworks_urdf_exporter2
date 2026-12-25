@@ -39,7 +39,12 @@ from dataclasses import dataclass, field
 
 import yaml
 
-from sw2robot.exporter.jointcfg import SENSE_RANGES, ConfigError, loads
+from sw2robot.exporter.jointcfg import (
+    SENSE_RANGES,
+    ConfigError,
+    compose,
+    loads,
+)
 from sw2robot.exporter.jointref import pair_key
 
 #: The key of the row list in a joint config.
@@ -396,8 +401,9 @@ class JointsDoc:
         return self._data
 
     def _set_text(self, text):
+        """Read the whole ``text`` and make it the current state."""
         try:
-            root = yaml.compose(text, Loader=yaml.SafeLoader)
+            root = compose(text)
         except yaml.YAMLError as e:
             raise JointsDocError(f"invalid joints.yaml: {e}") from e
         if root is not None:
@@ -408,12 +414,17 @@ class JointsDoc:
                 raise JointsDocError(
                     "joints.yaml written as one flow mapping cannot be "
                     "edited; write it in block style")
-        data = loads(text)          # refuses a duplicate key
+        # The data is read from the text again, not built from ``root``:
+        # PyYAML's ``flatten_mapping`` rewrites a mapping node in place when
+        # it holds a merge key (``<<: *name``), so the merged pairs, whose
+        # marks lie in the anchor's text, would join the row's node and the
+        # next edit of that row would be written into the anchor.
+        data = loads(text)    # refuses a duplicate key
         self._text = text
         self._root = root
         self._data = data
-        self._nl = "\r\n" if "\r\n" in text else "\n"
-        off = _seq_offset(root)
+        self._nl = "\r\n" if "\r\n" in self._text else "\n"
+        off = _seq_offset(self._root)
         self._seq_off = _DEFAULT_SEQ_OFFSET if off is None else off
 
     def _splice(self, edits):

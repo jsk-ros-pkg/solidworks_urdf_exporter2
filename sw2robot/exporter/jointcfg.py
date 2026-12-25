@@ -125,6 +125,7 @@ from __future__ import annotations
 
 import collections
 import copy
+import re
 import threading
 
 import yaml
@@ -579,12 +580,12 @@ def check_keys(cfg):
 _MERGE_TAG = "tag:yaml.org,2002:merge"
 
 
-class StrictLoader(yaml.SafeLoader):
-    """``yaml.SafeLoader`` that refuses a mapping repeating a key.
+class _RefuseDuplicates:
+    """Constructor mixin refusing a mapping that repeats a key.
 
     PyYAML keeps the last of two equal keys without a word, so a row holding
-    ``lower:`` twice loads as if the first were never there.  This loader
-    raises :class:`ConfigError` naming the key and both lines instead.
+    ``lower:`` twice loads as if the first were never there.  This raises
+    :class:`ConfigError` naming the key and both lines instead.
     """
 
     def _duplicate_key(self, key, first_line, second_line):
@@ -610,8 +611,8 @@ class StrictLoader(yaml.SafeLoader):
         return super().construct_mapping(node, deep=deep)
 
 
-class _CollectingLoader(StrictLoader):
-    """:class:`StrictLoader` that records every duplicate key, raising none."""
+class _Collecting:
+    """Mixin recording every duplicate key, raising none."""
 
     def __init__(self, stream):
         super().__init__(stream)
@@ -619,6 +620,106 @@ class _CollectingLoader(StrictLoader):
 
     def _duplicate_key(self, key, first_line, second_line):
         self.duplicates.append((key, first_line, second_line))
+
+
+class StrictLoader(_RefuseDuplicates, yaml.SafeLoader):
+    """``yaml.SafeLoader`` that refuses a mapping repeating a key
+    (:class:`ConfigError` naming the key and both lines)."""
+
+
+class _CollectingLoader(_Collecting, StrictLoader):
+    """:class:`StrictLoader` that records every duplicate key, raising none."""
+
+
+# libyaml's loader, where PyYAML was built with it: the same nodes, marks
+# and data as the Python one, about ten times faster (tests/test_yaml_loaders)
+if hasattr(yaml, "CSafeLoader"):
+    class _CStrictLoader(_RefuseDuplicates, yaml.CSafeLoader):
+        """:class:`StrictLoader` on libyaml."""
+
+    class _CCollectingLoader(_Collecting, _CStrictLoader):
+        """:class:`_CollectingLoader` on libyaml."""
+else:                                                   # pragma: no cover
+    _CStrictLoader = _CCollectingLoader = None
+
+
+_READ_DIFFERENTLY = re.compile("[\t\ufeff\ud800-\udfff]")
+
+
+def _libyaml_reads_alike(text):
+    """Whether libyaml reads ``text`` as the Python loader does.
+
+    It takes a tab after ``key:`` that the Python loader refuses, it
+    counts its marks after a byte order mark one character early, wherever
+    the mark is, and it cannot be given half of a surrogate pair (a
+    ``UnicodeEncodeError``, no ``yaml.YAMLError``); such a text is left to
+    the Python loader.
+    """
+    return _READ_DIFFERENTLY.search(text) is None
+
+
+def read_yaml(text, step, collecting=False):
+    """Run ``step(loader)`` on a loader reading joints.yaml ``text``.
+
+    Every reader of a joints.yaml goes through here, so they all read it
+    the same way: with libyaml where PyYAML has it and it reads ``text``
+    as the Python loader does, else with the Python loader.  When libyaml
+    finds a syntax error the Python loader reads the text again, so the
+    error the user sees has the Python loader's wording and snippet (and
+    a text only libyaml refuses is still read).
+
+    Parameters
+    ----------
+    text : str
+        The text (a whole joints.yaml, or a part of one).
+    step : callable
+        ``step(loader) -> object``, e.g. ``lambda l: l.get_single_node()``.
+    collecting : bool
+        Record duplicate keys in ``loader.duplicates`` instead of raising.
+
+    Returns
+    -------
+    tuple
+        ``(step's result, the loader)``; the loader is disposed.
+
+    Raises
+    ------
+    ConfigError
+        A mapping repeats a key (not ``collecting``).
+    yaml.YAMLError
+        The text is not valid YAML.
+    """
+    fast = _CCollectingLoader if collecting else _CStrictLoader
+    if fast is not None and _libyaml_reads_alike(text):
+        loader = fast(text)
+        try:
+            return step(loader), loader
+        except yaml.YAMLError:
+            # not an answer: the Python loader below reads the text again
+            # and raises its own error, worded as users know it
+            pass
+        finally:
+            loader.dispose()
+    loader = (_CollectingLoader if collecting else StrictLoader)(text)
+    try:
+        return step(loader), loader
+    finally:
+        loader.dispose()
+
+
+def compose(text):
+    """The node tree of joints.yaml ``text`` (:func:`yaml.compose`), read
+    by :func:`read_yaml`; None for an empty document.
+
+    A plain scalar's ``style`` is ``None`` from the Python loader and
+    ``""`` from libyaml; both are false.
+
+    Raises
+    ------
+    yaml.YAMLError
+        The text is not valid YAML.
+    """
+    return read_yaml(text, lambda loader: loader.get_single_node())[0]
 
 
 def loads(text):
@@ -654,7 +755,8 @@ def loads(text):
         if parsed is not None:
             _PARSED.move_to_end(text)
     if parsed is None:
-        parsed = yaml.load(text, Loader=StrictLoader) or {}
+        parsed = read_yaml(
+            text, lambda loader: loader.get_single_data())[0] or {}
         with _PARSED_LOCK:
             _PARSED[text] = parsed
             while len(_PARSED) > _PARSED_MAX:
@@ -934,13 +1036,12 @@ def text_problems(text, known_joints=None):
         so the same problem compares equal in two versions of a file whose
         lines moved; ``message`` is what to show.
     """
-    loader = _CollectingLoader(text)
     try:
-        cfg = loader.get_single_data() or {}
+        cfg, loader = read_yaml(text, lambda ld: ld.get_single_data(),
+                                collecting=True)
     except yaml.YAMLError as e:
         return [("yaml syntax error", f"not valid YAML: {e}")]
-    finally:
-        loader.dispose()
+    cfg = cfg or {}
     out = [(f"duplicate key {key!r}",
             f"duplicate key {key!r} at lines {first} and {second}")
            for key, first, second in loader.duplicates]
