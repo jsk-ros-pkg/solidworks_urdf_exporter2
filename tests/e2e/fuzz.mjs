@@ -513,6 +513,35 @@ function pageInstrument(DENY_SEL, TRANSIENT_SEL) {
     if (el.type === 'checkbox') { return el.checked; }
     return el.value;
   };
+  // Where a name shows after a reload.  The robot the page loaded holds it as
+  // a link or a joint ('link' / 'joint' / null); the tree draws a row for a
+  // link only when no folded group hides that row (groups start folded on a
+  // large robot).  A joint's name shows only in its link's panel.
+  fz.nameInModel = n => {
+    const r = document.getElementById('viewer')?.robot;
+    const has = o => Object.prototype.hasOwnProperty.call(o ?? {}, n);
+    return !r ? null : has(r.links) ? 'link' : has(r.joints) ? 'joint' : null;
+  };
+  // a renamed link's row is found by its new identity too: inside a group
+  // the row shows a shorter name
+  fz.nameInTree = n => [...document.querySelectorAll('.jname,.jp-name,.renamable')]
+    .some(el => el.textContent.trim() === n)
+    || !!document.querySelector(`#joints .joint[data-link="${CSS.escape(n)}"]`);
+  // the folded groups of the tree a user can open (a caret to click)
+  fz.foldedGroups = () => [...document.querySelectorAll('#joints .cadgroup[data-open="0"] .caret')]
+    .filter(c => c.style.cursor === 'pointer' && c.getClientRects().length)
+    .map(c => c.closest('.cadgroup').dataset.groupKey);
+  // mark a group's caret for the node side to click
+  fz.markCaret = key => {
+    document.querySelectorAll('[data-fz-target]')
+      .forEach(e => e.removeAttribute('data-fz-target'));
+    const g = [...document.querySelectorAll('#joints .cadgroup')]
+      .find(e => e.dataset.groupKey === key);
+    const c = g?.querySelector('.caret');
+    if (!c) { return false; }
+    c.setAttribute('data-fz-target', '1');
+    return true;
+  };
   fz.logCount = () => document.querySelectorAll('#log div').length;
   fz.logSince = n => [...document.querySelectorAll('#log div')].slice(n)
     .map(d => ({ cls: d.lastChild?.className ?? '', text: d.textContent }));
@@ -795,6 +824,34 @@ export function makeSession({ browser, editor, workDir }) {
       await S.page.mouse.click(x, y, opts);
     } finally {
       await h.dispose().catch(() => {});
+    }
+  };
+
+  // Run fn with every group of the tree open, opened as a user does (a click
+  // on its caret), then fold back the groups this opened, the inner ones
+  // first, so the tree is left as it was.  A row in a folded group is not
+  // drawn: a check that looks for a row must not read that as a lost edit.
+  S.withGroupsOpen = async fn => {
+    const opened = [];
+    try {
+      for (;;) {
+        const next = (await S.eval(() => window.__fz.foldedGroups()))
+          .find(k => !opened.includes(k));
+        if (next === undefined) { break; }
+        opened.push(next);
+        if (!await S.eval(k => window.__fz.markCaret(k), next)) { continue; }
+        await S.click('[data-fz-target]');
+        await S.settle();
+      }
+      return await fn();
+    } finally {
+      for (const k of opened.reverse()) {
+        const open = await S.eval(key => [...document.querySelectorAll('#joints .cadgroup')]
+          .find(e => e.dataset.groupKey === key)?.dataset.open === '1', k);
+        if (!open || !await S.eval(key => window.__fz.markCaret(key), k)) { continue; }
+        await S.click('[data-fz-target]');
+        await S.settle();
+      }
     }
   };
 
@@ -1146,6 +1203,23 @@ function urdfDiff(viewer, built) {
 // `plan` is either { seed, steps } (generate) or { actions } (replay);
 // `strict` turns the known-bug list off (a replay must fail on its bug).
 // Resolves { ok, finding, log, actions } -- actions holds what was executed.
+// The persist check of a rename after a reload.  `seen.model`: what the
+// robot the page loaded has of that name ('link', 'joint' or null);
+// `seen.tree`: a row of the tree shows it with every group open.  Returns the
+// finding, or null.
+export function renameFinding(name, seen) {
+  if (!seen.model) {
+    return { key: 'rename',
+             detail: `renamed to ${name} but after a reload the robot has no link or joint of that name` };
+  }
+  if (seen.model === 'link' && !seen.tree) {
+    return { key: 'rename-not-in-tree',
+             detail: `renamed link ${name}: after a reload the robot has it but no row`
+               + ' of the tree shows it, with every group open' };
+  }
+  return null;
+}
+
 export async function runSequence({ browser, example, workRoot, oracle, outDir, plan, quiet }) {
   const say = (...m) => { if (!quiet) { console.log(...m); } };
   const editor = await startEditor(example, workRoot, oracle);
@@ -1450,18 +1524,14 @@ export async function runSequence({ browser, example, workRoot, oracle, outDir, 
           stats.persist += expect.length;
           await S.load();
           logLines.push('      reload: check the edit persisted');
-          for (const e of expect) {
+          // a row in a folded group is not drawn: look for rows and controls
+          // with every group open (folded back afterwards)
+          await S.withGroupsOpen(async () => { for (const e of expect) {
             if (e.rename) {
-              // a renamed link's row is found by its new identity: inside a
-              // group the row shows a shorter name
-              const seen = await S.eval(n => [...document.querySelectorAll('.jname,.jp-name,.renamable')]
-                .some(el => el.textContent.trim() === n)
-                || !!document.querySelector(`#joints .joint[data-link="${CSS.escape(n)}"]`)
-                || Object.keys(document.getElementById('viewer').robot?.joints ?? {}).includes(n), e.rename);
-              if (!seen) {
-                fail('persist', `rename:${e.loc.sig}`,
-                  `renamed to ${e.rename} but after a reload the UI does not show that name`);
-              }
+              const seen = await S.eval(n => ({ model: window.__fz.nameInModel(n),
+                                                tree: window.__fz.nameInTree(n) }), e.rename);
+              const f = renameFinding(e.rename, seen);
+              if (f) { fail('persist', `${f.key}:${e.loc.sig}`, f.detail); }
               continue;
             }
             if (e.opener) {
@@ -1493,7 +1563,7 @@ export async function runSequence({ browser, example, workRoot, oracle, outDir, 
                 `${ctxLabel(e.loc.ctx)} ${e.loc.sig} showed ${JSON.stringify(e.value)}`
                 + ` after the edit, ${JSON.stringify(shown)} after a reload`);
             }
-          }
+          } });
         }
       }
       // the overlay this click opened, so a later check can reopen it
@@ -1701,6 +1771,58 @@ export async function checkRowIdentity(browser) {
   }
 }
 
+// the rename check after a reload: a link in a folded group has no row, yet
+// the robot has it; a name the robot lacks is still a lost rename.  A small
+// page made up here: a tree with group "arm" folded over the row of "plate"
+export async function checkRenameAfterReload(browser, workDir) {
+  assert.equal(renameFinding('plate', { model: 'link', tree: true }), null);
+  assert.equal(renameFinding('plate', { model: 'link', tree: false }).key, 'rename-not-in-tree');
+  assert.equal(renameFinding('plate_joint', { model: 'joint', tree: false }), null);
+  assert.equal(renameFinding('plate', { model: null, tree: true }).key, 'rename');
+  assert.equal(renameFinding('plate', { model: null, tree: false }).key, 'rename');
+  const S = makeSession({ browser, editor: { url: 'about:blank' }, workDir });
+  const page = await browser.newPage();
+  S.page = page;
+  // the tab is the session's own (else its new-tab guard closes it)
+  S.ownTabs = new Set(browser.targets().filter(t => t.type() === 'page'));
+  try {
+    await page.evaluateOnNewDocument(pageInstrument, DENY, TRANSIENT);
+    await page.goto('about:blank');
+    await page.setContent('<div id="joints"></div><div id="viewer"></div>');
+    await page.evaluate(() => {
+      document.getElementById('viewer').robot = {
+        links: { base: {}, arm: {}, plate: {} }, joints: { arm_joint: {}, plate_joint: {} } };
+      let open = false;
+      const draw = () => {
+        const el = document.getElementById('joints');
+        el.innerHTML = '<div class="joint root" data-link="base"><div class="row1">'
+          + '<span class="jname">base</span></div></div>'
+          + `<div class="cadgroup" data-group-key="arm" data-open="${open ? 1 : 0}">`
+          + '<div class="row1"><span class="caret" style="cursor:pointer">></span>'
+          + '<span class="gname">arm</span></div></div>'
+          + (open ? '<div class="joint" data-link="plate"><div class="row1">'
+                    + '<span class="jname">plate</span></div></div>' : '');
+        el.querySelector('.caret').addEventListener('click', () => { open = !open; draw(); });
+      };
+      draw();
+    });
+    const seen = () => S.eval(n => ({ model: window.__fz.nameInModel(n),
+                                      tree: window.__fz.nameInTree(n) }), 'plate');
+    assert.deepEqual(await seen(), { model: 'link', tree: false });
+    const inside = await S.withGroupsOpen(seen);
+    assert.deepEqual(inside, { model: 'link', tree: true });
+    assert.equal(renameFinding('plate', inside), null);
+    // folded back as it was
+    assert.deepEqual(await S.eval(() => window.__fz.foldedGroups()), ['arm']);
+    // a rename the server dropped: the robot has no such name
+    const lost = await S.withGroupsOpen(() => S.eval(n => ({
+      model: window.__fz.nameInModel(n), tree: window.__fz.nameInTree(n) }), 'fz_plate'));
+    assert.equal(renameFinding('fz_plate', lost).key, 'rename');
+  } finally {
+    await page.close().catch(() => {});
+  }
+}
+
 async function main() {
   const o = parseArgs(process.argv.slice(2));
   if (o.replay) { process.exit(await replayFile(path.resolve(o.replay))); }
@@ -1732,6 +1854,8 @@ async function main() {
     if (o.smoke) {
       await checkRowIdentity(browser);
       console.log('row identity: rows with the same text are told apart');
+      await checkRenameAfterReload(browser, workRoot);
+      console.log('rename check: a row in a folded group is looked for with the groups open');
     }
     for (const job of jobs) {
       if (Date.now() - t0 > o.timeBudget) { console.log('time budget spent'); break; }
