@@ -391,10 +391,6 @@ def _load_urdf_root(pkg_dir, urdf_rel, comments=False):
         raise PackageFileError(path, e) from e
 
 
-# --- joint/link rename overlay (joints.yaml link_names / joint_names) --------
-_VALID_NAME = re.compile(r"^[A-Za-z_][0-9A-Za-z_]*$")
-
-
 def _refuse_shapeless_with_collision(pkg_dir, urdf_rel, txt, keys, which):
     """Refuse to make the links ``keys`` ``which`` (``frame_only`` or
     ``mass_only``) when a ``collision:`` entry names one: such a link has

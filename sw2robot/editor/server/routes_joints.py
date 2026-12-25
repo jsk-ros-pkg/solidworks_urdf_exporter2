@@ -62,6 +62,7 @@ from .joint_values import (
     _mimic_in_joint,
     _physics_in_joint,
 )
+from .link_edits import mass_only_lists
 from .package import (
     _joint_reviewed_ids,
     _refuse_shapeless_with_collision,
@@ -378,12 +379,10 @@ def _set_types(ctx, body):
     if mass_add:
         _refuse_shapeless_with_collision(
             ctx.pkg_dir, ctx.urdf_rel, ctx.txt, mass_add, "mass_only")
-    if mass_add or mass_remove:
-        doc.update_list("mass_only", add=sorted(mass_add),
-                        remove=sorted(mass_remove))
-    if mass_add:
-        # as /api/set_mass_only: mass-only leaves frame-only
-        doc.update_list("frame_only", remove=sorted(mass_add))
+    for name, (add, remove) in mass_only_lists(mass_add,
+                                               mass_remove).items():
+        if add or remove:
+            doc.update_list(name, add=add, remove=remove)
 
     def answer(applied, missed):
         print(f"[sw2robot.web] set_types: {len(applied)} applied, "

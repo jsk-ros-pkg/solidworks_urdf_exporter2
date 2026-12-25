@@ -23,6 +23,12 @@ from .joint_edits import (
     decide_types,
 )
 from .joint_values import _PHYS_KEYS
+from .link_edits import (
+    decide_color,
+    decide_inertial,
+    decide_rename,
+    decide_reset_names,
+)
 from .package import (
     PackageFileError,
     _cad_mode,
@@ -580,9 +586,23 @@ def _um_set_axis(state, joints):
     return {"applied": applied, "missed": missed}
 
 
-def _um_set_color(state, link, color):
+def _um_links(state):
+    """The names of the links the editor serves (a plain URDF renames no
+    link)."""
+    return {ln["name"] for ln in state.links}
+
+
+def _um_joint_names(state):
+    """``{served joint name: original name}``: the overlay is keyed by
+    original names, the editor serves the effective ones."""
+    return {state.effective_name(j["name"]): j["name"] for j in state.joints}
+
+
+def _um_set_color(state, body):
     from .. import core
-    core.set_color(state, link, color)      # raises ValueError on a bad hex
+    d = decide_color(body, _um_links(state))
+    link = d.key
+    core.set_color(state, link, d.values["color"])
 
     def reply(kept):
         # what the overlay _um_reply keeps holds: none for a colour the
@@ -594,11 +614,9 @@ def _um_set_color(state, link, color):
 
 def _um_set_inertial(state, body):
     from .. import core
-    link = body.get("link")
-    if not link:
-        raise ValueError("link required")
-    core.set_inertial(state, link, mass=body.get("mass"),
-                      com=body.get("com"), inertia=body.get("inertia"))
+    d = decide_inertial(body, _um_links(state))
+    link = d.key
+    core.set_inertial(state, link, **d.values)
 
     def reply(kept):
         # what the overlay _um_reply keeps holds: none for the values the
@@ -612,27 +630,20 @@ def _um_set_inertial(state, body):
 
 
 def _um_reset_names(state):
-    n = 0
-    for e in state.edits.values():
-        if e.rename:
-            e.rename = None
-            n += 1
-    return {"ok": True, "reset": n}
+    d = decide_reset_names({"joint": {
+        o: e.rename for o, e in state.edits.items() if e.rename}})
+    for orig in d.values["gone_keys"]["joint"]:
+        state.edits[orig].rename = None
+    return {"ok": True, "reset": d.values["count"]}
 
 
-def _um_rename(state, kind, old, new):
+def _um_rename(state, body):
     from .. import core
-    if kind == "link":
-        raise ValueError("link rename is not yet supported in URDF-input mode")
-    # joints are keyed by ORIGINAL name; the UI sends the CURRENT (effective)
-    # name, so map back through the rename overlay
-    orig = next((j["name"] for j in state.joints
-                 if state.effective_name(j["name"]) == old), None)
-    if orig is None:
-        raise ValueError(f"no such joint: {old}")
-    if not new:                              # empty -> reset to the original name
-        if orig in state.edits:
-            state.edits[orig].rename = None
-    else:
-        core.rename_joint(state, orig, new)
-    return {"kind": kind, "old": old, "new": new}
+    d = decide_rename(body, _um_joint_names(state), "overlay")
+    v = d.values
+    if v["reset"]:
+        if d.key in state.edits:
+            state.edits[d.key].rename = None
+    elif not v["unchanged"]:
+        core.rename_joint(state, d.key, v["new"])
+    return {"kind": v["kind"], "old": v["old"], "new": v["new"]}

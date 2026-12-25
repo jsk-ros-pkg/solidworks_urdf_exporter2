@@ -5,6 +5,7 @@ import math
 import os
 import urllib.parse
 
+from sw2robot.editor.core import name_is_valid
 from sw2robot.exporter.model import (
     safe_name,
     unique_name,
@@ -49,6 +50,12 @@ from .joint_rows import (
     _rot_z_to,
     _zdir_to_rpy,
 )
+from .link_edits import (
+    decide_rename,
+    decide_reset_names,
+    invalid_name_message,
+    rename_request,
+)
 from .mirror import (
     _ROOT_POSE_PLANE_ATOL,
     _keep_mirror_planes,
@@ -57,7 +64,6 @@ from .mirror import (
     _reroot_rows,
 )
 from .package import (
-    _VALID_NAME,
     _cad_mode,
     _load_graph,
     _urdf_names,
@@ -626,36 +632,26 @@ def _set_root_pose(ctx, body):
                 [want_root_frame("root", moved)], reply)
 
 
-def _rename_args(body):
-    """``(kind, old, new)`` of a rename request; an empty ``new`` resets
-    the name to its default."""
-    return (body.get("kind"), (body.get("old") or "").strip(),
-            (body.get("new") or "").strip())
-
-
 def _rename_before(ctx, body):
-    kind, old, new = _rename_args(body)
-    if kind not in ("link", "joint") or not old:
-        raise refuse("kind ('link'|'joint') and old required")
-    if new != "" and not _VALID_NAME.match(new):
-        raise refuse(f"invalid name '{new}' -- letters / digits / "
-                     f"underscore, not starting with a digit")
+    try:
+        rename_request(body)
+    except ValueError as e:
+        raise refuse(str(e)) from e
 
 
 def _rename(ctx, body):
     """Rename a link or joint to a user-chosen name, stored as a
     component->display overlay in joints.yaml (link_names / joint_names;
     the root uses root_link_name), applied at build."""
-    kind, old, new = _rename_args(body)
-    # an empty `new` means "reset this name to its default"
-    reset = (new == "")
+    kind = body.get("kind")
     tag = "link" if kind == "link" else "joint"
     cur = _urdf_names(ctx.pkg_dir, ctx.urdf_rel, tag)
-    if old not in cur:
-        raise refuse(f"no {kind} '{old}'")
-    if not reset and new in cur and new != old:
-        raise refuse(f"'{new}' already names another {kind}")
-    if old == new:
+    try:
+        d = decide_rename(body, {n: n for n in cur}, "cad")
+    except ValueError as e:
+        raise refuse(str(e)) from e
+    old, new, reset = d.values["old"], d.values["new"], d.values["reset"]
+    if d.values["unchanged"]:
         raise Answer({"ok": True, "kind": kind, "old": old, "new": new})
     txt = ctx.txt
     doc = ctx.doc
@@ -796,9 +792,8 @@ def _add_port(ctx, body):
     pname = (body.get("name") or "").strip()
     jname = (body.get("joint_name") or "").strip()
     for label, nm in (("name", pname), ("joint_name", jname)):
-        if nm and not _VALID_NAME.match(nm):
-            raise refuse(f"invalid {label} '{nm}' -- letters / digits / "
-                         f"underscore, not starting with a digit")
+        if nm and not name_is_valid(nm):
+            raise refuse(invalid_name_message(nm, label))
     from sw2robot.exporter.jointsdoc import Flow, format_number
 
     def fmt(v):
@@ -867,18 +862,19 @@ def _reset_names(ctx, body):
     # config (the base_link input port), so a renamed root is reset
     # individually, not wiped here
     doc = ctx.doc
-    if not (doc.has(("link_names",)) or doc.has(("joint_names",))):
-        raise Answer({"ok": True, "reset": 0})
     shown = _read_cfg(txt)
+    d = decide_reset_names({
+        tag: (shown.get(f"{tag}_names") or {})
+        if doc.has((f"{tag}_names",)) else None
+        for tag in ("link", "joint")})
+    if d.missed:
+        raise Answer({"ok": True, "reset": 0})
     _repoint_mimic_masters(doc, package_names(txt).stale_joint_displays())
     doc.remove_section("link_names")
     doc.remove_section("joint_names")
     # no name link_names: / joint_names: gave is left (a default name
     # that happens to be one of them aside)
-    gone = {tag: {str(v) for v in (shown.get(f"{tag}_names") or {})
-                  .values()} - {str(k) for k in (
-                      shown.get(f"{tag}_names") or {})}
-            for tag in ("link", "joint")}
+    gone = d.values["gone"]
 
     def reply(_res):
         _invalidate_preview_parts()
@@ -904,7 +900,7 @@ ROBOT_EDITS = {
     "set_root_pose": Edit(cad=_set_root_pose, urdf=SAME_AS_CAD),
     "rename": Edit(
         cad=_rename, before=_rename_before,
-        urdf=(_um_rename, _rename_args),
+        urdf=(_um_rename, lambda b: (b,)),
         missing="joints.yaml not found -- re-extract once"),
     "add_port": Edit(
         cad=_add_port, urdf=SAME_AS_CAD,
