@@ -636,7 +636,8 @@ function renderJointRows(robot) {
     const has = g => groupLinks(g).some(visible);
     if (countEl) {
       countEl.textContent = q
-        ? t('jfilter.count', { n: shown.size, total: Object.keys(robot.joints).length })
+        ? t('jfilter.count', { n: [...shown].filter(link => jointOf.has(link)).length,
+                               total: jointOf.size })
         : '';
     }
     const header = (key, label, title, depth, open, links) => {
