@@ -58,6 +58,7 @@ import sys
 
 from sw2robot._text_io import open_lf
 
+from .sw_user_prefs import SEARCH_REFERENCED_DOCUMENTS, SearchPrefs
 from .swcom import (
     PACK_MARKER,
     SW_DOC_ASSEMBLY,
@@ -71,10 +72,6 @@ from .swcom import (
 #: ``swMoveCopyOptions_e``: 0 is no options.  The target folder is new and
 #: checked empty, so nothing there needs overwriting.
 COPY_PLAIN = 0
-
-#: ``swSearchFolderTypes_e.swDocumentType``: the "Referenced Documents"
-#: folders of Tools > Options > File Locations.
-SEARCH_REFERENCED_DOCUMENTS = 0
 
 #: Google Drive for desktop's top folders, English and Japanese.
 DRIVE_FOLDER_NAMES = (
@@ -789,9 +786,10 @@ def open_check(app, document, folder, missing=()):
         from ``folder``), ``toolbox`` (the Toolbox files used) and
         ``unresolved`` (a list of ``{"name", "path", "suppression"}``).
     """
-    saved = _search_folders(app)
+    prefs = SearchPrefs(app, SEARCH_REFERENCED_DOCUMENTS)
+    saved = prefs.capture()[0]
     before = {_norm(d) for d in _open_documents(app) if d}
-    app.SetSearchFolders(SEARCH_REFERENCED_DOCUMENTS, "")
+    prefs.set("")
     try:
         doc = _open_editable(app, document)
         try:
@@ -865,7 +863,7 @@ def open_check(app, document, folder, missing=()):
             safe_call(app, "CloseDoc", safe_prop(doc, "GetTitle"))
             _close_left_open(app, folder, before)
     finally:
-        app.SetSearchFolders(SEARCH_REFERENCED_DOCUMENTS, saved or "")
+        prefs.restore()
         if (_search_folders(app) or "") != (saved or ""):
             raise PackError("could not restore the referenced-document "
                             f"search folders; they were: {saved!r}")

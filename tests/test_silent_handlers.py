@@ -55,7 +55,6 @@ ALLOWED = {
     ("exporter/swcom.py", "SolidWorks._begin_api_batch"): (1, "not settable on this SolidWorks: the batch only goes slower"),
     ("exporter/swcom.py", "SolidWorks._connect_pid"): (1, "a typed dispatch that falls back to the dynamic one"),
     ("exporter/swcom.py", "SolidWorks._end_api_batch"): (1, "cleanup after the work is done: a document or session left open harms nothing"),
-    ("exporter/swcom.py", "SolidWorks._register_search_folders"): (1, "an optional search preference; a reference it fails to find shows up as a missing part; not yet checked on a real SolidWorks"),
     ("exporter/swcom.py", "SolidWorks.open_copy"): (1, "a bulk resolve that is often a no-op (raise_if_dead; the per-component resolve after it reports)"),
     ("exporter/swcom.py", "SolidWorks.shutdown"): (2, "cleanup after the work is done: a document or session left open harms nothing"),
     ("exporter/swcom.py", "_load_modules"): (1, "a type library version that is not installed: the next one is tried"),
