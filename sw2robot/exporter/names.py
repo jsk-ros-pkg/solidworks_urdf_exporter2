@@ -33,6 +33,8 @@ import os
 from dataclasses import dataclass, field
 from functools import cached_property
 
+from .namecfg import name_map, name_map_dict, rename_inverse, root_link_name
+
 
 def _load_cfg(yml_txt):
     """The joint config of ``yml_txt``, or None when it does not load.
@@ -51,27 +53,6 @@ def _load_cfg(yml_txt):
     except Exception:
         return None
     return cfg if isinstance(cfg, dict) else {}
-
-
-def rename_inverse(cfg, mapkey):
-    """``{display name: key}`` of a rename map of the config.
-
-    Parameters
-    ----------
-    cfg : dict or None
-        The joint config.
-    mapkey : str
-        ``link_names`` or ``joint_names``.
-
-    Returns
-    -------
-    dict
-        Empty when the map is absent.
-    """
-    m = (cfg or {}).get(mapkey) or {}
-    if not isinstance(m, dict):
-        return {}
-    return {disp: key for key, disp in m.items() if disp}
 
 
 def built_urdf_path(pkg_dir):
@@ -174,7 +155,9 @@ def _link_inverse(cfg, pkg_dir, urdf_path, joint_entries):
     if cfg is None:
         return inv
     base = cfg.get("base")
-    root_name = cfg.get("root_link_name", "base_link")
+    root_name = root_link_name(cfg)
+    if root_name is None:
+        root_name = "base_link"
     if base and root_name:
         inv[root_name] = base
     if not pkg_dir:
@@ -198,7 +181,7 @@ def _link_inverse(cfg, pkg_dir, urdf_path, joint_entries):
     current = {name: c.link_name for c in graph.components
                for name in (c.name, c.link_name)}
     current.update(aliases)
-    explicit = cfg.get("link_names") or {}
+    explicit = name_map(cfg, "link_names")
     inv = {display: current.get(key, key) for display, key in inv.items()
            if key not in aliases or aliases[key] not in explicit
            or display == root_name}
@@ -298,9 +281,7 @@ class PackageNames:
 
         cfg = self.cfg or {}
         rows = cfg.get("joints") if isinstance(cfg.get("joints"), list) else []
-        names = cfg.get("joint_names")
-        return JointIndex.from_rows(
-            rows, names if isinstance(names, dict) else None)
+        return JointIndex.from_rows(rows, name_map_dict(cfg, "joint_names"))
 
     def link_key(self, name):
         """The key of the link emitted as ``name``; ``name`` itself when it

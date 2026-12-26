@@ -4,6 +4,8 @@ import copy
 import math
 import os
 
+from sw2robot.exporter.namecfg import names_section
+
 from .variants import (
     _KIND_OF_FRAME_SOURCE,
     _save_variant_yaml,
@@ -214,8 +216,8 @@ def _move_link_frame_settings(doc, graph, before, meshes_dir=None,
     mb, ma = (models() if models is not None
               else _frame_models(graph, before, after, meshes_dir))
     fb, fa = link_frames(mb), link_frames(ma)
-    ib = model_index(mb, before.get("link_names"))
-    ia = model_index(ma, after.get("link_names"))
+    ib = model_index(mb, names_section(before, "link_names"))
+    ia = model_index(ma, names_section(after, "link_names"))
 
     def moved(link):
         """New frame from old for ``link``, None where it did not move."""
