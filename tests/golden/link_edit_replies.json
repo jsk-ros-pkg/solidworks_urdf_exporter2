@@ -87,9 +87,9 @@
   },
   "replies": [
    [
-    500,
+    400,
     {
-     "error": "'list' object has no attribute 'get'"
+     "error": "the request must be a JSON object, not [1]"
     }
    ]
   ],
@@ -105,9 +105,9 @@
   },
   "replies": [
    [
-    500,
+    400,
     {
-     "error": "unhashable type: 'list'"
+     "error": "'link' must be a string, not [\"Lever_1\"]"
     }
    ]
   ],
@@ -243,7 +243,7 @@
    [
     400,
     {
-     "error": "invalid color 3: want #RRGGBB"
+     "error": "'color' must be a string, not 3"
     }
    ]
   ],
@@ -259,9 +259,9 @@
   },
   "replies": [
    [
-    500,
+    400,
     {
-     "error": "'int' object is not subscriptable"
+     "error": "'link' must be a string, not 5"
     }
    ]
   ],
@@ -759,9 +759,9 @@
   },
   "replies": [
    [
-    500,
+    400,
     {
-     "error": "'int' object is not subscriptable"
+     "error": "'link' must be a string, not 5"
     }
    ]
   ],
@@ -841,20 +841,18 @@
  },
  "cad mass only text on": {
   "joints_yaml": {
-   "levers.joints.yaml": "d43a0b5c483236f1"
+   "levers.joints.yaml": "f490241206fd644e"
   },
   "replies": [
    [
-    200,
+    400,
     {
-     "applied": false,
-     "link": "{K}",
-     "on": true
+     "error": "'on' must be true or false, not \"no\""
     }
    ]
   ],
   "sidecar": {},
-  "undo": 1,
+  "undo": 0,
   "urdf": {
    "levers.urdf": "53353f44cc513826"
   }
@@ -1324,9 +1322,9 @@
   },
   "replies": [
    [
-    500,
+    400,
     {
-     "error": "'list' object has no attribute 'get'"
+     "error": "the request must be a JSON object, not [1]"
     }
    ]
   ],
@@ -1414,9 +1412,9 @@
   },
   "replies": [
    [
-    500,
+    400,
     {
-     "error": "'int' object has no attribute 'strip'"
+     "error": "'new' must be a string, not 7"
     }
    ]
   ],
@@ -2028,9 +2026,9 @@
   "joints_yaml": {},
   "replies": [
    [
-    500,
+    400,
     {
-     "error": "'list' object has no attribute 'get'"
+     "error": "the request must be a JSON object, not [1]"
     }
    ]
   ],
@@ -2046,7 +2044,7 @@
    [
     400,
     {
-     "error": "unhashable type: 'list'"
+     "error": "'link' must be a string, not [\"Lever_1\"]"
     }
    ]
   ],
@@ -2172,7 +2170,7 @@
    [
     400,
     {
-     "error": "invalid color 3: want #RRGGBB"
+     "error": "'color' must be a string, not 3"
     }
    ]
   ],
@@ -2188,7 +2186,7 @@
    [
     400,
     {
-     "error": "no such link: 5"
+     "error": "'link' must be a string, not 5"
     }
    ]
   ],
@@ -2423,7 +2421,7 @@
    [
     400,
     {
-     "error": "mass must be a finite number > 0 (got nan)"
+     "error": "'mass' must be a finite number, not \"nan\""
     }
    ]
   ],
@@ -2490,7 +2488,7 @@
    [
     400,
     {
-     "error": "float() argument must be a string or a real number, not 'NoneType'"
+     "error": "'com' must be a list of 3 finite numbers, not [0, null, 0]"
     }
    ]
   ],
@@ -2541,7 +2539,7 @@
    [
     400,
     {
-     "error": "com must be [x, y, z]"
+     "error": "'com' must be a list of 3 finite numbers, not [0, 0]"
     }
    ]
   ],
@@ -2557,7 +2555,7 @@
    [
     400,
     {
-     "error": "inertia must be [ixx, ixy, ixz, iyy, iyz, izz]"
+     "error": "'inertia' must be a list of 6 finite numbers, not [1, 2]"
     }
    ]
   ],
@@ -2573,7 +2571,7 @@
    [
     400,
     {
-     "error": "could not convert string to float: 'x'"
+     "error": "'mass' must be a finite number, not \"x\""
     }
    ]
   ],
@@ -3170,9 +3168,9 @@
   "joints_yaml": {},
   "replies": [
    [
-    500,
+    400,
     {
-     "error": "'list' object has no attribute 'get'"
+     "error": "the request must be a JSON object, not [1]"
     }
    ]
   ],
@@ -3250,9 +3248,9 @@
   "joints_yaml": {},
   "replies": [
    [
-    500,
+    400,
     {
-     "error": "'int' object has no attribute 'strip'"
+     "error": "'new' must be a string, not 7"
     }
    ]
   ],

@@ -23,6 +23,7 @@ from .edit_front import (
     Save,
     refuse,
     run_edit,
+    with_requests,
 )
 from .jobs import (
     _coll,
@@ -34,6 +35,7 @@ from .jobs import (
     _prog_start,
     _reset_coll_preview_job,
 )
+from .link_edits import LINK_REQUESTS
 from .package import (
     _cad_mode,
 )
@@ -280,9 +282,9 @@ def _set_collision(ctx, body):
 
 
 #: The collision edits: the CAD function and the plain-URDF one of each.
-COLLISION_EDITS = {
+COLLISION_EDITS = with_requests({
     "set_collision": Edit(
         cad=_set_collision,
         urdf="collision geometry is set in a CAD package's joints.yaml",
         needs=lambda b: b.get("link"), needs_message="no package/link"),
-}
+}, LINK_REQUESTS)

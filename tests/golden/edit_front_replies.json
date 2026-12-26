@@ -27,7 +27,7 @@
     "levers.joints.yaml": "f490241206fd644e"
    },
    "reply": {
-    "error": "rpy must be 3 finite numbers"
+    "error": "'rpy' must be a list of 3 finite numbers, not [0, 0]"
    },
    "sidecar": {},
    "status": 400,
@@ -38,7 +38,7 @@
     "levers.joints.yaml": "f490241206fd644e"
    },
    "reply": {
-    "error": "xyz must be 3 finite numbers"
+    "error": "'xyz' must be a list of 3 finite numbers, not [0, \"a\", 0]"
    },
    "sidecar": {},
    "status": 400,
@@ -49,7 +49,7 @@
     "levers.joints.yaml": "f490241206fd644e"
    },
    "reply": {
-    "error": "zdir must be 3 finite numbers"
+    "error": "'zdir' must be a list of 3 finite numbers, not [0, 0, \"inf\"]"
    },
    "sidecar": {},
    "status": 400,
@@ -3379,7 +3379,7 @@
   "bad_rpy": {
    "joints_yaml": {},
    "reply": {
-    "error": "joints.yaml not found"
+    "error": "'rpy' must be a list of 3 finite numbers, not [0, 0]"
    },
    "sidecar": {},
    "status": 400,
@@ -3388,7 +3388,7 @@
   "bad_xyz": {
    "joints_yaml": {},
    "reply": {
-    "error": "joints.yaml not found"
+    "error": "'xyz' must be a list of 3 finite numbers, not [0, \"a\", 0]"
    },
    "sidecar": {},
    "status": 400,
@@ -3397,7 +3397,7 @@
   "bad_zdir": {
    "joints_yaml": {},
    "reply": {
-    "error": "joints.yaml not found"
+    "error": "'zdir' must be a list of 3 finite numbers, not [0, 0, \"inf\"]"
    },
    "sidecar": {},
    "status": 400,
