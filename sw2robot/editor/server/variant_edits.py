@@ -4,6 +4,7 @@ import copy
 import math
 import os
 
+from sw2robot.exporter import sectioncfg
 from sw2robot.exporter.namecfg import names_section
 
 from .variants import (
@@ -299,8 +300,8 @@ def _move_link_frame_settings(doc, graph, before, meshes_dir=None,
         if T is not None or repoint:
             out.append(f"sensor {entry.get('name', i)}")
 
-    raw = after.get("inertial")
-    if isinstance(raw, dict):
+    raw = sectioncfg.link_map(after, sectioncfg.INERTIAL)
+    if raw:
         from sw2robot.exporter.mass_model import (
             INERTIA_FIELDS,
             link_inertial,
