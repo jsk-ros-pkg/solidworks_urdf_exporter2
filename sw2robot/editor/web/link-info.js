@@ -19,6 +19,7 @@ import {
   specThatGenerated,
 } from './mirror-plane.js';
 import { matPickDensity, matSelectHtml } from './mass-editor.js';
+import { keepPanelState } from './panel-state.js';
 import { refreshHistory } from './root-frame.js';
 import {
   jointPanelHtml, parseInertial, revealSelectedJointAxis,
@@ -272,16 +273,22 @@ export function fillLinkInfo(name) {
       + `</div><div id="li_coll"></div></td></tr>`);
   }
   const jointHtml = j ? jointPanelHtml(j, jParentLink, name) : '';
-  el.innerHTML = previewOnly
-    ? `<div class="li-readonly-note">${t('li.previewReadonly')}</div>`
-      + `<fieldset class="li-readonly" disabled>${jointHtml}`
-      + `<table>${rowsHtml.join('')}</table></fieldset>`
-    : jointHtml + `<table>${rowsHtml.join('')}</table>`;
-  if (collisionPanel) {
-    mountCollisionPanel(el.querySelector('#li_coll'), name);
-  } else {
-    unmountCollisionPanel();
-  }
+  // another link's panel is opened anew; the same link's is repainted in place
+  keepPanelState(el, () => {
+    el.dataset.panelView = name;
+    el.innerHTML = previewOnly
+      ? `<div class="li-readonly-note">${t('li.previewReadonly')}</div>`
+        + `<fieldset class="li-readonly" disabled>${jointHtml}`
+        + `<table>${rowsHtml.join('')}</table></fieldset>`
+      : jointHtml + `<table>${rowsHtml.join('')}</table>`;
+    // the collision part is drawn into the new panel too, so what the user
+    // was at in it is found again
+    if (collisionPanel) {
+      mountCollisionPanel(el.querySelector('#li_coll'), name);
+    } else {
+      unmountCollisionPanel();
+    }
+  });
   // re-insert the selection bar as the panel header (its buttons keep their
   // listeners since the element was only moved, never recreated)
   if (selbar) {

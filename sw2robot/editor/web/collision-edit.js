@@ -2,6 +2,7 @@ import { queueEdit } from './edit-queue.js';
 import { escAttr, markHelper } from './bootstrap.js';
 import { pickHit } from './camera-reroot.js';
 import { viewer } from './dom.js';
+import { keepPanelState } from './panel-state.js';
 import { refreshHistory } from './root-frame.js';
 import { op } from './session-log.js';
 import { packageState, selectionState } from './state.js';
@@ -500,7 +501,7 @@ function renderPanel() {
     html += primEditorHtml(prims[collState.sel]);
   }
   html += fitHtml();
-  el.innerHTML = html;
+  keepPanelState(el, () => { el.innerHTML = html; });   // an edit's repaint
   wirePanel(el);
 }
 function fillPrimFields(p) {

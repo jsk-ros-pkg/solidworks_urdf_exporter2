@@ -394,6 +394,7 @@ jobs:
           node verify_tree_groups.mjs http://localhost:8093 "$RUNNER_TEMP/jefy/jefy.joints.yaml"
           node verify_subassembly_ui.mjs http://localhost:8093
           node verify_panel_fit.mjs http://localhost:8093
+          node verify_panel_keep.mjs http://localhost:8093
           node verify_type_sync.mjs http://localhost:8093 --mimic \
             --joint body_servo_krs_1__KRS3300_1__small_diameter_hornB_1
 

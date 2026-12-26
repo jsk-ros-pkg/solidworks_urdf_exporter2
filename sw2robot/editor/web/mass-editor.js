@@ -2,6 +2,7 @@ import { queueEdit } from './edit-queue.js';
 import { fetchComponents, refreshCompMeta } from './capture-progress.js';
 import { viewer } from './dom.js';
 import { loadRobot } from './load.js';
+import { replacePanel } from './panel-state.js';
 import { refreshHistory } from './root-frame.js';
 import { packageState } from './state.js';
 import { dockPanelBelowViews } from './subassembly-choices.js';
@@ -142,7 +143,7 @@ function _inertialRow(ln, m, esc) {
   const com = (entry.com ?? [null, null, null]);
   const comNow = now.com ?? [null, null, null];
   // the help wraps at the width of the table instead of stretching it
-  return `<tr class="ie-row" data-link="${esc(ln)}" hidden><td colspan="8" `
+  return `<tr class="ie-row" data-link="${esc(ln)}" data-panel-toggle hidden><td colspan="8" `
     + `style="white-space:normal" title="${esc(t('mass.inertialTitle'))}">`
     + `<div class="mass-note" style="max-width:640px">${t('mass.inertialTitle')}</div>`
     + `<div>${t('mass.inertialMass')}: ${num('mass', entry.mass, cur)}</div>`
@@ -176,7 +177,6 @@ function _readInertial(row) {
 
 function _renderMassList(data) {
   document.getElementById('renamelist')?.remove();  // the two panels are exclusive
-  document.getElementById('masslist')?.remove();
   // link order: base link(s) first (no parent joint), then the rest, matching
   // the tree feel of the rename panel; parent_joint gates mass-only (fixed only)
   const links = data.links;
@@ -188,7 +188,8 @@ function _renderMassList(data) {
   const massOnly = new Set(data.mass_only ?? []);
   const flaggedN = (data.default_mass_links ?? []).length;
 
-  const ov = document.createElement('div');
+  // an open list is repainted in place (replacePanel keeps the user's place)
+  const ov = document.getElementById('masslist') ?? document.createElement('div');
   ov.id = 'masslist';
   dockPanelBelowViews(ov);          // sit under the viewer's button row
   const card = document.createElement('div');
@@ -344,9 +345,11 @@ function _renderMassList(data) {
   close.addEventListener('click', () => ov.remove());
   bar.appendChild(close);
   card.appendChild(bar);
-  ov.appendChild(card);
-  (document.getElementById('viewer').parentElement || document.body)
-    .appendChild(ov);
+  replacePanel(ov, card);
+  if (!ov.parentElement) {
+    (document.getElementById('viewer').parentElement || document.body)
+      .appendChild(ov);
+  }
 }
 // the total chip is a shortcut into the same panel
 document.getElementById('masschip')?.addEventListener('click', () => {

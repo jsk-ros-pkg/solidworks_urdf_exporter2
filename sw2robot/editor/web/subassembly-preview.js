@@ -2,6 +2,7 @@ import { queueEdit } from './edit-queue.js';
 import { restoreTreeViewMode } from './cad-tree.js';
 import { viewer } from './dom.js';
 import { loadRobot } from './load.js';
+import { replacePanel } from './panel-state.js';
 import { refreshHistory } from './root-frame.js';
 import { op } from './session-log.js';
 import { packageState, treeState } from './state.js';
@@ -277,7 +278,8 @@ export async function openSubassemblyList(ov) {
     close.addEventListener('click', () => owned.remove());
     bar.append(preview, close);
     card.appendChild(bar);
-    owned.replaceChildren(card);
+    owned.dataset.panelView = 'subasm-list';
+    replacePanel(owned, card);
     bindVariantPicker(card, owned);
     card.querySelectorAll('.subasm-mode').forEach(sel => {
       sel.addEventListener('change', () => {
@@ -398,7 +400,8 @@ export async function openSubassemblyPreview(ov, preparedPayload = null) {
     close.addEventListener('click', () => owned.remove());
     bar.append(back, applyCoordinates, previewRobot, normalRobot, close);
     card.appendChild(bar);
-    owned.replaceChildren(card);
+    owned.dataset.panelView = 'subasm-preview';
+    replacePanel(owned, card);
     if (!owned.parentElement) {
       (document.getElementById('viewer').parentElement || document.body)
         .appendChild(owned);
