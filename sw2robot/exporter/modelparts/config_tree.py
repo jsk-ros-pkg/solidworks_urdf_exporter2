@@ -13,7 +13,7 @@ from skrobot.coordinates.math import (
 
 from .. import report as _report
 from ..geometry import matrix_to_xyz_rpy
-from ..joint_types import has_range, is_multi_dof, is_rotary, is_single_dof, takes_axis
+from ..joint_types import has_range, is_rotary, is_single_dof, takes_axis
 from ..jointcfg import CALIBRATION_RANGE, SAFETY_RANGE, turned_range
 from ..jointref import JointIdentity
 from ..mate_relation import (
@@ -1521,7 +1521,9 @@ def _finalize_tree(comps, adjacency, base, parent_of, edge_info, root_rpy=None,
             safety=info.get("safety") if movable else None,
             calibration=info.get("calibration") if movable else None,
             mate_types=rec.get("types", []),
-            mimic=info.get("mimic") if not is_multi_dof(jtype) else None,
+            # a follower that is no one coordinate is reported and its
+            # mimic dropped once, for every joint (resolve_mimic_masters)
+            mimic=info.get("mimic"),
             sw_axis_point=sw_pt, sw_axis_dir=sw_dir,
             axis_follows_child=bool(info.get("axis_follows_child")),
             sense_reversed=bool(info.get("sense_reversed")),
