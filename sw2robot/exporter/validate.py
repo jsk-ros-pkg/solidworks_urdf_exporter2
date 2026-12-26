@@ -210,11 +210,14 @@ def warn_dropped_geometry(pkg_dir, urdf_path, graph, tol_mm=0.1, min_frac=0.15,
                 link.remove(e)
     rb = RobotModelFromURDF(urdf=ET.tostring(root, encoding="unicode"))
     L = {l.name: l for l in rb.link_list}
+    # each link's world pose once: the alignment votes below need it again
+    # for every visual
+    link_world = {ln: L[ln].worldcoords().T() for ln in link_mesh if ln in L}
     pts_of_file = {}        # mesh file -> [vertices placed in the URDF scene]
     for ln, items in link_mesh.items():
-        if ln not in L:
+        if ln not in link_world:
             continue
-        W = L[ln].worldcoords().T()
+        W = link_world[ln]
         for verts, vo, fn in items:
             T = W @ vo
             pts_of_file.setdefault(fn, []).append(
@@ -276,18 +279,23 @@ def warn_dropped_geometry(pkg_dir, urdf_path, graph, tol_mm=0.1, min_frac=0.15,
         name = path if whole else part
         return len(part) >= 6 and (sln.endswith(name) or name.endswith(sln))
 
+    keys_of_file = {}                   # mesh file -> what _keys_of found
+
     def _keys_of(fn):
         """The instances a visual on mesh file ``fn`` may draw.  A
         sub-assembly redrawn with its parts posed is the one whose own mesh
-        it replaced (see :mod:`~.posed_mesh`); both are in its frame."""
+        it replaced (see :mod:`~.posed_mesh`); both are in its frame.
+        Worked out once per file: a file that is no part's own walks every
+        file."""
         if fn in parts_of_file:
             return parts_of_file[fn]
-        stem = os.path.splitext(fn)[0]
-        source = file_mesh_stem(stem)
-        if source == stem:
-            return []
-        return [key for mf, keys in parts_of_file.items()
+        if fn not in keys_of_file:
+            stem = os.path.splitext(fn)[0]
+            source = file_mesh_stem(stem)
+            keys_of_file[fn] = [] if source == stem else [
+                key for mf, keys in parts_of_file.items()
                 if os.path.splitext(mf)[0] == source for key in keys]
+        return keys_of_file[fn]
 
     def _part_drawn(ln, fn):
         keys = _keys_of(fn)
@@ -314,16 +322,20 @@ def warn_dropped_geometry(pkg_dir, urdf_path, graph, tol_mm=0.1, min_frac=0.15,
     # 1), then the most visuals; on a tie, one whose link is also named after
     # its part, then the first.
     votes = []                  # [alignment, by file, visuals, named]
+    inv_world = {}              # instance key -> inverse of its graph world
     for ln, items in link_mesh.items():
-        if ln not in L:
+        if ln not in link_world:
             continue
         for _mesh, vo, fn in items:
             key = _part_drawn(ln, fn)
             if key is None:
                 continue
             # scene pose of this mesh vs its part's graph world
-            W = L[ln].worldcoords().T() @ vo
-            T = W @ np.linalg.inv(np.array(dwld[key], float).reshape(4, 4))
+            W = link_world[ln] @ vo
+            if key not in inv_world:
+                inv_world[key] = np.linalg.inv(
+                    np.array(dwld[key], float).reshape(4, 4))
+            T = W @ inv_world[key]
             by_file = int(len(_keys_of(fn)) == 1)
             named = _named(_san(ln), key, whole=False)
             for vote in votes:
@@ -392,16 +404,30 @@ def warn_dropped_geometry(pkg_dir, urdf_path, graph, tol_mm=0.1, min_frac=0.15,
     open_kd = cKDTree(np.vstack(open_pts)) if open_pts else None
     own_kd = {}             # part's own mesh file -> its placed vertices' tree
 
+    tol = tol_mm / 1000.0
+    # Only ``d < tol`` is used, so the trees need not search past it: twice
+    # the tolerance as the bound leaves every distance below ``tol`` exact
+    # (the nearest vertex within the bound is the nearest one), and any
+    # farther point reads as inf, which compares the same way.
+    bound = 2.0 * tol
+
     def _nearest(fn, wp):
         """Distance from each of ``wp`` to the nearest vertex of a visual
-        that can draw the part whose own mesh file is ``fn``."""
+        that can draw the part whose own mesh file is ``fn``, exact below
+        ``tol``; a point at ``tol`` or farther may read as any value not
+        below it (inf past ``bound``)."""
         d = np.full(len(wp), np.inf)
         if open_kd is not None:
-            d = np.minimum(d, open_kd.query(wp)[0])
+            d = np.minimum(d, open_kd.query(
+                wp, distance_upper_bound=bound)[0])
         if fn in pts_of_file:
             if fn not in own_kd:
                 own_kd[fn] = cKDTree(np.vstack(pts_of_file[fn]))
-            d = np.minimum(d, own_kd[fn].query(wp)[0])
+            # the points the first tree already found near need no second look
+            todo = ~(d < tol)
+            if todo.any():
+                d[todo] = np.minimum(d[todo], own_kd[fn].query(
+                    wp[todo], distance_upper_bound=bound)[0])
         return d
 
     rng = np.random.RandomState(0)
@@ -421,7 +447,7 @@ def warn_dropped_geometry(pkg_dir, urdf_path, graph, tol_mm=0.1, min_frac=0.15,
         sample = verts[rng.choice(len(verts), min(60, len(verts)), replace=False)]
         wp = (W[:3, :3] @ sample.T).T + W[:3, 3]
         d = _nearest(_file_of(mf), wp)
-        frac = float((d < tol_mm / 1000.0).mean())
+        frac = float((d < tol).mean())
         if frac < min_frac:
             dropped.append(nm2)
         else:
