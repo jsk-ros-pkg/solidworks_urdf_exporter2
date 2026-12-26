@@ -150,8 +150,8 @@ export function doRename(kind, oldName, newName) {
       // a link rename invalidates the current selection (its name changed); clear
       // it so the reload doesn't reference a link that no longer exists
       selectLink(null);
-      // rebuild with the new name; a renamed joint keeps its angle via its child link
-      await loadRobot(packageState.currentInfo, { keepPose: true, renamed: true });
+      // rebuild with the new name; the reload finds each joint again by its place
+      await loadRobot(packageState.currentInfo, { keepPose: true });
       return true;
     } catch (e) {
       log(t('rename.fail', { reset, e: e.message ?? e }), 'err');

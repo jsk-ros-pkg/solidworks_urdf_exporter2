@@ -60,18 +60,76 @@ function captureJointAngles(robot) {
   return angles;
 }
 
-// the same angles keyed by each joint's CHILD link: a joint rename keeps the
-// child's name, so the restore can still find the joint by it
+// Which joint is which across a rebuild, by what does not change with a name:
+// where a joint sits in the tree, its type, origin and axis.  A snapshot holds,
+// per link, the joints hanging from it; pairJoints() walks the old and the new
+// tree together from the root and pairs a joint with the one new joint below
+// the paired parent that has the same type, origin and axis.  An edit that only
+// changes names (one rename, reset all, their undo/redo, a port or mirror name)
+// pairs every joint whatever names it changed; after a re-root the new root's
+// joints are other ones, so a link that now hangs from another joint is not
+// paired by its old joint.
 function childLinkOf(j) { return j.children.find(c => c.isURDFLink)?.name ?? null; }
-function captureAnglesByChild(robot) {
-  const byChild = {};
+function numsOf(el, attr, n) {
+  const v = (el?.getAttribute(attr) ?? '').trim().split(/\s+/).filter(Boolean).map(Number);
+  return v.length === n ? v : Array(n).fill(0);
+}
+function jointSig(j) {
+  const node = j.urdfNode;
+  const kid = tag => [...(node?.children ?? [])].find(e => e.tagName === tag) ?? null;
+  const o = kid('origin');
+  const axis = kid('axis') ? numsOf(kid('axis'), 'xyz', 3) : [1, 0, 0];
+  return { type: j.jointType, nums: [...numsOf(o, 'xyz', 3), ...numsOf(o, 'rpy', 3), ...axis] };
+}
+function sameSig(a, b) {
+  return a.type === b.type && a.nums.every((v, i) => Math.abs(v - b.nums[i]) < 1e-6);
+}
+function treeSnapshot(robot, withPose) {
+  const below = new Map();       // link name -> [{name, sig, child, pose}]
+  let root = null;
+  for (const l of Object.values(robot?.links ?? {})) {
+    if (!l.parent?.isURDFJoint) { root = root ?? l.name; }
+  }
   for (const j of Object.values(robot?.joints ?? {})) {
-    const c = childLinkOf(j);
-    if (c && j.jointType !== 'fixed' && !j.mimicJoint) {
-      byChild[c] = { type: j.jointType, values: j.jointValue.slice() };
+    const parent = j.parent?.isURDFLink ? j.parent.name : null;
+    if (parent === null) { continue; }
+    const movable = j.jointType !== 'fixed' && !j.mimicJoint;
+    const e = { name: j.name, sig: jointSig(j), child: childLinkOf(j),
+                pose: withPose && movable
+                  ? { type: j.jointType, values: j.jointValue.slice() } : null };
+    if (!below.has(parent)) { below.set(parent, []); }
+    below.get(parent).push(e);
+  }
+  return { root, below };
+}
+// -> Map(new joint name -> old joint entry) for every joint paired by place
+function pairJoints(before, after) {
+  const pairs = new Map();
+  const todo = before.root && after.root ? [[before.root, after.root]] : [];
+  while (todo.length) {
+    const [ol, nl] = todo.pop();
+    const olds = [...before.below.get(ol) ?? []], news = [...after.below.get(nl) ?? []];
+    const pair = (o, n) => {
+      olds.splice(olds.indexOf(o), 1);
+      news.splice(news.indexOf(n), 1);
+      pairs.set(n.name, o);
+      if (o.child && n.child) { todo.push([o.child, n.child]); }
+    };
+    // a joint that kept its place and its name first; then, of those left, one
+    // old and one new joint alike in place.  Several alike (joints an edit
+    // added or took away at the same place) are not told apart by a guess.
+    for (const n of [...news]) {
+      const o = olds.find(x => x.name === n.name && sameSig(x.sig, n.sig));
+      if (o) { pair(o, n); }
+    }
+    for (const n of [...news]) {
+      const fit = olds.filter(o => sameSig(o.sig, n.sig));
+      if (fit.length === 1 && news.filter(x => sameSig(x.sig, n.sig)).length === 1) {
+        pair(fit[0], n);
+      }
     }
   }
-  return byChild;
+  return pairs;
 }
 
 // a captured pose fits a joint of the same type, or one scalar joint another
@@ -151,6 +209,25 @@ function showLoadedRobot(gen) {
 
 // scene setup for a robot urdf-viewer has just finished loading; runs in the
 // first frame after geometry-loaded, while the robot is still hidden (above)
+// [new joint name, pose] for every joint the rebuild keeps: the joint paired by
+// place first (pairJoints), by its name only where the trees do not pair it
+// and that name's old joint went to no other joint
+function restoredPoses(restore) {
+  if (!restore.tree) { return Object.entries(restore.angles); }
+  const pairs = pairJoints(restore.tree, treeSnapshot(viewer.robot, false));
+  const taken = new Set([...pairs.values()].map(o => o.name));
+  const out = [];
+  for (const name of Object.keys(viewer.robot.joints)) {
+    const o = pairs.get(name);
+    if (o) {
+      if (o.pose) { out.push([name, o.pose]); }
+    } else if (name in restore.angles && !taken.has(name)) {
+      out.push([name, restore.angles[name]]);
+    }
+  }
+  return out;
+}
+
 function setUpLoadedRobot(restore) {
   addAxisMarkers(viewer.robot);
   addOriginTriad(viewer.robot);
@@ -170,17 +247,9 @@ function setUpLoadedRobot(restore) {
     // joint edit reload: keep the camera, put the pose back
     let n = 0;
     withJointOpSuppressed(() => {
-      for (const [name, pose] of Object.entries(restore.angles)) {
+      for (const [name, pose] of restoredPoses(restore)) {
         const j = viewer.robot.joints[name];
         if (j && poseFits(j, pose)) {
-          viewer.setJointValue(name, ...pose.values);
-          n += 1;
-        }
-      }
-      // joints the names above missed (renamed): find them by child link
-      for (const [name, j] of Object.entries(viewer.robot.joints)) {
-        const pose = restore.byChild?.[childLinkOf(j)];
-        if (!(name in restore.angles) && pose !== undefined && poseFits(j, pose)) {
           viewer.setJointValue(name, ...pose.values);
           n += 1;
         }
@@ -398,7 +467,7 @@ function boundedWait(tookIn) {
 }
 export function loadRobot(info, { drop = false, keepPose = false,
                            followCamera = false, previewOnly = false,
-                           restoreAngles = null, renamed = false } = {}) {
+                           restoreAngles = null } = {}) {
   // a keepPose reload is the SAME session (edit rebuild); anything else is a
   // fresh package -> drop the old actions/camera so they can't replay onto it
   if (!keepPose) { _resetSessionLogs(); }
@@ -419,10 +488,10 @@ export function loadRobot(info, { drop = false, keepPose = false,
         linkWorlds.set(n, l.matrixWorld.clone());
       }
     }
-    // only a rename keeps every joint's child link: after a re-root a link
-    // may hang from a different joint
-    const byChild = renamed && viewer.robot ? captureAnglesByChild(viewer.robot) : null;
-    loadState.pendingRestore = { angles, byChild, linkWorlds };
+    // the old tree, to find each joint again whatever names the edit changed;
+    // angles handed in (restoreAngles) are known by name only
+    const tree = !restoreAngles && viewer.robot ? treeSnapshot(viewer.robot, true) : null;
+    loadState.pendingRestore = { angles, tree, linkWorlds };
   }
   packageState.dropMode = drop;
   if (drop) {
