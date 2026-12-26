@@ -2,6 +2,7 @@
 import os
 import threading
 
+from sw2robot.exporter import sectioncfg
 from sw2robot.exporter.joint_types import (
     has_range,
     is_single_dof,
@@ -495,7 +496,7 @@ def _redetect_couplings(ctx, body):
     # joint names line up with their config
     graph = GraphState.load(os.path.join(ctx.pkg_dir, "graph.json"))
     comps, adjacency, _gnd = _M.from_graph(
-        graph, exclude=list(cfg.get("exclude") or []),
+        graph, exclude=sectioncfg.exclude_entries(cfg),
         expand=cfg.get("expand"), no_expand=cfg.get("no_expand"),
         pkg_dir=ctx.pkg_dir)
     base = _M.choose_base(comps, _gnd, cfg.get("base"), adjacency)

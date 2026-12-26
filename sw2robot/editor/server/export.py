@@ -3,6 +3,8 @@ import logging
 import os
 import threading
 
+from sw2robot.exporter import sectioncfg
+
 from .jobs import (
     _prog_finish,
     _prog_gen,
@@ -534,7 +536,7 @@ def _export_params(pkg_dir, urdf_rel, robot_name, params):
                loop_closures=preview["closures"])
     if out.get("target") != "mujoco":
         out["gazebo_sensors"] = preview["sensors"]
-        out["materials"] = _yaml_config(txt).get("materials")
+        out["materials"] = sectioncfg.materials_section(_yaml_config(txt))
     return variant_robot, out
 
 
@@ -616,7 +618,7 @@ def _normal_export_params(pkg_dir, urdf_rel, params):
     if result.get("target") != "mujoco":
         result["gazebo_sensors"] = out.sensors
         if isinstance(config, dict):
-            result["materials"] = config.get("materials")
+            result["materials"] = sectioncfg.materials_section(config)
     return result
 
 

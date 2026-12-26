@@ -2,7 +2,9 @@
 
 ``link_names:``, ``joint_names:`` and ``root_link_name:`` are read by
 :mod:`sw2robot.exporter.namecfg` only; ``joints:``, ``colors:`` and
-``frame_only:`` by :mod:`sw2robot.exporter.sectioncfg` only.  A file that
+``frame_only:`` and the per-link ``mass_only:``, ``masses:``,
+``densities:``, ``inertial:``, ``exclude:`` and ``materials:`` by
+:mod:`sw2robot.exporter.sectioncfg` only.  A file that
 takes one of them from a config directly (``cfg.get("link_names")``,
 ``cfg["joints"]``, ``"root_link_name" in cfg``) fails here, unless
 :data:`OTHER_KINDS` says the dict it reads is of another kind.  The other top-level sections are
@@ -69,6 +71,18 @@ def _all_reads():
 OTHER_KINDS = {
     ("editor/core.py", "joints"): "a parsed URDF's joints",
     ("editor/core.py", "colors"): "the MJCF export's options",
+    ("editor/server/export.py", "mass_only"): "a variant preview",
+    ("editor/server/routes_joints.py", "mass_only"): "a joint edit's values",
+    ("editor/server/routes_links.py", "inertial"): "a request's body",
+    ("editor/server/routes_robot.py", "mass_only"): "a variant preview",
+    ("editor/server/urdf_mode.py", "mass_only"): "a joint edit's values",
+    ("exporter/modelparts/sw2urdf.py", "inertial"):
+        "the legacy sw2urdf link record",
+    ("exporter/pbr.py", "materials"): "a glTF document",
+    ("exporter/sw2urdf_import/bridge.py", "inertial"):
+        "the sw2urdf payload's link record",
+    ("exporter/sw2urdf_import/payload.py", "inertial"):
+        "the sw2urdf configuration's link record",
     ("editor/server/joint_rows.py", "joints"):
         "the link table's joints / a parsed URDF's joints",
     ("editor/server/routes_collision.py", "joints"):
@@ -93,36 +107,32 @@ def _forbidden(rel, k):
 # ``masses`` ...), per file.  The same words are keys of other dicts too (a
 # parsed URDF's ``links``), which the count includes.
 OTHER_READS = {
-    "editor/server/commit.py": 1,
-    "editor/server/export.py": 5,
+    "editor/server/export.py": 2,
     "editor/server/joint_rows.py": 2,
     "editor/server/mirror.py": 2,
-    "editor/server/package.py": 4,
-    "editor/server/routes_joints.py": 5,
-    "editor/server/routes_links.py": 5,
-    "editor/server/routes_robot.py": 5,
-    "editor/server/urdf_mode.py": 4,
-    "editor/server/variant_edits.py": 4,
+    "editor/server/package.py": 3,
+    "editor/server/routes_joints.py": 3,
+    "editor/server/routes_links.py": 3,
+    "editor/server/routes_robot.py": 4,
+    "editor/server/urdf_mode.py": 3,
+    "editor/server/variant_edits.py": 3,
     "exporter/check.py": 3,
-    "exporter/export.py": 6,
+    "exporter/export.py": 4,
     "exporter/graph_builder.py": 1,
     "exporter/jointcfg.py": 2,
     "exporter/mate_relation.py": 3,
     "exporter/mirror.py": 4,
-    "exporter/modelparts/assemble.py": 31,
+    "exporter/modelparts/assemble.py": 29,
     "exporter/modelparts/com_document.py": 1,
     "exporter/modelparts/config_tree.py": 9,
     "exporter/modelparts/hardware.py": 1,
     "exporter/modelparts/mass.py": 2,
-    "exporter/modelparts/sw2urdf.py": 3,
+    "exporter/modelparts/sw2urdf.py": 2,
     "exporter/modelparts/tree.py": 2,
     "exporter/names.py": 1,
-    "exporter/pbr.py": 2,
     "exporter/pipeline.py": 3,
     "exporter/representation.py": 6,
     "exporter/ros_export.py": 2,
-    "exporter/sw2urdf_import/bridge.py": 2,
-    "exporter/sw2urdf_import/payload.py": 2,
     "exporter/variant.py": 13,
 }
 
@@ -135,7 +145,9 @@ def test_moved_sections_are_read_by_their_reader_only():
         "sw2robot.exporter.namecfg (names_section, name_map, name_map_dict, "
         "rename_inverse, root_link_name) or sw2robot.exporter.sectioncfg "
         "(joints_section, joint_rows_as_written, joint_rows, colors_section, "
-        "colors_map, frame_only_set) instead; a dict of another kind goes "
+        "colors_map, frame_only_set, link_map, link_map_strict, "
+        "link_list_strict, exclude_entries, exclude_names, "
+        "materials_section) instead; a dict of another kind goes "
         "in OTHER_KINDS with the reason:\n" + "\n".join(bad))
 
 
@@ -344,6 +356,9 @@ DIFFERS_SECTIONS = [
      "user rows, the sw2urdf payload's joint ends, the editor's mirror): "
      "the mapping, handed on",
      "joint_rows (PackageNames.joint_index, check_refs): no rows"),
+    ("frame_only: {arm: 1}",
+     "frame_only_set (the editor's link table and package): {'arm'}",
+     "link_list_strict (apply_link_overrides): ConfigError"),
     ("colors: [arm]",
      "colors_section (the export's ROS, Isaac and MuJoCo packages, the "
      "editor's preview): the list, handed on",
@@ -354,8 +369,146 @@ DIFFERS_SECTIONS = [
 @pytest.mark.parametrize("text, a, b", DIFFERS_SECTIONS)
 def test_differs_sections_is_still_true(text, a, b):
     cfg = jointcfg.loads(text)
-    if "joints" in text:
+    if text.startswith("frame_only"):
+        assert sectioncfg.frame_only_set(cfg) == {"arm"}
+        with pytest.raises(jointcfg.ConfigError):
+            sectioncfg.link_list_strict(cfg, "frame_only")
+    elif "joints" in text:
         assert sectioncfg.joint_rows_as_written(cfg) != \
             sectioncfg.joint_rows(cfg)
     else:
         assert sectioncfg.colors_section(cfg) != sectioncfg.colors_map(cfg)
+
+
+# --- the per-link sections ------------------------------------------------
+
+def _per_link(key, value):
+    cfg = {"base": "base"}
+    if value is not ABSENT:
+        cfg[key] = value
+    return cfg
+
+
+MAP_ERR = "expected a mapping of link to value, got "
+LIST_ERR = "expected a list of links, got "
+
+
+@pytest.mark.parametrize("value, as_map, strict", [
+    (ABSENT, {}, {}),
+    (None, {}, {}),
+    ({}, {}, {}),
+    ({"arm": 2.0}, {"arm": 2.0}, {"arm": 2.0}),
+    ({1: 2.0}, {1: 2.0}, {1: 2.0}),
+    ([], {}, {}),
+    (["arm"], {}, MAP_ERR + "list"),
+    ("arm", {}, MAP_ERR + "str"),
+    (5, {}, MAP_ERR + "int"),
+    (0, {}, {}),
+])
+@pytest.mark.parametrize("key", sectioncfg.LINK_MAPS)
+def test_link_maps(key, value, as_map, strict):
+    cfg = _per_link(key, value)
+    assert sectioncfg.link_map(cfg, key) == as_map
+    if isinstance(strict, str):
+        with pytest.raises(jointcfg.ConfigError) as e:
+            sectioncfg.link_map_strict(cfg, key)
+        assert str(e.value) == f"{key}: {strict}"
+    else:
+        assert sectioncfg.link_map_strict(cfg, key) == strict
+
+
+@pytest.mark.parametrize("value, strict", [
+    (ABSENT, []), (None, []), ([], []), ({}, []),
+    (["arm", 1], ["arm", 1]),
+    ({"arm": 1}, LIST_ERR + "dict"),
+    ("arm", LIST_ERR + "str"),
+    (5, LIST_ERR + "int"),
+])
+@pytest.mark.parametrize("key", sectioncfg.LINK_LISTS)
+def test_link_lists(key, value, strict):
+    cfg = _per_link(key, value)
+    if isinstance(strict, str):
+        with pytest.raises(jointcfg.ConfigError) as e:
+            sectioncfg.link_list_strict(cfg, key)
+        assert str(e.value) == f"{key}: {strict}"
+    else:
+        assert sectioncfg.link_list_strict(cfg, key) == strict
+
+
+@pytest.mark.parametrize("value, entries", [
+    (ABSENT, []), (None, []), ([], []),
+    (["arm", 1], ["arm", 1]),
+    ({"arm": 1}, ["arm"]),
+    ("arm", ["a", "r", "m"]),
+])
+def test_exclude(value, entries):
+    cfg = _per_link("exclude", value)
+    assert sectioncfg.exclude_entries(cfg) == entries
+    assert sectioncfg.exclude_names(cfg) == [str(e) for e in entries]
+
+
+@pytest.mark.parametrize("value, want", [
+    (ABSENT, None), (None, None), ({}, {}), (["arm"], ["arm"]),
+    ({"arm": {"metallic": 1}}, {"arm": {"metallic": 1}})])
+def test_materials(value, want):
+    assert sectioncfg.materials_section(_per_link("materials", value)) == want
+
+
+def test_per_link_sections_of_no_mapping_are_absent():
+    for cfg in (None, [], "text"):
+        assert sectioncfg.link_map(cfg, "masses") == {}
+        assert sectioncfg.link_map_strict(cfg, "inertial") == {}
+        assert sectioncfg.link_list_strict(cfg, "mass_only") == []
+        assert sectioncfg.exclude_entries(cfg) == []
+        assert sectioncfg.materials_section(cfg) is None
+
+
+def test_per_link_unknown_section_is_refused():
+    with pytest.raises(ValueError):
+        sectioncfg.link_map({}, "mass_only")
+    with pytest.raises(ValueError):
+        sectioncfg.link_list_strict({}, "masses")
+
+
+def _parts():
+    import numpy as np
+
+    from sw2robot.exporter.model import Component
+    out = []
+    for name in ("base", "arm", "plate"):
+        c = Component(name=name, link_name=name, part_path=None,
+                      is_subassembly=False, world=np.eye(4), fixed=False,
+                      dof=0)
+        c.density, c.sw_volume = 1000.0, 1.0
+        out.append(c)
+    return out
+
+
+def test_link_overrides_answer_as_before():
+    """apply_link_overrides' answers recorded before the sections moved."""
+    from sw2robot.exporter.modelparts.assemble import apply_link_overrides
+    parts = _parts()
+    apply_link_overrides(parts, {
+        "base": "base", "densities": {"arm": 2000}, "masses": {"plate": 3},
+        "mass_only": ["plate"], "frame_only": None,
+        "inertial": {"arm": {"mass": 1.5}}}, warn=False)
+    base, arm, plate = parts
+    assert (arm.density, arm.density_override) == (2000.0, True)
+    assert arm.inertial_entry is not None
+    assert (plate.mass_target, plate.mass_only) == (3.0, True)
+    assert (base.mass_target, base.mass_only, base.frame_only) == (
+        None, False, False)
+    for cfg, msg in [
+            ({"masses": ["arm"]}, "masses: " + MAP_ERR + "list"),
+            ({"densities": "arm"}, "densities: " + MAP_ERR + "str"),
+            ({"inertial": 5}, "inertial: " + MAP_ERR + "int"),
+            ({"mass_only": {"arm": 1}}, "mass_only: " + LIST_ERR + "dict"),
+            ({"frame_only": "arm"}, "frame_only: " + LIST_ERR + "str")]:
+        with pytest.raises(jointcfg.ConfigError) as e:
+            apply_link_overrides(_parts(), cfg, warn=False)
+        assert str(e.value) == msg
+    # empty and null sections: nothing set
+    parts = _parts()
+    apply_link_overrides(parts, {"masses": {}, "mass_only": None,
+                                 "densities": 0}, warn=False)
+    assert all(c.mass_target is None and not c.mass_only for c in parts)

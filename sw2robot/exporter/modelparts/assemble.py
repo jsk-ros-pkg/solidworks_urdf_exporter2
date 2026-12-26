@@ -9,6 +9,7 @@ import numpy as np
 from skrobot.coordinates.math import matrix_relative
 
 from .. import report as _report
+from .. import sectioncfg
 from ..geometry import matrix_to_xyz_rpy
 from ..inertia import solidworks_solid_volume
 from ..instance_tree import InstanceTree
@@ -258,24 +259,13 @@ def apply_link_overrides(comps, config, warn=True, index=None):
     by_ln = {c.link_name: c for c in comps}
 
     def section_map(name):
-        raw = config.get(name) if config else None
-        if not raw:
-            return {}
-        if not isinstance(raw, dict):
-            raise _config_error(
-                f"{name}: expected a mapping of link to value, got "
-                f"{type(raw).__name__}")
+        raw = sectioncfg.link_map_strict(config, name)
         return {key: value for key, value
                 in index.resolve_map(raw, name, report=report).items()
                 if key in by_ln}
 
     def section_list(name):
-        raw = config.get(name) if config else None
-        if not raw:
-            return []
-        if not isinstance(raw, (list, tuple)):
-            raise _config_error(
-                f"{name}: expected a list of links, got {type(raw).__name__}")
+        raw = sectioncfg.link_list_strict(config, name)
         return [key for key in index.resolve_keys(raw, name, report=report)
                 if key in by_ln]
 
@@ -503,8 +493,7 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
     _check_cad_settings_recorded(graph, config)
     robot_name = robot_name or graph.robot_name
     exclude = list(exclude or [])
-    if config and config.get("exclude"):
-        exclude += list(config["exclude"])
+    exclude += sectioncfg.exclude_entries(config)
 
     sw2_mode = "auto"
     if config and config.get("sw2urdf_config") is not None:

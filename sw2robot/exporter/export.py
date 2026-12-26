@@ -64,7 +64,7 @@ from .model import (
     to_graph_state,
 )
 from .output_room import check_run_fits
-from .sectioncfg import colors_section
+from .sectioncfg import colors_section, materials_section
 from .state import CoordinateSystemState, GraphState
 from .swcom import (
     SW_DOC_PART,
@@ -1465,7 +1465,7 @@ def _write_packages(pkg_dir, stem, config, closures, *, ros_pkg, ros_version,
         # meshes in the exported package; `materials:` sets the PBR finish of
         # glb visuals (see exporter.pbr)
         colors = colors_section(config)
-        materials = config.get("materials") if isinstance(config, dict) else None
+        materials = materials_section(config)
         desc_dir = write_ros_description_package(
             pkg_dir, stem, os.path.dirname(os.path.abspath(pkg_dir)),
             ros_version=ros_version, pkg_name=ros_pkg_name,
@@ -1485,7 +1485,7 @@ def _write_packages(pkg_dir, stem, config, closures, *, ros_pkg, ros_version,
         # collision, no ROS build files
         from .ros_export import write_isaac_package
         colors = colors_section(config)
-        materials = config.get("materials") if isinstance(config, dict) else None
+        materials = materials_section(config)
         isaac_dir = write_isaac_package(
             pkg_dir, stem, os.path.dirname(os.path.abspath(pkg_dir)),
             pkg_name=isaac_pkg_name, urdf_name=ros_urdf_name,

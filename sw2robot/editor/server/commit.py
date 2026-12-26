@@ -4,6 +4,7 @@ import os
 import re
 
 from sw2robot._cached_file import replace_text
+from sw2robot.exporter import sectioncfg
 from sw2robot.exporter.jointcfg import (
     ConfigError,
 )
@@ -575,8 +576,8 @@ class Robot:
 
         if not self.table.get("links"):
             return self.link_of(ref) is None
-        others = [str(e) for e in self.cfg.get("exclude") or ()
-                  if str(e) != str(ref)]
+        others = [e for e in sectioncfg.exclude_names(self.cfg)
+                  if e != str(ref)]
         return bool(excluded_by(self.table, ref, self.full_names(), others))
 
     def holders(self, parts):

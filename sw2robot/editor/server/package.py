@@ -6,6 +6,7 @@ import posixpath
 import re
 import urllib.parse
 
+from sw2robot.exporter import sectioncfg
 from sw2robot.exporter.names import (
     config_link_index,
     config_link_keys,
@@ -670,9 +671,7 @@ def _config_inertial_entries(index, cfg):
     """``{link key: entry}`` of the joint config's ``inertial:`` section,
     resolved as the build resolves it; an entry that is not a mapping is
     left out."""
-    raw = cfg.get("inertial")
-    if not isinstance(raw, dict):
-        return {}
+    raw = sectioncfg.link_map(cfg, sectioncfg.INERTIAL)
     return {key: value for key, value
             in index.resolve_map(raw, "inertial", report=None).items()
             if isinstance(value, dict)}

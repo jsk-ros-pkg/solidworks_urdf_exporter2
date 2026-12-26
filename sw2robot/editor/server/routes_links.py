@@ -4,6 +4,7 @@ import io
 import os
 import re
 
+from sw2robot.exporter import sectioncfg
 from sw2robot.exporter.jointcfg import (
     ConfigError,
 )
@@ -402,8 +403,7 @@ def _set_exclude(ctx, body):
         "restore excluded" if body.get("clear")
         else (f"exclude {names[0][:30]}"
               + (f" +{len(names) - 1}" if len(names) > 1 else "")))
-    was_excluded = [str(x) for x in
-                    (_yaml_config(txt) or {}).get("exclude") or []]
+    was_excluded = sectioncfg.exclude_names(_yaml_config(txt))
     # a freshly created exclude: block goes at the top of the file
     doc = ctx.doc
     excluded = doc.update_list(
