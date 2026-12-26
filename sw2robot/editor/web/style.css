@@ -366,13 +366,20 @@
     color: #fff; border-radius: 3px; padding: 0 2px; cursor: text; }
   /* a right-docked panel, NOT a full-screen modal: the viewer stays
      interactive (orbit/select) while you rename */
-  #renamelist { position: absolute; top: 8px; right: 8px; bottom: 8px;
-    z-index: 12; display: flex; align-items: flex-start;
+  /* the one rule for both docked list panels (rename list, sub-assembly
+     cards, mass list): the panel spans from below the view buttons
+     (dockPanelBelowViews sets its top) to the viewer's bottom, and its card
+     is never taller than that -- border-box, so the card's padding and
+     border are inside the 100%, not added below the window.  A long card
+     scrolls inside itself; the page never scrolls. */
+  :is(#renamelist, #masslist) { position: absolute; top: 8px; right: 8px;
+    bottom: 8px; z-index: 12; display: flex; align-items: flex-start;
     pointer-events: none; }
-  #renamelist .card { pointer-events: auto; background: #1c2228f2;
-    border: 1px solid #456; border-radius: 8px; padding: 14px 16px;
-    max-height: 100%; max-width: 46vw; overflow: auto; color: #dde;
-    box-shadow: 0 8px 30px #000a; }
+  :is(#renamelist, #masslist) .card { pointer-events: auto;
+    background: #1c2228f2; border: 1px solid #456; border-radius: 8px;
+    padding: 14px 16px; box-sizing: border-box; max-height: 100%;
+    overflow: auto; color: #dde; box-shadow: 0 8px 30px #000a; }
+  #renamelist .card { max-width: 46vw; }
   .rntable { border-collapse: collapse; font-size: var(--text-label); }
   /* sub-assembly cards: long expanded-model names wrap and every control
      fits the card, so nothing scrolls sideways */
@@ -392,13 +399,7 @@
     border-radius: 3px; font: inherit; padding: 1px 4px; width: 15em; }
   .rn-input:focus { border-color: #6cf; outline: none; }
   /* mass editor: shares #renamelist's docked-card + .rntable styling */
-  #masslist { position: absolute; top: 8px; right: 8px; bottom: 8px;
-    z-index: 12; display: flex; align-items: flex-start;
-    pointer-events: none; }
-  #masslist .card { pointer-events: auto; background: #1c2228f2;
-    border: 1px solid #456; border-radius: 8px; padding: 14px 16px;
-    max-height: 100%; max-width: 92vw; overflow: auto; color: #dde;
-    box-shadow: 0 8px 30px #000a; }
+  #masslist .card { max-width: 92vw; }
   .mass-num { width: 6.5em; text-align: right; }
   /* truncate long link names so the panel stays narrow (full name on hover) */
   #masslist td.mlink { max-width: 10em; overflow: hidden;
