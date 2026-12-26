@@ -483,6 +483,11 @@ def _post_route(path):
     return None
 
 
+# The largest request body read; a bigger one is refused (413) rather than
+# held in memory.  The page's largest posts are a few megabytes.
+MAX_BODY = 256 * 1024 * 1024
+
+
 class _Handler(JointRoutes, LinkRoutes, RobotRoutes, CollisionRoutes, ExportRoutes,
                http.server.BaseHTTPRequestHandler):
     pkg_dir = None      # current package; set by serve()/api_open
@@ -513,6 +518,70 @@ class _Handler(JointRoutes, LinkRoutes, RobotRoutes, CollisionRoutes, ExportRout
                 socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         except OSError:
             pass
+
+    # -- the request body -------------------------------------------------
+    # The one place that reads a request's body from the connection.  It
+    # runs before any route answers, so whatever the answer (a route, 404,
+    # an error), the body is no longer in the connection and the next
+    # keep-alive request starts at its own first byte.  A body that cannot
+    # be read in full is refused and the connection closed after the answer.
+    def _take_body(self):
+        """Read the body into ``self._body``; ``False`` when it was refused
+        (the refusal has been sent and the connection will close)."""
+        self._body = b""
+        if self.headers.get("Transfer-Encoding"):
+            return self._refuse_body(411, "chunked bodies are not accepted; "
+                                          "send a Content-Length")
+        raw = self.headers.get("Content-Length")
+        if raw is None:
+            return True
+        try:
+            n = int(raw.strip())
+        except ValueError:
+            return self._refuse_body(400, f"bad Content-Length {raw!r}")
+        if n < 0:
+            return self._refuse_body(400, f"bad Content-Length {raw!r}")
+        if n > MAX_BODY:
+            return self._refuse_body(
+                413, f"body of {n} bytes is over the {MAX_BODY} accepted")
+        data = self.rfile.read(n)
+        if len(data) < n:          # the client went away mid-body
+            self.close_connection = True
+            return False
+        self._body = data
+        return True
+
+    def _refuse_body(self, code, message):
+        self.close_connection = True
+        data = json.dumps({"error": message}).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self.wfile.write(data)
+        self.wfile.flush()
+        # tell the client the answer is complete before the socket closes
+        # with its unread rest (which, on Windows, resets the connection)
+        try:
+            self.connection.shutdown(socket.SHUT_WR)
+        except OSError:
+            pass  # the client has gone; nothing is left to tell it
+        return False
+
+    def body_bytes(self):
+        """The request's body, as read by ``_take_body``."""
+        return self._body
+
+    def json_body(self):
+        """The request's JSON body (``{}`` when empty).
+
+        Raises
+        ------
+        ValueError
+            The body is not JSON.
+        """
+        return json.loads(self._body or b"{}")
 
     # -- helpers ----------------------------------------------------------
     def _send_bytes(self, data, ctype, code=200):
@@ -595,6 +664,8 @@ class _Handler(JointRoutes, LinkRoutes, RobotRoutes, CollisionRoutes, ExportRout
 
     # -- routes -----------------------------------------------------------
     def do_GET(self):
+        if not self._take_body():
+            return None
         parsed = urllib.parse.urlparse(self.path)
         path, query = parsed.path, urllib.parse.parse_qs(parsed.query)
         cls = type(self)
@@ -956,6 +1027,8 @@ class _Handler(JointRoutes, LinkRoutes, RobotRoutes, CollisionRoutes, ExportRout
         return self._send_json(self._info())
 
     def do_POST(self):
+        if not self._take_body():
+            return None
         parsed = urllib.parse.urlparse(self.path)
         route = _post_route(parsed.path)
         if route is None:
@@ -971,8 +1044,7 @@ class _Handler(JointRoutes, LinkRoutes, RobotRoutes, CollisionRoutes, ExportRout
     def _post_configuration(self, parsed):
         """POST /api/configuration"""
         try:
-            n = int(self.headers.get("Content-Length", 0))
-            body = json.loads(self.rfile.read(n) or b"{}")
+            body = self.json_body()
         except ValueError as exc:
             return self._send_json({"error": f"Invalid JSON: {exc}"}, 400)
         try:
@@ -1016,8 +1088,7 @@ class _Handler(JointRoutes, LinkRoutes, RobotRoutes, CollisionRoutes, ExportRout
 
     def _post_client_log(self, parsed):
         """POST /api/client_log"""
-        n = int(self.headers.get("Content-Length", 0))
-        body = json.loads(self.rfile.read(n) or b"{}")
+        body = self.json_body()
         out = os.path.join(_DATA_DIR, "_client_report.json")
         with open_lf(out) as f:
             json.dump(body, f, ensure_ascii=False, indent=1)
@@ -1055,8 +1126,7 @@ class _Handler(JointRoutes, LinkRoutes, RobotRoutes, CollisionRoutes, ExportRout
     def _post_mesh_versions(self, parsed):
         """POST /api/mesh_versions  {"paths": ["/pkg/meshes/a.stl", ...]}"""
         cls = type(self)
-        n = int(self.headers.get("Content-Length", 0))
-        body = json.loads(self.rfile.read(n) or b"{}")
+        body = self.json_body()
         paths = body.get("paths") if isinstance(body, dict) else None
         if not isinstance(paths, list) \
                 or not all(isinstance(p, str) for p in paths):
@@ -1072,9 +1142,6 @@ class _Handler(JointRoutes, LinkRoutes, RobotRoutes, CollisionRoutes, ExportRout
         # relaunch (frozen build only).  Returns immediately; the UI
         # polls /api/update/status for progress.
         from . import update
-        n = int(self.headers.get("Content-Length", 0))
-        if n:
-            self.rfile.read(n)          # drain body so keep-alive survives
         return self._send_json(update.start_update())
 
     def log_message(self, fmt, *args):   # quiet; errors print above

@@ -1,6 +1,5 @@
 """Requests about the whole robot: base, root pose, names, ports, variants, undo and history."""
 import copy
-import json
 import math
 import os
 import urllib.parse
@@ -195,8 +194,7 @@ class RobotRoutes:
         )
 
         cls = type(self)
-        n = int(self.headers.get("Content-Length", 0))
-        body = json.loads(self.rfile.read(n) or b"{}")
+        body = self.json_body()
         if not isinstance(body, dict):
             return self._send_json({"error": "body must be a JSON object"},
                                    400)
@@ -332,8 +330,7 @@ class RobotRoutes:
         # and needs the serialized payload, so refuse it up front with
         # the reason rather than letting the rebuild fail deep inside.
         cls = type(self)
-        n = int(self.headers.get("Content-Length", 0))
-        body = json.loads(self.rfile.read(n) or b"{}")
+        body = self.json_body()
         mode = str(body.get("mode") or "").strip().lower()
         if mode not in SW2URDF_MODES:
             return self._send_json(

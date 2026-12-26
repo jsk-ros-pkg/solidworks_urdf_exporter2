@@ -1,5 +1,4 @@
 """Requests about collision: the live check, its settings and the preview of the parts."""
-import json
 import os
 import threading
 import time
@@ -165,8 +164,7 @@ class CollisionRoutes:
     def _post_collision(self, parsed):
         """POST /api/collision"""
         _t0 = time.time()
-        n = int(self.headers.get("Content-Length", 0))
-        body = json.loads(self.rfile.read(n) or b"{}")
+        body = self.json_body()
         angles = body.get("angles") or {}
         cls = type(self)
         if not cls.pkg_dir:
@@ -202,8 +200,7 @@ class CollisionRoutes:
         # fit primitives to a link's mesh (or a box of it); returns
         # them for the panel to add -- nothing is saved here
         cls = type(self)
-        n = int(self.headers.get("Content-Length", 0))
-        body = json.loads(self.rfile.read(n) or b"{}")
+        body = self.json_body()
         link = body.get("link")
         if not cls.pkg_dir or not link:
             return self._send_json({"error": "no package/link"}, 400)
