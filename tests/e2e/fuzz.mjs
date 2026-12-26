@@ -106,6 +106,14 @@ const TRANSIENT = [
   '[role=tooltip]',
 ];
 
+// Groups of controls that are drawn over one another on purpose: the six
+// knobs of the axis widget (view-nav.js), where a near knob lies in front of
+// a far one in an oblique view and the user turns the view to reach it.  A
+// member covered by another member of its own group is out of reach for now,
+// like a control under a TRANSIENT overlay; anything else over it, or a member
+// over any other control, is still a layout bug.
+const STACKED = ['#navgizmo [data-axis]'];
+
 // findings already reported upstream: noted, not fatal (see the file)
 const KNOWN = (() => {
   const f = path.join(HERE, 'fuzz-known.json');
@@ -313,7 +321,7 @@ const snapText = s => Object.entries(s)
 // Installed before the editor's own scripts: counts viewer loads, records
 // unhandled rejections, and offers the DOM enumeration / locator helpers the
 // node side drives the page with.
-function pageInstrument(DENY_SEL, TRANSIENT_SEL) {
+function pageInstrument(DENY_SEL, TRANSIENT_SEL, STACKED_SEL) {
   const fz = window.__fz = {
     loading: false, loads: 0, lastEvent: 0, rejections: [],
   };
@@ -497,7 +505,9 @@ function pageInstrument(DENY_SEL, TRANSIENT_SEL) {
       layer = layer.parentElement;
     }
     const lcs = layer && layer !== document.body ? getComputedStyle(layer) : null;
-    const transient = top ? TRANSIENT_SEL.find(s => top.closest(s)) ?? null : null;
+    const transient = !top ? null
+      : TRANSIENT_SEL.find(s => top.closest(s))
+        ?? STACKED_SEL.find(s => el.closest(s) && top.closest(s)) ?? null;
     return {
       target: sigOf(el), cover: top ? sigOf(top) : '(nothing)',
       layer: lcs ? `${sigOf(layer)} (position:${lcs.position}, z-index:${lcs.zIndex})` : null,
@@ -647,7 +657,7 @@ export function makeSession({ browser, editor, workDir }) {
     const cdp = await page.createCDPSession();
     await cdp.send('Browser.setDownloadBehavior',
       { behavior: 'allow', downloadPath: S.downloadDir }).catch(() => {});
-    await page.evaluateOnNewDocument(pageInstrument, DENY, TRANSIENT);
+    await page.evaluateOnNewDocument(pageInstrument, DENY, TRANSIENT, STACKED);
     // the tabs open now; any other is one an action opened (see guardTabs)
     S.ownTabs = new Set(browser.targets().filter(t => t.type() === 'page'));
     page.on('pageerror', e => {
@@ -1316,7 +1326,7 @@ export async function runSequence({ browser, example, workRoot, oracle, outDir, 
         // TRANSIENT); under anything else: the layout is broken
         if (covered.transient) {
           note('covered', coveredKey(covered),
-            `${coveredDetail(covered)} (an open ${covered.transient} overlay; action skipped)`);
+            `${coveredDetail(covered)} (${covered.transient} in front; action skipped)`);
         } else {
           fail('covered', coveredKey(covered), coveredDetail(covered));
         }
@@ -1749,7 +1759,7 @@ function parseArgs(argv) {
 export async function checkRowIdentity(browser) {
   const page = await browser.newPage();
   try {
-    await page.evaluateOnNewDocument(pageInstrument, DENY, TRANSIENT);
+    await page.evaluateOnNewDocument(pageInstrument, DENY, TRANSIENT, STACKED);
     await page.goto('about:blank');
     await page.setContent('<div id="joints">' +
       '<div class="joint root" data-link="base"><div class="row1"><span class="jname">base</span></div></div>' +
@@ -1771,6 +1781,46 @@ export async function checkRowIdentity(browser) {
   }
 }
 
+// the `covered` oracle on the axis widget: a knob behind another knob is out
+// of reach for now (noted); a banner over a knob, or a knob over another
+// control, is a finding.  A small page made up here.
+export async function checkStackedCover(browser) {
+  const page = await browser.newPage();
+  try {
+    await page.evaluateOnNewDocument(pageInstrument, DENY, TRANSIENT, STACKED);
+    await page.goto('about:blank');
+    const at = (x, y) => `position:absolute;left:${x}px;top:${y}px`;
+    await page.setContent(
+      '<svg id="navgizmo" style="position:absolute;left:0;top:0" width="200" height="200">' +
+      '<g data-axis="-x" class="rear" role="button"><circle cx="40" cy="40" r="10"/></g>' +
+      '<g data-axis="+x" role="button"><circle cx="40" cy="40" r="10"/></g>' +
+      '<g data-axis="+y" role="button"><circle cx="120" cy="40" r="10"/></g>' +
+      '<g data-axis="-y" class="rear" role="button"><circle cx="40" cy="120" r="10"/></g>' +
+      '<g data-axis="+z" role="button"><circle cx="160" cy="160" r="10"/></g></svg>' +
+      `<div id="banner" style="${at(110, 30)};width:20px;height:20px;z-index:5"></div>` +
+      `<button id="plate" style="${at(30, 110)};width:20px;height:20px">plate</button>` +
+      `<button id="arm" style="${at(150, 150)};width:20px;height:20px;z-index:-1">arm</button>`);
+    const res = await page.evaluate(() => {
+      const q = s => document.querySelector(s);
+      const cover = (el, x, y) => window.__fz.coverAt(el, x, y);
+      // the widget above the page, as in the editor
+      q('#navgizmo').style.zIndex = '2';
+      return {
+        knob: cover(q('[data-axis="-x"]'), 40, 40),
+        banner: cover(q('[data-axis="+y"]'), 120, 40),
+        overButton: cover(q('#plate'), 40, 120),
+        overButton2: cover(q('#arm'), 160, 160),
+      };
+    });
+    assert.equal(res.knob?.transient, '#navgizmo [data-axis]', JSON.stringify(res.knob));
+    assert.ok(res.banner && res.banner.transient === null, JSON.stringify(res.banner));
+    assert.ok(res.overButton && res.overButton.transient === null, JSON.stringify(res.overButton));
+    assert.ok(res.overButton2 && res.overButton2.transient === null, JSON.stringify(res.overButton2));
+  } finally {
+    await page.close().catch(() => {});
+  }
+}
+
 // the rename check after a reload: a link in a folded group has no row, yet
 // the robot has it; a name the robot lacks is still a lost rename.  A small
 // page made up here: a tree with group "arm" folded over the row of "plate"
@@ -1786,7 +1836,7 @@ export async function checkRenameAfterReload(browser, workDir) {
   // the tab is the session's own (else its new-tab guard closes it)
   S.ownTabs = new Set(browser.targets().filter(t => t.type() === 'page'));
   try {
-    await page.evaluateOnNewDocument(pageInstrument, DENY, TRANSIENT);
+    await page.evaluateOnNewDocument(pageInstrument, DENY, TRANSIENT, STACKED);
     await page.goto('about:blank');
     await page.setContent('<div id="joints"></div><div id="viewer"></div>');
     await page.evaluate(() => {
@@ -1854,6 +1904,8 @@ async function main() {
     if (o.smoke) {
       await checkRowIdentity(browser);
       console.log('row identity: rows with the same text are told apart');
+      await checkStackedCover(browser);
+      console.log('stacked cover: a knob behind another axis knob is noted, other covers fail');
       await checkRenameAfterReload(browser, workRoot);
       console.log('rename check: a row in a folded group is looked for with the groups open');
     }
