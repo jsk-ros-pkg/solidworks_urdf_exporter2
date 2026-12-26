@@ -34,6 +34,7 @@ from dataclasses import dataclass, field
 from functools import cached_property
 
 from .namecfg import name_map, name_map_dict, rename_inverse, root_link_name
+from .sectioncfg import joint_rows, joint_rows_as_written
 
 
 def _load_cfg(yml_txt):
@@ -191,7 +192,7 @@ def _link_inverse(cfg, pkg_dir, urdf_path, joint_entries):
     if joint_entries:
         # A row is looked up by its child as the row spells it.
         stored = {}
-        for entry in cfg.get("joints") or []:
+        for entry in joint_rows_as_written(cfg):
             between = entry.get("between") or []
             child = entry.get("child") or (
                 between[1] if len(between) == 2 else None)
@@ -280,8 +281,7 @@ class PackageNames:
         from .jointref import JointIndex
 
         cfg = self.cfg or {}
-        rows = cfg.get("joints") if isinstance(cfg.get("joints"), list) else []
-        return JointIndex.from_rows(rows, name_map_dict(cfg, "joint_names"))
+        return JointIndex.from_rows(joint_rows(cfg), name_map_dict(cfg, "joint_names"))
 
     def link_key(self, name):
         """The key of the link emitted as ``name``; ``name`` itself when it

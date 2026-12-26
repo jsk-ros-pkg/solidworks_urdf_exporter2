@@ -16,6 +16,7 @@ from sw2robot.exporter.names import (
 from sw2robot.exporter.package_file import (
     PackageFileError,
 )
+from sw2robot.exporter.sectioncfg import colors_map, frame_only_set
 
 from .commit import (
     JointsYamlRefused,
@@ -431,14 +432,13 @@ def _read_frame_only(pkg_dir, urdf_rel):
     """The component names listed under ``frame_only:`` in the package's
     joints.yaml; empty set when there is no package/config/block."""
     cfg = _load_joint_cfg(pkg_dir, urdf_rel)
-    return {str(x) for x in (cfg.get("frame_only") or [])}
+    return frame_only_set(cfg)
 
 
 def _read_colors(pkg_dir, urdf_rel):
     """``{component link name -> '#RRGGBB'}`` from the package's joints.yaml
     ``colors:`` block; empty when there is no package/config/block."""
-    colors = _load_joint_cfg(pkg_dir, urdf_rel).get("colors")
-    return colors if isinstance(colors, dict) else {}
+    return colors_map(_load_joint_cfg(pkg_dir, urdf_rel))
 
 
 def _viewer_colors(pkg_dir, urdf_rel):

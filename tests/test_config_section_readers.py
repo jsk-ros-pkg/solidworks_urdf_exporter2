@@ -1,9 +1,11 @@
-"""joints.yaml's name sections are read in one place.
+"""joints.yaml's sections are read in one place.
 
 ``link_names:``, ``joint_names:`` and ``root_link_name:`` are read by
-:mod:`sw2robot.exporter.namecfg` only; a file that takes one of them from a
-config directly (``cfg.get("link_names")``, ``cfg["joint_names"]``,
-``"root_link_name" in cfg``) fails here.  The other top-level sections are
+:mod:`sw2robot.exporter.namecfg` only; ``joints:``, ``colors:`` and
+``frame_only:`` by :mod:`sw2robot.exporter.sectioncfg` only.  A file that
+takes one of them from a config directly (``cfg.get("link_names")``,
+``cfg["joints"]``, ``"root_link_name" in cfg``) fails here, unless
+:data:`OTHER_KINDS` says the dict it reads is of another kind.  The other top-level sections are
 not moved yet: :data:`OTHER_READS` counts each file's direct reads of them
 today, and a file may go down, not up.
 """
@@ -13,13 +15,14 @@ import pathlib
 
 import pytest
 
-from sw2robot.exporter import jointcfg, namecfg
+from sw2robot.exporter import jointcfg, namecfg, sectioncfg
 from sw2robot.exporter.jointref import JointIndex
 from sw2robot.exporter.names import PackageNames, rename_inverse
 
 PKG = pathlib.Path(__file__).resolve().parent.parent / "sw2robot"
-READER = "exporter/namecfg.py"
-MOVED = set(namecfg.SECTIONS)
+READERS = {"exporter/namecfg.py": set(namecfg.SECTIONS),
+           "exporter/sectioncfg.py": set(sectioncfg.SECTIONS)}
+MOVED = set().union(*READERS.values())
 OTHER = set(jointcfg.TOP_LEVEL_KEYS) - MOVED
 
 
@@ -60,54 +63,87 @@ def _all_reads():
     return out
 
 
-# Direct reads of the sections not moved yet (``joints:``, ``mimic``,
-# ``ports`` ...), per file.  The same words are keys of other dicts too (a
-# parsed URDF's ``joints``), which the count includes.
+# Files whose reads of a moved section's word are of another dict, not a
+# joint config: (file, word) -> what the dict is.  The guard lets these
+# through and forbids every other direct read.
+OTHER_KINDS = {
+    ("editor/core.py", "joints"): "a parsed URDF's joints",
+    ("editor/core.py", "colors"): "the MJCF export's options",
+    ("editor/server/joint_rows.py", "joints"):
+        "the link table's joints / a parsed URDF's joints",
+    ("editor/server/routes_collision.py", "joints"):
+        "the collision preview context",
+    ("editor/server/routes_joints.py", "joints"): "a request's body",
+    ("editor/server/urdf_mode.py", "colors"): "the served off-URDF edits",
+    ("editor/server/variants.py", "joints"): "a variant's emitted names",
+    ("exporter/check.py", "joints"): "the emitted names",
+    ("exporter/modelparts/assemble.py", "joints"):
+        "the legacy sw2urdf tree",
+    ("exporter/modelparts/sw2urdf.py", "joints"): "the legacy sw2urdf tree",
+    ("exporter/ros_export.py", "joints"): "a parsed URDF's joints",
+}
+
+
+def _forbidden(rel, k):
+    return (k in MOVED and k not in READERS.get(rel, ())
+            and (rel, k) not in OTHER_KINDS)
+
+
+# Direct reads of the sections not moved yet (``mimic``, ``ports``,
+# ``masses`` ...), per file.  The same words are keys of other dicts too (a
+# parsed URDF's ``links``), which the count includes.
 OTHER_READS = {
-    "editor/core.py": 6,
     "editor/server/commit.py": 1,
     "editor/server/export.py": 5,
-    "editor/server/joint_rows.py": 6,
-    "editor/server/mirror.py": 3,
-    "editor/server/package.py": 6,
-    "editor/server/routes_collision.py": 1,
-    "editor/server/routes_joints.py": 7,
+    "editor/server/joint_rows.py": 2,
+    "editor/server/mirror.py": 2,
+    "editor/server/package.py": 4,
+    "editor/server/routes_joints.py": 5,
     "editor/server/routes_links.py": 5,
     "editor/server/routes_robot.py": 5,
-    "editor/server/urdf_mode.py": 6,
+    "editor/server/urdf_mode.py": 4,
     "editor/server/variant_edits.py": 4,
-    "editor/server/variants.py": 1,
-    "exporter/check.py": 4,
-    "exporter/export.py": 9,
+    "exporter/check.py": 3,
+    "exporter/export.py": 6,
     "exporter/graph_builder.py": 1,
-    "exporter/jointcfg.py": 3,
+    "exporter/jointcfg.py": 2,
     "exporter/mate_relation.py": 3,
     "exporter/mirror.py": 4,
-    "exporter/modelparts/assemble.py": 35,
+    "exporter/modelparts/assemble.py": 31,
     "exporter/modelparts/com_document.py": 1,
-    "exporter/modelparts/config_tree.py": 10,
+    "exporter/modelparts/config_tree.py": 9,
     "exporter/modelparts/hardware.py": 1,
     "exporter/modelparts/mass.py": 2,
-    "exporter/modelparts/sw2urdf.py": 8,
+    "exporter/modelparts/sw2urdf.py": 3,
     "exporter/modelparts/tree.py": 2,
-    "exporter/names.py": 4,
+    "exporter/names.py": 1,
     "exporter/pbr.py": 2,
     "exporter/pipeline.py": 3,
     "exporter/representation.py": 6,
-    "exporter/ros_export.py": 3,
+    "exporter/ros_export.py": 2,
     "exporter/sw2urdf_import/bridge.py": 2,
     "exporter/sw2urdf_import/payload.py": 2,
     "exporter/variant.py": 13,
 }
 
 
-def test_name_sections_are_read_by_namecfg_only():
+def test_moved_sections_are_read_by_their_reader_only():
     bad = [f"{rel}:{line}: reads {k!r}" for rel, reads in _all_reads().items()
-           if rel != READER for k, line in reads if k in MOVED]
+           for k, line in reads if _forbidden(rel, k)]
     assert not bad, (
-        "these take a name section from the config directly; ask "
+        "these take a section from the config directly; ask "
         "sw2robot.exporter.namecfg (names_section, name_map, name_map_dict, "
-        "rename_inverse, root_link_name) instead:\n" + "\n".join(bad))
+        "rename_inverse, root_link_name) or sw2robot.exporter.sectioncfg "
+        "(joints_section, joint_rows_as_written, joint_rows, colors_section, "
+        "colors_map, frame_only_set) instead; a dict of another kind goes "
+        "in OTHER_KINDS with the reason:\n" + "\n".join(bad))
+
+
+def test_other_kinds_are_still_read():
+    # an entry whose file no longer reads the word: remove it
+    now = {(rel, k) for rel, reads in _all_reads().items() for k, _ in reads}
+    stale = sorted(set(OTHER_KINDS) - now)
+    assert not stale, f"remove from OTHER_KINDS: {stale}"
 
 
 def test_other_sections_do_not_gain_readers():
@@ -235,3 +271,91 @@ def test_differs_table_is_still_true(text, a, b):
     cfg = jointcfg.loads(text)
     key = next(iter(cfg))
     assert namecfg.name_map(cfg, key) != namecfg.name_map_dict(cfg, key)
+
+
+# --- joints:, colors:, frame_only: ----------------------------------------
+
+ROWS = [{"parent": "base", "child": "arm"}, "plate"]
+
+
+@pytest.mark.parametrize("value, section, as_written, rows", [
+    (ABSENT, None, [], []),
+    (None, None, [], []),
+    ([], [], [], []),
+    (ROWS, ROWS, ROWS, ROWS),          # a row that is no mapping: handed on
+    ({1: "arm"}, {1: "arm"}, {1: "arm"}, []),
+    ("arm", "arm", "arm", []),
+    (5, 5, 5, []),
+])
+def test_joint_rows(value, section, as_written, rows):
+    cfg = {"base": "base"}
+    if value is not ABSENT:
+        cfg["joints"] = value
+    assert sectioncfg.joints_section(cfg) == section
+    assert sectioncfg.joint_rows_as_written(cfg) == as_written
+    assert sectioncfg.joint_rows(cfg) == rows
+
+
+@pytest.mark.parametrize("value, section, as_map, frame_only", [
+    (ABSENT, None, {}, set()),
+    (None, None, {}, set()),
+    ({}, {}, {}, set()),
+    ({"arm": "#ff0000"}, {"arm": "#ff0000"}, {"arm": "#ff0000"}, {"arm"}),
+    ({1: "#ff0000"}, {1: "#ff0000"}, {1: "#ff0000"}, {"1"}),
+    (["arm", 2], ["arm", 2], {}, {"arm", "2"}),
+])
+def test_link_sections(value, section, as_map, frame_only):
+    cfg = {}
+    if value is not ABSENT:
+        cfg["colors"] = cfg["frame_only"] = value
+    assert sectioncfg.colors_section(cfg) == section
+    assert sectioncfg.colors_map(cfg) == as_map
+    assert sectioncfg.frame_only_set(cfg) == frame_only
+
+
+def test_sections_of_no_mapping_are_absent():
+    for cfg in (None, [], "text"):
+        assert sectioncfg.joints_section(cfg) is None
+        assert sectioncfg.joint_rows_as_written(cfg) == []
+        assert sectioncfg.joint_rows(cfg) == []
+        assert sectioncfg.colors_section(cfg) is None
+        assert sectioncfg.colors_map(cfg) == {}
+        assert sectioncfg.frame_only_set(cfg) == set()
+
+
+def test_joint_rows_callers_answer_as_before():
+    """The answers recorded before ``joints:`` moved to sectioncfg."""
+    ok = {"base": "base", "joints": [{"parent": "base", "child": "arm"},
+                                     {"parent": "arm", "child": "plate"}]}
+    assert jointcfg.validate(ok) == []
+    assert jointcfg.validate({"base": "base", "joints": None}) == []
+    assert jointcfg.validate({"base": "base", "joints": {"arm": 1}}) == [
+        "'joints' must be a list, got dict"]
+    assert PackageNames(ok).joint_index.match("arm__plate").key == \
+        "arm__plate"
+    # joints: not a list -- no rows for the joint index
+    bad = {**ok, "joints": {"arm": "plate"}}
+    assert PackageNames(bad).joint_index.match("arm__plate").key is None
+
+
+DIFFERS_SECTIONS = [
+    ("joints: {arm: plate}",
+     "joint_rows_as_written / joints_section (validate, build_model's "
+     "user rows, the sw2urdf payload's joint ends, the editor's mirror): "
+     "the mapping, handed on",
+     "joint_rows (PackageNames.joint_index, check_refs): no rows"),
+    ("colors: [arm]",
+     "colors_section (the export's ROS, Isaac and MuJoCo packages, the "
+     "editor's preview): the list, handed on",
+     "colors_map (the editor's package colours): no colours"),
+]
+
+
+@pytest.mark.parametrize("text, a, b", DIFFERS_SECTIONS)
+def test_differs_sections_is_still_true(text, a, b):
+    cfg = jointcfg.loads(text)
+    if "joints" in text:
+        assert sectioncfg.joint_rows_as_written(cfg) != \
+            sectioncfg.joint_rows(cfg)
+    else:
+        assert sectioncfg.colors_section(cfg) != sectioncfg.colors_map(cfg)
