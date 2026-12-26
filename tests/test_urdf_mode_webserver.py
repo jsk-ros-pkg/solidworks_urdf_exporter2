@@ -219,7 +219,7 @@ def test_mass_only_keeps_selectable_link_but_folds_in_merged_view(server):
     # mark the fixed-jointed screw link mass-only (front-end "mass-only" type)
     code, r = _post(server, "/api/set_types",
                     {"changes": [{"child": SCREW_LINK, "type": "mass_only"}]})
-    assert code == 200 and r["applied"] == [SCREW_LINK]
+    assert code == 200 and [a["child"] for a in r["applied"]] == [SCREW_LINK]
     # /api/components reports it -- the front-end reads this to show the option
     assert SCREW_LINK in _get_json(server, "/api/components")["mass_only"]
     # editor view: the link + its fixed joint are KEPT (so the joint row stays and
@@ -1249,7 +1249,8 @@ def test_export_zip_obj_formats(server, visual, collision):
 def test_multi_dof_type_in_urdf_input(server, kind):
     code, result = _post(server, "/api/set_types",
                          {"changes": [{"child": TIP_LINK, "type": kind}]})
-    assert code == 200 and result["applied"] == [TIP_LINK], result
+    assert code == 200, result
+    assert [a["child"] for a in result["applied"]] == [TIP_LINK], result
     joint = _joint(_served_urdf(server), REV_JOINT)
     assert joint.get("type") == kind
     assert joint.find("limit") is None

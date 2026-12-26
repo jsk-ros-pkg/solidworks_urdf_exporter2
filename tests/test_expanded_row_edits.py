@@ -83,7 +83,8 @@ def test_link_panel_edits_reach_the_expanded_row(tmp_path):
 
         st, out = _post(base, "/api/set_types", {"changes": [
             {"child": hub, "type": "continuous", "name": "left_wheel"}]})
-        assert st == 200 and out["applied"] == ["left_wheel"], out
+        assert st == 200, out
+        assert out["applied"] == [{"child": hub, "name": "left_wheel"}], out
         assert _row(path, "wheel_1")["type"] == "continuous"
 
 

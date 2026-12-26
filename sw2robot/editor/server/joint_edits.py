@@ -113,6 +113,24 @@ def decide_types(changes):
     return out
 
 
+def type_reply(decided, served):
+    """The ``applied`` / ``missed`` entries of a set_types reply, the same
+    on both kinds of package: ``{"child": ..., "name": ...}`` per item, the
+    child link it names and the joint's name -- as sent, else the served
+    joint's of that child; no ``name`` when there is neither.  The page
+    shows ``name`` (else ``child``) of a missed item."""
+    by_child = served[1]
+    out = []
+    for d in decided:
+        item = d.item if isinstance(d.item, dict) else {}
+        name = item.get("name")
+        joint = by_child.get(d.key) if isinstance(d.key, str) else None
+        if not name and joint is not None:
+            name = joint.get("name")
+        out.append({"child": d.key, **({"name": name} if name else {})})
+    return out
+
+
 def decide_mimic(changes, served):
     """The couplings a set_mimic request asks for.
 

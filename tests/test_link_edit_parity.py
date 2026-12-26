@@ -151,39 +151,31 @@ def _difference(cad, urdf):
     return json.loads(json.dumps(out))
 
 
-#: case -> where the two sides differ (cad first, then urdf)
+#: case -> where the two sides differ (cad first, then urdf).
+#:
+#: By design: set_inertial on a CAD package and set_mass_only on a plain
+#: URDF (the side does not offer them), a link rename on a plain URDF, and
+#: the 409 / 400 of an unknown link in set_color with a good colour (the CAD
+#: side only knows it from the build).  Not decided yet: where a mass-only
+#: link's frame and centre of mass end up.
 DIFFERS = {'color unknown link': {'replies': {'cad': [[409,
-                                             {'error': 'the edit would '
-                                                       'leave joints.yaml '
-                                                       'broken, so it was '
-                                                       'not saved: colors: '
-                                                       "'nothing' names no "
-                                                       'link and no part '
-                                                       'of the assembly -- '
-                                                       'fix or remove the '
+                                             {'error': 'the edit would leave '
+                                                       'joints.yaml broken, '
+                                                       'so it was not saved: '
+                                                       "colors: 'nothing' "
+                                                       'names no link and no '
+                                                       'part of the assembly '
+                                                       '-- fix or remove the '
                                                        'entry',
-                                              'problems': ['colors: '
-                                                           "'nothing' "
-                                                           'names no link '
-                                                           'and no part of '
-                                                           'the assembly '
-                                                           '-- fix or '
-                                                           'remove the '
+                                              'problems': ["colors: 'nothing' "
+                                                           'names no link and '
+                                                           'no part of the '
+                                                           'assembly -- fix '
+                                                           'or remove the '
                                                            'entry']}]],
                                     'urdf': [[400,
                                               {'error': 'no such link: '
                                                         'nothing'}]]}},
- 'color unknown link and malformed': {'replies': {'cad': [[400,
-                                                           {'error': 'invalid '
-                                                                     'color '
-                                                                     "'red': "
-                                                                     'want '
-                                                                     '#RRGGBB'}]],
-                                                  'urdf': [[400,
-                                                            {'error': 'no '
-                                                                      'such '
-                                                                      'link: '
-                                                                      'nothing'}]]}},
  'inertial all': {'links': {'{A}': {'com': [[0.03, 0.0, 0.0025],
                                             [0.0, 0.0, 0.01]],
                                     'inertia': [[2.83e-07,
@@ -215,9 +207,9 @@ DIFFERS = {'color unknown link': {'replies': {'cad': [[409,
                                          'mass': 0.5}]]}},
  'inertial mass': {'links': {'{A}': {'mass': [0.008, 0.5]}},
                    'replies': {'cad': [[400,
-                                        {'error': 'inertial editing is '
-                                                  'only available in '
-                                                  'URDF-input mode'}]],
+                                        {'error': 'inertial editing is only '
+                                                  'available in URDF-input '
+                                                  'mode'}]],
                                'urdf': [[200,
                                          {'com': None,
                                           'inertia': None,
@@ -228,14 +220,13 @@ DIFFERS = {'color unknown link': {'replies': {'cad': [[409,
                                                      'only available in '
                                                      'URDF-input mode'}]],
                                   'urdf': [[400,
-                                            {'error': 'mass must be a '
-                                                      'finite number > 0 '
-                                                      '(got -1.0)'}]]}},
+                                            {'error': 'mass must be a finite '
+                                                      'number > 0 (got '
+                                                      '-1.0)'}]]}},
  'inertial unknown link': {'replies': {'cad': [[400,
-                                                {'error': 'inertial '
-                                                          'editing is only '
-                                                          'available in '
-                                                          'URDF-input '
+                                                {'error': 'inertial editing '
+                                                          'is only available '
+                                                          'in URDF-input '
                                                           'mode'}]],
                                        'urdf': [[400,
                                                  {'error': 'no such link: '
@@ -246,8 +237,7 @@ DIFFERS = {'color unknown link': {'replies': {'cad': [[409,
                                                         'on': True}]],
                                               'urdf': [[400,
                                                         {'error': 'mass-only '
-                                                                  'is '
-                                                                  'edited '
+                                                                  'is edited '
                                                                   'via '
                                                                   'set_types '
                                                                   'in '
@@ -256,7 +246,8 @@ DIFFERS = {'color unknown link': {'replies': {'cad': [[409,
  'mass only by type': {'links': {'{A}': {'com': [[0.03, 0.0, 0.0],
                                                  [0.03, 0.0, 0.0025]]}},
                        'replies': {'cad': [[200,
-                                            {'applied': [None],
+                                            {'applied': [{'child': '{A}',
+                                                          'name': '{JA}'}],
                                              'missed': [],
                                              'origins': {'Plate_1__Lever_1': {'axis': '0 '
                                                                                       '0 '
@@ -277,9 +268,12 @@ DIFFERS = {'color unknown link': {'replies': {'cad': [[409,
                                                                                      '0 '
                                                                                      '0.005'}}}]],
                                    'urdf': [[200,
-                                             {'applied': ['{A}'],
+                                             {'applied': [{'child': '{A}',
+                                                           'name': '{JA}'}],
                                               'missed': [],
-                                              'origins': {'Plate_1__Lever_1': {'axis': None,
+                                              'origins': {'Plate_1__Lever_1': {'axis': '0 '
+                                                                                       '0 '
+                                                                                       '1',
                                                                                'rpy': '0 '
                                                                                       '0 '
                                                                                       '0',
@@ -295,57 +289,6 @@ DIFFERS = {'color unknown link': {'replies': {'cad': [[409,
                                                                                'xyz': '0.3 '
                                                                                       '0 '
                                                                                       '0.005'}}}]]}},
- 'rename joint': {'replies': {'cad': [[200,
-                                       {'kind': 'joint',
-                                        'new': 'joint_x',
-                                        'ok': True,
-                                        'old': '{JA}'}]],
-                              'urdf': [[200,
-                                        {'kind': 'joint',
-                                         'new': 'joint_x',
-                                         'old': '{JA}'}]]}},
- 'rename joint and reset': {'replies': {'cad': [[200,
-                                                 {'kind': 'joint',
-                                                  'new': 'joint_x',
-                                                  'ok': True,
-                                                  'old': '{JA}'}],
-                                                [200,
-                                                 {'kind': 'joint',
-                                                  'new': '',
-                                                  'ok': True,
-                                                  'old': 'joint_x'}]],
-                                        'urdf': [[200,
-                                                  {'kind': 'joint',
-                                                   'new': 'joint_x',
-                                                   'old': '{JA}'}],
-                                                 [200,
-                                                  {'kind': 'joint',
-                                                   'new': '',
-                                                   'old': 'joint_x'}]]}},
- 'rename joint taken': {'replies': {'cad': [[400,
-                                             {'error': "'Plate_1__Lever_2' "
-                                                       'already names '
-                                                       'another joint'}]],
-                                    'urdf': [[400,
-                                              {'error': 'name '
-                                                        "'Plate_1__Lever_2' "
-                                                        'already used by '
-                                                        "'Plate_1__Lever_2'"}]]}},
- 'rename joint unchanged': {'replies': {'cad': [[200,
-                                                 {'kind': 'joint',
-                                                  'new': '{JA}',
-                                                  'ok': True,
-                                                  'old': '{JA}'}]],
-                                        'urdf': [[200,
-                                                  {'kind': 'joint',
-                                                   'new': '{JA}',
-                                                   'old': '{JA}'}]]}},
- 'rename joint unknown': {'replies': {'cad': [[400,
-                                               {'error': 'no joint '
-                                                         "'nothing'"}]],
-                                      'urdf': [[400,
-                                                {'error': 'no such joint: '
-                                                          'nothing'}]]}},
  'rename link': {'joints': {'arm_x': ['{JA}', None], '{A}': [None, '{JA}']},
                  'links': {'arm_x': [{'color': None,
                                       'com': [0.03, 0.0, 0.0025],
@@ -377,34 +320,12 @@ DIFFERS = {'color unknown link': {'replies': {'cad': [[409,
                                                  'supported in URDF-input '
                                                  'mode'}]]}},
  'rename link unknown': {'replies': {'cad': [[400,
-                                              {'error': 'no link '
-                                                        "'nothing'"}]],
+                                              {'error': "no link 'nothing'"}]],
                                      'urdf': [[400,
-                                               {'error': 'link rename is '
-                                                         'not yet '
-                                                         'supported in '
+                                               {'error': 'link rename is not '
+                                                         'yet supported in '
                                                          'URDF-input '
-                                                         'mode'}]]}},
- 'reset names': {'replies': {'cad': [[200,
-                                      {'kind': 'joint',
-                                       'new': 'joint_x',
-                                       'ok': True,
-                                       'old': '{JA}'}],
-                                     [200,
-                                      {'kind': 'joint',
-                                       'new': 'joint_y',
-                                       'ok': True,
-                                       'old': '{JB}'}],
-                                     [200, {'ok': True}]],
-                             'urdf': [[200,
-                                       {'kind': 'joint',
-                                        'new': 'joint_x',
-                                        'old': '{JA}'}],
-                                      [200,
-                                       {'kind': 'joint',
-                                        'new': 'joint_y',
-                                        'old': '{JB}'}],
-                                      [200, {'ok': True, 'reset': 2}]]}}}
+                                                         'mode'}]]}}}
 
 
 @pytest.mark.parametrize("case", sorted(CASES))

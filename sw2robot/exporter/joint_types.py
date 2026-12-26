@@ -126,6 +126,25 @@ def can_mimic(jtype) -> bool:
 # against it by tests/test_joint_types.py; regenerate it with
 #   python -m sw2robot.exporter.joint_types > sw2robot/editor/web/joint-types.js
 
+def retype_drops(jtype):
+    """The elements a joint loses when an edit makes it ``jtype``.
+
+    A type without a range loses its ``<limit>``; one of several degrees
+    of freedom its ``<mimic>`` and physics.  The ``<axis>`` goes only where
+    the URDF has none for the type (floating): a fixed joint keeps the axis
+    it had, as the CAD build writes it, so a joint made fixed and back
+    turns about the same axis."""
+    drops = []
+    if not has_range(jtype):
+        drops.append("limit")
+    if not takes_axis(jtype) and jtype != "fixed":
+        drops.append("axis")
+    if is_multi_dof(jtype):
+        drops.extend(("mimic", "dynamics", "safety_controller",
+                      "calibration"))
+    return tuple(drops)
+
+
 def page_module() -> str:
     """The ES module the page imports: FACTS and the same questions."""
     table = json.dumps({t: f._asdict() for t, f in FACTS.items()}, indent=2)

@@ -858,8 +858,10 @@ def _applied(plan, code, reply):
         # set).  None: saved, no value to find in the URDF
         return True if reply["applied"] else None
     if "applied" in reply or "missed" in reply:
-        names = [x if isinstance(x, str) else x.get("child") or x.get("name")
-                 for x in reply.get("applied") or []]
+        # set_types names each item by child link and joint name
+        names = [n for x in reply.get("applied") or []
+                 for n in ([x] if isinstance(x, str)
+                           else (x.get("child"), x.get("name")))]
         return plan.target in names
     return True
 

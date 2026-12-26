@@ -17,6 +17,7 @@ from sw2robot.exporter.names import (
 )
 
 from .commit import (
+    Robot,
     Want,
     _close,
     _rebuild,
@@ -788,10 +789,27 @@ def _set_mirror_limb(ctx, body):
                 reply, build=build_checked, checked=checked)
 
 
+def _may_name_a_link(ctx, ref):
+    """Whether joints.yaml reference ``ref`` may reach a link or a part of
+    the CAD package before a build: a served link, one the build's index
+    resolves, or a part of the graph (as the build's own check of a
+    per-link entry takes it)."""
+    from sw2robot.exporter.name_index import cad_part_names, names_cad_part
+    if not isinstance(ref, str) or not ref:
+        return False
+    robot = Robot.served(ctx.pkg_dir, ctx.urdf_rel)
+    if ref in robot.links or robot.link_of(ref) is not None:
+        return True
+    graph = _load_graph(ctx.pkg_dir)
+    return graph is not None and names_cad_part(ref, cad_part_names(graph))
+
+
 def _color_check(ctx, body):
     """The colour asked as '#rrggbb', None to remove the override."""
     try:
-        return decide_color(body, None).values["color"]
+        return decide_color(body, None,
+                            lambda link: _may_name_a_link(ctx, link)
+                            ).values["color"]
     except ValueError as e:
         raise refuse(str(e)) from e
 

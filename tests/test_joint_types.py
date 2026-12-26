@@ -203,7 +203,9 @@ def test_an_edited_joint_is_built_as_its_type_says(tmp_path, jtype):
     limit = j1.find("limit")
     assert (limit is not None and limit.get("lower") == "-0.5") \
         == jt.has_range(jtype)
-    assert (j1.find("axis") is not None) == jt.takes_axis(jtype)
+    # a joint made fixed keeps the <axis> it had, as the CAD build writes it
+    assert (j1.find("axis") is not None) == (jt.takes_axis(jtype)
+                                             or jtype == "fixed")
     assert (j2.find("mimic") is not None) == (not jt.is_multi_dof(jtype))
     assert ("j1" in [j["name"] for j in st.movable_joints()]) \
         == jt.is_single_dof(jtype)

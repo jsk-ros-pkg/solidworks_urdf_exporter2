@@ -487,7 +487,8 @@ def test_multi_dof_ros_description_and_simulator_limits(server):
             {"name": FIXED_JOINT, "child": SCREW_LINK, "type": "floating"},
         ]},
     )
-    assert code == 200 and response["applied"] == [REV_JOINT, FIXED_JOINT], response
+    assert code == 200, response
+    assert [a["name"] for a in response["applied"]] == [REV_JOINT, FIXED_JOINT]
     report = check_package(str(pkg), config_path=pkg / "fingertip.joints.yaml",
                            screw_check=False)
     assert {f["subjects"][0] for f in report["findings"]
@@ -529,7 +530,8 @@ def test_planar_mate_normal_and_flip_survive_rebuild(server):
         base, "/api/set_types",
         {"changes": [{"name": REV_JOINT, "child": TIP_LINK, "type": "planar"}]},
     )
-    assert code == 200 and result["applied"] == [REV_JOINT], result
+    assert code == 200, result
+    assert [a["name"] for a in result["applied"]] == [REV_JOINT], result
 
     def normal():
         joint = _joint(_served_urdf(base), REV_JOINT)
@@ -571,7 +573,8 @@ def test_live_collision_moves_multi_dof_after_type_edit(server, kind, dof):
         base, "/api/set_types",
         {"changes": [{"name": REV_JOINT, "child": TIP_LINK, "type": kind}]},
     )
-    assert code == 200 and result["applied"] == [REV_JOINT], result
+    assert code == 200, result
+    assert [a["name"] for a in result["applied"]] == [REV_JOINT], result
     # the scalar model of the old URDF is not used for the new one
     code, result = _post(base, "/api/collision", {"angles": {REV_JOINT: 0.05}})
     assert code == 200 and result == {"ready": False}, result

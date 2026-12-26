@@ -128,71 +128,10 @@ FLIPS = {f"axis of the {what} of a mimic": [
 #: case -> where the two kinds of package differ today: ``replies`` (each
 #: side's ``[status, applied, missed]`` per step) and, per joint (by its
 #: child), ``field: [CAD, plain URDF]``.  A strict list: a case that differs
-#: otherwise, or no longer, fails the test.
-#:
-#: - set_types answers by joint name on a CAD package and by child link on
-#:   a plain URDF (the page reads both).
-#: - a fixed joint keeps its ``<axis>`` in the CAD build; the overlay's
-#:   writer drops it (a writer difference, not one of the edit).
-DIFFERS = {'axis of fixed': {'replies': {'cad': [[200, ['{JA}'], []],
-                                       [200, [], ['{JA}']]],
-                               'urdf': [[200, ['{A}'], []],
-                                        [200, [], ['{JA}']]]},
-                   '{A}': {'axis': [{'xyz': [0.0, 0.0, 1.0]}, None]}},
- 'axis of planar': {'replies': {'cad': [[200, ['{JA}'], []],
-                                        [200, ['{JA}'], []]],
-                                'urdf': [[200, ['{A}'], []],
-                                         [200, ['{JA}'], []]]}},
- 'limits on fixed': {'replies': {'cad': [[200, ['{JA}'], []],
-                                         [409, [], []]],
-                                 'urdf': [[200, ['{A}'], []],
-                                          [409, [], []]]},
-                     '{A}': {'axis': [{'xyz': [0.0, 0.0, 1.0]}, None]}},
- 'mimic of a fixed master': {'replies': {'cad': [[200, ['{JA}'], []],
-                                                 [200, [], ['{B}']]],
-                                         'urdf': [[200, ['{A}'], []],
-                                                  [200, [], ['{B}']]]},
-                             '{A}': {'axis': [{'xyz': [0.0, 0.0, 1.0]},
-                                              None]}},
- 'mimic of a floating master': {'replies': {'cad': [[200, ['{JA}'], []],
-                                                    [200, [], ['{B}']]],
-                                            'urdf': [[200, ['{A}'], []],
-                                                     [200, [], ['{B}']]]}},
- 'mimic on a fixed follower': {'replies': {'cad': [[200, ['{JA}'], []],
-                                                   [200, [], ['{A}']]],
-                                           'urdf': [[200, ['{A}'], []],
-                                                    [200, [], ['{A}']]]},
-                               '{A}': {'axis': [{'xyz': [0.0, 0.0, 1.0]},
-                                                None]}},
- 'physics on fixed': {'replies': {'cad': [[200, ['{JA}'], []],
-                                          [409, [], []]],
-                                  'urdf': [[200, ['{A}'], []],
-                                           [409, [], []]]},
-                      '{A}': {'axis': [{'xyz': [0.0, 0.0, 1.0]}, None]}},
- 'types back to revolute': {'replies': {'cad': [[200, ['{JA}'], []],
-                                                [200, ['{JA}'], []]],
-                                        'urdf': [[200, ['{A}'], []],
-                                                 [200, ['{A}'], []]]}},
- 'types continuous': {'replies': {'cad': [[200, ['{JA}'], []]],
-                                  'urdf': [[200, ['{A}'], []]]}},
- 'types fixed': {'replies': {'cad': [[200, ['{JA}'], []]],
-                             'urdf': [[200, ['{A}'], []]]},
-                 '{A}': {'axis': [{'xyz': [0.0, 0.0, 1.0]}, None]}},
- 'types floating': {'replies': {'cad': [[200, ['{JA}'], []]],
-                                'urdf': [[200, ['{A}'], []]]}},
- 'types mass_only': {'replies': {'cad': [[200, ['{JA}'], []]],
-                                 'urdf': [[200, ['{A}'], []]]},
-                     '{A}': {'axis': [{'xyz': [0.0, 0.0, 1.0]}, None]}},
- 'types not an editor type': {'replies': {'cad': [[200, [], ['{JA}']]],
-                                          'urdf': [[200, [], ['{A}']]]}},
- 'types one unknown': {'replies': {'cad': [[200, ['{JA}'], ['nothing']]],
-                                   'urdf': [[200, ['{A}'], ['nothing']]]}},
- 'types planar': {'replies': {'cad': [[200, ['{JA}'], []]],
-                              'urdf': [[200, ['{A}'], []]]}},
- 'types prismatic': {'replies': {'cad': [[200, ['{JA}'], []]],
-                                 'urdf': [[200, ['{A}'], []]]}},
- 'types revolute': {'replies': {'cad': [[200, ['{JA}'], []]],
-                                'urdf': [[200, ['{A}'], []]]}}}
+#: otherwise, or no longer, fails the test.  None differs: set_types answers
+#: by child link and joint name on both, and a fixed joint keeps its
+#: ``<axis>`` on both (server/joint_edits.py).
+DIFFERS = {}
 
 
 def _fill(obj, names):
@@ -278,7 +217,7 @@ def _names(pkg):
 
 def _children(items, names):
     """What a reply calls applied / missed, as the children of the request
-    (set_types answers by joint name, set_axis by joint name)."""
+    (set_types answers ``{child, name}``, set_axis by joint name)."""
     back = {v: k for k, v in names.items()}
     out = []
     for it in items or []:
