@@ -93,8 +93,15 @@ class Edit:
         message of the 400 that refuses the edit there.
     urdf : tuple, str
         For a plain URDF package: ``(setter, args)`` runs
-        ``_um_reply(setter, *args(body))``; a str is the message of the 400
-        that refuses it; :data:`SAME_AS_CAD` runs ``cad`` there too.
+        ``setter(state, *args(body))`` through ``_um_reply``; a str is the
+        message of the 400 that refuses it; :data:`SAME_AS_CAD` runs ``cad``
+        there too.
+    label : callable, optional
+        ``label(body)`` -> the undo label of the edit on a plain URDF package
+        (needed with a ``(setter, args)`` ``urdf``), asked once the setter
+        has taken the request.  It is made by the same function of words as
+        the CAD function's :attr:`Save.label`, so both kinds of package name
+        one edit alike.
     needs : callable, optional
         ``needs(body)`` is false for a request that names nothing to edit:
         it is refused like one without a package, with ``needs_message``.
@@ -127,6 +134,7 @@ class Edit:
     missing: str = "joints.yaml not found"
     also_needs: tuple = field(default=())
     reads_body: bool = True
+    label: Callable[[dict], str] | None = None
 
 
 _UNREAD = object()
@@ -210,7 +218,7 @@ def _run(handler, cls, edit, body):
         raise refuse(way)
     if isinstance(way, tuple):
         setter, args = way
-        handler._um_reply(setter, *args(body))
+        handler._um_reply(lambda: edit.label(body), setter, *args(body))
         return None
     if cad and edit.check is not None:
         ctx.checked = edit.check(ctx, body)

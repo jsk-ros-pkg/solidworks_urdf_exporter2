@@ -282,7 +282,7 @@ def _set_limits(ctx, body):
             doc, row, d.values["lower"], d.values["upper"],
             d.values["continuous"], live, d.values["type"]), "limits")
     return Save(
-        f"limits x{len(written)}", "joint", [
+        _rows_label("limits", len(written)), "joint", [
             want_joint(d.key, d.key,
                        lambda j, v=d.values: _limit_in_joint(
                            j, v["lower"], v["upper"], v["continuous"]),
@@ -311,7 +311,7 @@ def _set_physics(ctx, body):
         lambda doc, row, d: _set_joint_physics_yaml(
             doc, row, d.values["sent"], live), "physics")
     return Save(
-        f"physics x{len(written)}", "joint", [
+        _rows_label("physics", len(written)), "joint", [
             want_joint(d.key, d.key,
                        lambda j, it=d.item: _physics_in_joint(j, it),
                        ctx.names.link_display)
@@ -354,7 +354,7 @@ def _set_axis(ctx, body):
               f"{len(missed)} not matched")
         return {**res.reply(), "not_saved": []}
     return Save(
-        f"flip axis x{len(joints)}", "joint",
+        _rows_label("flip axis", len(joints)), "joint",
         [want_joint_named(jn, jn, lambda j, jn=jn: _axis_reversed(
             before[jn], _axis_of(j))) for jn in joints], reply)
 
@@ -403,7 +403,7 @@ def _set_types(ctx, body):
         return answer([applied[i] for i in res.applied],
                       missed + [applied[i] for i in res.missed])
     return Save(
-        f"joint type x{len(applied)}", "joint", [
+        _rows_label("joint type", len(applied)), "joint", [
             want_joint(i, d.key, _type_is(d.values["type"]),
                        names.link_display)
             for i, d in enumerate(applied)], reply)
@@ -477,8 +477,8 @@ def _set_mimic(ctx, body):
                 "reasons": {decided[i].key: r
                             for i, r in res.reasons.items()},
                 "not_saved": list(unsaved.values())}
-    return Save(f"mimic x{len(changes) - len(no_row)}", "joint", wants,
-                reply)
+    return Save(_rows_label("mimic", len(changes) - len(no_row)), "joint",
+                wants, reply)
 
 
 def _redetect_couplings(ctx, body):
@@ -590,26 +590,43 @@ def _set_joint_reviewed(ctx, body):
               f"{'hold' if on else 'drop'} '{jid}'")], reply)
 
 
+def _rows_label(what, n):
+    """The undo label of a joint edit of ``n`` rows, on both kinds of
+    package."""
+    return f"{what} x{n}"
+
+
+def _sent_label(what, field):
+    """``label(body)`` of a plain-URDF joint edit: ``_rows_label`` of the
+    rows the body sends in ``field``."""
+    return lambda b: _rows_label(what, len(b.get(field) or []))
+
+
 #: The joint edits: the CAD function and the plain-URDF one of each.
 JOINT_EDITS = {
     "set_limits": Edit(
+        label=_sent_label("limits", "limits"),
         cad=_set_limits, before=_limits_before,
         urdf=(_um_set_limits, lambda b: (b.get("limits") or [],
                                          bool(b.get("sweep"))))),
     "set_physics": Edit(
+        label=_sent_label("physics", "physics"),
         cad=_set_physics, before=_physics_before,
         urdf=(_um_set_physics, lambda b: (b.get("physics") or [],))),
     "set_axis": Edit(
+        label=_sent_label("flip axis", "joints"),
         cad=_set_axis,
         urdf=(_um_set_axis, lambda b: (b.get("joints") or [],)),
         missing="{name}.joints.yaml not found -- a flip is kept there; "
                 "re-extract this package once"),
     "set_types": Edit(
+        label=_sent_label("joint type", "changes"),
         cad=_set_types,
         urdf=(_um_set_types, lambda b: (b.get("changes") or [],)),
         missing="{name}.joints.yaml not found -- this package predates "
                 "config templates; re-extract it once"),
     "set_mimic": Edit(
+        label=_sent_label("mimic", "changes"),
         cad=_set_mimic,
         urdf=(_um_set_mimic, lambda b: (b.get("changes") or [],)),
         missing="{name}.joints.yaml not found -- re-extract this package "

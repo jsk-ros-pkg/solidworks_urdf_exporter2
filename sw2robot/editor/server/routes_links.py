@@ -550,7 +550,7 @@ def _set_link_inertial(ctx, body):
     def reply(_res):
         print(f"[sw2robot.web] set_link_inertial: {link} -> {entry}")
         return {"link": link, "inertial": entry}
-    return Save(f"inertial of {link[:30]}", "link", [want_link(
+    return Save(_inertial_label(link), "link", [want_link(
         link, link,
         lambda _b, a: not entry or inertial_is(link_el(a, link), entry),
         f"the rebuilt link '{link}' does not have the inertial asked")],
@@ -796,6 +796,16 @@ def _color_check(ctx, body):
         raise refuse(str(e)) from e
 
 
+def _color_label(link):
+    """The undo label of a colour edit, on both kinds of package."""
+    return f"color of {(link or '')[:30]}"
+
+
+def _inertial_label(link):
+    """The undo label of an inertial edit, on both kinds of package."""
+    return f"inertial of {(link or '')[:30]}"
+
+
 def _set_color(ctx, body):
     # per-link visual colour override, stored as a `colors:` block in
     # joints.yaml ({component name -> '#RRGGBB'}).  The viewer paints it
@@ -817,7 +827,7 @@ def _set_color(ctx, body):
         return {"link": comp, "color": norm}
     # the colour acts where the viewer paints it (and the export bakes it):
     # the colours resolved to the links they reach
-    return Save(f"color of {comp[:30]}", "link", [want_link(
+    return Save(_color_label(comp), "link", [want_link(
         comp, comp, lambda _b, a: _viewer_colors(
             ctx.pkg_dir, ctx.urdf_rel).get(a.link_of(comp)) == norm,
         f"the viewer does not paint link '{comp}' "
@@ -865,8 +875,10 @@ LINK_EDITS = {
     "set_color": Edit(
         cad=_set_color, check=_color_check,
         urdf=(_um_set_color, lambda b: (b,)),
+        label=lambda b: _color_label(b.get("link")),
         needs=_link, needs_message="no package/link"),
     "set_inertial": Edit(
         cad="inertial editing is only available in URDF-input mode",
-        urdf=(_um_set_inertial, lambda b: (b,))),
+        urdf=(_um_set_inertial, lambda b: (b,)),
+        label=lambda b: _inertial_label(b.get("link"))),
 }

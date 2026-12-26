@@ -240,14 +240,16 @@ class RobotRoutes:
               f"{preview['name']} (changed={changed})")
         return self._send_json(payload)
 
-    def _um_reply(self, fn, *args):
+    def _um_reply(self, label, fn, *args):
         """Run a URDF-mode edit and JSON-reply, turning a bad-input error into a
         400 the editor surfaces (rather than the generic 500) -- TypeError covers
         a malformed body, e.g. a null in the com/inertia arrays.
 
         The one place that keeps or drops an edit.  Once the edit succeeds
         and the robot it means differs from before (:func:`_um_meaning`), the
-        pre-edit overlay becomes an undo step and the overlay is saved to the
+        pre-edit overlay becomes an undo step, kept as ``(label(), overlay)``
+        like a CAD package's history (``label`` is asked only now, for a
+        request the setter took), and the overlay is saved to the
         sidecar, without the entries that change nothing
         (:func:`_um_drop_no_edits`).  An edit that changes nothing puts the
         overlay back as it was and writes nothing, so the sidecar (or its
@@ -268,7 +270,7 @@ class RobotRoutes:
         if snap is not None:
             now = _um_meaning(st)
             if meant != now:
-                _um["undo"].append(snap)
+                _um["undo"].append((label(), snap))
                 del _um["undo"][:-50]
                 _um["redo"].clear()
                 _um_drop_no_edits(st, now)
@@ -304,11 +306,10 @@ class RobotRoutes:
         """GET /api/history"""
         cls = type(self)
         if cls.pkg_dir and not _cad_mode(cls.pkg_dir):   # URDF-mode stack
-            return self._send_json(
-                {"undo": ["edit"] * len(_um["undo"]),
-                 "redo": ["edit"] * len(_um["redo"])})
-        h = _hist(cls.pkg_dir) if cls.pkg_dir else {"undo": [],
-                                                    "redo": []}
+            h = _um
+        else:
+            h = _hist(cls.pkg_dir) if cls.pkg_dir else {"undo": [],
+                                                        "redo": []}
         return self._send_json(
             {"undo": [l for l, _t in h["undo"]],
              "redo": [l for l, _t in h["redo"]]})
@@ -417,11 +418,13 @@ class RobotRoutes:
         if not _cad_mode(cls.pkg_dir):       # URDF-input mode: overlay stack
             if not _um[src]:
                 return self._send_json({"error": f"nothing to {src}"}, 400)
-            _um[dst].append(_um_overlay_json(_um["state"]))
-            _um_restore(_um[src].pop())
+            label, snap = _um[src].pop()
+            _um[dst].append((label, _um_overlay_json(_um["state"])))
+            _um_restore(snap)
             _invalidate_preview_parts()
+            print(f"[sw2robot.web] {src}: {label}")
             return self._send_json(
-                {"done": src, "undo": len(_um["undo"]),
+                {"done": src, "label": label, "undo": len(_um["undo"]),
                  "redo": len(_um["redo"])})
         name = os.path.splitext(os.path.basename(cls.urdf_rel))[0]
         yml = os.path.join(cls.pkg_dir, name + ".joints.yaml")
@@ -633,6 +636,18 @@ def _set_root_pose(ctx, body):
                 [want_root_frame("root", moved)], reply)
 
 
+#: The undo label of resetting every name, on both kinds of package.
+_RESET_NAMES_LABEL = "reset all names"
+
+
+def _rename_label(kind, old, new):
+    """The undo label of a rename (an empty ``new`` resets the name), on
+    both kinds of package."""
+    if not new:
+        return f"reset {kind} name {old}"
+    return f"rename {kind} {old}->{new}"
+
+
 def _rename_before(ctx, body):
     try:
         rename_request(body)
@@ -681,14 +696,14 @@ def _rename(ctx, body):
                         f"{kind} name {old}")
         _rename_port(doc, port, kind, None if reset else new)
     elif reset:
-        commit_label = f"reset {kind} name {old}"
+        commit_label = _rename_label(kind, old, new)
         if is_root:
             # the template's commented line stays
             doc.remove_section("root_link_name")
         else:
             doc.remove_map_entry(mapkey, key)
     else:
-        commit_label = f"rename {kind} {old}->{new}"
+        commit_label = _rename_label(kind, old, new)
         if is_root:
             # the root's display name; the template's commented
             # `# root_link_name:` line becomes the entry
@@ -881,7 +896,7 @@ def _reset_names(ctx, body):
         _invalidate_preview_parts()
         print("[sw2robot.web] reset all names to default")
         return {"ok": True}
-    return Save("reset all names", "rename", [Want(
+    return Save(_RESET_NAMES_LABEL, "rename", [Want(
         "names", lambda b, a: set(),
         lambda _b, a: not (gone["link"] & set(a.links)
                            or gone["joint"] & set(a.by_name)),
@@ -902,6 +917,7 @@ ROBOT_EDITS = {
     "rename": Edit(
         cad=_rename, before=_rename_before,
         urdf=(_um_rename, lambda b: (b,)),
+        label=lambda b: _rename_label(*rename_request(b)),
         missing="joints.yaml not found -- re-extract once"),
     "add_port": Edit(
         cad=_add_port, urdf=SAME_AS_CAD,
@@ -911,5 +927,6 @@ ROBOT_EDITS = {
         needs=lambda b: b.get("name"), needs_message="no package/name"),
     "reset_names": Edit(
         cad=_reset_names, urdf=(_um_reset_names, lambda _b: ()),
+        label=lambda _b: _RESET_NAMES_LABEL,
         reads_body=False),
 }
