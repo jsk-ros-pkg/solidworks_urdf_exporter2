@@ -44,6 +44,7 @@ from .joint_edits import (
     decide_mimic,
     decide_physics,
     decide_types,
+    type_reply,
 )
 from .joint_rows import (
     _flip_in_package_yaml,
@@ -388,12 +389,10 @@ def _set_types(ctx, body):
     def answer(applied, missed):
         print(f"[sw2robot.web] set_types: {len(applied)} applied, "
               f"{len(missed)} not matched")
-        by_name, _ = _rebuilt_joints(ctx.pkg_dir, ctx.urdf_rel)
-        # by the joint name the page sent (a plain URDF answers by child:
-        # a difference test_joint_edit_parity.py lists)
-        return {"applied": [d.item.get("name") for d in applied],
-                "missed": [d.item.get("name") for d in missed],
-                **_joint_frames_reply(by_name)}
+        served = _rebuilt_joints(ctx.pkg_dir, ctx.urdf_rel)
+        return {"applied": type_reply(applied, served),
+                "missed": type_reply(missed, served),
+                **_joint_frames_reply(served[0])}
     if not applied:
         # nothing to save: answered without a rebuild
         raise Answer(answer(applied, missed))

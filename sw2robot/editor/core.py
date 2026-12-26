@@ -34,6 +34,7 @@ from sw2robot.exporter.joint_types import (
     has_range,
     is_multi_dof,
     is_single_dof,
+    retype_drops,
     takes_axis,
 )
 from sw2robot.exporter.urdf_writer import DEFAULT_EFFORT, DEFAULT_VELOCITY
@@ -1043,16 +1044,10 @@ def build_urdf(state: RobotCompilerState, sanitize: bool = True,
         # <limit>/<axis>, as a joint changed away and back must be the base
         if e.jtype and e.jtype != je.get("type"):
             je.set("type", e.jtype)
-            if not has_range(e.jtype):
-                tags = ["limit"]
-                if not takes_axis(e.jtype):
-                    tags.append("axis")
-                if is_multi_dof(e.jtype):
-                    tags.extend(("mimic", "dynamics", "safety_controller", "calibration"))
-                for tag in tags:
-                    el = je.find(tag)
-                    if el is not None:
-                        je.remove(el)
+            for tag in retype_drops(e.jtype):
+                el = je.find(tag)
+                if el is not None:
+                    je.remove(el)
         # backfill the <axis> BEFORE the flip, so flipping a joint that this same
         # edit just made movable (it had no axis) still takes effect
         if takes_axis(je.get("type")) and je.find("axis") is None:

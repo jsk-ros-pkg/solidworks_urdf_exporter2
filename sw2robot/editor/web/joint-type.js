@@ -323,7 +323,9 @@ async function saveTypeChanges(post, changes, { reload = false } = {}) {
     const r = await post('/api/set_types', { changes });
     refreshHistory();
     if (r.missed?.length) {
-      log(t('types.notFound', { list: r.missed.join(', ') }), 'wrn');
+      // each entry names the joint and its child link (server/joint_edits.py)
+      const list = r.missed.map(m => m.name ?? m.child).join(', ');
+      log(t('types.notFound', { list }), 'wrn');
     } else if (!r.applied?.length) {
       log(t('types.noneMatched'), 'err');
     } else {

@@ -55,7 +55,9 @@ from .link_edits import (
     decide_rename,
     decide_reset_names,
     invalid_name_message,
+    rename_reply,
     rename_request,
+    reset_names_reply,
 )
 from .mirror import (
     _ROOT_POSE_PLANE_ATOL,
@@ -668,7 +670,7 @@ def _rename(ctx, body):
         raise refuse(str(e)) from e
     old, new, reset = d.values["old"], d.values["new"], d.values["reset"]
     if d.values["unchanged"]:
-        raise Answer({"ok": True, "kind": kind, "old": old, "new": new})
+        raise Answer(rename_reply(d))
     txt = ctx.txt
     doc = ctx.doc
     if kind == "joint":
@@ -752,7 +754,7 @@ def _rename(ctx, body):
         print(f"[sw2robot.web] "
               f"{'reset' if reset else 'rename'} {kind}: {old}"
               f"{'' if reset else ' -> ' + new}")
-        return {"ok": True, "kind": kind, "old": old, "new": new}
+        return rename_reply(d)
     return Save(commit_label, "rename", wants, reply)
 
 
@@ -884,7 +886,7 @@ def _reset_names(ctx, body):
         if doc.has((f"{tag}_names",)) else None
         for tag in ("link", "joint")})
     if d.missed:
-        raise Answer({"ok": True, "reset": 0})
+        raise Answer(reset_names_reply(d))
     _repoint_mimic_masters(doc, package_names(txt).stale_joint_displays())
     doc.remove_section("link_names")
     doc.remove_section("joint_names")
@@ -895,7 +897,7 @@ def _reset_names(ctx, body):
     def reply(_res):
         _invalidate_preview_parts()
         print("[sw2robot.web] reset all names to default")
-        return {"ok": True}
+        return reset_names_reply(d)
     return Save(_RESET_NAMES_LABEL, "rename", [Want(
         "names", lambda b, a: set(),
         lambda _b, a: not (gone["link"] & set(a.links)

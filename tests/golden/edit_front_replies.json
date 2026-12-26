@@ -472,7 +472,8 @@
     "levers.joints.yaml": "f490241206fd644e"
    },
    "reply": {
-    "ok": true
+    "ok": true,
+    "reset": 1
    },
    "sidecar": {},
    "status": 200,
@@ -483,7 +484,8 @@
     "levers.joints.yaml": "f490241206fd644e"
    },
    "reply": {
-    "ok": true
+    "ok": true,
+    "reset": 1
    },
    "sidecar": {},
    "status": 200,
@@ -537,7 +539,8 @@
     "levers.joints.yaml": "f490241206fd644e"
    },
    "reply": {
-    "ok": true
+    "ok": true,
+    "reset": 1
    },
    "sidecar": {},
    "status": 200,
@@ -2083,7 +2086,10 @@
    },
    "reply": {
     "applied": [
-     "Plate_1__Lever_1"
+     {
+      "child": "Lever_1",
+      "name": "Plate_1__Lever_1"
+     }
     ],
     "joints": {
      "Plate_1__Lever_1": "<joint name=\"Plate_1__Lever_1\" type=\"fixed\">\n    <origin xyz=\"0 0 0.0075\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_1\" />\n    <axis xyz=\"0 0 1\" />\n    \n    \n  </joint>",
@@ -2160,7 +2166,10 @@
      "Plate_1__Lever_2": "<joint name=\"Plate_1__Lever_2\" type=\"revolute\">\n    <origin xyz=\"0.3 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_2\" />\n    <axis xyz=\"0 0 -1\" />\n    <limit lower=\"-3.141592\" upper=\"3.141592\" effort=\"10\" velocity=\"3.14\" />\n    \n    \n    \n  </joint>"
     },
     "missed": [
-     "nothing"
+     {
+      "child": "nothing",
+      "name": "nothing"
+     }
     ],
     "origins": {
      "Plate_1__Lever_1": {
@@ -2252,7 +2261,10 @@
     200,
     {
      "applied": [
-      "{JA}"
+      {
+       "child": "{A}",
+       "name": "{JA}"
+      }
      ],
      "joints": {
       "Plate_1__Lever_1": "<joint name=\"Plate_1__Lever_1\" type=\"fixed\">\n    <origin xyz=\"0 0 0.0075\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_1\" />\n    <axis xyz=\"0 0 1\" />\n    \n    \n  </joint>",
@@ -2299,7 +2311,10 @@
     200,
     {
      "applied": [
-      "{JA}"
+      {
+       "child": "{A}",
+       "name": "{JA}"
+      }
      ],
      "joints": {
       "Plate_1__Lever_1": "<joint name=\"Plate_1__Lever_1\" type=\"planar\">\n    <origin xyz=\"0 0 0.006369616873\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_1\" />\n    <axis xyz=\"0 0 1\" />\n    \n    \n  </joint>",
@@ -2465,7 +2480,10 @@
     200,
     {
      "applied": [
-      "{JA}"
+      {
+       "child": "{A}",
+       "name": "{JA}"
+      }
      ],
      "joints": {
       "Plate_1__Lever_1": "<joint name=\"Plate_1__Lever_1\" type=\"fixed\">\n    <origin xyz=\"0 0 0.0075\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_1\" />\n    <axis xyz=\"0 0 1\" />\n    \n    \n  </joint>",
@@ -2629,7 +2647,10 @@
     200,
     {
      "applied": [
-      "{JA}"
+      {
+       "child": "{A}",
+       "name": "{JA}"
+      }
      ],
      "joints": {
       "Plate_1__Lever_1": "<joint name=\"Plate_1__Lever_1\" type=\"fixed\">\n    <origin xyz=\"0 0 0.0075\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_1\" />\n    <axis xyz=\"0 0 1\" />\n    \n    \n  </joint>",
@@ -2674,7 +2695,10 @@
     200,
     {
      "applied": [
-      "{JA}"
+      {
+       "child": "{A}",
+       "name": "{JA}"
+      }
      ],
      "joints": {
       "Plate_1__Lever_1": "<joint name=\"Plate_1__Lever_1\" type=\"floating\">\n    <origin xyz=\"0 0 0.0075\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_1\" />\n    \n    \n  </joint>",
@@ -2719,7 +2743,10 @@
     200,
     {
      "applied": [
-      "{JA}"
+      {
+       "child": "{A}",
+       "name": "{JA}"
+      }
      ],
      "joints": {
       "Plate_1__Lever_1": "<joint name=\"Plate_1__Lever_1\" type=\"fixed\">\n    <origin xyz=\"0 0 0.0075\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_1\" />\n    <axis xyz=\"0 0 1\" />\n    \n    \n  </joint>",
@@ -2871,7 +2898,10 @@
     200,
     {
      "applied": [
-      "{JA}"
+      {
+       "child": "{A}",
+       "name": "{JA}"
+      }
      ],
      "joints": {
       "Plate_1__Lever_1": "<joint name=\"Plate_1__Lever_1\" type=\"fixed\">\n    <origin xyz=\"0 0 0.0075\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_1\" />\n    <axis xyz=\"0 0 1\" />\n    \n    \n  </joint>",
@@ -2933,7 +2963,10 @@
     200,
     {
      "applied": [
-      "{JA}"
+      {
+       "child": "{A}",
+       "name": "{JA}"
+      }
      ],
      "joints": {
       "Plate_1__Lever_1": "<joint name=\"Plate_1__Lever_1\" type=\"fixed\">\n    <origin xyz=\"0 0 0.0075\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_1\" />\n    <axis xyz=\"0 0 1\" />\n    \n    \n  </joint>",
@@ -2958,7 +2991,10 @@
     200,
     {
      "applied": [
-      "{JA}"
+      {
+       "child": "{A}",
+       "name": "{JA}"
+      }
      ],
      "joints": {
       "Plate_1__Lever_1": "<joint name=\"Plate_1__Lever_1\" type=\"revolute\">\n    <origin xyz=\"0 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_1\" />\n    <axis xyz=\"0 0 1\" />\n    <limit lower=\"-3.141592\" upper=\"3.141592\" effort=\"10\" velocity=\"3.14\" />\n    \n    \n    \n  </joint>",
@@ -2992,7 +3028,10 @@
     200,
     {
      "applied": [
-      "{JA}"
+      {
+       "child": "{A}",
+       "name": "{JA}"
+      }
      ],
      "joints": {
       "Plate_1__Lever_1": "<joint name=\"Plate_1__Lever_1\" type=\"continuous\">\n    <origin xyz=\"0 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_1\" />\n    <axis xyz=\"0 0 1\" />\n    \n    \n    \n  </joint>",
@@ -3026,7 +3065,10 @@
     200,
     {
      "applied": [
-      "{JA}"
+      {
+       "child": "{A}",
+       "name": "{JA}"
+      }
      ],
      "joints": {
       "Plate_1__Lever_1": "<joint name=\"Plate_1__Lever_1\" type=\"fixed\">\n    <origin xyz=\"0 0 0.0075\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_1\" />\n    <axis xyz=\"0 0 1\" />\n    \n    \n  </joint>",
@@ -3060,7 +3102,10 @@
     200,
     {
      "applied": [
-      "{JA}"
+      {
+       "child": "{A}",
+       "name": "{JA}"
+      }
      ],
      "joints": {
       "Plate_1__Lever_1": "<joint name=\"Plate_1__Lever_1\" type=\"floating\">\n    <origin xyz=\"0 0 0.0075\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_1\" />\n    \n    \n  </joint>",
@@ -3094,7 +3139,10 @@
     200,
     {
      "applied": [
-      "{JA}"
+      {
+       "child": "{A}",
+       "name": "{JA}"
+      }
      ],
      "joints": {
       "Plate_1__Lever_1": "<joint name=\"Plate_1__Lever_1\" type=\"fixed\">\n    <origin xyz=\"0 0 0.0075\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_1\" />\n    <axis xyz=\"0 0 1\" />\n    \n    \n  </joint>",
@@ -3133,7 +3181,10 @@
       "Plate_1__Lever_2": "<joint name=\"Plate_1__Lever_2\" type=\"revolute\">\n    <origin xyz=\"0.3 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_2\" />\n    <axis xyz=\"0 0 -1\" />\n    <limit lower=\"-3.141592\" upper=\"3.141592\" effort=\"10\" velocity=\"3.14\" />\n    \n    \n    \n  </joint>"
      },
      "missed": [
-      "{JA}"
+      {
+       "child": "{A}",
+       "name": "{JA}"
+      }
      ],
      "origins": {
       "Plate_1__Lever_1": {
@@ -3162,14 +3213,20 @@
     200,
     {
      "applied": [
-      "{JA}"
+      {
+       "child": "{A}",
+       "name": "{JA}"
+      }
      ],
      "joints": {
       "Plate_1__Lever_1": "<joint name=\"Plate_1__Lever_1\" type=\"prismatic\">\n    <origin xyz=\"0 0 0.006369616873\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_1\" />\n    <axis xyz=\"0 0 1\" />\n    <limit lower=\"-3.141592\" upper=\"3.141592\" effort=\"10\" velocity=\"3.14\" />\n    \n    \n    \n  </joint>",
       "Plate_1__Lever_2": "<joint name=\"Plate_1__Lever_2\" type=\"revolute\">\n    <origin xyz=\"0.3 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_2\" />\n    <axis xyz=\"0 0 -1\" />\n    <limit lower=\"-3.141592\" upper=\"3.141592\" effort=\"10\" velocity=\"3.14\" />\n    \n    \n    \n  </joint>"
      },
      "missed": [
-      "nothing"
+      {
+       "child": "nothing",
+       "name": "nothing"
+      }
      ],
      "origins": {
       "Plate_1__Lever_1": {
@@ -3198,7 +3255,10 @@
     200,
     {
      "applied": [
-      "{JA}"
+      {
+       "child": "{A}",
+       "name": "{JA}"
+      }
      ],
      "joints": {
       "Plate_1__Lever_1": "<joint name=\"Plate_1__Lever_1\" type=\"planar\">\n    <origin xyz=\"0 0 0.006369616873\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_1\" />\n    <axis xyz=\"0 0 1\" />\n    \n    \n  </joint>",
@@ -3232,7 +3292,10 @@
     200,
     {
      "applied": [
-      "{JA}"
+      {
+       "child": "{A}",
+       "name": "{JA}"
+      }
      ],
      "joints": {
       "Plate_1__Lever_1": "<joint name=\"Plate_1__Lever_1\" type=\"prismatic\">\n    <origin xyz=\"0 0 0.006369616873\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_1\" />\n    <axis xyz=\"0 0 1\" />\n    <limit lower=\"-3.141592\" upper=\"3.141592\" effort=\"10\" velocity=\"3.14\" />\n    \n    \n    \n  </joint>",
@@ -3266,7 +3329,10 @@
     200,
     {
      "applied": [
-      "{JA}"
+      {
+       "child": "{A}",
+       "name": "{JA}"
+      }
      ],
      "joints": {
       "Plate_1__Lever_1": "<joint name=\"Plate_1__Lever_1\" type=\"revolute\">\n    <origin xyz=\"0 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_1\" />\n    <axis xyz=\"0 0 1\" />\n    <limit lower=\"-3.141592\" upper=\"3.141592\" effort=\"10\" velocity=\"3.14\" />\n    \n    \n    \n  </joint>",
@@ -3555,6 +3621,7 @@
    "reply": {
     "kind": "joint",
     "new": "joint_renamed",
+    "ok": true,
     "old": "Plate_1__Lever_1"
    },
    "sidecar": {
@@ -4970,16 +5037,19 @@
    "joints_yaml": {},
    "reply": {
     "applied": [
-     "Lever_1"
+     {
+      "child": "Lever_1",
+      "name": "Plate_1__Lever_1"
+     }
     ],
     "joints": {
-     "Plate_1__Lever_1": "<joint name=\"Plate_1__Lever_1\" type=\"fixed\">\n    <origin xyz=\"0 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_1\" />\n    \n    \n    \n  </joint>",
+     "Plate_1__Lever_1": "<joint name=\"Plate_1__Lever_1\" type=\"fixed\">\n    <origin xyz=\"0 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_1\" />\n    <axis xyz=\"0 0 1\" />\n    \n    \n    \n  </joint>",
      "Plate_1__Lever_2": "<joint name=\"Plate_1__Lever_2\" type=\"revolute\">\n    <origin xyz=\"0.3 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_2\" />\n    <axis xyz=\"0 0 -1\" />\n    <limit lower=\"-3.141592\" upper=\"3.141592\" effort=\"10\" velocity=\"3.14\" />\n    \n    \n    \n  </joint>"
     },
     "missed": [],
     "origins": {
      "Plate_1__Lever_1": {
-      "axis": null,
+      "axis": "0 0 1",
       "rpy": "0 0 0",
       "xyz": "0 0 0.005"
      },
@@ -5018,16 +5088,19 @@
    "joints_yaml": {},
    "reply": {
     "applied": [
-     "Lever_1"
+     {
+      "child": "Lever_1",
+      "name": "Plate_1__Lever_1"
+     }
     ],
     "joints": {
-     "Plate_1__Lever_1": "<joint name=\"Plate_1__Lever_1\" type=\"fixed\">\n    <origin xyz=\"0 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_1\" />\n    \n    \n    \n  </joint>",
+     "Plate_1__Lever_1": "<joint name=\"Plate_1__Lever_1\" type=\"fixed\">\n    <origin xyz=\"0 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_1\" />\n    <axis xyz=\"0 0 1\" />\n    \n    \n    \n  </joint>",
      "Plate_1__Lever_2": "<joint name=\"Plate_1__Lever_2\" type=\"revolute\">\n    <origin xyz=\"0.3 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_2\" />\n    <axis xyz=\"0 0 -1\" />\n    <limit lower=\"-3.141592\" upper=\"3.141592\" effort=\"10\" velocity=\"3.14\" />\n    \n    \n    \n  </joint>"
     },
     "missed": [],
     "origins": {
      "Plate_1__Lever_1": {
-      "axis": null,
+      "axis": "0 0 1",
       "rpy": "0 0 0",
       "xyz": "0 0 0.005"
      },
@@ -5048,16 +5121,19 @@
    "joints_yaml": {},
    "reply": {
     "applied": [
-     "Lever_1"
+     {
+      "child": "Lever_1",
+      "name": "Plate_1__Lever_1"
+     }
     ],
     "joints": {
-     "Plate_1__Lever_1": "<joint name=\"Plate_1__Lever_1\" type=\"fixed\">\n    <origin xyz=\"0 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_1\" />\n    \n    \n    \n  </joint>",
+     "Plate_1__Lever_1": "<joint name=\"Plate_1__Lever_1\" type=\"fixed\">\n    <origin xyz=\"0 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_1\" />\n    <axis xyz=\"0 0 1\" />\n    \n    \n    \n  </joint>",
      "Plate_1__Lever_2": "<joint name=\"Plate_1__Lever_2\" type=\"revolute\">\n    <origin xyz=\"0.3 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_2\" />\n    <axis xyz=\"0 0 -1\" />\n    <limit lower=\"-3.141592\" upper=\"3.141592\" effort=\"10\" velocity=\"3.14\" />\n    \n    \n    \n  </joint>"
     },
     "missed": [],
     "origins": {
      "Plate_1__Lever_1": {
-      "axis": null,
+      "axis": "0 0 1",
       "rpy": "0 0 0",
       "xyz": "0 0 0.005"
      },
@@ -5085,8 +5161,7 @@
     "missed": [
      {
       "child": "nothing",
-      "name": "nothing",
-      "type": "fixed"
+      "name": "nothing"
      }
     ],
     "origins": {
@@ -5169,16 +5244,19 @@
     200,
     {
      "applied": [
-      "{A}"
+      {
+       "child": "{A}",
+       "name": "{JA}"
+      }
      ],
      "joints": {
-      "Plate_1__Lever_1": "<joint name=\"Plate_1__Lever_1\" type=\"fixed\">\n    <origin xyz=\"0 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_1\" />\n    \n    \n    \n  </joint>",
+      "Plate_1__Lever_1": "<joint name=\"Plate_1__Lever_1\" type=\"fixed\">\n    <origin xyz=\"0 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_1\" />\n    <axis xyz=\"0 0 1\" />\n    \n    \n    \n  </joint>",
       "Plate_1__Lever_2": "<joint name=\"Plate_1__Lever_2\" type=\"revolute\">\n    <origin xyz=\"0.3 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_2\" />\n    <axis xyz=\"0 0 -1\" />\n    <limit lower=\"-3.141592\" upper=\"3.141592\" effort=\"10\" velocity=\"3.14\" />\n    \n    \n    \n  </joint>"
      },
      "missed": [],
      "origins": {
       "Plate_1__Lever_1": {
-       "axis": null,
+       "axis": "0 0 1",
        "rpy": "0 0 0",
        "xyz": "0 0 0.005"
       },
@@ -5212,7 +5290,10 @@
     200,
     {
      "applied": [
-      "{A}"
+      {
+       "child": "{A}",
+       "name": "{JA}"
+      }
      ],
      "joints": {
       "Plate_1__Lever_1": "<joint name=\"Plate_1__Lever_1\" type=\"planar\">\n    <origin xyz=\"0 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_1\" />\n    <axis xyz=\"0 0 1\" />\n    \n    \n    \n  </joint>",
@@ -5362,16 +5443,19 @@
     200,
     {
      "applied": [
-      "{A}"
+      {
+       "child": "{A}",
+       "name": "{JA}"
+      }
      ],
      "joints": {
-      "Plate_1__Lever_1": "<joint name=\"Plate_1__Lever_1\" type=\"fixed\">\n    <origin xyz=\"0 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_1\" />\n    \n    \n    \n  </joint>",
+      "Plate_1__Lever_1": "<joint name=\"Plate_1__Lever_1\" type=\"fixed\">\n    <origin xyz=\"0 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_1\" />\n    <axis xyz=\"0 0 1\" />\n    \n    \n    \n  </joint>",
       "Plate_1__Lever_2": "<joint name=\"Plate_1__Lever_2\" type=\"revolute\">\n    <origin xyz=\"0.3 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_2\" />\n    <axis xyz=\"0 0 -1\" />\n    <limit lower=\"-3.141592\" upper=\"3.141592\" effort=\"10\" velocity=\"3.14\" />\n    \n    \n    \n  </joint>"
      },
      "missed": [],
      "origins": {
       "Plate_1__Lever_1": {
-       "axis": null,
+       "axis": "0 0 1",
        "rpy": "0 0 0",
        "xyz": "0 0 0.005"
       },
@@ -5512,16 +5596,19 @@
     200,
     {
      "applied": [
-      "{A}"
+      {
+       "child": "{A}",
+       "name": "{JA}"
+      }
      ],
      "joints": {
-      "Plate_1__Lever_1": "<joint name=\"Plate_1__Lever_1\" type=\"fixed\">\n    <origin xyz=\"0 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_1\" />\n    \n    \n    \n  </joint>",
+      "Plate_1__Lever_1": "<joint name=\"Plate_1__Lever_1\" type=\"fixed\">\n    <origin xyz=\"0 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_1\" />\n    <axis xyz=\"0 0 1\" />\n    \n    \n    \n  </joint>",
       "Plate_1__Lever_2": "<joint name=\"Plate_1__Lever_2\" type=\"revolute\">\n    <origin xyz=\"0.3 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_2\" />\n    <axis xyz=\"0 0 -1\" />\n    <limit lower=\"-3.141592\" upper=\"3.141592\" effort=\"10\" velocity=\"3.14\" />\n    \n    \n    \n  </joint>"
      },
      "missed": [],
      "origins": {
       "Plate_1__Lever_1": {
-       "axis": null,
+       "axis": "0 0 1",
        "rpy": "0 0 0",
        "xyz": "0 0 0.005"
       },
@@ -5555,7 +5642,10 @@
     200,
     {
      "applied": [
-      "{A}"
+      {
+       "child": "{A}",
+       "name": "{JA}"
+      }
      ],
      "joints": {
       "Plate_1__Lever_1": "<joint name=\"Plate_1__Lever_1\" type=\"floating\">\n    <origin xyz=\"0 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_1\" />\n    \n    \n    \n  </joint>",
@@ -5598,16 +5688,19 @@
     200,
     {
      "applied": [
-      "{A}"
+      {
+       "child": "{A}",
+       "name": "{JA}"
+      }
      ],
      "joints": {
-      "Plate_1__Lever_1": "<joint name=\"Plate_1__Lever_1\" type=\"fixed\">\n    <origin xyz=\"0 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_1\" />\n    \n    \n    \n  </joint>",
+      "Plate_1__Lever_1": "<joint name=\"Plate_1__Lever_1\" type=\"fixed\">\n    <origin xyz=\"0 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_1\" />\n    <axis xyz=\"0 0 1\" />\n    \n    \n    \n  </joint>",
       "Plate_1__Lever_2": "<joint name=\"Plate_1__Lever_2\" type=\"revolute\">\n    <origin xyz=\"0.3 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_2\" />\n    <axis xyz=\"0 0 -1\" />\n    <limit lower=\"-3.141592\" upper=\"3.141592\" effort=\"10\" velocity=\"3.14\" />\n    \n    \n    \n  </joint>"
      },
      "missed": [],
      "origins": {
       "Plate_1__Lever_1": {
-       "axis": null,
+       "axis": "0 0 1",
        "rpy": "0 0 0",
        "xyz": "0 0 0.005"
       },
@@ -5738,16 +5831,19 @@
     200,
     {
      "applied": [
-      "{A}"
+      {
+       "child": "{A}",
+       "name": "{JA}"
+      }
      ],
      "joints": {
-      "Plate_1__Lever_1": "<joint name=\"Plate_1__Lever_1\" type=\"fixed\">\n    <origin xyz=\"0 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_1\" />\n    \n    \n    \n  </joint>",
+      "Plate_1__Lever_1": "<joint name=\"Plate_1__Lever_1\" type=\"fixed\">\n    <origin xyz=\"0 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_1\" />\n    <axis xyz=\"0 0 1\" />\n    \n    \n    \n  </joint>",
       "Plate_1__Lever_2": "<joint name=\"Plate_1__Lever_2\" type=\"revolute\">\n    <origin xyz=\"0.3 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_2\" />\n    <axis xyz=\"0 0 -1\" />\n    <limit lower=\"-3.141592\" upper=\"3.141592\" effort=\"10\" velocity=\"3.14\" />\n    \n    \n    \n  </joint>"
      },
      "missed": [],
      "origins": {
       "Plate_1__Lever_1": {
-       "axis": null,
+       "axis": "0 0 1",
        "rpy": "0 0 0",
        "xyz": "0 0 0.005"
       },
@@ -5798,16 +5894,19 @@
     200,
     {
      "applied": [
-      "{A}"
+      {
+       "child": "{A}",
+       "name": "{JA}"
+      }
      ],
      "joints": {
-      "Plate_1__Lever_1": "<joint name=\"Plate_1__Lever_1\" type=\"fixed\">\n    <origin xyz=\"0 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_1\" />\n    \n    \n    \n  </joint>",
+      "Plate_1__Lever_1": "<joint name=\"Plate_1__Lever_1\" type=\"fixed\">\n    <origin xyz=\"0 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_1\" />\n    <axis xyz=\"0 0 1\" />\n    \n    \n    \n  </joint>",
       "Plate_1__Lever_2": "<joint name=\"Plate_1__Lever_2\" type=\"revolute\">\n    <origin xyz=\"0.3 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_2\" />\n    <axis xyz=\"0 0 -1\" />\n    <limit lower=\"-3.141592\" upper=\"3.141592\" effort=\"10\" velocity=\"3.14\" />\n    \n    \n    \n  </joint>"
      },
      "missed": [],
      "origins": {
       "Plate_1__Lever_1": {
-       "axis": null,
+       "axis": "0 0 1",
        "rpy": "0 0 0",
        "xyz": "0 0 0.005"
       },
@@ -5823,7 +5922,10 @@
     200,
     {
      "applied": [
-      "{A}"
+      {
+       "child": "{A}",
+       "name": "{JA}"
+      }
      ],
      "joints": {
       "Plate_1__Lever_1": "<joint name=\"Plate_1__Lever_1\" type=\"revolute\">\n    <origin xyz=\"0 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_1\" />\n    <axis xyz=\"0 0 1\" />\n    <limit lower=\"-3.141592\" upper=\"3.141592\" effort=\"10\" velocity=\"3.14\" />\n    \n    \n    \n  </joint>",
@@ -5857,7 +5959,10 @@
     200,
     {
      "applied": [
-      "{A}"
+      {
+       "child": "{A}",
+       "name": "{JA}"
+      }
      ],
      "joints": {
       "Plate_1__Lever_1": "<joint name=\"Plate_1__Lever_1\" type=\"continuous\">\n    <origin xyz=\"0 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_1\" />\n    <axis xyz=\"0 0 1\" />\n    \n    \n    \n  </joint>",
@@ -5891,16 +5996,19 @@
     200,
     {
      "applied": [
-      "{A}"
+      {
+       "child": "{A}",
+       "name": "{JA}"
+      }
      ],
      "joints": {
-      "Plate_1__Lever_1": "<joint name=\"Plate_1__Lever_1\" type=\"fixed\">\n    <origin xyz=\"0 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_1\" />\n    \n    \n    \n  </joint>",
+      "Plate_1__Lever_1": "<joint name=\"Plate_1__Lever_1\" type=\"fixed\">\n    <origin xyz=\"0 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_1\" />\n    <axis xyz=\"0 0 1\" />\n    \n    \n    \n  </joint>",
       "Plate_1__Lever_2": "<joint name=\"Plate_1__Lever_2\" type=\"revolute\">\n    <origin xyz=\"0.3 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_2\" />\n    <axis xyz=\"0 0 -1\" />\n    <limit lower=\"-3.141592\" upper=\"3.141592\" effort=\"10\" velocity=\"3.14\" />\n    \n    \n    \n  </joint>"
      },
      "missed": [],
      "origins": {
       "Plate_1__Lever_1": {
-       "axis": null,
+       "axis": "0 0 1",
        "rpy": "0 0 0",
        "xyz": "0 0 0.005"
       },
@@ -5925,7 +6033,10 @@
     200,
     {
      "applied": [
-      "{A}"
+      {
+       "child": "{A}",
+       "name": "{JA}"
+      }
      ],
      "joints": {
       "Plate_1__Lever_1": "<joint name=\"Plate_1__Lever_1\" type=\"floating\">\n    <origin xyz=\"0 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_1\" />\n    \n    \n    \n  </joint>",
@@ -5959,16 +6070,19 @@
     200,
     {
      "applied": [
-      "{A}"
+      {
+       "child": "{A}",
+       "name": "{JA}"
+      }
      ],
      "joints": {
-      "Plate_1__Lever_1": "<joint name=\"Plate_1__Lever_1\" type=\"fixed\">\n    <origin xyz=\"0 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_1\" />\n    \n    \n    \n  </joint>",
+      "Plate_1__Lever_1": "<joint name=\"Plate_1__Lever_1\" type=\"fixed\">\n    <origin xyz=\"0 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_1\" />\n    <axis xyz=\"0 0 1\" />\n    \n    \n    \n  </joint>",
       "Plate_1__Lever_2": "<joint name=\"Plate_1__Lever_2\" type=\"revolute\">\n    <origin xyz=\"0.3 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_2\" />\n    <axis xyz=\"0 0 -1\" />\n    <limit lower=\"-3.141592\" upper=\"3.141592\" effort=\"10\" velocity=\"3.14\" />\n    \n    \n    \n  </joint>"
      },
      "missed": [],
      "origins": {
       "Plate_1__Lever_1": {
-       "axis": null,
+       "axis": "0 0 1",
        "rpy": "0 0 0",
        "xyz": "0 0 0.005"
       },
@@ -6000,8 +6114,7 @@
      "missed": [
       {
        "child": "{A}",
-       "name": "{JA}",
-       "type": "weld"
+       "name": "{JA}"
       }
      ],
      "origins": {
@@ -6029,7 +6142,10 @@
     200,
     {
      "applied": [
-      "{A}"
+      {
+       "child": "{A}",
+       "name": "{JA}"
+      }
      ],
      "joints": {
       "Plate_1__Lever_1": "<joint name=\"Plate_1__Lever_1\" type=\"prismatic\">\n    <origin xyz=\"0 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_1\" />\n    <axis xyz=\"0 0 1\" />\n    <limit lower=\"-3.141592\" upper=\"3.141592\" effort=\"10\" velocity=\"3.14\" />\n    \n    \n    \n  </joint>",
@@ -6038,8 +6154,7 @@
      "missed": [
       {
        "child": "nothing",
-       "name": "nothing",
-       "type": "fixed"
+       "name": "nothing"
       }
      ],
      "origins": {
@@ -6069,7 +6184,10 @@
     200,
     {
      "applied": [
-      "{A}"
+      {
+       "child": "{A}",
+       "name": "{JA}"
+      }
      ],
      "joints": {
       "Plate_1__Lever_1": "<joint name=\"Plate_1__Lever_1\" type=\"planar\">\n    <origin xyz=\"0 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_1\" />\n    <axis xyz=\"0 0 1\" />\n    \n    \n    \n  </joint>",
@@ -6103,7 +6221,10 @@
     200,
     {
      "applied": [
-      "{A}"
+      {
+       "child": "{A}",
+       "name": "{JA}"
+      }
      ],
      "joints": {
       "Plate_1__Lever_1": "<joint name=\"Plate_1__Lever_1\" type=\"prismatic\">\n    <origin xyz=\"0 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_1\" />\n    <axis xyz=\"0 0 1\" />\n    <limit lower=\"-3.141592\" upper=\"3.141592\" effort=\"10\" velocity=\"3.14\" />\n    \n    \n    \n  </joint>",
@@ -6137,7 +6258,10 @@
     200,
     {
      "applied": [
-      "{A}"
+      {
+       "child": "{A}",
+       "name": "{JA}"
+      }
      ],
      "joints": {
       "Plate_1__Lever_1": "<joint name=\"Plate_1__Lever_1\" type=\"revolute\">\n    <origin xyz=\"0 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_1\" />\n    <axis xyz=\"0 0 1\" />\n    <limit lower=\"-3.141592\" upper=\"3.141592\" effort=\"10\" velocity=\"3.14\" />\n    \n    \n    \n  </joint>",

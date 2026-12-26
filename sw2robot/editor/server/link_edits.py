@@ -10,10 +10,11 @@ what the editor serves.  Nothing here knows joints.yaml or the overlay; the
 writers of each side take a :class:`Decided` and look up their own entry
 (a CAD package also names a link by its component's key).
 
-The two sides still word some refusals differently and do not offer the
-same edits (a plain URDF renames no link); :data:`SIDES` holds what is
-each side's, so that a writer holds none of it.  tests/test_link_edit_parity.py
-lists where the two sides differ.
+The two sides do not offer the same edits (a plain URDF renames no link);
+:data:`SIDES` holds what is each side's, so that a writer holds none of it.
+Their replies have one shape (:func:`rename_reply`,
+:func:`reset_names_reply`).  tests/test_link_edit_parity.py lists where the
+two sides differ.
 
 The rules of a name live here (:func:`rename_request`,
 :func:`decide_rename`); what characters a name may have is
@@ -24,20 +25,23 @@ from sw2robot.editor.core import hex_color, inertial_values, name_is_valid
 
 from .joint_edits import Decided
 
+#: The refusals of a rename, the same on both sides.
+RENAME_REFUSALS = {
+    "unknown": "no {kind} '{old}'",
+    "taken": "'{new}' already names another {kind}",
+}
+
 #: What is particular to each side: the kinds it renames, and the words of
-#: its refusals.  ``cad`` is a CAD package, ``overlay`` a plain URDF.
+#: refusing a kind it does not.  ``cad`` is a CAD package, ``overlay`` a
+#: plain URDF.
 SIDES = {
     "cad": {
         "renames": ("link", "joint"),
         "no_rename": "",
-        "unknown": "no {kind} '{old}'",
-        "taken": "'{new}' already names another {kind}",
     },
     "overlay": {
         "renames": ("joint",),
         "no_rename": "link rename is not yet supported in URDF-input mode",
-        "unknown": "no such {kind}: {old}",
-        "taken": "name '{new}' already used by '{other}'",
     },
 }
 
@@ -89,14 +93,28 @@ def decide_rename(body, names, side):
     if kind not in words["renames"]:
         raise ValueError(words["no_rename"])
     if old not in names:
-        raise ValueError(words["unknown"].format(kind=kind, old=old))
+        raise ValueError(RENAME_REFUSALS["unknown"].format(kind=kind,
+                                                           old=old))
     reset = new == ""
     if not reset and new != old and new in names:
-        raise ValueError(words["taken"].format(new=new, kind=kind,
-                                               other=names[new]))
+        raise ValueError(RENAME_REFUSALS["taken"].format(new=new,
+                                                         kind=kind))
     return Decided(body, names[old], {"kind": kind, "old": old, "new": new,
                                       "reset": reset,
                                       "unchanged": new == old})
+
+
+def rename_reply(d):
+    """The reply of a kept (or unchanged) rename ``d`` of
+    :func:`decide_rename`, the same on both sides."""
+    v = d.values
+    return {"ok": True, "kind": v["kind"], "old": v["old"], "new": v["new"]}
+
+
+def reset_names_reply(d):
+    """The reply of a reset_names ``d`` of :func:`decide_reset_names`: the
+    number of renames dropped, the same on both sides."""
+    return {"ok": True, "reset": d.values["count"]}
 
 
 def decide_reset_names(renamed):
@@ -118,24 +136,38 @@ def decide_reset_names(renamed):
                    missed=not kept)
 
 
-def decide_color(body, links):
+def decide_color(body, links, knows=None):
     """The colour a set_color request asks for a link.
 
     ``key`` is the link as sent; ``values["color"]`` the colour as
     ``'#rrggbb'``, None to remove the override (a colour null, empty or
-    not sent).  ``links`` are the links the editor serves; None when the
-    side also takes other names of a link (a CAD package: its build
-    refuses a name that reaches no link).
+    not sent).  The link is refused before the colour, on both sides.
+
+    ``links`` are the links the editor serves; None when the side also
+    takes other names of a link and only its build tells which (a CAD
+    package: its build refuses a name that reaches no link).  Such a side
+    gives ``knows(link)``: whether, before a build, the name may reach a
+    link or a part.  A colour that is refused anyway is refused as an
+    unknown link first when ``knows`` says no; a good colour is left to
+    the build.
 
     Raises
     ------
     ValueError
-        A link not in ``links``, then a colour that is not six hex digits.
+        A link not in ``links`` (or, with a malformed colour, one
+        ``knows`` does not know), then a colour that is not six hex digits.
     """
     link = body.get("link")
+    unknown = f"no such link: {link}"
     if links is not None and link not in links:
-        raise ValueError(f"no such link: {link}")
-    return Decided(body, link, {"color": hex_color(body.get("color"))})
+        raise ValueError(unknown)
+    try:
+        color = hex_color(body.get("color"))
+    except ValueError:
+        if knows is not None and not knows(link):
+            raise ValueError(unknown) from None
+        raise
+    return Decided(body, link, {"color": color})
 
 
 def decide_inertial(body, links):

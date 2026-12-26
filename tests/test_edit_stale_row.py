@@ -41,7 +41,7 @@ def test_type_edit_misses_a_skipped_row(tmp_path):
         code, reply = _post(base, "/api/set_types", {"changes": [
             {"child": shin, "type": "continuous", "name": hung.name}]})
         assert code == 200 and reply["applied"] == [], reply
-        assert reply["missed"] == [hung.name]
+        assert reply["missed"] == [{"child": shin, "name": hung.name}]
         assert yml.read_bytes() == text
         assert _joint_to(_served(pkg), shin).type == "fixed"
         # a joint the build makes from its row is edited as before

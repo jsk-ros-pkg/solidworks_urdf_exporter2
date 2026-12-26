@@ -21,6 +21,7 @@ from .joint_edits import (
     decide_mimic,
     decide_physics,
     decide_types,
+    type_reply,
 )
 from .joint_values import _PHYS_KEYS
 from .link_edits import (
@@ -28,6 +29,8 @@ from .link_edits import (
     decide_inertial,
     decide_rename,
     decide_reset_names,
+    rename_reply,
+    reset_names_reply,
 )
 from .package import (
     PackageFileError,
@@ -520,17 +523,17 @@ def _um_set_types(state, changes):
     for d in decide_types(changes):
         j = None if d.missed else _um_joint_by_child(state, d.key)
         if not j:
-            missed.append(d.item)
+            missed.append(d)
             continue
         core.set_joint_type(state, j, d.values["type"])
         core.set_mass_only(state, d.key, d.values["mass_only"])
-        # by child (a CAD package answers by joint name: a difference
-        # test_joint_edit_parity.py lists)
-        applied.append(d.key)
+        applied.append(d)
     if applied:
         _invalidate_preview_parts()
-    return {"applied": applied, "missed": missed,
-            **_joint_frames_reply(_um_served_joints(state))}
+    served = _um_served(state)
+    return {"applied": type_reply(applied, served),
+            "missed": type_reply(missed, served),
+            **_joint_frames_reply(served[0])}
 
 
 def _um_set_mimic(state, changes):
@@ -634,7 +637,7 @@ def _um_reset_names(state):
         o: e.rename for o, e in state.edits.items() if e.rename}})
     for orig in d.values["gone_keys"]["joint"]:
         state.edits[orig].rename = None
-    return {"ok": True, "reset": d.values["count"]}
+    return reset_names_reply(d)
 
 
 def _um_rename(state, body):
@@ -646,4 +649,4 @@ def _um_rename(state, body):
             state.edits[d.key].rename = None
     elif not v["unchanged"]:
         core.rename_joint(state, d.key, v["new"])
-    return {"kind": v["kind"], "old": v["old"], "new": v["new"]}
+    return rename_reply(d)
