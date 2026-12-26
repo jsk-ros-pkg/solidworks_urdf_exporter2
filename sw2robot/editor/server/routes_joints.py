@@ -33,6 +33,7 @@ from .edit_front import (
     Save,
     refuse,
     run_edit,
+    with_requests,
 )
 from .jobs import (
     _invalidate_preview_parts,
@@ -40,6 +41,7 @@ from .jobs import (
     _prog_start,
 )
 from .joint_edits import (
+    JOINT_REQUESTS,
     decide_axis,
     decide_limits,
     decide_mimic,
@@ -603,7 +605,7 @@ def _sent_label(what, field):
 
 
 #: The joint edits: the CAD function and the plain-URDF one of each.
-JOINT_EDITS = {
+JOINT_EDITS = with_requests({
     "set_limits": Edit(
         label=_sent_label("limits", "limits"),
         cad=_set_limits, before=_limits_before,
@@ -642,4 +644,4 @@ JOINT_EDITS = {
         cad=_set_joint_reviewed,
         urdf="joint review is a CAD-mode concept",
         needs=lambda b: b.get("link"), needs_message="no package/link"),
-}
+}, JOINT_REQUESTS)

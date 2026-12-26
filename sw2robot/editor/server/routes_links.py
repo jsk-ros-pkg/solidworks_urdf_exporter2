@@ -37,6 +37,7 @@ from .edit_front import (
     Save,
     refuse,
     run_edit,
+    with_requests,
 )
 from .jobs import (
     _invalidate_preview_parts,
@@ -48,6 +49,7 @@ from .joint_rows import (
     frames_riding_on,
 )
 from .link_edits import (
+    LINK_REQUESTS,
     decide_color,
     decide_mass_only,
     mass_only_lists,
@@ -483,11 +485,8 @@ def _masses_before(ctx, body):
     above zero, or None to remove it."""
     mass = body.get("mass")           # None = remove override
     if mass is not None:
-        try:
-            mass = float(mass)
-        except (TypeError, ValueError):
-            raise refuse(
-                f"mass {body.get('mass')!r} is not a number") from None
+        # a number already (link_edits.LINK_REQUESTS)
+        mass = float(mass)
         if not (mass > 0):
             raise refuse("mass must be positive")
     return mass
@@ -857,7 +856,7 @@ def _link(body):
 
 
 #: The link edits: the CAD function and the plain-URDF one of each.
-LINK_EDITS = {
+LINK_EDITS = with_requests({
     "set_exclude": Edit(
         cad=_set_exclude, urdf=SAME_AS_CAD,
         needs=lambda b: _exclude_names(b) or b.get("clear"),
@@ -899,4 +898,4 @@ LINK_EDITS = {
         cad="inertial editing is only available in URDF-input mode",
         urdf=(_um_set_inertial, lambda b: (b,)),
         label=lambda b: _inertial_label(b.get("link"))),
-}
+}, LINK_REQUESTS)

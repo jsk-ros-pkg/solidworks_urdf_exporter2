@@ -23,7 +23,15 @@ too.
 """
 from sw2robot.editor.core import hex_color, inertial_values, name_is_valid
 
-from .joint_edits import Decided
+from .joint_edits import (
+    FLAG,
+    NUMBER,
+    TEXT,
+    TEXTS,
+    Decided,
+    obj,
+    vector,
+)
 
 #: The refusals of a rename, the same on both sides.
 RENAME_REFUSALS = {
@@ -43,6 +51,40 @@ SIDES = {
         "renames": ("joint",),
         "no_rename": "link rename is not yet supported in URDF-input mode",
     },
+}
+
+
+_LINK = {"link": TEXT}
+_VEC3 = vector(3)
+
+#: What each link, robot and collision edit request may hold
+#: (:func:`joint_edits.check_request`), for both kinds of package.  An
+#: object sent whole (a collision entry, an inertial entry) is checked
+#: by the parser of that entry.
+LINK_REQUESTS = {
+    "set_exclude": {"name": TEXT, "names": TEXTS, "on": FLAG,
+                    "clear": FLAG},
+    "set_material": {**_LINK, "density": NUMBER},
+    "set_masses": {**_LINK, "mass": NUMBER},
+    "set_link_inertial": {**_LINK, "inertial": obj()},
+    "set_mass_reviewed": {**_LINK, "links": TEXTS, "reviewed": FLAG},
+    "set_mass_only": {**_LINK, "on": FLAG},
+    "set_frame_only": {**_LINK, "on": FLAG},
+    "set_mirror_limb": {**_LINK, "on": FLAG, "plane": TEXT,
+                        "rename_from": TEXT, "rename_to": TEXT,
+                        "prefix": TEXT, "attach_to": TEXT},
+    "set_color": {**_LINK, "color": TEXT},
+    "set_inertial": {**_LINK, "mass": NUMBER, "com": _VEC3,
+                     "inertia": vector(6)},
+    "set_collision": {**_LINK, "entry": obj(), "key": TEXT, "label": TEXT},
+    "set_base": _LINK,
+    "set_root_pose": {"xyz": _VEC3, "zdir": _VEC3, "rpy": _VEC3,
+                      "absolute": obj({"xyz": _VEC3, "rpy": _VEC3})},
+    "rename": {"kind": TEXT, "old": TEXT, "new": TEXT},
+    "add_port": {**_LINK, "name": TEXT, "joint_name": TEXT, "xyz": _VEC3,
+                 "rpy": _VEC3, "zdir": _VEC3},
+    "remove_port": {"name": TEXT},
+    "reset_names": {},
 }
 
 

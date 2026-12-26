@@ -12,12 +12,153 @@ their own row or entry.
 ``served`` is always ``(by_name, by_child)`` of the served URDF's
 ``<joint>`` elements (:func:`commit._joints_of`).
 """
+import math
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
 from sw2robot.exporter.joint_types import can_mimic, is_editor_type, takes_axis
 
 from .joint_values import _PHYS_ELEMS, _PHYS_KEYS, _range_type, _requested_limit
+
+
+class BadRequest(ValueError):
+    """A request that breaks what an edit request may hold (a field of the
+    wrong type, a number that is not finite); the message names the field
+    and what was expected.  Refused with a 400 before anything is looked
+    up, built or changed (:func:`check_request`)."""
+
+
+@dataclass(frozen=True)
+class Field:
+    """What one field of an edit request may hold (None: not sent).
+
+    Attributes
+    ----------
+    what : str
+        The words of what is expected, for the refusal.
+    ok : callable
+        ``ok(value)``: whether a sent value is of that kind.
+    each : dict, optional
+        For a list of objects: the fields of each item.
+    fields : dict, optional
+        For an object: its fields.
+    null : bool
+        Whether a null is taken as the field not sent; False for a field
+        whose edit has no meaning for null.
+    """
+    what: str
+    ok: Callable[[Any], bool]
+    each: dict | None = None
+    fields: dict | None = None
+    null: bool = True
+
+
+def _is_number(v):
+    """A finite JSON number; true / false are no numbers, and neither is an
+    integer too large for a float."""
+    if not isinstance(v, (int, float)) or isinstance(v, bool):
+        return False
+    try:
+        return math.isfinite(v)
+    except OverflowError:
+        return False
+
+
+#: A string (a name as sent: a link, a joint, a colour, a kind).
+TEXT = Field("a string", lambda v: isinstance(v, str))
+#: A finite number.
+NUMBER = Field("a finite number", _is_number)
+#: A finite number, not null (a field not sent keeps its default).
+SOME_NUMBER = Field("a finite number", _is_number, null=False)
+#: true or false.
+FLAG = Field("true or false", lambda v: isinstance(v, bool))
+#: A list of strings.
+TEXTS = Field("a list of strings", lambda v: isinstance(v, list)
+              and all(isinstance(x, str) for x in v))
+
+
+def vector(n):
+    """A list of ``n`` finite numbers."""
+    return Field(f"a list of {n} finite numbers",
+                 lambda v: isinstance(v, list) and len(v) == n
+                 and all(_is_number(x) for x in v))
+
+
+def items(spec):
+    """A list of objects, each with the fields ``spec``."""
+    return Field("a list of objects", lambda v: isinstance(v, list)
+                 and all(isinstance(x, dict) for x in v), each=spec)
+
+
+def obj(spec=None):
+    """An object with the fields ``spec`` (its other fields are left to
+    the edit that reads it)."""
+    return Field("an object", lambda v: isinstance(v, dict),
+                 fields=spec or {})
+
+
+def check_request(body, spec, at=""):
+    """Refuse ``body`` unless every field of ``spec`` it sends is of the
+    kind :class:`Field` says; a field not sent or null is the edit's own
+    business (unless :attr:`Field.null` is False), as is a field ``spec``
+    does not name.  Nothing is looked up:
+    the request alone is checked, all of it, before an edit is applied.
+
+    Raises
+    ------
+    BadRequest
+        The body (or an item of it) is not an object, or a field is of the
+        wrong kind; the message names the field.
+    """
+    if not isinstance(body, dict):
+        raise BadRequest(f"{at or 'the request'} must be a JSON object, "
+                         f"not {_shown(body)}")
+    for name, f in spec.items():
+        v = body.get(name)
+        path = f"{at}.{name}" if at else name
+        if v is None and (f.null or name not in body):
+            continue
+        if v is None or not f.ok(v):
+            raise BadRequest(f"'{path}' must be {f.what}, not {_shown(v)}")
+        if f.each is not None:
+            for i, x in enumerate(v):
+                check_request(x, f.each, f"{path}[{i}]")
+        if f.fields is not None:
+            check_request(v, f.fields, path)
+
+
+def _shown(v):
+    """``v`` as JSON names it, short."""
+    import json
+    try:
+        text = json.dumps(v)
+    except ValueError:              # NaN / Infinity as Python reads them
+        text = repr(v)
+    return text if len(text) <= 40 else text[:37] + "..."
+
+
+#: The joint used by an item: the child link the page sends.
+_CHILD = {"child": TEXT}
+
+#: What each joint edit request may hold (:func:`check_request`), for both
+#: kinds of package.
+JOINT_REQUESTS = {
+    "set_limits": {"sweep": FLAG, "limits": items({
+        **_CHILD, "lower": NUMBER, "upper": NUMBER, "continuous": FLAG})},
+    "set_physics": {"physics": items({
+        **_CHILD, **dict.fromkeys(
+            (*_PHYS_KEYS, "effort", "velocity"), NUMBER)})},
+    "set_axis": {"joints": TEXTS},
+    "set_types": {"changes": items({**_CHILD, "type": TEXT,
+                                    "name": TEXT})},
+    "set_mimic": {"changes": items({
+        **_CHILD, "master": TEXT, "multiplier": SOME_NUMBER,
+        "offset": SOME_NUMBER,
+        "clear": FLAG})},
+    "redetect_couplings": {},
+    "set_joint_reviewed": {"link": TEXT, "reviewed": FLAG},
+}
 
 
 @dataclass

@@ -1,6 +1,5 @@
 """Requests about the whole robot: base, root pose, names, ports, variants, undo and history."""
 import copy
-import math
 import os
 import urllib.parse
 
@@ -33,6 +32,7 @@ from .edit_front import (
     Save,
     refuse,
     run_edit,
+    with_requests,
 )
 from .export import (
     _read_root_pose,
@@ -51,6 +51,7 @@ from .joint_rows import (
     _zdir_to_rpy,
 )
 from .link_edits import (
+    LINK_REQUESTS,
     decide_rename,
     decide_reset_names,
     invalid_name_message,
@@ -241,9 +242,10 @@ class RobotRoutes:
         return self._send_json(payload)
 
     def _um_reply(self, label, fn, *args):
-        """Run a URDF-mode edit and JSON-reply, turning a bad-input error into a
-        400 the editor surfaces (rather than the generic 500) -- TypeError covers
-        a malformed body, e.g. a null in the com/inertia arrays.
+        """Run a URDF-mode edit and JSON-reply, turning a refusal of the
+        setter (a ValueError) into a 400 the editor surfaces.  A field of the
+        wrong type never reaches the setter (:func:`edit_front._run` refuses
+        it first), so any other error is the server's own and answered 500.
 
         The one place that keeps or drops an edit.  Once the edit succeeds
         and the robot it means differs from before (:func:`_um_meaning`), the
@@ -265,7 +267,7 @@ class RobotRoutes:
         except MimicRingError as e:
             return self._send_json(
                 e.reply(getattr(e, "child", e.follower), _um["state"].effective_name), 409)
-        except (ValueError, TypeError) as e:
+        except ValueError as e:
             return self._send_json({"error": str(e)}, 400)
         if snap is not None:
             now = _um_meaning(st)
@@ -780,29 +782,17 @@ def _add_port(ctx, body):
         raise refuse(f"'{link}' is a port, not a link of the assembly; "
                      f"add the port on the link it hangs from")
 
+    # each a list of 3 finite numbers already (link_edits.LINK_REQUESTS)
     def _vec3(v, default):
-        v = default if v is None else v
-        try:
-            v = [float(x) for x in v]
-        except (TypeError, ValueError):
-            return None
-        return v if len(v) == 3 \
-            and all(math.isfinite(x) for x in v) else None
+        return [float(x) for x in (default if v is None else v)]
 
     xyz = _vec3(body.get("xyz"), [0, 0, 0])
-    if xyz is None:
-        raise refuse("xyz must be 3 finite numbers")
     # full orientation: prefer an explicit rpy (the gizmo sends one),
     # else derive it from the +Z direction (the click-on-face flow)
     if body.get("rpy") is not None:
         rpy = _vec3(body.get("rpy"), None)
-        if rpy is None:
-            raise refuse("rpy must be 3 finite numbers")
     else:
-        zdir = _vec3(body.get("zdir"), [0, 0, 1])
-        if zdir is None:
-            raise refuse("zdir must be 3 finite numbers")
-        rpy = _zdir_to_rpy(zdir)
+        rpy = _zdir_to_rpy(_vec3(body.get("zdir"), [0, 0, 1]))
     # optional user-chosen names for the dummy_link + its fixed joint
     pname = (body.get("name") or "").strip()
     jname = (body.get("joint_name") or "").strip()
@@ -908,7 +898,7 @@ def _link(body):
 
 
 #: The robot edits: the CAD function and the plain-URDF one of each.
-ROBOT_EDITS = {
+ROBOT_EDITS = with_requests({
     "set_base": Edit(
         cad=_set_base, urdf=SAME_AS_CAD,
         needs=_link, needs_message="no package/link"),
@@ -928,4 +918,4 @@ ROBOT_EDITS = {
         cad=_reset_names, urdf=(_um_reset_names, lambda _b: ()),
         label=lambda _b: _RESET_NAMES_LABEL,
         reads_body=False),
-}
+}, LINK_REQUESTS)

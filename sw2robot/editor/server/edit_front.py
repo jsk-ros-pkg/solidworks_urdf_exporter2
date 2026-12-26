@@ -29,6 +29,7 @@ from typing import Any
 from sw2robot.exporter.names import package_names
 
 from .commit import edit_package
+from .joint_edits import BadRequest, check_request
 from .package import _cad_mode
 from .yamldoc import _parse_doc
 
@@ -134,6 +135,23 @@ class Edit:
     also_needs: tuple = field(default=())
     reads_body: bool = True
     label: Callable[[dict], str] | None = None
+    fields: dict | None = None
+
+
+def with_requests(edits, requests):
+    """``edits`` (``{route: Edit}``), each given what its request may hold:
+    ``requests[route]`` (:data:`joint_edits.JOINT_REQUESTS`,
+    :data:`link_edits.LINK_REQUESTS`), checked by :func:`run_edit` before
+    anything else.
+
+    Raises
+    ------
+    KeyError
+        A route without its entry in ``requests``.
+    """
+    for route, edit in edits.items():
+        edit.fields = requests[route]
+    return edits
 
 
 _UNREAD = object()
@@ -203,15 +221,25 @@ def run_edit(handler, edit):
 
 
 def _run(handler, cls, edit, body):
-    if not cls.pkg_dir or (edit.needs is not None and not edit.needs(body)):
+    if not cls.pkg_dir:
         raise refuse(edit.needs_message)
-    ctx = EditContext(cls.pkg_dir, cls.urdf_rel)
-    if edit.before is not None:
-        ctx.before = edit.before(ctx, body)
     cad = _cad_mode(cls.pkg_dir)
     way = edit.cad if cad else edit.urdf
     if way == SAME_AS_CAD:
         way = edit.cad
+    if edit.reads_body:
+        # what the request may hold, the same on both kinds of package,
+        # before any of it is looked up or applied; a side that does not
+        # take the edit at all says that instead
+        try:
+            check_request(body, edit.fields)
+        except BadRequest as e:
+            raise refuse(way if isinstance(way, str) else str(e)) from e
+    if edit.needs is not None and not edit.needs(body):
+        raise refuse(edit.needs_message)
+    ctx = EditContext(cls.pkg_dir, cls.urdf_rel)
+    if edit.before is not None:
+        ctx.before = edit.before(ctx, body)
     if isinstance(way, str):
         raise refuse(way)
     if isinstance(way, tuple):
