@@ -65,7 +65,6 @@
     <svg id="navgizmo" viewBox="0 0 104 104" role="group" aria-labelledby="navgizmo-title">
       <title id="navgizmo-title" data-i18n="t.gizmo">Click an axis to set the view or drag to orbit</title>
     </svg>
-    <div id="navcorner"></div>
     <div id="views">
       <button type="button" data-v="iso" data-i18n-title="t.iso" title="isometric">◇ Iso</button>
       <button id="axes" class="toggle active" data-i18n-title="t.axes"
@@ -232,8 +231,13 @@
     </div>
     <div id="boxsel" style="position:absolute;z-index:6;display:none;
          border:1px dashed #7ad; background:#7ad2; pointer-events:none"></div>
-    <div id="bulkbar" style="position:absolute;bottom:14px;left:50%;
-         transform:translateX(-50%);z-index:8;display:none;gap:6px;
+    <!-- the one row for everything shown at the viewer's bottom (style.css
+         #bottomdock): the keystroke overlay at the left, the bar for the
+         selected links in the middle, #navcorner (the heat map's legend) at
+         the right.  Being one flex row, none can lie over another. -->
+    <div id="bottomdock">
+    <div id="keyoverlay" aria-hidden="true"></div>
+    <div id="bulkbar" style="display:none;gap:6px;
          align-items:center;background:#22252bf2;border:1px solid #567;
          border-radius:6px;padding:6px 10px;font-size: var(--text-label);color:#dde;
          box-shadow:0 4px 16px #0007">
@@ -264,7 +268,8 @@
         <span class="ico">🗑</span><span data-i18n="ui.bulkDelete">Delete</span></button>
       <button id="bulkclose" style="margin-left:4px">✕</button>
     </div>
-    <div id="keyoverlay" aria-hidden="true"></div>
+    <div id="navcorner"></div>
+    </div>
   </div>
   <!-- synthetic pointer shown only during replay (glides to each action) -->
   <div id="replaycursor" aria-hidden="true"><svg width="24" height="24"

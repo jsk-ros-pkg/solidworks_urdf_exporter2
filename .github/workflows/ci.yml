@@ -499,6 +499,7 @@ jobs:
           node verify_update_bar.mjs http://localhost:8090
           node verify_combine_link_meshes.mjs http://localhost:8090
           node verify_overlay_column.mjs http://localhost:8090
+          node verify_bottom_dock.mjs http://localhost:8090
           node verify_mesh_identity.mjs http://localhost:8090
           node verify_unlock_physics.mjs http://localhost:8090
           node verify_edit_order.mjs http://localhost:8090 ../../examples/fingertip/fingertip.joints.yaml

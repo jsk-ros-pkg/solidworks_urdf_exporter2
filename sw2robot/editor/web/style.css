@@ -65,9 +65,19 @@
     box-shadow: 0 4px 14px #0006; }
   #viewmenu strong { display: block; padding: 3px 8px; }
   #viewmenu button:not([hidden]) { display: block; width: 100%; text-align: left; }
-  #navcorner { position: absolute; right: 8px; bottom: 10px; z-index: 5;
+  /* everything shown at the viewer's bottom sits in this one row, so none
+     covers another: #keyoverlay left, #bulkbar in the middle (it wraps when
+     the row is short of room), #navcorner right.  The two sides share what
+     the middle leaves (flex basis 0), which keeps the middle centred. */
+  #bottomdock { position: absolute; left: 8px; right: 8px; bottom: 10px;
+    top: calc(var(--navgizmo-size) + 16px); z-index: 8;
+    display: flex; align-items: flex-end; gap: 8px; pointer-events: none; }
+  #bottomdock > * { pointer-events: auto; }
+  #bulkbar { flex: 0 1 auto; min-width: 0; flex-wrap: wrap; justify-content: center;
+    max-height: 100%; overflow: auto; box-sizing: border-box; }
+  #navcorner { flex: 1 1 0; max-height: 100%;
     display: flex; flex-direction: column; align-items: flex-end; gap: 8px;
-    max-height: calc(100% - var(--navgizmo-size) - 26px); pointer-events: none; }
+    pointer-events: none; }
   #navgizmo { position: absolute; top: 8px; right: 8px; z-index: 5;
     pointer-events: auto;
     width: var(--navgizmo-size); height: var(--navgizmo-size);
@@ -573,9 +583,10 @@
                        border-color: #2d7d46 !important; }
 
   /* ---- keystroke overlay (screencast keys) for recording demo videos ---- */
-  #keyoverlay { position: absolute; left: 14px; bottom: 14px; z-index: 9;
+  /* in #bottomdock (left side); 6px more inset than the dock, as before */
+  #bottomdock > #keyoverlay { flex: 1 1 0; margin: 0 0 4px 6px;
              display: flex; flex-wrap: wrap-reverse; gap: 6px;
-             max-width: 70%; pointer-events: none; }
+             pointer-events: none; }
   #keyoverlay .keycap {
     display: inline-flex; align-items: center; gap: 5px;
     background: rgba(20, 23, 28, .82); color: #fff;
