@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import os
+from dataclasses import dataclass, field
 
 import numpy as np
 from skrobot.coordinates.math import matrix_relative
@@ -469,32 +470,84 @@ def _check_cad_settings_recorded(graph, config):
                          subject=key)
 
 
-def build_model(graph, robot_name=None, base_hint=None, config=None,
-                exclude=None, meshes_dir=None, variant_modes=None,
-                plane_config=None, variant_source=False, problems=None):
-    # `problems`: a list that takes the ConfigError of each joints: row
-    # that cannot be resolved, the row left out (resolve_directed); the
-    # first one is raised without it
-    # `variant_modes`: a build variant's ``(modes, default)`` when this is
-    # the model the variant is collapsed from; its sub-assemblies follow
-    # RepresentationPolicy.for_variant_source in place of `expand:` /
-    # `no_expand:`
-    # `plane_config`: the joint config whose root frame the `mirror_limbs:`
-    # planes are planes of, when `config` is a variant's with its
-    # `settings:` merged in (see _mirror_plane_frame); `config` otherwise
-    # `variant_source`: this is the fully expanded model a build variant is
-    # collapsed from (variant.expanded_model), which roots in the normal
-    # build's root frame
-    from ..jointcfg import check_keys
+@dataclass(frozen=True)
+class Sw2urdfSource:
+    """What the SW2URDF add-in's configuration decides for one build.
 
-    # a top-level key no reader knows (a typo, a row key out of its row)
-    # would be ignored without a word: refuse it, naming it
-    check_keys(config)
-    _check_cad_settings_recorded(graph, config)
-    robot_name = robot_name or graph.robot_name
-    exclude = list(exclude or [])
-    exclude += sectioncfg.exclude_entries(config)
+    ``cfg`` is None when the build does not follow an add-in configuration
+    (``sw2urdf_config: off``, none found, or none reconstructed); the other
+    fields then hold their empty values.
 
+    Attributes
+    ----------
+    mode : str
+        ``auto``, ``off``, ``require`` or ``sw2urdf_compat``.
+    compat : bool
+        ``mode`` is ``sw2urdf_compat``.
+    marker : str or None
+        The graph's SW2URDF marker.
+    cfg : dict or None
+        The reconstructed configuration.
+    link_names : dict or None
+        Component name -> the link name the configuration gives it.
+    hold : set or None
+        The instances its links keep whole.
+    opened : set
+        Instances expanded to expose a part an SW2URDF link names.
+    exposed_riders : dict
+        Exposed part path -> main component of the SW2URDF link it rides.
+    unplaced : list
+        Exposed parts no link of their sub-assembly places.
+    """
+
+    mode: str
+    compat: bool
+    marker: str | None
+    cfg: dict | None = None
+    link_names: dict | None = None
+    hold: set | None = None
+    opened: set = field(default_factory=set)
+    exposed_riders: dict = field(default_factory=dict)
+    unplaced: list = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class RootSettings:
+    """The joint config's settings of the root link.
+
+    Attributes
+    ----------
+    rpy, xyz : list or None
+        ``root_rpy:`` / ``root_xyz:``.
+    z_offset : float
+        ``root_z_offset:``.
+    link_name : str
+        The root link's emitted name; empty keeps the component's own.
+    """
+
+    rpy: list | None = None
+    xyz: list | None = None
+    z_offset: float = 0.0
+    link_name: str = "base_link"
+
+
+def sw2urdf_mode(config):
+    """The ``sw2urdf_config:`` mode of ``config``.
+
+    Parameters
+    ----------
+    config : dict or None
+
+    Returns
+    -------
+    tuple of (str, bool)
+        The mode, and whether it is ``sw2urdf_compat``.
+
+    Raises
+    ------
+    ConfigError
+        When the value is none of the modes.
+    """
     sw2_mode = "auto"
     if config and config.get("sw2urdf_config") is not None:
         sw2_mode = str(config.get("sw2urdf_config")).strip().lower() or "auto"
@@ -510,25 +563,30 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
     # 'sw2urdf_compat' migrates the add-in's OWN output: it only has meaning
     # payload route (the other routes reconstruct from geometry and have no
     # authored sign or inertial to copy), so it implies 'require'.
-    sw2_compat = sw2_mode == "sw2urdf_compat"
+    return sw2_mode, sw2_mode == "sw2urdf_compat"
 
-    sw2_present = detect_sw2urdf_reference_geometry(
-        graph.components,
-        graph.coordinate_systems,
-        graph.reference_axes,
-    )
-    sw2_marker = str(getattr(graph, "sw2urdf_marker", "") or "").strip() or None
+
+def _reconstruct_sw2urdf(graph, config, sw2_mode, sw2_compat, sw2_marker):
+    """The add-in's configuration, by the first route that rebuilds it.
+
+    Tries the embedded payload, then the names of the reference geometry,
+    then (with a marker) its geometry alone.
+
+    Returns
+    -------
+    tuple of (dict or None, str or None)
+        The configuration and the route (``payload``, ``name``,
+        ``geometric``); ``(None, None)`` when no route did, or the mode is
+        ``off``.
+
+    Raises
+    ------
+    RuntimeError
+        When ``sw2urdf_compat`` has no payload to follow.
+    """
     sw2_payload_xml = str(
         getattr(graph, "sw2urdf_config_xml", "") or "").strip() or None
     sw2cfg = None
-    sw2_link_names = None
-    sw2_force_no_expand = None
-    # exposed part path -> main component of the SW2URDF link it rides
-    sw2_exposed_riders = {}
-    # exposed parts no link of their sub-assembly places
-    sw2_unplaced = []
-    # instances expanded to expose a part an SW2URDF link names
-    sw2_opened = set()
     sw2_route = None
     if sw2_compat and not sw2_payload_xml:
         raise RuntimeError(
@@ -586,75 +644,121 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
             )
             if sw2cfg is not None:
                 sw2_route = "geometric"
-    # post-processing runs for whichever route produced the mapping
-    if sw2_mode != "off":
-        if sw2cfg is None:
-            if sw2_mode == "require":
-                if sw2_marker is not None:
-                    raise RuntimeError(
-                        "sw2urdf_config=require but the embedded SW2URDF "
-                        "mapping could not be reconstructed by any route")
-                raise RuntimeError(
-                    "sw2urdf_config=require but embedded SW2URDF mapping "
-                    "could not be reconstructed")
-            if sw2_marker is not None:
-                print("      !!! SW2URDF marker found but reconstruction "
-                      "failed in every applicable route; falling back to "
-                      "normal mate inference")
-            elif sw2_present:
-                print("      !!! SW2URDF config detected but reconstruction "
-                      "failed; falling back to normal mate inference")
-        else:
-            sw2_force_no_expand = set()
-            for group in sw2urdf_groups(sw2cfg):
-                sw2_force_no_expand.update(group.members)
-            held_tree = InstanceTree(graph)
-            exposed = parts_exposed_by_hold(held_tree, sw2_force_no_expand)
-            sw2_opened = held_part_ancestors(held_tree, sw2_force_no_expand)
-            try:
-                sw2_link_names = _sw2urdf_sanitized_link_names(
-                    sw2cfg, graph.components,
-                    opened=sw2_opened,
-                    exposed={node.path: node.link_name for node in exposed
-                             if node.link_name})
-            except ValueError as e:
-                if sw2_mode in ("require", "sw2urdf_compat"):
-                    raise RuntimeError(
-                        f"sw2urdf_config={sw2_mode} but " + str(e)) from e
-                logger.warning("      !!! SW2URDF config warning: "
-                      f"{e}; falling back to normal mate inference")
-                sw2cfg = None
-                sw2_link_names = None
-                sw2_force_no_expand = None
-                sw2_opened = set()
-            if sw2cfg is not None:
-                _sw2urdf_print_mapping(sw2cfg, route=sw2_route or "name")
-                sw2_exposed_riders, sw2_unplaced = _sw2urdf_exposed_carriers(
-                    sw2cfg, exposed)
-                if sw2_exposed_riders:
-                    print("      !!! SW2URDF config: expanding sub-assemblies "
-                          "for the parts SW2URDF links name inside them "
-                          "exposes parts no SW2URDF link lists; each rides, "
-                          "fixed where it sits, the link that holds the rest "
-                          "of its sub-assembly: "
-                          + ", ".join(f"{path!r} -> "
-                                      f"{sw2cfg['links'][main]['link_name']!r}"
-                                      for path, main
-                                      in sw2_exposed_riders.items()))
+    return sw2cfg, sw2_route
 
-    # Which sub-assemblies are kept whole: the config's `expand:` /
-    # `no_expand:`, the SW2URDF links held above, and otherwise whether
-    # anything inside moves.  `strict_min_radius:` (metres) moves the
-    # fastener/bearing cut-off that welds a small free axis inside a
-    # sub-assembly.  A robot built from hobby servos needs it: the default
-    # 3 mm reads their 2.4 mm horn boss as a screw.
+
+def sw2urdf_source(graph, config):
+    """What the add-in's configuration decides for this build.
+
+    Reconstructs it (:func:`_reconstruct_sw2urdf`), then works out the
+    sub-assemblies its links keep whole and the link name of each
+    component.  A configuration whose link names cannot be made valid is
+    dropped (normal mate inference) unless the mode requires it.
+
+    Parameters
+    ----------
+    graph : GraphState
+    config : dict or None
+
+    Returns
+    -------
+    Sw2urdfSource
+
+    Raises
+    ------
+    ConfigError, RuntimeError
+        A bad mode, or a required configuration that cannot be followed.
+    """
+    sw2_mode, sw2_compat = sw2urdf_mode(config)
+    sw2_present = detect_sw2urdf_reference_geometry(
+        graph.components,
+        graph.coordinate_systems,
+        graph.reference_axes,
+    )
+    sw2_marker = str(getattr(graph, "sw2urdf_marker", "") or "").strip() or None
+    none = Sw2urdfSource(mode=sw2_mode, compat=sw2_compat, marker=sw2_marker)
+    sw2cfg, sw2_route = _reconstruct_sw2urdf(graph, config, sw2_mode,
+                                             sw2_compat, sw2_marker)
+    # post-processing runs for whichever route produced the mapping
+    if sw2_mode == "off":
+        return none
+    if sw2cfg is None:
+        if sw2_mode == "require":
+            if sw2_marker is not None:
+                raise RuntimeError(
+                    "sw2urdf_config=require but the embedded SW2URDF "
+                    "mapping could not be reconstructed by any route")
+            raise RuntimeError(
+                "sw2urdf_config=require but embedded SW2URDF mapping "
+                "could not be reconstructed")
+        if sw2_marker is not None:
+            print("      !!! SW2URDF marker found but reconstruction "
+                  "failed in every applicable route; falling back to "
+                  "normal mate inference")
+        elif sw2_present:
+            print("      !!! SW2URDF config detected but reconstruction "
+                  "failed; falling back to normal mate inference")
+        return none
+    sw2_force_no_expand = set()
+    for group in sw2urdf_groups(sw2cfg):
+        sw2_force_no_expand.update(group.members)
+    held_tree = InstanceTree(graph)
+    exposed = parts_exposed_by_hold(held_tree, sw2_force_no_expand)
+    sw2_opened = held_part_ancestors(held_tree, sw2_force_no_expand)
+    try:
+        sw2_link_names = _sw2urdf_sanitized_link_names(
+            sw2cfg, graph.components,
+            opened=sw2_opened,
+            exposed={node.path: node.link_name for node in exposed
+                     if node.link_name})
+    except ValueError as e:
+        if sw2_mode in ("require", "sw2urdf_compat"):
+            raise RuntimeError(
+                f"sw2urdf_config={sw2_mode} but " + str(e)) from e
+        logger.warning("      !!! SW2URDF config warning: "
+              f"{e}; falling back to normal mate inference")
+        return none
+    _sw2urdf_print_mapping(sw2cfg, route=sw2_route or "name")
+    sw2_exposed_riders, sw2_unplaced = _sw2urdf_exposed_carriers(
+        sw2cfg, exposed)
+    if sw2_exposed_riders:
+        print("      !!! SW2URDF config: expanding sub-assemblies "
+              "for the parts SW2URDF links name inside them "
+              "exposes parts no SW2URDF link lists; each rides, "
+              "fixed where it sits, the link that holds the rest "
+              "of its sub-assembly: "
+              + ", ".join(f"{path!r} -> "
+                          f"{sw2cfg['links'][main]['link_name']!r}"
+                          for path, main
+                          in sw2_exposed_riders.items()))
+    return Sw2urdfSource(mode=sw2_mode, compat=sw2_compat, marker=sw2_marker,
+                         cfg=sw2cfg, link_names=sw2_link_names,
+                         hold=sw2_force_no_expand, opened=sw2_opened,
+                         exposed_riders=sw2_exposed_riders,
+                         unplaced=sw2_unplaced)
+
+
+def representation_policy(graph, config, variant_modes, hold):
+    """Which sub-assemblies are kept whole.
+
+    The config's `expand:` / `no_expand:`, the SW2URDF links held (``hold``),
+    and otherwise whether anything inside moves.  `strict_min_radius:`
+    (metres) moves the fastener/bearing cut-off that welds a small free axis
+    inside a sub-assembly.  A robot built from hobby servos needs it: the
+    default 3 mm reads their 2.4 mm horn boss as a screw.  Prints which of
+    the user's entries the SW2URDF hold overrides.
+
+    Returns
+    -------
+    RepresentationPolicy
+    """
     if variant_modes is None:
         policy = RepresentationPolicy.from_config(graph, config,
-                                                  hold=sw2_force_no_expand)
+                                                  hold=hold)
     else:
         policy = RepresentationPolicy.for_variant_source(
-            graph, config, *variant_modes, hold=sw2_force_no_expand)
-    overridden = sorted(name for name in sw2_force_no_expand or ()
+            graph, config, *variant_modes, hold=hold)
+    overridden = sorted(name for name in hold or ()
                         if policy.names_expand(name))
     if overridden:
         print("      SW2URDF config: user `expand:` override "
@@ -665,82 +769,83 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
         print("      !!! SW2URDF config: user `no_expand:` is overridden; "
               "SW2URDF links name parts inside, so these stay expanded: "
               + ", ".join(repr(x) for x in overridden))
+    return policy
 
-    # SolidWorks LimitDistance/LimitAngle mates ARE the assembly's real DOFs
-    # (see from_graph).  On by default; `use_limit_joints: false` falls back to
-    # pure geometry, for the mates inside sub-assemblies too.
-    use_limit_joints = policy.use_limit_joints
-    weld = True if config is None else config.get("weld_fasteners", True)
-    # which parts are fasteners also decides which small bosses may be
-    # bearings, whether or not the fasteners are welded afterwards
-    fastener_rule = policy.fasteners
 
-    base_held = []         # limit mates on excluded parts that nothing holds
-    # without joint rows or an SW2URDF tree the tree is automatic: a limit
-    # carried from an excluded part must fit the joint the mates make
-    automatic_tree = not joints_section(config) and sw2cfg is None
-    excluded = []      # instance paths ``exclude`` removed
-    excluded_keys = []  # and their link keys
-    comps, adjacency, ground = from_graph(
-        graph, exclude=exclude, policy=policy,
-        use_limit_joints=use_limit_joints, fasteners=fastener_rule,
-        weld_fasteners=weld,
-        pkg_dir=os.path.dirname(meshes_dir) if meshes_dir else None,
-        hidden_mass=config is None or config.get("hidden_mass", True),
-        base_held_out=base_held, check_carried=automatic_tree,
-        excluded_out=excluded, excluded_keys_out=excluded_keys)
+def name_sw2urdf_links(comps, sw2):
+    """``comps`` with the SW2URDF configuration's frame links and names.
 
-    if sw2cfg is not None and sw2_link_names is not None:
-        # links the configuration defines by a coordinate system alone
-        comps = comps + _sw2urdf_frame_components(sw2cfg, sw2_link_names)
-        for c in comps:
-            ln = sw2_link_names.get(c.name)
-            if ln:
-                if ln != c.link_name:
-                    c.component_key = c.link_name
-                c.link_name = ln
+    Renames each component the configuration names (in place: its
+    ``link_name``, and ``component_key`` when the name changes).
 
-    # the names a joint config may use for a part of the assembly: an
-    # SW2URDF add-in link names its component too, excluded or not (the
-    # first build wrote its rows under those names)
+    Returns
+    -------
+    list of Component
+        ``comps``, plus the links the configuration defines by a coordinate
+        system alone.
+    """
+    if sw2.cfg is None or sw2.link_names is None:
+        return comps
+    # links the configuration defines by a coordinate system alone
+    comps = comps + _sw2urdf_frame_components(sw2.cfg, sw2.link_names)
+    for c in comps:
+        ln = sw2.link_names.get(c.name)
+        if ln:
+            if ln != c.link_name:
+                c.component_key = c.link_name
+            c.link_name = ln
+    return comps
+
+
+def config_part_names(graph, sw2_link_names):
+    """The names a joint config may use for a part of the assembly.
+
+    An SW2URDF add-in link names its component too, excluded or not (the
+    first build wrote its rows under those names).
+    """
     cad_names = cad_part_names(graph)
     if sw2_link_names:
         cad_names = cad_names | {
             str(ln).lower() for ln in sw2_link_names.values() if ln}
+    return cad_names
 
-    if sw2_compat and sw2cfg is not None:
-        _apply_sw2urdf_inertials(comps, sw2cfg)
 
-    # Joints the source DECLARED (a CAD joint feature, a user, an agent) are
-    # taken as given for their pair; only the remaining pairs are inferred.
-    # `use_declared_joints: false` ignores them and infers everything.
-    if config is None or config.get("use_declared_joints", True):
-        apply_declared_joints(comps, adjacency,
-                              getattr(graph, "joints", None) or [])
+def tag_fasteners(comps, adjacency, config):
+    """Tag standard hardware so it welds rigidly to what it fastens.
 
-    # Standard hardware (screws/nuts/washers/pins) welds RIGIDLY to whatever it
-    # fastens: tag it so its concentric-into-tapped-hole mate is never read as a
-    # hinge.  On by default; `weld_fasteners: false` keeps the old behaviour,
-    # `fastener:`/`not_fastener:` tune the match.
-    if weld:
-        extra = config.get("fastener") if config else None
-        keep = config.get("not_fastener") if config else None
-        fastener_names = set()
-        for c in comps:
-            if is_fastener_part(c.name, c.part_path, extra=extra, keep=keep):
-                c.is_fastener = True
-                fastener_names.add(c.name)
-        if fastener_names:
-            for key, rec in adjacency.items():
-                if any(n in fastener_names for n in key):
-                    rec["fastener"] = True
-            print(f"      fasteners welded fixed: {len(fastener_names)} "
-                  f"parts (screws/nuts/washers/pins)")
+    Screws/nuts/washers/pins: their concentric-into-tapped-hole mate is
+    never read as a hinge.  `fastener:`/`not_fastener:` tune the match.
+    Sets ``is_fastener`` on the components and ``fastener`` on their
+    ``adjacency`` records, in place.
+    """
+    extra = config.get("fastener") if config else None
+    keep = config.get("not_fastener") if config else None
+    fastener_names = set()
+    for c in comps:
+        if is_fastener_part(c.name, c.part_path, extra=extra, keep=keep):
+            c.is_fastener = True
+            fastener_names.add(c.name)
+    if fastener_names:
+        for key, rec in adjacency.items():
+            if any(n in fastener_names for n in key):
+                rec["fastener"] = True
+        print(f"      fasteners welded fixed: {len(fastener_names)} "
+              f"parts (screws/nuts/washers/pins)")
 
-    # CAD reference axes as a PER-JOINT override: `axis_joints:` says which
-    # pair each axis belongs to.  Skipped when an SW2URDF route already
-    # supplied the tree (its axes come from the same features, via the
-    # author's own mapping).
+
+def apply_config_reference_axes(comps, adjacency, graph, config, sw2cfg):
+    """CAD reference axes as a PER-JOINT override (`reference_axes:`).
+
+    `axis_joints:` says which pair each axis belongs to.  Skipped when an
+    SW2URDF route already supplied the tree (its axes come from the same
+    features, via the author's own mapping).  Changes ``comps`` and
+    ``adjacency`` in place.
+
+    Raises
+    ------
+    ConfigError
+        When `reference_axes:` is neither auto nor off.
+    """
     ra_mode = str((config or {}).get("reference_axes") or "auto").strip().lower()
     # YAML reads a bare `off:` as the boolean False
     ra_mode = {"false": "off", "true": "auto"}.get(ra_mode, ra_mode)
@@ -752,157 +857,227 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
             comps, adjacency, graph.reference_axes,
             (config or {}).get("axis_joints"))
 
-    if config and config.get("force_fixed"):
-        # weld these edges and REBUILD the auto tree around them (editing a
-        # type in the joints list keeps the old tree shape; this re-routes)
-        index = NameIndex(comps)
-        for pair in config["force_fixed"]:
-            a, b = index.pair_end(str(pair[0])), index.pair_end(str(pair[1]))
-            if a is not None and a == b and any(
-                    index.pair_end(str(end), holder=False) != a
-                    for end in pair):
-                # both ends are parts of one sub-assembly kept whole: the
-                # weld holds inside one link
-                print(f"      force_fixed: {pair[0]} -- {pair[1]} skipped: "
-                      f"both ends lie in '{a}', which this build keeps "
-                      "whole")
-                continue
-            key = frozenset((a, b)) if a and b else None
-            gone = [str(end) for end, got in zip(pair, (a, b))
-                    if got is None and names_cad_part(end, cad_names)]
-            if key in adjacency:
-                adjacency[key]["force_fixed"] = True
-                print(f"      force_fixed: {pair[0]} -- {pair[1]}")
-            elif gone:
-                # a part of the assembly this model does not hold (excluded),
-                # or a sub-assembly it expands: the weld names no part of
-                # the model, and is skipped as a joint row naming it is
-                expanded = [g for g in gone if index.expanded_members(g)]
-                if expanded:
-                    print(f"      force_fixed: {pair[0]} -- {pair[1]} "
-                          f"skipped: {', '.join(repr(g) for g in expanded)} "
-                          "names a sub-assembly this build expands -- name "
-                          "one of its parts")
-                else:
-                    print(f"      force_fixed: {pair[0]} -- {pair[1]} "
-                          f"skipped: {', '.join(repr(g) for g in gone)} is "
-                          "not in this model (excluded)")
-            else:
-                raise _config_error(
-                    f"force_fixed: {pair} is no mated pair of parts of the "
-                    "model -- fix or remove the entry")
 
+def apply_force_fixed(comps, adjacency, config, cad_names):
+    """Weld the `force_fixed:` pairs, so the auto tree is rebuilt around them.
+
+    Editing a type in the joints list keeps the old tree shape; this
+    re-routes.  Marks the ``adjacency`` records in place; a pair that names
+    an excluded part or an expanded sub-assembly is skipped with a line.
+
+    Raises
+    ------
+    ConfigError
+        When a pair is no mated pair of parts of the model.
+    """
+    if not (config and config.get("force_fixed")):
+        return
+    index = NameIndex(comps)
+    for pair in config["force_fixed"]:
+        a, b = index.pair_end(str(pair[0])), index.pair_end(str(pair[1]))
+        if a is not None and a == b and any(
+                index.pair_end(str(end), holder=False) != a
+                for end in pair):
+            # both ends are parts of one sub-assembly kept whole: the
+            # weld holds inside one link
+            print(f"      force_fixed: {pair[0]} -- {pair[1]} skipped: "
+                  f"both ends lie in '{a}', which this build keeps "
+                  "whole")
+            continue
+        key = frozenset((a, b)) if a and b else None
+        gone = [str(end) for end, got in zip(pair, (a, b))
+                if got is None and names_cad_part(end, cad_names)]
+        if key in adjacency:
+            adjacency[key]["force_fixed"] = True
+            print(f"      force_fixed: {pair[0]} -- {pair[1]}")
+        elif gone:
+            # a part of the assembly this model does not hold (excluded),
+            # or a sub-assembly it expands: the weld names no part of
+            # the model, and is skipped as a joint row naming it is
+            expanded = [g for g in gone if index.expanded_members(g)]
+            if expanded:
+                print(f"      force_fixed: {pair[0]} -- {pair[1]} "
+                      f"skipped: {', '.join(repr(g) for g in expanded)} "
+                      "names a sub-assembly this build expands -- name "
+                      "one of its parts")
+            else:
+                print(f"      force_fixed: {pair[0]} -- {pair[1]} "
+                      f"skipped: {', '.join(repr(g) for g in gone)} is "
+                      "not in this model (excluded)")
+        else:
+            raise _config_error(
+                f"force_fixed: {pair} is no mated pair of parts of the "
+                "model -- fix or remove the entry")
+
+
+def resolve_joint_rows(comps, adjacency, config, sw2cfg, cad_names,
+                       problems):
+    """The config's `joints:` rows, checked, and the tree they direct.
+
+    The rows are resolved here only without an SW2URDF configuration (with
+    one, :func:`sw2urdf_joint_tree` resolves what it leaves over).
+
+    Returns
+    -------
+    tuple of (list or None, list, dict)
+        The directed joints (None without a config or with an SW2URDF
+        configuration), the rows as written, and ``id(row)`` -> position.
+    """
     directed = None
-    root_rpy = None
-    ports = []
-    root_link_name = "base_link"
     user_rows = list(joint_rows_as_written(config))
     if user_rows:
         from ..jointcfg import check_row_values
 
         check_row_values(user_rows)
     row_index = {id(r): i for i, r in enumerate(user_rows)}
+    if config and sw2cfg is None:
+        directed = resolve_directed(comps, user_rows, adjacency,
+                                    row_index=row_index,
+                                    cad_names=cad_names,
+                                    problems=problems)
+    return directed, user_rows, row_index
+
+
+def root_settings(config):
+    """The config's root link settings (:class:`RootSettings`)."""
+    if not config:
+        return RootSettings()
+    root_link_name = "base_link"
+    if has_root_link_name(config):
+        # falsy -> keep the component's own link name (no rename)
+        root_link_name = root_name_of(config)
+    return RootSettings(
+        rpy=config.get("root_rpy"),
+        xyz=(config.get("root_xyz") if config else None),
+        z_offset=(config.get("root_z_offset", 0.0) if config else 0.0),
+        link_name=root_link_name)
+
+
+def sw2urdf_frame_ports(sw2cfg, sw2_bound, comps):
+    """The configuration's component-less links, as ports (empty dummy links).
+
+    Their pose is the authored frame expressed in the parent link's anchor;
+    one whose parent is not in the model is skipped with a note.
+    """
+    ports = []
+    for fl in sw2cfg.get("frame_links") or []:
+        parent_comp = fl["parent_component"]
+        parent_rec = sw2cfg["links"].get(parent_comp) or {}
+        parent_anchor = np.asarray(
+            parent_rec.get("origin", np.eye(4)), float).reshape(4, 4)
+        rel = matrix_relative(parent_anchor,
+                              np.asarray(fl["origin"], float))
+        xyz, rpy = matrix_to_xyz_rpy(rel)
+        parent_comp = sw2_bound.get(parent_comp, parent_comp)
+        parent_link = next((c.link_name for c in comps
+                            if c.name == parent_comp), None)
+        if parent_link is None:
+            _report.note("cad", f"frame link {fl['link_name']!r} parent "
+                  f"{parent_comp!r} is not in the model; skipping")
+            continue
+        ports.append(Port(name=safe_name(fl["link_name"]),
+                          parent_link=parent_link,
+                          xyz=list(xyz), rpy=list(rpy),
+                          joint_name=safe_name(fl["joint_name"] or "")))
+    return ports
+
+
+def sw2urdf_joint_tree(comps, adjacency, sw2, config, user_rows, row_index,
+                       cad_names, problems):
+    """The directed tree of the SW2URDF configuration, with the user's rows.
+
+    A SW2URDF link that names a component this build expanded (a variant,
+    or a user `expand:`) moves its joints to the parts that carry them; a
+    joints.yaml row restating a SW2URDF joint takes the parts that joint
+    was bound to; parts its expansion exposes ride a link or get an
+    inferred joint; the rest of the rows are resolved and merged in.
+
+    Returns
+    -------
+    tuple of (list, dict, list)
+        The directed joints, the configuration's component -> the part
+        bound in its place, and its frame links as ports.
+    """
+    sw2cfg = sw2.cfg
+    # a SW2URDF link names a component this build expanded (a variant,
+    # or a user `expand:`): its joints move to the parts that carry them
+    sw2_raw = _sw2urdf_directed_joints(sw2cfg)
+    sw2_directed, sw2_bound = _sw2urdf_rebind_expanded(
+        comps, sw2_raw, adjacency, sw2cfg, user_rows, problems)
+    # a joints.yaml row restating a SW2URDF joint (the generated template
+    # names its links) takes the parts that joint was bound to; resolved
+    # on its own it could land on another part of an expanded link
+    claimed, user_rows = _sw2urdf_claim_rows(
+        sw2cfg, sw2_raw, sw2_directed, user_rows, row_index)
+    sw2_directed = sw2_directed + _sw2urdf_rigid_members(
+        comps, sw2cfg, sw2_directed, sw2_bound)
+    # parts exposed next to a nested link ride the link that holds the
+    # rest of their sub-assembly, as they did while it was kept whole
+    mated = _sw2urdf_rigid_mate_riders(
+        sw2cfg, sw2.unplaced, sw2.exposed_riders, comps, adjacency)
+    if mated:
+        print("      !!! SW2URDF config: parts exposed in a sub-assembly "
+              "that links moving apart share ride the link of the "
+              "siblings they are rigidly mated to: "
+              + ", ".join(f"{path!r} -> "
+                          f"{sw2cfg['links'][main]['link_name']!r}"
+                          for path, main in mated.items()))
+    unplaced = [path for path in sw2.unplaced if path not in mated]
+    if unplaced:
+        print("      !!! SW2URDF config: expanding sub-assemblies for the "
+              "parts SW2URDF links name inside them exposes parts no "
+              "SW2URDF link lists, in a sub-assembly links that move "
+              "apart share, mated rigidly to none of them; each becomes "
+              "a link of its own on an inferred joint: "
+              + ", ".join(repr(path) for path in unplaced))
+    rider_rows = _sw2urdf_exposed_rows(
+        comps, {**sw2.exposed_riders, **mated}, sw2_bound, adjacency)
+    sw2_directed = sw2_directed + rider_rows
+    directed = None
     if config:
-        base_hint = base_hint or config.get("base")
-        if sw2cfg is None:
-            directed = resolve_directed(comps, user_rows, adjacency,
-                                        row_index=row_index,
-                                        cad_names=cad_names,
-                                        problems=problems)
-        root_rpy = config.get("root_rpy")
-        if has_root_link_name(config):
-            # falsy -> keep the component's own link name (no rename)
-            root_link_name = root_name_of(config)
+        directed = claimed + resolve_directed(
+            comps, user_rows, adjacency, row_index=row_index,
+            cad_names=cad_names, problems=problems)
+    ports = sw2urdf_frame_ports(sw2cfg, sw2_bound, comps)
+    directed, _replaced = _sw2urdf_merge_directed(
+        sw2_directed, directed or [])
+    print("      SW2URDF config: using directed revolute tree "
+          f"({len(directed)} joints)")
+    return directed, sw2_bound, ports
 
-    sw2_bound = {}
-    asked_base = None
-    if sw2cfg is not None:
-        # a SW2URDF link names a component this build expanded (a variant,
-        # or a user `expand:`): its joints move to the parts that carry them
-        sw2_raw = _sw2urdf_directed_joints(sw2cfg)
-        sw2_directed, sw2_bound = _sw2urdf_rebind_expanded(
-            comps, sw2_raw, adjacency, sw2cfg, user_rows, problems)
-        # a joints.yaml row restating a SW2URDF joint (the generated template
-        # names its links) takes the parts that joint was bound to; resolved
-        # on its own it could land on another part of an expanded link
-        claimed, user_rows = _sw2urdf_claim_rows(
-            sw2cfg, sw2_raw, sw2_directed, user_rows, row_index)
-        sw2_directed = sw2_directed + _sw2urdf_rigid_members(
-            comps, sw2cfg, sw2_directed, sw2_bound)
-        # parts exposed next to a nested link ride the link that holds the
-        # rest of their sub-assembly, as they did while it was kept whole
-        mated = _sw2urdf_rigid_mate_riders(
-            sw2cfg, sw2_unplaced, sw2_exposed_riders, comps, adjacency)
-        if mated:
-            print("      !!! SW2URDF config: parts exposed in a sub-assembly "
-                  "that links moving apart share ride the link of the "
-                  "siblings they are rigidly mated to: "
-                  + ", ".join(f"{path!r} -> "
-                              f"{sw2cfg['links'][main]['link_name']!r}"
-                              for path, main in mated.items()))
-        unplaced = [path for path in sw2_unplaced if path not in mated]
-        if unplaced:
-            print("      !!! SW2URDF config: expanding sub-assemblies for the "
-                  "parts SW2URDF links name inside them exposes parts no "
-                  "SW2URDF link lists, in a sub-assembly links that move "
-                  "apart share, mated rigidly to none of them; each becomes "
-                  "a link of its own on an inferred joint: "
-                  + ", ".join(repr(path) for path in unplaced))
-        rider_rows = _sw2urdf_exposed_rows(
-            comps, {**sw2_exposed_riders, **mated}, sw2_bound, adjacency)
-        sw2_directed = sw2_directed + rider_rows
-        if config:
-            directed = claimed + resolve_directed(
-                comps, user_rows, adjacency, row_index=row_index,
-                cad_names=cad_names, problems=problems)
-        # component-less config links become ports (empty dummy links); their
-        # pose is the authored frame expressed in the parent link's anchor
-        for fl in sw2cfg.get("frame_links") or []:
-            parent_comp = fl["parent_component"]
-            parent_rec = sw2cfg["links"].get(parent_comp) or {}
-            parent_anchor = np.asarray(
-                parent_rec.get("origin", np.eye(4)), float).reshape(4, 4)
-            rel = matrix_relative(parent_anchor,
-                                  np.asarray(fl["origin"], float))
-            xyz, rpy = matrix_to_xyz_rpy(rel)
-            parent_comp = sw2_bound.get(parent_comp, parent_comp)
-            parent_link = next((c.link_name for c in comps
-                                if c.name == parent_comp), None)
-            if parent_link is None:
-                _report.note("cad", f"frame link {fl['link_name']!r} parent "
-                      f"{parent_comp!r} is not in the model; skipping")
-                continue
-            ports.append(Port(name=safe_name(fl["link_name"]),
-                              parent_link=parent_link,
-                              xyz=list(xyz), rpy=list(rpy),
-                              joint_name=safe_name(fl["joint_name"] or "")))
-        asked_base = base_hint
-        base_hint = sw2_bound.get(sw2cfg["root_link"], sw2cfg["root_link"])
-        directed, replaced = _sw2urdf_merge_directed(
-            sw2_directed, directed or [])
-        print("      SW2URDF config: using directed revolute tree "
-              f"({len(directed)} joints)")
-    base_hint = base_hint or getattr(graph, "base", None)
-    if not base_hint and sw2_mode != "off" and sw2_marker and sw2cfg is None:
-        fixed_components = [c for c in comps if c.fixed]
-        if len(fixed_components) == 1:
-            base_hint = fixed_components[0].name
-        else:
-            origin = next((cs for cs in graph.coordinate_systems
-                           if cs.name == "Origin_global"), None)
-            if origin is not None:
-                point = origin.document_from_frame_matrix()[:3, 3]
-                distances = sorted((np.linalg.norm(c.world[:3, 3] - point), c.name)
-                                   for c in comps)
-                if distances and (len(distances) == 1
-                                  or distances[1][0] - distances[0][0]
-                                      > SW2URDF_BASE_TIE_TOLERANCE):
-                    base_hint = distances[0][1]
-        if base_hint:
-            print(f"      base from SW2URDF marker: {base_hint} (authored tree not used)")
-    root_z_offset = (config.get("root_z_offset", 0.0) if config else 0.0)
-    root_xyz = (config.get("root_xyz") if config else None)
 
+def marker_base_hint(graph, comps, sw2):
+    """The base an SW2URDF marker points at when its tree is not used.
+
+    The only fixed part, or else the part nearest the ``Origin_global``
+    frame when no other is within the tie tolerance; None when neither
+    decides.  Only asked when nothing else names a base.
+    """
+    if not (sw2.mode != "off" and sw2.marker and sw2.cfg is None):
+        return None
+    base_hint = None
+    fixed_components = [c for c in comps if c.fixed]
+    if len(fixed_components) == 1:
+        base_hint = fixed_components[0].name
+    else:
+        origin = next((cs for cs in graph.coordinate_systems
+                       if cs.name == "Origin_global"), None)
+        if origin is not None:
+            point = origin.document_from_frame_matrix()[:3, 3]
+            distances = sorted((np.linalg.norm(c.world[:3, 3] - point), c.name)
+                               for c in comps)
+            if distances and (len(distances) == 1
+                              or distances[1][0] - distances[0][0]
+                                  > SW2URDF_BASE_TIE_TOLERANCE):
+                base_hint = distances[0][1]
+    if base_hint:
+        print(f"      base from SW2URDF marker: {base_hint} (authored tree not used)")
+    return base_hint
+
+
+def choose_root(comps, ground, base_hint, adjacency, cad_names, asked_base):
+    """The base component, printed; a `base:` the SW2URDF root overrode is
+    noted."""
     base = choose_base(comps, ground, base_hint, adjacency,
                        cad_names=cad_names)
     print(f"      base link: {base.link_name}")
@@ -914,19 +1089,21 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
             f"base '{asked_base}' ignored: the SW2URDF add-in "
             f"configuration roots the robot at '{base.link_name}'",
             subject="base")
-    if base_held:
-        attach_base_held_limits(adjacency, base, base_held,
-                                check=automatic_tree)
-    # the per-link sections and the ports name links as the URDF will (the
-    # root's `base_link`, a `link_names:` rename), so they are resolved once
-    # the root is known
-    link_index = _config_link_index(comps, config, base.link_name,
-                                    root_link_name,
-                                    excluded=excluded + excluded_keys)
-    apply_link_overrides(comps, config, index=link_index)
-    # a port on a link no part makes yet (a mirrored limb's) waits for
-    # mirror_limbs below; the config's ports come before the SW2URDF frame
-    # links
+    return base
+
+
+def config_ports(comps, config, link_index, cad_names, ports):
+    """The config's `ports:` placed before ``ports``.
+
+    A port on a link no part makes yet (a mirrored limb's) waits for
+    mirror_limbs: it is appended to the returned deferred list, and the
+    positions list holds each placed port's place in the config.
+
+    Returns
+    -------
+    tuple of (list, list, list)
+        The ports, the deferred ``(position, entry)`` pairs, the positions.
+    """
     deferred_ports, port_positions = [], []
     if config:
         ports = resolve_ports(comps, config.get("ports"), index=link_index,
@@ -934,9 +1111,21 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
                               positions=port_positions,
                               cad_names=cad_names,
                               mirror_specs=config.get("mirror_limbs")) + ports
-    closures_out = []
-    # authored link frames (CoordSys) -> anchors, so the URDF comes out in
-    # the frames the SW2URDF config declares
+    return ports, deferred_ports, port_positions
+
+
+def anchor_frames_of(sw2cfg, sw2_bound, comps, base, base_hint,
+                     variant_source):
+    """The authored anchor frames, component name -> world matrix, or None.
+
+    The SW2URDF configuration's link frames (CoordSys), so the URDF comes
+    out in the frames it declares.  A build variant's source model whose
+    base names a sub-assembly the normal build keeps whole roots at the
+    part it is fixed by -- in the sub-assembly's own frame, the normal
+    build's root frame, which that part need not sit at.  A build whose own
+    `expand:` opens the base sub-assembly has no other build to agree with
+    and keeps the part's frame.
+    """
     anchor_frames = None
     if sw2cfg is not None:
         anchor_frames = {sw2_bound.get(comp, comp): rec["origin"]
@@ -945,12 +1134,6 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
         if anchor_frames:
             print(f"      SW2URDF config: {len(anchor_frames)} authored link "
                   "frame(s) used as anchors")
-    # a build variant's source model whose base names a sub-assembly the
-    # normal build keeps whole roots at the part it is fixed by -- in the
-    # sub-assembly's own frame, the normal build's root frame, which that
-    # part need not sit at.  A build whose own `expand:` opens the base
-    # sub-assembly has no other build to agree with and keeps the part's
-    # frame.
     if sw2cfg is None and base_hint and variant_source:
         found = NameIndex(comps).base_frame(base_hint)
         if found is not None and found[0] is base and not np.allclose(
@@ -958,21 +1141,38 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
             anchor_frames = {**(anchor_frames or {}), base.name: found[1]}
             print(f"      root frame: that of sub-assembly '{base_hint}', "
                   f"which {base.link_name} is fixed in")
+    return anchor_frames
+
+
+def up_axis_of(config):
+    """The config's `up_axis:` (``y`` or ``z``), printed when ``z``.
+
+    Raises
+    ------
+    ValueError
+        For any other value.
+    """
     up_axis = str((config or {}).get("up_axis", "y")).lower()
     if up_axis not in _VALID_UP_AXES:
         raise ValueError(f"up_axis must be 'y' or 'z', got {up_axis!r}")
     if up_axis == "z":
         print("      up_axis: z (root frame turned from SolidWorks Y-up to Z-up)")
-    anchors = {}
-    joints = build_tree(comps, adjacency, base, directed=directed,
-                        root_rpy=root_rpy, root_z_offset=root_z_offset,
-                        root_xyz=root_xyz, closures_out=closures_out,
-                        anchor_frames=anchor_frames, anchors_out=anchors,
-                        up_axis=up_axis)
+    return up_axis
 
-    # Named CAD coordinate systems -> frame-only links.  Done here, not with the
-    # config ports above, because the pose is expressed in the owning link's
-    # ANCHOR frame -- which only exists once the tree is built.
+
+def cad_coordinate_system_ports(graph, comps, joints, anchors, base, config,
+                                sw2, sw2_bound, ports, deferred_ports):
+    """``ports`` with the named CAD coordinate systems as frame-only links.
+
+    Done after the tree, not with the config ports, because the pose is
+    expressed in the owning link's ANCHOR frame.  A name a port already
+    takes (placed or deferred) and the SW2URDF link frames are left out.
+
+    Returns
+    -------
+    list of Port
+    """
+    sw2cfg = sw2.cfg
     cs_mode = "auto"
     if config and config.get("coordinate_system_links") is not None:
         cs_mode = config.get("coordinate_system_links")
@@ -984,7 +1184,7 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
     cad_ports = [p for p in coordinate_system_ports(
         graph, comps, joints, anchors, base, mode=cs_mode, consumed=consumed,
         carried=(_sw2urdf_frame_carriers(sw2cfg, sw2_bound, comps, joints,
-                                         sw2_opened)
+                                         sw2.opened)
                  if sw2cfg is not None else None))
         if p.name not in taken]
     if cad_ports:
@@ -992,14 +1192,20 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
               f"link(s) -- " + ", ".join(f"{p.name} on {p.parent_link}"
                                          for p in cad_ports))
         ports = list(ports) + cad_ports
+    return ports
 
-    # a joint the SW2URDF configuration defines was authored, not inferred
-    # from mates: it stays as the author set it
+
+def review_drives(joints, comps, adjacency, config, sw2cfg, closures_out):
+    """Tag every movable joint with how likely a motor turns it.
+
+    For the editor to list the likely ones first; nothing changes unless
+    `actuated_joints_only:` asks for it, which fixes the others and drops
+    them from ``closures_out``.  A joint the SW2URDF configuration defines
+    was authored, not inferred from mates: it stays as the author set it.
+    Changes ``joints`` and ``closures_out`` in place.
+    """
     authored = ({safe_name(str(j["name"])) for j in sw2cfg["joints"]
                  if j.get("name")} if sw2cfg is not None else set())
-    # every movable joint is tagged with how likely a motor turns it, for
-    # the editor to list the likely ones first; nothing changes unless
-    # actuated_joints_only asks for it
     review_joint_drives(joints, comps, adjacency,
                         extra=(config or {}).get("actuators"),
                         keep=(config or {}).get("not_actuator"),
@@ -1013,25 +1219,31 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
             for side in ("dependent", "independent"):
                 lc[side] = [n for n in lc[side] if n not in made_fixed]
 
-    print(f"      joint types: {_joint_type_summary(joints)}")
 
-    # mass-only is valid only on a FIXED child (its inertial lumps into the fixed
-    # parent on export); a movable or root link must keep its geometry, so clear
-    # the flag there and say why rather than emit an invisible movable link.
-    if any(c.mass_only for c in comps):
-        parent_jtype = {j.child: j.jtype for j in joints}
-        for c in comps:
-            if c.mass_only and parent_jtype.get(c.link_name) != "fixed":
-                why = ("it is the base link" if c.link_name == base.link_name
-                       else f"its joint is '{parent_jtype.get(c.link_name)}', "
-                            f"not fixed")
-                _report.note(
-                    "corrected",
-                    f"mass_only ignored for '{c.link_name}': {why}",
-                    subject=c.link_name)
-                c.mass_only = False
-    _frame_bodiless(comps, joints)
+def clear_movable_mass_only(comps, joints, base):
+    """Clear ``mass_only`` where the link is not a FIXED child.
 
+    Its inertial lumps into the fixed parent on export; a movable or root
+    link must keep its geometry, so the flag is cleared (in place) with a
+    note saying why rather than emit an invisible movable link.
+    """
+    if not any(c.mass_only for c in comps):
+        return
+    parent_jtype = {j.child: j.jtype for j in joints}
+    for c in comps:
+        if c.mass_only and parent_jtype.get(c.link_name) != "fixed":
+            why = ("it is the base link" if c.link_name == base.link_name
+                   else f"its joint is '{parent_jtype.get(c.link_name)}', "
+                        f"not fixed")
+            _report.note(
+                "corrected",
+                f"mass_only ignored for '{c.link_name}': {why}",
+                subject=c.link_name)
+            c.mass_only = False
+
+
+def detected_edges(comps, adjacency):
+    """Each mated pair of links with the joint type its mates suggest."""
     name2link = {c.name: c.link_name for c in comps}
     detected = []
     for key, rec in adjacency.items():
@@ -1042,7 +1254,15 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
             jt, ax = classify_edge(rec.get("types", []), rec.get("axis"))
             detected.append({"between": [name2link[a], name2link[b]],
                              "mates": rec.get("types", []), "suggested": jt})
-    # carry the meshes so the URDF writer can reference them
+    return detected
+
+
+def carry_meshes(comps, graph, policy, meshes_dir):
+    """Give each component its mesh, so the URDF writer can reference it.
+
+    Sets ``mesh_file`` in place from the graph where none is set; with
+    ``meshes_dir``, writes the posed meshes of instances kept whole there.
+    """
     for c in comps:
         if c.mesh_file is None:
             for cs in graph.components:
@@ -1054,76 +1274,93 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
 
         pose_whole_instances(comps, policy.tree, MassModel(policy.tree),
                              meshes_dir)
-    n_ports = ", ".join(p.name for p in ports)
-    if ports:
-        print(f"      output ports: {n_ports}")
-    lumped = []
-    if sw2cfg is not None:
-        lumped = lumped_links(sw2urdf_groups(sw2cfg),
-                              {c.name: c.link_name for c in comps})
-    model = RobotModel(name=robot_name, components=comps, joints=joints,
-                       detected_edges=detected, base_link=base.link_name,
-                       ports=ports,
-                       root_link_name=root_link_name or base.link_name,
-                       loop_closures=closures_out[0] if closures_out else None,
-                       lumped_links=lumped, up_axis=up_axis,
-                       sw2urdf_hold=frozenset(sw2_force_no_expand or ()),
-                       excluded=excluded, excluded_keys=excluded_keys)
-    # `mirror_limbs:` builds the side that was never modelled.  It runs HERE --
-    # after the tree exists, because reflecting a limb needs its link frames --
-    # and its output then goes back through the per-link overrides, so a mass or
-    # a frame-only tick set on a generated link behaves exactly as it does on an
-    # extracted one.  (It used to run in export.build(), after the overrides had
-    # already been applied, where those edits were accepted and silently lost.)
+
+
+def check_link_name_clash(model, config):
+    """Refuse two links that ask for one name.
+
+    Now, before a mirror_limbs entry or a per-link entry that names one of
+    them stops on what the clash led to (the URDF writer checks again with
+    every link).
+    """
     if config and names_section(config, "link_names"):
         from ..names import emitted_names
 
-        # two links asked for one name: refuse it now, before a mirror_limbs
-        # entry or a per-link entry that names one of them stops on what the
-        # clash led to (the URDF writer checks again with every link)
         emitted_names(model, [], names_section(config, "link_names"), {})
-    not_generated = []
-    if config and config.get("mirror_limbs"):
-        from ..limb_mirror import mirror_limbs, print_limb_report
 
-        # an SW2URDF configuration roots the robot itself, whatever base:
-        planes_of = config if plane_config is None else plane_config
-        plane_frame = None if sw2cfg is not None else _mirror_plane_frame(
-            comps, planes_of, base_hint, anchors[base.name])
-        if plane_frame is not None:
-            print(f"      mirror_limbs: planes of the normal build's root "
-                  f"frame (base '{planes_of.get('base') or base_hint}'), "
-                  f"not of this build's root '{base.link_name}'")
-        before = len(model.components)
-        limb_reports = mirror_limbs(
-            model, config["mirror_limbs"], meshes_dir=meshes_dir,
-            link_overrides=names_section(config, "link_names"),
-            frame=plane_frame,
-            joint_names=names_section(config, "joint_names"),
-            config_ports=len(port_positions))
-        print_limb_report(limb_reports)
-        not_generated = [r for r in limb_reports if r.get("skip")]
-        generated = model.components[before:]
-        if generated:
-            from ..linkref import model_index
-            apply_link_overrides(
-                generated, config, warn=False,
-                index=model_index(model, names_section(config, "link_names")))
-    if deferred_ports:
-        # the ports waiting for a generated link, in the config's order
+
+def build_mirror_limbs(model, config, plane_config, sw2cfg, base_hint,
+                       anchors, base, meshes_dir, port_positions):
+    """`mirror_limbs:` builds the side that was never modelled.
+
+    It runs after the tree exists, because reflecting a limb needs its link
+    frames, and its output then goes back through the per-link overrides,
+    so a mass or a frame-only tick set on a generated link behaves exactly
+    as it does on an extracted one.  Adds the generated links, joints and
+    ports to ``model`` in place.
+
+    Returns
+    -------
+    list of dict
+        The reports of the limbs not generated.
+    """
+    if not (config and config.get("mirror_limbs")):
+        return []
+    from ..limb_mirror import mirror_limbs, print_limb_report
+
+    # an SW2URDF configuration roots the robot itself, whatever base:
+    planes_of = config if plane_config is None else plane_config
+    plane_frame = None if sw2cfg is not None else _mirror_plane_frame(
+        model.components, planes_of, base_hint, anchors[base.name])
+    if plane_frame is not None:
+        print(f"      mirror_limbs: planes of the normal build's root "
+              f"frame (base '{planes_of.get('base') or base_hint}'), "
+              f"not of this build's root '{base.link_name}'")
+    before = len(model.components)
+    limb_reports = mirror_limbs(
+        model, config["mirror_limbs"], meshes_dir=meshes_dir,
+        link_overrides=names_section(config, "link_names"),
+        frame=plane_frame,
+        joint_names=names_section(config, "joint_names"),
+        config_ports=len(port_positions))
+    print_limb_report(limb_reports)
+    not_generated = [r for r in limb_reports if r.get("skip")]
+    generated = model.components[before:]
+    if generated:
         from ..linkref import model_index
+        apply_link_overrides(
+            generated, config, warn=False,
+            index=model_index(model, names_section(config, "link_names")))
+    return not_generated
 
-        index = model_index(model, names_section(config, "link_names"))
-        placed = list(zip(port_positions, model.ports))
-        for i, entry in deferred_ports:
-            late = resolve_ports(model.components, [entry], index=index,
-                                 cad_names=cad_names,
-                                 mirror_specs=(config or {}).get(
-                                     "mirror_limbs"))
-            placed += [(i, p) for p in late]
-        placed.sort(key=lambda ip: ip[0])
-        model.ports = ([p for _i, p in placed]
-                       + model.ports[len(port_positions):])
+
+def place_deferred_ports(model, config, deferred_ports, port_positions,
+                         cad_names):
+    """Place the ports that waited for a generated link, in the config's
+    order (``model.ports`` replaced)."""
+    if not deferred_ports:
+        return
+    from ..linkref import model_index
+
+    index = model_index(model, names_section(config, "link_names"))
+    placed = list(zip(port_positions, model.ports))
+    for i, entry in deferred_ports:
+        late = resolve_ports(model.components, [entry], index=index,
+                             cad_names=cad_names,
+                             mirror_specs=(config or {}).get(
+                                 "mirror_limbs"))
+        placed += [(i, p) for p in late]
+    placed.sort(key=lambda ip: ip[0])
+    model.ports = ([p for _i, p in placed]
+                   + model.ports[len(port_positions):])
+
+
+def resolve_joint_names(model, config, cad_names):
+    """Resolve the config's joint references against the built joints.
+
+    Sets ``model.split_joint_refs`` and ``model.joint_names``, the mimic
+    masters, and re-signs reversed followers, in place.
+    """
     joint_names = name_map_dict(config, "joint_names")
     from ..jointref import JointIndex
     jindex = JointIndex.from_joints(model.joints, joint_names)
@@ -1134,6 +1371,160 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
                                            keep_unknown=True)
     resolve_mimic_masters(model.joints, joint_names, index=jindex)
     _resign_reversed_followers(model.joints)
+
+
+def settle_parts(graph, comps, adjacency, config, sw2, weld):
+    """Name, weld and fix the parts ``from_graph`` made, before any tree.
+
+    In order: the SW2URDF link names and frame links, the add-in's
+    inertials (``sw2urdf_compat``), the joints the source declared, the
+    fastener welds, the reference-axis overrides and `force_fixed:`.
+    Changes the components and ``adjacency`` in place.
+
+    Returns
+    -------
+    tuple of (list of Component, set of str)
+        The components, and the names a joint config may use for a part.
+    """
+    comps = name_sw2urdf_links(comps, sw2)
+    cad_names = config_part_names(graph, sw2.link_names)
+    if sw2.compat and sw2.cfg is not None:
+        _apply_sw2urdf_inertials(comps, sw2.cfg)
+    # Joints the source DECLARED (a CAD joint feature, a user, an agent) are
+    # taken as given for their pair; only the remaining pairs are inferred.
+    # `use_declared_joints: false` ignores them and infers everything.
+    if config is None or config.get("use_declared_joints", True):
+        apply_declared_joints(comps, adjacency,
+                              getattr(graph, "joints", None) or [])
+    # `weld_fasteners: false` keeps the old behaviour
+    if weld:
+        tag_fasteners(comps, adjacency, config)
+    apply_config_reference_axes(comps, adjacency, graph, config, sw2.cfg)
+    apply_force_fixed(comps, adjacency, config, cad_names)
+    return comps, cad_names
+
+
+def build_model(graph, robot_name=None, base_hint=None, config=None,
+                exclude=None, meshes_dir=None, variant_modes=None,
+                plane_config=None, variant_source=False, problems=None):
+    # `problems`: a list that takes the ConfigError of each joints: row
+    # that cannot be resolved, the row left out (resolve_directed); the
+    # first one is raised without it
+    # `variant_modes`: a build variant's ``(modes, default)`` when this is
+    # the model the variant is collapsed from; its sub-assemblies follow
+    # RepresentationPolicy.for_variant_source in place of `expand:` /
+    # `no_expand:`
+    # `plane_config`: the joint config whose root frame the `mirror_limbs:`
+    # planes are planes of, when `config` is a variant's with its
+    # `settings:` merged in (see _mirror_plane_frame); `config` otherwise
+    # `variant_source`: this is the fully expanded model a build variant is
+    # collapsed from (variant.expanded_model), which roots in the normal
+    # build's root frame
+    from ..jointcfg import check_keys
+
+    # a top-level key no reader knows (a typo, a row key out of its row)
+    # would be ignored without a word: refuse it, naming it
+    check_keys(config)
+    _check_cad_settings_recorded(graph, config)
+    robot_name = robot_name or graph.robot_name
+    exclude = list(exclude or [])
+    exclude += sectioncfg.exclude_entries(config)
+
+    sw2 = sw2urdf_source(graph, config)
+    sw2cfg = sw2.cfg
+    policy = representation_policy(graph, config, variant_modes, sw2.hold)
+
+    # the policy's limit mates (`use_limit_joints:`) and fastener rule (which
+    # also decides which small bosses may be bearings) shape the mate graph
+    weld = True if config is None else config.get("weld_fasteners", True)
+    base_held = []         # limit mates on excluded parts that nothing holds
+    # without joint rows or an SW2URDF tree the tree is automatic: a limit
+    # carried from an excluded part must fit the joint the mates make
+    automatic_tree = not joints_section(config) and sw2cfg is None
+    excluded = []      # instance paths ``exclude`` removed
+    excluded_keys = []  # and their link keys
+    comps, adjacency, ground = from_graph(
+        graph, exclude=exclude, policy=policy,
+        use_limit_joints=policy.use_limit_joints, fasteners=policy.fasteners,
+        weld_fasteners=weld,
+        pkg_dir=os.path.dirname(meshes_dir) if meshes_dir else None,
+        hidden_mass=config is None or config.get("hidden_mass", True),
+        base_held_out=base_held, check_carried=automatic_tree,
+        excluded_out=excluded, excluded_keys_out=excluded_keys)
+    comps, cad_names = settle_parts(graph, comps, adjacency, config, sw2,
+                                    weld)
+
+    directed, user_rows, row_index = resolve_joint_rows(
+        comps, adjacency, config, sw2cfg, cad_names, problems)
+    if config:
+        base_hint = base_hint or config.get("base")
+    root = root_settings(config)
+    ports, sw2_bound, asked_base = [], {}, None
+    if sw2cfg is not None:
+        directed, sw2_bound, ports = sw2urdf_joint_tree(
+            comps, adjacency, sw2, config, user_rows, row_index, cad_names,
+            problems)
+        asked_base = base_hint
+        base_hint = sw2_bound.get(sw2cfg["root_link"], sw2cfg["root_link"])
+    base_hint = base_hint or getattr(graph, "base", None)
+    if not base_hint:
+        base_hint = marker_base_hint(graph, comps, sw2) or base_hint
+
+    base = choose_root(comps, ground, base_hint, adjacency, cad_names,
+                       asked_base)
+    if base_held:
+        attach_base_held_limits(adjacency, base, base_held,
+                                check=automatic_tree)
+    # the per-link sections and the ports name links as the URDF will (the
+    # root's `base_link`, a `link_names:` rename), so they are resolved once
+    # the root is known
+    link_index = _config_link_index(comps, config, base.link_name,
+                                    root.link_name,
+                                    excluded=excluded + excluded_keys)
+    apply_link_overrides(comps, config, index=link_index)
+    # the config's ports come before the SW2URDF frame links
+    ports, deferred_ports, port_positions = config_ports(
+        comps, config, link_index, cad_names, ports)
+    closures_out = []
+    anchor_frames = anchor_frames_of(sw2cfg, sw2_bound, comps, base,
+                                     base_hint, variant_source)
+    up_axis = up_axis_of(config)
+    anchors = {}
+    joints = build_tree(comps, adjacency, base, directed=directed,
+                        root_rpy=root.rpy, root_z_offset=root.z_offset,
+                        root_xyz=root.xyz, closures_out=closures_out,
+                        anchor_frames=anchor_frames, anchors_out=anchors,
+                        up_axis=up_axis)
+    ports = cad_coordinate_system_ports(graph, comps, joints, anchors, base,
+                                        config, sw2, sw2_bound, ports,
+                                        deferred_ports)
+    review_drives(joints, comps, adjacency, config, sw2cfg, closures_out)
+    print(f"      joint types: {_joint_type_summary(joints)}")
+    clear_movable_mass_only(comps, joints, base)
+    _frame_bodiless(comps, joints)
+    detected = detected_edges(comps, adjacency)
+    carry_meshes(comps, graph, policy, meshes_dir)
+    if ports:
+        print(f"      output ports: {', '.join(p.name for p in ports)}")
+    lumped = []
+    if sw2cfg is not None:
+        lumped = lumped_links(sw2urdf_groups(sw2cfg),
+                              {c.name: c.link_name for c in comps})
+    model = RobotModel(name=robot_name, components=comps, joints=joints,
+                       detected_edges=detected, base_link=base.link_name,
+                       ports=ports,
+                       root_link_name=root.link_name or base.link_name,
+                       loop_closures=closures_out[0] if closures_out else None,
+                       lumped_links=lumped, up_axis=up_axis,
+                       sw2urdf_hold=frozenset(sw2.hold or ()),
+                       excluded=excluded, excluded_keys=excluded_keys)
+    check_link_name_clash(model, config)
+    not_generated = build_mirror_limbs(model, config, plane_config, sw2cfg,
+                                       base_hint, anchors, base, meshes_dir,
+                                       port_positions)
+    place_deferred_ports(model, config, deferred_ports, port_positions,
+                         cad_names)
+    resolve_joint_names(model, config, cad_names)
     share_link_settings(model)
     if config:
         from ..linkref import model_index
