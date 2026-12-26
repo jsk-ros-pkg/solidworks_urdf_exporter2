@@ -34,6 +34,7 @@ from ..representation import (
     parts_exposed_by_hold,
 )
 from ..rigid_groups import lumped_links, sw2urdf_groups
+from ..sectioncfg import joint_rows_as_written, joints_section
 from ..state import edge_ends
 from ..sw2urdf_import import (
     detect_sw2urdf_reference_geometry,
@@ -562,7 +563,7 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
                         graph, "part_coordinate_systems", None),
                     tree=payload_tree,
                     keep_whole=_sw2urdf_joint_end_instances(
-                        payload_tree, (config or {}).get("joints"), payload),
+                        payload_tree, joints_section(config), payload),
                 )
             if sw2cfg is not None:
                 sw2_route = "payload"
@@ -688,7 +689,7 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
     base_held = []         # limit mates on excluded parts that nothing holds
     # without joint rows or an SW2URDF tree the tree is automatic: a limit
     # carried from an excluded part must fit the joint the mates make
-    automatic_tree = not (config or {}).get("joints") and sw2cfg is None
+    automatic_tree = not joints_section(config) and sw2cfg is None
     excluded = []      # instance paths ``exclude`` removed
     excluded_keys = []  # and their link keys
     comps, adjacency, ground = from_graph(
@@ -806,7 +807,7 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
     root_rpy = None
     ports = []
     root_link_name = "base_link"
-    user_rows = list((config or {}).get("joints") or [])
+    user_rows = list(joint_rows_as_written(config))
     if user_rows:
         from ..jointcfg import check_row_values
 

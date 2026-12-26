@@ -37,6 +37,7 @@ from sw2robot.exporter.joint_types import (
     retype_drops,
     takes_axis,
 )
+from sw2robot.exporter.sectioncfg import colors_section
 from sw2robot.exporter.urdf_writer import DEFAULT_EFFORT, DEFAULT_VELOCITY
 
 from .state import PHYSICS_FIELDS as _PHYSICS_FIELDS
@@ -265,7 +266,7 @@ def package_inputs(package_dir, config_path=None, base_hint=None,
     with ignoring():
         out = (variant_output(graph, config, variant, **kwargs) if variant
                else normal_output(graph, config, **kwargs))
-    colors = config.get("colors") if isinstance(config, dict) else None
+    colors = colors_section(config)
     return {"urdf_text": out.urdf, "mass_only": set(out.mass_only),
             "loop_closures": out.closures, "colors": colors or None}
 

@@ -136,6 +136,7 @@ from .geometry import fmt_joint_num
 from .joint_types import URDF_JOINT_TYPES, has_range
 from .jointref import JointIndex, pair_key, row_id
 from .namecfg import name_map_dict
+from .sectioncfg import joint_rows_as_written
 
 
 def _yaml_joint_num(value):
@@ -952,7 +953,7 @@ def validate(cfg, known_joints=None):
     """
     if not isinstance(cfg, dict):
         return [f"the top level must be a mapping, got {type(cfg).__name__}"]
-    rows = cfg.get("joints") or []
+    rows = joint_rows_as_written(cfg)
     if not isinstance(rows, list):
         return [f"'joints' must be a list, got {type(rows).__name__}"]
     problems = []
