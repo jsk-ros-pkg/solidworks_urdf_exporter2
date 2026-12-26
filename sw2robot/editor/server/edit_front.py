@@ -21,7 +21,6 @@ The plain-URDF function of an edit sits in the same :class:`Edit`, next to
 its CAD function; the overlay is saved by ``_um_reply``, the one place that
 keeps an edit in URDF mode.
 """
-import json
 import os
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -188,8 +187,7 @@ def read_body(handler):
     ValueError
         The body is not JSON (the dispatcher answers it).
     """
-    n = int(handler.headers.get("Content-Length", 0))
-    return json.loads(handler.rfile.read(n) or b"{}")
+    return handler.json_body()
 
 
 def run_edit(handler, edit):
