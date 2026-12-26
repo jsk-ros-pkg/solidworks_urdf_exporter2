@@ -38,6 +38,7 @@ import tempfile
 import threading
 
 from . import read_failures
+from .sw_user_prefs import SearchPrefs, join_folders, split_folders
 
 # pywin32 is Windows-only and only needed for the SolidWorks `extract` phase.
 # Guard the imports so the SW-free `build` path (model/urdf_writer/editor.core)
@@ -1581,24 +1582,26 @@ class SolidWorks:
         silently resolve through our folders)."""
         try:
             from win32com.client import constants
-            if not hasattr(self, "_saved_search_prefs"):
-                # swUserPreferenceToggle_e.swUseFolderSearchRules -- with the
-                # "s".  The name without it does not exist, so this capture
-                # used to fail every time: the user's folders were then
-                # REPLACED by ours, never restored, and written to the
-                # registry by ExitApp.  If the capture fails, change nothing:
-                # a setting that cannot be put back must not be touched.
-                try:
-                    saved = (
-                        self.app.GetSearchFolders(constants.swDocumentType),
-                        bool(self.app.GetUserPreferenceToggle(
-                            constants.swUseFolderSearchRules)))
-                except Exception as e:
-                    print(f"      WARN: could not read the current search "
-                          f"folders ({e!r}); leaving them unchanged, so "
-                          f"stale part references may not resolve")
-                    return
-                self._saved_search_prefs = saved
+            prefs = getattr(self, "_search_prefs", None)
+            if prefs is None or prefs.app is not self.app:
+                prefs = self._search_prefs = SearchPrefs(
+                    self.app, constants.swDocumentType,
+                    constants.swUseFolderSearchRules)
+            # swUserPreferenceToggle_e.swUseFolderSearchRules -- with the
+            # "s".  The name without it does not exist, so this capture
+            # used to fail every time: the user's folders were then
+            # REPLACED by ours, never restored, and written to the
+            # registry by ExitApp.  If the capture fails, change nothing:
+            # a setting that cannot be put back must not be touched.
+            # (Read once per session; anew only when a later run took
+            # this session's change back: SearchPrefs.capture.)
+            try:
+                prefs.capture()
+            except Exception as e:
+                print(f"      WARN: could not read the current search "
+                      f"folders ({e!r}); leaving them unchanged, so "
+                      f"stale part references may not resolve")
+                return
             src_dir = os.path.dirname(src_path)
             # The marker first: pack wrote it, and it holds when the
             # dependency records give nothing usable (none listed, or a
@@ -1646,19 +1649,10 @@ class SolidWorks:
             # configured paths interactively, so replacing them (the old
             # behaviour) made everything open unresolved when the .SLDASM sits
             # somewhere its parts are not (e.g. a lone copy in Downloads).
-            prev = ""
-            if getattr(self, "_saved_search_prefs", None):
-                prev = self._saved_search_prefs[0] or ""
-            prev_list = [p for p in str(prev).split(";") if p]
-            merged = list(dict.fromkeys(cand + prev_list))
-            folders = ";".join(merged)
-            self._search_folder_list = merged
-            try:
-                self.app.SetUserPreferenceToggle(
-                    constants.swUseFolderSearchRules, True)
-            except Exception:
-                pass
-            self.app.SetSearchFolders(constants.swDocumentType, folders)
+            prev_list = split_folders(prefs.saved[0])
+            folders = join_folders(cand + prev_list)
+            self._search_folder_list = split_folders(folders)
+            prefs.set(folders, True)
             print(f"      reference search folders set ({len(cand)} dirs "
                   f"around {os.path.basename(src_dir)}, "
                   f"{len(ref_dirs)} from dependency records + "
@@ -1670,19 +1664,14 @@ class SolidWorks:
     def _restore_search_folders(self):
         """Put the user's reference-search preferences back (see
         _register_search_folders)."""
-        saved = getattr(self, "_saved_search_prefs", None)
-        if saved is None or self.app is None:
+        prefs = getattr(self, "_search_prefs", None)
+        if prefs is None or prefs.saved is None or self.app is None:
             return
         try:
-            from win32com.client import constants
-            folders, toggle = saved
-            self.app.SetSearchFolders(constants.swDocumentType, folders or "")
-            self.app.SetUserPreferenceToggle(
-                constants.swUseFolderSearchRules, toggle)
-            del self._saved_search_prefs
+            prefs.restore()
         except Exception as e:
             print(f"      WARN: could not restore the reference search "
-                  f"folders ({e!r})")
+                  f"folders ({e!r}); the next sw2robot run takes them back")
 
     def _find_open_doc(self, path):
         """The ModelDoc2 open in this session that is the file at ``path``,

@@ -27,3 +27,11 @@ def _reports_on_stdout_as_a_command_shows_them():
     from sw2robot._log import configure_cli_logging
 
     configure_cli_logging()
+
+
+@pytest.fixture(autouse=True)
+def _own_data_dir(tmp_path_factory, monkeypatch):
+    """sw2robot's per-user data (the SolidWorks settings records) goes to a
+    folder of the test, never to the user's own."""
+    from sw2robot.exporter.sw_user_prefs import DATA_DIR_ENV
+    monkeypatch.setenv(DATA_DIR_ENV, str(tmp_path_factory.mktemp("data")))
