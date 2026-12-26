@@ -5,7 +5,7 @@ from __future__ import annotations
 import numpy as np
 
 from .. import report as _report
-from ..joint_types import is_rotary, is_single_dof
+from ..joint_types import can_mimic, is_rotary, is_single_dof
 from ..jointref import JointIdentity, pair_key
 from ..mate_relation import _COUPLING_MATES, _perp_basis, canonical_sign, mate_relation
 from ..state import edge_ends
@@ -736,7 +736,8 @@ def resolve_mimic_masters(joints, joint_names=None, index=None):
     editor wrote).  A master that names no joint of the model (its parts
     are left out of this build) is reported and the mimic dropped.  A master that is a fixed joint is reported and the mimic
     dropped: the follower then moves on its own, as in a variant that
-    freezes the master.
+    freezes the master.  A follower that is itself not one scalar
+    coordinate (fixed, planar, floating) is reported and its mimic dropped.
 
     Parameters
     ----------
@@ -763,6 +764,19 @@ def resolve_mimic_masters(joints, joint_names=None, index=None):
         if not mimic or not mimic.get("joint"):
             continue
         master = str(mimic["joint"])
+        if not can_mimic(j.jtype):
+            # the follower itself is no one scalar coordinate: it follows
+            # nothing.  The config keeps the coupling, so the joint made
+            # movable again follows its master again.
+            _report.note(
+                "corrected",
+                f"joint '{j.name}' mimics '{master}', but is itself a "
+                f"{j.jtype} joint, which is no single coordinate; its "
+                f"<mimic> is dropped -- make it a moving joint or remove "
+                f"the mimic in the joint config",
+                subject=j.name)
+            j.mimic = None
+            continue
         m = index.match(master)
         if m.key is not None:
             if m.how != "key":

@@ -1084,14 +1084,18 @@ def build_urdf(state: RobotCompilerState, sanitize: bool = True,
         # optional <dynamics>/<safety_controller>/<calibration> from the overlay
         _apply_joint_physics(je, e)
 
-    # A scalar mimic cannot follow a joint with several coordinates.
+    # A scalar mimic cannot follow a joint with several coordinates, and a
+    # joint that is not one coordinate itself (fixed, planar, floating)
+    # follows nothing; the overlay keeps the coupling, so the joint made
+    # movable again follows again (as the CAD build: resolve_mimic_masters).
     multi_dof = {je.get("name") for je in root.findall("joint")
                  if is_multi_dof(je.get("type"))}
     for je in root.findall("joint"):
         mim = je.find("mimic")
         if mim is not None:
             master = mim.get("joint")
-            if renames.get(master, master) in multi_dof:
+            if not can_mimic(je.get("type")) \
+                    or renames.get(master, master) in multi_dof:
                 je.remove(mim)
             elif master in renames:
                 mim.set("joint", renames[master])
