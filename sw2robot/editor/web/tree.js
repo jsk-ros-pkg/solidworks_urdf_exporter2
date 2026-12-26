@@ -22,6 +22,7 @@ import { applyLinkEdit, postArgs } from './mass-editor.js';
 import {
   _jointLimits, _jointUnit, labelTypeOptions, typeLabel, typeOptionsHtml, typeShortLabel,
 } from './selection.js';
+import { keepPanelState } from './panel-state.js';
 import { shortNames } from './short-names.js';
 import { packageState, selectionState, treeState } from './state.js';
 import { htmlEsc, variantQuery } from './subassembly-choices.js';
@@ -310,7 +311,7 @@ function driveTagHtml(child, isMov) {
 export function buildJointRows(robot, { keepPicks = false } = {}) {
   readPrefs();
   const picks = keepPicks ? pickedJoints().map(p => p.joint.name) : [];
-  const movable = renderJointRows(robot);
+  const movable = keepPanelState(jointsEl, () => renderJointRows(robot));
   restorePicks(picks);
   return movable;
 }

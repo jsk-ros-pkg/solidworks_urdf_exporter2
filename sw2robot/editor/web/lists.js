@@ -5,6 +5,7 @@ import { doRename, resetAllNames } from './joint-rows.js';
 import { loadRobot } from './load.js';
 import { refreshHistory } from './root-frame.js';
 import { op } from './session-log.js';
+import { replacePanel } from './panel-state.js';
 import { packageState } from './state.js';
 import { dockPanelBelowViews } from './subassembly-choices.js';
 import { openSubassemblyList } from './subassembly-preview.js';
@@ -54,7 +55,7 @@ function openRenameList(ov = null) {
   close.addEventListener('click', () => ov.remove());
   bar.append(resetAll, close);
   card.appendChild(bar);
-  ov.replaceChildren(card);
+  replacePanel(ov, card);
   card.querySelectorAll('.rn-input').forEach(inp => {
     inp.addEventListener('change', async () => {
       const v = inp.value.trim(), old = inp.dataset.old;
