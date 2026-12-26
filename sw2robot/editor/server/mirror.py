@@ -2,6 +2,8 @@
 import contextlib
 import os
 
+from sw2robot.exporter.namecfg import name_map_dict, names_section
+
 from .yamldoc import (
     _yaml_config,
 )
@@ -153,7 +155,7 @@ def _mirrored_limb_holding(pkg_dir, txt, link):
                 if link in (c.name, c.link_name)), None)
     if key is None:
         return None
-    index = model_index(model, cfg.get("link_names"))
+    index = model_index(model, names_section(cfg, "link_names"))
     for spec in specs:
         root = index.match(str(spec.get("root"))).key
         if root and key in subtree_links(model.joints, root):
@@ -205,8 +207,7 @@ def _reroot_rows(graph_path, doc, path):
     from sw2robot.exporter.jointref import JointIndex, pair_key
 
     link_of, joints, frames = {}, [], {}
-    names = (doc.data or {}).get("joint_names")
-    names = names if isinstance(names, dict) else {}
+    names = name_map_dict(doc.data, "joint_names")
     display = JointIndex.from_rows((doc.data or {}).get("joints") or [],
                                    names).resolve_map(names, "joint_names",
                                                       report=None)

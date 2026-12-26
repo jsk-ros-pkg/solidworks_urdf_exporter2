@@ -21,6 +21,13 @@ from ..name_index import (
     instance_names,
     names_cad_part,
 )
+from ..namecfg import (
+    has_root_link_name,
+    name_map,
+    name_map_dict,
+    names_section,
+)
+from ..namecfg import root_link_name as root_name_of
 from ..representation import (
     RepresentationPolicy,
     held_part_ancestors,
@@ -414,7 +421,7 @@ def _config_link_index(comps, config, base_link, root_link_name,
 
     outputs = component_output_names(
         comps, base_link, root_link_name or base_link,
-        (config or {}).get("link_names") or {})
+        name_map(config, "link_names"))
     return component_index(comps, outputs, excluded=excluded)
 
 
@@ -813,9 +820,9 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
                                         cad_names=cad_names,
                                         problems=problems)
         root_rpy = config.get("root_rpy")
-        if "root_link_name" in config:
+        if has_root_link_name(config):
             # falsy -> keep the component's own link name (no rename)
-            root_link_name = config.get("root_link_name") or ""
+            root_link_name = root_name_of(config)
 
     sw2_bound = {}
     asked_base = None
@@ -1078,13 +1085,13 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
     # a frame-only tick set on a generated link behaves exactly as it does on an
     # extracted one.  (It used to run in export.build(), after the overrides had
     # already been applied, where those edits were accepted and silently lost.)
-    if config and config.get("link_names"):
+    if config and names_section(config, "link_names"):
         from ..names import emitted_names
 
         # two links asked for one name: refuse it now, before a mirror_limbs
         # entry or a per-link entry that names one of them stops on what the
         # clash led to (the URDF writer checks again with every link)
-        emitted_names(model, [], config["link_names"], {})
+        emitted_names(model, [], names_section(config, "link_names"), {})
     not_generated = []
     if config and config.get("mirror_limbs"):
         from ..limb_mirror import mirror_limbs, print_limb_report
@@ -1100,8 +1107,9 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
         before = len(model.components)
         limb_reports = mirror_limbs(
             model, config["mirror_limbs"], meshes_dir=meshes_dir,
-            link_overrides=config.get("link_names"), frame=plane_frame,
-            joint_names=config.get("joint_names"),
+            link_overrides=names_section(config, "link_names"),
+            frame=plane_frame,
+            joint_names=names_section(config, "joint_names"),
             config_ports=len(port_positions))
         print_limb_report(limb_reports)
         not_generated = [r for r in limb_reports if r.get("skip")]
@@ -1110,12 +1118,12 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
             from ..linkref import model_index
             apply_link_overrides(
                 generated, config, warn=False,
-                index=model_index(model, config.get("link_names")))
+                index=model_index(model, names_section(config, "link_names")))
     if deferred_ports:
         # the ports waiting for a generated link, in the config's order
         from ..linkref import model_index
 
-        index = model_index(model, (config or {}).get("link_names"))
+        index = model_index(model, names_section(config, "link_names"))
         placed = list(zip(port_positions, model.ports))
         for i, entry in deferred_ports:
             late = resolve_ports(model.components, [entry], index=index,
@@ -1126,8 +1134,7 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
         placed.sort(key=lambda ip: ip[0])
         model.ports = ([p for _i, p in placed]
                        + model.ports[len(port_positions):])
-    joint_names = (config or {}).get("joint_names")
-    joint_names = joint_names if isinstance(joint_names, dict) else {}
+    joint_names = name_map_dict(config, "joint_names")
     from ..jointref import JointIndex
     jindex = JointIndex.from_joints(model.joints, joint_names)
     if config:
@@ -1140,6 +1147,6 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
     share_link_settings(model)
     if config:
         from ..linkref import model_index
-        check_link_refs(config, model_index(model, config.get("link_names")),
+        check_link_refs(config, model_index(model, names_section(config, "link_names")),
                         cad_names, not_generated, model.components)
     return model

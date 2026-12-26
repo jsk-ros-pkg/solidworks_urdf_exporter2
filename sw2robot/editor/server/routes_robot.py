@@ -11,6 +11,7 @@ from sw2robot.exporter.model import (
     unique_name,
 )
 from sw2robot.exporter.modelparts.loops import MimicRingError
+from sw2robot.exporter.namecfg import name_map, root_link_name
 from sw2robot.exporter.names import (
     package_names,
     rename_inverse,
@@ -712,8 +713,8 @@ def _rename(ctx, body):
             return not any(isinstance(p, dict) and p.get(field) == old
                            for p in cfg.get("ports") or ())
         if is_root:
-            return not cfg.get("root_link_name")
-        return key not in (cfg.get(mapkey) or {})
+            return not root_link_name(cfg)
+        return key not in name_map(cfg, mapkey)
     wants = [Want(
         old, lambda b, a: set(), reset_done,
         f"the build still names a {kind} '{old}'")] if reset else [Want(

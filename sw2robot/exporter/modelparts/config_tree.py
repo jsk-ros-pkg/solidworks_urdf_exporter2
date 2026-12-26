@@ -29,6 +29,7 @@ from ..name_index import (
     names_split_joint,
     names_split_link,
 )
+from ..namecfg import name_map_dict
 from ..state import edge_ends
 from .limits import _axis_cos, _carried_limit_misfit, _contact_point_on_axis
 from .loops import (
@@ -456,8 +457,7 @@ def check_joint_refs(config, model_index, cad_names, comps=()):
     """
     from ..jointref import JointIndex
 
-    names = config.get("joint_names")
-    names = names if isinstance(names, dict) else {}
+    names = name_map_dict(config, "joint_names")
     rows = config.get("joints")
     rows = rows if isinstance(rows, list) else []
     row_index = JointIndex.from_rows(rows, names)

@@ -135,6 +135,7 @@ from sw2robot._cached_file import replace_text
 from .geometry import fmt_joint_num
 from .joint_types import URDF_JOINT_TYPES, has_range
 from .jointref import JointIndex, pair_key, row_id
+from .namecfg import name_map_dict
 
 
 def _yaml_joint_num(value):
@@ -977,9 +978,7 @@ def validate(cfg, known_joints=None):
     for key, n in keys.items():
         if n > 1:
             problems.append(f"joint key {key!r} is used by {n} joints rows")
-    joint_names = cfg.get("joint_names")
-    if not isinstance(joint_names, dict):
-        joint_names = {}
+    joint_names = name_map_dict(cfg, "joint_names")
     owners = {}
     for key, display in joint_names.items():
         if display:

@@ -85,6 +85,7 @@ from .jointcfg import (
 from .mass_model import in_frame
 from .model import UNDRIVEN, _negated_mimic
 from .name_index import below, rule_matches, within
+from .namecfg import name_map, names_section
 from .representation import RepresentationPolicy
 from .rigid_groups import lumped_links, variant_group
 
@@ -589,7 +590,7 @@ def migrate_legacy(config, graph, known_links=()):
         if kind and frame and name in subs:
             entry(subs[name])["origin"] = {kind: str(frame)}
     renamed = {str(v): str(k) for k, v in
-               (config.get("joint_names") or {}).items()}
+               name_map(config, "joint_names").items()}
 
     def internal(joint):
         return renamed.get(str(joint), str(joint))
@@ -1249,7 +1250,7 @@ def _check_link_settings(plan, model, graph, config, normal_model=None):
     """
     from .linkref import model_index
 
-    link_names = config.get("link_names") if isinstance(config, dict) else None
+    link_names = names_section(config, "link_names")
     index = model_index(model, link_names)
     pending = []
     for key in LINK_SETTING_KEYS:
@@ -2644,7 +2645,7 @@ def _refolded_ports(expanded, plan, config, normal_model):
     # a parent the expanded model resolves to one of its links (as
     # resolve_ports does) is that link's; anything else, a substring
     # included, is resolved in the normal build
-    index = model_index(expanded, cfg.get("link_names"))
+    index = model_index(expanded, names_section(cfg, "link_names"))
     folded = []
     for i, p in enumerate(entries):
         ref = p.get("parent") or p.get("link")

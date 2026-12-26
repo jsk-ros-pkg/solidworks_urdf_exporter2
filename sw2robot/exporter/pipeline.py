@@ -30,6 +30,7 @@ from dataclasses import dataclass, field, replace
 
 from .export import _loop_closures_cfg, world_link_kwargs
 from .model import RobotModel, build_model
+from .namecfg import name_map, names_section
 from .output_gate import file_exists_resolver, require_valid
 from .ros_export import gz_sensors_from_config, place_sensor_frames
 from .urdf_writer import render_urdf
@@ -126,8 +127,8 @@ def urdf_settings(graph, config, density=None, world_link=None):
         density = cfg.get("density")
     kwargs = {} if density is None else {"density": float(density)}
     if isinstance(config, dict):
-        kwargs["link_overrides"] = cfg.get("link_names") or {}
-        kwargs["joint_overrides"] = cfg.get("joint_names") or {}
+        kwargs["link_overrides"] = name_map(cfg, "link_names")
+        kwargs["joint_overrides"] = name_map(cfg, "joint_names")
     kwargs.update(world_link_kwargs(graph, config, world_link))
     return kwargs
 
@@ -209,11 +210,11 @@ def normal_output(graph, config, *, urdf_path=None, meshes_dir=None,
     gz_sensors_from_config(sensors)
     # a rotated sensor gets a frame link of its own, which has to be in the
     # model before it is rendered
-    sensors = place_sensor_frames(model, sensors, cfg.get("link_names"),
+    sensors = place_sensor_frames(model, sensors, names_section(cfg, "link_names"),
                                   model.joint_names)
     out = RobotOutput(model=model, settings=settings, sensors=sensors,
                       closures=_loop_closures_cfg(model, model.joint_names,
-                                                  cfg.get("link_names"))
+                                                  names_section(cfg, "link_names"))
                       or {})
     if urdf_path is not None:
         render_output(out, urdf_path, settings, own_pkgs)
@@ -342,15 +343,15 @@ def variant_output(graph, config, name, *, urdf_path=None, meshes_dir=None,
         gz_sensors_from_config(sensors)
         if sensors:
             sensors = variant_gz_sensors(sensors, normal(), expanded, plan,
-                                         model, cfg.get("link_names"))
+                                         model, names_section(cfg, "link_names"))
             sensors = place_sensor_frames(model, sensors,
-                                          cfg.get("link_names"),
+                                          names_section(cfg, "link_names"),
                                           model.joint_names)
     except ValueError as e:
         return failed("gazebo_sensor", e)
     out.model, out.sensors = model, sensors
     out.closures = _loop_closures_cfg(model, model.joint_names,
-                                      cfg.get("link_names")) or {}
+                                      names_section(cfg, "link_names")) or {}
     if urdf_path is None:
         return out
     try:
