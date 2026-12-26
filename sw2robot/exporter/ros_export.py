@@ -24,6 +24,7 @@ from __future__ import annotations
 import contextlib
 import copy
 import dataclasses
+import functools
 import hashlib
 import io
 import json
@@ -2710,6 +2711,833 @@ def urdf_root_link(root):
                  if ln.get("name") and ln.get("name") not in children), None)
 
 
+def _check_output_options(ros_version, url_style, glb_up):
+    """Raise ValueError for a ``ros_version``, ``url_style`` or ``glb_up``
+    that :func:`build_ros_description` does not know."""
+    if ros_version not in (1, 2):
+        raise ValueError(f"unsupported ros_version: {ros_version}")
+    if url_style not in URL_STYLES:
+        raise ValueError(f"unsupported url_style: {url_style!r} "
+                         f"(use one of {URL_STYLES})")
+    if glb_up not in GLB_UP_AXES:
+        raise ValueError(f"unsupported glb_up: {glb_up!r} "
+                         f"(use one of {GLB_UP_AXES})")
+
+
+def _check_collision_options(collision, coacd_quality):
+    """Raise ValueError for an unknown ``collision`` mode or CoACD preset, or
+    when the mode needs an optional dependency that is missing."""
+    if collision not in COLLISION_MODES:
+        raise ValueError(f"unsupported collision mode: {collision!r} "
+                         f"(use one of {COLLISION_MODES})")
+    if collision == "coacd":
+        if coacd_quality not in COACD_PRESETS:
+            raise ValueError(
+                f"unsupported coacd_quality: {coacd_quality!r} "
+                f"(use one of {sorted(COACD_PRESETS)})")
+        if not is_coacd_available():
+            raise ValueError(
+                "CoACD collision decomposition needs the optional 'coacd' "
+                "package -- install it with: pip install coacd")
+    if collision in _PRIMITIVE_MODES and not skrobot_primitive_available():
+        raise ValueError(
+            "primitive collision fitting needs scikit-robot with the per-mesh "
+            "primitive API -- install/upgrade it with: pip install -U "
+            "scikit-robot")
+
+
+def _check_cancel(should_cancel):
+    """Raise :class:`ExportCancelled` once ``should_cancel()`` is true.
+
+    Cooperative: checked between links/meshes (CoACD itself is not
+    interruptible mid-link, so a cancel lands at the next boundary)."""
+    if should_cancel and should_cancel():
+        raise ExportCancelled()
+
+
+def _report_progress(progress, stage, done, total, detail=""):
+    """Call ``progress(stage, done, total, detail)`` when there is one; stage
+    in {"collision", "meshes"}.  A caller (the editor's async export) maps it
+    onto its UI."""
+    if progress:
+        try:
+            progress(stage, done, total, detail)
+        except Exception:
+            pass    # a broken progress display must not stop the export
+
+
+@dataclasses.dataclass(frozen=True)
+class _MeshLayout:
+    """Where a package's meshes go: the package name, its mesh directory
+    and the ``url_style`` the URDF names them with."""
+    pkg: str
+    mesh_rel: str
+    url_style: str
+
+    def url(self, name):
+        """The URDF ``<mesh filename>`` of the mesh file ``name``."""
+        if self.url_style == "relative":
+            return f"../{self.mesh_rel}/{name}"
+        return f"package://{self.pkg}/{self.mesh_rel}/{name}"
+
+    def arc(self, name):
+        """The package archive name of the mesh file ``name``."""
+        return f"{self.pkg}/{self.mesh_rel}/{name}"
+
+
+class _MeshNames:
+    """Hands out the package's mesh file names, each once.
+
+    Remembers in ``used`` every name given out, with all the files its
+    format writes (:func:`_output_names`), casefolded when ``casefold``
+    (combined link meshes); the sidecar images of a verbatim ``.dae`` add
+    their archive names there as they are."""
+
+    def __init__(self, casefold):
+        self.casefold = casefold
+        self.used = set()
+
+    def key(self, name):
+        """``name`` as ``used`` holds it."""
+        return name.casefold() if self.casefold else name
+
+    def allocate(self, base, fmt):
+        """``<base>.<fmt>``, or ``<base>_<i>.<fmt>`` with the first ``i`` from
+        2 whose files are all free; the name is taken from then on."""
+        name, i = f"{base}.{fmt}", 1
+        while any(self.key(n) in self.used for n in _output_names(name, fmt)):
+            i += 1
+            name = f"{base}_{i}.{fmt}"
+        self.used.update(self.key(n) for n in _output_names(name, fmt))
+        return name
+
+
+@dataclasses.dataclass(frozen=True)
+class _CollisionSettings:
+    """How ``<collision>`` geometry is made: the ``collision`` mode, the
+    CoACD preset and the CoACD disk cache directory."""
+    mode: str
+    quality: str
+    cache_dir: str
+
+
+@dataclasses.dataclass(frozen=True)
+class _MeshSettings:
+    """The options that decide each mesh's conversion: the per-context
+    formats, the collision mode, combining and sharing, the glb up axis,
+    the resolved ``colors`` / ``materials`` overrides and the named
+    ``<material>`` definitions an inline material may refer to."""
+    ctx_fmt: tuple
+    collision: str
+    combine_link_meshes: bool
+    share_part_meshes: bool
+    glb_up: str
+    colors: dict | None
+    materials: dict | None
+    named_materials: dict
+
+
+def _read_urdf(pkg_dir, robot_name, urdf_text):
+    """Parse ``urdf_text``, else the on-disk ``urdf/<robot_name>.urdf``,
+    keeping its XML comments; return the ``<robot>`` element.
+
+    The default parser drops comments, which both loses the per-link
+    ``<!-- sw2robot ... -->`` provenance and leaves a blank, whitespace-only
+    line where each comment was (its surrounding indentation merges into the
+    link's text).  Comment nodes have a non-string tag, so findall()/iter()
+    traversals ignore them."""
+    parser = ET.XMLParser(target=ET.TreeBuilder(insert_comments=True))
+    if urdf_text is not None:
+        return ET.fromstring(urdf_text, parser=parser)
+    urdf_path = os.path.join(pkg_dir, "urdf", robot_name + ".urdf")
+    return ET.parse(urdf_path, parser=parser).getroot()
+
+
+def _define_inline_materials(root, ctx_fmt, combine_link_meshes):
+    """The named ``<material>`` definitions a visual's material may refer to,
+    for OBJ visuals and combined link meshes (both bake the colour).
+
+    Returns ``(named_materials, material_copies)``: ``{name: element}``, and
+    the definitions copied from an inline material to ``root`` (which this
+    appends them to) because some other visual refers to it by name only.
+    Neither is needed otherwise: ``({}, [])``."""
+    named_materials = {}
+    material_copies = []
+    if combine_link_meshes or ("visual", "obj") in ctx_fmt:
+        named_materials = {mat.get("name"): mat for mat in root.findall("material")}
+        inline = root.findall("link/visual/material")
+        references = {mat.get("name") for mat in inline if not len(mat)}
+        for mat in inline:
+            name = mat.get("name")
+            if name and name in references and name not in named_materials and len(mat):
+                # A primitive can still reference the definition after the OBJ visual
+                # bakes its colour and drops its inline material.
+                definition = copy.deepcopy(mat)
+                named_materials[name] = definition
+                material_copies.append(definition)
+                root.append(definition)
+    return named_materials, material_copies
+
+
+def _fold_links(root, merge_fixed, mass_only):
+    """Fold links into their fixed parents, in place: every fixed-joint child
+    with geometry and the mass-only links when ``merge_fixed``, else only
+    the mass-only links."""
+    from skrobot.urdf import merge_fixed_links
+    if merge_fixed:
+        # lump ALL fixed-joint children with geometry into their parents
+        # (and the mass-only ones too) BEFORE the mesh conversion /
+        # collision loop runs; each folded part's blocks keep its name and
+        # finish for the loop below
+        _pbr.fold_keeping_parts(root, force_merge=mass_only)
+    elif mass_only:
+        # fold ONLY the mass-only links, leaving the rest of the fixed
+        # tree intact
+        merge_fixed_links(root, only=mass_only)
+
+
+def _fold_tree(root, merge_fixed, mass_only, free_root, ros_version,
+               loop_closures, gazebo_sensors, gz_sensors, gz_placements):
+    """Fold the links (:func:`_fold_links`) and give a moving link without
+    an ``<inertial>`` a negligible one, both in ``root`` in place, printing
+    a note naming those; move the sensors and (ROS 2) loop-closure ends on a
+    folded link onto the link it becomes part of.
+
+    Returns ``(loop_closures, gazebo_sensors, gz_sensors, gz_placements)``
+    as they are after the fold."""
+    if loop_closures and ros_version == 2:
+        # the relay reads each closure from the root, which neither the fold
+        # nor the re-centring below moves
+        loop_closures = root_loop_closures(loop_closures, root)
+    links_before = {el.get("name") for el in root.findall("link")}
+    fixed_before = _fixed_parents(root)
+    if gz_sensors:
+        # a sensor on a folded link moves onto the link it becomes part of
+        gazebo_sensors = fold_gz_sensors(
+            root, gazebo_sensors, lambda: _fold_links(root, merge_fixed, mass_only))
+        gz_sensors = gz_sensors_from_config(gazebo_sensors)
+        gz_placements = gz_sensor_placements(gazebo_sensors)
+    else:
+        _fold_links(root, merge_fixed, mass_only)
+    weighed = _weigh_moving_frames(root, free_root)
+    if weighed:
+        print(f"note: {len(weighed)} link(s) with no <inertial> on a moving "
+              f"joint given a negligible one ({NEGLIGIBLE_MASS:g} kg): "
+              f"{', '.join(weighed)}")
+    if loop_closures and ros_version == 2:
+        # a closure end on a folded link moves onto the link it becomes part
+        # of, which the shipped relay finds in the URDF
+        loop_closures = fold_loop_closures(
+            loop_closures, links_before, fixed_before,
+            {el.get("name") for el in root.findall("link")})
+    return loop_closures, gazebo_sensors, gz_sensors, gz_placements
+
+
+def _place_meshes(root, pkg_dir, own_pkgs, cache, zero_origins,
+                  share_part_meshes, gazebo_sensors, gz_placements):
+    """Frame the RViz view, then (``zero_origins``) bake the visual/collision
+    origins into the meshes and re-centre fixed links on their geometry, in
+    ``root`` in place.
+
+    Returns ``(rviz_view, bake, tf_scale, gz_placements)``: ``bake`` maps
+    ``id(mesh_el)`` to the 4x4 transform baked into it, and the sensor
+    placements follow the links that moved."""
+    # framed before the baking below moves any link frame (world poses do not
+    # change, but the visual origins it reads are zeroed)
+    rviz_view = _rviz_view(root, pkg_dir, own_pkgs, cache)
+    if zero_origins:
+        shifts = {}
+        part_frames = _part_frame_blocks(
+            root, lambda ref: _resolve_mesh(pkg_dir, ref, own_pkgs=own_pkgs)
+        ) if share_part_meshes else ()
+        bake, tf_scale = _bake_origins(root, pkg_dir, own_pkgs, cache,
+                                       shifts=shifts, part_frames=part_frames)
+        gz_placements = _shift_gz_placements(gz_placements, gazebo_sensors,
+                                             shifts)
+    else:
+        bake, tf_scale = {}, _tf_marker_scale(root, pkg_dir, own_pkgs, cache)
+    return rviz_view, bake, tf_scale, gz_placements
+
+
+class _CollisionExpander:
+    """Replaces each link's convertible ``<collision>`` mesh with what the
+    collision mode makes of it: convex part STLs (``hull``, ``coacd``) or a
+    fitted URDF primitive (``primitive``, ``box``, ...).
+
+    Remembers the part names per (source, mode, quality, scale) in ``parts``
+    and the fitted ``(params, M)`` per (source, mode, scale) in
+    ``primitives``, so a source shared by several links is built once.
+    Appends the part files to ``files`` and each failure to ``errors``."""
+
+    def __init__(self, settings, pkg_dir, own_pkgs, bake, layout, names,
+                 files, errors):
+        self.settings = settings
+        self.pkg_dir = pkg_dir
+        self.own_pkgs = own_pkgs
+        self.bake = bake
+        self.layout = layout
+        self.names = names
+        self.files = files
+        self.errors = errors
+        self.parts = {}
+        self.primitives = {}
+
+    def expand(self, link):
+        """Expand ``link``'s collisions in place as the mode asks."""
+        if self.settings.mode in ("coacd", "hull"):
+            self._expand_parts(link)
+        elif self.settings.mode in _PRIMITIVE_MODES:
+            self._expand_primitives(link)
+
+    def _source(self, block):
+        """``(mesh_el, base, src)`` of a ``<collision>`` to convert, or None:
+        a configured collision, primitive, multi-mesh or external ref is
+        left as it is, and a missing source is an error."""
+        if is_configured_collision(block):
+            return None
+        meshes = list(block.iter("mesh"))
+        if len(meshes) != 1:
+            return None                    # primitive or multi-mesh -- leave it
+        base, src, _ext = _resolve_mesh(self.pkg_dir, meshes[0].get("filename"),
+                                        own_pkgs=self.own_pkgs)
+        if base is None:
+            return None                    # external ref -- leave as-is
+        if src is None:
+            self.errors.append(f"no source mesh for '{base}'")
+            return None
+        return meshes[0], base, src
+
+    def _emit(self, base, src, scale):
+        # build the convex collision part STL(s) for a source mesh times its
+        # <mesh scale> per the selected `collision` mode; returns the emitted
+        # mesh names (one per part -- a single hull, or N CoACD parts), or
+        # None on error.
+        s = self.settings
+        key = (os.path.abspath(src), s.mode, s.quality, scale)
+        if key in self.parts:
+            return self.parts[key]
+        try:
+            blobs = _collision_part_stls(src, s.mode, s.quality,
+                                         s.cache_dir, scale)
+        except Exception as e:
+            self.errors.append(f"{base}: {s.mode} collision failed ({e!r})")
+            return None
+        names = []
+        for i, data in enumerate(blobs):
+            # hull is one part per link, so name it for what it is; CoACD parts
+            # keep their indexed names
+            stem = f"{base}_collision_hull" if s.mode == "hull" \
+                else f"{base}_collision_{i}"
+            name = self.names.allocate(stem, "stl")
+            self.files.append((self.layout.arc(name), data))
+            names.append(name)
+        self.parts[key] = names
+        return names
+
+    def _expand_parts(self, link):
+        # replace each <collision> whose single mesh is a convertible source with
+        # the convex collision part(s) (one block per part -- a single hull, or N
+        # CoACD parts), preserving its <origin>.  Blocks we can't convert
+        # (primitive geometry, external/missing mesh, multi-mesh) are left to the
+        # normal per-mesh path, and so are the ones the joint config's
+        # `collision:` set (they are already what the user asked for).
+        for block in list(link.findall("collision")):
+            found = self._source(block)
+            if found is None:
+                continue
+            mesh, base, src = found
+            names = self._emit(base, src, mesh_scale(mesh))
+            if not names:
+                continue
+            m_bake = self.bake.get(id(mesh))
+            idx = list(link).index(block)
+            link.remove(block)
+            # deep-copy the original block per part so <origin> + formatting carry
+            for k, name in enumerate(names):
+                nb = copy.deepcopy(block)
+                if m_bake is not None:         # parts are in the source frame:
+                    set_urdf_origin(nb, m_bake)  # carry the bake transform here
+                part_mesh = next(nb.iter("mesh"))
+                part_mesh.set("filename", self.layout.url(name))
+                # the parts already carry the <mesh scale>
+                part_mesh.attrib.pop("scale", None)
+                link.insert(idx + k, nb)
+
+    def _fit(self, base, src, scale):
+        # fit (once per source+scale+mode) the primitive for `src` times its
+        # <mesh scale>; (params, M) or None
+        mode = self.settings.mode
+        key = (os.path.abspath(src), mode, scale)
+        if key in self.primitives:
+            return self.primitives[key]
+        try:
+            res = _fit_collision_primitive(src, _PRIMITIVE_MODES[mode], scale)
+        except Exception as e:
+            self.errors.append(f"{base}: {mode} collision failed ({e!r})")
+            return None
+        self.primitives[key] = res
+        return res
+
+    def _expand_primitives(self, link):
+        # replace each convertible <collision>'s mesh with a fitted URDF primitive
+        # (<box>/<cylinder>/<sphere>), no mesh file: swap the <geometry> element
+        # and set the block <origin> to the primitive pose in the link frame.
+        # Blocks we can't fit (multi-mesh, external/missing, primitive already)
+        # and the ones the joint config's `collision:` set are left untouched.
+        for block in list(link.findall("collision")):
+            found = self._source(block)
+            if found is None:
+                continue
+            mesh, base, src = found
+            res = self._fit(base, src, mesh_scale(mesh))
+            if res is None:
+                continue
+            params, M = res
+            # the primitive is fitted to the scaled mesh; place it in the link
+            # frame via the bake transform (origins were zeroed) or, when origins
+            # are kept, via the block's own <origin>
+            m_bake = self.bake.get(id(mesh))
+            base_M = m_bake if m_bake is not None \
+                else urdf_origin_matrix(block.find("origin"))
+            geo = block.find("geometry")
+            new_geo = _primitive_geometry_el(params)
+            if geo is not None:                # stdlib ElementTree: no .replace()
+                gi = list(block).index(geo)
+                block.remove(geo)
+                block.insert(gi, new_geo)
+            else:
+                block.append(new_geo)
+            set_urdf_origin(block, np.asarray(base_M, float) @ M)
+
+
+class _WarmCounter:
+    """Counts the collision sources warmed by the pool's threads, under a
+    lock, and reports each to ``progress`` as ``done`` of ``total``."""
+
+    def __init__(self, progress, total):
+        self.progress = progress
+        self.total = total
+        self.lock = threading.Lock()
+        self.done = 0
+
+    def tick(self, item):
+        with self.lock:
+            self.done += 1
+            done = self.done
+        _report_progress(self.progress, "collision", done, self.total,
+                         os.path.basename(item[0]))
+
+
+def _warm_coacd(settings, counter, should_cancel, item):
+    """Run CoACD on one ``(src, scale)`` to fill its disk cache."""
+    if should_cancel and should_cancel():
+        return                      # drain the pool fast once cancelled
+    src, scale = item
+    try:
+        _coacd_part_stls(src, settings.quality, settings.cache_dir,
+                         scale=scale)
+    except Exception:
+        pass                        # the real error resurfaces in _CollisionExpander._emit
+    counter.tick(item)
+
+
+def _warm_primitive(settings, primitives, counter, should_cancel, item):
+    """Fit the primitive of one ``(src, scale)`` into ``primitives`` (changed
+    in place)."""
+    if should_cancel and should_cancel():
+        return                      # drain the pool fast once cancelled
+    src, scale = item
+    key = (os.path.abspath(src), settings.mode, scale)
+    if key not in primitives:
+        try:
+            primitives[key] = _fit_collision_primitive(
+                src, _PRIMITIVE_MODES[settings.mode], scale)
+        except Exception:
+            pass                # the real error resurfaces in expansion
+    counter.tick(item)
+
+
+def _warm_collision_sources(root, pkg_dir, own_pkgs, settings, primitives,
+                            progress, should_cancel):
+    """Do the slow per-source collision work for every unique collision
+    source in parallel, so the serial expansion is all cache hits: CoACD
+    fills its disk cache, primitive fits go into ``primitives`` (changed in
+    place).  'hull' is fast and not disk-cached: nothing to warm."""
+    if settings.mode == "coacd":
+        # CoACD is the heaviest per-mesh op (and releases the GIL)
+        worker = _warm_coacd
+    elif settings.mode in _PRIMITIVE_MODES:
+        # primitive fitting voxelises the mesh (auto mode scores several
+        # candidates by IoU) -- a few hundred ms per unique source
+        worker = functools.partial(_warm_primitive, primitives=primitives)
+    else:
+        return
+    srcs = list(set(
+        _iter_sources(root, pkg_dir, own_pkgs, ("collision",),
+                      skip_configured=True, scaled=True)))
+    _report_progress(progress, "collision", 0, len(srcs))
+    counter = _WarmCounter(progress, len(srcs))
+    _parallel_cancellable(
+        lambda item: worker(settings, counter=counter,
+                            should_cancel=should_cancel, item=item),
+        srcs, should_cancel)
+
+
+def _sensor_collisions(gz_sensors, gz_placements, combine_link_meshes):
+    """``{(link, collision name)}`` of the collisions a contact sensor names:
+    a combined link mesh leaves them their own blocks."""
+    return {
+        (sensor.link, name)
+        for sensor in gz_sensors
+        for name in (gz_placements.get(sensor.name, {}).get("collisions") or ())
+    } if combine_link_meshes else set()
+
+
+def _verbatim(job):
+    """Whether ``job`` ships its source byte-for-byte: already the target
+    format, no colour override, no bake (no trimesh round-trip, so it needs
+    no load).  Never an obj: its MTL is always written, named after the
+    output."""
+    return (job["fmt"] != "obj"
+            and job["src"].lower().endswith(f".{job['fmt']}")
+            and not job["color"] and job["transform"] is None
+            and not job.get("pbr"))
+
+
+class _MeshPlanner:
+    """Plans each mesh's conversion and output name, in tree order, and
+    points the URDF's ``<mesh>`` elements at them.
+
+    One job per unique (src, fmt, colour, bake[, pbr]) key; mesh elements
+    sharing a key share its single conversion + output name (so a source
+    reused by N links is loaded + converted once).  Remembers the jobs by
+    key in ``jobs`` and their first-seen order (the file order) in
+    ``order``; takes names from ``names`` and appends failures to
+    ``errors``."""
+
+    def __init__(self, settings, pkg_dir, own_pkgs, bake, sensor_collisions,
+                 layout, names, errors):
+        self.settings = settings
+        self.pkg_dir = pkg_dir
+        self.own_pkgs = own_pkgs
+        self.bake = bake
+        self.sensor_collisions = sensor_collisions
+        self.layout = layout
+        self.names = names
+        self.errors = errors
+        self.jobs = {}
+        self.order = []
+
+    def plan_link(self, link, link_prov, own_key, folded):
+        """Plan every mesh of ``link``, changing its blocks in place.
+
+        colour / finish overrides are keyed by the link's canonical key
+        ``own_key``; a folded link's blocks answer to the part they came
+        from (``folded``), and take that part's appearance / material (see
+        pbr.stamp_parts), else ``link_prov``."""
+        s = self.settings
+        bake = self.bake
+        for ctx, fmt in s.ctx_fmt:
+            link_parts = []
+            combine = s.combine_link_meshes and (ctx == "visual" or s.collision == "copy")
+            for block in link.findall(ctx):
+                material_color = (
+                    _material_hex(block, s.named_materials if combine or fmt == "obj" else None)
+                    if ctx == "visual" else None
+                )
+                if (ctx == "collision" and s.collision != "copy"
+                        and not is_configured_collision(block)):
+                    continue               # handled by the collision expanders
+                for mesh in block.iter("mesh"):
+                    base, src, _ext = _resolve_mesh(self.pkg_dir, mesh.get("filename"),
+                                                    own_pkgs=self.own_pkgs)
+                    if base is None:
+                        continue           # not a convertible ref -- leave as-is
+                    if src is None:
+                        self.errors.append(f"no source mesh for '{base}'")
+                        continue
+                    keys = _pbr.part_keys(block, own_key, folded)
+                    override = _first_entry(s.colors, keys)
+                    # without an override, a <visual> takes the colour the
+                    # build wrote from graph.json (a part whose mesh has none)
+                    color = override or material_color
+                    transform = bake.get(id(mesh))
+                    if transform is not None:
+                        # the origin is baked into the vertices: so is the
+                        # <mesh scale>, which goes from the URDF
+                        transform = mesh_element_matrix(mesh, transform)
+                    if fmt == "glb" and s.glb_up == "y":
+                        transform = GLB_Z_TO_Y_UP if transform is None else GLB_Z_TO_Y_UP @ transform
+                    tkey = None if transform is None else tuple(
+                        round(float(x), 7) for x in transform.flatten())
+                    # every glb (collision too, so a uniform-glb package keeps
+                    # one file per part: a collision loader ignores materials)
+                    pbr = None
+                    if fmt == "glb":
+                        prov = _pbr.part_identity(block) or link_prov
+                        pbr = _pbr.resolve(
+                            appearance=prov.get("appearance"),
+                            material=prov.get("material"),
+                            override=_first_entry(s.materials, keys))
+                    if (combine and block.find("geometry/mesh") is mesh
+                            and len(block.findall("geometry/*")) == 1
+                            and (ctx != "collision"
+                                 or (link.get("name"), block.get("name")) not in self.sensor_collisions)):
+                        placed = bake.get(id(mesh))
+                        if placed is None:
+                            placed = urdf_origin_matrix(block.find("origin"))
+                        placed = mesh_element_matrix(mesh, placed)
+                        if fmt == "glb" and s.glb_up == "y":
+                            placed = GLB_Z_TO_Y_UP @ placed
+                        link_parts.append((block, (src, placed, color, pbr)))
+                        continue
+                    job = self._job(mesh, base, src, fmt, color, transform,
+                                    tkey, pbr)
+                    _dress_mesh_block(block, mesh, ctx, fmt, job["name"],
+                                      color, override, bake, self.layout,
+                                      s.named_materials)
+            if link_parts:
+                self._combine(link, ctx, fmt, link_parts)
+
+    def _job(self, mesh, base, src, fmt, color, transform, tkey, pbr):
+        """The job of one mesh's conversion, made and named when its key is
+        new."""
+        pkey = None if pbr is None else (
+            pbr["metallic"], pbr["roughness"], pbr["preset"])
+        key = (os.path.abspath(src), fmt, color, tkey, pkey)
+        if self.settings.share_part_meshes:
+            key = (os.path.normcase(os.path.realpath(src)), *key[1:],
+                   id(mesh) if _is_scaled(mesh) else None)
+        job = self.jobs.get(key)
+        if job is None:
+            name = self.names.allocate(base, fmt)
+            job = self.jobs[key] = {"base": base, "src": src, "fmt": fmt,
+                                    "color": color, "transform": transform,
+                                    "pbr": pbr, "name": name}
+            self.order.append(key)
+        return job
+
+    def _combine(self, link, ctx, fmt, link_parts):
+        """Plan one mesh of ``link``'s ``ctx`` parts ``[(block, part)]`` and
+        put one block for it where the first was, removing theirs."""
+        base = re.sub(r"[^\w.-]", "_", link.get("name"))
+        if ctx == "collision" and self.names.key(f"{base}.{fmt}") in self.names.used:
+            base += "_collision"
+        name = self.names.allocate(base, fmt)
+        parts = [part for _, part in link_parts]
+        key = (link.get("name"), ctx)
+        job = {"base": base, "fmt": fmt, "name": name}
+        src, transform, color, pbr = parts[0]
+        if len(parts) == 1 and np.array_equal(transform, np.eye(4)):
+            job.update(src=src, transform=None, color=color, pbr=pbr)
+        else:
+            job["parts"] = parts
+        self.jobs[key] = job
+        self.order.append(key)
+        block = ET.Element(ctx)
+        geometry = ET.SubElement(block, "geometry")
+        ET.SubElement(geometry, "mesh", filename=self.layout.url(name))
+        set_urdf_origin(block, np.eye(4))
+        if ctx == "visual" and fmt == "stl":
+            rgbas = [_hex_to_rgba(part[2]) for part in parts]
+            rgbas = [_DEFAULT_VISUAL_RGBA if c is None else c
+                     for c in rgbas]
+            rgba = rgbas[0]
+            if any(not np.array_equal(c, rgba) for c in rgbas[1:]):
+                # one <material> per <visual>: an STL carries no colour
+                print(f"      WARN: link {link.get('name')!r}: its parts "
+                      f"have different colours, but a combined STL "
+                      f"visual takes the first part's; use dae, obj "
+                      f"or glb to keep them")
+            stem = name.rsplit(".", 1)[0]
+            mat = ET.SubElement(block, "material", name=f"{stem}_material")
+            ET.SubElement(mat, "color", rgba=_rgba_attr(rgba))
+        elif ctx == "collision" and link_parts[0][0].get("name"):
+            block.set("name", link_parts[0][0].get("name"))
+        link.insert(list(link).index(link_parts[0][0]), block)
+        for part_block, _ in link_parts:
+            link.remove(part_block)
+
+
+def _dress_mesh_block(block, mesh, ctx, fmt, name, color, override, bake,
+                      layout, named_materials):
+    """Point ``mesh`` at its output file ``name`` and give its ``block`` the
+    ``<material>`` its format needs, both in place: a baked mesh loses its
+    ``<mesh scale>``, an OBJ visual whose colour goes to the MTL drops its
+    material, a ``colors:`` override repaints an existing one, and an STL
+    visual gets one."""
+    mesh.set("filename", layout.url(name))
+    if bake.get(id(mesh)) is not None:
+        mesh.attrib.pop("scale", None)  # baked in above
+    # STL carries no colour, so a <visual> STL would render grey
+    # in RViz.  Emit a URDF <material> instead: the per-link colour
+    # override if set, else a default colour.  dae/glb keep their
+    # colour in the mesh and get no <material>.
+    if ctx == "visual" and fmt == "obj" and _hex_to_rgba(color) is not None:
+        _drop_baked_material(block, named_materials)
+    existing = block.find("material/color")
+    override_rgba = _hex_to_rgba(override)
+    if ctx == "visual" and existing is not None \
+            and override_rgba is not None:
+        # the graph's colour is already a <material>; a
+        # `colors:` override still wins over it, in every
+        # format (the MuJoCo converter prefers a <material>
+        # to the colour baked into a dae/glb)
+        existing.set("rgba", _rgba_attr(override_rgba))
+    if ctx == "visual" and fmt == "stl" \
+            and block.find("material") is None:
+        rgba = _hex_to_rgba(color)
+        if rgba is None:
+            rgba = _DEFAULT_VISUAL_RGBA
+        mat = ET.SubElement(block, "material")
+        # name off the UNIQUE mesh output name, not the raw
+        # basename: two links whose visual meshes come from
+        # different sources sharing a basename (part.stl vs
+        # part_2.stl) would otherwise both emit
+        # <material name="part_material">, and urdfdom/RViz
+        # treat material names as a global map -- the second
+        # link would inherit the first's colour.
+        mat.set("name", f"{name.rsplit('.', 1)[0]}_material")
+        ET.SubElement(mat, "color").set("rgba", _rgba_attr(rgba))
+
+
+def _plan_meshes(root, expander, planner, should_cancel):
+    """Expand each link's collisions (``expander``) and plan its meshes
+    (``planner``), link by link in tree order; both change ``root`` in
+    place."""
+    _check_cancel(should_cancel)       # cancel requested during collision warm?
+    for link in root.findall("link"):
+        _check_cancel(should_cancel)
+        # resolved before the expansion replaces any block
+        link_prov = _pbr.provenance(link)
+        own_key = link_key(link)
+        folded = {_pbr.part_identity(b).get("part") for b in link} - {None}
+        expander.expand(link)
+        planner.plan_link(link, link_prov, own_key, folded)
+
+
+def _drop_unused_material_copies(root, material_copies):
+    """Remove from ``root`` (in place) each definition of
+    :func:`_define_inline_materials` that nothing refers to by name any
+    more: every such reference was an OBJ visual whose colour went to the
+    MTL."""
+    referenced = {mat.get("name") for mat in root.iter("material")
+                  if not len(mat)}
+    for definition in material_copies:
+        if definition.get("name") not in referenced:
+            root.remove(definition)
+
+
+def _raise_export_errors(errors):
+    """Raise one RuntimeError naming every failure in ``errors``, if any."""
+    if errors:
+        raise RuntimeError("ROS description export failed: " + "; ".join(errors))
+
+
+def _convert_meshes(planner, cache, layout, names, files, errors, progress,
+                    should_cancel):
+    """Produce each planned job's bytes once, in plan order, and append the
+    files to ``files``; a failure goes to ``errors``.  A verbatim ``.dae``
+    brings the sidecar textures it names, each once (``names.used``)."""
+    # serial: the disk cache makes a re-export near-instant and the in-memory
+    # load-once means visual + collision share a single load
+    n_jobs = len(planner.order)
+    for i, key in enumerate(planner.order):
+        _check_cancel(should_cancel)
+        job = planner.jobs[key]
+        _report_progress(progress, "meshes", i, n_jobs, job["base"])
+        fmt = job["fmt"]
+        stem = job["name"].rsplit(".", 1)[0]
+        try:
+            if "parts" in job:
+                data = _convert_link_mesh(cache, job["parts"], fmt, stem,
+                                          lambda: _check_cancel(should_cancel))
+            elif _verbatim(job):
+                src = job["src"]
+                # ship the mesh verbatim + any sidecar textures a .dae references
+                with open(src, "rb") as f:
+                    data = f.read()
+                if fmt == "dae":
+                    dae_dir = os.path.dirname(src)
+                    for rel in _dae_sidecar_images(src):
+                        img = os.path.normpath(os.path.join(dae_dir, rel))
+                        arc = layout.arc(rel)
+                        if os.path.exists(img) and arc not in names.used:
+                            with open(img, "rb") as fh:
+                                files.append((arc, fh.read()))
+                            names.used.add(arc)
+            else:
+                data = cache.convert(job["src"], fmt, job["color"], job["transform"],
+                                     pbr=job.get("pbr"), stem=stem)
+        except ExportCancelled:
+            raise
+        except Exception as e:
+            errors.append(f"{job['base']}: {fmt} convert failed ({e!r})")
+            continue
+        if fmt == "obj":
+            data, mtl = data
+            files.append((layout.arc(job["name"]), data))
+            files.append((layout.arc(f"{stem}.mtl"), mtl))
+            continue
+        files.append((layout.arc(job["name"]), data))
+    _report_progress(progress, "meshes", n_jobs, n_jobs)
+
+
+def _urdf_text(root):
+    """The URDF file's text for ``root``, with its XML declaration and a
+    final newline."""
+    new_urdf = '<?xml version="1.0"?>\n' + ET.tostring(root, encoding="unicode")
+    if not new_urdf.endswith("\n"):
+        new_urdf += "\n"
+    return new_urdf
+
+
+def _add_ros2_files(files, root, new_urdf, pkg, urdf_stem, email, tf_scale,
+                    rviz_view, loop_closures, gz_sensors, gz_placements):
+    """Append the ROS 2 package's own files to ``files`` (which already holds
+    the URDF and meshes, read for the Gazebo spawn height): package.xml,
+    CMakeLists.txt, the display launch and RViz config, the ros2_control /
+    Gazebo files and, with a loop closure, its config and relay node."""
+    # RViz draws the robot relative to its fixed frame, so that is the
+    # URDF's root: the link no joint has as its child.  The first link
+    # written is the root only when the base part's name sorts first.
+    fixed_frame = urdf_root_link(root) or "base_link"
+    # a detected kinematic loop ships the IK relay node + closure config + a
+    # launch wired GUI -> relay -> robot_state_publisher (linear <mimic>
+    # alone can't track a loop); a plain robot keeps the simpler GUI -> RSP
+    coupled = bool(loop_closures and loop_closures.get("closures"))
+    pkg_xml = PACKAGE_XML_ROS2_COUPLED if coupled else PACKAGE_XML_ROS2
+    cmake = CMAKELISTS_ROS2_COUPLED if coupled else CMAKELISTS_ROS2
+    launch = DISPLAY_LAUNCH_ROS2_COUPLED if coupled else DISPLAY_LAUNCH_ROS2
+    from skrobot.urdf.ros_config import GZ_SIM_EXEC_DEPENDS
+    files.append((f"{pkg}/package.xml",
+                  _with_exec_depends(pkg_xml.format(name=pkg, email=email),
+                                     GZ_SIM_EXEC_DEPENDS)
+                  .encode("utf-8")))
+    files.append((f"{pkg}/CMakeLists.txt",
+                  cmake.format(name=pkg).encode("utf-8")))
+    files.append((f"{pkg}/launch/display.launch.py",
+                  launch.format(name=pkg, robot=urdf_stem).encode("utf-8")))
+    files.append((f"{pkg}/rviz/{urdf_stem}.rviz",
+                  RVIZ_CONFIG_ROS2.format(fixed_frame=fixed_frame,
+                                          tf_scale=tf_scale, **rviz_view)
+                  .encode("utf-8")))
+    # Multi-DOF travel is unbounded and this package cannot spawn it in
+    # Gazebo. Still emit the description and the non-Gazebo launch files.
+    supports_gz = not any(is_multi_dof(j.get("type"))
+                          for j in root.findall("joint"))
+    spawn_z = (_gz_spawn_z(files, f"{pkg}/urdf/{urdf_stem}.urdf", pkg)
+               if supports_gz else 0.0)
+    files.extend(_ros2_control_files(new_urdf, root, pkg, urdf_stem,
+                                     spawn_z=spawn_z, gz_sensors=gz_sensors,
+                                     gz_placements=gz_placements))
+    if coupled:
+        files.append((f"{pkg}/config/loop_closures.yaml",
+                      _loop_closures_yaml(loop_closures).encode("utf-8")))
+        files.append((f"{pkg}/scripts/loop_closure_relay.py",
+                      LOOP_COUPLING_RELAY_PY.encode("utf-8")))
+
+
 def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
                           ctx_fmt=_CTX_FMT, ros_version=1, pkg_name=None,
                           urdf_name=None, robot_tag=None, colors=None,
@@ -2830,37 +3658,15 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
     links/meshes; once it returns true the build raises :class:`ExportCancelled`
     (CoACD is not interruptible mid-link, so a cancel lands at the next
     boundary)."""
-    if ros_version not in (1, 2):
-        raise ValueError(f"unsupported ros_version: {ros_version}")
-    if url_style not in URL_STYLES:
-        raise ValueError(f"unsupported url_style: {url_style!r} "
-                         f"(use one of {URL_STYLES})")
-    if glb_up not in GLB_UP_AXES:
-        raise ValueError(f"unsupported glb_up: {glb_up!r} "
-                         f"(use one of {GLB_UP_AXES})")
+    _check_output_options(ros_version, url_style, glb_up)
     if gazebo_sensors is None:
         gazebo_sensors = _read_gz_sensors(pkg_dir)
     # malformed entries fail here, before any mesh work
     gz_sensors = gz_sensors_from_config(gazebo_sensors) if ros_version == 2 else []
     gz_placements = gz_sensor_placements(gazebo_sensors)
-    if collision not in COLLISION_MODES:
-        raise ValueError(f"unsupported collision mode: {collision!r} "
-                         f"(use one of {COLLISION_MODES})")
-    if collision == "coacd":
-        if coacd_quality not in COACD_PRESETS:
-            raise ValueError(
-                f"unsupported coacd_quality: {coacd_quality!r} "
-                f"(use one of {sorted(COACD_PRESETS)})")
-        if not is_coacd_available():
-            raise ValueError(
-                "CoACD collision decomposition needs the optional 'coacd' "
-                "package -- install it with: pip install coacd")
-    if collision in _PRIMITIVE_MODES and not skrobot_primitive_available():
-        raise ValueError(
-            "primitive collision fitting needs scikit-robot with the per-mesh "
-            "primitive API -- install/upgrade it with: pip install -U "
-            "scikit-robot")
-    coacd_cache_dir = os.path.join(pkg_dir, "meshes", ".coacd_cache")
+    _check_collision_options(collision, coacd_quality)
+    collision_settings = _CollisionSettings(
+        collision, coacd_quality, os.path.join(pkg_dir, "meshes", ".coacd_cache"))
     if loop_closures is None:
         # the editor's ZIP export calls us directly (no model); pick up the
         # loop-closure data build() persisted beside the package so the ZIP
@@ -2869,52 +3675,23 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
     pkg = ros_pkg_name(robot_name, pkg_name)
     urdf_stem = ros_urdf_stem(pkg, urdf_name)
     robot_tag_name = ros_robot_tag(urdf_stem, robot_tag)
-    mesh_rel = ros_mesh_dir(mesh_dir)
-
-    def _mesh_url(name):
-        if url_style == "relative":
-            return f"../{mesh_rel}/{name}"
-        return f"package://{pkg}/{mesh_rel}/{name}"
+    layout = _MeshLayout(pkg, ros_mesh_dir(mesh_dir), url_style)
     # the opened package's own name(s) -- only package:// refs to one of these
     # are vendored/repointed; refs to other ROS packages are left untouched
     own_pkgs = _own_pkg_names(pkg_dir)
-    urdf_path = os.path.join(pkg_dir, "urdf", robot_name + ".urdf")
-    # Keep XML comments: the default parser drops them, which both loses the
-    # per-link ``<!-- sw2robot ... -->`` provenance and leaves a blank,
-    # whitespace-only line where each comment was (its surrounding indentation
-    # merges into the link's text).  Comment nodes have a non-string tag, so the
-    # findall()/iter() traversals below ignore them.
-    _parser = ET.XMLParser(target=ET.TreeBuilder(insert_comments=True))
-    if urdf_text is not None:
-        root = ET.fromstring(urdf_text, parser=_parser)
-    else:
-        root = ET.parse(urdf_path, parser=_parser).getroot()
+    root = _read_urdf(pkg_dir, robot_name, urdf_text)
     # the parsed <robot name> is the CAD assembly name; the export renames it so
     # the package, the .urdf file and the robot inside agree
     root.set("name", robot_tag_name)
-    if should_cancel and should_cancel():     # cancelled before any heavy work
-        raise ExportCancelled()
+    _check_cancel(should_cancel)       # cancelled before any heavy work
     # Mass-only links (weight kept, geometry dropped) are folded into their fixed
     # parent on every export, independent of merge_fixed; build() persisted their
     # (final) names beside the package so this detached step knows them.
     if mass_only is None:
         mass_only = _read_mass_only(pkg_dir)
     mass_only = set(mass_only)
-    named_materials = {}
-    material_copies = []
-    if combine_link_meshes or ("visual", "obj") in ctx_fmt:
-        named_materials = {mat.get("name"): mat for mat in root.findall("material")}
-        inline = root.findall("link/visual/material")
-        references = {mat.get("name") for mat in inline if not len(mat)}
-        for mat in inline:
-            name = mat.get("name")
-            if name and name in references and name not in named_materials and len(mat):
-                # A primitive can still reference the definition after the OBJ visual
-                # bakes its colour and drops its inline material.
-                definition = copy.deepcopy(mat)
-                named_materials[name] = definition
-                material_copies.append(definition)
-                root.append(definition)
+    named_materials, material_copies = _define_inline_materials(
+        root, ctx_fmt, combine_link_meshes)
     # `colors:` / `materials:` name a link by its canonical key, or by
     # another name of it (see exporter.linkref); resolve them once, against
     # the links as built, before any fold moves blocks between them
@@ -2922,548 +3699,43 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
         root, graph_components(os.path.join(pkg_dir, "graph.json")))
     colors = index.resolve_map(colors, "colors")
     materials = index.resolve_map(materials, "materials")
-    from skrobot.urdf import merge_fixed_links
-
-    def _fold():
-        if merge_fixed:
-            # lump ALL fixed-joint children with geometry into their parents
-            # (and the mass-only ones too) BEFORE the mesh conversion /
-            # collision loop runs; each folded part's blocks keep its name and
-            # finish for the loop below
-            _pbr.fold_keeping_parts(root, force_merge=mass_only)
-        elif mass_only:
-            # fold ONLY the mass-only links, leaving the rest of the fixed
-            # tree intact
-            merge_fixed_links(root, only=mass_only)
-    if loop_closures and ros_version == 2:
-        # the relay reads each closure from the root, which neither the fold
-        # nor the re-centring below moves
-        loop_closures = root_loop_closures(loop_closures, root)
-    links_before = {el.get("name") for el in root.findall("link")}
-    fixed_before = _fixed_parents(root)
-    if gz_sensors:
-        # a sensor on a folded link moves onto the link it becomes part of
-        gazebo_sensors = fold_gz_sensors(root, gazebo_sensors, _fold)
-        gz_sensors = gz_sensors_from_config(gazebo_sensors)
-        gz_placements = gz_sensor_placements(gazebo_sensors)
-    else:
-        _fold()
-    weighed = _weigh_moving_frames(root, free_root)
-    if weighed:
-        print(f"note: {len(weighed)} link(s) with no <inertial> on a moving "
-              f"joint given a negligible one ({NEGLIGIBLE_MASS:g} kg): "
-              f"{', '.join(weighed)}")
-    if loop_closures and ros_version == 2:
-        # a closure end on a folded link moves onto the link it becomes part
-        # of, which the shipped relay finds in the URDF
-        loop_closures = fold_loop_closures(
-            loop_closures, links_before, fixed_before,
-            {el.get("name") for el in root.findall("link")})
+    loop_closures, gazebo_sensors, gz_sensors, gz_placements = _fold_tree(
+        root, merge_fixed, mass_only, free_root, ros_version,
+        loop_closures, gazebo_sensors, gz_sensors, gz_placements)
     # load each source mesh ONCE and reuse it (size measurement + visual .dae +
     # collision .stl all share one load); disk-cache converted bytes + the size
     # measurement so a re-export of an unchanged model touches no trimesh at all
     cache = _MeshCache(os.path.join(pkg_dir, "meshes", ".mesh_cache"))
-    # bake visual/collision origins into meshes (-> origin 0 0 0, MuJoCo-ready)
-    # and re-centre fixed links on their geometry; {id(mesh_el): 4x4 transform}
-    # framed before the baking below moves any link frame (world poses do not
-    # change, but the visual origins it reads are zeroed)
-    rviz_view = _rviz_view(root, pkg_dir, own_pkgs, cache)
-    if zero_origins:
-        shifts = {}
-        part_frames = _part_frame_blocks(
-            root, lambda ref: _resolve_mesh(pkg_dir, ref, own_pkgs=own_pkgs)
-        ) if share_part_meshes else ()
-        bake, tf_scale = _bake_origins(root, pkg_dir, own_pkgs, cache,
-                                       shifts=shifts, part_frames=part_frames)
-        gz_placements = _shift_gz_placements(gz_placements, gazebo_sensors,
-                                             shifts)
-    else:
-        bake, tf_scale = {}, _tf_marker_scale(root, pkg_dir, own_pkgs, cache)
+    rviz_view, bake, tf_scale, gz_placements = _place_meshes(
+        root, pkg_dir, own_pkgs, cache, zero_origins, share_part_meshes,
+        gazebo_sensors, gz_placements)
 
     files = []
-    used_names = set()
     errors = []
+    names = _MeshNames(casefold=combine_link_meshes)
+    expander = _CollisionExpander(collision_settings, pkg_dir, own_pkgs, bake,
+                                  layout, names, files, errors)
+    _warm_collision_sources(root, pkg_dir, own_pkgs, collision_settings,
+                            expander.primitives, progress, should_cancel)
+    planner = _MeshPlanner(
+        _MeshSettings(ctx_fmt, collision, combine_link_meshes,
+                      share_part_meshes, glb_up, colors, materials,
+                      named_materials),
+        pkg_dir, own_pkgs, bake,
+        _sensor_collisions(gz_sensors, gz_placements, combine_link_meshes),
+        layout, names, errors)
+    _plan_meshes(root, expander, planner, should_cancel)
+    _drop_unused_material_copies(root, material_copies)
+    _raise_export_errors(errors)
+    _convert_meshes(planner, cache, layout, names, files, errors, progress,
+                    should_cancel)
+    _raise_export_errors(errors)
 
-    def _name_key(name):
-        return name.casefold() if combine_link_meshes else name
-
-    def _allocate_name(base, fmt):
-        name, i = f"{base}.{fmt}", 1
-        while any(_name_key(n) in used_names for n in _output_names(name, fmt)):
-            i += 1
-            name = f"{base}_{i}.{fmt}"
-        used_names.update(_name_key(n) for n in _output_names(name, fmt))
-        return name
-
-    def _report(stage, done, total, detail=""):
-        # progress(stage, done, total, detail): stage in {"collision", "meshes"}.
-        # Optional; a caller (the editor's async export) maps it onto its UI.
-        if progress:
-            try:
-                progress(stage, done, total, detail)
-            except Exception:
-                pass    # a broken progress display must not stop the export
-
-    def _ckcancel():
-        # cooperative cancel: checked between links/meshes (CoACD itself is not
-        # interruptible mid-link, so a cancel lands at the next boundary)
-        if should_cancel and should_cancel():
-            raise ExportCancelled()
-    # convex collision parts ('coacd' = many, 'hull' = one): keyed by source +
-    # mode + quality so a source shared by several links is built once (CoACD is
-    # also disk-cached under .coacd_cache)
-    coll_done = {}
-    # fitted primitives (primitive/box/cylinder/sphere): (params, M) keyed by
-    # source + mode so a source shared by several links is fitted once
-    prim_done = {}
-
-    def _emit_collision(base, src, scale):
-        # build the convex collision part STL(s) for a source mesh times its
-        # <mesh scale> per the selected `collision` mode; returns the emitted
-        # mesh names (one per part -- a single hull, or N CoACD parts), or
-        # None on error.
-        key = (os.path.abspath(src), collision, coacd_quality, scale)
-        if key in coll_done:
-            return coll_done[key]
-        try:
-            blobs = _collision_part_stls(src, collision, coacd_quality,
-                                         coacd_cache_dir, scale)
-        except Exception as e:
-            errors.append(f"{base}: {collision} collision failed ({e!r})")
-            return None
-        names = []
-        for i, data in enumerate(blobs):
-            # hull is one part per link, so name it for what it is; CoACD parts
-            # keep their indexed names
-            stem = f"{base}_collision_hull" if collision == "hull" \
-                else f"{base}_collision_{i}"
-            name = _allocate_name(stem, "stl")
-            files.append((f"{pkg}/{mesh_rel}/{name}", data))
-            names.append(name)
-        coll_done[key] = names
-        return names
-
-    def _expand_collision(link):
-        # replace each <collision> whose single mesh is a convertible source with
-        # the convex collision part(s) (one block per part -- a single hull, or N
-        # CoACD parts), preserving its <origin>.  Blocks we can't convert
-        # (primitive geometry, external/missing mesh, multi-mesh) are left to the
-        # normal per-mesh path below, and so are the ones the joint config's
-        # `collision:` set (they are already what the user asked for).
-        for block in list(link.findall("collision")):
-            if is_configured_collision(block):
-                continue
-            meshes = list(block.iter("mesh"))
-            if len(meshes) != 1:
-                continue                   # primitive or multi-mesh -- leave it
-            base, src, _ext = _resolve_mesh(pkg_dir, meshes[0].get("filename"),
-                                            own_pkgs=own_pkgs)
-            if base is None:
-                continue                   # external ref -- leave as-is
-            if src is None:
-                errors.append(f"no source mesh for '{base}'")
-                continue
-            names = _emit_collision(base, src, mesh_scale(meshes[0]))
-            if not names:
-                continue
-            m_bake = bake.get(id(meshes[0]))
-            idx = list(link).index(block)
-            link.remove(block)
-            # deep-copy the original block per part so <origin> + formatting carry
-            for k, name in enumerate(names):
-                nb = copy.deepcopy(block)
-                if m_bake is not None:         # parts are in the source frame:
-                    set_urdf_origin(nb, m_bake)  # carry the bake transform here
-                part_mesh = next(nb.iter("mesh"))
-                part_mesh.set("filename", _mesh_url(name))
-                # the parts already carry the <mesh scale>
-                part_mesh.attrib.pop("scale", None)
-                link.insert(idx + k, nb)
-
-    def _fit_primitive_cached(base, src, scale):
-        # fit (once per source+scale+mode) the primitive for `src` times its
-        # <mesh scale>; (params, M) or None
-        key = (os.path.abspath(src), collision, scale)
-        if key in prim_done:
-            return prim_done[key]
-        try:
-            res = _fit_collision_primitive(src, _PRIMITIVE_MODES[collision],
-                                           scale)
-        except Exception as e:
-            errors.append(f"{base}: {collision} collision failed ({e!r})")
-            return None
-        prim_done[key] = res
-        return res
-
-    def _expand_collision_primitive(link):
-        # replace each convertible <collision>'s mesh with a fitted URDF primitive
-        # (<box>/<cylinder>/<sphere>), no mesh file: swap the <geometry> element
-        # and set the block <origin> to the primitive pose in the link frame.
-        # Blocks we can't fit (multi-mesh, external/missing, primitive already)
-        # and the ones the joint config's `collision:` set are left untouched.
-        import numpy as np
-        for block in list(link.findall("collision")):
-            if is_configured_collision(block):
-                continue
-            meshes = list(block.iter("mesh"))
-            if len(meshes) != 1:
-                continue                   # primitive or multi-mesh -- leave it
-            base, src, _ext = _resolve_mesh(pkg_dir, meshes[0].get("filename"),
-                                            own_pkgs=own_pkgs)
-            if base is None:
-                continue                   # external ref -- leave as-is
-            if src is None:
-                errors.append(f"no source mesh for '{base}'")
-                continue
-            res = _fit_primitive_cached(base, src, mesh_scale(meshes[0]))
-            if res is None:
-                continue
-            params, M = res
-            # the primitive is fitted to the scaled mesh; place it in the link
-            # frame via the bake transform (origins were zeroed) or, when origins
-            # are kept, via the block's own <origin>
-            m_bake = bake.get(id(meshes[0]))
-            base_M = m_bake if m_bake is not None \
-                else urdf_origin_matrix(block.find("origin"))
-            geo = block.find("geometry")
-            new_geo = _primitive_geometry_el(params)
-            if geo is not None:                # stdlib ElementTree: no .replace()
-                gi = list(block).index(geo)
-                block.remove(geo)
-                block.insert(gi, new_geo)
-            else:
-                block.append(new_geo)
-            set_urdf_origin(block, np.asarray(base_M, float) @ M)
-
-    _warm_lock = threading.Lock()
-    _warm_state = {"n": 0}
-
-    def _warm_tick(item, total):
-        with _warm_lock:
-            _warm_state["n"] += 1
-            done = _warm_state["n"]
-        _report("collision", done, total, os.path.basename(item[0]))
-
-    if collision == "coacd":
-        # CoACD is the heaviest per-mesh op; warm its disk cache for every unique
-        # collision source IN PARALLEL (CoACD releases the GIL) so the serial
-        # expansion below is all cache hits.  'hull' is fast and not disk-cached,
-        # so it needs no warming -- _emit_collision builds it inline.
-        _coacd_srcs = list(set(
-            _iter_sources(root, pkg_dir, own_pkgs, ("collision",),
-                          skip_configured=True, scaled=True)))
-        _report("collision", 0, len(_coacd_srcs))
-
-        def _warm_coacd(item):
-            if should_cancel and should_cancel():
-                return                      # drain the pool fast once cancelled
-            src, scale = item
-            try:
-                _coacd_part_stls(src, coacd_quality, coacd_cache_dir,
-                                 scale=scale)
-            except Exception:
-                pass                        # the real error resurfaces in _emit_collision
-            _warm_tick(item, len(_coacd_srcs))
-        _parallel_cancellable(_warm_coacd, _coacd_srcs, should_cancel)
-    elif collision in _PRIMITIVE_MODES:
-        # primitive fitting voxelises the mesh (auto mode scores several
-        # candidates by IoU) -- a few hundred ms per unique source; warm them in
-        # parallel so the serial expansion below is all cache hits
-        _prim_srcs = list(set(
-            _iter_sources(root, pkg_dir, own_pkgs, ("collision",),
-                          skip_configured=True, scaled=True)))
-        _report("collision", 0, len(_prim_srcs))
-
-        def _warm_prim(item):
-            if should_cancel and should_cancel():
-                return                      # drain the pool fast once cancelled
-            src, scale = item
-            key = (os.path.abspath(src), collision, scale)
-            if key not in prim_done:
-                try:
-                    prim_done[key] = _fit_collision_primitive(
-                        src, _PRIMITIVE_MODES[collision], scale)
-                except Exception:
-                    pass                # the real error resurfaces in expansion
-            _warm_tick(item, len(_prim_srcs))
-        _parallel_cancellable(_warm_prim, _prim_srcs, should_cancel)
-
-    def _verbatim(job):
-        # already the target format, no colour override, no bake: the source is
-        # shipped byte-for-byte (no trimesh round-trip), so it needs no load.
-        # Never an obj: its MTL is always written, named after the output
-        return (job["fmt"] != "obj"
-                and job["src"].lower().endswith(f".{job['fmt']}")
-                and not job["color"] and job["transform"] is None
-                and not job.get("pbr"))
-
-    # ---- phase 1: plan conversions, allocating names in tree order -----------
-    # one job per unique (src, fmt, colour, bake) key; mesh elements sharing a key
-    # share its single conversion + output name (so a source reused by N links is
-    # loaded + converted once).  Names are allocated here in deterministic tree
-    # order; phase 2 then produces each job's bytes exactly once.
-    sensor_collisions = {
-        (sensor.link, name)
-        for sensor in gz_sensors
-        for name in (gz_placements.get(sensor.name, {}).get("collisions") or ())
-    } if combine_link_meshes else set()
-    jobs = {}                              # key -> job dict
-    job_order = []                         # keys, first-seen order (file order)
-    _ckcancel()                        # cancel requested during collision warm?
-    for link in root.findall("link"):
-        _ckcancel()
-        # colour / finish overrides are keyed (resolved above) by the link's
-        # canonical key: its key= stamp, else its name in URDF-input mode.
-        # A folded link's blocks answer to the part they came from, and take
-        # that part's appearance / material (see pbr.stamp_parts)
-        link_prov = _pbr.provenance(link)
-        own_key = link_key(link)
-        folded = {_pbr.part_identity(b).get("part") for b in link} - {None}
-        if collision in ("coacd", "hull"):
-            _expand_collision(link)
-        elif collision in _PRIMITIVE_MODES:
-            _expand_collision_primitive(link)
-        for ctx, fmt in ctx_fmt:
-            link_parts = []
-            combine = combine_link_meshes and (ctx == "visual" or collision == "copy")
-            for block in link.findall(ctx):
-                material_color = (
-                    _material_hex(block, named_materials if combine or fmt == "obj" else None)
-                    if ctx == "visual" else None
-                )
-                if (ctx == "collision" and collision != "copy"
-                        and not is_configured_collision(block)):
-                    continue               # handled by the collision expanders
-                for mesh in block.iter("mesh"):
-                    base, src, _ext = _resolve_mesh(pkg_dir, mesh.get("filename"),
-                                                    own_pkgs=own_pkgs)
-                    if base is None:
-                        continue           # not a convertible ref -- leave as-is
-                    if src is None:
-                        errors.append(f"no source mesh for '{base}'")
-                        continue
-                    keys = _pbr.part_keys(block, own_key, folded)
-                    override = _first_entry(colors, keys)
-                    # without an override, a <visual> takes the colour the
-                    # build wrote from graph.json (a part whose mesh has none)
-                    color = override or material_color
-                    transform = bake.get(id(mesh))
-                    if transform is not None:
-                        # the origin is baked into the vertices: so is the
-                        # <mesh scale>, which goes from the URDF
-                        transform = mesh_element_matrix(mesh, transform)
-                    if fmt == "glb" and glb_up == "y":
-                        transform = GLB_Z_TO_Y_UP if transform is None                             else GLB_Z_TO_Y_UP @ transform
-                    tkey = None if transform is None else tuple(
-                        round(float(x), 7) for x in transform.flatten())
-                    # every glb (collision too, so a uniform-glb package keeps
-                    # one file per part: a collision loader ignores materials)
-                    pbr = None
-                    if fmt == "glb":
-                        prov = _pbr.part_identity(block) or link_prov
-                        pbr = _pbr.resolve(
-                            appearance=prov.get("appearance"),
-                            material=prov.get("material"),
-                            override=_first_entry(materials, keys))
-                    if (combine and block.find("geometry/mesh") is mesh
-                            and len(block.findall("geometry/*")) == 1
-                            and (ctx != "collision"
-                                 or (link.get("name"), block.get("name")) not in sensor_collisions)):
-                        placed = bake.get(id(mesh))
-                        if placed is None:
-                            placed = urdf_origin_matrix(block.find("origin"))
-                        placed = mesh_element_matrix(mesh, placed)
-                        if fmt == "glb" and glb_up == "y":
-                            placed = GLB_Z_TO_Y_UP @ placed
-                        link_parts.append((block, (src, placed, color, pbr)))
-                        continue
-                    pkey = None if pbr is None else (
-                        pbr["metallic"], pbr["roughness"], pbr["preset"])
-                    key = (os.path.abspath(src), fmt, color, tkey, pkey)
-                    if share_part_meshes:
-                        key = (os.path.normcase(os.path.realpath(src)), *key[1:],
-                               id(mesh) if _is_scaled(mesh) else None)
-                    job = jobs.get(key)
-                    if job is None:
-                        name = _allocate_name(base, fmt)
-                        job = jobs[key] = {"base": base, "src": src, "fmt": fmt,
-                                           "color": color, "transform": transform,
-                                           "pbr": pbr, "name": name}
-                        job_order.append(key)
-                    mesh.set("filename", _mesh_url(job["name"]))
-                    if bake.get(id(mesh)) is not None:
-                        mesh.attrib.pop("scale", None)  # baked in above
-                    # STL carries no colour, so a <visual> STL would render grey
-                    # in RViz.  Emit a URDF <material> instead: the per-link colour
-                    # override if set, else a default colour.  dae/glb keep their
-                    # colour in the mesh and get no <material>.
-                    if ctx == "visual" and fmt == "obj" and _hex_to_rgba(color) is not None:
-                        _drop_baked_material(block, named_materials)
-                    existing = block.find("material/color")
-                    override_rgba = _hex_to_rgba(override)
-                    if ctx == "visual" and existing is not None \
-                            and override_rgba is not None:
-                        # the graph's colour is already a <material>; a
-                        # `colors:` override still wins over it, in every
-                        # format (the MuJoCo converter prefers a <material>
-                        # to the colour baked into a dae/glb)
-                        existing.set("rgba", _rgba_attr(override_rgba))
-                    if ctx == "visual" and fmt == "stl" \
-                            and block.find("material") is None:
-                        rgba = _hex_to_rgba(color)
-                        if rgba is None:
-                            rgba = _DEFAULT_VISUAL_RGBA
-                        mat = ET.SubElement(block, "material")
-                        # name off the UNIQUE mesh output name, not the raw
-                        # basename: two links whose visual meshes come from
-                        # different sources sharing a basename (part.stl vs
-                        # part_2.stl) would otherwise both emit
-                        # <material name="part_material">, and urdfdom/RViz
-                        # treat material names as a global map -- the second
-                        # link would inherit the first's colour.
-                        mat.set("name", f"{job['name'].rsplit('.', 1)[0]}_material")
-                        ET.SubElement(mat, "color").set("rgba", _rgba_attr(rgba))
-
-            if link_parts:
-                base = re.sub(r"[^\w.-]", "_", link.get("name"))
-                if ctx == "collision" and _name_key(f"{base}.{fmt}") in used_names:
-                    base += "_collision"
-                name = _allocate_name(base, fmt)
-                parts = [part for _, part in link_parts]
-                key = (link.get("name"), ctx)
-                job = {"base": base, "fmt": fmt, "name": name}
-                src, transform, color, pbr = parts[0]
-                if len(parts) == 1 and np.array_equal(transform, np.eye(4)):
-                    job.update(src=src, transform=None, color=color, pbr=pbr)
-                else:
-                    job["parts"] = parts
-                jobs[key] = job
-                job_order.append(key)
-                block = ET.Element(ctx)
-                geometry = ET.SubElement(block, "geometry")
-                ET.SubElement(geometry, "mesh", filename=_mesh_url(name))
-                set_urdf_origin(block, np.eye(4))
-                if ctx == "visual" and fmt == "stl":
-                    rgbas = [_hex_to_rgba(part[2]) for part in parts]
-                    rgbas = [_DEFAULT_VISUAL_RGBA if c is None else c
-                             for c in rgbas]
-                    rgba = rgbas[0]
-                    if any(not np.array_equal(c, rgba) for c in rgbas[1:]):
-                        # one <material> per <visual>: an STL carries no colour
-                        print(f"      WARN: link {link.get('name')!r}: its parts "
-                              f"have different colours, but a combined STL "
-                              f"visual takes the first part's; use dae, obj "
-                              f"or glb to keep them")
-                    stem = name.rsplit(".", 1)[0]
-                    mat = ET.SubElement(block, "material", name=f"{stem}_material")
-                    ET.SubElement(mat, "color", rgba=_rgba_attr(rgba))
-                elif ctx == "collision" and link_parts[0][0].get("name"):
-                    block.set("name", link_parts[0][0].get("name"))
-                link.insert(list(link).index(link_parts[0][0]), block)
-                for part_block, _ in link_parts:
-                    link.remove(part_block)
-
-    # a definition copied to the root for name-only references is dead weight
-    # once every such reference was an OBJ visual whose colour went to the MTL
-    referenced = {mat.get("name") for mat in root.iter("material")
-                  if not len(mat)}
-    for definition in material_copies:
-        if definition.get("name") not in referenced:
-            root.remove(definition)
-
-    if errors:
-        raise RuntimeError("ROS description export failed: " + "; ".join(errors))
-
-    # ---- phase 2: produce the mesh bytes (serial; the cache makes it cheap) ---
-    # each unique job converts once; the disk cache makes a re-export near-instant
-    # and the in-memory load-once means visual + collision share a single load
-    _n_jobs = len(job_order)
-    for _i, key in enumerate(job_order):
-        _ckcancel()
-        job = jobs[key]
-        _report("meshes", _i, _n_jobs, job["base"])
-        fmt = job["fmt"]
-        stem = job["name"].rsplit(".", 1)[0]
-        try:
-            if "parts" in job:
-                data = _convert_link_mesh(cache, job["parts"], fmt, stem, _ckcancel)
-            elif _verbatim(job):
-                src = job["src"]
-                # ship the mesh verbatim + any sidecar textures a .dae references
-                with open(src, "rb") as f:
-                    data = f.read()
-                if fmt == "dae":
-                    dae_dir = os.path.dirname(src)
-                    for rel in _dae_sidecar_images(src):
-                        img = os.path.normpath(os.path.join(dae_dir, rel))
-                        arc = f"{pkg}/{mesh_rel}/{rel}"
-                        if os.path.exists(img) and arc not in used_names:
-                            with open(img, "rb") as fh:
-                                files.append((arc, fh.read()))
-                            used_names.add(arc)
-            else:
-                data = cache.convert(job["src"], fmt, job["color"], job["transform"],
-                                     pbr=job.get("pbr"), stem=stem)
-        except ExportCancelled:
-            raise
-        except Exception as e:
-            errors.append(f"{job['base']}: {fmt} convert failed ({e!r})")
-            continue
-        if fmt == "obj":
-            data, mtl = data
-            files.append((f"{pkg}/{mesh_rel}/{job['name']}", data))
-            files.append((f"{pkg}/{mesh_rel}/{stem}.mtl", mtl))
-            continue
-        files.append((f"{pkg}/{mesh_rel}/{job['name']}", data))
-    _report("meshes", _n_jobs, _n_jobs)
-
-    if errors:
-        raise RuntimeError("ROS description export failed: " + "; ".join(errors))
-
-    new_urdf = '<?xml version="1.0"?>\n' + ET.tostring(root, encoding="unicode")
-    if not new_urdf.endswith("\n"):
-        new_urdf += "\n"
+    new_urdf = _urdf_text(root)
     files.append((f"{pkg}/urdf/{urdf_stem}.urdf", new_urdf.encode("utf-8")))
-
     if ros_version == 2:
-        # RViz draws the robot relative to its fixed frame, so that is the
-        # URDF's root: the link no joint has as its child.  The first link
-        # written is the root only when the base part's name sorts first.
-        fixed_frame = urdf_root_link(root) or "base_link"
-        # a detected kinematic loop ships the IK relay node + closure config + a
-        # launch wired GUI -> relay -> robot_state_publisher (linear <mimic>
-        # alone can't track a loop); a plain robot keeps the simpler GUI -> RSP
-        coupled = bool(loop_closures and loop_closures.get("closures"))
-        pkg_xml = PACKAGE_XML_ROS2_COUPLED if coupled else PACKAGE_XML_ROS2
-        cmake = CMAKELISTS_ROS2_COUPLED if coupled else CMAKELISTS_ROS2
-        launch = DISPLAY_LAUNCH_ROS2_COUPLED if coupled else DISPLAY_LAUNCH_ROS2
-        from skrobot.urdf.ros_config import GZ_SIM_EXEC_DEPENDS
-        files.append((f"{pkg}/package.xml",
-                      _with_exec_depends(pkg_xml.format(name=pkg, email=email),
-                                         GZ_SIM_EXEC_DEPENDS)
-                      .encode("utf-8")))
-        files.append((f"{pkg}/CMakeLists.txt",
-                      cmake.format(name=pkg).encode("utf-8")))
-        files.append((f"{pkg}/launch/display.launch.py",
-                      launch.format(name=pkg, robot=urdf_stem).encode("utf-8")))
-        files.append((f"{pkg}/rviz/{urdf_stem}.rviz",
-                      RVIZ_CONFIG_ROS2.format(fixed_frame=fixed_frame,
-                                              tf_scale=tf_scale, **rviz_view)
-                      .encode("utf-8")))
-        # Multi-DOF travel is unbounded and this package cannot spawn it in
-        # Gazebo. Still emit the description and the non-Gazebo launch files.
-        supports_gz = not any(is_multi_dof(j.get("type"))
-                              for j in root.findall("joint"))
-        spawn_z = (_gz_spawn_z(files, f"{pkg}/urdf/{urdf_stem}.urdf", pkg)
-                   if supports_gz else 0.0)
-        files.extend(_ros2_control_files(new_urdf, root, pkg, urdf_stem,
-                                         spawn_z=spawn_z, gz_sensors=gz_sensors,
-                                         gz_placements=gz_placements))
-        if coupled:
-            files.append((f"{pkg}/config/loop_closures.yaml",
-                          _loop_closures_yaml(loop_closures).encode("utf-8")))
-            files.append((f"{pkg}/scripts/loop_closure_relay.py",
-                          LOOP_COUPLING_RELAY_PY.encode("utf-8")))
+        _add_ros2_files(files, root, new_urdf, pkg, urdf_stem, email, tf_scale,
+                        rviz_view, loop_closures, gz_sensors, gz_placements)
     else:
         files.append((f"{pkg}/package.xml",
                       PACKAGE_XML.format(name=pkg, email=email).encode("utf-8")))
