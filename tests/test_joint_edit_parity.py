@@ -113,6 +113,18 @@ CASES = {
     "axis of planar": [_types("planar"), ("set_axis", {"joints": [JA]})],
 }
 
+#: name -> a mimic set and flips of its joints; each must leave the
+#: follower's real turn as it was, on both kinds of package.
+FLIPS = {f"axis of the {what} of a mimic": [
+        ("set_mimic", {"changes": [{"child": B, "master": JA,
+                                    "multiplier": 0.5, "offset": 0.1}]}),
+        *[("set_axis", {"joints": js}) for js in flips]]
+       for what, flips in (("master", [[JA]]), ("follower", [[JB]]),
+                           ("master twice", [[JA], [JA]]),
+                           ("master then follower", [[JA], [JB]]),
+                           ("follower then master", [[JB], [JA]]),
+                           ("follower and master", [[JB, JA]]))}
+
 #: case -> where the two kinds of package differ today: ``replies`` (each
 #: side's ``[status, applied, missed]`` per step) and, per joint (by its
 #: child), ``field: [CAD, plain URDF]``.  A strict list: a case that differs
@@ -122,15 +134,7 @@ CASES = {
 #:   a plain URDF (the page reads both).
 #: - a fixed joint keeps its ``<axis>`` in the CAD build; the overlay's
 #:   writer drops it (a writer difference, not one of the edit).
-#: - flipping a mimic master and its follower together negates the offset
-#:   on a CAD package and keeps it on a plain URDF.
-DIFFERS = {'axis of a follower and its master': {'{B}': {'mimic': [{'joint': '{JA}',
-                                                          'multiplier': 2.0,
-                                                          'offset': -0.1},
-                                                         {'joint': '{JA}',
-                                                          'multiplier': 2.0,
-                                                          'offset': 0.1}]}},
- 'axis of fixed': {'replies': {'cad': [[200, ['{JA}'], []],
+DIFFERS = {'axis of fixed': {'replies': {'cad': [[200, ['{JA}'], []],
                                        [200, [], ['{JA}']]],
                                'urdf': [[200, ['{A}'], []],
                                         [200, [], ['{JA}']]]},
@@ -307,9 +311,9 @@ def _run(base, built, tmp_path, mode, steps):
     return {"replies": replies, "joints": joints}
 
 
-@pytest.mark.parametrize("case", sorted(CASES))
+@pytest.mark.parametrize("case", sorted(CASES) + sorted(FLIPS))
 def test_both_kinds_of_package_mean_the_same(base, built, tmp_path, case):
-    got = {mode: _run(base, built, tmp_path, mode, CASES[case])
+    got = {mode: _run(base, built, tmp_path, mode, {**CASES, **FLIPS}[case])
            for mode in ("cad", "urdf")}
     assert _difference(got["cad"], got["urdf"]) == DIFFERS.get(case, {}), \
         case
@@ -328,3 +332,26 @@ def _difference(cad, urdf):
         if row:
             out[c] = row
     return json.loads(json.dumps(out))
+
+
+def _follower_turn(joints, axes, master_turn=0.4):
+    """The turn of B about its axis ``axes[B]`` when A turns by
+    ``master_turn`` about ``axes[A]``, from the served ``<axis>`` and
+    ``<mimic>``."""
+    sign = {c: sum(a * b for a, b in zip(joints[c]["axis"]["xyz"], axes[c]))
+            for c in (A, B)}
+    m = joints[B]["mimic"]
+    return round(sign[B] * (m["multiplier"] * sign[A] * master_turn
+                            + m["offset"]), 9)
+
+
+@pytest.mark.parametrize("case", sorted(FLIPS))
+@pytest.mark.parametrize("mode", ["cad", "urdf"])
+def test_flip_keeps_the_mimic_coupling(base, built, tmp_path, case, mode):
+    first, *flips = FLIPS[case]
+    was = _run(base, built, tmp_path / "before", mode, [first])["joints"]
+    axes = {c: was[c]["axis"]["xyz"] for c in (A, B)}
+    assert _follower_turn(was, axes) == 0.3
+    got = _run(base, built, tmp_path / "after", mode, [first, *flips])
+    assert all(r[0] == 200 for r in got["replies"]), got["replies"]
+    assert _follower_turn(got["joints"], axes) == 0.3
