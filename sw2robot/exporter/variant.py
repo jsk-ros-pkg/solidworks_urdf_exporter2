@@ -1557,9 +1557,23 @@ def plan_variant(model, graph, spec, config=None, normal_model=None):
                    f"settings for {link!r}, which is no link of this "
                    "variant", link=link)
 
+    # ``{group: joints entering it}`` in ``order``, made from ``group_of``
+    # when first asked; every later write of ``group_of`` goes through
+    # regroup(), which drops it (``dropped`` and ``order`` stay as they are)
+    entering = {}
+
     def crossing_into(g):
-        return [j for j in order if j.name not in dropped
-                and group_of[j.child] == g and group_of[j.parent] != g]
+        if not entering:
+            entering[None] = []
+            for j in order:
+                c = group_of[j.child]
+                if j.name not in dropped and group_of[j.parent] != c:
+                    entering.setdefault(c, []).append(j)
+        return list(entering.get(g, ()))
+
+    def regroup(link, g):
+        group_of[link] = g
+        entering.clear()
 
     def drivers_above(j):
         """Movable joints above ``j`` inside its parent group, nearest first."""
@@ -1671,7 +1685,7 @@ def plan_variant(model, graph, spec, config=None, normal_model=None):
         group = group_of[driver.child]
         for x in _subtree(driver.child, children):
             if group_of[x] == group:
-                group_of[x] = g
+                regroup(x, g)
                 groups[group]["members"].remove(x)
                 groups[g]["members"].append(x)
         plan.promoted[g] = driver.name
@@ -1706,7 +1720,7 @@ def plan_variant(model, graph, spec, config=None, normal_model=None):
         elif ls is not None and ls.parent and ls.parent != parent:
             continue
         for x in mounted:
-            group_of[x] = parent
+            regroup(x, parent)
             groups[g]["members"].remove(x)
             groups[parent]["members"].append(x)
         groups[g]["candidates"] = list(dict.fromkeys(

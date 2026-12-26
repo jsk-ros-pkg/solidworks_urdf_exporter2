@@ -37,6 +37,7 @@ built model's joints (:meth:`JointIndex.from_joints`) for the build.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from types import MappingProxyType
 
 MATCH_KINDS = ("key", "pair", "display", "child", "ambiguous", "none")
 
@@ -170,28 +171,59 @@ class JointMatch:
     how: str
 
 
-@dataclass
+@dataclass(frozen=True)
 class JointIndex:
     """The joints of a config or model, and the names that may refer to them.
 
+    The index is read-only: ``ends`` and ``display`` are copied into
+    read-only mappings when it is made, and the lookups :meth:`match` uses
+    are built from them then, so no later write can leave them stale.
+
     Attributes
     ----------
-    ends : dict
+    ends : Mapping
         ``{id: (parent, child)}``, in row / joint order.
-    display : dict
-        ``{display name: [ids]}`` from ``joint_names:``.
+    display : Mapping
+        ``{display name: (ids)}`` from ``joint_names:``.
     """
 
     ends: dict = field(default_factory=dict)
     display: dict = field(default_factory=dict)
 
+    def __post_init__(self):
+        ends = MappingProxyType({str(k): (str(e[0]), str(e[1]))
+                                 for k, e in dict(self.ends).items()})
+        display = MappingProxyType({str(d): tuple(str(k) for k in keys)
+                                    for d, keys in dict(self.display).items()})
+        # what match() asks, each list in ``ends`` order (as a walk of
+        # ``ends`` would find it): the pair spellings, the children, and
+        # the ids a display name has among ``ends``
+        pairs, kids = {}, {}
+        for key, (parent, child) in ends.items():
+            spellings = [pair_key(child, parent)]
+            fwd = pair_key(parent, child)
+            if fwd != key and fwd not in spellings:
+                spellings.append(fwd)
+            for ref in spellings:
+                pairs.setdefault(ref, []).append(key)
+            kids.setdefault(child, []).append(key)
+        owners = {d: tuple(k for k in keys if k in ends)
+                  for d, keys in display.items()}
+        object.__setattr__(self, "ends", ends)
+        object.__setattr__(self, "display", display)
+        object.__setattr__(self, "_by_pair",
+                           {r: tuple(v) for r, v in pairs.items()})
+        object.__setattr__(self, "_by_child",
+                           {c: tuple(v) for c, v in kids.items()})
+        object.__setattr__(self, "_owners", owners)
+
     @classmethod
     def _with_names(cls, ends, joint_names):
-        index = cls(ends=ends)
+        display = {}
         for key, disp in (joint_names or {}).items():
             if disp:
-                index.display.setdefault(str(disp), []).append(str(key))
-        return index
+                display.setdefault(str(disp), []).append(str(key))
+        return cls(ends=ends, display=display)
 
     @classmethod
     def from_rows(cls, rows, joint_names=None):
@@ -260,12 +292,7 @@ class JointIndex:
 
     def _pairs(self, ref):
         """Ids whose ends, either way round, spell ``ref``."""
-        out = []
-        for key, (parent, child) in self.ends.items():
-            if ref == pair_key(child, parent) or (
-                    ref == pair_key(parent, child) and ref != key):
-                out.append(key)
-        return out
+        return list(self._by_pair.get(ref, ()))
 
     def match(self, ref, by_child=False):
         """:meth:`resolve`, saying also which rule found the joint.
@@ -296,11 +323,11 @@ class JointIndex:
                                     f"{len(pairs)} joints "
                                     f"({', '.join(sorted(pairs))}) -- "
                                     "applied to none", "ambiguous")
-        owners = [k for k in self.display.get(ref, []) if k in self.ends]
+        owners = self._owners.get(ref, ())
         if len(owners) == 1:
             return JointMatch(owners[0], None, "display")
         if by_child:
-            kids = [k for k, (_p, c) in self.ends.items() if c == ref]
+            kids = self._by_child.get(ref, ())
             if len(kids) == 1:
                 return JointMatch(kids[0], f"'{ref}' is the child of joint "
                                            f"'{kids[0]}'; use "

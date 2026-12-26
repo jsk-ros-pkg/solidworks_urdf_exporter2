@@ -156,18 +156,35 @@ def is_actuator_part(name, extra=None, keep=None):
                 or (len(path) > 1 and _SERVO_ASSEMBLY.fullmatch(path[-2])))
 
 
-def _on_line(point, direction, line):
-    """True if the axis ``(point, direction)`` lies on ``line`` (point, dir)."""
-    lp, ld = (np.asarray(v, float) for v in line)
+def _unit_axis(point, direction):
+    """``(point, unit direction)`` as arrays, or None for a zero direction.
+
+    The per-axis half of :func:`_on_line`: made once per axis, it is
+    compared by :func:`_axes_on_line` with the same operations in the same
+    order as before, so the answer does not change by rounding.
+    """
     d = np.asarray(direction, float)
-    nd, nl = float(np.linalg.norm(d)), float(np.linalg.norm(ld))
-    if nd < 1e-9 or nl < 1e-9:
+    nd = float(np.linalg.norm(d))
+    if nd < 1e-9:
+        return None
+    return np.asarray(point, float), d / nd
+
+
+def _axes_on_line(axis, line):
+    """:func:`_on_line` of two :func:`_unit_axis` results."""
+    if axis is None or line is None:
         return False
-    d, ld = d / nd, ld / nl
+    p, d = axis
+    lp, ld = line
     if abs(float(d @ ld)) < _ACTUATED_PARALLEL:
         return False
-    v = np.asarray(point, float) - lp
+    v = p - lp
     return float(np.linalg.norm(v - ld * float(v @ ld))) <= _ACTUATED_AXIS_TOL
+
+
+def _on_line(point, direction, line):
+    """True if the axis ``(point, direction)`` lies on ``line`` (point, dir)."""
+    return _axes_on_line(_unit_axis(point, direction), _unit_axis(*line))
 
 
 # Pulleys, gears and sprockets carry a motor's turn to another shaft
@@ -238,10 +255,16 @@ def _transmission_lines(comps, adjacency, actuators, lines):
     # asked; asking it about every line again made this cubic in the parts
     checked = {}
 
+    # each axis made a unit vector once: ``units[i]`` is ``lines[i]``'s,
+    # extended as ``lines`` grows; ``axis_units[n]`` are part n's axes
+    units = []
+    axis_units = {n: [_unit_axis(p, d) for p, d in axes[n]] for n in axes}
+
     def on_shaft(n):
         start, checked[n] = checked.get(n, 0), len(lines)
-        return any(_on_line(p, d, ln[:2])
-                   for ln in lines[start:] for p, d in axes[n])
+        units.extend(_unit_axis(*ln[:2]) for ln in lines[len(units):])
+        return any(_axes_on_line(a, u)
+                   for u in units[start:] for a in axis_units[n])
 
     driven = {n for n in parts
               if axes[n] and (n in touches or on_shaft(n)
@@ -323,6 +346,7 @@ def _actuated_decisions(joints, comps, adjacency, extra=None, keep=None,
             if end in motor_links:
                 lines.append((j.sw_axis_point, j.sw_axis_dir, end))
     lines += _transmission_lines(comps, adjacency, actuators, lines)
+    line_units = [_unit_axis(*ln[:2]) for ln in lines]
 
     children = {}
     for j in joints:
@@ -352,8 +376,9 @@ def _actuated_decisions(joints, comps, adjacency, extra=None, keep=None,
         if j.sw_axis_dir is None:
             decisions[j.name] = ("unknown", "no recorded axis")
             continue
-        drivers = {ln[2] for ln in lines
-                   if _on_line(j.sw_axis_point, j.sw_axis_dir, ln[:2])}
+        axis = _unit_axis(j.sw_axis_point, j.sw_axis_dir)
+        drivers = {ln[2] for ln, u in zip(lines, line_units)
+                   if _axes_on_line(axis, u)}
         child = by_link.get(j.child)
         if child is not None and _BELT_NAME.search(child.name.split("/")[-1]):
             decisions[j.name] = ("hardware", "a belt")
