@@ -1410,6 +1410,25 @@ def _mirror_axis_fallback(comps, edge_info, inherit_type=False,
     type_by_child = {ch: edge_info[(ch, pa)].get("type")
                      for (ch, pa) in edge_info
                      if sources.get((ch, pa)) is not None}
+    # The twins of each part, grouped once (in axis_by_child's order, which
+    # the sort below breaks no ties of), and each twin's inverse pose made
+    # once: axis_by_child is fixed before the loop, so neither changes as
+    # children get their axes.  None marks a singular pose.
+    twins_of_part = {}
+    for ch in axis_by_child:
+        if by_name.get(ch):
+            twins_of_part.setdefault(by_name[ch].part_path, []).append(ch)
+    inv_of = {}
+
+    def _inv_world(ch):
+        if ch not in inv_of:
+            try:
+                inv_of[ch] = np.linalg.inv(
+                    np.asarray(by_name[ch].world, float))
+            except np.linalg.LinAlgError:
+                inv_of[ch] = None
+        return inv_of[ch]
+
     for (child, parent), info in edge_info.items():
         if info.get("axis") is not None or info.get("declared"):
             continue
@@ -1438,28 +1457,31 @@ def _mirror_axis_fallback(comps, edge_info, inherit_type=False,
         # their order must not depend on which other instances are
         # expanded; dict order did, and keeping one sub-assembly whole
         # turned joints in another one around.
-        sibs = sorted((ch for ch in axis_by_child
-                       if ch != child and by_name.get(ch)
-                       and by_name[ch].part_path == cR.part_path),
+        sibs = sorted((ch for ch in twins_of_part.get(cR.part_path, ())
+                       if ch != child),
                       key=lambda ch: (-_shared_instances(child, ch), ch))
         cands = []
         WR = np.asarray(cR.world, float)
+        agree = True
         for s in sibs:
-            try:
-                T = WR @ np.linalg.inv(np.asarray(by_name[s].world, float))
-            except np.linalg.LinAlgError:
+            inv = _inv_world(s)
+            if inv is None:
                 continue
+            T = WR @ inv
             axS = axis_by_child[s]
             pt = (T @ np.append(np.asarray(axS[0], float), 1.0))[:3]
             d = T[:3, :3] @ np.asarray(axS[1], float)
             nrm = float(np.linalg.norm(d))
             if nrm > 1e-9:
                 cands.append((pt, d / nrm))
-        if not cands:
-            continue
-        p0, d0 = cands[0]
-        if not all(abs(float(d0 @ d)) > 0.99 for _, d in cands):
+                # one twin off the first one's axis leaves the child
+                # untouched whatever the others say: stop there
+                if not abs(float(cands[0][1] @ cands[-1][1])) > 0.99:
+                    agree = False
+                    break
+        if not cands or not agree:
             continue                      # siblings disagree -> truly ambiguous
+        p0, d0 = cands[0]
         # a turn is about a LINE: twins turning about different lines of the
         # part (the same bracket hinged at either end) do not say which one
         # this copy turns about.  A slide's position does not matter.
