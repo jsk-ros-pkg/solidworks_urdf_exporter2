@@ -486,6 +486,8 @@ def _post_route(path):
 # The largest request body read; a bigger one is refused (413) rather than
 # held in memory.  The page's largest posts are a few megabytes.
 MAX_BODY = 256 * 1024 * 1024
+# Seconds the rest of a refused body is read and thrown away.
+REFUSED_BODY_WAIT = 2.0
 
 
 class _Handler(JointRoutes, LinkRoutes, RobotRoutes, CollisionRoutes, ExportRoutes,
@@ -561,12 +563,21 @@ class _Handler(JointRoutes, LinkRoutes, RobotRoutes, CollisionRoutes, ExportRout
         self.end_headers()
         self.wfile.write(data)
         self.wfile.flush()
-        # tell the client the answer is complete before the socket closes
-        # with its unread rest (which, on Windows, resets the connection)
+        # Closing a socket with unread data resets the connection, and the
+        # client can lose the answer.  So say that the answer is complete,
+        # then throw away what still arrives until the client closes too,
+        # for a short time at most.
+        until = time.monotonic() + REFUSED_BODY_WAIT
         try:
             self.connection.shutdown(socket.SHUT_WR)
+            left = REFUSED_BODY_WAIT
+            while left > 0:
+                self.connection.settimeout(left)
+                if not self.connection.recv(65536):
+                    break
+                left = until - time.monotonic()
         except OSError:
-            pass  # the client has gone; nothing is left to tell it
+            pass  # the client has gone, or sends for longer than we wait
         return False
 
     def body_bytes(self):

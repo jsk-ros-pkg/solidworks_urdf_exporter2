@@ -74,13 +74,20 @@ def test_a_get_with_a_body_leaves_the_connection_clean(port):
         conn.close()
 
 
+def _read_all(sock):
+    """What the server sends until it closes its side."""
+    data = b""
+    chunk = sock.recv(65536)
+    while chunk:
+        data += chunk
+        chunk = sock.recv(65536)
+    return data
+
+
 def _raw(port, head):
     with socket.create_connection(("127.0.0.1", port), timeout=20) as s:
         s.sendall(head)
-        data = b""
-        while chunk := s.recv(65536):
-            data += chunk
-    return data
+        return _read_all(s)
 
 
 @pytest.mark.parametrize("length", ["-1", "abc", str(10 ** 12)])
@@ -98,6 +105,21 @@ def test_a_chunked_body_is_refused_and_closed(port):
                       b"Transfer-Encoding: chunked\r\n\r\n2\r\n{}\r\n0\r\n\r\n")
     assert int(data.split()[1]) == 411
     assert b"Connection: close" in data
+
+
+@pytest.mark.parametrize("head", ["Content-Length: 999999999999",
+                                  "Transfer-Encoding: chunked"])
+def test_a_refusal_reaches_a_client_that_is_still_sending(port, head):
+    """The server must not close on the unread rest: that resets the
+    connection and the answer is lost."""
+    with socket.create_connection(("127.0.0.1", port), timeout=20) as s:
+        s.sendall(f"POST /api/undo HTTP/1.1\r\nHost: x\r\n{head}\r\n\r\n"
+                  .encode())
+        for _ in range(48):
+            s.sendall(b"x" * 65536)
+        data = _read_all(s)
+    assert int(data.split()[1]) in (411, 413)
+    assert "error" in json.loads(data.split(b"\r\n\r\n", 1)[1])
 
 
 def test_only_the_one_place_reads_the_connection():
