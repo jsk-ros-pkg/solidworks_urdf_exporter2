@@ -138,8 +138,64 @@ def _axis_rotation(axis, angle):
             + (1.0 - np.cos(angle)) * (skew @ skew))
 
 
-def _world_frames(worldbody, home):
-    """``{body name: (R, p)}`` in world coordinates at the ``home`` pose.
+# qpos width of each MJCF joint type; a hinge or slide is one angle/offset
+_QPOS_WIDTH = {"free": 7, "ball": 4, "hinge": 1, "slide": 1}
+
+
+def _home_key(root):
+    """The ``home`` ``<key>`` the converter wrote, or None."""
+    keyframe = root.find("keyframe")
+    if keyframe is None:
+        return None
+    return next((k for k in keyframe.findall("key")
+                 if k.get("name") == "home"), None)
+
+
+def _home_angles(root):
+    """``{joint name: qpos}`` of every hinge and slide joint at ``home``.
+
+    The ``home`` keyframe is the converter's decision of the start pose (a
+    joint it does not name starts at the value of its range nearest to 0, a
+    mimic joint where its equality puts it), so the pose is read from it
+    rather than decided a second time here.  qpos is laid out in the order the
+    joints appear in the body tree: a free joint takes 7 entries, a ball 4, a
+    hinge or slide 1; a planar or floating URDF joint is several MJCF joints
+    and so several entries.  Without a ``home`` key every joint is at its
+    ``ref``, the pose the body tree is written in.
+    """
+    worldbody = root.find("worldbody")
+    joints = [] if worldbody is None else [
+        el for el in worldbody.iter() if el.tag in ("joint", "freejoint")]
+    key = _home_key(root)
+    if key is None or not key.get("qpos"):
+        return {j.get("name"): float(j.get("ref", 0.0)) for j in joints
+                if j.tag == "joint" and j.get("type", "hinge")
+                in ("hinge", "slide")}
+    qpos = [float(v) for v in key.get("qpos").split()]
+    angles = {}
+    at = 0
+    for joint in joints:
+        kind = "free" if joint.tag == "freejoint" else joint.get("type",
+                                                                 "hinge")
+        width = _QPOS_WIDTH[kind]
+        if kind in ("hinge", "slide"):
+            angles[joint.get("name")] = qpos[at]
+        at += width
+    if at != len(qpos):
+        raise ValueError(f"the home keyframe holds {len(qpos)} qpos values, "
+                         f"the joints of the model take {at}")
+    return angles
+
+
+def _world_frames(worldbody, angles):
+    """``{body name: (R, p)}`` in world coordinates at the pose ``angles``.
+
+    ``angles`` is :func:`_home_angles`: the qpos of every hinge and slide
+    joint.  Every joint of a body is applied in turn, as MuJoCo does -- a
+    planar or floating joint is several of them, and at a non-zero pose taking
+    only the first would leave the body where the others did not move it.  A
+    hinge turns the body about its anchor (the joint's ``pos``), by its qpos
+    less its ``ref``.
 
     The floating base sits at the origin: this is used to work out how high that
     base has to start for the feet to rest on the ground, so it must be measured
@@ -151,14 +207,20 @@ def _world_frames(worldbody, home):
         for body in parent_el.findall("body"):
             rot = parent_R @ _quat_matrix(_floats(body.get("quat"), (1, 0, 0, 0)))
             pos = parent_p + parent_R @ _floats(body.get("pos"), (0, 0, 0))
-            joint = body.find("joint")
-            if joint is not None:
-                angle = float(home.get(joint.get("name"), 0.0))
+            for joint in body.findall("joint"):
+                kind = joint.get("type", "hinge")
+                if kind not in ("hinge", "slide"):
+                    continue
+                angle = (angles[joint.get("name")]
+                         - float(joint.get("ref", 0.0)))
                 axis = _floats(joint.get("axis"), (0, 0, 1))
-                if joint.get("type", "hinge") == "slide":
+                if kind == "slide":
                     pos = pos + rot @ (axis * angle)
                 else:
-                    rot = rot @ _axis_rotation(axis, angle)
+                    anchor = _floats(joint.get("pos"), (0, 0, 0))
+                    turned = rot @ _axis_rotation(axis, angle)
+                    pos = pos + rot @ anchor - turned @ anchor
+                    rot = turned
             frames[body.get("name")] = (rot, pos)
             walk(body, rot, pos)
 
@@ -433,16 +495,14 @@ def _measured(root):
             if joint.get("damping"):
                 damping[joint.get("name")] = float(joint.get("damping"))
     base_height = 0.0
-    keyframe = root.find("keyframe")
-    if keyframe is not None and next(root.iter("freejoint"), None) is not None:
-        key = next((k for k in keyframe.findall("key")
-                    if k.get("name") == "home"), None)
+    if next(root.iter("freejoint"), None) is not None:
+        key = _home_key(root)
         if key is not None and key.get("qpos"):
             base_height = float(key.get("qpos").split()[2])
     return damping, base_height
 
 
-def add_rl_extras(mjcf_path, *, home=None, foot_contacts=True,
+def add_rl_extras(mjcf_path, *, foot_contacts=True,
                   imu_sensors=True, foot_links=None):
     """Add to a converted MJCF the parts that are specific to THIS robot.
 
@@ -458,7 +518,6 @@ def add_rl_extras(mjcf_path, *, home=None, foot_contacts=True,
     Returns a report dict describing the model, so callers (and the tests) can
     see the derived numbers instead of having to re-measure them.
     """
-    home = dict(home or {})
     tree = ET.parse(mjcf_path)
     root = tree.getroot()
     worldbody = root.find("worldbody")
@@ -468,11 +527,13 @@ def add_rl_extras(mjcf_path, *, home=None, foot_contacts=True,
     asset_dir = os.path.join(os.path.dirname(os.path.abspath(mjcf_path)),
                              _meshdir(root))
     mesh_files = _mesh_file_map(root)
-    frames = _world_frames(worldbody, home)
+    angles = _home_angles(root)
+    frames = _world_frames(worldbody, angles)
 
     damping, base_height = _measured(root)
     report = {"damping": damping, "feet": {}, "imu": False,
-              "base_height": base_height}
+              "base_height": base_height,
+              "off_zero": _off_zero(root, angles)}
 
     if foot_contacts:
         tags = dict(foot_links) if isinstance(foot_links, dict) else {}
@@ -739,7 +800,10 @@ def write_mjcf_package(pkg_dir, robot_name, dest_dir, *, pkg_name=None,
     imu_sensors : bool or None
         Add the IMU site and named sensors.  Defaults to ``floating_base``.
     home : dict or None
-        ``{joint name: angle}`` for the ``home`` keyframe; missing joints are 0.
+        ``{joint name: angle}`` for the ``home`` keyframe, passed to the
+        converter; it puts a joint not named here at the value of its range
+        nearest to 0, and a mimic joint where its equality puts it.  The foot
+        contacts are placed for the pose the keyframe then holds.
         The base height in that keyframe is computed so nothing starts below the
         floor.
     warn : callable or None
@@ -896,7 +960,7 @@ def _produce_mjcf_package(pkg_dir, robot_name, out_root, *, pkg,
     #    where the IMU goes.
     _report("extras", "adding foot contacts and sensors")
     report = add_rl_extras(
-        mjcf_path, home=home, foot_contacts=foot_contacts,
+        mjcf_path, foot_contacts=foot_contacts,
         foot_links=foot_links, imu_sensors=imu_sensors)
     # nothing leaves as a MuJoCo package that MuJoCo refuses to load
     from .output_gate import require_loadable_mjcf
@@ -914,6 +978,21 @@ def _produce_mjcf_package(pkg_dir, robot_name, out_root, *, pkg,
         f.write(_README.format(pkg=pkg, robot=robot_name, stem=stem,
                                notes=_readme_notes(report)))
     return report
+
+
+def _off_zero(root, angles):
+    """``{joint name: home qpos}`` of the joints whose range leaves out 0."""
+    out = {}
+    for joint in root.iter("joint"):
+        name = joint.get("name")
+        if name not in angles or joint.get("limited") == "false":
+            continue
+        if not joint.get("range"):
+            continue
+        low, high = _floats(joint.get("range"), (0, 0))
+        if not low <= 0.0 <= high:
+            out[name] = angles[name]
+    return out
 
 
 def _readme_notes(report):
@@ -943,4 +1022,14 @@ def _readme_notes(report):
     lines.append("* `home` keyframe with the base at {:.4g} m, the height at "
                  "which nothing is below the floor".format(
                      report.get("base_height", 0.0)))
+    off_zero = report.get("off_zero") or {}
+    if off_zero:
+        lines.append(
+            "* joints whose range leaves out 0, so they start at another "
+            "angle than 0: " + ", ".join(
+                f"`{name}` at {value:.4g}"
+                for name, value in sorted(off_zero.items()))
+            + ".  Start the model from the `home` keyframe: a plain "
+            "`MjData` starts at the zero pose of the CAD, outside those "
+            "ranges")
     return "\n".join(lines)

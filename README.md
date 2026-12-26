@@ -466,7 +466,9 @@ one body per screw), then derives from the CAD itself:
 * **an IMU site and the sensors a locomotion task looks up by name**
   (`imu_ang_vel`, `imu_lin_vel`, `imu_lin_acc`, `root_angmom`);
 * **a `home` keyframe** whose base height is computed so nothing starts below
-  the floor.
+  the floor. A joint whose range leaves out 0 starts there at the end of its
+  range nearest to 0, and a mimic joint where its offset puts it; the foot
+  spheres are placed for that pose, and the package README names such joints.
 
 The base floats by default. `--mujoco-fixed-base` welds it to the world for an
 arm bolted to a table — which also drops the foot spheres and the IMU, both
