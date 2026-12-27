@@ -57,6 +57,8 @@ from .link_edits import (
 from .mirror import (
     _keep_mirror_planes,
     _MirrorPlaneMoved,
+    drop_limb_copy_settings,
+    mirror_limbs_for_page,
 )
 from .package import (
     _cad_mode,
@@ -302,8 +304,11 @@ class LinkRoutes:
                                 # the `mirror_limbs:` entries, so a link
                                 # panel can show "this limb is mirrored"
                                 # and offer to undo it
-                                "mirror_limbs": _read_mirror_limbs(
-                                    cls.pkg_dir, cls.urdf_rel),
+                                "mirror_limbs": mirror_limbs_for_page(
+                                    _read_mirror_limbs(
+                                        cls.pkg_dir, cls.urdf_rel),
+                                    Robot.served(cls.pkg_dir,
+                                                 cls.urdf_rel)),
                                 # what the last build inferred or
                                 # corrected on its own
                                 "build_report": read_report(
@@ -712,8 +717,10 @@ def _set_mirror_limb(ctx, body):
                 raise refuse("give a prefix, or a rename_from / rename_to "
                              "pair that differs -- the generated links "
                              "need names of their own")
-            if src not in comp:
-                raise refuse(f"'{src}' does not appear in '{comp}', so the "
+            from sw2robot.exporter.limb_mirror import mirrored_link_name
+            if mirrored_link_name({"rename": {src: dst}}, comp,
+                                  link) == comp:
+                raise refuse(f"'{src}' does not appear in '{link}', so the "
                              f"rename would leave the generated links "
                              f"unnamed")
         from sw2robot.exporter.jointsdoc import Flow
@@ -737,6 +744,10 @@ def _set_mirror_limb(ctx, body):
                    if isinstance(sp, dict)
                    and sp.get("root") in (link, comp))
         doc.remove_list_item("mirror_limbs", pos)
+        # the copy's own settings go with it (one save, so one undo brings
+        # both back)
+        drop_limb_copy_settings(
+            doc, Robot.served(ctx.pkg_dir, ctx.urdf_rel), raw[pos]["root"])
     buf = io.StringIO()
     refused = []
 

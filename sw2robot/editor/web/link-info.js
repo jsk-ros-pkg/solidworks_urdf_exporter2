@@ -208,12 +208,13 @@ export function fillLinkInfo(name) {
   // editing the copy is meaningless, the real side is where changes belong.
   if (!urdfMode) {
     const specs = packageState.mirrorLimbs ?? [];
-    const spec = specs.find(s => s.root === name);
+    // `link`: the shown name the server resolved the spec's root to
+    const spec = specs.find(s => s.link === name);
     // Show the plane for whichever of the three states this link is in, and
     // nothing for a link the feature does not apply to.  A two-letter plane
     // name says nothing about where it cuts THIS robot, which is the whole
     // reason to draw it.
-    const generated = specThatGenerated(specs, name, meta?.mirrored_from);
+    const generated = specThatGenerated(specs, name);
     showMirrorPlane(spec?.plane ?? generated?.plane
       ?? (j && !meta?.mirrored_from ? DEFAULT_MIRROR_PLANE : null));
     if (meta?.mirrored_from) {

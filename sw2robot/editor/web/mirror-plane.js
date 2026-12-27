@@ -137,11 +137,9 @@ export function applyRename(name, rules, prefix) {
   return name;
 }
 
-/** The ``mirror_limbs:`` spec that produced ``link`` from ``source``, or null.
- *  Matching on the rename (rather than walking the tree) is exact and needs
- *  nothing but what the panel already has. */
-export function specThatGenerated(specs, link, source) {
-  if (!source) { return null; }
-  return (specs ?? []).find(
-    s => applyRename(source, s.rename, s.prefix) === link) ?? null;
+/** The ``mirror_limbs:`` spec that generated ``link``, or null.  The server
+ *  lists the links each spec generates (``links``, by the names shown), so
+ *  the page does not work it out again. */
+export function specThatGenerated(specs, link) {
+  return (specs ?? []).find(s => (s.links ?? []).includes(link)) ?? null;
 }

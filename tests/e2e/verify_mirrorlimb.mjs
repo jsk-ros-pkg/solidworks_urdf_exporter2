@@ -185,6 +185,53 @@ await page.evaluate(() => document.getElementById('li_unmirror')?.click());
 const removed = await reloadDone(false, PREFIX);
 check('undo takes the generated links back out', removed);
 
+// the same on a limb whose links are shown by names of their own (renamed in
+// the editor): the side swap applies to the names on screen, the panel finds
+// the spec by the name it shows, and `remove` takes the copy back out
+const subtree = await page.evaluate((t) => {
+  const out = [];
+  const walk = (o) => {
+    if (o?.isURDFLink) { out.push(o.name); }
+    for (const c of o?.children ?? []) { walk(c); }
+  };
+  walk(window.viewer.robot.links[t]);
+  return out;
+}, target);
+const rename = (oldName, newName) => page.evaluate(async (o, n) => {
+  const r = await fetch('/api/rename', { method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ kind: 'link', old: o, new: n }) });
+  return r.ok;
+}, oldName, newName);
+const reloadPage = async () => {
+  await page.reload({ waitUntil: 'networkidle2', timeout: 60000 });
+  await page.waitForFunction(
+    () => [...document.querySelectorAll('#log div')]
+      .some(d => d.textContent.includes('カメラを調整しました')),
+    { timeout: 60000, polling: 500 });
+  await page.evaluate(async () => { window.__st = await import('/state.js'); });
+};
+let renamedOk = true;
+for (const n of subtree) { renamedOk = (await rename(n, `left_${n}`)) && renamedOk; }
+check('the limb links are renamed', renamedOk, subtree.join(','));
+await reloadPage();
+const shownRoot = `left_${target}`;
+const r0 = await panel(shownRoot);
+check('a renamed limb is offered the left -> right swap', r0.from && r0.to && r0.go,
+      JSON.stringify(r0));
+await page.evaluate(() => document.getElementById('li_mirgo')?.click());
+const madeRenamed = await reloadDone(true, 'right_');
+check('generate on the renamed link makes right_* copies', madeRenamed,
+      (await links()).filter(l => l.startsWith('right_')).join(','));
+await page.screenshot({ path: process.env.E2E_SHOT ?? '/tmp/mirror_renamed.png' });
+const r1 = await panel(shownRoot);
+check('the renamed link now offers remove', r1.undo && !r1.go, JSON.stringify(r1));
+await page.evaluate(() => document.getElementById('li_unmirror')?.click());
+check('remove takes the copies of the renamed limb out',
+      await reloadDone(false, 'right_'));
+// put the names back
+for (const n of subtree) { await rename(`left_${n}`, ''); }
+
 await browser.close();
 console.log(fails ? `${fails} FAILED` : 'all passed');
 process.exit(fails ? 1 : 0);
