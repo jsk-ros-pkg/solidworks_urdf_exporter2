@@ -371,22 +371,34 @@ def _rename(name, rules, prefix=None):
     return name
 
 
-def mirrored_link_name(spec, name):
+def mirrored_link_name(spec, name, shown=None):
     """The name ``mirror_limbs:`` entry ``spec`` gives the copy of link
     ``name``.
+
+    A ``rename`` is applied to the link's key ``name`` when one of its
+    patterns appears there (a config written for the part names keeps its
+    names), else to ``shown``, the name the link is shown by (its
+    ``link_names:`` entry): a link renamed ``front_left_thigh`` mirrors to
+    ``front_right_thigh`` with ``{left: right}``.  A ``prefix`` is put
+    before the key.  ``name`` comes back when nothing applies.
 
     Parameters
     ----------
     spec : dict
         One ``mirror_limbs:`` entry.
     name : str
+    shown : str, optional
 
     Returns
     -------
     str
     """
-    return _rename(name, spec.get("rename") or {},
-                   str(spec.get("prefix") or ""))
+    rules = spec.get("rename") or {}
+    prefix = str(spec.get("prefix") or "")
+    if prefix or any(src and src in name for src in rules) or not shown:
+        return _rename(name, rules, prefix)
+    new = _rename(shown, rules)
+    return name if new == shown else new
 
 
 def mirror_source_names(spec, name):
@@ -783,9 +795,14 @@ def mirror_limbs(model, specs, meshes_dir=None, link_overrides=None,
                             "skip": f"attach_to: {attach_to!r} is inside the "
                                     f"limb being mirrored"})
             continue
-        names = {ln: mirrored_link_name(spec, ln) for ln in links}
+        # the names the links are shown by: a rename applies to them when
+        # it does not to the key
+        shown = {k: n for n, k in index.outputs().items()}
+        names = {ln: mirrored_link_name(spec, ln, shown.get(ln))
+                 for ln in links}
+        taken = set(by_link) | set(shown.values())
         clashes = [ln for ln, new in names.items()
-                   if new == ln or new in by_link]
+                   if new == ln or new in taken]
         if clashes:
             reports.append({
                 "root": limb_root,

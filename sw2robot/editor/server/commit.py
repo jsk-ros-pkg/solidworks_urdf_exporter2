@@ -886,25 +886,33 @@ def want_ports(item, check, reason=None):
     return Want(item, owns, check, reason)
 
 
+def limb_copies(r, ref):
+    """What the ``mirror_limbs:`` entry whose ``root`` is ``ref`` generates
+    in robot ``r``: each generated link with everything the build hangs
+    below it (its ports and frames), and the joints, as :class:`Robot`
+    keys.  The one answer to "what belongs to this limb's copy", read by
+    :func:`want_mirror` and by :func:`~.mirror.limb_copy_settings`."""
+    src = r.link_of(ref)
+    if src is None:
+        return set()
+    limb = r.below(src)
+    out = set()
+    for c, s in r.mirror_of.items():
+        if ("link", s) in limb:
+            out |= r.below(c)
+            if c in r.by_child:
+                out.add(("joint", r.by_child[c].get("name")))
+    return out
+
+
 def want_mirror(item, ref, on):
     """``mirror_limbs:`` of the limb from ``ref``: the rebuilt robot has a
-    generated copy of it (``on``) or none.  The item owns the copies and
-    their joints."""
-    def copies(r):
-        src = r.link_of(ref)
-        return {c for c, s in r.mirror_of.items()
-                if src is not None and ("link", s) in r.below(src)}
-
+    generated copy of it (``on``) or none.  The item owns the copies, what
+    hangs below them and their joints (:func:`limb_copies`)."""
     def owns(before, after):
-        out = set()
-        for r in (before, after):
-            for c in copies(r):
-                out.add(("link", c))
-                if c in r.by_child:
-                    out.add(("joint", r.by_child[c].get("name")))
-        return out
+        return limb_copies(before, ref) | limb_copies(after, ref)
     return Want(item, owns,
-                lambda before, after: bool(copies(after)) == on,
+                lambda before, after: bool(limb_copies(after, ref)) == on,
                 "the rebuilt robot "
                 + ("has no mirrored copy of the limb" if on
                    else "still has the mirrored copy of the limb"))
