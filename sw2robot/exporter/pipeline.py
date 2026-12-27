@@ -163,7 +163,8 @@ def render_output(out, urdf_path, settings, own_pkgs=()):
     out.settings = kwargs
     urdf, mass_only = render_urdf(out.model, urdf_path,
                                   emitted_names=out.emitted, **kwargs)
-    require_valid(urdf_path, urdf, file_exists_resolver(urdf_path, own_pkgs))
+    require_valid(urdf_path, urdf, file_exists_resolver(urdf_path, own_pkgs),
+                  model_rules=True)
     out.urdf, out.mass_only = urdf, set(mass_only)
 
 

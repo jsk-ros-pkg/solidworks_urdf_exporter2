@@ -7,7 +7,15 @@ listing every problem.  The rules are scikit-robot's
 ``validate_urdf_structure(parser_rules=True)`` (link and joint references,
 one root, no cycle, what urdfdom rejects, a ``<mimic>`` of a missing joint)
 plus the mesh references, resolved the way the consumer of each output
-resolves them:
+resolves them,
+and, for a URDF the build makes (:func:`require_valid` with
+``model_rules=True``), the rules the model itself keeps
+(:func:`model_problems`): a ``<mimic>`` only between joints of one
+coordinate (:func:`~.joint_types.can_mimic`) and no ring of mimics
+(:func:`~.modelparts.loops.mimic_rings`).  A plain URDF the user brings is
+the user's own file and is held to urdfdom's rules only.
+
+Mesh references are resolved the way the consumer of each output resolves them:
 
 * the working URDF (``<pkg>/urdf/<robot>.urdf``) and the Isaac Sim package:
   relative to the URDF file;
@@ -72,12 +80,74 @@ def structure_problems(urdf_text: str) -> list[str]:
     return list(result.errors)
 
 
-def _mesh_refs(urdf_text: str) -> list[tuple[str, str]]:
-    """``(link name, filename)`` of every ``<mesh>`` in the URDF."""
+def _parse(urdf_text: str) -> ET.Element | None:
+    """The root of ``urdf_text``, None when it is not well-formed XML
+    (:func:`structure_problems` reports that)."""
     try:
-        root = ET.fromstring(urdf_text)
+        return ET.fromstring(urdf_text)
     except ET.ParseError:
-        return []                      # structure_problems reports it
+        return None
+
+
+def model_problems(urdf_text: str | ET.Element) -> list[str]:
+    """Rules every URDF the build makes keeps beyond urdfdom's.
+
+    A ``<mimic>`` is only on a joint of one coordinate, and names a master
+    of one coordinate (:func:`~.joint_types.can_mimic`); mimics form no
+    ring (:func:`~.modelparts.loops.mimic_rings`).  A mimic of a missing
+    joint or of the joint itself is :func:`structure_problems`'s.
+
+    Parameters
+    ----------
+    urdf_text : str or Element
+        The URDF document, or its parsed root.
+
+    Returns
+    -------
+    list of str
+        One line per problem; empty when the rules hold.
+    """
+    from .joint_types import can_mimic
+    from .modelparts.loops import mimic_rings
+    root = (urdf_text if isinstance(urdf_text, ET.Element)
+            else _parse(urdf_text))
+    if root is None:
+        return []
+    type_of = {j.get("name"): j.get("type") for j in root.findall("joint")}
+    problems = []
+    master_of = {}
+    for joint in root.findall("joint"):
+        mimic = joint.find("mimic")
+        if mimic is None or mimic.get("joint") is None:
+            continue
+        name, master = joint.get("name"), mimic.get("joint")
+        if master not in type_of or master == name:
+            continue                   # structure_problems reports it
+        master_of[name] = master
+        if not can_mimic(type_of[name]):
+            problems.append(
+                f"Joint '{name}' is {type_of[name]} but has a <mimic> of "
+                f"'{master}': only a joint of one coordinate can follow "
+                "another; drop the mimic or make the joint move")
+        if not can_mimic(type_of[master]):
+            problems.append(
+                f"Joint '{name}' mimics '{master}', which is "
+                f"{type_of[master]}: a master must be a joint of one "
+                "coordinate; drop the mimic or make the master move")
+    for ring in mimic_rings(master_of):
+        if len(ring) > 1:              # one joint: structure_problems
+            problems.append(
+                "Joints " + " -> ".join(f"'{j}'" for j in ring + ring[:1])
+                + " follow each other in a ring of mimics; drop one mimic")
+    return problems
+
+
+def _mesh_refs(urdf_text: str | ET.Element) -> list[tuple[str, str]]:
+    """``(link name, filename)`` of every ``<mesh>`` in the URDF."""
+    root = (urdf_text if isinstance(urdf_text, ET.Element)
+            else _parse(urdf_text))
+    if root is None:
+        return []
     refs = []
     for link in root.findall("link"):
         for mesh in link.iter("mesh"):
@@ -85,14 +155,14 @@ def _mesh_refs(urdf_text: str) -> list[tuple[str, str]]:
     return refs
 
 
-def mesh_problems(urdf_text: str,
+def mesh_problems(urdf_text: str | ET.Element,
                   exists: Callable[[str], bool | None]) -> list[str]:
     """Mesh references of ``urdf_text`` that do not resolve.
 
     Parameters
     ----------
-    urdf_text : str
-        The URDF document.
+    urdf_text : str or Element
+        The URDF document, or its parsed root.
     exists : callable
         ``exists(filename)`` is True when the reference resolves, False when
         it should and does not, and None when it is external (not checked).
@@ -192,7 +262,8 @@ def archive_resolver(urdf_arc: str, members: Iterable[str]
 
 
 def require_valid(what: str, urdf_text: str,
-                  exists: Callable[[str], bool | None]) -> None:
+                  exists: Callable[[str], bool | None],
+                  model_rules: bool = False) -> None:
     """Raise :class:`OutputInvalid` unless ``urdf_text`` passes the gate.
 
     Parameters
@@ -203,8 +274,16 @@ def require_valid(what: str, urdf_text: str,
         The URDF document.
     exists : callable
         See :func:`mesh_problems`.
+    model_rules : bool
+        Also hold it to :func:`model_problems`: a URDF the build made, not
+        one the user brought.
     """
-    problems = structure_problems(urdf_text) + mesh_problems(urdf_text, exists)
+    root = _parse(urdf_text)
+    problems = structure_problems(urdf_text)
+    if root is not None:
+        problems += mesh_problems(root, exists)
+        if model_rules:
+            problems += model_problems(root)
     if problems:
         raise OutputInvalid(what, problems)
 
