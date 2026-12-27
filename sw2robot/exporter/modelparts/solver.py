@@ -1030,8 +1030,98 @@ def _global_solve_systems(body, adjacency, edge):
     return systems, skipped
 
 
+class AssemblyMotions:
+    """What the whole assembly lets two of its parts do, every mate counted.
+
+    The global solve judges the edges as they stand; a later step that
+    turns edges it left fixed into a moving joint (see
+    ``tree._merge_group_edges``) asks here whether the assembly lets that
+    joint move.  Each system the solve ran keeps its rows, the rows of the
+    mates the solve leaves out (resting contacts, clocking mates: SolidWorks
+    counts them) and their finite forms; the motions with all of them are
+    worked out once per system, when first asked.
+    """
+
+    def __init__(self, why_none=""):
+        self._systems = []            # [idx, A, held_out, cons, welded, N]
+        self._skipped = set()
+        self._why_none = why_none or "the global solve did not run"
+
+    def add_system(self, idx, A, held_out, cons, welded):
+        """Keep one solved system (see :func:`_solve_globally`)."""
+        self._systems.append([idx, A, held_out, cons, welded, None])
+
+    def add_skipped(self, names):
+        """Mark parts of a system the global solve did not solve."""
+        self._skipped.update(names)
+
+    def joint_moves(self, a, b, jtype, axis):
+        """Whether the assembly lets part ``b`` move against ``a`` by a joint.
+
+        Parameters
+        ----------
+        a, b : str
+            The two parts.
+        jtype : str
+            ``revolute``, ``continuous`` or ``prismatic``.
+        axis : tuple
+            ``(point, direction)`` of the joint.
+
+        Returns
+        -------
+        tuple
+            ``(moves, why)``: True when the assembly's first-order motions,
+            with the left-out mates counted, hold the joint's motion between
+            the two parts, or when the pair has no first-order motion and a
+            finite step of the assembly moves it
+            (:func:`_lock_moves_beyond_first_order`); False when they do
+            not; None when it cannot be told (the solve was skipped for
+            these parts, or did not run, or the probe cannot tell).  ``why``
+            says why for False and None.
+        """
+        system = next((s for s in self._systems
+                       if a in s[0] and b in s[0]), None)
+        if system is None:
+            if a in self._skipped and b in self._skipped:
+                return None, ("the global solve was skipped for these parts "
+                              "(too many bodies in one loop)")
+            return None, self._why_none
+        idx, A, held_out, cons, welded, n_all = system
+        ia, ib = idx[a], idx[b]
+        if ia == ib:
+            return False, "the assembly holds the two parts as one body"
+        if n_all is None:
+            rows = [A] + [r for r, _ in held_out]
+            _, s, vt = _svd_rows(np.vstack(rows))
+            tol = max(s[0] * 1e-8, 1e-12) if len(s) else 1e-12
+            n_all = system[5] = vt[int((s > tol).sum()):].T
+        p = np.asarray(axis[0], float)
+        d = np.asarray(axis[1], float)
+        d = d / np.linalg.norm(d)
+        xi = np.concatenate([np.zeros(3), d]) if jtype == "prismatic" \
+            else np.concatenate([d, -np.cross(d, p)])
+        rel = n_all[6 * ib:6 * ib + 6, :] - n_all[6 * ia:6 * ia + 6, :]
+        if _twist_in_span(_relative_motion_span(rel), xi):
+            return True, ""
+        if np.linalg.norm(rel) >= 1e-6:
+            return False, ("the mates of the whole assembly, the ones the "
+                           "global solve leaves out included, leave the two "
+                           "parts other motions, not this one")
+        pair = {"pair": (ia, ib)}
+        moves, why = _lock_moves_beyond_first_order(
+            len(set(idx.values())), list(cons) + [c for _, c in held_out],
+            pair, set(welded) - {ia, ib})["pair"]
+        if moves:
+            return True, ""
+        if moves is None:
+            return None, (f"the finite-step check cannot tell whether the "
+                          f"assembly lets it move ({why})")
+        return False, ("the mates of the whole assembly, the ones the global "
+                       "solve leaves out included, lock the two parts")
+
+
 def _solve_globally(idx, keys, forms, out_forms, welded, adjacency, edge,
-                    rigid, count):
+                    rigid, count, motions=None):
     """Judge the edges of one system by the motions it has as a whole.
 
     Parameters
@@ -1054,6 +1144,8 @@ def _solve_globally(idx, keys, forms, out_forms, welded, adjacency, edge,
         The edges that cannot move; added to.
     count : dict
         How many edges each rule changed; added to.
+    motions : AssemblyMotions, optional
+        Keeps this system for later questions.
     """
     n_body = len(set(idx.values()))
     fasteners = welded
@@ -1078,6 +1170,9 @@ def _solve_globally(idx, keys, forms, out_forms, welded, adjacency, edge,
     tol = max(s[0] * 1e-8, 1e-12) if len(s) else 1e-12
     rank = int((s > tol).sum())
     N = vt[rank:].T                          # (6n) x k, includes 6 rigid modes
+    if motions is not None:
+        motions.add_system(idx, A, held_out, cons,
+                           {idx[n] for n in welded if n in idx})
     candidates = {}
     for key in keys:
         a, b = edge_ends(key)
@@ -1157,10 +1252,14 @@ def _demote_globally_locked(comps, adjacency, edge):
     assembly constraint system -- 6-DOF twist per component, every mate of
     every edge contributing rows on the RELATIVE twist of its pair -- and
     keep a movable edge only if the system's nullspace contains a motion in
-    which that pair actually moves relative to each other."""
+    which that pair actually moves relative to each other.
+
+    Returns ``(rigid, motions)``: the edges the solve holds rigid, and the
+    :class:`AssemblyMotions` of the systems it solved, which later steps ask
+    whether the assembly lets a pair move."""
     names = sorted({n for key in edge for n in key})
     if not names:
-        return
+        return set(), AssemblyMotions("no part has a mate")
     idx = {n: i for i, n in enumerate(names)}
     path_of = {c.name: c.part_path for c in comps}
     # parts the build welds as fasteners on every pair they are mated in:
@@ -1230,7 +1329,9 @@ def _demote_globally_locked(comps, adjacency, edge):
                 (out_forms if left_out else forms).setdefault(
                     key, []).append((r6, (*ends, form)))
     if not forms:
-        return
+        return set(), AssemblyMotions("no mate of the assembly has rows "
+                                      "the global solve can read")
+    motions = AssemblyMotions()
     # (part -> number, edges to judge) of each system solved by itself
     systems = [(idx, list(edge))]
     rigid = set()
@@ -1249,6 +1350,7 @@ def _demote_globally_locked(comps, adjacency, edge):
                 demoted += 1
         systems, skipped = _global_solve_systems(body, adjacency, edge)
         for parts, n_body, keys in skipped:
+            motions.add_skipped(n for k in keys for n in k)
             # nothing is proven here: what the pair's own mates say stands
             rigid.update(k for k in keys if not is_single_dof(edge[k][0])
                          and not _edge_is_weak(
@@ -1261,7 +1363,7 @@ def _demote_globally_locked(comps, adjacency, edge):
              "stilled": 0, "promoted": 0}
     for part, keys in systems:
         _solve_globally(part, keys, forms, out_forms, welded, adjacency, edge,
-                        rigid, count)
+                        rigid, count, motions)
     if count["spun"]:
         print(f"      global solve: {count['spun']} part(s) only spin about "
               f"their own axis between parts the assembly holds together "
@@ -1312,7 +1414,7 @@ def _demote_globally_locked(comps, adjacency, edge):
         if welded:
             print(f"      global solve: {welded} twin-rail tie(s) welded "
                   f"rigid (one carriage, one slide DOF)")
-    return rigid
+    return rigid, motions
 
 
 def _demote_coaxial_duplicates(edge, adjacency):
