@@ -16,6 +16,7 @@ from ..geometry import matrix_to_xyz_rpy
 from ..joint_types import has_range, is_rotary, is_single_dof, takes_axis
 from ..jointcfg import CALIBRATION_RANGE, SAFETY_RANGE, turned_range
 from ..jointref import JointIdentity
+from ..mass_model import in_frame
 from ..mate_relation import (
     _BEARING_RADIAL_TOL,
     _ET_PLANE,
@@ -1427,6 +1428,13 @@ def _finalize_tree(comps, adjacency, base, parent_of, edge_info, root_rpy=None,
     anchor_frames = anchor_frames or {}
     anchor = {base.name: _root_anchor(base, anchor_frames, up_axis, root_rpy,
                                       root_xyz, root_z_offset)}
+    if getattr(base, "inertial_override", None):
+        # an authored inertial is stated in the base's frame before the root
+        # keys turn and shift it; it follows them as the visual and joints do
+        info = in_frame(base.inertial_override, np.linalg.inv(_root_turn(
+            up_axis, root_rpy, root_xyz, root_z_offset)))
+        base.inertial_override = {k: info[k]
+                                  for k in ("mass", "com", "inertia")}
     for child, parent in parent_of.items():
         info = edge_info.get((child, parent), {"type": "fixed", "axis": None})
         if child in anchor_frames:
