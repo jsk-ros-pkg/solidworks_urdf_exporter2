@@ -43,6 +43,22 @@ _LOCK_PROBE_STILL = 1e-7
 # and the Gauss-Newton iterations allowed to reach it.
 _LOCK_PROBE_RESIDUAL = 1e-10
 _LOCK_PROBE_ITERS = 30
+# A pose below _LOCK_PROBE_RESIDUAL has arrived when the next Gauss-Newton
+# update is below _LOCK_PROBE_ARRIVED; short of that the iteration goes on
+# for at most _LOCK_PROBE_SETTLE_ITERS updates while each lowers the
+# residual to less than _LOCK_PROBE_SHRINK of what it was.  What the next update still moves a
+# pair, times _LOCK_PROBE_REST, is how far the pair may yet be from the pose
+# (Gauss-Newton closing in at half the distance per update leaves one update
+# to go).  Where an update no longer lowers the residual the pose is as close as the
+# arithmetic gets: about sqrt(eps) for a root the mates hold at second order.
+_LOCK_PROBE_ARRIVED = 1e-9
+_LOCK_PROBE_SETTLE_ITERS = 30
+_LOCK_PROBE_SHRINK = 0.5
+_LOCK_PROBE_REST = 1.0
+# A last update that lowered the residual to less than this part of it
+# closed in quadratically, as Gauss-Newton does on an ordinary root only:
+# that pose has arrived and needs no further update.
+_LOCK_PROBE_QUADRATIC = 1e-3
 # Times a careful Gauss-Newton update is halved when it does not lower the
 # residual.
 # Near a pose where the mates' Jacobian loses rank, the full update can throw
@@ -64,6 +80,10 @@ _LOCK_PROBE_MAX_MODES = 48
 # each taking all _LOCK_PROBE_ITERS iterations, would pass it is not run; one
 # that passes it anyway stops and cannot tell the pairs it has not seen move.
 _LOCK_PROBE_MAX_COST = 1e11
+# The runs on parts of a group too large to probe whole
+# (_lock_probe_answer) share this bound, in the same units: they look for
+# a pair the group's own mates lock, and most pairs asked are not.
+_LOCK_PROBE_SMALLER_COST = 5e8
 # Random combinations of the motions stepped along besides each motion alone,
 # so a pair moved only by a cross term of two motions is still seen.
 _LOCK_PROBE_MIXES = 4
@@ -372,7 +392,60 @@ def _lock_probe_steps(n, cons, pairs, own_pts):
     groups = {root[ia] for ia, _ in pairs.values()} | \
         {root[ib] for _, ib in pairs.values()}
     keep = [i for i in range(n) if root[i] in groups]
-    return _lock_probe_measure(_lock_probe_run(cons, keep), pairs, own_pts)
+    return _lock_probe_answer(_lock_probe_run(cons, keep), cons, pairs,
+                              own_pts)
+
+
+def _lock_probe_answer(probe, cons, pairs, own_pts):
+    """Measure ``pairs`` on ``probe`` (:func:`_lock_probe_measure`); a pair
+    the whole group was too large to tell is asked again on a part of it.
+
+    A mate can only take motion away: a pair a subset of the mates locks,
+    all of them lock.  So where the group is over a bound of the probe
+    (:data:`_LOCK_PROBE_MAX_MODES`, :data:`_LOCK_PROBE_MAX_COST`), its idle
+    parts elsewhere do not keep a pair from being found locked: the pair's
+    own mates are probed, then those of the bodies next to it, growing
+    while the probe can afford it.  "Locked" there is the answer; "moves"
+    there is none, the rest of the group may still lock the pair.  All
+    the smaller runs of a group share :data:`_LOCK_PROBE_SMALLER_COST`.
+    """
+    out = _lock_probe_measure(probe, pairs, own_pts)
+    too_large = probe["why"] is not None or probe["over_budget"]
+    if not too_large:
+        return out
+    # kept with the group's run: later questions on it reuse them
+    runs = probe.setdefault("smaller", {})
+    for key, (a, b) in pairs.items():
+        if out[key][0] is not None:
+            continue
+        near = {a, b}
+        while True:
+            sub_cons = [c for c in cons if c[0] in near and c[1] in near]
+            # no mates among them (the pair is tied only through others)
+            # locks nothing: grow
+            if sub_cons:
+                # one run answers every pair among its bodies
+                small = runs.get(frozenset(near))
+                if small is None:
+                    # the smaller runs of one group share one cost bound
+                    if sum(r["spent"] for r in runs.values()) \
+                            > _LOCK_PROBE_SMALLER_COST:
+                        break
+                    small = runs[frozenset(near)] = _lock_probe_run(
+                        sub_cons, sorted(near))
+                if small["why"] is not None or small["over_budget"]:
+                    break               # no longer affordable
+                moves, _why = _lock_probe_measure(
+                    small, {key: (a, b)}, {key: own_pts[key]})[key]
+                if moves is False:
+                    out[key] = (False, "")
+                    break
+            grown = near | {c[1] for c in cons if c[0] in near} \
+                | {c[0] for c in cons if c[1] in near}
+            if grown == near:
+                break
+            near = grown
+    return out
 
 
 def _lock_probe_groups(n, cons):
@@ -419,7 +492,7 @@ def _lock_probe_run(cons, keep):
     size = size if size > 1e-9 else 1.0
     probe = {"sub": sub, "centre": centre, "size": size, "poses": [],
              "why": None, "over_budget": None, "failed": [], "unsolved": 0,
-             "n_steps": 0}
+             "n_steps": 0, "spent": 0.0}
     local = []
     for ia, ib, form in cons:
         if ia not in sub:
@@ -437,6 +510,7 @@ def _lock_probe_run(cons, keep):
                         f"the probe's cost bound allows to solve")
         return probe
     local = _ProbeForms(local)
+    probe["solve"] = (local, size, factor_cost)
     eye = np.tile(np.eye(3), (m, 1, 1))
     zero = np.zeros((m, 3))
     _, jac0 = _lock_probe_residual(local, eye, zero, size)
@@ -490,56 +564,180 @@ def _lock_probe_run(cons, keep):
                       float(np.linalg.norm(d[6 * i + 3:6 * i + 6])) / size)
                   for i in range(m))
         # a step the mates cannot be put back from (Gauss-Newton stalls
-        # short of them where the loop is near a singular pose) is taken
-        # again, smaller; what the pair moves then is scaled up as the
-        # square of the step, the order of a motion the first-order
-        # solve does not see
+        # short of them, or diverges until the least-squares solve breaks
+        # off, where the loop is near a singular pose) is taken again,
+        # smaller; what the pair moves then is scaled up as the square of
+        # the step, the order of a motion the first-order solve does not see.
+        # A try that broke off ends that try only: whether it does hangs on
+        # the last bits of the document, the answer must not.
         for scale, careful in _LOCK_PROBE_TRIES:
             step = scale * sign * _LOCK_PROBE_STEP * d / mag
-            rots, trans = eye.copy(), zero.copy()
-            _lock_probe_apply(rots, trans, step)
-            solved = False
-            g, jac = _lock_probe_residual(local, rots, trans, size)
-            for _ in range(_LOCK_PROBE_ITERS):
-                if float(np.max(np.abs(g))) < _LOCK_PROBE_RESIDUAL:
-                    solved = True
-                    break
-                if spent + factor_cost > _LOCK_PROBE_MAX_COST:
-                    over_budget = True
-                    break
-                spent += factor_cost
-                try:
-                    dx = np.linalg.lstsq(jac, -g, rcond=None)[0]
-                except np.linalg.LinAlgError as e:
-                    failed.append(str(e))
-                    break
-                if not careful:
-                    _lock_probe_apply(rots, trans, dx)
-                    g, jac = _lock_probe_residual(local, rots, trans, size)
-                    continue
-                # take the update, or the largest half of it that lowers
-                # the residual; none does only where Gauss-Newton stalls
-                before = float(g @ g)
-                for _half in range(_LOCK_PROBE_HALVINGS + 1):
-                    r2, t2 = rots.copy(), trans.copy()
-                    _lock_probe_apply(r2, t2, dx)
-                    g2, jac2 = _lock_probe_residual(local, r2, t2, size)
-                    if float(g2 @ g2) < before:
-                        break
-                    dx = 0.5 * dx
-                else:
-                    break
-                rots, trans, g, jac = r2, t2, g2, jac2
-            if solved or over_budget or failed:
+            pose, broke, over_budget, spent = _lock_probe_solve(
+                local, eye, zero, size, step, careful, spent, factor_cost)
+            if pose is not None or over_budget:
                 break
         if over_budget:
             probe["over_budget"] = over_budget_why
             break
-        if not solved:
-            probe["unsolved"] += 1
+        if pose is None:
+            if broke is not None:
+                failed.append(broke)
+            else:
+                probe["unsolved"] += 1
             continue
-        probe["poses"].append((np.asarray(rots), np.asarray(trans), scale))
+        probe["poses"].append([*pose, scale])
+    probe["spent"] = spent
     return probe
+
+
+def _lock_probe_newton(local, rots, trans, size, g, jac, careful):
+    """One Gauss-Newton update of the mates at ``rots, trans``.
+
+    Returns ``(rots, trans, g, jac, dx)`` after the update, ``dx`` the
+    update taken; ``None`` when ``careful`` and no part of the update lowers
+    the residual.  Raises :class:`numpy.linalg.LinAlgError` when the
+    least-squares solve breaks off.
+    """
+    dx = np.linalg.lstsq(jac, -g, rcond=None)[0]
+    if not careful:
+        rots, trans = rots.copy(), trans.copy()
+        _lock_probe_apply(rots, trans, dx)
+        g, jac = _lock_probe_residual(local, rots, trans, size)
+        return rots, trans, g, jac, dx
+    # take the update, or the largest half of it that lowers the residual;
+    # none does only where Gauss-Newton stalls
+    before = float(g @ g)
+    for _half in range(_LOCK_PROBE_HALVINGS + 1):
+        r2, t2 = rots.copy(), trans.copy()
+        _lock_probe_apply(r2, t2, dx)
+        g2, jac2 = _lock_probe_residual(local, r2, t2, size)
+        if float(g2 @ g2) < before:
+            return r2, t2, g2, jac2, dx
+        dx = 0.5 * dx
+    return None
+
+
+def _lock_probe_closer(g, g2):
+    """Whether an update from residual ``g`` to ``g2`` still closes in on
+    the mates.  One that does not lower the residual below
+    :data:`_LOCK_PROBE_SHRINK` of it moves only within what the arithmetic
+    (or mates a little at odds with each other) leaves open: the pose has
+    arrived as far as the mates can tell."""
+    return float(g2 @ g2) < _LOCK_PROBE_SHRINK ** 2 * float(g @ g)
+
+
+def _lock_probe_solve(local, eye, zero, size, step, careful, spent,
+                      factor_cost):
+    """Take ``step`` from the saved pose and put the mates back together.
+
+    A pose whose residual is below :data:`_LOCK_PROBE_RESIDUAL` is not yet
+    taken for where the parts are: where the mates hold it only to second
+    or higher order the residual is that small while the parts are still
+    far from it, and Gauss-Newton closes in only linearly.  So unless the
+    last update closed in quadratically (:data:`_LOCK_PROBE_QUADRATIC`),
+    one more update is taken there; when it still closes in on the mates
+    (:func:`_lock_probe_closer`) and is not below
+    :data:`_LOCK_PROBE_ARRIVED`, the pose one update further on is kept
+    with it.  What that update moves a pair is what the pose has not yet
+    arrived at (:func:`_lock_probe_measure`), which settles further
+    (:func:`_lock_probe_settle`) only the poses a pair's answer hangs on.
+
+    Returns
+    -------
+    tuple
+        ``(pose, broke, over_budget, spent)``: ``pose`` is a list ``[rots,
+        trans, rest]``, ``rest`` None when the pose has arrived, else
+        ``(rots, trans, g, jac)`` one update on; or ``pose`` is None when
+        the mates were not put back.  ``broke`` says why the least-squares
+        solve broke off, else None.
+    """
+    rots, trans = eye.copy(), zero.copy()
+    _lock_probe_apply(rots, trans, step)
+    g, jac = _lock_probe_residual(local, rots, trans, size)
+    solved, before = False, None
+    for _ in range(_LOCK_PROBE_ITERS):
+        if float(np.max(np.abs(g))) < _LOCK_PROBE_RESIDUAL:
+            solved = True
+            break
+        before = float(g @ g)
+        if spent + factor_cost > _LOCK_PROBE_MAX_COST:
+            return None, None, True, spent
+        spent += factor_cost
+        try:
+            out = _lock_probe_newton(local, rots, trans, size, g, jac,
+                                     careful)
+        except np.linalg.LinAlgError as e:
+            return None, str(e), False, spent
+        if out is None:
+            return None, None, False, spent
+        rots, trans, g, jac, _dx = out
+    if not solved:
+        return None, None, False, spent
+    if before is not None and \
+            float(g @ g) < _LOCK_PROBE_QUADRATIC ** 2 * before:
+        # the last update closed in quadratically: an ordinary root, which
+        # the pose has reached
+        return [rots, trans, None], None, False, spent
+    rest, spent = _lock_probe_onward(local, size, rots, trans, g, jac,
+                                     spent, factor_cost)
+    return [rots, trans, rest], None, False, spent
+
+
+def _lock_probe_onward(local, size, rots, trans, g, jac, spent, factor_cost):
+    """The next update from a pose the mates hold, as ``(rest, spent)``.
+
+    ``rest`` is ``(rots, trans, g, jac)`` one update on, or None when the
+    pose has arrived: the update is below :data:`_LOCK_PROBE_ARRIVED` or no
+    longer closes in on the mates.  ``rest`` is ``"unknown"`` when the
+    update could not be taken (the cost bound, a solve that broke off):
+    then the pose may show a pair moves, never that it is still.
+    """
+    if spent + factor_cost > _LOCK_PROBE_MAX_COST:
+        return "unknown", spent
+    spent += factor_cost
+    try:
+        out = _lock_probe_newton(local, rots, trans, size, g, jac, False)
+    except np.linalg.LinAlgError:
+        return "unknown", spent
+    r2, t2, g2, jac2, dx = out
+    if float(np.max(np.abs(dx))) < _LOCK_PROBE_ARRIVED \
+            or not _lock_probe_closer(g, g2):
+        return None, spent
+    return (r2, t2, g2, jac2), spent
+
+
+def _lock_probe_settle(probe, pose):
+    """Carry the iteration of ``pose`` (one of ``probe["poses"]``) on, in
+    place, until it has arrived or :data:`_LOCK_PROBE_SETTLE_ITERS` updates
+    are spent; for a pair whose answer hangs on it."""
+    local, size, factor_cost = probe["solve"]
+    for _ in range(_LOCK_PROBE_SETTLE_ITERS):
+        rest = pose[2]
+        if rest is None or isinstance(rest, str):
+            return
+        rots, trans, g, jac = rest
+        new_rest, probe["spent"] = _lock_probe_onward(
+            local, size, rots, trans, g, jac, probe["spent"], factor_cost)
+        if isinstance(new_rest, str):
+            return                      # keep the pose and its rest
+        pose[:3] = [rots, trans, new_rest]
+
+
+def _lock_probe_pair_step(rots, trans, rest_r, rest_t, ja, jb, p, size):
+    """How far going from ``rots, trans`` to ``rest_r, rest_t`` moves body
+    ``jb`` against ``ja`` (turn in rad, shift at ``p`` over ``size``)."""
+    rel = rots[ja].T @ rots[jb]
+    rel2 = rest_r[ja].T @ rest_r[jb]
+    d = rel.T @ rel2
+    turn = 0.5 * float(np.linalg.norm(
+        [d[2, 1] - d[1, 2], d[0, 2] - d[2, 0], d[1, 0] - d[0, 1]]))
+    if float(np.trace(d)) < 1.0:
+        turn = 1.0
+    # p as seen from body ja, before and after
+    def in_a(r, t):
+        return r[ja].T @ ((r[jb] @ p + t[jb]) - t[ja])
+    shift = float(np.linalg.norm(in_a(rest_r, rest_t) - in_a(rots, trans)))
+    return max(turn, shift / size)
 
 
 def _lock_probe_measure(probe, pairs, own_pts):
@@ -550,22 +748,51 @@ def _lock_probe_measure(probe, pairs, own_pts):
     if not probe["n_steps"]:
         return dict.fromkeys(pairs, (False, ""))
     sub, centre, size = probe["sub"], probe["centre"], probe["size"]
-    moved = dict.fromkeys(pairs, 0.0)
+    moved = dict.fromkeys(pairs, 0.0)       # surely moved, at least
+    near = dict.fromkeys(pairs, 0.0)        # may have moved, at most
     for key, (ia, ib) in pairs.items():
         ja, jb = sub[ia], sub[ib]
         p = (np.mean(own_pts[key], axis=0) - centre if own_pts[key]
              else np.zeros(3))
-        for rots, trans, scale in probe["poses"]:
-            rel = rots[ja].T @ rots[jb]
+
+        def pair_moved(rots, trans):
+            ra, rb = rots[ja], rots[jb]
+            ta, tb = trans[ja], trans[jb]
+            rel = ra.T @ rb
             turn = 0.5 * float(np.linalg.norm(
                 [rel[2, 1] - rel[1, 2], rel[0, 2] - rel[2, 0],
                  rel[1, 0] - rel[0, 1]]))
             if float(np.trace(rel)) < 1.0:       # past a quarter turn
                 turn = 1.0
-            shift = float(np.linalg.norm(
-                (rots[jb] @ p + trans[jb]) - (rots[ja] @ p + trans[ja])))
-            moved[key] = max(moved[key], turn / scale ** 2,
-                             shift / size / scale ** 2)
+            shift = float(np.linalg.norm((rb @ p + tb) - (ra @ p + ta)))
+            return max(turn, shift / size)
+        moves_at = _LOCK_PROBE_MOVES * _LOCK_PROBE_STEP ** 2
+        for pose in probe["poses"]:
+            scale = pose[3]
+            for settled in (False, True):
+                if settled:
+                    _lock_probe_settle(probe, pose)
+                rots, trans, rest = pose[0], pose[1], pose[2]
+                here = pair_moved(rots, trans)
+                if rest is None:
+                    gap = 0.0
+                elif isinstance(rest, str):
+                    gap = np.inf
+                else:
+                    # how far the next update still moves the pair against
+                    # itself: Gauss-Newton closing in linearly on a pose
+                    # the mates hold only at higher order leaves about
+                    # _LOCK_PROBE_REST times that still to go
+                    gap = _LOCK_PROBE_REST * _lock_probe_pair_step(
+                        rots, trans, rest[0], rest[1], ja, jb, p, size)
+                lo = (here - gap) / scale ** 2
+                hi = (here + gap) / scale ** 2
+                # the pose decides nothing new, or tells clearly
+                if hi < max(_LOCK_PROBE_STILL, moved[key]) or \
+                        lo > moves_at or gap == 0.0:
+                    break
+            moved[key] = max(moved[key], lo)
+            near[key] = max(near[key], hi)
     out = {}
     moves_at = _LOCK_PROBE_MOVES * _LOCK_PROBE_STEP ** 2
     failed, unsolved = probe["failed"], probe["unsolved"]
@@ -582,11 +809,12 @@ def _lock_probe_measure(probe, pairs, own_pts):
         elif unsolved:
             out[key] = (None, f"the mates could not be put back together "
                               f"after {unsolved} of {n_steps} steps")
-        elif moved[key] < _LOCK_PROBE_STILL:
+        elif near[key] < _LOCK_PROBE_STILL:
             out[key] = (False, "")
         else:
             out[key] = (None, f"a step of {_LOCK_PROBE_STEP:g} moved the pair "
-                              f"by {moved[key]:.2e}, too little to call it "
+                              f"by {max(moved[key], 0.0):.2e} to "
+                              f"{near[key]:.2e}, too little to call it "
                               f"free and too much to call it locked")
     return out
 
@@ -1472,8 +1700,8 @@ class AssemblyMotions:
             a, b = body.get(ia, ia), body.get(ib, ib)
             if a == b:
                 return False, ""
-            return _lock_probe_measure(
-                run, {key: (a, b)},
+            return _lock_probe_answer(
+                run, bcons, {key: (a, b)},
                 {key: pts.get(frozenset((ia, ib)), [])})[key]
         return probe
 
