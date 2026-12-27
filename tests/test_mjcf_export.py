@@ -15,7 +15,7 @@ _SAMPLE_MESH = os.path.join("examples", "fingertip", "meshes",
                             "fingertip_back_1.3dxml")
 
 
-def _make_legged_pkg(tmp_path, robot="rb", tip_frames=False):
+def _make_legged_pkg(tmp_path, robot="rb", tip_frames=False, root=None):
     """A body with two hinge-jointed legs, each ending in a meshed foot.
 
     Two legs rather than one so the foot detection has to find both, and a
@@ -23,6 +23,8 @@ def _make_legged_pkg(tmp_path, robot="rb", tip_frames=False):
     something to derive from.  ``tip_frames`` hangs a geometry-less frame link
     (a CAD coordinate system) off each foot, and a second frame off the left
     one, the way a tool tip or a sensor mount comes out of the exporter.
+    ``root`` names a bare root link holding the base 0.2 m above it, the way
+    ``world_link:`` writes one.
     """
     if not os.path.exists(_SAMPLE_MESH):
         pytest.skip("sample .3dxml mesh not present")
@@ -61,6 +63,9 @@ def _make_legged_pkg(tmp_path, robot="rb", tip_frames=False):
                 '  </joint>\n')
 
     urdf = (f'<?xml version="1.0"?>\n<robot name="{robot}">\n'
+            + (frame("base_link", root, "0 0 0.2", "0 0 0").replace(
+                '  <link name="base_link"/>\n', f'  <link name="{root}"/>\n')
+               if root else "")
             + link("base_link") + leg("l", 0.05) + leg("r", -0.05)
             + (frame("l_marker", "l_tip", "0.01 0 0", "0 0 0")
                if tip_frames else "")
@@ -69,11 +74,11 @@ def _make_legged_pkg(tmp_path, robot="rb", tip_frames=False):
     return str(tmp_path)
 
 
-def _export(tmp_path, tip_frames=False, **kwargs):
+def _export(tmp_path, tip_frames=False, root=None, **kwargs):
     from sw2robot.exporter.mjcf_export import write_mjcf_package
 
     pkg_dir = _make_legged_pkg(tmp_path / "src", robot="rb",
-                               tip_frames=tip_frames)
+                               tip_frames=tip_frames, root=root)
     out = write_mjcf_package(pkg_dir, "rb", str(tmp_path / "out"), **kwargs)
     mjcf = os.path.join(out, "mjcf", "rb.xml")
     return out, mjcf, ET.parse(mjcf).getroot()
@@ -162,6 +167,33 @@ def test_imu_site_and_the_sensors_a_task_looks_up_by_name(tmp_path):
     sensors = {s.get("name") for s in root.find("sensor")}
     assert sensors == {"imu_ang_vel", "imu_lin_vel", "imu_lin_acc",
                        "root_angmom"}
+
+
+@pytest.mark.parametrize("root", [None, "world", "base_footprint"])
+def test_the_imu_sits_on_the_base_link_under_a_world_link_root(tmp_path,
+                                                               root):
+    # a `world_link: base_footprint` root becomes the MJCF's first body, with
+    # the base welded above it; the IMU must still measure the base
+    _out, _mjcf, mj = _export(tmp_path, root=root)
+    holder = [b.get("name") for b in mj.iter("body")
+              if any(s.get("name") == "imu_in_body" for s in b.findall("site"))]
+    assert holder == ["base_link"]
+    angmom = mj.find("sensor/subtreeangmom")
+    assert angmom.get("body") == "base_link"
+
+
+def test_urdf_base_link_skips_only_a_bare_root():
+    from sw2robot.exporter.ros_export import urdf_base_link
+
+    def robot(root_link):
+        return ET.fromstring(
+            f'<robot name="r">{root_link}<link name="base"><inertial/></link>'
+            '<joint name="j" type="fixed"><parent link="plate"/>'
+            '<child link="base"/></joint></robot>')
+
+    assert urdf_base_link(robot('<link name="plate"/>')) == "base"
+    assert urdf_base_link(robot('<link name="plate"><inertial/></link>')) \
+        == "plate"
 
 
 def test_home_keyframe_stands_on_the_floor(tmp_path):
