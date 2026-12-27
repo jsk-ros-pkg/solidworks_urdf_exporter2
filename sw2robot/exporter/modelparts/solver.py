@@ -4,15 +4,18 @@ the demotions it makes.
 
 from __future__ import annotations
 
+import networkx as nx
 import numpy as np
 from skrobot.coordinates.math import rotation_matrix
 
 from .. import report as _report
 from ..joint_types import is_rotary, is_single_dof
 from ..mate_relation import (
+    _COUPLING_MATES,
     _dedup_geo,
     _edge_is_weak,
     _mate_constraints,
+    _stated_joint,
     canonical_basis,
     mate_form_ends,
     mate_relation,
@@ -365,6 +368,15 @@ def _lock_probe_steps(n, cons, pairs, own_pts):
         ``key -> (moves, why)`` as in :func:`_lock_moves_beyond_first_order`.
     """
     # Only the parts tied by mates to a pair matter.
+    root = _lock_probe_groups(n, cons)
+    groups = {root[ia] for ia, _ in pairs.values()} | \
+        {root[ib] for _, ib in pairs.values()}
+    keep = [i for i in range(n) if root[i] in groups]
+    return _lock_probe_measure(_lock_probe_run(cons, keep), pairs, own_pts)
+
+
+def _lock_probe_groups(n, cons):
+    """``body -> root``: the bodies ``cons`` tie together share a root."""
     root = list(range(n))
 
     def find(i):
@@ -374,15 +386,40 @@ def _lock_probe_steps(n, cons, pairs, own_pts):
         return i
     for ia, ib, _ in cons:
         root[find(ia)] = find(ib)
-    groups = {find(ia) for ia, _ in pairs.values()} | \
-        {find(ib) for _, ib in pairs.values()}
-    keep = [i for i in range(n) if find(i) in groups]
+    return [find(i) for i in range(n)]
+
+
+def _lock_probe_run(cons, keep):
+    """Step the bodies ``keep`` along their first-order motions.
+
+    What the stepping finds does not depend on the pairs asked: they are
+    measured on it afterwards (:func:`_lock_probe_measure`), so one run
+    answers any pair among ``keep``.
+
+    Parameters
+    ----------
+    cons : list of tuple
+        ``(ia, ib, form)`` finite mate forms between bodies.
+    keep : list of int
+        The bodies to step: whole groups of bodies ``cons`` tie together.
+
+    Returns
+    -------
+    dict
+        ``sub`` (body -> row), ``centre`` and ``size`` of the mate points,
+        ``poses`` (``(rots, trans, scale)`` of each step the mates were put
+        back together after), and why a pair cannot be told: ``why`` (before
+        any step), ``over_budget``, ``failed``, ``unsolved``, ``n_steps``.
+    """
     sub = {i: j for j, i in enumerate(keep)}
     m = len(keep)
     pts = [form[2] for ia, _, form in cons if form[0] == "t" and ia in sub]
     centre = np.mean(pts, axis=0) if pts else np.zeros(3)
     size = max((float(np.linalg.norm(p - centre)) for p in pts), default=0.0)
     size = size if size > 1e-9 else 1.0
+    probe = {"sub": sub, "centre": centre, "size": size, "poses": [],
+             "why": None, "over_budget": None, "failed": [], "unsolved": 0,
+             "n_steps": 0}
     local = []
     for ia, ib, form in cons:
         if ia not in sub:
@@ -392,15 +429,13 @@ def _lock_probe_steps(n, cons, pairs, own_pts):
         else:
             local.append((sub[ia], sub[ib],
                           ("r", form[1], form[2], float(form[1] @ form[2]))))
-    pair_pt = {key: np.mean(own_pts[key], axis=0) - centre if own_pts[key]
-               else np.zeros(3) for key in pairs}
 
     # one factorisation of the mate Jacobian, in rows * columns**2
     factor_cost = float(len(local)) * (6.0 * m) ** 2
     if factor_cost > _LOCK_PROBE_MAX_COST:
-        why = (f"{m} parts and {len(local)} mate rows are more than the "
-               f"probe's cost bound allows to solve")
-        return dict.fromkeys(pairs, (None, why))
+        probe["why"] = (f"{m} parts and {len(local)} mate rows are more than "
+                        f"the probe's cost bound allows to solve")
+        return probe
     local = _ProbeForms(local)
     eye = np.tile(np.eye(3), (m, 1, 1))
     zero = np.zeros((m, 3))
@@ -408,8 +443,8 @@ def _lock_probe_steps(n, cons, pairs, own_pts):
     try:
         _, s, vt = np.linalg.svd(jac0, full_matrices=True)
     except np.linalg.LinAlgError as e:
-        return dict.fromkeys(pairs, (None, f"the first-order motions could "
-                                           f"not be found ({e})"))
+        probe["why"] = f"the first-order motions could not be found ({e})"
+        return probe
     spent = factor_cost
     tol = max(s[0] * 1e-8, 1e-12) if len(s) else 1e-12
     null = vt[int((s > tol).sum()):].T
@@ -427,17 +462,18 @@ def _lock_probe_steps(n, cons, pairs, own_pts):
         modes = np.zeros((6 * m, 0))
     k = modes.shape[1]
     if k == 0:
-        return dict.fromkeys(pairs, (False, ""))
+        return probe
     if k > _LOCK_PROBE_MAX_MODES:
-        why = (f"{k} first-order motions, more than the "
-               f"{_LOCK_PROBE_MAX_MODES} the probe steps along")
-        return dict.fromkeys(pairs, (None, why))
+        probe["why"] = (f"{k} first-order motions, more than the "
+                        f"{_LOCK_PROBE_MAX_MODES} the probe steps along")
+        return probe
     dirs = [modes[:, j] for j in range(k)]
     if k > 1:
         rng = np.random.default_rng(0)
         dirs += [modes @ rng.standard_normal(k)
                  for _ in range(_LOCK_PROBE_MIXES)]
     steps = [(d, sign) for d in dirs for sign in (1.0, -1.0)]
+    probe["n_steps"] = len(steps)
     over_budget_why = (f"re-solving {m} parts and {len(local)} mate rows "
                        f"along {len(steps)} steps is more than the probe's "
                        f"cost bound allows")
@@ -445,10 +481,9 @@ def _lock_probe_steps(n, cons, pairs, own_pts):
     # iterations would pass the bound; the running count below is a backstop
     if spent + len(steps) * _LOCK_PROBE_ITERS * factor_cost \
             > _LOCK_PROBE_MAX_COST:
-        return dict.fromkeys(pairs, (None, over_budget_why))
-    moved = dict.fromkeys(pairs, 0.0)
-    unsolved = 0
-    failed = []                         # why a re-solve broke off
+        probe["why"] = over_budget_why
+        return probe
+    failed = probe["failed"]            # why a re-solve broke off
     over_budget = False
     for d, sign in steps:
         mag = max(max(float(np.linalg.norm(d[6 * i:6 * i + 3])),
@@ -498,37 +533,55 @@ def _lock_probe_steps(n, cons, pairs, own_pts):
             if solved or over_budget or failed:
                 break
         if over_budget:
+            probe["over_budget"] = over_budget_why
             break
         if not solved:
-            unsolved += 1
+            probe["unsolved"] += 1
             continue
-        for key, (ia, ib) in pairs.items():
-            ja, jb = sub[ia], sub[ib]
+        probe["poses"].append((np.asarray(rots), np.asarray(trans), scale))
+    return probe
+
+
+def _lock_probe_measure(probe, pairs, own_pts):
+    """How far the steps of ``probe`` (:func:`_lock_probe_run`) move each
+    pair; ``(moves, why)`` as in :func:`_lock_moves_beyond_first_order`."""
+    if probe["why"] is not None:
+        return dict.fromkeys(pairs, (None, probe["why"]))
+    if not probe["n_steps"]:
+        return dict.fromkeys(pairs, (False, ""))
+    sub, centre, size = probe["sub"], probe["centre"], probe["size"]
+    moved = dict.fromkeys(pairs, 0.0)
+    for key, (ia, ib) in pairs.items():
+        ja, jb = sub[ia], sub[ib]
+        p = (np.mean(own_pts[key], axis=0) - centre if own_pts[key]
+             else np.zeros(3))
+        for rots, trans, scale in probe["poses"]:
             rel = rots[ja].T @ rots[jb]
             turn = 0.5 * float(np.linalg.norm(
                 [rel[2, 1] - rel[1, 2], rel[0, 2] - rel[2, 0],
                  rel[1, 0] - rel[0, 1]]))
             if float(np.trace(rel)) < 1.0:       # past a quarter turn
                 turn = 1.0
-            p = pair_pt[key]
             shift = float(np.linalg.norm(
                 (rots[jb] @ p + trans[jb]) - (rots[ja] @ p + trans[ja])))
             moved[key] = max(moved[key], turn / scale ** 2,
                              shift / size / scale ** 2)
     out = {}
     moves_at = _LOCK_PROBE_MOVES * _LOCK_PROBE_STEP ** 2
+    failed, unsolved = probe["failed"], probe["unsolved"]
+    n_steps = probe["n_steps"]
     for key in pairs:
         if moved[key] > moves_at:
             out[key] = (True, "")
-        elif over_budget:
-            out[key] = (None, over_budget_why)
+        elif probe["over_budget"]:
+            out[key] = (None, probe["over_budget"])
         elif failed:
             out[key] = (None, f"the least-squares re-solve failed in "
-                              f"{len(failed)} of {len(steps)} steps "
+                              f"{len(failed)} of {n_steps} steps "
                               f"({failed[0]})")
         elif unsolved:
             out[key] = (None, f"the mates could not be put back together "
-                              f"after {unsolved} of {len(steps)} steps")
+                              f"after {unsolved} of {n_steps} steps")
         elif moved[key] < _LOCK_PROBE_STILL:
             out[key] = (False, "")
         else:
@@ -1093,6 +1146,188 @@ def _global_solve_systems(body, adjacency, edge):
     return systems, skipped
 
 
+def _orientation_only(types):
+    """Whether an edge's mate types only set an orientation (a display pose).
+
+    PARALLEL/ANGLE and nothing else carry no position, only a chosen pose
+    (a hinge arm held parallel to a cover): the global solve leaves them
+    out, and no slide is held still by them.
+    """
+    return bool(types) and set(types) <= {"PARALLEL", "ANGLE"}
+
+
+# A build with more hinges the CAD's mates hold still than this summarises
+# them in one warning.
+_HELD_HINGES_LISTED = 5
+
+
+def _fix_slides_the_mates_hold(edge, adjacency, motions):
+    """Fix the slides the whole assembly's mates lock; find such hinges.
+
+    The global solve leaves some mates out (clocking mates, resting
+    contacts, see :func:`_demote_globally_locked`), so a pair only those
+    hold still keeps its pairwise joint.  Every movable joint the mates
+    alone gave is asked once more with them counted (:func:`_held_still`).
+    A locked slide becomes fixed; whether it also welds its two parts
+    together is :func:`_welds_keeping_hinges`'s answer.  A hinge stays as it
+    is.  A stated joint (:func:`_stated_joint`: joints.yaml, a limit mate, a
+    CAD reference axis, ...) is not asked, nor a joint of a part in a
+    coupling (gear, rack, screw).
+
+    Parameters
+    ----------
+    edge : dict
+        ``frozenset((a, b)) -> (joint_type, axis, note)``; updated in place.
+    adjacency : dict
+        ``frozenset((a, b)) -> mate record``.
+    motions : AssemblyMotions
+        The systems the global solve ran.
+
+    Returns
+    -------
+    slides : dict
+        ``key -> (joint_type, axis)`` the mates of each slide made fixed
+        gave it: its role, which the mirror fallback lends its twins.
+    hinges : set of frozenset
+        The hinges the mates hold still.
+    """
+    coupled = {n for key, rec in adjacency.items()
+               if set(rec.get("types") or []) & _COUPLING_MATES for n in key}
+    asked = {}
+    for key in sorted(edge, key=lambda k: tuple(sorted(k))):
+        jt, ax, _note = edge[key]
+        if not is_single_dof(jt) or ax is None or key & coupled:
+            continue
+        if _stated_joint(adjacency.get(key, {})) is not None:
+            continue
+        asked[key] = (jt, *edge_ends(key))
+    slides, hinges = _held_still(motions, asked)
+    roles = {}
+    for key in sorted(slides, key=lambda k: tuple(sorted(k))):
+        roles[key] = edge[key][:2]
+        edge[key] = ("fixed", None, (edge[key][2] or "geo:") + _HELD_STILL_NOTE)
+    return roles, hinges
+
+
+# What a joint's note says when the mates of the whole assembly lock its slide.
+_HELD_STILL_NOTE = ("; the mates of the whole assembly, the ones the global "
+                    "solve leaves out included, lock the two parts -> fixed")
+
+
+def _held_still(motions, joints):
+    """The movable joints whose two parts the whole assembly's mates lock.
+
+    The one place that decides what such a joint becomes: a slide is to be
+    fixed, a hinge stays movable (the designer may want a hinge a mate
+    happens to freeze; :func:`_warn_held_hinges` says so).  "Cannot tell"
+    (:meth:`AssemblyMotions.pairs_locked` answers None) keeps the joint.
+    One call asks all the joints at once.
+
+    Parameters
+    ----------
+    motions : AssemblyMotions or None
+        The systems the global solve ran; None answers "cannot tell".
+    joints : dict
+        ``key -> (joint_type, a, b)``: the movable joints to ask about.
+
+    Returns
+    -------
+    slides, hinges : set
+        The keys of the slides to be fixed, and of the hinges held still.
+    """
+    if motions is None or not joints:
+        return set(), set()
+    verdict = motions.pairs_locked(
+        {key: (a, b) for key, (_jt, a, b) in joints.items()})
+    slides, hinges = set(), set()
+    for key, (jt, _a, _b) in joints.items():
+        if verdict[key][0]:
+            (slides if jt == "prismatic" else hinges).add(key)
+    return slides, hinges
+
+
+def _welds_keeping_hinges(edge, slides, tied):
+    """The locked slides that may weld their two parts together.
+
+    A slide the mates lock (:func:`_fix_slides_the_mates_hold`) is fixed.
+    Welding it joins the rigid groups of its two parts, and that must never
+    take a hinge away: when a hinge, or a chain of them, also joins those
+    groups, the weld would close a ring through the hinge and the tree would
+    drop the hinge from the export.  So a locked slide welds only when no
+    ring of the rigid groups (``tied``), the movable hinges and the locked
+    slides passes through both it and a hinge.  The others are no joint and
+    no weld: the tree takes the hinge and leaves them as loop closures.
+
+    All locked slides are decided together, on the whole graph: two slides
+    may close a ring only together.  The answer depends on neither the names
+    nor the order of the parts.
+
+    Parameters
+    ----------
+    edge : dict
+        ``frozenset((a, b)) -> (joint_type, axis, note)``.
+    slides : set of frozenset
+        The locked slides, fixed in ``edge``.
+    tied : set of frozenset
+        The edges that hold parts together into rigid groups.
+
+    Returns
+    -------
+    set of frozenset
+        The slides to weld.
+    """
+    root = {n: n for key in edge for n in key}
+
+    def find(n):
+        while root[n] != n:
+            root[n] = root[root[n]]
+            n = root[n]
+        return n
+    for key in tied:
+        if key in edge:
+            a, b = edge_ends(key)
+            root[find(a)] = find(b)
+    # each edge is a node of its own between its two groups, so that two
+    # edges between the same two groups make a ring
+    graph = nx.Graph()
+    hinges = set()
+    for key, (jt, _ax, _note) in edge.items():
+        if key in slides or (is_rotary(jt) and key not in tied):
+            a, b = edge_ends(key)
+            node = ("edge", key)
+            graph.add_edge(("group", find(a)), node)
+            graph.add_edge(node, ("group", find(b)))
+            if key not in slides:
+                hinges.add(node)
+    blocked = set()
+    for block in nx.biconnected_components(graph):
+        if len(block) > 2 and block & hinges:
+            blocked.update(node[1] for node in block
+                           if node[0] == "edge" and node[1] in slides)
+    return set(slides) - blocked
+
+
+def _warn_held_hinges(hinges, edge_info):
+    """Warn of the hinges of the exported robot the CAD's mates hold still.
+
+    ``hinges`` are the edges :func:`_held_still` found held;
+    ``edge_info`` maps ``(child, parent)`` to the joints of the tree.  Only
+    a tree joint that is still a hinge is named; more than
+    :data:`_HELD_HINGES_LISTED` are summarised in one warning.
+    """
+    names = sorted(" -- ".join(sorted(pair)) for pair, info in edge_info.items()
+                   if frozenset(pair) in hinges and is_rotary(info.get("type"))
+                   and info.get("axis") is not None)
+    if len(names) > _HELD_HINGES_LISTED:
+        _report.note("cad", f"{len(names)} hinges stay movable although "
+                            "the CAD's mates hold them still (e.g. "
+                            f"{'; '.join(names[:3])})")
+        return
+    for name in names:
+        _report.note("cad", f"{name}: the hinge stays movable although "
+                            "the CAD's mates hold it still", subject=name)
+
+
 class AssemblyMotions:
     """What the whole assembly lets two of its parts do, every mate counted.
 
@@ -1105,14 +1340,142 @@ class AssemblyMotions:
     worked out once per system, when first asked.
     """
 
-    def __init__(self, why_none=""):
-        self._systems = []            # [idx, A, held_out, cons, welded, N]
+    def __init__(self, why_none="", poses=frozenset()):
+        # [idx, A, held_out, cons, welded, {with poses: N}, held keys,
+        #  {welded: finite steps}]
+        self._systems = []
         self._skipped = set()
         self._why_none = why_none or "the global solve did not run"
+        self._poses = frozenset(poses)    # display-pose edges (see
+                                          # :func:`_orientation_only`)
 
-    def add_system(self, idx, A, held_out, cons, welded):
-        """Keep one solved system (see :func:`_solve_globally`)."""
-        self._systems.append([idx, A, held_out, cons, welded, None])
+    def add_system(self, idx, A, held_out, cons, welded, held_keys=()):
+        """Keep one solved system (see :func:`_solve_globally`).
+
+        ``held_keys`` names the edge of each row of ``held_out``.
+        """
+        held_keys = list(held_keys) or [None] * len(held_out)
+        self._systems.append([idx, A, held_out, cons, welded, {}, held_keys,
+                              {}])
+
+    def _system_of(self, a, b):
+        """The system holding both parts, or ``(None, why)``."""
+        system = next((s for s in self._systems
+                       if a in s[0] and b in s[0]), None)
+        if system is not None:
+            return system, ""
+        if a in self._skipped and b in self._skipped:
+            return None, ("the global solve was skipped for these parts "
+                          "(too many bodies in one loop)")
+        return None, self._why_none
+
+    def _held(self, system, poses):
+        """``(row, finite form)`` of the left-out mates counted."""
+        return [h for h, k in zip(system[2], system[6])
+                if poses or k not in self._poses]
+
+    def _motions(self, system, poses):
+        """First-order motions of a system, every left-out mate counted
+        (the display poses only when ``poses``); worked out once."""
+        if not any(k in self._poses for k in system[6]):
+            poses = True              # the same rows either way
+        cache = system[5]
+        if poses not in cache:
+            rows = [system[1]] + [r for r, _ in self._held(system, poses)]
+            _, s, vt = _svd_rows(np.vstack(rows))
+            tol = max(s[0] * 1e-8, 1e-12) if len(s) else 1e-12
+            cache[poses] = vt[int((s > tol).sum()):].T
+        return cache[poses]
+
+    def pairs_locked(self, pairs):
+        """Which pairs the mates of the whole assembly lock.
+
+        Every mate counts, the ones the global solve leaves out included,
+        except orientation-only edges (a display pose).  One solve and one
+        finite-step check a system answer for all the pairs in it.
+
+        Parameters
+        ----------
+        pairs : dict
+            ``key -> (a, b)`` part names.
+
+        Returns
+        -------
+        dict
+            ``key -> (locked, why)``: True when no first-order motion moves
+            the pair and no finite step does
+            (:func:`_lock_moves_beyond_first_order`); False when one does;
+            None when it cannot be told (the solve did not run or was
+            skipped for the parts, or the probe cannot tell).  ``why`` says
+            why for None.
+        """
+        out, still = {}, {}
+        for key, (a, b) in pairs.items():
+            system, why = self._system_of(a, b)
+            if system is None:
+                out[key] = (None, why)
+                continue
+            idx = system[0]
+            ia, ib = idx[a], idx[b]
+            if ia == ib:
+                out[key] = (True, "")
+                continue
+            n_all = self._motions(system, poses=False)
+            rel = n_all[6 * ib:6 * ib + 6, :] - n_all[6 * ia:6 * ia + 6, :]
+            if np.linalg.norm(rel) >= 1e-6:
+                out[key] = (False, "")
+                continue
+            still.setdefault(id(system), (system, {}))[1][key] = (ia, ib)
+        for system, held in still.values():
+            judged = {i for pair in held.values() for i in pair}
+            probe = self._probe(system, frozenset(set(system[4]) - judged),
+                                held.values())
+            for key, (ia, ib) in held.items():
+                moves, why = probe(key, ia, ib)
+                out[key] = (None, why) if moves is None else (not moves, "")
+        return out
+
+    def _probe(self, system, welded, asked):
+        """The finite-step check of a system, every left-out mate but the
+        display poses counted, as ``probe(key, ia, ib) -> (moves, why)``
+        (see :func:`_lock_moves_beyond_first_order`).
+
+        The groups of bodies the mates tie to the ``asked`` pairs are
+        stepped together once and kept: a further question about pairs in
+        groups already stepped costs only the pairs asked.  ``welded`` is
+        the parts welded as fasteners; none may be a part of a pair asked.
+        """
+        kept = system[7]
+        if welded not in kept:
+            idx, cons = system[0], system[3]
+            n = len(set(idx.values()))
+            every = _lock_probe_hold_welded(
+                list(cons) + [c for _, c in self._held(system, False)],
+                welded)
+            body = _lock_probe_rigid_bodies(every)
+            pts = {}
+            for a, b, f in every:
+                if f[0] == "t":
+                    pts.setdefault(frozenset((a, b)), []).append(f[2])
+            bcons = [(body[a], body[b], f) for a, b, f in every
+                     if body[a] != body[b]]
+            kept[welded] = (n, body, pts, bcons,
+                            _lock_probe_groups(n, bcons), {})
+        n, body, pts, bcons, root, runs = kept[welded]
+        need = {root[body.get(i, i)] for pair in asked for i in pair}
+        run = next((r for groups, r in runs.items() if need <= groups), None)
+        if run is None and need:
+            run = runs[frozenset(need)] = _lock_probe_run(
+                bcons, [i for i in range(n) if root[i] in need])
+
+        def probe(key, ia, ib):
+            a, b = body.get(ia, ia), body.get(ib, ib)
+            if a == b:
+                return False, ""
+            return _lock_probe_measure(
+                run, {key: (a, b)},
+                {key: pts.get(frozenset((ia, ib)), [])})[key]
+        return probe
 
     def add_skipped(self, names):
         """Mark parts of a system the global solve did not solve."""
@@ -1142,22 +1505,14 @@ class AssemblyMotions:
             these parts, or did not run, or the probe cannot tell).  ``why``
             says why for False and None.
         """
-        system = next((s for s in self._systems
-                       if a in s[0] and b in s[0]), None)
+        system, why = self._system_of(a, b)
         if system is None:
-            if a in self._skipped and b in self._skipped:
-                return None, ("the global solve was skipped for these parts "
-                              "(too many bodies in one loop)")
-            return None, self._why_none
-        idx, A, held_out, cons, welded, n_all = system
+            return None, why
+        idx, _, held_out, cons, welded = system[:5]
         ia, ib = idx[a], idx[b]
         if ia == ib:
             return False, "the assembly holds the two parts as one body"
-        if n_all is None:
-            rows = [A] + [r for r, _ in held_out]
-            _, s, vt = _svd_rows(np.vstack(rows))
-            tol = max(s[0] * 1e-8, 1e-12) if len(s) else 1e-12
-            n_all = system[5] = vt[int((s > tol).sum()):].T
+        n_all = self._motions(system, poses=True)
         p = np.asarray(axis[0], float)
         d = np.asarray(axis[1], float)
         d = d / np.linalg.norm(d)
@@ -1184,7 +1539,7 @@ class AssemblyMotions:
 
 
 def _solve_globally(idx, keys, forms, out_forms, welded, adjacency, edge,
-                    rigid, count, motions=None):
+                    rigid, count, motions=None, promoted=None):
     """Judge the edges of one system by the motions it has as a whole.
 
     Parameters
@@ -1209,6 +1564,9 @@ def _solve_globally(idx, keys, forms, out_forms, welded, adjacency, edge,
         How many edges each rule changed; added to.
     motions : AssemblyMotions, optional
         Keeps this system for later questions.
+    promoted : set of frozenset, optional
+        The lone concentric slides this solve proves free and makes
+        prismatic; added to.
     """
     n_body = len(set(idx.values()))
     fasteners = welded
@@ -1225,7 +1583,8 @@ def _solve_globally(idx, keys, forms, out_forms, welded, adjacency, edge,
                 row[6 * idx[b]:6 * idx[b] + 6] = r6
                 yield key, row, (idx[first], idx[second], form)
     solved = list(system(forms))
-    held_out = [(row, con) for _, row, con in system(out_forms)]
+    held = list(system(out_forms))
+    held_out = [(row, con) for _, row, con in held]
     row_keys = [key for key, _, _ in solved]
     cons = [con for _, _, con in solved]     # finite forms of the rows
     A = np.asarray([row for _, row, _ in solved]).reshape(-1, 6 * n_body)
@@ -1235,7 +1594,8 @@ def _solve_globally(idx, keys, forms, out_forms, welded, adjacency, edge,
     N = vt[rank:].T                          # (6n) x k, includes 6 rigid modes
     if motions is not None:
         motions.add_system(idx, A, held_out, cons,
-                           {idx[n] for n in welded if n in idx})
+                           {idx[n] for n in welded if n in idx},
+                           [key for key, _, _ in held])
     candidates = {}
     for key in keys:
         a, b = edge_ends(key)
@@ -1303,7 +1663,8 @@ def _solve_globally(idx, keys, forms, out_forms, welded, adjacency, edge,
         edge[key] = ("prismatic", cax,
                      "geo: concentric slide the global solve proves FREE "
                      "(linear guide, not a fastener) -> prismatic")
-        count["promoted"] += 1
+        if promoted is not None:
+            promoted.add(key)
 
 
 def _demote_globally_locked(comps, adjacency, edge):
@@ -1317,12 +1678,15 @@ def _demote_globally_locked(comps, adjacency, edge):
     keep a movable edge only if the system's nullspace contains a motion in
     which that pair actually moves relative to each other.
 
-    Returns ``(rigid, motions)``: the edges the solve holds rigid, and the
-    :class:`AssemblyMotions` of the systems it solved, which later steps ask
-    whether the assembly lets a pair move."""
+    Returns ``(rigid, motions, slides, hinges)``: the edges the solve holds
+    rigid, the :class:`AssemblyMotions` of the systems it solved, which
+    later steps ask whether the assembly lets a pair move, and the slides
+    and hinges the mates it leaves out hold still
+    (:func:`_fix_slides_the_mates_hold`; the slides are fixed, not rigid:
+    see :func:`_welds_keeping_hinges`)."""
     names = sorted({n for key in edge for n in key})
     if not names:
-        return set(), AssemblyMotions("no part has a mate")
+        return set(), AssemblyMotions("no part has a mate"), set(), set()
     idx = {n: i for i, n in enumerate(names)}
     path_of = {c.name: c.part_path for c in comps}
     # parts the build welds as fasteners on every pair they are mated in:
@@ -1338,6 +1702,7 @@ def _demote_globally_locked(comps, adjacency, edge):
     # resting contacts: SolidWorks counts them, so they still judge a slide
     # the rest of the assembly leaves a hinge (_slide_turn_blocked_hinges)
     out_forms = {}
+    poses = set()                 # the orientation-only edges among them
     for key, rec in adjacency.items():
         a, b = edge_ends(key)
         if a not in idx or b not in idx:
@@ -1362,8 +1727,9 @@ def _demote_globally_locked(comps, adjacency, edge):
         if path_of.get(a) and path_of.get(a) == path_of.get(b) \
                 and "CONCENTRIC" not in types:
             left_out = True
-        if types and types <= {"PARALLEL", "ANGLE"}:
+        if _orientation_only(types):
             left_out = True
+            poses.add(key)
         # pure plane-on-plane edges (COINCIDENT and nothing else) BETWEEN
         # different sub-assembly instances are resting contacts, not
         # structure; through a loop they freeze real hinges (vial gripper:
@@ -1393,8 +1759,9 @@ def _demote_globally_locked(comps, adjacency, edge):
                     key, []).append((r6, (*ends, form)))
     if not forms:
         return set(), AssemblyMotions("no mate of the assembly has rows "
-                                      "the global solve can read")
-    motions = AssemblyMotions()
+                                      "the global solve can read"), \
+            set(), set()
+    motions = AssemblyMotions(poses=poses)
     # (part -> number, edges to judge) of each system solved by itself
     systems = [(idx, list(edge))]
     rigid = set()
@@ -1423,10 +1790,16 @@ def _demote_globally_locked(comps, adjacency, edge):
                         f"{_GLOBAL_SOLVE_MAX_BODIES} it solves; a joint the rest "
                         f"of the assembly locks may stay movable")
     count = {"demoted": demoted, "stationary": 0, "spun": 0, "slides": 0,
-             "stilled": 0, "promoted": 0}
+             "stilled": 0}
+    promoted = set()             # the concentric slides proven free
     for part, keys in systems:
         _solve_globally(part, keys, forms, out_forms, welded, adjacency, edge,
-                        rigid, count, motions)
+                        rigid, count, motions, promoted)
+    held_still, held_hinges = _fix_slides_the_mates_hold(edge, adjacency,
+                                                         motions)
+    # a promoted slide the mates of the whole assembly lock is fixed now:
+    # it is no longer a slide, so the twin-rail step below must not see it
+    promoted -= set(held_still)
     if count["spun"]:
         _report.say(f"      global solve: {count['spun']} part(s) only spin about "
                     f"their own axis between parts the assembly holds together "
@@ -1445,17 +1818,21 @@ def _demote_globally_locked(comps, adjacency, edge):
         _report.say(f"      global solve: {count['stationary']} pairwise-movable "
                     f"edge(s) only stop at the saved pose and move on either side "
                     f"of it -> kept movable")
-    promoted = count["promoted"]
+    if held_still:
+        _report.say(f"      global solve: {len(held_still)} slide(s) the mates "
+                    f"of the whole assembly lock, the ones the solve leaves "
+                    f"out included -> fixed")
     if promoted:
-        _report.say(f"      global solve: {promoted} concentric slide(s) are FREE in "
-                    f"the assembly -> prismatic (linear guide, not a fastener)")
+        _report.say(f"      global solve: {len(promoted)} concentric slide(s) "
+                    f"are FREE in the assembly -> prismatic (linear guide, "
+                    f"not a fastener)")
         # Two PARALLEL promoted slides off a common frame part, whose moving
         # ends are directly tied, are one carriage on twin rails (the gantry's
         # two rail holders): only ONE is the real DOF.  Weld the tie between
         # them rigid so the spanning tree keeps the carriage in one group and
         # drops the second rail as a loop closure -- otherwise the second
         # holder is a phantom slider that floats off when the gantry moves.
-        prom = [k for k in edge if "linear guide" in (edge[k][2] or "")]
+        prom = sorted(promoted, key=lambda k: tuple(sorted(k)))
         welded = 0
         for i in range(len(prom)):
             for j in range(i + 1, len(prom)):
@@ -1477,7 +1854,7 @@ def _demote_globally_locked(comps, adjacency, edge):
         if welded:
             _report.say(f"      global solve: {welded} twin-rail tie(s) welded "
                         f"rigid (one carriage, one slide DOF)")
-    return rigid, motions
+    return rigid, motions, held_still, held_hinges
 
 
 def _demote_coaxial_duplicates(edge, adjacency):
@@ -1547,7 +1924,7 @@ def _shared_instances(a, b):
 
 
 def _mirror_axis_fallback(comps, edge_info, inherit_type=False,
-                          sources=None):
+                          sources=None, motions=None, roles=None):
     """Give a mate-less child the joint of its mated twin.
 
     A SolidWorks mirror-feature copy or pattern copy carries no mates, so its
@@ -1566,13 +1943,25 @@ def _mirror_axis_fallback(comps, edge_info, inherit_type=False,
     ``sources`` maps an edge ``(child, parent)`` to the axis its child
     lends its twins; by default the edge's own ``axis``.  The configured
     tree passes the axis its mates give, so that a twin's row type (a
-    floating row has no axis) does not decide whether the others get one."""
+    floating row has no axis) does not decide whether the others get one.
+
+    ``motions`` (:class:`AssemblyMotions`) is asked about the copied types
+    as about every other movable joint (:func:`_held_still`): a slide copied
+    onto two parts the whole assembly's mates lock stays fixed.  ``roles``
+    maps an edge ``(child, parent)`` the mates' lock made fixed to the
+    ``(joint_type, axis)`` its own mates gave it
+    (:func:`_fix_slides_the_mates_hold`): it lends its twins that joint, as
+    it did before the lock, and takes none from them."""
+    roles = roles or {}
     by_name = {c.name: c for c in comps}
     if sources is None:
         sources = {key: info["axis"] for key, info in edge_info.items()}
+    sources = {**sources, **{key: role[1] for key, role in roles.items()
+                             if key in edge_info}}
     axis_by_child = {ch: sources[(ch, pa)] for (ch, pa) in edge_info
                      if sources.get((ch, pa)) is not None}
-    type_by_child = {ch: edge_info[(ch, pa)].get("type")
+    type_by_child = {ch: roles.get((ch, pa), (edge_info[(ch, pa)].get("type"),
+                                              None))[0]
                      for (ch, pa) in edge_info
                      if sources.get((ch, pa)) is not None}
     # The twins of each part, grouped once (in axis_by_child's order, which
@@ -1594,8 +1983,10 @@ def _mirror_axis_fallback(comps, edge_info, inherit_type=False,
                 inv_of[ch] = None
         return inv_of[ch]
 
+    inherited = {}                        # (child, parent) -> twins' type
     for (child, parent), info in edge_info.items():
-        if info.get("axis") is not None or info.get("declared"):
+        if info.get("axis") is not None or info.get("declared") \
+                or (child, parent) in roles:
             continue
         # the child's OWN mates hold it rigid (a bolted mount, a fully
         # constrained pair): that is evidence, where the twin is only an
@@ -1683,10 +2074,19 @@ def _mirror_axis_fallback(comps, edge_info, inherit_type=False,
             ttypes = {type_by_child[s] for s in sibs
                       if is_single_dof(type_by_child.get(s))}
             if len(ttypes) == 1:
-                info["type"] = next(iter(ttypes))
-                info["lower"], info["upper"] = (
-                    (-0.05, 0.05) if info["type"] == "prismatic"
-                    else (-3.141592, 3.141592))
+                inherited[(child, parent)] = next(iter(ttypes))
+    held, _hinges = _held_still(motions, {
+        frozenset(pair): (jt, pair[1], pair[0])
+        for pair, jt in inherited.items()})
+    for pair, jt in inherited.items():
+        info = edge_info[pair]
+        if frozenset(pair) in held:
+            info["note"] = (info.get("note") or "geo:") + (
+                f"; its twins are {jt}, but" + _HELD_STILL_NOTE[1:])
+            continue
+        info["type"] = jt
+        info["lower"], info["upper"] = (
+            (-0.05, 0.05) if jt == "prismatic" else (-3.141592, 3.141592))
     return edge_info
 
 
