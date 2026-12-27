@@ -129,14 +129,59 @@ def mate_records(mates, lock_rotation=False):
     return out
 
 
+def _mate_content(m, digits=None):
+    """What a mate record says, as a hashable value: everything
+    :func:`_mate_constraints` reads of it (see :data:`_GEOMETRY_FIELDS`).
+
+    Parameters
+    ----------
+    m : dict
+        A mate record.
+    digits : int or None
+        None keeps the values exactly and the entities in their order (the
+        analysis reads which entity comes first).  An int rounds the values
+        to that many digits and sorts the entities, so the same mate read
+        through either part's ``GetMates`` gives the same value.
+
+    Returns
+    -------
+    tuple
+        ``(type, rotation_locked, entities)``; one entity is its kind,
+        point, direction and radius together, so two different mates whose
+        entities only share points and directions stay apart.
+    """
+    etypes = list(m.get("etypes") or ())
+    radii = list(m.get("radii") or ())
+    dirs = list(m["dirs"])
+
+    def num(v):
+        v = float(v)
+        return v if digits is None else round(v, digits) + 0.0
+
+    def radius(i):
+        r = radii[i] if i < len(radii) else None
+        return None if r is None else num(r)
+
+    ents = tuple(
+        (etypes[i] if i < len(etypes) else None,
+         tuple(num(v) for v in p),
+         tuple(num(v) for v in dirs[i]) if i < len(dirs) else None,
+         radius(i))
+        for i, p in enumerate(m["points"]))
+    if digits is not None:
+        ents = tuple(sorted(ents, key=repr))
+    return (m["type"], bool(m.get(ROTATION_LOCKED)), ents)
+
+
 def _dedup_geo(mates):
-    """Drop the duplicate mate records from per-component GetMates iteration."""
+    """Drop the duplicate mate records from per-component GetMates iteration.
+
+    Only the same mate read twice is a duplicate: the key is all the mate
+    says (:func:`_mate_content`), rounded, with its entities in any order.
+    """
     seen = {}
     for m in mates:
-        key = (m["type"], bool(m.get(ROTATION_LOCKED)), tuple(sorted(
-            tuple(round(float(v), 9) for v in (list(p) + list(d)))
-            for p, d in zip(m["points"], m["dirs"]))))
-        seen.setdefault(key, m)
+        seen.setdefault(_mate_content(m, digits=9), m)
     return list(seen.values())
 
 
@@ -505,15 +550,7 @@ def _as_dict(m):
 
 def _geometry_key(mates):
     """A hashable copy of the parts of ``mates`` the analysis reads."""
-    key = []
-    for m in mates:
-        key.append((m["type"],
-                    tuple(m.get("etypes") or ()),
-                    tuple(tuple(float(v) for v in p) for p in m["points"]),
-                    tuple(tuple(float(v) for v in d) for d in m["dirs"]),
-                    tuple(m.get("radii") or ()),
-                    bool(m.get(ROTATION_LOCKED))))
-    return tuple(key)
+    return tuple(_mate_content(m) for m in mates)
 
 
 def _geometry(mates):
