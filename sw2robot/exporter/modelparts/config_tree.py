@@ -33,6 +33,7 @@ from ..name_index import (
 from ..namecfg import name_map
 from ..sectioncfg import joint_rows
 from ..state import edge_ends
+from .hardware import motor_axes
 from .limits import _axis_cos, _carried_limit_misfit, _contact_point_on_axis
 from .loops import (
     _auto_loop_mimic,
@@ -1554,7 +1555,12 @@ def _finalize_tree(comps, adjacency, base, parent_of, edge_info, root_rpy=None,
 
 def build_tree(comps, adjacency, base, directed=None, root_rpy=None,
                root_z_offset=0.0, root_xyz=None, closures_out=None,
-               anchor_frames=None, anchors_out=None, up_axis="y"):
+               anchor_frames=None, anchors_out=None, up_axis="y",
+               motors=None):
+    """``motors``: what a motor is, as ``assemble.actuator_names`` reads
+    it from the config (the keywords of
+    :func:`~.hardware.is_actuator_part`); the automatic tree keeps the
+    hinges motors turn."""
     if directed:
         # the relations between rigid groups the automatic tree reads, so
         # the rows and the loop closures see the same joints it built
@@ -1563,9 +1569,12 @@ def build_tree(comps, adjacency, base, directed=None, root_rpy=None,
                                                   directed)
         _warn_held_hinges(held_hinges, edge_info)
     else:
-        parent_of, edge_info = _auto_parent_map(comps, adjacency, base)
+        drive_axes = motor_axes(comps, adjacency, **(motors or {}))
+        parent_of, edge_info = _auto_parent_map(comps, adjacency, base,
+                                                drive_axes)
         _auto_mimic(comps, adjacency, parent_of, edge_info)
-        _auto_loop_mimic(comps, adjacency, parent_of, edge_info, base)
+        _auto_loop_mimic(comps, adjacency, parent_of, edge_info, base,
+                         drive_axes)
         # a limit mate between parts screwed on either side of a joint gives
         # that joint its travel, as in a configured tree
         _carry_limits(adjacency, parent_of, edge_info,

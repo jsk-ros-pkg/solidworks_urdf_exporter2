@@ -35,6 +35,7 @@ from ..name_index import (
     shared_instance_depth,
 )
 from ..state import edge_ends
+from .hardware import on_motor_axis
 from .records import (
     Port,
     _cad_lock,
@@ -970,7 +971,7 @@ def _read_group_relations(comps, adjacency):
     return edge, rigid, forced, locked, support, motions, held, held_hinges
 
 
-def _auto_parent_map(comps, adjacency, base):
+def _auto_parent_map(comps, adjacency, base, drive_axes=()):
     """Spanning forest rooted at base -> (parent_of, edge_info).
 
     Three-tier BFS.  Tier 0: edges the GLOBAL solve proves rigid (zero
@@ -982,6 +983,11 @@ def _auto_parent_map(comps, adjacency, base):
     leftovers, couplings) as a last resort.  On graphs without mate
     geometry every edge is tier 0 and the traversal is the plain sorted
     BFS it always was.
+
+    Of the edges a tier offers, a movable one on a motor's axis
+    (``drive_axes``, :func:`~.hardware.motor_axes`) is taken first, so the
+    hinge a motor turns stays in the tree and a closed loop is cut at a free
+    hinge instead.
 
     edge_info[(child,parent)] = {type, axis:(pt,dir)|None, lower, upper}."""
     edge, rigid, forced, locked, support, motions, held, held_hinges = \
@@ -1034,6 +1040,10 @@ def _auto_parent_map(comps, adjacency, base):
         return 1 if key in weak else 0
 
     by_name = {c.name: c for c in comps}
+
+    def motor_edge(key):
+        jt, ax, _note = edge[key]
+        return is_single_dof(jt) and on_motor_axis(ax, drive_axes)
 
     def dist2(name):
         t = by_name[name].world[:3, 3]
@@ -1181,6 +1191,7 @@ def _auto_parent_map(comps, adjacency, base):
                      and tier(frozenset((cur, nb))) <= want]
             if cands:
                 cands.sort(key=lambda e: (
+                    not motor_edge(frozenset(e)),
                     tuple(-x for x in _edge_pref(*e)), e[0], e[1]))
                 cur, nb = cands[0]
                 visited.add(nb)

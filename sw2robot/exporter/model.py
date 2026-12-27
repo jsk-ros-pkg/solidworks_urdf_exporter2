@@ -25,7 +25,7 @@ from .mate_relation import (
     mate_motion_basis,
     strict_min_radius,
 )
-from .modelparts.assemble import build_model, from_graph
+from .modelparts.assemble import actuator_names, build_model, from_graph
 from .modelparts.com_document import (
     _component_states,
     _mate_edges,
@@ -171,6 +171,7 @@ __all__ = [
     "_up_axis_matrix",
     "_warn_unsolved_mates",
     "_word_pattern",
+    "actuator_names",
     "apply_reference_axis_overrides",
     "as_iface",
     "build_mate_graph",

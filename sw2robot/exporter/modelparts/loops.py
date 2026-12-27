@@ -9,6 +9,7 @@ from ..joint_types import can_mimic, is_rotary, is_single_dof
 from ..jointref import JointIdentity, pair_key
 from ..mate_relation import _COUPLING_MATES, _perp_basis, canonical_sign, mate_relation
 from ..state import edge_ends
+from .hardware import on_motor_axis
 from .limits import _carried_limit_misfit
 from .records import safe_name
 
@@ -202,7 +203,8 @@ def _fit_through_origin(q, f, tol=_LOOP_FIT_TOL, max_deg=_LOOP_FIT_MAX_DEG):
     return best[1]
 
 
-def _auto_loop_mimic(comps, adjacency, parent_of, edge_info, base):
+def _auto_loop_mimic(comps, adjacency, parent_of, edge_info, base,
+                     drive_axes=()):
     """Couple the passive joints of a closed-loop *planar four-bar* to its driver.
 
     A SolidWorks closed linkage (a needle-holder pantograph, a parallel-jaw
@@ -282,7 +284,8 @@ def _auto_loop_mimic(comps, adjacency, parent_of, edge_info, base):
                            "d": np.asarray(d, float),
                            "type": info.get("type"),
                            "tedge": tedge, "gu": find(u), "gv": find(v),
-                           "names": tuple(sorted((link_of[u], link_of[v])))})
+                           "names": tuple(sorted((link_of[u], link_of[v]))),
+                           "motor": on_motor_axis((pt, d), drive_axes)})
         groups = []
         for n in ring:
             g = find(n)
@@ -339,11 +342,14 @@ def _auto_loop_mimic(comps, adjacency, parent_of, edge_info, base):
                        if x is not h and gm in (x["gu"], x["gv"])), None)
             return (np.linalg.norm(h["p2"] - h2["p2"])
                     if h2 is not None else float("inf"))
-        # driver = the most crank-like grounded hinge: the shorter its moving
-        # bar, the more it swings per unit linkage travel, so it is the natural
-        # input (and the best-conditioned to drive).  Ties by the names of the
-        # links it joins, not by the tree around it.
-        driver = min(drivers, key=lambda h: (round(moving_bar(h), 9),
+        # driver = the grounded hinge a motor turns (``drive_axes``, the
+        # axes review_joint_drives reads too); with none or both, the most
+        # crank-like one: the shorter its moving bar, the more it swings per
+        # unit linkage travel, so it is the natural input (and the
+        # best-conditioned to drive).  Ties by the names of the links it
+        # joins, not by the tree around it.
+        driver = min(drivers, key=lambda h: (not h["motor"],
+                                             round(moving_bar(h), 9),
                                              h["names"]))
         other_ground = next(h for h in ground_h if h is not driver)
         g_in = moving_group(driver)
