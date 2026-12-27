@@ -41,7 +41,7 @@ from .loops import (
     _parent_chain,
 )
 from .records import Joint, _cad_lock, _config_error
-from .solver import _mirror_axis_fallback
+from .solver import _mirror_axis_fallback, _warn_held_hinges
 from .tree import (
     _auto_parent_map,
     _declared_physics,
@@ -1550,9 +1550,10 @@ def build_tree(comps, adjacency, base, directed=None, root_rpy=None,
     if directed:
         # the relations between rigid groups the automatic tree reads, so
         # the rows and the loop closures see the same joints it built
-        read_group_relations(comps, adjacency)
+        held_hinges = read_group_relations(comps, adjacency)[-1]
         parent_of, edge_info = _config_parent_map(comps, adjacency, base,
                                                   directed)
+        _warn_held_hinges(held_hinges, edge_info)
     else:
         parent_of, edge_info = _auto_parent_map(comps, adjacency, base)
         _auto_mimic(comps, adjacency, parent_of, edge_info)

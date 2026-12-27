@@ -46,6 +46,8 @@ from .solver import (
     _demote_coaxial_duplicates,
     _demote_globally_locked,
     _mirror_axis_fallback,
+    _warn_held_hinges,
+    _welds_keeping_hinges,
 )
 
 # How many part names a binding error lists before it only counts the rest.
@@ -910,6 +912,14 @@ def _read_group_relations(comps, adjacency):
         the ``force_fixed`` edges and the LOCK edges.
     support : dict
         What :func:`_demote_coaxial_duplicates` returned.
+    motions : AssemblyMotions
+        What the whole assembly lets two parts do (see
+        :func:`_demote_globally_locked`).
+    held, held_hinges
+        The slides the whole assembly's mates lock, made fixed, with the
+        ``(joint_type, axis)`` their own mates gave them, and the hinges
+        those mates hold still, which stay movable (see
+        :func:`_fix_slides_the_mates_hold`).
     """
     names = {c.name for c in comps}
     edge, relation = {}, {}
@@ -918,7 +928,8 @@ def _read_group_relations(comps, adjacency):
         if a in names and b in names:
             relation[key] = mate_relation(rec)
             edge[key] = relation[key].joint
-    rigid, motions = _demote_globally_locked(comps, adjacency, edge)
+    rigid, motions, held, held_hinges = _demote_globally_locked(
+        comps, adjacency, edge)
     # A fixed edge the classifier is CONFIDENT about (a bolted/fastener mount, an
     # explicit weld, a fully-constrained pair) is rigid STRUCTURE even when the
     # global twist solve left it a spurious slide (an unmodelled face contact
@@ -926,8 +937,9 @@ def _read_group_relations(comps, adjacency):
     # (e.g. the rail holder on the body) stays grouped with its parent instead of
     # being entered through a joint from the far side.  "under-constrained" stays
     # weak -- that one really is a low-confidence guess.
+    # (a locked slide is decided below, by _welds_keeping_hinges)
     for key, (jt, _ax, note) in edge.items():
-        if jt == "fixed" and key not in rigid and any(
+        if jt == "fixed" and key not in rigid and key not in held and any(
                 s in (note or "") for s in
                 ("fastener", "axial slide", "fully constrained",
                  "force_fixed", "welded")):
@@ -943,6 +955,8 @@ def _read_group_relations(comps, adjacency):
     # joint, inverting the hierarchy.  Treat a LOCK as the rigid tie it is.
     locked = {key for key, rec in adjacency.items()
               if key in edge and "LOCK" in (rec.get("types") or [])}
+    # a slide the mates lock welds its parts only where no hinge is lost
+    rigid |= _welds_keeping_hinges(edge, held, rigid | forced | locked)
     # Every step above that decides an edge (the global lock, an idle
     # spinner's weld, a stilled hinge, a coaxial support bearing) writes a
     # new joint for it, so an edge still holding the tuple its own mates gave
@@ -953,7 +967,7 @@ def _read_group_relations(comps, adjacency):
     if rigid:
         _merge_group_edges(edge, adjacency, rigid | forced | locked,
                            open_fixed, motions)
-    return edge, rigid, forced, locked, support
+    return edge, rigid, forced, locked, support, motions, held, held_hinges
 
 
 def _auto_parent_map(comps, adjacency, base):
@@ -970,8 +984,8 @@ def _auto_parent_map(comps, adjacency, base):
     BFS it always was.
 
     edge_info[(child,parent)] = {type, axis:(pt,dir)|None, lower, upper}."""
-    edge, rigid, forced, locked, support = read_group_relations(
-        comps, adjacency)
+    edge, rigid, forced, locked, support, motions, held, held_hinges = \
+        read_group_relations(comps, adjacency)
     neighbors = {c.name: [] for c in comps}
     for key in edge:
         a, b = edge_ends(key)
@@ -1271,7 +1285,11 @@ def _auto_parent_map(comps, adjacency, base):
     # mate-less mirror/pattern copies inherit the joint (type + reflected axis)
     # of their mated twin, so the right gripper finger is a revolute like the
     # left one instead of a dead fixed link
-    _mirror_axis_fallback(comps, edge_info, inherit_type=True)
+    _mirror_axis_fallback(comps, edge_info, inherit_type=True,
+                          motions=motions, roles={
+                              pair: held[frozenset(pair)] for pair in edge_info
+                              if frozenset(pair) in held})
+    _warn_held_hinges(held_hinges, edge_info)
     return parent_of, edge_info
 
 
