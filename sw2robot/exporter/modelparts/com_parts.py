@@ -522,14 +522,17 @@ def _component_solving(component):
     return _SOLVING_MODES.get(_com_int(safe_prop(component, "Solving")))
 
 
-def _mate_key(owners, points, dirs):
-    """A mate's identity within one document: its entities' components and
-    world geometry, rounded, in a fixed order.  The same mate read through
-    a component's ``GetMates`` and through its feature gets the same key."""
+def _mate_key(owners, etypes, points, dirs):
+    """A mate's identity within one document: its entities' components,
+    kinds and world geometry, rounded, in a fixed order.  The same mate read
+    through a component's ``GetMates`` and through its feature gets the same
+    key; a face mate and an edge mate at the same place do not."""
     return tuple(sorted(
-        (owner or "", tuple(round(float(v), 7) for v in point),
+        (owner or "", etype if etype is not None else -1,
+         tuple(round(float(v), 7) for v in point),
          tuple(round(float(v), 7) for v in direction))
-        for owner, point, direction in zip(owners, points, dirs)))
+        for owner, etype, point, direction
+        in zip(owners, etypes, points, dirs)))
 
 
 def _concentric_lock_rotations(doc):
@@ -559,13 +562,14 @@ def _concentric_lock_rotations(doc):
         locked = _com_int(safe_prop(data, "LockRotation"))
         if locked is None or mf.mate is None:
             continue
-        owners, points, dirs = [], [], []
+        owners, etypes, points, dirs = [], [], [], []
         for owner, eg in mf.entities:
             if eg is not None:
                 owners.append(owner)
+                etypes.append(eg[0])
                 points.append(eg[1])
                 dirs.append(eg[2])
-        out[_mate_key(owners, points, dirs)] = bool(locked)
+        out[_mate_key(owners, etypes, points, dirs)] = bool(locked)
     return out
 
 
@@ -819,8 +823,8 @@ def build_mate_graph(doc, comps):
                     geo["radii"].append(r)
                     geo["owners"].append(rn or "")
             if mtype == CONCENTRIC:
-                locked = locks.get(_mate_key(geo["owners"], geo["points"],
-                                             geo["dirs"]))
+                locked = locks.get(_mate_key(geo["owners"], geo["etypes"],
+                                             geo["points"], geo["dirs"]))
                 if locked is not None:
                     geo["lock_rotation"] = locked
             real = list(dict.fromkeys(t for t in tops if t != "__ground__"))
