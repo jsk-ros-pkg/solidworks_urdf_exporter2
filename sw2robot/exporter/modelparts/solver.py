@@ -861,9 +861,9 @@ def _slide_turn_blocked_hinges(edge, adjacency, idx, A, N, cons, row_keys,
         if moves:
             continue
         if moves is None:
-            print(f"      global solve: cannot tell whether "
-                  f"{' -- '.join(sorted(key))} is locked or only stops at "
-                  f"the saved pose ({why}); treating it as locked")
+            _report.say(f"      global solve: cannot tell whether "
+                        f"{' -- '.join(sorted(key))} is locked or only stops at "
+                        f"the saved pose ({why}); treating it as locked")
         edge[key] = ("fixed", None,
                      (slides[key][3] or "geo:") + "; the assembly blocks "
                      "the turn about the axis, and the mates the global "
@@ -1200,9 +1200,9 @@ def _solve_globally(idx, keys, forms, out_forms, welded, adjacency, edge,
             count["stationary"] += 1
             continue
         if moves is None:
-            print(f"      global solve: cannot tell whether "
-                  f"{' -- '.join(sorted(key))} is locked or only stops at "
-                  f"the saved pose ({why}); treating it as locked")
+            _report.say(f"      global solve: cannot tell whether "
+                        f"{' -- '.join(sorted(key))} is locked or only stops at "
+                        f"the saved pose ({why}); treating it as locked")
         rigid.add(key)
         edge[key] = _globally_locked(edge[key][2])
         count["demoted"] += 1
@@ -1355,37 +1355,37 @@ def _demote_globally_locked(comps, adjacency, edge):
             rigid.update(k for k in keys if not is_single_dof(edge[k][0])
                          and not _edge_is_weak(
                              edge[k], adjacency.get(k, {}).get("types")))
-            print(f"      WARNING: global solve skipped for {parts} parts: "
-                  f"they make {n_body} bodies in one loop, more than the "
-                  f"{_GLOBAL_SOLVE_MAX_BODIES} it solves; a joint the rest "
-                  f"of the assembly locks may stay movable")
+            _report.say(f"      WARNING: global solve skipped for {parts} parts: "
+                        f"they make {n_body} bodies in one loop, more than the "
+                        f"{_GLOBAL_SOLVE_MAX_BODIES} it solves; a joint the rest "
+                        f"of the assembly locks may stay movable")
     count = {"demoted": demoted, "stationary": 0, "spun": 0, "slides": 0,
              "stilled": 0, "promoted": 0}
     for part, keys in systems:
         _solve_globally(part, keys, forms, out_forms, welded, adjacency, edge,
                         rigid, count, motions)
     if count["spun"]:
-        print(f"      global solve: {count['spun']} part(s) only spin about "
-              f"their own axis between parts the assembly holds together "
-              f"-> fixed")
+        _report.say(f"      global solve: {count['spun']} part(s) only spin about "
+                    f"their own axis between parts the assembly holds together "
+                    f"-> fixed")
     if count["slides"]:
-        print(f"      global solve: {count['slides']} hinge(s) cannot turn in "
-              f"the assembly, only slide along their axis -> prismatic")
+        _report.say(f"      global solve: {count['slides']} hinge(s) cannot turn in "
+                    f"the assembly, only slide along their axis -> prismatic")
     if count["stilled"]:
-        print(f"      global solve: {count['stilled']} hinge(s) can neither "
-              f"turn nor slide once the mates the solve leaves out are "
-              f"counted -> fixed")
+        _report.say(f"      global solve: {count['stilled']} hinge(s) can neither "
+                    f"turn nor slide once the mates the solve leaves out are "
+                    f"counted -> fixed")
     if count["demoted"]:
-        print(f"      global solve: {count['demoted']} pairwise-movable "
-              f"edge(s) are locked by the rest of the assembly")
+        _report.say(f"      global solve: {count['demoted']} pairwise-movable "
+                    f"edge(s) are locked by the rest of the assembly")
     if count["stationary"]:
-        print(f"      global solve: {count['stationary']} pairwise-movable "
-              f"edge(s) only stop at the saved pose and move on either side "
-              f"of it -> kept movable")
+        _report.say(f"      global solve: {count['stationary']} pairwise-movable "
+                    f"edge(s) only stop at the saved pose and move on either side "
+                    f"of it -> kept movable")
     promoted = count["promoted"]
     if promoted:
-        print(f"      global solve: {promoted} concentric slide(s) are FREE in "
-              f"the assembly -> prismatic (linear guide, not a fastener)")
+        _report.say(f"      global solve: {promoted} concentric slide(s) are FREE in "
+                    f"the assembly -> prismatic (linear guide, not a fastener)")
         # Two PARALLEL promoted slides off a common frame part, whose moving
         # ends are directly tied, are one carriage on twin rails (the gantry's
         # two rail holders): only ONE is the real DOF.  Weld the tie between
@@ -1412,8 +1412,8 @@ def _demote_globally_locked(comps, adjacency, edge):
                     rigid.add(tie)
                     welded += 1
         if welded:
-            print(f"      global solve: {welded} twin-rail tie(s) welded "
-                  f"rigid (one carriage, one slide DOF)")
+            _report.say(f"      global solve: {welded} twin-rail tie(s) welded "
+                        f"rigid (one carriage, one slide DOF)")
     return rigid, motions
 
 

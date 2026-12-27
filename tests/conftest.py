@@ -1,5 +1,13 @@
 """Shared test setup."""
-import pytest
+import os
+
+# One BLAS thread per test process, set before numpy is imported: with
+# ``-n auto`` every worker's SVD would otherwise start a thread per core, and
+# the suite's time would depend on the machine.  A value the person set wins.
+for _var in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS"):
+    os.environ.setdefault(_var, "1")
+
+import pytest  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
@@ -35,3 +43,15 @@ def _own_data_dir(tmp_path_factory, monkeypatch):
     folder of the test, never to the user's own."""
     from sw2robot.exporter.sw_user_prefs import DATA_DIR_ENV
     monkeypatch.setenv(DATA_DIR_ENV, str(tmp_path_factory.mktemp("data")))
+
+
+@pytest.fixture(autouse=True)
+def _fresh_group_relations(monkeypatch):
+    """Start each test with no stored rigid-group relations.
+
+    A build reuses the whole-assembly solve of an earlier build with the
+    same mates and settings (``tree.read_group_relations``); a test that
+    replaces a function inside the solve must see it run.
+    """
+    from sw2robot.exporter.modelparts import tree
+    monkeypatch.setattr(tree, "_relations", type(tree._relations)())
