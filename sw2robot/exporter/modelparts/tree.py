@@ -4,6 +4,13 @@ base, and the parent map chosen from the mates.
 
 from __future__ import annotations
 
+import copy
+import hashlib
+import pickle
+import sys
+import threading
+from collections import OrderedDict
+
 import numpy as np
 
 from .. import report as _report
@@ -789,16 +796,94 @@ def _merge_group_edges(edge, adjacency, tied, open_fixed, motions):
                 recs[k][MERGED_INTO] = into
                 edge[k] = mate_relation(recs[k]).joint
         merged += 1
-        print(f"      merged mates: the {len(keys)} edges between the rigid "
-              f"groups of {' -- '.join(into)} leave one motion -> one "
-              f"{joint[0]} on that edge (mates: "
-              + "; ".join(f"{' -- '.join(sorted(k))}: "
-                          f"{', '.join(recs[k].get('types') or []) or '-'}"
-                          for k in keys) + ")")
+        _report.say(f"      merged mates: the {len(keys)} edges between the rigid "
+                    f"groups of {' -- '.join(into)} leave one motion -> one "
+                    f"{joint[0]} on that edge (mates: "
+                    + "; ".join(f"{' -- '.join(sorted(k))}: "
+                                f"{', '.join(recs[k].get('types') or []) or '-'}"
+                                for k in keys) + ")")
     return merged
 
 
+# What read_group_relations worked out, by the digest of everything it reads
+# (see _relations_key): a rebuild with the same mates -- every edit in the
+# editor -- reuses it instead of solving the whole assembly again.
+_RELATIONS_KEEP = 8
+_relations = OrderedDict()
+_relations_lock = threading.Lock()
+
+
+def _exporter_settings():
+    """The exporter's module settings (``_GLOBAL_SOLVE_MAX_BODIES``, the
+    tolerances, ...) as they are now: a solve read with other settings is
+    another answer."""
+    out = []
+    for name, mod in sorted(sys.modules.items()):
+        if mod is None or not name.startswith("sw2robot.exporter"):
+            continue
+        for var, value in sorted(vars(mod).items()):
+            if var.strip("_").isupper() and isinstance(
+                    value, (bool, int, float, str, tuple, frozenset)):
+                out.append((name, var, value))
+    return out
+
+
+def _relations_key(comps, adjacency):
+    """The digest of what :func:`read_group_relations` reads: the names and
+    part files of ``comps``, every mate record as it is, and the exporter's
+    settings."""
+    parts = sorted((c.name, c.part_path) for c in comps)
+    records = sorted(((tuple(sorted(k)), rec) for k, rec in adjacency.items()),
+                     key=lambda kr: kr[0])
+    return hashlib.sha256(pickle.dumps(
+        (parts, records, _exporter_settings()), protocol=4)).digest()
+
+
 def read_group_relations(comps, adjacency):
+    """The relations between rigid groups (:func:`_read_group_relations`),
+    worked out once for the same components and mate records.
+
+    A stored answer is used only when the digest of every input is the same;
+    the records it wrote, its console lines and the build notes it took are
+    given again, so the build reads, prints and reports exactly what a fresh
+    process would.
+    """
+    key = _relations_key(comps, adjacency)
+    with _relations_lock:
+        kept = _relations.get(key)
+        if kept is not None:
+            _relations.move_to_end(key)
+    if kept is None:
+        before = {k: pickle.dumps(rec, protocol=4)
+                  for k, rec in adjacency.items()}
+        # The solve prints its lines as it makes them (report.say) and they
+        # are kept here; sys.stdout, which other threads share, is left as
+        # it is.
+        with _report.collecting() as notes, _report.keeping_lines() as log:
+            result = _read_group_relations(comps, adjacency)
+        written = {k: copy.deepcopy(rec) for k, rec in adjacency.items()
+                   if before.get(k) != pickle.dumps(rec, protocol=4)}
+        kept = (copy.deepcopy(result), written, list(notes), list(log))
+        with _relations_lock:
+            _relations[key] = kept
+            while len(_relations) > _RELATIONS_KEEP:
+                _relations.popitem(last=False)
+        _report.record(notes, echo=False)    # their lines were printed
+        return result
+    result, written, notes, log = kept
+    for line in log:
+        _report.say(line)
+    for k, rec in written.items():
+        if k in adjacency:
+            adjacency[k].clear()
+            adjacency[k].update(copy.deepcopy(rec))
+        else:
+            adjacency[k] = copy.deepcopy(rec)
+    _report.record(notes, echo=False)
+    return copy.deepcopy(result)
+
+
+def _read_group_relations(comps, adjacency):
     """Decide once how the edges between the parts' rigid groups move.
 
     The automatic tree, a tree a config's rows give and the loop closures
