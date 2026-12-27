@@ -403,6 +403,38 @@ def free_base_link(root):
     return children[0] if len(children) == 1 else None
 
 
+def urdf_base_link(root):
+    """The model's base link: the URDF's root, or, when that root is a
+    ``world_link:`` root, the one link it holds.
+
+    A ``world_link:`` root (``world``, or a coordinate system such as a
+    ``base_footprint`` on the floor) is a bare link -- no visual, collision
+    or inertial -- with one fixed joint to the base, as the URDF writer
+    writes it.  It only places the robot; the base link is the robot's own
+    body, the one an IMU sits on.
+
+    Parameters
+    ----------
+    root : xml.etree.ElementTree.Element
+        The ``<robot>`` element.
+
+    Returns
+    -------
+    str or None
+        None when the URDF has no root link.
+    """
+    top = urdf_root_link(root)
+    link = next((ln for ln in root.findall("link") if ln.get("name") == top),
+                None)
+    if link is None or len(link):
+        return top
+    hangs = [joint for joint in root.findall("joint")
+             if joint.find("parent").get("link") == top]
+    if len(hangs) != 1 or hangs[0].get("type") != "fixed":
+        return top
+    return hangs[0].find("child").get("link")
+
+
 def _moving_bodies(root, free_root=False):
     """The links that head a moving body of the output, each with the links
     held to it by fixed joints (one rigid body in a simulator).

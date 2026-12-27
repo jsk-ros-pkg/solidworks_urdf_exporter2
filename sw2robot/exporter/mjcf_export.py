@@ -39,7 +39,7 @@ import numpy as np
 from sw2robot._text_io import open_lf
 
 from .joint_types import is_multi_dof
-from .ros_export import write_ros_description_package
+from .ros_export import urdf_base_link, write_ros_description_package
 
 # MuJoCo geom groups the converter emits: 2 = visual (no contact), 3 =
 # collision.  The extras below follow the same convention, and put sites on 4 so
@@ -477,9 +477,33 @@ def _add_imu(root, base_body):
     return True
 
 
-def _base_body(worldbody):
+def _base_body(worldbody, base_link=None):
+    """The body of the model's base link ``base_link``
+    (:func:`~.ros_export.urdf_base_link`), or the first body under
+    ``<worldbody>`` when no name is given; None when it holds no body.
+
+    Under a ``world_link:`` root named after a frame the converter makes
+    that root the first body, with the base link welded below it, so the
+    first body is not the base then.
+
+    Raises
+    ------
+    ValueError
+        When ``base_link`` names no body of the model.
+    """
     bodies = worldbody.findall("body")
-    return bodies[0] if bodies else None
+    if not bodies:
+        # no body at all: nothing to hold an IMU, and whether such a model
+        # may leave is the output gate's call (require_loadable_mjcf)
+        return None
+    if base_link is None:
+        return bodies[0]
+    body = next((b for b in worldbody.iter("body")
+                 if b.get("name") == base_link), None)
+    if body is None:
+        raise ValueError(f"base link {base_link!r} is no body of the MJCF; "
+                         "the IMU has nowhere to go")
+    return body
 
 
 def _measured(root):
@@ -503,8 +527,11 @@ def _measured(root):
 
 
 def add_rl_extras(mjcf_path, *, foot_contacts=True,
-                  imu_sensors=True, foot_links=None):
+                  imu_sensors=True, foot_links=None, base_link=None):
     """Add to a converted MJCF the parts that are specific to THIS robot.
+
+    ``base_link`` names the body the IMU goes on, the URDF's base link
+    (:func:`~.ros_export.urdf_base_link`); without it, the first body.
 
     Everything derivable from the URDF alone -- servo damping, the home
     keyframe and its base height -- is the converter's job and is already done
@@ -547,7 +574,7 @@ def add_rl_extras(mjcf_path, *, foot_contacts=True,
                                             asset_dir, bodies, tags=tags)
 
     if imu_sensors:
-        report["imu"] = _add_imu(root, _base_body(worldbody))
+        report["imu"] = _add_imu(root, _base_body(worldbody, base_link))
 
     ET.indent(tree, space="  ")
     with open(mjcf_path, "wb") as stream:
@@ -961,7 +988,8 @@ def _produce_mjcf_package(pkg_dir, robot_name, out_root, *, pkg,
     _report("extras", "adding foot contacts and sensors")
     report = add_rl_extras(
         mjcf_path, foot_contacts=foot_contacts,
-        foot_links=foot_links, imu_sensors=imu_sensors)
+        foot_links=foot_links, imu_sensors=imu_sensors,
+        base_link=urdf_base_link(urdf_root))
     # nothing leaves as a MuJoCo package that MuJoCo refuses to load
     from .output_gate import require_loadable_mjcf
     what = f"{pkg}/mjcf/{os.path.basename(mjcf_path)}"
