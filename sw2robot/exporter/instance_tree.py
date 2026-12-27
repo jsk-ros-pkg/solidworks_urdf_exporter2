@@ -409,7 +409,33 @@ class InstanceNode:
         return [PlacedPart(child, child.local, to_node @ child.world)
                 for child in self.children]
 
-    def placed_parts(self, whole=None):
+    def topmost(self, paths):
+        """The nodes below this one whose path is in ``paths``, none of
+        them inside another, in pre-order.
+
+        Parameters
+        ----------
+        paths : collection of str
+            Full instance paths.
+
+        Returns
+        -------
+        list of InstanceNode
+        """
+        out = []
+
+        def walk(node):
+            for child in node.children:
+                if child.path in paths:
+                    out.append(child)
+                else:
+                    walk(child)
+
+        if paths:
+            walk(self)
+        return out
+
+    def placed_parts(self, whole=None, left_out=()):
         """Which parts a kept-whole instance stands for, in which
         configuration, and where each sits in the instance.
 
@@ -420,6 +446,10 @@ class InstanceNode:
         whole : callable, optional
             ``whole(node)``: whether a nested instance is listed as one
             part instead of its own parts.
+        left_out : collection of str, optional
+            Instance paths ``exclude:`` takes out of the instance (see
+            ``modelparts.expand.parts_left_out``): they and what lies
+            inside them are not listed.
 
         Returns
         -------
@@ -433,6 +463,8 @@ class InstanceNode:
 
         def walk(node, document):
             for child in node.children:
+                if child.path in left_out:
+                    continue
                 pose = document @ child.local
                 if child.children and not (whole is not None
                                            and whole(child)):

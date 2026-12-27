@@ -1092,9 +1092,9 @@ def dropped_geometry_exempt(model, graph=None):
     graph : dict or GraphState, optional
         The extract.  Every path of its ``deep_worlds`` at or below an
         excluded path is exempt too (an excluded sub-assembly takes its
-        parts with it).  A part inside a sub-assembly kept whole is never
-        removed by ``exclude:``, so it is not exempt even when its name holds
-        the pattern.
+        parts with it).  A part ``exclude:`` takes out of a sub-assembly
+        kept whole is in ``excluded`` too; one the build keeps (and
+        reports) is not exempt, even when its name holds the pattern.
 
     Returns
     -------
