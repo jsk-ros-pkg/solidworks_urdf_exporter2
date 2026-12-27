@@ -146,10 +146,6 @@ class LinkRoutes:
                    if os.path.exists(yml) else "")
         ycfg = _read_cfg(yml_txt)
 
-        def _names(key):
-            v = ycfg.get(key)
-            return [str(x) for x in v] if isinstance(v, list) else []
-
         # each per-link key resolved to the link the build applies
         # it to
         link_index = config_link_index(
@@ -276,7 +272,7 @@ class LinkRoutes:
                 # component first; None for a link with no part behind it.
                 # The tree groups its rows by it; the build does not read it
                 "cad_path": node.path.split("/") if c else None}
-        excluded = _names("exclude")
+        excluded = sectioncfg.exclude_names(ycfg)
         # raw colour overrides keyed by URDF/viewer link name (composed
         # sub-links like 'linkB_1__part_1' are NOT in `links`, which is
         # built per top-level component, so the viewer keys colours off

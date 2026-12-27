@@ -26,7 +26,6 @@ from ..name_index import (
 from ..namecfg import (
     has_root_link_name,
     name_map,
-    name_map_dict,
     names_section,
 )
 from ..namecfg import root_link_name as root_name_of
@@ -1361,7 +1360,7 @@ def resolve_joint_names(model, config, cad_names):
     Sets ``model.split_joint_refs`` and ``model.joint_names``, the mimic
     masters, and re-signs reversed followers, in place.
     """
-    joint_names = name_map_dict(config, "joint_names")
+    joint_names = name_map(config, "joint_names")
     from ..jointref import JointIndex
     jindex = JointIndex.from_joints(model.joints, joint_names)
     if config:
@@ -1425,6 +1424,9 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
     # a top-level key no reader knows (a typo, a row key out of its row)
     # would be ignored without a word: refuse it, naming it
     check_keys(config)
+    # a list or mapping section of the wrong shape, refused as the editor
+    # refuses it (one reader per section)
+    sectioncfg.check_sections(config)
     _check_cad_settings_recorded(graph, config)
     robot_name = robot_name or graph.robot_name
     exclude = list(exclude or [])

@@ -60,7 +60,7 @@ from sw2robot.exporter.jointcfg import (
     read_yaml,
 )
 from sw2robot.exporter.jointref import pair_key
-from sw2robot.exporter.namecfg import name_map_dict
+from sw2robot.exporter.namecfg import name_map
 
 #: The key of the row list in a joint config.
 JOINTS_KEY = "joints"
@@ -1964,7 +1964,7 @@ class JointsDoc:
         data = self._data or {}
         rows = data.get(JOINTS_KEY) or []
         index = JointIndex.from_rows(
-            rows, name_map_dict(data, "joint_names"))
+            rows, name_map(data, "joint_names"))
         me = row_id(rows[i])
         out = set()
         for r in self._rows():
