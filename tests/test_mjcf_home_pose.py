@@ -6,6 +6,8 @@ at the end of its range nearest to 0, a mimic joint where its offset puts it.
 """
 import os
 import shutil
+import subprocess
+import sys
 import xml.etree.ElementTree as ET
 
 import numpy as np
@@ -185,3 +187,28 @@ def test_ranges_holding_zero_give_the_files_of_before(tmp_path):
             other = os.path.join(old, os.path.relpath(path, out))
             with open(path, "rb") as a, open(other, "rb") as b:
                 assert a.read() == b.read(), name
+
+
+@pytest.mark.parametrize("example", ["hook_robot", "jefy"])
+def test_a_world_link_robot_starts_on_the_floor(tmp_path, example):
+    # world_link: true hangs the base from ``world`` by a joint with an
+    # origin; the home keyframe has to hold that pose, lifted onto the floor
+    mujoco = pytest.importorskip("mujoco")
+    from sw2robot.exporter import sim_check
+
+    pkg = tmp_path / example
+    shutil.copytree(os.path.join("examples", example), pkg)
+    config = pkg / f"{example}.joints.yaml"
+    with open(config, "a", encoding="utf-8") as f:
+        f.write("\nworld_link: true\n")
+    subprocess.run([sys.executable, "-m", "sw2robot.exporter.build", str(pkg),
+                    "--config", str(config), "--mujoco"], check=True)
+
+    mjcf = next((tmp_path / f"{example}_mjcf" / "mjcf").glob("*.xml"))
+    report = sim_check.simulate(str(mjcf), seconds=0.1)
+    assert [f for f in report["findings"]
+            if f["code"] == "sim-initial-penetration"] == []
+    model = mujoco.MjModel.from_xml_path(str(mjcf))
+    # facing as in the model: the free joint's quaternion is the base body's
+    np.testing.assert_allclose(model.key("home").qpos[3:7],
+                               model.body("base_link").quat, atol=1e-6)

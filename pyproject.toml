@@ -76,8 +76,9 @@ dependencies = [
     # floating joints as PlanarJoint / FloatingJoint, which the live collision
     # preview poses; >=0.5.8 finds the auto joint limits of a robot with a link
     # without a mesh on a moving link (#728) and of joints a mimic moves
-    # together (#729).
-    "scikit-robot>=0.5.10",
+    # together (#729); >=0.5.14 keeps the pose of a base hung from a world link
+    # in the MJCF home keyframe (#868).
+    "scikit-robot>=0.5.14",
     # only the EXTRACT step (driving SolidWorks COM) needs this, and only on Windows
     "pywin32>=306; sys_platform == 'win32'",
 ]
