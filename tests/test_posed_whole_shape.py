@@ -205,6 +205,43 @@ def test_a_hidden_part_is_not_drawn(tmp_path):
                  _corners(BENT))
 
 
+def test_a_hidden_part_is_not_drawn_when_nothing_moved(tmp_path):
+    """The file's mesh holds every part the instance's own document shows;
+    one the robot hides is left out though no shown part moved."""
+    graph, meshes = _package(tmp_path, arms=[("arm-1", STRAIGHT)])
+    graph.hidden = ["arm-1/upper-1"]
+    comps, notes = _build(graph, meshes)
+    assert comps["arm-1"].mesh_file != "meshes/arm.stl" and not notes
+    _same_points(_vertices(meshes, comps["arm-1"]), _corners(STRAIGHT))
+
+
+def test_a_hidden_part_is_left_out_of_the_collision_too(tmp_path):
+    graph, meshes = _package(tmp_path, arms=[("arm-1", STRAIGHT)])
+    graph.hidden = ["arm-1/fore-1"]
+    with contextlib.redirect_stdout(io.StringIO()):
+        out = normal_output(graph, dict(KEEP), meshes_dir=meshes,
+                            urdf_path=str(tmp_path / "urdf" / "r.urdf"))
+    link = next(el for el in ET.fromstring(out.urdf).iter("link")
+                if el.get("name").startswith("arm"))
+    for shape in ("visual", "collision"):
+        mesh = link.find(f"{shape}/geometry/mesh").get("filename")
+        assert os.path.basename(mesh) != "arm.stl"
+        points = trimesh.load(os.path.join(
+            meshes, os.path.basename(mesh)), force="mesh").vertices
+        _same_points(points, _corners(_at()))
+
+
+def test_an_instance_with_every_part_hidden_keeps_the_files_mesh_unmoved(
+        tmp_path):
+    """The graph does not tell which parts the document itself hides, so a
+    shown instance whose parts the robot all hides keeps the file's mesh
+    while nothing moved."""
+    graph, meshes = _package(tmp_path, arms=[("arm-1", STRAIGHT)])
+    graph.hidden = ["arm-1/upper-1", "arm-1/fore-1"]
+    comps, notes = _build(graph, meshes)
+    assert comps["arm-1"].mesh_file == "meshes/arm.stl" and not notes
+
+
 def test_an_instance_with_every_part_hidden_is_drawn_bent(tmp_path):
     """The build draws a shown instance whose parts the robot all hides, so
     its shape is bent too."""
@@ -281,6 +318,9 @@ def test_an_opposite_hand_configuration_keeps_the_files_mesh(tmp_path):
     arm.sw_com, arm.sw_inertia = info["com"], list(info["inertia"])
     comps, notes = _build(graph, meshes)
     assert comps["arm-1"].mesh_file == "meshes/arm.stl" and not notes
+    graph.hidden = ["arm-1/upper-1"]
+    comps, notes = _build(graph, meshes)
+    assert comps["arm-1"].mesh_file == "meshes/arm.stl" and not notes
 
 
 def test_a_config_key_naming_the_files_mesh_still_names_the_link(tmp_path):
@@ -288,3 +328,124 @@ def test_a_config_key_naming_the_files_mesh_still_names_the_link(tmp_path):
     comps, _ = _build(graph, meshes)
     index = component_index(list(comps.values()))
     assert index.resolve("arm")[0] == "arm_1"
+
+
+TIP = _at(x=0.4)
+RED, BLUE, GREEN = ([255, 0, 0, 255], [0, 0, 255, 255], [0, 255, 0, 255])
+
+
+def _plate_package(tmp_path, shown, file_mesh="arm.glb", tip_mesh=None,
+                   tip=TIP):
+    """A base and one arm kept whole, as its document has it, of three bars
+    ``upper``, ``fore`` and ``tip``, the tip at ``tip``.  The file's mesh
+    holds the bars of ``shown`` (those its own document shows), coloured
+    red, blue and green; ``tip_mesh`` is another mesh for the tip bar."""
+    meshes = tmp_path / "meshes"
+    meshes.mkdir()
+    _box().export(meshes / "bar.stl")
+    poses = {"upper-1": _at(), "fore-1": STRAIGHT, "tip-1": tip}
+    colours = {"upper-1": RED, "fore-1": BLUE, "tip-1": GREEN}
+    pieces = []
+    for name in shown:
+        piece = _box().apply_transform(poses[name])
+        piece.visual.face_colors = colours[name]
+        pieces.append(piece)
+    trimesh.util.concatenate(pieces).export(meshes / file_mesh)
+    bars = [_bar(name, pose) for name, pose in poses.items()]
+    if tip_mesh is not None:
+        tip_mesh.export(meshes / "tip.stl")
+        bars[2] = bars[2].model_copy(update={"mesh_file": "meshes/tip.stl"})
+    info = combine(*(in_frame(record_inertial(p), np.reshape(p.world, (4, 4)))
+                     for p in bars))
+    world = _at(yaw=0.3)
+    arm = ComponentState(
+        name="arm-1", link_name="arm_1", part_path="arm.SLDASM",
+        is_subassembly=True, world=[float(v) for v in world.ravel()],
+        mesh_file=f"meshes/{file_mesh}", sw_mass=info["mass"],
+        sw_com=info["com"], sw_inertia=list(info["inertia"]))
+    deep = {"arm-1": world, **{f"arm-1/{name}": world @ pose
+                               for name, pose in poses.items()}}
+    graph = GraphState(
+        robot_name="r", source_assembly="r.SLDASM",
+        components=[_bar("base-1", _at(z=-0.1), fixed=True), arm],
+        subassemblies={"arm.SLDASM": SubGraph(components=bars)},
+        ground=["base-1"], base="base-1",
+        deep_worlds={k: [float(v) for v in m.ravel()]
+                     for k, m in deep.items()})
+    return graph, str(meshes)
+
+
+def _triangles(meshes, comp):
+    mesh = trimesh.load(os.path.join(os.path.dirname(meshes),
+                                     comp.mesh_file), force="mesh")
+    return mesh, {tuple(sorted(map(tuple, np.round(t, 6) + 0.0)))
+                  for t in mesh.triangles}
+
+
+def test_a_hidden_part_in_the_files_mesh_is_taken_out_of_it(tmp_path):
+    """Nothing moved: the hidden part's triangles go, the rest of the
+    file's mesh stays as it is, colours too."""
+    graph, meshes = _plate_package(tmp_path, ["upper-1", "fore-1", "tip-1"])
+    graph.hidden = ["arm-1/fore-1"]
+    comps, notes = _build(graph, meshes)
+    assert comps["arm-1"].mesh_file != "meshes/arm.glb" and not notes
+    mesh, got = _triangles(meshes, comps["arm-1"])
+    _same_points(mesh.vertices, _corners(_at(), TIP))
+    whole = trimesh.load(tmp_path / "meshes" / "arm.glb", force="mesh")
+    keep = np.r_[0:12, 24:36]
+    assert got == {tuple(sorted(map(tuple, np.round(t, 6) + 0.0)))
+                   for t in whole.triangles[keep]}
+    colours = {tuple(c) for c in mesh.visual.face_colors}
+    assert colours == {tuple(RED), tuple(GREEN)}
+
+
+def test_a_hidden_part_absent_from_the_files_mesh_keeps_it(tmp_path):
+    """Its own document hides the part too: the file's mesh is used as it
+    is, under its own name and without a note."""
+    graph, meshes = _plate_package(tmp_path, ["upper-1", "tip-1"])
+    graph.hidden = ["arm-1/fore-1"]
+    before = sorted(os.listdir(meshes))
+    comps, notes = _build(graph, meshes)
+    assert comps["arm-1"].mesh_file == "meshes/arm.glb" and not notes
+    assert sorted(os.listdir(meshes)) == before
+
+
+def test_a_part_its_own_document_hides_does_not_appear(tmp_path):
+    """The tip is hidden in the sub-assembly's document only, so in no
+    list; the fore bar the robot hides is in the file's mesh.  Only the
+    upper bar is drawn."""
+    graph, meshes = _plate_package(tmp_path, ["upper-1", "fore-1"])
+    graph.hidden = ["arm-1/fore-1"]
+    comps, notes = _build(graph, meshes)
+    assert not notes
+    _same_points(_vertices(meshes, comps["arm-1"]), _corners(_at()))
+
+
+def test_a_hidden_part_partly_in_the_files_mesh_is_reported(tmp_path):
+    """The tip's mesh is another configuration than the file's mesh holds:
+    half its triangles are found.  Nothing is guessed: the file's mesh
+    stays and the note names the part."""
+    other = trimesh.util.concatenate(
+        [_box(), _box().apply_translation([0.0, 0.0, 0.05])])
+    graph, meshes = _plate_package(tmp_path, ["upper-1", "fore-1", "tip-1"],
+                                   tip_mesh=other)
+    graph.hidden = ["arm-1/tip-1"]
+    comps, notes = _build(graph, meshes)
+    assert comps["arm-1"].mesh_file == "meshes/arm.glb"
+    note, = [n for n in notes if "drawn as its own document" in n.message]
+    assert "'arm-1/tip-1' (12 of its 24 triangles)" in note.message
+    assert note.subject == "arm_1"
+
+
+def test_a_hidden_part_on_a_shown_one_takes_only_its_own_triangles(
+        tmp_path):
+    """Two parts at one place share every triangle: hiding one leaves the
+    other's."""
+    graph, meshes = _plate_package(tmp_path, ["upper-1", "fore-1", "tip-1"],
+                                   tip=STRAIGHT)
+    graph.hidden = ["arm-1/tip-1"]
+    comps, notes = _build(graph, meshes)
+    assert not notes
+    mesh, _ = _triangles(meshes, comps["arm-1"])
+    assert len(mesh.faces) == 24
+    _same_points(mesh.vertices, _corners(_at(), STRAIGHT))

@@ -118,21 +118,29 @@ class _PartMeshes:
                     f"read ({type(e).__name__}: {e})") from e
         return self._digests[mesh_file]
 
-    def placed(self, part):
-        """A copy of the part's mesh (metres) at its pose in the instance."""
+    def _read(self, mesh_file, what):
+        """The mesh (metres) of the file, read once."""
         from .ros_export import _load_mesh_metres
 
-        if part.mesh_file not in self._meshes:
+        if mesh_file not in self._meshes:
             try:
-                self._meshes[part.mesh_file] = _load_mesh_metres(
-                    self.path(part.mesh_file))
+                self._meshes[mesh_file] = _load_mesh_metres(
+                    self.path(mesh_file))
             except Exception as e:      # each format's reader has its own
                 raise _Unreadable(
-                    f"the mesh of its part '{part.node.name}' cannot be read "
-                    f"({type(e).__name__}: {e})") from e
-        mesh = self._meshes[part.mesh_file].copy()
+                    f"{what} cannot be read ({type(e).__name__}: {e})") from e
+        return self._meshes[mesh_file]
+
+    def placed(self, part):
+        """A copy of the part's mesh (metres) at its pose in the instance."""
+        mesh = self._read(part.mesh_file,
+                          f"the mesh of its part '{part.node.name}'").copy()
         mesh.apply_transform(part.posed)
         return mesh
+
+    def whole(self, mesh_file):
+        """The mesh (metres) of a kept-whole instance's file, as read."""
+        return self._read(mesh_file, f"its file's mesh {mesh_file!r}")
 
 
 def _posed_mesh(mesh_file, parts, meshes, meshes_dir):
@@ -170,6 +178,194 @@ def _posed_mesh(mesh_file, parts, meshes, meshes_dir):
     return posixpath.join("meshes", os.path.basename(out))
 
 
+# A vertex of a hidden part's mesh, placed in the instance, is one of the
+# file's mesh when it lies this close (m).  The file's mesh and the part
+# meshes are the same tessellation; this only absorbs the rounding of the
+# poses and of the units (a .3dxml is in mm).
+MATCH_TOL = 1e-5
+
+
+class _PartlyFound(Exception):
+    """A hidden part only some of whose triangles are in the file's mesh."""
+
+
+def _corner_ids(vertices):
+    """An id per vertex, alike for vertices at one point."""
+    return np.unique(np.round(vertices, 12) + 0.0, axis=0,
+                     return_inverse=True)[1].reshape(-1)
+
+
+def _rows(keys):
+    """Each row of an int array as one comparable value."""
+    keys = np.ascontiguousarray(keys, dtype="<i8")
+    return keys.view(np.dtype((np.void, keys.itemsize * keys.shape[1]))
+                     ).reshape(-1)
+
+
+class _Triangles:
+    """The triangles of a file's mesh, to find those of its parts in.
+
+    Triangles are compared by their corners, in any order.  Each triangle of
+    a part takes one triangle of the mesh, one facing the same way first, so
+    two parts sharing a coincident triangle each find theirs.
+    """
+
+    def __init__(self, whole):
+        from scipy.spatial import cKDTree
+
+        self.whole = whole
+        ids = _corner_ids(whole.vertices)
+        self._corners = cKDTree(
+            np.asarray(whole.vertices)[np.unique(ids, return_index=True)[1]])
+        self._rows = _rows(np.sort(ids[whole.faces], axis=1))
+        self.taken = np.zeros(len(whole.faces), dtype=bool)
+
+    def take(self, part):
+        """Find and take the triangles of ``part`` (same frame and unit).
+
+        Degenerate triangles of ``part`` (two corners at one point) are not
+        looked for.
+
+        Returns
+        -------
+        found : numpy.ndarray of int
+            The faces of the file's mesh that are ``part``'s triangles.
+        total : int
+            How many triangles of ``part`` were looked for.
+        """
+        own = _corner_ids(part.vertices)[part.faces]
+        proper = ((own[:, 0] != own[:, 1]) & (own[:, 1] != own[:, 2])
+                  & (own[:, 0] != own[:, 2]))
+        distance, nearest = self._corners.query(
+            part.vertices, distance_upper_bound=MATCH_TOL)
+        nearest = np.where(np.isfinite(distance), nearest, -1)
+        keys = np.sort(nearest[part.faces], axis=1)
+        looked = np.flatnonzero(proper & (keys[:, 0] >= 0))
+        rows = _rows(keys[looked])
+        candidates = {}
+        for face in np.flatnonzero(np.isin(self._rows, rows) & ~self.taken):
+            candidates.setdefault(self._rows[face].tobytes(),
+                                  []).append(face)
+        normals = self.whole.face_normals
+        part_normals = part.face_normals
+        found = []
+        for face, row in zip(looked, rows):
+            faces = candidates.get(row.tobytes())
+            if not faces:
+                continue
+            same = [i for i, f in enumerate(faces)
+                    if normals[f] @ part_normals[face] > 0]
+            found.append(faces.pop(same[0] if same else 0))
+        found = np.asarray(found, dtype=int)
+        self.taken[found] = True
+        return found, int(proper.sum())
+
+
+def _file_mesh_without(c, hidden, meshes, meshes_dir):
+    """The file's mesh of a kept-whole instance none of whose shown parts
+    moved, less the triangles of the parts the robot hides.
+
+    The file's mesh is what the sub-assembly's own document shows, which the
+    graph does not always tell (a part that document hides is in no list).
+    So the shape is not made again from the shown parts: each hidden part's
+    triangles, placed where the instance has the part, are taken out of the
+    file's mesh, and everything else, with its colours, stays.
+
+    Returns
+    -------
+    str
+        The mesh, relative to the package: ``c.mesh_file`` itself when no
+        hidden part's triangles are in it (its own document hides them
+        too), else a new one without them.
+
+    Raises
+    ------
+    _PartlyFound
+        When only some of a hidden part's triangles are in the file's mesh
+        (another tessellation or configuration), or a hidden part with mass
+        has no mesh to look for: what the file's mesh holds of it cannot be
+        told apart from the rest.
+    _Unreadable
+        When the file's mesh or a hidden part's mesh cannot be read.
+    """
+    from .mesh import mesh_out_path
+
+    triangles = _Triangles(meshes.whole(c.mesh_file))
+    partly = []
+    for part in hidden:
+        if not part.mesh_file:
+            if part.node.record_mass != 0.0:
+                partly.append(f"'{part.node.path}' (it has no mesh)")
+            continue
+        found, total = triangles.take(meshes.placed(part))
+        if 0 < len(found) < total:
+            partly.append(f"'{part.node.path}' ({len(found)} of its {total} "
+                          "triangles)")
+    if partly:
+        raise _PartlyFound(
+            "the file's mesh holds only some of the triangles of the hidden "
+            "part(s) " + ", ".join(partly))
+    removed = triangles.taken
+    if not removed.any():
+        return c.mesh_file
+
+    key = hashlib.sha256(meshes.digest(c.mesh_file))
+    key.update(np.flatnonzero(removed).astype("<i8").tobytes())
+    stem = posixpath.splitext(posixpath.basename(
+        c.mesh_file.replace("\\", "/")))[0]
+    out = mesh_out_path(
+        meshes_dir, f"{stem}{_POSED}{key.hexdigest()[:_DIGEST_CHARS]}", ".glb")
+
+    def write(tmp):
+        kept = triangles.whole.copy()
+        kept.update_faces(~removed)
+        kept.remove_unreferenced_vertices()
+        kept.units = "meter"
+        write_bytes(tmp, kept.export(file_type="glb"))
+
+    make_once(out, write)
+    return posixpath.join("meshes", os.path.basename(out))
+
+
+def _drawn_parts(placed):
+    """Which parts a kept-whole instance shows, and which of them the robot
+    poses apart from its document.
+
+    The one decision how the instance's shape is made: the file's mesh as it
+    is when the robot shows every part and none of them moved; the file's
+    mesh less the hidden parts' triangles (see :func:`_file_mesh_without`)
+    when no shown part moved; else made from the parts returned.
+
+    Parameters
+    ----------
+    placed : list of PlacedPart
+        :meth:`~.instance_tree.InstanceNode.placed_parts` of the instance.
+
+    Returns
+    -------
+    None or tuple
+        None when the file's mesh is used as it is, else ``(parts, moved,
+        hidden)``:
+    parts : list of PlacedPart
+        The parts the robot shows.  A shown instance whose parts are all
+        hidden is still drawn, from every part: the graph does not tell
+        which of them its own document hides, and so leaves out of the
+        file's mesh.
+    moved : list of PlacedPart
+        Those of ``parts`` with a mesh that the robot poses apart.
+    hidden : list of PlacedPart
+        The parts the robot hides and the shape leaves out.
+    """
+    hidden = [p for p in placed if p.hidden]
+    if len(hidden) == len(placed):
+        hidden = []
+    parts = [p for p in placed if not p.hidden] if hidden else placed
+    moved = [p for p in parts if p.mesh_file and p.moved(SHAPE_TOL)]
+    if not moved and not hidden:
+        return None
+    return parts, moved, hidden
+
+
 def pose_whole_instances(comps, tree, mass, meshes_dir):
     """Draw each sub-assembly kept whole with its parts where the robot has
     them.
@@ -180,7 +376,10 @@ def pose_whole_instances(comps, tree, mass, meshes_dir):
     :meth:`~.mass_model.MassModel.opposite_hand`).  One nested in an
     instance that has moved is placed as a whole for the same reason.
 
-    The parts the robot hides are left out, unless it hides them all.
+    The parts the robot hides are left out, unless it hides them all,
+    whether or not a shown part moved (see :func:`_drawn_parts`).  When
+    none moved, they are taken out of the file's mesh (see
+    :func:`_file_mesh_without`).
 
     Parameters
     ----------
@@ -202,20 +401,22 @@ def pose_whole_instances(comps, tree, mass, meshes_dir):
         if node is None or not node.children or mass.opposite_hand(node):
             continue
         placed = node.placed_parts(whole=mass.opposite_hand)
-        # a shown instance whose parts are all hidden is still drawn, from
-        # every part: the graph does not tell which of them its own document
-        # hides, and so leaves out of the file's mesh
-        parts = [p for p in placed if not p.hidden] or placed
-        moved = [p for p in parts if p.mesh_file and p.moved(SHAPE_TOL)]
-        if not moved:
+        drawn_parts = _drawn_parts(placed)
+        if drawn_parts is None:
             continue
-        why = _why_not(node, parts, tree, mass)
+        parts, moved, hidden = drawn_parts
+        apart = (f"poses {len(moved)} of its parts elsewhere" if moved
+                 else f"hides {len(hidden)} of its parts")
+        file_mesh = c.mesh_file
+        why = _why_not(node, parts, tree, mass) if moved else None
         if why is None:
             drawn = [p for p in parts if p.mesh_file]
             try:
-                c.mesh_file = _posed_mesh(c.mesh_file, drawn, meshes,
-                                          meshes_dir)
-            except _Unreadable as e:
+                c.mesh_file = (
+                    _posed_mesh(c.mesh_file, drawn, meshes, meshes_dir)
+                    if moved else
+                    _file_mesh_without(c, hidden, meshes, meshes_dir))
+            except (_Unreadable, _PartlyFound) as e:
                 why = str(e)
             except OSError as e:
                 # a shape that cannot be written stops the build, as any
@@ -227,9 +428,13 @@ def pose_whole_instances(comps, tree, mass, meshes_dir):
             report.note(
                 "cad",
                 f"sub-assembly '{c.name}' is drawn as its own document has "
-                f"it, though the robot poses {len(moved)} of its parts "
-                f"elsewhere: {why}", subject=c.link_name)
+                f"it, though the robot {apart}: {why}", subject=c.link_name)
             continue
-        print(f"      sub-assembly '{c.name}' is posed apart from its "
-              f"document; kept whole, {len(moved)} of its {len(parts)} parts "
-              "are drawn where the robot has them")
+        if not moved:
+            if c.mesh_file != file_mesh:
+                print(f"      sub-assembly '{c.name}': the robot {apart}; "
+                      "kept whole, they are taken out of its file's mesh")
+            continue
+        print(f"      sub-assembly '{c.name}' is drawn apart from its "
+              f"document (the robot {apart}); kept whole, its {len(parts)} "
+              "shown parts are drawn where the robot has them")
