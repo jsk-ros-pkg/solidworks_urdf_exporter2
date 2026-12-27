@@ -13,7 +13,7 @@ from .. import report as _report
 from .. import sectioncfg
 from ..geometry import matrix_to_xyz_rpy
 from ..inertia import solidworks_solid_volume
-from ..instance_tree import InstanceTree
+from ..instance_tree import InstanceTree, level_anchors
 from ..mass_model import MassModel
 from ..mate_relation import classify_edge
 from ..name_index import (
@@ -54,7 +54,12 @@ from .config_tree import (
     check_joint_refs,
     check_link_refs,
 )
-from .expand import _expand_subassemblies, _hidden_anchors, _lock_mate_less_children
+from .expand import (
+    _expand_subassemblies,
+    _hidden_anchors,
+    _join_origin,
+    _lock_mate_less_children,
+)
 from .hardware import is_fastener_part, keep_actuated_joints, review_joint_drives
 from .limits import _attach_limit_joints, _limit_spec, attach_base_held_limits
 from .loops import resolve_mimic_masters, split_loop_joints
@@ -166,6 +171,17 @@ def from_graph(graph, exclude=None, expand=None, no_expand=None,
     for pair in locks:
         adjacency.setdefault(pair, _lock_record())
     ground = {g for g in graph.ground if g in names}
+    origin_limits = []
+    if getattr(graph, "origin", None) is not None:
+        # the assembly's origin as a body of its own (see _join_origin); its
+        # mates are in the top-level frame, which is the world
+        # a part tied to the origin only by a mate that was not read is in
+        # ``ground`` as before, and, as before, locked to nothing
+        _host, origin_limits, _unread = _join_origin(
+            graph, adjacency, {n: n for n in names},
+            {c.name: c.world for c in comps},
+            lambda e, host: _edge_rec(e, lock_rotation))
+        ground = set(level_anchors(graph)) & names
     _snap_unsolved_mates(comps, adjacency, pkg_dir=pkg_dir)
     limit_specs = []
     left_out, emptied = [], []
@@ -205,7 +221,8 @@ def from_graph(graph, exclude=None, expand=None, no_expand=None,
     # after every expansion, is it known which part each side landed on.
     if use_limit_joints:
         limit_specs = [_limit_spec(lj) for lj in
-                       getattr(graph, "limit_joints", None) or []] + limit_specs
+                       [*(getattr(graph, "limit_joints", None) or []),
+                        *origin_limits]] + limit_specs
         n_lim = _attach_limit_joints(
             comps, adjacency, limit_specs, dropped=dropped,
             base_held_out=base_held_out,

@@ -17,7 +17,7 @@ from ..geometry import matrix_to_xyz_rpy, transform_to_matrix
 from ..instance_tree import InstanceTree
 from ..mate_relation import _ET_CIRCLE, _ET_CYL, _ET_LINE
 from ..name_index import ExcludeList, below
-from ..state import CoordinateSystemState, edge_ends
+from ..state import ORIGIN, CoordinateSystemState, edge_ends
 from ..swcom import (
     as_iface,
     component_identity,
@@ -562,14 +562,7 @@ def _concentric_lock_rotations(doc):
         locked = _com_int(safe_prop(data, "LockRotation"))
         if locked is None or mf.mate is None:
             continue
-        owners, etypes, points, dirs = [], [], [], []
-        for owner, eg in mf.entities:
-            if eg is not None:
-                owners.append(owner)
-                etypes.append(eg[0])
-                points.append(eg[1])
-                dirs.append(eg[2])
-        out[_mate_key(owners, etypes, points, dirs)] = bool(locked)
+        out[mf.key] = bool(locked)
     return out
 
 
@@ -602,15 +595,55 @@ class MateFeature:
 
     @functools.cached_property
     def entities(self):
-        """``[(owner Name2 or None, _entity_geo or None)]`` per mate entity."""
+        """``[(owner, _entity_geo or None)]`` per mate entity, ``owner`` as
+        :func:`_entity_owner` gives it."""
         out = []
         for i in range(safe_call(self.mate, "GetMateEntityCount") or 0):
             me = as_iface(safe_call(self.mate, "MateEntity", i),
                           "IMateEntity2")
-            rc = as_iface(safe_prop(me, "ReferenceComponent"), "IComponent2")
-            out.append((safe_prop(rc, "Name2") if rc else None,
+            out.append((_entity_owner(me),
                         _entity_geo(me) if me is not None else None))
         return out
+
+    @functools.cached_property
+    def key(self):
+        """:func:`_mate_key` of this mate, from the entities whose geometry
+        could be read: the key the same mate gets in
+        :func:`build_mate_graph`."""
+        owners, etypes, points, dirs = [], [], [], []
+        for owner, eg in self.entities:
+            if eg is not None:
+                owners.append(owner)
+                etypes.append(eg[0])
+                points.append(eg[1])
+                dirs.append(eg[2])
+        return _mate_key(owners, etypes, points, dirs)
+
+
+def _entity_owner(me):
+    """Name2 of the component a mate entity belongs to, or None when the
+    entity is the assembly's own origin, plane or axis.
+
+    The assembly's own geometry has no reference component, or the
+    assembly's root component (``IComponent2.IsRoot``).  A reference
+    component with any other name is a component: one of the assembly's,
+    or one the caller does not know (the source of a mirrored
+    sub-assembly, a part inside a sub-assembly, a component left out) --
+    never the origin.
+
+    Parameters
+    ----------
+    me : IMateEntity2 or None
+        The entity.
+
+    Returns
+    -------
+    str or None
+    """
+    rc = as_iface(safe_prop(me, "ReferenceComponent"), "IComponent2")
+    if rc is None or _com_int(safe_call(rc, "IsRoot")) == 1:
+        return None
+    return safe_prop(rc, "Name2") or None
 
 
 def _walk_mate_features(doc):
@@ -769,12 +802,41 @@ def _apply_dof_filter(doc, comps, adjacency):
               f"{n} other edge(s) welded fixed")
 
 
-def build_mate_graph(doc, comps):
+def _add_mate(rec, mname, geo, axis):
+    """Add one mate to an adjacency record: its type, its geometry and,
+    for the first concentric mate with an axis, the record's axis."""
+    rec["types"].append(mname)
+    rec.setdefault("mates", []).append(geo)
+    if mname == MATE_TYPES[CONCENTRIC] and axis is not None \
+            and rec["axis"] is None:
+        rec["axis"] = axis
+
+
+def build_mate_graph(doc, comps, origin_out=None, unresolved_out=None):
     """Adjacency over top-level component names.
 
     Returns ``(adjacency, ground)`` where ``adjacency[frozenset({a,b})]`` is a
     dict ``{types: [...], axis: (point,dir) | None}`` and ``ground`` is the set
-    of components mated to the assembly itself."""
+    of components mated to the assembly itself.  ``origin_out``, a dict,
+    receives those mates themselves: ``{component: record}``, each record
+    shaped as an adjacency record, holding the component's mates to the
+    assembly's own origin, planes and axes (see
+    :class:`~sw2robot.exporter.state.OriginMates`).  ``unresolved_out``, a
+    set, receives the components with a mate to a component this assembly
+    does not list.
+
+    A mate is to the origin when exactly one of the assembly's components
+    takes part, every other entity is the assembly's own (see
+    :func:`_entity_owner`), no component's ``GetMates`` returns the same
+    mate (by :func:`_mate_key`) as one between two components, and exactly
+    one component's ``GetMates`` returns it at all, counting the
+    components ``comps`` does not list.  SolidWorks names the assembly's
+    root as the owner of an entity on a component it does not list
+    (suppressed, hidden, a missing file) just as it does for the
+    assembly's own planes; such a mate is returned by both components, a
+    mate to the origin by its one component only.  A mate to a component
+    not listed is in ``ground`` as before, but is no mate to the origin: it
+    is named in a warning, and its components are in ``unresolved_out``."""
     name_set = {c.name for c in comps}
     adjacency = {}
     ground = set()
@@ -782,77 +844,97 @@ def build_mate_graph(doc, comps):
     locks = _concentric_lock_rotations(doc)
     mate_count = {}        # own_name -> number of mates GetMates returned
     unresolved = {}        # own_name -> {entity refs that are not known comps}
+    to_origin = []         # (key, component, type, geo, axis) candidates
+    pair_keys = set()      # keys of the mates read as between two components
+    to_unknown = []        # (key, components, unknown refs) candidates
+    returned_by = {}       # mate key -> {(index, Name2) of the components
+    #                        whose GetMates returned it}, listed or not
     # No mate de-duplication: each mate is returned by GetMates of BOTH its
     # components, so it is processed ~twice -- harmless for presence-based
     # classification, and far safer than de-duping by COM pointer address
     # (which is not a stable identity and was dropping concentric mates,
     # flipping hinges to fixed between runs).
-    for c in raw:
+    for index, c in enumerate(raw):
         ct = as_iface(c, "IComponent2")
         own_name = safe_prop(ct, "Name2")
         _mates = list(safe_call(ct, "GetMates") or [])
         mate_count[own_name] = mate_count.get(own_name, 0) + len(_mates)
         for m in _mates:
-            mate = as_iface(m, "IMate2")
-            mtype = _com_int(safe_prop(mate, "Type"))
-            mname = MATE_TYPES.get(mtype, str(mtype))
-            ne = safe_call(mate, "GetMateEntityCount") or 0
-            tops = []
-            axis = None
-            geo = {"type": mname, "etypes": [], "points": [], "dirs": [],
-                   "radii": [], "owners": []}
-            for i in range(ne):
-                me = as_iface(safe_call(mate, "MateEntity", i), "IMateEntity2")
-                rc = as_iface(safe_prop(me, "ReferenceComponent"), "IComponent2")
-                rn = safe_prop(rc, "Name2") if rc else None
-                top = _top_level(rn) if rn else None
-                if top in name_set:
-                    tops.append(top)
-                else:
-                    tops.append("__ground__")
-                    if rn:        # record what this entity resolved to
-                        unresolved.setdefault(own_name, set()).add(rn)
-                if mtype == CONCENTRIC and axis is None:
-                    axis = _entity_axis_world(me)
-                eg = _entity_geo(me)
-                if eg is not None:
-                    et, p, d, r = eg
-                    geo["etypes"].append(et)
-                    geo["points"].append(p)
-                    geo["dirs"].append(d)
-                    geo["radii"].append(r)
-                    geo["owners"].append(rn or "")
-            if mtype == CONCENTRIC:
-                locked = locks.get(_mate_key(geo["owners"], geo["etypes"],
-                                             geo["points"], geo["dirs"]))
-                if locked is not None:
-                    geo["lock_rotation"] = locked
-            real = list(dict.fromkeys(t for t in tops if t != "__ground__"))
-            # An entity's ReferenceComponent can resolve to the ASSEMBLY
-            # itself even though the geometry belongs to the component whose
-            # GetMates returned this mate (seen on screw_body: connectors
-            # mated onto servo outputs reported 'screw_body_module' as the
-            # owner and the whole mate was silently dropped).  GetMates
-            # guarantees own_name participates -- substitute it.
-            if "__ground__" in tops and own_name in name_set \
-                    and own_name not in real:
-                real.append(own_name)
-                k = tops.index("__ground__")
-                tops[k] = own_name
-                if len(geo["owners"]) > k:
-                    geo["owners"][k] = own_name
-            if "__ground__" in tops:
-                ground.update(real)
-            for i in range(len(real)):
-                for j in range(i + 1, len(real)):
-                    key = frozenset((real[i], real[j]))
-                    rec = adjacency.setdefault(key, {"types": [], "axis": None,
-                                                     "mates": []})
-                    rec["types"].append(mname)
-                    rec.setdefault("mates", []).append(geo)
-                    if mtype == CONCENTRIC and axis is not None \
-                            and rec["axis"] is None:
-                        rec["axis"] = axis
+            # One mate SolidWorks answers oddly for is left out with a
+            # warning naming it: the rest of the robot is still read, and
+            # the warning says which joint may come out wrong.
+            try:
+                mate = as_iface(m, "IMate2")
+                mtype = _com_int(safe_prop(mate, "Type"))
+                mname = MATE_TYPES.get(mtype, str(mtype))
+                ne = safe_call(mate, "GetMateEntityCount") or 0
+                tops = []
+                axis = None
+                unknown = []
+                geo = {"type": mname, "etypes": [], "points": [], "dirs": [],
+                       "radii": [], "owners": []}
+                for i in range(ne):
+                    me = as_iface(safe_call(mate, "MateEntity", i), "IMateEntity2")
+                    rn = _entity_owner(me)
+                    top = _top_level(rn) if rn else None
+                    if top in name_set:
+                        tops.append(top)
+                    else:
+                        tops.append("__ground__")
+                        if rn:        # record what this entity resolved to
+                            unresolved.setdefault(own_name, set()).add(rn)
+                            unknown.append(rn)
+                    if mtype == CONCENTRIC and axis is None:
+                        axis = _entity_axis_world(me)
+                    eg = _entity_geo(me)
+                    if eg is not None:
+                        et, p, d, r = eg
+                        geo["etypes"].append(et)
+                        geo["points"].append(p)
+                        geo["dirs"].append(d)
+                        geo["radii"].append(r)
+                        geo["owners"].append(rn or "")
+                # the mate's identity, before an owner is substituted below:
+                # its other component's GetMates reads it the same way
+                mkey = _mate_key(geo["owners"], geo["etypes"],
+                                 geo["points"], geo["dirs"])
+                returned_by.setdefault(mkey, set()).add((index, own_name))
+                if mtype == CONCENTRIC:
+                    locked = locks.get(mkey)
+                    if locked is not None:
+                        geo["lock_rotation"] = locked
+                real = list(dict.fromkeys(t for t in tops if t != "__ground__"))
+                # An entity's ReferenceComponent can resolve to the ASSEMBLY
+                # itself even though the geometry belongs to the component whose
+                # GetMates returned this mate (seen on screw_body: connectors
+                # mated onto servo outputs reported 'screw_body_module' as the
+                # owner and the whole mate was silently dropped).  GetMates
+                # guarantees own_name participates -- substitute it.
+                if "__ground__" in tops and own_name in name_set \
+                        and own_name not in real:
+                    real.append(own_name)
+                    k = tops.index("__ground__")
+                    tops[k] = own_name
+                    if len(geo["owners"]) > k:
+                        geo["owners"][k] = own_name
+                if "__ground__" in tops:
+                    ground.update(real)
+                    if unknown:
+                        to_unknown.append((mkey, real, unknown))
+                    elif len(real) == 1:
+                        to_origin.append((mkey, real[0], mname, geo, axis))
+                if len(real) >= 2:
+                    pair_keys.add(mkey)
+                for i in range(len(real)):
+                    for j in range(i + 1, len(real)):
+                        key = frozenset((real[i], real[j]))
+                        _add_mate(adjacency.setdefault(
+                            key, {"types": [], "axis": None, "mates": []}),
+                            mname, geo, axis)
+            except (TypeError, ValueError, IndexError) as e:
+                print(f"      WARN: a mate of '{own_name}' could not be "
+                      f"read and is left out: {e!r}")
+
     # Diagnostics: a top-level component with no mate edge attaches as FIXED and
     # cannot become a joint.  The usual cause is a MIRRORED sub-assembly instance
     # whose mate entities resolve to the mirror SOURCE (or internal parts) rather
@@ -872,6 +954,41 @@ def build_mate_graph(doc, comps):
               f"({seen} mates from GetMates"
               + (f"; entities resolved to {refs}" if refs else "")
               + ") -> attaches FIXED")
+    # decided once every component is read: a mate another component
+    # returns as one between two components is that, even where one of its
+    # entities resolved to the assembly or to a component it does not list
+    # (see above)
+    unknown_refs = {}      # component -> {unknown components it is mated to}
+    for mkey, names, refs in to_unknown:
+        if mkey not in pair_keys:
+            for name in names:
+                unknown_refs.setdefault(name, set()).update(refs)
+    # a mate with an entity the assembly's root owns that two or more
+    # components return is between two of them, one this assembly does not
+    # list (where both were listed, it is in ``pair_keys``)
+    origin_keys = set()
+    for mkey, name, _mname, _geo, _axis in to_origin:
+        if mkey in pair_keys:
+            continue
+        if len(returned_by[mkey]) == 1:
+            origin_keys.add(mkey)
+        else:
+            others = {n or "?" for _i, n in returned_by[mkey]} - {name}
+            unknown_refs.setdefault(name, set()).update(others or {"?"})
+    for name in sorted(unknown_refs):
+        refs = sorted(unknown_refs[name])[:4]
+        print(f"      WARN: '{name}' has a mate to a component this "
+              f"assembly does not list (entities resolved to {refs}): it "
+              f"counts as mated to the assembly itself, as before, but "
+              f"that mate is not read as one to the assembly's origin")
+    if origin_out is not None:
+        for mkey, name, mname, geo, axis in to_origin:
+            if mkey in origin_keys:
+                _add_mate(origin_out.setdefault(
+                    name, {"types": [], "axis": None, "mates": []}),
+                    mname, geo, axis)
+    if unresolved_out is not None:
+        unresolved_out.update(unknown_refs)
     _apply_dof_filter(doc, comps, adjacency)
     return adjacency, ground
 
@@ -913,6 +1030,20 @@ def _limit_joint_from_feature(mf, name_set):
     ents = [(_top_level(rn) if rn else None, rn, geo)  # [(top, full, geo)]
             for rn, geo in mf.entities]
     pair = list(dict.fromkeys(t for t, _, _ in ents if t in name_set))
+    unknown = sorted({rn for t, rn, _ in ents
+                      if rn is not None and t not in name_set})
+    if len(pair) == 1 and unknown:
+        print(f"      WARN: limit mate {mf.name!a}: its other side is a "
+              f"component this assembly does not list ({unknown[:4]}); "
+              "it is left out")
+        return None
+    if len(pair) == 1 and any(rn is None for _, rn, _ in ents):
+        # a limit mate to the assembly's own origin, planes or axes (see
+        # _entity_owner): the origin is the other side, in the order
+        # SolidWorks lists them
+        ents = [(t if rn is not None else ORIGIN, rn, geo)
+                for t, rn, geo in ents]
+        pair = list(dict.fromkeys(t for t, _, _ in ents))
     if len(pair) != 2:
         return None
     geo_of, owner_of = {}, {}              # top component -> its entity geo / part
@@ -1182,15 +1313,24 @@ def _snap_limit_noise(spec):
     return spec
 
 
-def extract_limit_joints(doc, comps):
+def extract_limit_joints(doc, comps, origin_out=None, origin=None):
     """Walk the assembly's mate features -> explicit limit-mate joints.
 
     These ARE the assembly's real DOFs (SolidWorks LimitDistance/LimitAngle
     mates, and free width mates whose faces are a slide's end stops).
     Returned as ``[{a,b,type,axis_point,axis_dir,lower,upper}]`` with
     ``a``/``b`` top-level component Name2; the build uses them to override the
-    over-constrained geometric classification on those edges."""
+    over-constrained geometric classification on those edges.
+    ``origin_out``, a list, receives the limit mates to the assembly's own
+    origin, one side :data:`~sw2robot.exporter.state.ORIGIN`; they are
+    left out of the result either way.  ``origin`` is the ``origin_out``
+    of :func:`build_mate_graph` for the same document: a limit mate is one
+    to the origin only where that recorded the same mate (by
+    :func:`_mate_key`) as one to the origin, so one rule decides both."""
     name_set = {c.name for c in comps}
+    to_origin_keys = {
+        (name, _mate_key(g["owners"], g["etypes"], g["points"], g["dirs"]))
+        for name, rec in (origin or {}).items() for g in rec["mates"]}
     out, widths = [], []
     for mf in mate_features(doc):
         try:
@@ -1201,12 +1341,26 @@ def extract_limit_joints(doc, comps):
         except Exception as e:
             spec = width = None
             print(f"      WARN: limit-mate read failed: {e!r}")
+        if spec and ORIGIN in (spec["a"], spec["b"]) \
+                and origin_out is not None:
+            part = spec["b"] if spec["a"] == ORIGIN else spec["a"]
+            if (part, mf.key) not in to_origin_keys:
+                print(f"      WARN: limit mate {mf.name!a}: {part!a} is "
+                      "not read as mated to the assembly's origin by it "
+                      "(another component returns it as a mate between "
+                      "two components, or its mates were not read); it "
+                      "is left out")
+                continue
         if spec:
             out.append(spec)
         if width:
             widths.append(width)
     out = _merge_width_travel(out, widths)
-    for spec in out:
+    to_origin = [spec for spec in out if ORIGIN in (spec["a"], spec["b"])]
+    out = [spec for spec in out if spec not in to_origin]
+    if origin_out is not None:
+        origin_out.extend(to_origin)
+    for spec in out + (to_origin if origin_out is not None else []):
         _snap_limit_noise(spec)
         print("      limit joint: {} {} <-> {} [{:.3f}, {:.3f}]"
               .format(spec["type"], ascii(spec["a"]),
@@ -1224,7 +1378,8 @@ _AXIS_ENTITY_TYPES = (_ET_LINE, _ET_CIRCLE, _ET_CYL)
 
 def extract_graph(doc, robot_name, source_assembly, progress=None,
                   part_coordinate_systems_out=None,
-                  part_frames_scanned=None):
+                  part_frames_scanned=None, origin_out=None,
+                  unresolved_out=None):
     """SolidWorks -> internal (comps, adjacency, ground).
 
     Extracts ALL (non-suppressed) components and their mate graph.  Exclusion
@@ -1232,7 +1387,8 @@ def extract_graph(doc, robot_name, source_assembly, progress=None,
     are filled in later (by mesh.export_meshes) before serializing.
     ``progress(link_name)`` is forwarded per component (see
     :func:`extract_components`), as are ``part_coordinate_systems_out`` and
-    ``part_frames_scanned``."""
+    ``part_frames_scanned``; ``origin_out`` and ``unresolved_out`` to
+    :func:`build_mate_graph`."""
     comps = extract_components(
         doc, progress=progress, owner_path=source_assembly,
         part_coordinate_systems_out=part_coordinate_systems_out,
@@ -1244,7 +1400,8 @@ def extract_graph(doc, robot_name, source_assembly, progress=None,
     if _DOF_ACTIVE:
         print(f"      DOF-folder mode ON (mate folder '{DOF_FOLDER_NAME}'): only "
               f"its mates become joints; everything else is welded fixed")
-    adjacency, ground = build_mate_graph(doc, comps)
+    adjacency, ground = build_mate_graph(doc, comps, origin_out,
+                                         unresolved_out)
     mated = set()
     for key in adjacency:
         mated.update(key)

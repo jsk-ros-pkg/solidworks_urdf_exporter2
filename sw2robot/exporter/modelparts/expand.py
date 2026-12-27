@@ -11,6 +11,8 @@ from ..instance_tree import (
     InstanceTree,
     instances_subassembly,
     level_anchors,
+    origin_locked,
+    origin_unread,
     subgraph_key_of,
 )
 from ..mass_model import MassModel, in_frame
@@ -18,7 +20,7 @@ from ..mate_relation import _COUPLING_MATES, mate_relation
 from ..name_index import NameIndex, below, expanded_link_name, unique_link
 from ..representation import NO_LOADED_PARTS, RepresentationPolicy
 from ..rigid_groups import whole_instance_inertial
-from ..state import edge_ends
+from ..state import ORIGIN, edge_ends
 from .com_parts import _instances
 from .hardware import is_fastener_part
 from .limits import _limit_spec, _posed_limit_offset
@@ -259,6 +261,105 @@ def _hidden_anchors(graph, names, hidden, use_limit_joints, *, strict=False,
                 changed = True
                 break
     return anchors, locks
+
+
+def _lock_on_top(adjacency, key):
+    """Hold the pair ``key`` rigid on top of the mates it has: a LOCK is
+    added to its record (a new record when it has none), except where a
+    LOCK, a limit-mate joint or a CAD reference axis already decides it."""
+    rec = adjacency.setdefault(key, _lock_record())
+    if "LOCK" not in rec["types"] and not (
+            rec.get("limit_joint") or rec.get("reference_axis")):
+        lock = _lock_record()
+        rec["types"] = [*rec["types"], *lock["types"]]
+        rec["mates"] = [*(rec.get("mates") or []), *lock["mates"]]
+
+
+def _join_origin(level, adjacency, kept, world_of, rec_of):
+    """Fold one assembly level's origin body into the build's pairs.
+
+    The origin is a body of its own: the parts rigid with it (see
+    :func:`~.instance_tree.origin_locked`: held by their recorded mates to
+    it, or Fixed) are locked to one of them, the host, on top of their own
+    mates, and a part that moves on the origin gets its mates to the origin
+    on its pair with the host, where the pair analysis reads them as it
+    reads any other.  The origin never becomes a link.  When nothing is
+    rigid with it, the origin is free and its mates constrain nothing: they
+    are left out, with a note.
+
+    A part whose only tie to the origin is a mate that was not read (see
+    :func:`~.instance_tree.origin_unread`) is locked to nothing here: it
+    is returned for the caller to treat as ``ground`` was treated before
+    the origin mates were recorded.
+
+    Parameters
+    ----------
+    level : GraphState or SubGraph
+        The level, with recorded ``origin`` mates.
+    adjacency : dict
+        The build's pairs; changed in place.
+    kept : dict
+        ``{level name: build name}`` of the level's parts in the build.
+    world_of : dict
+        ``{level name: 4x4 world}`` of the same parts.
+    rec_of : callable
+        ``rec_of(edge, host)``: the build record of one origin edge, its
+        geometry mapped to the world with the host's frame.
+
+    Returns
+    -------
+    host : str or None
+        The level name of the host; None when nothing is rigid with the
+        origin.
+    limit_joints : list of LimitJoint
+        The limit mates to the origin of the parts kept, the origin side
+        named after the host; empty when nothing is rigid with the origin.
+    unread : list of str
+        The level names of the kept parts :func:`origin_unread` names,
+        Fixed ones first, then by place, then by name.
+    """
+    fixed = {cs.name for cs in level.components if cs.fixed}
+
+    def rank(n):
+        # Fixed parts first, then the place, so names and order do not
+        # choose
+        place = tuple(np.round(np.asarray(world_of[n], float)[:3, 3], 9))
+        return (n not in fixed, place, n)
+
+    held = [n for n in origin_locked(level) if n in kept]
+    unread = sorted((n for n in origin_unread(level) if n in kept), key=rank)
+    if unread:
+        print(f"        anchors as ground named them, locked to nothing: "
+              f"{unread[:4]} (a mate to a component this assembly does not "
+              "list)")
+    edges = [e for e in level.origin.edges if e.a in kept and e.a not in held]
+    limits = [lj for lj in level.origin.limit_joints
+              if (lj.b if lj.a == ORIGIN else lj.a) in kept]
+    if not held:
+        if edges or limits:
+            print(f"        {len(edges) + len(limits)} part(s) mated to the "
+                  "assembly origin, which nothing holds: those mates are "
+                  "left out")
+        return None, [], unread
+    # the host only names the pairs: every held part is locked to it
+    host = min(held, key=rank)
+    for n in held:
+        if n != host:
+            _lock_on_top(adjacency, frozenset((kept[host], kept[n])))
+    for e in edges:
+        rec = rec_of(e, host)
+        key = frozenset((kept[e.a], kept[host]))
+        have = adjacency.get(key)
+        if have is None:
+            adjacency[key] = rec
+            continue
+        have["types"] = [*have["types"], *rec["types"]]
+        have["mates"] = [*(have.get("mates") or []), *rec["mates"]]
+        if have.get("axis") is None:
+            have["axis"] = rec.get("axis")
+    return host, [lj.model_copy(update={
+        "a": host if lj.a == ORIGIN else lj.a,
+        "b": host if lj.b == ORIGIN else lj.b}) for lj in limits], unread
 
 
 def _lock_mate_less_children(comps, adjacency, ground):
@@ -520,14 +621,24 @@ def _subgraph_is_movable(sub, subs, _seen=None, min_radius=None,
         return True
     seen_turning = turning.get(part_path, ())
     hardware = _hardware_names(sub, fasteners)
-    for e in sub.edges:
+
+    def moves(e):
         rec = _edge_rec(e, lock_rotation)
         rec["strict"] = True
         rec["strict_min_radius"] = min_radius
         _bearing_evidence(rec, frozenset((e.a, e.b)), hardware, fasteners,
                           seen_turning)
-        if mate_relation(rec).movable:
-            return True
+        return mate_relation(rec).movable
+
+    if any(moves(e) for e in sub.edges):
+        return True
+    # a part moving on the origin moves against the parts rigid with it
+    # (see _join_origin); with none, the origin's mates are left out
+    origin = getattr(sub, "origin", None)
+    held = set(origin_locked(sub)) if origin is not None else set()
+    if held and ((use_limit_joints and origin.limit_joints) or any(
+            moves(e) for e in origin.edges if e.a not in held)):
+        return True
     for cs in sub.components:
         p = subgraph_key_of(subs, cs) if instances_subassembly(cs) else None
         if solving:
@@ -671,11 +782,8 @@ weld_fasteners
                 continue    # no usable frame for this owner: try the other
         return T
 
-    for e in (() if rigid else sub.edges):
-        if e.a not in name_map or e.b not in name_map:
-            continue
-        rec = _transform_rec(_edge_rec(e, lock_rotation),
-                             sub_to_world(e.a, e.b))
+    def internal_rec(e, *frame):
+        rec = _transform_rec(_edge_rec(e, lock_rotation), sub_to_world(*frame))
         rec["strict"] = True
         rec["strict_min_radius"] = min_radius
         _bearing_evidence(rec, frozenset((e.a, e.b)), hardware, fasteners,
@@ -683,14 +791,29 @@ weld_fasteners
         for g in rec["mates"]:
             g["owners"] = [f"{inst.name}/{o}" if o else ""
                            for o in g.get("owners", [])]
-        adjacency[frozenset((name_map[e.a], name_map[e.b]))] = rec
+        return rec
+
+    for e in (() if rigid else sub.edges):
+        if e.a not in name_map or e.b not in name_map:
+            continue
+        adjacency[frozenset((name_map[e.a], name_map[e.b]))] = internal_rec(
+            e, e.a, e.b)
+
+    # the sub-assembly's origin, where its mates were recorded: the parts it
+    # holds are locked together, and its mates to the others go on their
+    # pair with a held part (the origin's frame is that part's)
+    origin_limits, unread = [], []
+    if getattr(sub, "origin", None) is not None and not rigid:
+        _host, origin_limits, unread = _join_origin(
+            sub, adjacency, name_map, world_of,
+            lambda e, host: internal_rec(e, host, e.a))
 
     # limit mates authored inside the sub-assembly: same sub-frame -> world
     # mapping as its edges, so the slide/hinge axis follows a flexible pose.
     # Collected, not attached: a side may sit in a nested sub-assembly that
     # is expanded later (see from_graph)
     n_lim = 0
-    sub_limits = getattr(sub, "limit_joints", None) or []
+    sub_limits = [*(getattr(sub, "limit_joints", None) or []), *origin_limits]
     for lj in (sub_limits if use_limit_joints and not rigid else []):
         if lj.a not in name_map or lj.b not in name_map:
             continue
@@ -732,7 +855,12 @@ weld_fasteners
     # The synthetic LOCK needs a mate RECORD (not just a type string) so the
     # global twist solve sees its rows -- otherwise grounded electronics
     # (RasPi PCB + headers) stay "free" globally despite being grounded.
-    grounded = [name_map[g] for g in sub.ground if g in name_map]
+    # Where the origin mates were recorded, the parts they hold are locked
+    # in _join_origin; a part tied to the origin only by a mate that was not
+    # read is treated as ``ground`` was before.
+    grounded = ([name_map[g] for g in unread]
+                if getattr(sub, "origin", None) is not None
+                else [name_map[g] for g in sub.ground if g in name_map])
     if rigid and children:
         # weld every child where it sits, the ones no mate holds included
         anchor = next((c.name for c in children if c.sub_anchor),
@@ -817,13 +945,7 @@ weld_fasteners
         fixed = sorted(c.name for c in comps
                        if unit in c.fixed_in and c.name in mated)
         for other in fixed[1:]:
-            rec = adjacency.setdefault(frozenset((fixed[0], other)),
-                                       _lock_record())
-            if "LOCK" not in rec["types"] and not (
-                    rec.get("limit_joint") or rec.get("reference_axis")):
-                lock = _lock_record()
-                rec["types"] = [*rec["types"], *lock["types"]]
-                rec["mates"] = [*(rec.get("mates") or []), *lock["mates"]]
+            _lock_on_top(adjacency, frozenset((fixed[0], other)))
 
     if inst.name in ground:
         # the instance was grounded as a whole; what stays put inside it is

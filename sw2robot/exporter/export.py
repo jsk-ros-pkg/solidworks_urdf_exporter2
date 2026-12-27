@@ -59,6 +59,7 @@ from .model import (
     extract_reference_geometry,
     extract_subgraphs,
     extract_sw2urdf_attribute,
+    origin_mates,
     resolve_sw2urdf_pids,
     safe_name,
     to_graph_state,
@@ -458,10 +459,12 @@ def _capture_assembly(sw, assembly_path, pkg_dir, meshes_dir, robot_name,
     # like one suppressed on purpose: tell those (read_failures)
     dropped.report_dropped(doc, sw.open_error(assembly_path),
                            sw.search_folders(assembly_path))
+    origin, unresolved = {}, set()
     comps, adjacency, ground = extract_graph(
         doc, robot_name, assembly_path, progress=_part,
         part_coordinate_systems_out=frames_out,
-        part_frames_scanned=part_frames_scanned)
+        part_frames_scanned=part_frames_scanned, origin_out=origin,
+        unresolved_out=unresolved)
     (coordinate_systems,
      reference_axes,
      sw2urdf_marker,
@@ -484,7 +487,8 @@ def _capture_assembly(sw, assembly_path, pkg_dir, meshes_dir, robot_name,
             "into one folder and point sw2robot at the .SLDASM inside it.")
 
     _say("reading limit mates (sliders/hinges) ...")
-    limit_joints = extract_limit_joints(doc, comps)
+    origin_limits = []
+    limit_joints = extract_limit_joints(doc, comps, origin_limits, origin)
     if limit_joints:
         _say(f"found {len(limit_joints)} limit-mate joint(s)")
 
@@ -492,11 +496,13 @@ def _capture_assembly(sw, assembly_path, pkg_dir, meshes_dir, robot_name,
     subassembly_coordinate_systems = {}
     subassembly_limit_joints = {}
     subassembly_configurations = {}
+    subassembly_origin = {}
     other_configurations = []
     subgraphs = extract_subgraphs(
         doc, comps, sw=sw, progress=_part,
         coordinate_systems_out=subassembly_coordinate_systems,
         limit_joints_out=subassembly_limit_joints,
+        origin_out=subassembly_origin,
         configurations_out=subassembly_configurations,
         others_out=other_configurations,
         part_coordinate_systems_out=frames_out,
@@ -551,6 +557,7 @@ def _capture_assembly(sw, assembly_path, pkg_dir, meshes_dir, robot_name,
             sources=sources, progress=_part,
             coordinate_systems_out=subassembly_coordinate_systems,
             limit_joints_out=subassembly_limit_joints,
+            origin_out=subassembly_origin,
             part_coordinate_systems_out=frames_out,
             part_frames_scanned=part_frames_scanned)
         ensure_alive(sw, "reading the other configurations")
@@ -586,7 +593,10 @@ def _capture_assembly(sw, assembly_path, pkg_dir, meshes_dir, robot_name,
                            subassembly_configurations=
                            subassembly_configurations,
                            part_coordinate_systems=part_coordinate_systems,
-                           configuration=used_cfg, configurations=cfgs)
+                           configuration=used_cfg, configurations=cfgs,
+                           origin=origin_mates(origin, origin_limits,
+                                               unresolved),
+                           subassembly_origin=subassembly_origin)
     graph.sw2urdf_pid_names = sw2urdf_pid_names
     graph.read_failures = read_failures.collected()
     graph.save(os.path.join(pkg_dir, GRAPH_FILE))

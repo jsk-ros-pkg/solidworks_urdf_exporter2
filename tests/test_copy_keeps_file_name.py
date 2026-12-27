@@ -160,7 +160,8 @@ def _read_children(monkeypatch, sw, top):
     monkeypatch.setattr(com_document, "extract_components",
                         lambda md, **_kw: _records(md))
     monkeypatch.setattr(com_document, "build_mate_graph",
-                        lambda md, comps: ({}, None))
+                        lambda md, comps, origin_out=None,
+                        unresolved_out=None: ({}, None))
     return com_document.extract_subgraphs(top, _records(top), sw=sw)
 
 
