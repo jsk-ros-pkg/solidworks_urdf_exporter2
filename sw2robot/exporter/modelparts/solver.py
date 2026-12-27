@@ -66,14 +66,68 @@ _LOCK_PROBE_MAX_COST = 1e11
 _LOCK_PROBE_MIXES = 4
 
 
-def _lock_probe_residual(cons, rots, trans, scale):
-    """Residuals and Jacobian of the finite mate forms at the given poses.
+class _ProbeForms:
+    """The constant arrays of a list of finite mate forms, made once.
+
+    :func:`_lock_probe_residual` is called thousands of times on one list
+    of forms; this holds what does not change between the calls, split by
+    kind: ``"t"`` forms (rows ``t_rows``, parts ``ta``, ``tb``, constants
+    ``u``, ``p``) and direction forms (rows ``r_rows``, parts ``ra``,
+    ``rb``, constants ``e``, ``f``, ``c0``).
 
     Parameters
     ----------
     cons : list of tuple
         ``(ia, ib, form)`` with ``form`` from :func:`_mate_constraints`
         (``("r", e, f, c0)`` for a direction pair, its saved value ``c0``).
+    """
+
+    def __init__(self, cons):
+        t = [(i, ia, ib, form) for i, (ia, ib, form) in enumerate(cons)
+             if form[0] == "t"]
+        r = [(i, ia, ib, form) for i, (ia, ib, form) in enumerate(cons)
+             if form[0] != "t"]
+        self.m = len(cons)
+        self.t_rows = np.array([i for i, *_ in t], dtype=int)
+        self.ta = np.array([ia for _, ia, _, _ in t], dtype=int)
+        self.tb = np.array([ib for _, _, ib, _ in t], dtype=int)
+        self.u = np.array([f[1] for *_, f in t], dtype=float).reshape(-1, 3)
+        self.p = np.array([f[2] for *_, f in t], dtype=float).reshape(-1, 3)
+        self.r_rows = np.array([i for i, *_ in r], dtype=int)
+        self.ra = np.array([ia for _, ia, _, _ in r], dtype=int)
+        self.rb = np.array([ib for _, _, ib, _ in r], dtype=int)
+        self.e = np.array([f[1] for *_, f in r], dtype=float).reshape(-1, 3)
+        self.f = np.array([f[2] for *_, f in r], dtype=float).reshape(-1, 3)
+        self.c0 = np.array([f[3] for *_, f in r], dtype=float)
+
+    def __len__(self):
+        return self.m
+
+
+def _rotate(rots, v):
+    """``rots[k] @ v[k]`` for each k; the same bits as one product at a time."""
+    return np.matmul(rots, v[:, :, None])[:, :, 0]
+
+
+def _dot(a, b):
+    """Row-wise dot product, summed in the order of ``a[k] @ b[k]``."""
+    return a[:, 0] * b[:, 0] + a[:, 1] * b[:, 1] + a[:, 2] * b[:, 2]
+
+
+def _cross(a, b):
+    """Row-wise cross product, the formula of :func:`numpy.cross`."""
+    return np.stack([a[:, 1] * b[:, 2] - a[:, 2] * b[:, 1],
+                     a[:, 2] * b[:, 0] - a[:, 0] * b[:, 2],
+                     a[:, 0] * b[:, 1] - a[:, 1] * b[:, 0]], axis=1)
+
+
+def _lock_probe_residual(forms, rots, trans, scale):
+    """Residuals and Jacobian of the finite mate forms at the given poses.
+
+    Parameters
+    ----------
+    forms : _ProbeForms
+        The mate forms, prepared once by the caller that steps them.
     rots, trans : numpy.ndarray
         ``(n, 3, 3)`` rotations and ``(n, 3)`` translations of each part,
         relative to its saved pose.
@@ -86,29 +140,37 @@ def _lock_probe_residual(cons, rots, trans, scale):
         ``(m,)`` residuals, zero at the saved pose.
     jac : numpy.ndarray
         ``(m, 6n)`` derivative of ``g`` with respect to a world twist
-        ``(omega, v)`` applied to each part.
+        ``(omega, v)`` applied to each part.  A form whose two parts are
+        one writes the second part's block over the first's.
     """
+    rots = np.asarray(rots, dtype=float)
+    trans = np.asarray(trans, dtype=float)
     n = len(rots)
-    g = np.zeros(len(cons))
-    jac = np.zeros((len(cons), 6 * n))
-    for i, (ia, ib, form) in enumerate(cons):
-        sa, sb = slice(6 * ia, 6 * ia + 6), slice(6 * ib, 6 * ib + 6)
-        if form[0] == "t":
-            _, u, p = form
-            ua = rots[ia] @ u
-            xa = rots[ia] @ p + trans[ia]
-            xb = rots[ib] @ p + trans[ib]
-            g[i] = float(ua @ (xb - xa)) / scale
-            jac[i, sa] = np.concatenate([np.cross(ua, xb), -ua]) / scale
-            jac[i, sb] = np.concatenate([np.cross(xb, ua), ua]) / scale
-        else:
-            _, e, f, c0 = form
-            ea = rots[ia] @ e
-            fb = rots[ib] @ f
-            g[i] = float(ea @ fb) - c0
-            jac[i, sa] = np.concatenate([np.cross(ea, fb), np.zeros(3)])
-            jac[i, sb] = np.concatenate([np.cross(fb, ea), np.zeros(3)])
-    return g, jac
+    g = np.zeros(forms.m)
+    jac = np.zeros((forms.m, n, 6))
+    rows, ta, tb = forms.t_rows, forms.ta, forms.tb
+    if len(rows):
+        ua = _rotate(rots[ta], forms.u)
+        xa = _rotate(rots[ta], forms.p) + trans[ta]
+        xb = _rotate(rots[tb], forms.p) + trans[tb]
+        g[rows] = _dot(ua, xb - xa) / scale
+        c = _cross(ua, xb)
+        jac[rows, ta, :3] = c / scale
+        jac[rows, ta, 3:] = -ua / scale
+        # after the first part's block, as one form at a time did
+        jac[rows, tb, :3] = -c / scale
+        jac[rows, tb, 3:] = ua / scale
+    rows, ra, rb = forms.r_rows, forms.ra, forms.rb
+    if len(rows):
+        ea = _rotate(rots[ra], forms.e)
+        fb = _rotate(rots[rb], forms.f)
+        g[rows] = _dot(ea, fb) - forms.c0
+        c = _cross(ea, fb)
+        jac[rows, ra, :3] = c
+        jac[rows, ra, 3:] = 0.0
+        jac[rows, rb, :3] = -c
+        jac[rows, rb, 3:] = 0.0
+    return g, jac.reshape(forms.m, 6 * n)
 
 
 def _lock_probe_apply(rots, trans, step):
@@ -339,8 +401,9 @@ def _lock_probe_steps(n, cons, pairs, own_pts):
         why = (f"{m} parts and {len(local)} mate rows are more than the "
                f"probe's cost bound allows to solve")
         return dict.fromkeys(pairs, (None, why))
-    eye = [np.eye(3) for _ in range(m)]
-    zero = [np.zeros(3) for _ in range(m)]
+    local = _ProbeForms(local)
+    eye = np.tile(np.eye(3), (m, 1, 1))
+    zero = np.zeros((m, 3))
     _, jac0 = _lock_probe_residual(local, eye, zero, size)
     try:
         _, s, vt = np.linalg.svd(jac0, full_matrices=True)
@@ -398,7 +461,7 @@ def _lock_probe_steps(n, cons, pairs, own_pts):
         # solve does not see
         for scale, careful in _LOCK_PROBE_TRIES:
             step = scale * sign * _LOCK_PROBE_STEP * d / mag
-            rots, trans = list(eye), list(zero)
+            rots, trans = eye.copy(), zero.copy()
             _lock_probe_apply(rots, trans, step)
             solved = False
             g, jac = _lock_probe_residual(local, rots, trans, size)
@@ -423,7 +486,7 @@ def _lock_probe_steps(n, cons, pairs, own_pts):
                 # the residual; none does only where Gauss-Newton stalls
                 before = float(g @ g)
                 for _half in range(_LOCK_PROBE_HALVINGS + 1):
-                    r2, t2 = list(rots), list(trans)
+                    r2, t2 = rots.copy(), trans.copy()
                     _lock_probe_apply(r2, t2, dx)
                     g2, jac2 = _lock_probe_residual(local, r2, t2, size)
                     if float(g2 @ g2) < before:
