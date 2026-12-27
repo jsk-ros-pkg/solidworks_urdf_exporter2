@@ -18,6 +18,7 @@ from ..mate_relation import (
     _edge_is_weak,
     _geometry,
     mate_relation,
+    motion_margin,
 )
 from ..name_index import (
     NameIndex,
@@ -629,7 +630,13 @@ def _motion_in_basis(basis, jtype, axis, tol=1e-6):
     return float(np.linalg.norm(r)) < tol * float(np.linalg.norm(xi))
 
 
-def _merge_group_edges(edge, adjacency, tied):
+# The smallest constraint of a set of mates over its largest (see
+# motion_margin) above which the set's one motion counts as clear enough to
+# turn edges that each read fixed into one moving joint.
+_MERGE_FIXED_MARGIN = 1e-3
+
+
+def _merge_group_edges(edge, adjacency, tied, open_fixed, motions):
     """Read the edges between one pair of rigid groups as one relation.
 
     The tree builder joins rigid groups (parts the ``tied`` edges hold
@@ -641,8 +648,7 @@ def _merge_group_edges(edge, adjacency, tied):
     Read alone, the concentric pair is a hinge and the slide's limit mate a
     loop closure.
 
-    For every pair of groups joined by two or more edges, one of them movable
-    or a limit mate, the mates of all of them are analysed as one set (a
+    For every pair of groups joined by two or more edges, the mates of all of them are analysed as one set (a
     limit mate's own rows left out, as the global solve leaves them out:
     they set the range, not the motion).  When that set leaves exactly one
     motion and some movable edge has a different joint, the pair becomes one
@@ -652,6 +658,17 @@ def _merge_group_edges(edge, adjacency, tied):
       the limit mate's edge carries it, with its range;
     - without one, the edge with the most concentric mates carries the joint
       the set classifies to, when that joint moves.
+
+    When every edge reads fixed and none is a limit mate, every edge must
+    be fixed only for want of mates (in ``open_fixed``): one fixed by a
+    decision -- a lock mate, a fastener, ``force_fixed``, a coaxial support
+    bearing, the global lock -- leaves the pair as it is.  The set must
+    then leave its one motion clearly (:func:`motion_margin` at least
+    :data:`_MERGE_FIXED_MARGIN`), and the assembly as a whole, every mate
+    counted, must let the joint move (``motions``): the pair's own mates
+    leaving a motion is not enough.  When it does not, or when that cannot
+    be told, the pair stays fixed and the build report says why.  Then the
+    other edges are all marked merged.
 
     The other movable edges are marked as merged into it, so they make no
     joint and no loop closure.  Anything else -- more than one motion left,
@@ -667,6 +684,13 @@ def _merge_group_edges(edge, adjacency, tied):
         :data:`MERGED_JOINT` or :data:`MERGED_INTO`.
     tied : set of frozenset
         The edges that hold parts together into rigid groups.
+    open_fixed : set of frozenset
+        The edges fixed only because their own mates leave more than one
+        motion, and that no step has decided since (see
+        :func:`read_group_relations`).
+    motions : AssemblyMotions
+        What the whole assembly lets two parts do (see
+        :func:`_demote_globally_locked`).
 
     Returns
     -------
@@ -698,8 +722,8 @@ def _merge_group_edges(edge, adjacency, tied):
         recs = {k: adjacency.get(k, {}) for k in keys}
         movable = [k for k in keys if is_single_dof(edge[k][0])]
         limits = [k for k in keys if recs[k].get("limit_joint")]
-        if not (movable or limits):
-            continue
+        if not (movable or limits) and not open_fixed.issuperset(keys):
+            continue                  # some edge is fixed by a decision
         if any(rec.get("reference_axis")
                or (rec.get("limit_joint") or {}).get("declared")
                or rec.get("force_fixed") for rec in recs.values()):
@@ -723,6 +747,9 @@ def _merge_group_edges(edge, adjacency, tied):
         geo = _geometry(mates)
         if geo is None or geo.basis.shape[1] != 1:
             continue
+        if not (movable or limits) \
+                and motion_margin(mates) < _MERGE_FIXED_MARGIN:
+            continue                  # one motion, but not clearly one
         if limits:
             carrier = limits[0]
             joint = edge[carrier]
@@ -733,13 +760,23 @@ def _merge_group_edges(edge, adjacency, tied):
             joint = _classify_geometry(geo)
             if not is_single_dof(joint[0]) or joint[1] is None:
                 continue
-            carrier = max(movable, key=lambda k: (
+            carrier = max(movable or keys, key=lambda k: (
                 _same_joint(edge[k], joint),
                 sum(1 for t in recs[k].get("types") or []
                     if t == "CONCENTRIC"),
                 len(recs[k].get("types") or [])))
-        if all(_same_joint(edge[k], joint) for k in movable):
+        if movable and all(_same_joint(edge[k], joint) for k in movable):
             continue                  # every movable edge already says so
+        if not (movable or limits):
+            # the pair's own mates leave the motion; the assembly must too
+            moves, why = motions.joint_moves(*edge_ends(carrier), *joint[:2])
+            if not moves:
+                _report.note(
+                    "inferred",
+                    f"{' -- '.join(sorted(carrier))}: the mates of the "
+                    f"{len(keys)} edges between their rigid groups leave one "
+                    f"{joint[0]} motion, but {why}; kept fixed")
+                continue
         if not limits:
             joint = (joint[0], joint[1],
                      f"{joint[2]}; merged: the mates of the {len(keys)} "
@@ -747,41 +784,56 @@ def _merge_group_edges(edge, adjacency, tied):
             recs[carrier][MERGED_JOINT] = joint
             edge[carrier] = joint
         into = tuple(sorted(carrier))
-        for k in movable:
+        for k in movable if movable or limits else keys:
             if k != carrier:
                 recs[k][MERGED_INTO] = into
                 edge[k] = mate_relation(recs[k]).joint
         merged += 1
         print(f"      merged mates: the {len(keys)} edges between the rigid "
               f"groups of {' -- '.join(into)} leave one motion -> one "
-              f"{joint[0]} on that edge")
+              f"{joint[0]} on that edge (mates: "
+              + "; ".join(f"{' -- '.join(sorted(k))}: "
+                          f"{', '.join(recs[k].get('types') or []) or '-'}"
+                          for k in keys) + ")")
     return merged
 
 
-def _auto_parent_map(comps, adjacency, base):
-    """Spanning forest rooted at base -> (parent_of, edge_info).
+def read_group_relations(comps, adjacency):
+    """Decide once how the edges between the parts' rigid groups move.
 
-    Three-tier BFS.  Tier 0: edges the GLOBAL solve proves rigid (zero
-    relative motion in every assembly-wide mode) -- these define the rigid
-    groups, so a frame bolted to the base never gets parented through a
-    support bearing.  Tier 1: movable edges (the real joints between rigid
-    groups); a redundant coaxial bearing of the same physical hinge then
-    falls out naturally as a loop closure.  Tier 2: weak edges (alignment
-    leftovers, couplings) as a last resort.  On graphs without mate
-    geometry every edge is tier 0 and the traversal is the plain sorted
-    BFS it always was.
+    The automatic tree, a tree a config's rows give and the loop closures
+    all read the edges between two rigid groups from what this decides:
+    :func:`_merge_group_edges` writes it onto ``adjacency``
+    (:data:`MERGED_JOINT`, :data:`MERGED_INTO`), where :func:`mate_relation`
+    reads it.  Running it again on the records it wrote changes nothing, so
+    a rebuild from the generated rows reads the same relations.
 
-    edge_info[(child,parent)] = {type, axis:(pt,dir)|None, lower, upper}."""
-    neighbors = {c.name: [] for c in comps}
-    edge = {}
+    Parameters
+    ----------
+    comps : list
+        The components.
+    adjacency : dict
+        ``frozenset((a, b)) -> mate record``; updated in place.
+
+    Returns
+    -------
+    edge : dict
+        ``frozenset((a, b)) -> (jtype, axis, note)`` of every edge between
+        two of ``comps``, after the global lock check and the merge.
+    rigid, forced, locked : set of frozenset
+        The edges held rigid (global solve or a confident classification),
+        the ``force_fixed`` edges and the LOCK edges.
+    support : dict
+        What :func:`_demote_coaxial_duplicates` returned.
+    """
+    names = {c.name for c in comps}
+    edge, relation = {}, {}
     for key, rec in adjacency.items():
         a, b = edge_ends(key)
-        if a not in neighbors or b not in neighbors:
-            continue
-        edge[key] = mate_relation(rec).joint
-        neighbors[a].append(b)
-        neighbors[b].append(a)
-    rigid = _demote_globally_locked(comps, adjacency, edge) or set()
+        if a in names and b in names:
+            relation[key] = mate_relation(rec)
+            edge[key] = relation[key].joint
+    rigid, motions = _demote_globally_locked(comps, adjacency, edge)
     # A fixed edge the classifier is CONFIDENT about (a bolted/fastener mount, an
     # explicit weld, a fully-constrained pair) is rigid STRUCTURE even when the
     # global twist solve left it a spurious slide (an unmodelled face contact
@@ -806,8 +858,40 @@ def _auto_parent_map(comps, adjacency, base):
     # joint, inverting the hierarchy.  Treat a LOCK as the rigid tie it is.
     locked = {key for key, rec in adjacency.items()
               if key in edge and "LOCK" in (rec.get("types") or [])}
+    # Every step above that decides an edge (the global lock, an idle
+    # spinner's weld, a stilled hinge, a coaxial support bearing) writes a
+    # new joint for it, so an edge still holding the tuple its own mates gave
+    # is undecided.  Of those, the ones welded only for want of mates are
+    # what the merge may read together; any other fixed edge is an answer.
+    open_fixed = {key for key, rel in relation.items()
+                  if edge[key] is rel.joint and rel.fixed_for_want_of_mates}
     if rigid:
-        _merge_group_edges(edge, adjacency, rigid | forced | locked)
+        _merge_group_edges(edge, adjacency, rigid | forced | locked,
+                           open_fixed, motions)
+    return edge, rigid, forced, locked, support
+
+
+def _auto_parent_map(comps, adjacency, base):
+    """Spanning forest rooted at base -> (parent_of, edge_info).
+
+    Three-tier BFS.  Tier 0: edges the GLOBAL solve proves rigid (zero
+    relative motion in every assembly-wide mode) -- these define the rigid
+    groups, so a frame bolted to the base never gets parented through a
+    support bearing.  Tier 1: movable edges (the real joints between rigid
+    groups); a redundant coaxial bearing of the same physical hinge then
+    falls out naturally as a loop closure.  Tier 2: weak edges (alignment
+    leftovers, couplings) as a last resort.  On graphs without mate
+    geometry every edge is tier 0 and the traversal is the plain sorted
+    BFS it always was.
+
+    edge_info[(child,parent)] = {type, axis:(pt,dir)|None, lower, upper}."""
+    edge, rigid, forced, locked, support = read_group_relations(
+        comps, adjacency)
+    neighbors = {c.name: [] for c in comps}
+    for key in edge:
+        a, b = edge_ends(key)
+        neighbors[a].append(b)
+        neighbors[b].append(a)
     weak = set()
     for key, rec in adjacency.items():
         if key in edge and _edge_is_weak(edge[key], rec.get("types")):

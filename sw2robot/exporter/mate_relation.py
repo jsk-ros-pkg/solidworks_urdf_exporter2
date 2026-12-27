@@ -553,6 +553,40 @@ def _geometry_key(mates):
     return tuple(_mate_content(m) for m in mates)
 
 
+def _geometry_rows(recs):
+    """(rows, axes, flags) of the deduped mate records ``recs``."""
+    rows, axes, flags = [], [], set()
+    for m in recs:
+        rows.extend(_mate_rows(m, axes, flags))
+    return rows, axes, flags
+
+
+def motion_margin(mates):
+    """How clearly ``mates`` fix the number of motions they leave.
+
+    Parameters
+    ----------
+    mates : list of dict
+        One mate set's geometry (world frame).
+
+    Returns
+    -------
+    float
+        The smallest singular value of the mates' constraint rows that
+        counts as a constraint, over the largest: near 0 when a direction
+        is held only nearly (a near-singular set), 0.0 when no row
+        constrains.
+    """
+    rows, _axes, _flags = _geometry_rows(_dedup_geo([_as_dict(m)
+                                                      for m in mates]))
+    if not rows:
+        return 0.0
+    s = np.linalg.svd(np.asarray(rows, float), compute_uv=False)
+    tol = max(s[0] * 1e-8, 1e-12)
+    kept = s[s > tol]
+    return float(kept[-1] / s[0]) if len(kept) else 0.0
+
+
 def _geometry(mates):
     """The twist analysis of ``mates``, or None when no mate constrains.
 
@@ -572,9 +606,7 @@ def _geometry(mates):
         _GEOMETRY_CACHE.move_to_end(key)
         return _GEOMETRY_CACHE[key]
     recs = _dedup_geo(mates)
-    rows, axes, flags = [], [], set()
-    for m in recs:
-        rows.extend(_mate_rows(m, axes, flags))
+    rows, axes, flags = _geometry_rows(recs)
     geo = None
     if rows:
         geo = _Geometry(recs, _twist_nullspace(rows), axes, frozenset(flags))
@@ -691,6 +723,41 @@ MERGED_INTO = "merged_into"
 
 def _auto_joint(rec):
     """(jtype, axis, note) the build infers for one edge record."""
+    stated = _stated_joint(rec)
+    if stated is not None:
+        return stated
+    mates = rec.get("mates")
+    if mates:
+        try:
+            geo = _geometry(mates)
+            out = None if geo is None else _classify_geometry(
+                geo, strict=rec.get("strict", False),
+                min_radius=rec.get("strict_min_radius"))
+            if out is not None and out[0] == "fixed" \
+                    and "fastener, not bearing" in (out[2] or ""):
+                why = _small_boss_bearing(rec, geo)
+                if why:
+                    jt, ax, note = _classify_geometry(geo, strict=False)
+                    if jt != "fixed":
+                        return jt, ax, f"{note}; small boss, but {why}"
+            if out is not None:
+                return out
+        except Exception as e:
+            # the mate-type heuristic below still gives the pair a joint, and
+            # the build report names the failure next to it
+            _report.note("inferred", f"geometric classify failed ({e!r}); "
+                  f"using mate-type heuristic")
+    jt, ax = classify_edge(rec.get("types", []), rec.get("axis"))
+    return jt, ax, None
+
+
+def _stated_joint(rec):
+    """(jtype, axis, note) a record's own statement gives, or None.
+
+    A ``force_fixed`` or declared row, a merge the tree builder wrote, a
+    limit mate, a CAD reference axis or a welded fastener: each decides the
+    pair whatever its mates leave.  None when the mates alone decide.
+    """
     if rec.get("force_fixed"):
         return "fixed", None, rec.get("declared_note") or "config: force_fixed"
     into = rec.get(MERGED_INTO)
@@ -714,27 +781,7 @@ def _auto_joint(rec):
             f"reference axis {ra['name']!r} drawn in CAD"
     if rec.get("fastener"):
         return "fixed", None, _FASTENER_WELDED
-    mates = rec.get("mates")
-    if mates:
-        try:
-            geo = _geometry(mates)
-            out = None if geo is None else _classify_geometry(
-                geo, strict=rec.get("strict", False),
-                min_radius=rec.get("strict_min_radius"))
-            if out is not None and out[0] == "fixed" \
-                    and "fastener, not bearing" in (out[2] or ""):
-                why = _small_boss_bearing(rec, geo)
-                if why:
-                    jt, ax, note = _classify_geometry(geo, strict=False)
-                    if jt != "fixed":
-                        return jt, ax, f"{note}; small boss, but {why}"
-            if out is not None:
-                return out
-        except Exception as e:
-            _report.note("inferred", f"geometric classify failed ({e!r}); "
-                  f"using mate-type heuristic")
-    jt, ax = classify_edge(rec.get("types", []), rec.get("axis"))
-    return jt, ax, None
+    return None
 
 
 def _small_boss_bearing(rec, geo):
@@ -935,6 +982,24 @@ class MateRelation:
         ``force_fixed`` decides the pair, even across a fastener.
         """
         return self.joint[2] == _FASTENER_WELDED
+
+    @cached_property
+    def fixed_for_want_of_mates(self):
+        """Whether the pair is fixed only because its mates do not say more.
+
+        True when no statement of the record decides the pair (see
+        :func:`_stated_joint`) and its mates leave more than one motion with
+        no free turn about a mate axis, so the classifier welds it for want
+        of a single motion.  Any other fixed reading (no motion left, a
+        fastener or a screw, a lock mate -- also one whose geometry the
+        record lacks, as a rigid sub-assembly's tie --, a declared row) is a
+        decision.
+        """
+        if _stated_joint(self.rec) is not None or self.geometry is None \
+                or "LOCK" in (self.rec.get("types") or []) \
+                or self.geometry.basis.shape[1] < 2:
+            return False
+        return _classify_geometry(self.geometry)[0] == "fixed"
 
     @cached_property
     def basis(self):

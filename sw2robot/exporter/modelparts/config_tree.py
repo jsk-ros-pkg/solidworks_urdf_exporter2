@@ -42,7 +42,12 @@ from .loops import (
 )
 from .records import Joint, _cad_lock, _config_error
 from .solver import _mirror_axis_fallback
-from .tree import _auto_parent_map, _declared_physics, _oriented_limit
+from .tree import (
+    _auto_parent_map,
+    _declared_physics,
+    _oriented_limit,
+    read_group_relations,
+)
 
 
 def _planar_mate_axis(rec):
@@ -1543,6 +1548,9 @@ def build_tree(comps, adjacency, base, directed=None, root_rpy=None,
                root_z_offset=0.0, root_xyz=None, closures_out=None,
                anchor_frames=None, anchors_out=None, up_axis="y"):
     if directed:
+        # the relations between rigid groups the automatic tree reads, so
+        # the rows and the loop closures see the same joints it built
+        read_group_relations(comps, adjacency)
         parent_of, edge_info = _config_parent_map(comps, adjacency, base,
                                                   directed)
     else:
