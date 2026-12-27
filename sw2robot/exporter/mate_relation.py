@@ -69,7 +69,8 @@ def classify_edge(types, axis):
 _COUPLING_MATES = {"GEAR", "RACKPINION", "SCREW", "CAMFOLLOWER",
                    "LINEARCOUPLER", "PATH", "UNIVERSALJOINT"}
 # swMateEntityType_e values
-_ET_POINT, _ET_LINE, _ET_CIRCLE, _ET_PLANE, _ET_CYL = 0, 1, 2, 3, 4
+_ET_POINT, _ET_LINE, _ET_CIRCLE, _ET_PLANE, _ET_CYL, _ET_SPHERE = \
+    0, 1, 2, 3, 4, 5
 
 
 def _perp_basis(d):
@@ -353,7 +354,19 @@ def _mate_constraints(m, axes_out, flags):
         if len(planes) >= 1 and not lines and (_ET_POINT not in etypes):
             i_pl, pp, n = planes[0]
             if t == "TANGENT":
-                return [_con_trans(n, pp)], i_pl
+                # a curved face on a plane: it only cannot leave the plane;
+                # a ball on a plate still rolls about any axis, so no
+                # rotation row.  Alone, the one row depends on where it
+                # acts: on the line through the contact along n.  A
+                # sphere's recorded point is its centre, on that line.  Any
+                # other face's recorded point (a cone's, a general
+                # surface's) need not be, and the record does not give the
+                # contact, so the row stays at the plane's reference point.
+                at = next((q for et, q, _ in ents if et == _ET_SPHERE), pp)
+                return [_con_trans(n, at)], i_pl
+            # a plane on a plane: the two rotation rows keep the normal, so
+            # the translation row may act at any point of the plane -- the
+            # reference point will do
             u1, u2 = _perp_basis(n)
             return [_con_trans(n, pp), _con_rot(u1, n), _con_rot(u2, n)], i_pl
         if planes and lines:                  # line constrained into a plane
@@ -365,8 +378,13 @@ def _mate_constraints(m, axes_out, flags):
                 rows.append(_con_dirs(w / np.linalg.norm(w), n, ld))
             return rows, i_pl
         if planes and _ET_POINT in etypes:    # point held on a plane
-            i_pl, pp, n = planes[0]
-            return [_con_trans(n, pp)], i_pl
+            # the one row acts at the point (two points kept symmetric:
+            # their midpoint): no rotation row goes with it, so it depends
+            # on where it acts, and the plane's reference point is anywhere
+            # on the plane
+            i_pl, _, n = planes[0]
+            pt = np.mean([q for et, q, _ in ents if et == _ET_POINT], axis=0)
+            return [_con_trans(n, pt)], i_pl
         if len(lines) >= 2 and t == "COINCIDENT":   # edge-on-edge = axis
             i_ln, lp, ld = lines[0]
             axes_out.append((lp, ld))
@@ -497,6 +515,55 @@ def canonical_basis(basis, tol=_CANONICAL_TIE_TOL):
     return np.column_stack(cols)
 
 
+# A pair's one first-order motion that takes a mate's finite form further
+# than this off its mate at second order, beyond what the other mates can
+# take up, is no motion (metres, or the cosine of an angle, per unit twist).
+_SECOND_ORDER_TOL = 1e-6
+
+
+def _leaves_at_second_order(recs, xi):
+    """Whether the mates ``recs`` hold the pair still although ``xi`` is
+    the one relative twist they leave free to first order.
+
+    A point held on a plane at the turning point of its circle about a
+    hinge moves along the plane at first order, yet leaves it at the second:
+    the hinge cannot turn.  Along a motion of constant twist ``xi`` a form
+    ``("t", u, p)`` drifts by ``u . (w x (v + w x p))`` and a form
+    ``("r", e, f)`` by ``e . (w x (w x f))`` at second order; a path that
+    starts along ``xi`` can take up the drift only where it lies in the span
+    of the forms' first-order rows.  A twist and its reverse drift alike, so
+    which part a form reads as first does not matter.
+
+    Parameters
+    ----------
+    recs : list of dict
+        The deduped mate records.
+    xi : numpy.ndarray
+        The one relative twist ``(w, v)`` the records' rows leave free.
+
+    Returns
+    -------
+    bool
+    """
+    w, v = xi[:3], xi[3:]
+    jac, drift = [], []
+    for m in recs:
+        for _, form in _mate_constraints(m, [], set())[0]:
+            if form[0] == "t":
+                _, u, p = form
+                jac.append(np.concatenate([np.cross(p, u), u]))
+                drift.append(float(u @ np.cross(w, v + np.cross(w, p))))
+            else:
+                _, e, f = form
+                jac.append(np.concatenate([np.cross(f, e), np.zeros(3)]))
+                drift.append(float(e @ np.cross(w, np.cross(w, f))))
+    if not jac:
+        return False
+    jac, drift = np.asarray(jac), np.asarray(drift)
+    taken = jac @ np.linalg.lstsq(jac, -drift, rcond=None)[0]
+    return float(np.max(np.abs(drift + taken))) > _SECOND_ORDER_TOL
+
+
 def _twist_nullspace(rows):
     """Orthonormal 6 x k basis of the relative twists constraint ``rows`` allow.
 
@@ -609,7 +676,10 @@ def _geometry(mates):
     rows, axes, flags = _geometry_rows(recs)
     geo = None
     if rows:
-        geo = _Geometry(recs, _twist_nullspace(rows), axes, frozenset(flags))
+        basis = _twist_nullspace(rows)
+        if basis.shape[1] == 1 and _leaves_at_second_order(recs, basis[:, 0]):
+            basis = basis[:, :0]
+        geo = _Geometry(recs, basis, axes, frozenset(flags))
     _GEOMETRY_CACHE[key] = geo
     if len(_GEOMETRY_CACHE) > _GEOMETRY_CACHE_SIZE:
         _GEOMETRY_CACHE.popitem(last=False)
