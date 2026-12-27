@@ -1139,7 +1139,8 @@ def _loop_closures_yaml(closures):
     import yaml
     head = ("# Closed-loop closures for loop_closure_relay (runtime IK).\n"
             "# independent = driven joints (sliders); dependent = solved by IK\n"
-            "# so each closure's two link points (the cut hinge) coincide.\n")
+            "# so each closure's cut joint (of its type: revolute or\n"
+            "# prismatic) closes again.\n")
     return head + yaml.safe_dump(closures, sort_keys=False,
                                  default_flow_style=None)
 

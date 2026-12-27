@@ -581,16 +581,16 @@ def _collect_loop_closures(comps, adjacency, parent_of, edge_info, base):
     """General closed-loop data for the runtime-IK relay.
 
     For every dropped (non-tree) movable edge -- a loop the spanning tree had to
-    cut -- record the two links it rejoined plus the hinge point/axis in
-    base_link frame, and split the loop's movable joints into DRIVEN
+    cut -- record the two links it rejoined, the cut joint's
+    ``type`` (revolute, continuous or prismatic: which relative motion it
+    leaves free) and its point/axis in base_link frame, and split the loop's movable joints into DRIVEN
     (independent) vs SOLVED (dependent).  The relay closes each loop numerically
     with skrobot FK, so NO four-bar-specific geometry is needed here: this works
-    for any single-DOF-per-loop linkage (planar or spatial, revolute or
-    prismatic).  Returns ``None`` when the assembly has no closed loop.
+    for any planar or spatial linkage.  Returns ``None`` when the assembly has no closed loop.
 
-    Dependents are the loop joints carrying a ``<mimic>`` (the four-bar pass
-    already chose those); on a loop the four-bar pass skipped, the joint nearest
-    the root drives and the rest are solved."""
+    The split is :func:`split_loop_joints` with no joint known to be driven
+    yet; the result keeps ``movable`` and ``loops`` so that the build can
+    split again once it knows which joints a motor turns."""
     link_of = {c.name: c.link_name for c in comps}
     wb_inv = np.linalg.inv(base.world)        # SW world -> base_link frame
 
@@ -643,7 +643,7 @@ def _collect_loop_closures(comps, adjacency, parent_of, edge_info, base):
                 return True
         return False
 
-    closures, dependent = [], set()
+    closures, loops = [], []
     for key, rec in adjacency.items():
         if key in tree_pairs:
             continue
@@ -675,21 +675,65 @@ def _collect_loop_closures(comps, adjacency, parent_of, edge_info, base):
             continue
         mimic_deps = [te for te in cyc if edge_info[te].get("mimic")]
         if mimic_deps:
-            dependent.update(jname(te) for te in mimic_deps)
+            solved = {jname(te) for te in mimic_deps}
         else:                                 # general loop: nearest-root drives
             driver = min(cyc, key=lambda te: (len(root_path(te[0])), jname(te)))
-            dependent.update(jname(te) for te in cyc if te != driver)
+            solved = {jname(te) for te in cyc if te != driver}
+        loops.append({"members": sorted(jname(te) for te in cyc),
+                      "solved": sorted(solved)})
         pt, d = ax
         p_b = (wb_inv @ np.append(np.asarray(pt, float), 1.0))[:3]
         d_b = wb_inv[:3, :3] @ np.asarray(d, float)
         closures.append({"link_a": lname(a), "link_b": lname(b),
                          "point": [round(float(x), 8) for x in p_b],
-                         "axis": [round(float(x), 8) for x in d_b]})
+                         "axis": [round(float(x), 8) for x in d_b],
+                         "type": jt})
     if not closures:
         return None
-    movable_all = {jname(te) for te in movable_tree}
-    return {"closures": closures, "dependent": sorted(dependent),
-            "independent": sorted(movable_all - dependent)}
+    lc = {"closures": closures,
+          "movable": sorted(jname(te) for te in movable_tree),
+          "loops": loops}
+    return split_loop_joints(lc, keep_loops=True)
+
+
+def split_loop_joints(lc, driven=(), keep_loops=False):
+    """Split the loop joints of ``lc`` into driven and solved ones.
+
+    The one place that decides it.  A loop joint in ``driven`` (a motor
+    turns it, see :func:`~.hardware.review_joint_drives`) is driven and never
+    solved, so a loop with as many motors as degrees of freedom keeps every
+    command.  On a loop with no motor joint the loop's own choice is solved
+    (the four-bar pass's ``<mimic>`` followers, else all but the joint
+    nearest the root).
+
+    Parameters
+    ----------
+    lc : dict
+        The loop-closure data of :func:`_collect_loop_closures`, with its
+        ``movable`` joints and ``loops``.
+    driven : collection of str
+        The joints a motor turns.
+    keep_loops : bool
+        Keep ``movable`` and ``loops`` for a later call; otherwise they are
+        dropped (they are no part of ``loop_closures.yaml``).
+
+    Returns
+    -------
+    dict
+        ``lc`` with ``dependent`` and ``independent`` set (changed in place).
+    """
+    driven = set(driven)
+    dependent = set()
+    for loop in lc["loops"]:
+        motors = driven.intersection(loop["members"])
+        dependent.update(set(loop["members"]) - motors if motors
+                         else loop["solved"])
+    dependent -= driven
+    lc["dependent"] = sorted(dependent)
+    lc["independent"] = sorted(set(lc["movable"]) - dependent)
+    if not keep_loops:
+        del lc["movable"], lc["loops"]
+    return lc
 
 
 def _in_tree(parent_of, base, name):

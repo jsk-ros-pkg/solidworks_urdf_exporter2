@@ -967,13 +967,16 @@ loops cut and robot_state_publisher honours the cut joints\' <mimic> only
 linearly -- which a real loop is not.  This node parses the URDF and, on every
 joint-state, sets the DRIVEN (independent) joints, then solves (damped
 least-squares, sub-stepped to stay on the assembly branch) the DEPENDENT joints
-so each cut loop closes (the two link points the dropped hinge joined coincide),
-and republishes the corrected joint_states.  Exact and
-general: any single-DOF-per-loop linkage, planar or spatial.  Needs only rclpy,
+so each cut loop closes in the directions the cut joint constrains (a cut
+hinge leaves the turn about its axis free, a cut slide the travel along it),
+and republishes the corrected joint_states.  A driven joint is never solved,
+so a loop may have several.  Planar or spatial.  Needs only rclpy,
 sensor_msgs, numpy and yaml -- no extra install.
 
 Config (config/loop_closures.yaml): {independent:[...], dependent:[...],
-closures:[{link_a, link_b, point:[xyz], axis:[xyz]}], frame}, point and axis
+closures:[{link_a, link_b, point:[xyz], axis:[xyz], type}], frame}, type the
+cut joint's (revolute, continuous or prismatic; revolute when absent), point
+and axis
 in the frame of the link `frame`, the URDF's root.
 """
 import xml.etree.ElementTree as ET
@@ -995,6 +998,13 @@ def _rpy_matrix(rpy):
     m = np.eye(4)
     m[:3, :3] = rzm @ rym @ rxm
     return m
+
+
+# what each cut joint type leaves free besides the turn about its axis that
+# two points on the axis already allow: a hinge only that turn, a slide only
+# the travel along the axis (closed with a third point off the axis and the
+# gap along the axis left open)
+_FREE_ALONG = {"revolute": False, "continuous": False, "prismatic": True}
 
 
 class _FK:
@@ -1067,8 +1077,10 @@ class LoopClosureRelay(Node):
         if path:
             with open(path, encoding="utf-8") as f:
                 cfg = yaml.safe_load(f) or {}
-        self.deps = list(cfg.get("dependent", []))
         self.indep = set(cfg.get("independent", []))
+        # a driven joint keeps its command: it is never solved
+        self.deps = [n for n in cfg.get("dependent", [])
+                     if n not in self.indep]
         self.wit = []
         for c in cfg.get("closures", []):
             la, lb = c["link_a"], c["link_b"]
@@ -1077,14 +1089,31 @@ class LoopClosureRelay(Node):
                 raise ValueError(
                     f"loop closure {la!r} - {lb!r} names {missing}, which "
                     "the URDF does not have; the loop cannot be closed")
-            t0a, t0b =self.fk.world(la, {}), self.fk.world(lb, {})
+            # a file written before the cut joint's type was recorded
+            # means a hinge
+            typ = c.get("type", "revolute")
+            if typ not in _FREE_ALONG:
+                raise ValueError(
+                    f"loop closure {la!r} - {lb!r} cuts a {typ!r} joint, "
+                    "which the relay cannot close (it closes "
+                    f"{sorted(_FREE_ALONG)})")
+            t0a, t0b = self.fk.world(la, {}), self.fk.world(lb, {})
             p = np.asarray(c["point"], float)
             a = np.asarray(c["axis"], float)
             a = a / (np.linalg.norm(a) or 1.0)
-            for q in (p, p + a * 0.03):
+            slide = _FREE_ALONG[typ]
+            pts = [p, p + a * 0.03]
+            if slide:
+                # off the axis too, so the turn about it is closed as well
+                n = np.cross(a, [1.0, 0.0, 0.0])
+                if np.linalg.norm(n) < 0.1:
+                    n = np.cross(a, [0.0, 1.0, 0.0])
+                pts.append(p + n / np.linalg.norm(n) * 0.03)
+            a_loc = np.linalg.inv(t0a)[:3, :3] @ a if slide else None
+            for q in pts:
                 la_loc = (np.linalg.inv(t0a) @ np.append(q, 1.0))[:3]
                 lb_loc = (np.linalg.inv(t0b) @ np.append(q, 1.0))[:3]
-                self.wit.append((la, la_loc, lb, lb_loc))
+                self.wit.append((la, la_loc, lb, lb_loc, a_loc))
         self._x = np.zeros(len(self.deps))        # warm start (tracks branch)
         self._indep_prev = None                   # previous driven-joint values
         if not self.deps or not self.wit:
@@ -1095,10 +1124,14 @@ class LoopClosureRelay(Node):
 
     def _resid(self, q):
         out = []
-        for la, lal, lb, lbl in self.wit:
-            wa = (self.fk.world(la, q) @ np.append(lal, 1.0))[:3]
-            wb = (self.fk.world(lb, q) @ np.append(lbl, 1.0))[:3]
-            out.append(wa - wb)
+        for la, lal, lb, lbl, a_loc in self.wit:
+            ta = self.fk.world(la, q)
+            gap = (ta @ np.append(lal, 1.0))[:3] - (
+                self.fk.world(lb, q) @ np.append(lbl, 1.0))[:3]
+            if a_loc is not None:             # a slide: free along its axis
+                a = ta[:3, :3] @ a_loc
+                gap = gap - a * float(gap @ a)
+            out.append(gap)
         return np.concatenate(out) if out else np.zeros(0)
 
     def _solve(self, q):

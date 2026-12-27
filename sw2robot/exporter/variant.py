@@ -2442,10 +2442,11 @@ def _variant_loop_closures(model, plan, movable):
             continue
         point = to_base @ np.append(np.asarray(closure["point"], float), 1.0)
         axis = to_base[:3, :3] @ np.asarray(closure["axis"], float)
-        closures.append({"link_a": variant_name(ga),
-                         "link_b": variant_name(gb),
-                         "point": [round(float(x), 8) for x in point[:3]],
-                         "axis": [round(float(x), 8) for x in axis]})
+        # the rest (the cut joint's ``type``) is carried as it is
+        closures.append(dict(closure, link_a=variant_name(ga),
+                             link_b=variant_name(gb),
+                             point=[round(float(x), 8) for x in point[:3]],
+                             axis=[round(float(x), 8) for x in axis]))
     if not closures:
         return None
     dependent = sorted(j for j in lc.get("dependent") or [] if j in movable)

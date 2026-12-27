@@ -57,7 +57,7 @@ from .config_tree import (
 from .expand import _expand_subassemblies, _hidden_anchors, _lock_mate_less_children
 from .hardware import is_fastener_part, keep_actuated_joints, review_joint_drives
 from .limits import _attach_limit_joints, _limit_spec, attach_base_held_limits
-from .loops import resolve_mimic_masters
+from .loops import resolve_mimic_masters, split_loop_joints
 from .records import (
     SW2URDF_BASE_TIE_TOLERANCE,
     Port,
@@ -1205,10 +1205,14 @@ def review_drives(joints, comps, adjacency, config, sw2cfg, closures_out):
     """
     authored = ({safe_name(str(j["name"])) for j in sw2cfg["joints"]
                  if j.get("name")} if sw2cfg is not None else set())
-    review_joint_drives(joints, comps, adjacency,
-                        extra=(config or {}).get("actuators"),
-                        keep=(config or {}).get("not_actuator"),
-                        authored=authored)
+    decisions = review_joint_drives(joints, comps, adjacency,
+                                    extra=(config or {}).get("actuators"),
+                                    keep=(config or {}).get("not_actuator"),
+                                    authored=authored)
+    # a joint a motor turns is driven in its loop, never solved
+    motors = {n for n, (cls, _) in decisions.items() if cls == "motor"}
+    for lc in closures_out:
+        split_loop_joints(lc, motors)
     if config and config.get("actuated_joints_only"):
         made_fixed = set(keep_actuated_joints(
             joints, comps, adjacency, extra=config.get("actuators"),
