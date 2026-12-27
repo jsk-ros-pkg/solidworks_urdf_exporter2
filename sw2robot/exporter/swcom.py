@@ -1141,6 +1141,41 @@ def resolve_suppressed_components(doc, deep=True):
     return n, names
 
 
+def _settle_poses(doc, path):
+    """Rebuild a freshly opened assembly so its parts stand where it shows them.
+
+    OpenDoc6 can return parts at a stale pose, mostly inside a flexible
+    sub-assembly.  Their mates are solved by the first later call that needs
+    it, such as the mesh export, so poses read before that call disagreed with
+    the exported assembly (by up to 50 mm).  ``EditRebuild3`` rebuilds only
+    what needs it: 0.2-0.7 s on ten assemblies.
+
+    ``SW2URDF_REBUILD=1`` asks for ``ForceRebuild3`` of every level instead.
+    It is off by default: it took 662 s on a 6-part module on a shared drive.
+
+    Parameters
+    ----------
+    doc : object
+        The opened assembly document.
+    path : str
+        Its file, for the messages.
+    """
+    full = os.environ.get("SW2URDF_REBUILD") == "1"
+    name = "ForceRebuild3" if full else "EditRebuild3"
+    try:
+        md = as_iface(doc, "IModelDoc2")
+        done = md.ForceRebuild3(False) if full else md.EditRebuild3()
+    except Exception as e:
+        raise_if_dead(e, "rebuilding the assembly", path)
+        print(f"      WARN: {name} failed ({e!r}); "
+              f"component positions may be stale")
+        return
+    if not done:
+        # also the answer when a feature or a mate has an error of its own
+        print(f"      WARN: {name} reported errors in "
+              f"{os.path.basename(path)}; component positions may be stale")
+
+
 class SolidWorks:
     """Owns a private SolidWorks instance; opens docs read-only; never saves.
 
@@ -1482,18 +1517,10 @@ class SolidWorks:
                           f"{', '.join(sp_names[:8])}"
                           f"{' ...' if len(sp_names) > 8 else ''}")
             t3 = _time.time()
-            # ForceRebuild3 was added for stale as-saved poses (propellers
-            # floating off motors), but it was MEASURED to be a no-op for
-            # that bug (the real fix is _snap_unsolved_mates at build time)
-            # while costing minutes on shared-drive assemblies (662 s on a
-            # 6-part module).  Off by default; SW2URDF_REBUILD=1 restores it.
-            if os.environ.get("SW2URDF_REBUILD") == "1":
-                try:
-                    md = as_iface(doc, "IModelDoc2")
-                    md.ForceRebuild3(False)
-                except Exception as e:
-                    print(f"      WARN: ForceRebuild3 failed ({e!r}); "
-                          f"component positions may be stale")
+            if existing is None:
+                # not a borrowed document: a rebuild would mark the user's
+                # open file as changed, and it is live already
+                _settle_poses(doc, path)
         t4 = _time.time()
         print(f"      open timing: copy {t1 - t0:.1f}s | OpenDoc6 "
               f"{t2 - t1:.1f}s | resolve {t3 - t2:.1f}s | rebuild "
