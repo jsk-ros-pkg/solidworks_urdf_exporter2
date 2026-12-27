@@ -37,6 +37,7 @@ from .modelparts.com_document import (
     extract_reference_geometry,
     extract_subgraphs,
     extract_sw2urdf_attribute,
+    origin_mates,
     resolve_sw2urdf_pids,
     to_graph_state,
 )
@@ -202,6 +203,7 @@ __all__ = [
     "make_component",
     "mate_motion_basis",
     "observed_turning_pairs",
+    "origin_mates",
     "physics_from_cfg",
     "read_dof_edges",
     "resolve_directed",

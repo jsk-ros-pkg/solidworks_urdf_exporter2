@@ -250,6 +250,11 @@ class MateEdge(BaseModel):
     force_fixed: bool = False
 
 
+# The name an origin mate gives the (sub-)assembly's own origin, planes and
+# axes in place of a component (see OriginMates).
+ORIGIN = ""
+
+
 class LimitJoint(BaseModel):
     """A SolidWorks LimitDistance/LimitAngle mate = a real slider/hinge.
 
@@ -414,6 +419,30 @@ class ReferenceAxisState(BaseModel):
     document_direction: list[float]
 
 
+class OriginMates(BaseModel):
+    """The mates of one assembly level to that assembly's own origin, planes
+    and axes, as SolidWorks reads them.
+
+    ``edges`` has one :class:`MateEdge` per component with such mates:
+    ``a`` is the component, ``b`` is :data:`ORIGIN`, the mates are recorded
+    as those between two components are (the origin's entities have no
+    owner component).  ``limit_joints`` are the limit mates to the origin,
+    one side :data:`ORIGIN`.  A component FIXED in SolidWorks is told by its
+    ``fixed`` flag, not by an edge here.  ``unresolved`` names the
+    components with a mate to a component the level does not list (the
+    source of a mirrored sub-assembly, a part inside a sub-assembly): that
+    mate is in no edge here, so the build treats them as it treated
+    ``ground``: they can hold the level, but are locked to nothing (see
+    :func:`~sw2robot.exporter.instance_tree.origin_unread`).
+
+    Optional: older extracts have none and the build then uses ``ground``
+    alone, as before.  ``ground`` is still written alongside, so an older
+    sw2robot reads a graph that has it."""
+    edges: list[MateEdge] = []
+    limit_joints: list[LimitJoint] = []
+    unresolved: list[str] = []
+
+
 class SubGraph(BaseModel):
     """Internal structure of ONE sub-assembly part file, in ITS OWN frame.
 
@@ -428,6 +457,8 @@ class SubGraph(BaseModel):
     components: list[ComponentState] = []
     edges: list[MateEdge] = []
     ground: list[str] = []
+    # mates to this sub-assembly's own origin (None on older extracts)
+    origin: OriginMates | None = None
     coordinate_systems: list[CoordinateSystemState] = []
     # LimitDistance/LimitAngle mates authored INSIDE this sub-assembly, in its
     # own frame, ``a``/``b`` naming its children (empty on older extracts)
@@ -453,6 +484,10 @@ class GraphState(BaseModel):
     components: list[ComponentState] = []
     edges: list[MateEdge] = []
     ground: list[str] = []          # components mated to the assembly itself
+    # the mates behind ``ground``: which mate to the assembly's origin each
+    # component has (None on older extracts, see OriginMates).  Written only
+    # when recorded, so an older graph saves as the file it was.
+    origin: OriginMates | None = None
     # the component the source says is the robot's base.  None lets the build
     # pick the part most others attach to (a CAD's grounded part is often just
     # whatever sat at the origin); a config `base:` still wins over this.
@@ -529,8 +564,15 @@ class GraphState(BaseModel):
         return self
 
     def save(self, path):
+        exclude = {} if self.read_failures else {"read_failures": True}
+        if self.origin is None:
+            exclude["origin"] = True
+        subs = {k: {"origin": True} for k, sub in self.subassemblies.items()
+                if sub.origin is None}
+        if subs:
+            exclude["subassemblies"] = subs
         replace_text(path, self.model_dump_json(
-            indent=2, exclude=None if self.read_failures else {"read_failures"}))
+            indent=2, exclude=exclude or None))
 
     @classmethod
     def load(cls, path):

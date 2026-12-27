@@ -749,6 +749,37 @@
       "title": "MateGeo",
       "type": "object"
     },
+    "OriginMates": {
+      "description": "The mates of one assembly level to that assembly's own origin, planes\nand axes, as SolidWorks reads them.\n\n``edges`` has one :class:`MateEdge` per component with such mates:\n``a`` is the component, ``b`` is :data:`ORIGIN`, the mates are recorded\nas those between two components are (the origin's entities have no\nowner component).  ``limit_joints`` are the limit mates to the origin,\none side :data:`ORIGIN`.  A component FIXED in SolidWorks is told by its\n``fixed`` flag, not by an edge here.  ``unresolved`` names the\ncomponents with a mate to a component the level does not list (the\nsource of a mirrored sub-assembly, a part inside a sub-assembly): that\nmate is in no edge here, so the build treats them as it treated\n``ground``: they can hold the level, but are locked to nothing (see\n:func:`~sw2robot.exporter.instance_tree.origin_unread`).\n\nOptional: older extracts have none and the build then uses ``ground``\nalone, as before.  ``ground`` is still written alongside, so an older\nsw2robot reads a graph that has it.",
+      "properties": {
+        "edges": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/MateEdge"
+          },
+          "title": "Edges",
+          "type": "array"
+        },
+        "limit_joints": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/LimitJoint"
+          },
+          "title": "Limit Joints",
+          "type": "array"
+        },
+        "unresolved": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Unresolved",
+          "type": "array"
+        }
+      },
+      "title": "OriginMates",
+      "type": "object"
+    },
     "ReadFailure": {
       "additionalProperties": false,
       "description": "A read from SolidWorks that failed while the extraction went on (see\n:mod:`sw2robot.exporter.read_failures`).",
@@ -904,6 +935,17 @@
           },
           "title": "Limit Joints",
           "type": "array"
+        },
+        "origin": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OriginMates"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         }
       },
       "title": "SubGraph",
@@ -1036,6 +1078,17 @@
       },
       "title": "Limit Joints",
       "type": "array"
+    },
+    "origin": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/OriginMates"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
     },
     "part_coordinate_systems": {
       "additionalProperties": {

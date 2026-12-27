@@ -12,12 +12,14 @@ from .. import read_failures
 from ..geometry import transform_to_matrix
 from ..instance_tree import instanced_file, split_subgraph_key, subgraph_key
 from ..state import (
+    ORIGIN,
     ComponentState,
     CoordinateSystemState,
     GraphState,
     LimitJoint,
     MateEdge,
     MateGeo,
+    OriginMates,
     ReferenceAxisState,
     SourceInfo,
     SubGraph,
@@ -439,18 +441,43 @@ def _component_states(comps):
             for c in comps]
 
 
+def _mate_edge(a, b, rec):
+    """The :class:`MateEdge` of one adjacency record between ``a`` and ``b``."""
+    ax = rec.get("axis")
+    mates = [MateGeo(**g) for g in rec.get("mates", [])] or None
+    return MateEdge(
+        a=a, b=b, types=list(rec.get("types", [])),
+        axis_point=([float(x) for x in ax[0]] if ax is not None else None),
+        axis_dir=([float(x) for x in ax[1]] if ax is not None else None),
+        mates=mates, force_fixed=bool(rec.get("force_fixed", False)))
+
+
 def _mate_edges(adjacency):
-    edges = []
-    for key, rec in adjacency.items():
-        a, b = edge_ends(key)
-        ax = rec.get("axis")
-        mates = [MateGeo(**g) for g in rec.get("mates", [])] or None
-        edges.append(MateEdge(
-            a=a, b=b, types=list(rec.get("types", [])),
-            axis_point=([float(x) for x in ax[0]] if ax is not None else None),
-            axis_dir=([float(x) for x in ax[1]] if ax is not None else None),
-            mates=mates, force_fixed=bool(rec.get("force_fixed", False))))
-    return edges
+    return [_mate_edge(*edge_ends(key), rec) for key, rec in adjacency.items()]
+
+
+def origin_mates(origin, limit_joints=(), unresolved=()):
+    """:class:`OriginMates` of one assembly level.
+
+    Parameters
+    ----------
+    origin : dict
+        ``origin_out`` of :func:`build_mate_graph`.
+    limit_joints : list of dict
+        ``origin_out`` of :func:`extract_limit_joints`.
+    unresolved : iterable of str
+        ``unresolved_out`` of :func:`build_mate_graph`.
+
+    Returns
+    -------
+    OriginMates
+        Edges sorted by component, so the file does not depend on the order
+        SolidWorks lists components in.
+    """
+    return OriginMates(
+        edges=[_mate_edge(name, ORIGIN, origin[name]) for name in sorted(origin)],
+        limit_joints=[LimitJoint(**j) for j in limit_joints],
+        unresolved=sorted(unresolved))
 
 
 def to_graph_state(comps, adjacency, ground, robot_name, source_assembly,
@@ -460,7 +487,11 @@ def to_graph_state(comps, adjacency, ground, robot_name, source_assembly,
                    sw2urdf_marker=None, sw2urdf_config_xml=None,
                    part_coordinate_systems=None, configuration=None,
                    configurations=None, subassembly_limit_joints=None,
-                   deep_solving=None, subassembly_configurations=None):
+                   deep_solving=None, subassembly_configurations=None,
+                   origin=None, subassembly_origin=None):
+    """The :class:`GraphState` of an extraction.  ``origin`` and
+    ``subassembly_origin`` (keyed as ``subassemblies``) are the
+    :class:`OriginMates` of each level; None where they were not read."""
     subs = {}
     for path, (scomps, sadj, sground) in (subassemblies or {}).items():
         subs[path] = SubGraph(configuration=(subassembly_configurations or {})
@@ -468,6 +499,7 @@ def to_graph_state(comps, adjacency, ground, robot_name, source_assembly,
                               components=_component_states(scomps),
                               edges=_mate_edges(sadj),
                               ground=sorted(sground),
+                              origin=(subassembly_origin or {}).get(path),
                               coordinate_systems=list(
                                   (subassembly_coordinate_systems or {})
                                   .get(path, [])),
@@ -478,6 +510,7 @@ def to_graph_state(comps, adjacency, ground, robot_name, source_assembly,
     return GraphState(robot_name=robot_name, source_assembly=source_assembly,
                       components=_component_states(comps),
                       edges=_mate_edges(adjacency), ground=sorted(ground),
+                      origin=origin,
                       assembly_mesh=assembly_mesh,
                       coordinate_systems=list(coordinate_systems or []),
                       part_coordinate_systems={
@@ -590,21 +623,28 @@ def _show_subgraph_config(md, path, cfg):
 
 def _read_subgraph(md, key, out, progress=None, coordinate_systems_out=None,
                    part_coordinate_systems_out=None, part_frames_scanned=None,
-                   limit_joints_out=None, known_props=None):
+                   limit_joints_out=None, known_props=None, origin_out=None):
     """Read the internals ``md`` shows into ``out[key]``; return the
-    sub-assemblies among them, as ``(part_path, component, configuration)``."""
+    sub-assemblies among them, as ``(part_path, component, configuration)``.
+    ``origin_out``, a dict, receives the :class:`OriginMates` of ``key``."""
     path, config = split_subgraph_key(key)
     subcomps = extract_components(
         md, progress=progress, owner_path=path,
         part_coordinate_systems_out=part_coordinate_systems_out,
         part_frames_scanned=part_frames_scanned, known_props=known_props)
-    subadj, subground = build_mate_graph(md, subcomps)
+    origin = {} if origin_out is not None else None
+    unresolved = set()
+    subadj, subground = build_mate_graph(md, subcomps, origin, unresolved)
     out[key] = (subcomps, subadj, subground)
     if coordinate_systems_out is not None:
         coordinate_systems_out[key] = extract_coordinate_systems(
             md, owners=True)
+    origin_limits = [] if origin_out is not None else None
     if limit_joints_out is not None:
-        limit_joints_out[key] = extract_limit_joints(md, subcomps)
+        limit_joints_out[key] = extract_limit_joints(md, subcomps,
+                                                     origin_limits, origin)
+    if origin_out is not None:
+        origin_out[key] = origin_mates(origin, origin_limits, unresolved)
     print(f"      sub-assembly {os.path.basename(path)}"
           f"{f' ({config})' if config else ''}: "
           f"{len(subcomps)} children, {len(subadj)} internal mate pairs")
@@ -622,7 +662,7 @@ def extract_subgraphs(doc, comps, sw=None, progress=None,
                       part_coordinate_systems_out=None,
                       part_frames_scanned=None,
                       limit_joints_out=None, configurations_out=None,
-                      others_out=None):
+                      others_out=None, origin_out=None):
     """{part_path: (comps, adjacency, ground)} for every unique sub-assembly
     appearing in ``comps``, RECURSIVELY (each sub-assembly's own internals in
     its own local frame), each in the configuration its first instance
@@ -635,7 +675,8 @@ def extract_subgraphs(doc, comps, sw=None, progress=None,
     ``configurations_out`` receives ``{part_path: configuration}``, and
     ``others_out`` the ``(part_path, component, configuration)`` of each
     instance in another configuration, for
-    :func:`extract_other_configurations`."""
+    :func:`extract_other_configurations`; ``origin_out`` the
+    :class:`OriginMates` of each key."""
     live = {}
     for c in list(safe_call(doc, "GetComponents", True) or []):
         ct = as_iface(c, "IComponent2")
@@ -666,7 +707,7 @@ def extract_subgraphs(doc, comps, sw=None, progress=None,
             coordinate_systems_out=coordinate_systems_out,
             part_coordinate_systems_out=part_coordinate_systems_out,
             part_frames_scanned=part_frames_scanned,
-            limit_joints_out=limit_joints_out)
+            limit_joints_out=limit_joints_out, origin_out=origin_out)
     if sw is not None:
         for md in opened_docs:
             sw.close_doc(md)
@@ -680,7 +721,7 @@ def extract_other_configurations(others, subgraphs, configurations, on_read,
                                  coordinate_systems_out=None,
                                  part_coordinate_systems_out=None,
                                  part_frames_scanned=None,
-                                 limit_joints_out=None):
+                                 limit_joints_out=None, origin_out=None):
     """Add to ``subgraphs`` the internals in each further configuration an
     instance references: the children's configurations, poses and suppression
     differ between them.
@@ -709,7 +750,7 @@ def extract_other_configurations(others, subgraphs, configurations, on_read,
     comps : list of Component
         The top-level components, whose records are known too.
     progress, coordinate_systems_out, part_coordinate_systems_out, \
-    part_frames_scanned, limit_joints_out
+    part_frames_scanned, limit_joints_out, origin_out
         As for :func:`extract_subgraphs`.
     """
     from ..mesh import active_config  # lazy: mesh imports model back
@@ -756,7 +797,7 @@ def extract_other_configurations(others, subgraphs, configurations, on_read,
             coordinate_systems_out=coordinate_systems_out,
             part_coordinate_systems_out=part_coordinate_systems_out,
             part_frames_scanned=part_frames_scanned,
-            limit_joints_out=limit_joints_out,
+            limit_joints_out=limit_joints_out, origin_out=origin_out,
             known_props={k: _props_of(c) for k, c in known.items()})
         scomps = subgraphs[key][0]
         fresh = []

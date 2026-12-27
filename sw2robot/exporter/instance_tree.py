@@ -178,16 +178,126 @@ def find_subgraph(subassemblies, record):
     return None if key is None else subassemblies[key]
 
 
+def _origin_of(level):
+    """The level's recorded origin mates as :class:`OriginMates`, or None."""
+    origin = _field(level, "origin")
+    if origin is None:
+        return None
+    from .state import OriginMates
+    if isinstance(origin, Mapping):
+        origin = OriginMates.model_validate(origin)
+    return origin
+
+
+def origin_held(level):
+    """The parts one assembly level's recorded origin mates hold rigidly.
+
+    The level's origin is analysed as a body of its own: a part's mates to
+    it go through the same mate analysis as those between two parts, and
+    the part is held when that analysis leaves it no motion (one plane mate
+    leaves three).  Mates the analysis does not model hold nothing.  A part
+    with a limit mate to the origin moves along it, so it is not held.  A
+    part with a mate to a component the level does not list
+    (``unresolved``) is not held by that mate: see :func:`origin_unread`.
+
+    Parameters
+    ----------
+    level : GraphState or SubGraph or dict
+        The top-level graph or one sub-assembly's sub-graph.
+
+    Returns
+    -------
+    frozenset of str or None
+        The held parts' names; None when the level has no recorded origin
+        mates (older extracts), where ``ground`` is all there is.
+    """
+    origin = _origin_of(level)
+    if origin is None:
+        return None
+    # lazy: the instance tree is read by much that needs no mate analysis
+    from .mate_relation import mate_relation
+    from .modelparts.records import _edge_rec
+    held = set()
+    for e in origin.edges:
+        basis = mate_relation(_edge_rec(e)).basis
+        if basis is not None and basis.shape[1] == 0:
+            held.add(e.a)
+    limited = {n for lj in origin.limit_joints for n in (lj.a, lj.b)}
+    return frozenset(held - limited)
+
+
+def origin_unread(level):
+    """The parts of one level that count as mated to the assembly itself
+    only through a mate that was not read.
+
+    These are the parts ``unresolved`` names (a mate to a component the
+    level does not list) that the recorded origin mates do not hold
+    (:func:`origin_held`) and that have no limit mate to the origin.  They
+    are treated as ``ground`` treated them before the origin mates were
+    recorded: each can hold its level (:func:`level_anchors`), but none is
+    locked over the mates of a pair (see :func:`origin_locked`).
+
+    Parameters
+    ----------
+    level : GraphState or SubGraph or dict
+        The top-level graph or one sub-assembly's sub-graph.
+
+    Returns
+    -------
+    frozenset of str
+        Their names; empty when the level has no recorded origin mates.
+    """
+    origin = _origin_of(level)
+    if origin is None:
+        return frozenset()
+    limited = {n for lj in origin.limit_joints for n in (lj.a, lj.b)}
+    return frozenset(origin.unresolved) - limited - origin_held(level)
+
+
+def origin_locked(level):
+    """The parts of one level that are rigid with its origin, and so
+    locked together over any mates they have: the parts the recorded origin
+    mates hold (:func:`origin_held`) and those Fixed in SolidWorks.
+
+    Parameters
+    ----------
+    level : GraphState or SubGraph or dict
+        The top-level graph or one sub-assembly's sub-graph.
+
+    Returns
+    -------
+    tuple of str or None
+        Their names, in the level's component order; None when the level
+        has no recorded origin mates, where nothing is locked this way.
+    """
+    held = origin_held(level)
+    if held is None:
+        return None
+    return tuple(
+        _field(record, "name", "")
+        for record in _field(level, "components", ())
+        if _field(record, "name", "") in held
+        or _field(record, "fixed", False))
+
+
 def level_anchors(level):
     """The parts that hold one assembly level in place.
 
     A part holds its assembly when it is mated to the assembly itself (the
-    level's ``ground``) or Fixed in SolidWorks (``fixed`` on its record;
+    level's ``ground``, or, where the extract recorded the mates to the
+    origin, the parts :func:`origin_held` says they hold and those
+    :func:`origin_unread` names) or Fixed in SolidWorks (``fixed`` on its
+    record;
     SolidWorks fixes the first part placed in an assembly, so many
     sub-assemblies record their bracket this way and leave ``ground``
-    empty).  Both count alike.  For a sub-assembly these are the parts the
-    rest of the unit moves relative to: an expanded instance hangs from
-    them, and a build that keeps it whole gives its link their frame.
+    empty).  All count alike here.  Where the origin mates were recorded
+    and none of these is found, the parts mated to the origin hold the
+    level, as they do where the origin mates were not recorded: those
+    ``ground`` names.  For a sub-assembly these are the parts the rest of
+    the unit moves relative to: an expanded instance hangs from them, and a
+    build that keeps it whole gives its link their frame.  Which of them are
+    locked together is :func:`origin_locked`'s answer, not this one: an
+    anchor no mate holds is locked to nothing.
 
     Parameters
     ----------
@@ -199,12 +309,19 @@ def level_anchors(level):
     tuple of str
         The holding components' names, in the level's component order.
     """
-    ground = set(_field(level, "ground", ()))
-    return tuple(
-        _field(record, "name", "")
-        for record in _field(level, "components", ())
-        if _field(record, "name", "") in ground
-        or _field(record, "fixed", False))
+    def in_order(ground):
+        return tuple(
+            _field(record, "name", "")
+            for record in _field(level, "components", ())
+            if _field(record, "name", "") in ground
+            or _field(record, "fixed", False))
+
+    held = origin_held(level)
+    if held is not None:
+        anchors = in_order(held | origin_unread(level))
+        if anchors:
+            return anchors
+    return in_order(set(_field(level, "ground", ())))
 
 
 # Two poses of a part are the same when no entry of their matrices (metres,
