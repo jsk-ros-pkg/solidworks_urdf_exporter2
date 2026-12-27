@@ -168,12 +168,17 @@ def from_graph(graph, exclude=None, expand=None, no_expand=None,
     ground = {g for g in graph.ground if g in names}
     _snap_unsolved_mates(comps, adjacency, pkg_dir=pkg_dir)
     limit_specs = []
+    left_out, emptied = [], []
     comps, adjacency, ground = _expand_subassemblies(
         graph, comps, adjacency, ground, expand=expand, no_expand=no_expand,
         force_no_expand=force_no_expand, min_radius=strict_min_radius_cfg,
         use_limit_joints=use_limit_joints, limit_specs=limit_specs,
         fasteners=fasteners, weld_fasteners=weld_fasteners,
-        hidden_mass=hidden_mass, policy=policy)
+        hidden_mass=hidden_mass, policy=policy, exclude=exclude,
+        left_out=left_out, whole_out=emptied)
+    # the parts taken out of the instances kept whole (see parts_left_out)
+    excluded_out.extend(n.path for n in left_out)
+    excluded_keys_out.extend(n.link_name or n.link_stem for n in left_out)
     if exclude:
         # Apply `exclude` AGAIN after expansion: the filter at the top of this
         # function only sees top-level graph.components, so a part excluded from
@@ -181,8 +186,10 @@ def from_graph(graph, exclude=None, expand=None, no_expand=None,
         # palm_1__* child) would otherwise be spliced back in here.  Prune the
         # matching components and any adjacency edge / ground entry that
         # referenced them.
+        # An instance kept whole whose every part is taken out goes too.
         keep = {c.name for c in comps
-                if not _excluded(c.name, c.link_name, exclude)}
+                if not _excluded(c.name, c.link_name, exclude)
+                and c.name not in emptied}
         excluded_out.extend(c.name for c in comps if c.name not in keep)
         excluded_keys_out.extend(c.link_name for c in comps
                                  if c.name not in keep)
@@ -208,7 +215,25 @@ def from_graph(graph, exclude=None, expand=None, no_expand=None,
             print(f"      limit-mate joints: {n_lim} "
                   f"(SolidWorks sliders/hinges)")
     _lock_mate_less_children(comps, adjacency, ground)
+    _report_unused_excludes(graph, exclude)
     return comps, adjacency, ground
+
+
+def _report_unused_excludes(graph, exclude):
+    """Report each ``exclude:`` entry that names no part of the CAD graph.
+
+    An entry that is the full name of an instance names it by definition;
+    a part-of-a-name entry names a part when an instance's path or link
+    name, at any depth, holds it (:func:`instance_names`).
+    """
+    if not exclude.partial:
+        return
+    names = instance_names(graph)
+    for entry in exclude.partial:
+        if not any(ExcludeList(partial=(entry,)).names(n) for n in names):
+            _report.note(
+                "cad", f"exclude: entry {entry!r} names no part of the "
+                "assembly; nothing is excluded by it", subject=entry)
 
 
 # ====================================================================
@@ -1260,11 +1285,13 @@ def detected_edges(comps, adjacency):
     return detected
 
 
-def carry_meshes(comps, graph, policy, meshes_dir):
+def carry_meshes(comps, graph, policy, meshes_dir, excluded=()):
     """Give each component its mesh, so the URDF writer can reference it.
 
     Sets ``mesh_file`` in place from the graph where none is set; with
-    ``meshes_dir``, writes the posed meshes of instances kept whole there.
+    ``meshes_dir``, writes the posed meshes of instances kept whole there,
+    without the parts of them in ``excluded`` (the instance paths
+    :func:`from_graph` removed).
     """
     for c in comps:
         if c.mesh_file is None:
@@ -1276,7 +1303,7 @@ def carry_meshes(comps, graph, policy, meshes_dir):
         from ..posed_mesh import pose_whole_instances
 
         pose_whole_instances(comps, policy.tree, MassModel(policy.tree),
-                             meshes_dir)
+                             meshes_dir, left_out=frozenset(excluded))
 
 
 def check_link_name_clash(model, config):
@@ -1509,7 +1536,7 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
     clear_movable_mass_only(comps, joints, base)
     _frame_bodiless(comps, joints)
     detected = detected_edges(comps, adjacency)
-    carry_meshes(comps, graph, policy, meshes_dir)
+    carry_meshes(comps, graph, policy, meshes_dir, excluded)
     if ports:
         print(f"      output ports: {', '.join(p.name for p in ports)}")
     lumped = []

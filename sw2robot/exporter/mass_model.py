@@ -257,6 +257,38 @@ class MassModel:
             self._posed[key] = self._inertial(node)
         return self._posed[key]
 
+    def without(self, node, left_out):
+        """What ``node`` weighs without the parts below it that
+        ``exclude:`` takes out: the sum of its other parts where the robot
+        poses them, as a build variant that merges them weighs them.
+
+        An instance with nothing taken out weighs its :meth:`inertial`.
+
+        Parameters
+        ----------
+        node : InstanceNode
+            A part or a sub-assembly instance of :attr:`tree`.
+        left_out : collection of str
+            Instance paths below ``node``; each takes what lies inside it.
+
+        Returns
+        -------
+        dict or None
+            In the node's own frame; None when a part left in has no known
+            mass, or nothing left weighs anything.
+        """
+        if not node.topmost(left_out):
+            return self.inertial(node)
+        parts = []
+        for part in node.placements():
+            if part.node.path in left_out:
+                continue
+            info = self.without(part.node, left_out)
+            if info is None:
+                return None
+            parts.append(in_frame(info, part.posed))
+        return combine(*parts)
+
     def moved(self, node):
         """Whether ``node`` weighs other than its record says because the
         robot poses its parts apart from its document.

@@ -13,7 +13,7 @@ from ..instance_tree import (
     level_anchors,
     subgraph_key_of,
 )
-from ..mass_model import MassModel
+from ..mass_model import MassModel, in_frame
 from ..mate_relation import _COUPLING_MATES, mate_relation
 from ..name_index import NameIndex, below, expanded_link_name, unique_link
 from ..representation import NO_LOADED_PARTS, RepresentationPolicy
@@ -834,7 +834,113 @@ weld_fasteners
     return comps, adjacency, ground
 
 
-def _weigh_whole_instances(comps, tree, mass):
+def _named_inside(node, exclude):
+    """The topmost nodes below ``node`` an ``exclude:`` entry names."""
+    out = []
+
+    def walk(n):
+        for child in n.children:
+            if exclude.names(child.path, child.link_name or child.link_stem):
+                out.append(child)
+            else:
+                walk(child)
+
+    walk(node)
+    return out
+
+
+def _why_not_left_out(comp, node, cut, tree, mass):
+    """Why the parts ``cut`` cannot be taken out of the kept-whole
+    ``node``, or None."""
+    from ..posed_mesh import why_not_without
+
+    if comp.inertial_override:
+        return "its link's inertial is given as a whole"
+    whole = [n for n in [node, *node.topmost(cut)]
+             if any(mass.opposite_hand(up) for up in _up_to(n, node))]
+    if whole:
+        return ("it is an opposite-hand configuration, whose parts the "
+                "graph holds as the configuration it mirrors")
+    if mass.without(node, cut) is None:
+        return ("a part left in has no known mass, or nothing left "
+                "weighs anything")
+    if not comp.mesh_file:
+        return "it has no mesh to draw it from"
+    return why_not_without(node, cut, tree, mass)
+
+
+def _up_to(n, top):
+    """``n`` and the instances it sits in, up to ``top`` included."""
+    out = []
+    while n is not None:
+        out.append(n)
+        if n is top:
+            break
+        n = n.parent
+    return out
+
+
+def parts_left_out(comps, tree, mass, exclude):
+    """The parts inside the sub-assemblies kept whole that ``exclude:``
+    takes out.
+
+    The one place that decides which parts a kept-whole link is made of:
+    its mass (:func:`_weigh_whole_instances`), its shape
+    (:func:`~..posed_mesh.pose_whole_instances`) and the build's list of
+    excluded parts read what this returns.  A part is taken out the way a
+    hidden one is left out of the shape: the instance is weighed from the
+    other parts and drawn without it.  Where that cannot be done, the entry is
+    reported, naming the parts it keeps.
+
+    Parameters
+    ----------
+    comps : list of Component
+        The build's components after expansion.
+    tree : InstanceTree
+        The graph's instance tree.
+    mass : MassModel
+        Mass properties of that tree.
+    exclude : ExcludeList
+        The ``exclude:`` entries.
+
+    Returns
+    -------
+    left : list of InstanceNode
+        The topmost nodes taken out, in the components' order.
+    whole : list of str
+        Components every part of which is taken out: the build removes
+        them as a whole.
+    """
+    left, whole = [], []
+    if not exclude:
+        return left, whole
+    for c in comps:
+        if (not instances_subassembly(c) or c.frame_only
+                or exclude.names(c.name, c.link_name)):
+            continue
+        node = tree.find(c.name)
+        if node is None or not node.children:
+            continue
+        named = _named_inside(node, exclude)
+        if not named:
+            continue
+        cut = frozenset(n.path for n in named)
+        if not node.placed_parts(left_out=cut):
+            whole.append(c.name)
+            continue
+        why = _why_not_left_out(c, node, cut, tree, mass)
+        if why is not None:
+            _report.note(
+                "cad",
+                f"exclude: keeps {', '.join(repr(n.path) for n in named)} "
+                f"in sub-assembly '{c.name}', kept whole: {why}",
+                subject=c.link_name)
+            continue
+        left.extend(named)
+    return left, whole
+
+
+def _weigh_whole_instances(comps, tree, mass, left_out=frozenset()):
     """Weigh each sub-assembly kept whole as its parts sit in the robot.
 
     The extract reads a sub-assembly's mass properties from its document,
@@ -859,6 +965,10 @@ def _weigh_whole_instances(comps, tree, mass):
     inside an expanded one is weighed the same way, so expanding an
     instance or keeping it whole leaves its weight where it was.
 
+    An instance that ``exclude:`` takes parts out of
+    (:func:`parts_left_out`) weighs the rest
+    (:meth:`~.mass_model.MassModel.without`).
+
     Parameters
     ----------
     comps : list of Component
@@ -868,6 +978,8 @@ def _weigh_whole_instances(comps, tree, mass):
         The graph's instance tree.
     mass : MassModel
         Mass properties of that tree.
+    left_out : collection of str, optional
+        The instance paths :func:`parts_left_out` takes out.
     """
     for c in comps:
         if (not instances_subassembly(c) or c.frame_only
@@ -875,6 +987,15 @@ def _weigh_whole_instances(comps, tree, mass):
             continue
         node = tree.find(c.name)
         if node is None or not node.children:
+            continue
+        cut = node.topmost(left_out)
+        if cut:
+            info = in_frame(mass.without(node, left_out),
+                            np.linalg.inv(c.world) @ node.world)
+            c.sw_mass, c.sw_com = info["mass"], list(info["com"])
+            c.sw_inertia = list(info["inertia"])
+            print(f"      sub-assembly '{c.name}' kept whole without the "
+                  f"{len(cut)} parts exclude: takes out: {c.sw_mass:.6g} kg")
             continue
         unweighed = c.sw_mass is None
         if not unweighed and mass.mirrored(node):
@@ -913,11 +1034,16 @@ def _expand_subassemblies(graph, comps, adjacency, ground,
                           force_no_expand=None, min_radius=None,
                           use_limit_joints=True, limit_specs=None,
                           fasteners=(None, None), weld_fasteners=True,
-                          hidden_mass=True, policy=None):
+                          hidden_mass=True, policy=None, exclude=None,
+                          left_out=None, whole_out=None):
     """Expand the instances ``policy`` expands.  The limit mates inside them
     are appended to ``limit_specs`` for :func:`from_graph` to attach.
     ``hidden_mass`` keeps the weight of an expanded instance's hidden parts
-    (see :func:`_carry_hidden_mass`).
+    (see :func:`_carry_hidden_mass`).  ``exclude``, an
+    :class:`~..name_index.ExcludeList`, takes parts out of the instances
+    kept whole: the nodes taken out are appended to ``left_out`` and the
+    names of instances left with no part to ``whole_out`` (see
+    :func:`parts_left_out`).
 
     ``policy`` is the :class:`~.representation.RepresentationPolicy` that
     keeps each instance whole or expands it.  Without one, it is made from
@@ -957,7 +1083,13 @@ def _expand_subassemblies(graph, comps, adjacency, ground,
         inst = next((c for c in comps
                      if instances_subassembly(c) and want(c)), None)
         if inst is None:
-            _weigh_whole_instances(comps, tree, mass)
+            left, whole = parts_left_out(comps, tree, mass, exclude)
+            if left_out is not None:
+                left_out.extend(left)
+            if whole_out is not None:
+                whole_out.extend(whole)
+            _weigh_whole_instances(comps, tree, mass,
+                                   frozenset(n.path for n in left))
             return comps, adjacency, ground
         view = tree.view(inst.name)
         if view is None or view.node.part_path != inst.part_path:

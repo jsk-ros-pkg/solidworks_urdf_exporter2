@@ -12,7 +12,8 @@ from its parts' meshes at the poses of
 component's ``mesh_file``, so everything made from that file (the visual, the
 collision shapes, the ROS, MuJoCo and Isaac packages, a mirrored limb) shows
 the parts where they are.  An instance whose parts sit where its document
-puts them keeps the file's mesh.
+puts them keeps the file's mesh, less the parts the robot hides or
+``exclude:`` takes out.
 
 When the shape cannot be made, the file's mesh stays and the build report
 says why.
@@ -24,6 +25,7 @@ import hashlib
 import os
 import posixpath
 import re
+from dataclasses import dataclass
 
 import numpy as np
 
@@ -73,12 +75,23 @@ def _why_not(node, parts, tree, mass):
     if distance > MAX_REACH:
         return (f"the CAD poses its part '{far.node.path}' {distance:.4g} m "
                 "away from it")
+    return _other_configuration(node, tree, mass) or _no_mesh(parts)
+
+
+def _other_configuration(node, tree, mass):
+    """Why the parts recorded for the instance's file may be those of
+    another configuration, or None."""
     if mass.unmatched(node) and not tree.in_recorded_configuration(node):
         return ("its file is used in several configurations and its "
                 "SolidWorks mass properties match no arrangement of the "
                 "parts the extract recorded for the file, so they are "
                 "another configuration's; extract the assembly again to "
                 "record each configuration")
+    return None
+
+
+def _no_mesh(parts):
+    """Which of ``parts`` weigh something but have no mesh, or None."""
     missing = [p.node.path for p in parts
                if not p.mesh_file and p.node.record_mass != 0.0]
     if missing:
@@ -131,11 +144,12 @@ class _PartMeshes:
                     f"{what} cannot be read ({type(e).__name__}: {e})") from e
         return self._meshes[mesh_file]
 
-    def placed(self, part):
-        """A copy of the part's mesh (metres) at its pose in the instance."""
+    def placed(self, part, pose=None):
+        """A copy of the part's mesh (metres) at its pose in the instance,
+        or at ``pose``."""
         mesh = self._read(part.mesh_file,
                           f"the mesh of its part '{part.node.name}'").copy()
-        mesh.apply_transform(part.posed)
+        mesh.apply_transform(part.posed if pose is None else pose)
         return mesh
 
     def whole(self, mesh_file):
@@ -178,7 +192,7 @@ def _posed_mesh(mesh_file, parts, meshes, meshes_dir):
     return posixpath.join("meshes", os.path.basename(out))
 
 
-# A vertex of a hidden part's mesh, placed in the instance, is one of the
+# A vertex of a part's mesh, placed in the instance, is one of the
 # file's mesh when it lies this close (m).  The file's mesh and the part
 # meshes are the same tessellation; this only absorbs the rounding of the
 # poses and of the units (a .3dxml is in mm).
@@ -186,7 +200,7 @@ MATCH_TOL = 1e-5
 
 
 class _PartlyFound(Exception):
-    """A hidden part only some of whose triangles are in the file's mesh."""
+    """A part to leave out only some of whose triangles the file's mesh has."""
 
 
 def _corner_ids(vertices):
@@ -261,50 +275,53 @@ class _Triangles:
         return found, int(proper.sum())
 
 
-def _file_mesh_without(c, hidden, meshes, meshes_dir):
+def _file_mesh_without(c, gone, meshes, meshes_dir):
     """The file's mesh of a kept-whole instance none of whose shown parts
-    moved, less the triangles of the parts the robot hides.
+    moved, less the triangles of the parts the shape leaves out.
 
     The file's mesh is what the sub-assembly's own document shows, which the
     graph does not always tell (a part that document hides is in no list).
-    So the shape is not made again from the shown parts: each hidden part's
-    triangles, placed where the instance has the part, are taken out of the
+    So the shape is not made again from the shown parts: the triangles of
+    each part in ``gone`` (one the robot hides, or one ``exclude:`` takes
+    out), placed where the document has the part, are taken out of the
     file's mesh, and everything else, with its colours, stays.
 
     Returns
     -------
     str
         The mesh, relative to the package: ``c.mesh_file`` itself when no
-        hidden part's triangles are in it (its own document hides them
-        too), else a new one without them.
+        such triangles are in it (its own document hides the parts too),
+        else a new one without them.
 
     Raises
     ------
     _PartlyFound
-        When only some of a hidden part's triangles are in the file's mesh
-        (another tessellation or configuration), or a hidden part with mass
-        has no mesh to look for: what the file's mesh holds of it cannot be
-        told apart from the rest.
+        When only some of a part's triangles are in the file's mesh
+        (another tessellation or configuration), or a part with mass has no
+        mesh to look for: what the file's mesh holds of it cannot be told
+        apart from the rest.
     _Unreadable
-        When the file's mesh or a hidden part's mesh cannot be read.
+        When the file's mesh or the mesh of a part in ``gone`` cannot be
+        read.
     """
     from .mesh import mesh_out_path
 
+    missing = _no_mesh(gone)
+    if missing:
+        raise _PartlyFound(missing)
     triangles = _Triangles(meshes.whole(c.mesh_file))
     partly = []
-    for part in hidden:
+    for part in gone:
         if not part.mesh_file:
-            if part.node.record_mass != 0.0:
-                partly.append(f"'{part.node.path}' (it has no mesh)")
             continue
-        found, total = triangles.take(meshes.placed(part))
+        found, total = triangles.take(meshes.placed(part, part.document))
         if 0 < len(found) < total:
             partly.append(f"'{part.node.path}' ({len(found)} of its {total} "
                           "triangles)")
     if partly:
         raise _PartlyFound(
-            "the file's mesh holds only some of the triangles of the hidden "
-            "part(s) " + ", ".join(partly))
+            "the file's mesh holds only some of the triangles of its part(s) "
+             + ", ".join(partly))
     removed = triangles.taken
     if not removed.any():
         return c.mesh_file
@@ -327,46 +344,103 @@ def _file_mesh_without(c, hidden, meshes, meshes_dir):
     return posixpath.join("meshes", os.path.basename(out))
 
 
-def _drawn_parts(placed):
-    """Which parts a kept-whole instance shows, and which of them the robot
-    poses apart from its document.
+@dataclass(frozen=True)
+class DrawnParts:
+    """How the shape of a kept-whole instance is made.
+
+    Attributes
+    ----------
+    parts : list of PlacedPart
+        The parts it shows.  A shown instance whose parts are all hidden is
+        still drawn, from every part: the graph does not tell which of them
+        its own document hides, and so leaves out of the file's mesh.
+    moved : list of PlacedPart
+        Those of ``parts`` with a mesh that the robot poses apart from the
+        documents.
+    hidden : list of PlacedPart
+        The parts the robot hides, left out of the shape.
+    excluded : list of PlacedPart
+        The parts ``exclude:`` takes out.
+    """
+
+    parts: list
+    moved: list
+    hidden: list
+    excluded: list
+
+    @property
+    def gone(self):
+        """list of PlacedPart : Every part the shape leaves out."""
+        return self.hidden + self.excluded
+
+    @property
+    def as_file(self):
+        """bool : The file's mesh is the shape as it is."""
+        return not self.moved and not self.gone
+
+
+def drawn_parts(node, mass, left_out=()):
+    """Which parts a kept-whole instance shows, which of them the robot
+    poses apart, and which it leaves out.
 
     The one decision how the instance's shape is made: the file's mesh as it
-    is when the robot shows every part and none of them moved; the file's
-    mesh less the hidden parts' triangles (see :func:`_file_mesh_without`)
-    when no shown part moved; else made from the parts returned.
+    is when it shows every part and none of them moved; the file's mesh less
+    the triangles of the parts left out (see :func:`_file_mesh_without`)
+    when no shown part moved; else made from the parts shown.
 
     Parameters
     ----------
-    placed : list of PlacedPart
-        :meth:`~.instance_tree.InstanceNode.placed_parts` of the instance.
+    node : InstanceNode
+        The instance.
+    mass : MassModel
+        Mass properties of its tree.
+    left_out : collection of str, optional
+        Instance paths ``exclude:`` takes out of it.
 
     Returns
     -------
-    None or tuple
-        None when the file's mesh is used as it is, else ``(parts, moved,
-        hidden)``:
-    parts : list of PlacedPart
-        The parts the robot shows.  A shown instance whose parts are all
-        hidden is still drawn, from every part: the graph does not tell
-        which of them its own document hides, and so leaves out of the
-        file's mesh.
-    moved : list of PlacedPart
-        Those of ``parts`` with a mesh that the robot poses apart.
-    hidden : list of PlacedPart
-        The parts the robot hides and the shape leaves out.
+    DrawnParts
     """
+    placed = node.placed_parts(whole=mass.opposite_hand, left_out=left_out)
+    kept = {p.node.path for p in placed}
+    excluded = ([p for p in node.placed_parts(whole=mass.opposite_hand)
+                 if p.node.path not in kept]
+                if node.topmost(left_out) else [])
     hidden = [p for p in placed if p.hidden]
     if len(hidden) == len(placed):
         hidden = []
     parts = [p for p in placed if not p.hidden] if hidden else placed
     moved = [p for p in parts if p.mesh_file and p.moved(SHAPE_TOL)]
-    if not moved and not hidden:
-        return None
-    return parts, moved, hidden
+    return DrawnParts(parts, moved, hidden, excluded)
 
 
-def pose_whole_instances(comps, tree, mass, meshes_dir):
+def why_not_without(node, left_out, tree, mass):
+    """Why the parts ``exclude:`` names cannot be taken out of a kept-whole
+    instance's shape and mass, or None.
+
+    Parameters
+    ----------
+    node : InstanceNode
+        The instance.
+    left_out : collection of str
+        Instance paths to take out of it.
+    tree : InstanceTree
+        The graph's instance tree.
+    mass : MassModel
+        Mass properties of that tree.
+
+    Returns
+    -------
+    str or None
+    """
+    drawn = drawn_parts(node, mass, left_out)
+    if drawn.moved:
+        return _why_not(node, drawn.parts, tree, mass)
+    return (_other_configuration(node, tree, mass)
+            or _no_mesh(drawn.excluded))
+
+
+def pose_whole_instances(comps, tree, mass, meshes_dir, left_out=frozenset()):
     """Draw each sub-assembly kept whole with its parts where the robot has
     them.
 
@@ -376,10 +450,10 @@ def pose_whole_instances(comps, tree, mass, meshes_dir):
     :meth:`~.mass_model.MassModel.opposite_hand`).  One nested in an
     instance that has moved is placed as a whole for the same reason.
 
-    The parts the robot hides are left out, unless it hides them all,
-    whether or not a shown part moved (see :func:`_drawn_parts`).  When
-    none moved, they are taken out of the file's mesh (see
-    :func:`_file_mesh_without`).
+    The parts the robot hides are left out, unless it hides them all, and so
+    are the parts ``exclude:`` takes out, whether or not a shown part moved
+    (see :func:`drawn_parts`).  When none moved, they are taken out of the
+    file's mesh (see :func:`_file_mesh_without`).
 
     Parameters
     ----------
@@ -392,6 +466,10 @@ def pose_whole_instances(comps, tree, mass, meshes_dir):
         Mass properties of that tree.
     meshes_dir : str
         The package's ``meshes`` folder; the shapes are written there.
+    left_out : collection of str, optional
+        Instance paths ``exclude:`` takes out of instances kept whole
+        (``modelparts.expand.parts_left_out``); such an instance is drawn
+        without them.
     """
     meshes = _PartMeshes(os.path.dirname(meshes_dir))
     for c in comps:
@@ -400,22 +478,25 @@ def pose_whole_instances(comps, tree, mass, meshes_dir):
         node = tree.find(c.name)
         if node is None or not node.children or mass.opposite_hand(node):
             continue
-        placed = node.placed_parts(whole=mass.opposite_hand)
-        drawn_parts = _drawn_parts(placed)
-        if drawn_parts is None:
+        drawn = drawn_parts(node, mass, left_out)
+        if drawn.as_file:
             continue
-        parts, moved, hidden = drawn_parts
-        apart = (f"poses {len(moved)} of its parts elsewhere" if moved
-                 else f"hides {len(hidden)} of its parts")
+        apart = " and ".join(
+            f"{verb} {len(some)} of its parts{where}" for verb, some, where in (
+                ("poses", drawn.moved, " elsewhere"),
+                ("hides", drawn.hidden, ""),
+                ("leaves out", drawn.excluded, " (exclude:)")) if some)
         file_mesh = c.mesh_file
-        why = _why_not(node, parts, tree, mass) if moved else None
+        why = (_why_not(node, drawn.parts, tree, mass) if drawn.moved
+               else None)
         if why is None:
-            drawn = [p for p in parts if p.mesh_file]
             try:
                 c.mesh_file = (
-                    _posed_mesh(c.mesh_file, drawn, meshes, meshes_dir)
-                    if moved else
-                    _file_mesh_without(c, hidden, meshes, meshes_dir))
+                    _posed_mesh(c.mesh_file,
+                                [p for p in drawn.parts if p.mesh_file],
+                                meshes, meshes_dir)
+                    if drawn.moved else
+                    _file_mesh_without(c, drawn.gone, meshes, meshes_dir))
             except (_Unreadable, _PartlyFound) as e:
                 why = str(e)
             except OSError as e:
@@ -430,11 +511,12 @@ def pose_whole_instances(comps, tree, mass, meshes_dir):
                 f"sub-assembly '{c.name}' is drawn as its own document has "
                 f"it, though the robot {apart}: {why}", subject=c.link_name)
             continue
-        if not moved:
+        if not drawn.moved:
             if c.mesh_file != file_mesh:
                 print(f"      sub-assembly '{c.name}': the robot {apart}; "
                       "kept whole, they are taken out of its file's mesh")
             continue
         print(f"      sub-assembly '{c.name}' is drawn apart from its "
-              f"document (the robot {apart}); kept whole, its {len(parts)} "
-              "shown parts are drawn where the robot has them")
+              f"document (the robot {apart}); kept whole, its "
+              f"{len(drawn.parts)} shown parts are drawn where the robot has "
+              "them")
