@@ -25,6 +25,7 @@ from ..state import edge_ends
 from ..sw2urdf_import._common import _axis_line
 from .com_parts import _AXIS_ENTITY_TYPES
 from .limits import _axis_translation_is_free
+from .records import _cad_lock
 
 # A pair the linearised assembly cannot move may still move: at a stationary
 # pose of a closed loop (a slider-crank with its crank square to the slide, a
@@ -922,7 +923,7 @@ def _weld_idle_spinners(edge, adjacency, idx, A, N, cons, row_keys, welded,
                 continue
             rec = adjacency.get(key, {})
             if not is_rotary(jt) or ax is None \
-                    or rec.get("limit_joint") or rec.get("reference_axis"):
+                    or _person_stated(rec):
                 break
             p = np.asarray(ax[0], float)
             d = np.asarray(ax[1], float)
@@ -1147,7 +1148,7 @@ def _slide_turn_blocked_hinges(edge, adjacency, idx, A, N, cons, row_keys,
         if key not in in_system:
             continue                # the global solve never saw its mates
         rec = adjacency.get(key, {})
-        if rec.get("limit_joint") or rec.get("reference_axis"):
+        if _person_stated(rec):
             continue                # authoritative: the author said hinge
         geo = mate_relation(rec).geometry
         if geo is None or geo.flags or not _round_axis_mates(geo):
@@ -1351,7 +1352,7 @@ def _global_solve_systems(body, adjacency, edge):
     for key in edge:
         a, b = (body[n] for n in key)
         rec = adjacency.get(key, {})
-        if a != b and not (rec.get("limit_joint") or rec.get("reference_axis")):
+        if a != b and not _person_stated(rec):
             between.setdefault((min(a, b), max(a, b)), []).append(key)
     members = {}
     for n in sorted(body):
@@ -1828,7 +1829,7 @@ def _solve_globally(idx, keys, forms, out_forms, welded, adjacency, edge,
     for key in keys:
         a, b = edge_ends(key)
         arec = adjacency.get(key, {})
-        if arec.get("limit_joint") or arec.get("reference_axis"):
+        if _person_stated(arec):
             continue                # authoritative: a limit mate or an
                                     # author-drawn reference axis
         rel = N[6 * idx[b]:6 * idx[b] + 6, :] - N[6 * idx[a]:6 * idx[a] + 6, :]
@@ -1895,6 +1896,14 @@ def _solve_globally(idx, keys, forms, out_forms, welded, adjacency, edge,
             promoted.add(key)
 
 
+def _person_stated(rec):
+    """The edge record carries a joint a person stated: a limit mate (or a
+    declared joint, which the build writes the same way) or a reference axis
+    drawn across the pair.  Its mates are known to be incomplete, and no
+    step may demote its joint."""
+    return bool(rec.get("limit_joint") or rec.get("reference_axis"))
+
+
 def _demote_globally_locked(comps, adjacency, edge):
     """Replicate SolidWorks' GLOBAL drag solve.
 
@@ -1940,12 +1949,14 @@ def _demote_globally_locked(comps, adjacency, edge):
         # mechanism, so keep them out (and never demote it, below).  An edge
         # the designer drew a reference axis across is the same kind of
         # statement, made by hand: the mates there are known to be incomplete.
-        if rec.get("limit_joint") or rec.get("reference_axis"):
+        if _person_stated(rec):
             continue
         # CLOCKING mates encode a display pose, not structure, yet they
         # really do freeze the mechanism in SolidWorks.  Two shapes:
         #  - pure-alignment between two instances of the SAME part (wheel
-        #    faces kept parallel) without any concentric;
+        #    faces kept parallel) without any concentric; a LOCK mate of the
+        #    CAD is no pose but makes the two copies one body, so it keeps
+        #    its rows (a lock the build added stays out, as before);
         #  - orientation-only edges (PARALLEL/ANGLE and nothing else) --
         #    they carry no position at all, only a chosen pose (a hinge
         #    arm held parallel to the cover).
@@ -1953,7 +1964,7 @@ def _demote_globally_locked(comps, adjacency, edge):
         types = set(rec.get("types") or [])
         left_out = False
         if path_of.get(a) and path_of.get(a) == path_of.get(b) \
-                and "CONCENTRIC" not in types:
+                and "CONCENTRIC" not in types and not _cad_lock(rec):
             left_out = True
         if _orientation_only(types):
             left_out = True
@@ -1999,8 +2010,7 @@ def _demote_globally_locked(comps, adjacency, edge):
         for key in edge:
             a, b = edge_ends(key)
             arec = adjacency.get(key, {})
-            if body[a] != body[b] or arec.get("limit_joint") \
-                    or arec.get("reference_axis"):
+            if body[a] != body[b] or _person_stated(arec):
                 continue
             rigid.add(key)
             if is_single_dof(edge[key][0]):
@@ -2092,6 +2102,10 @@ def _demote_coaxial_duplicates(edge, adjacency):
     movable they add phantom DOF and half the unit (servo body included)
     spins.  Keep the largest-radius edge per axis line, fix the others.
 
+    An edge is a duplicate only of one with the same kind of motion (a slide
+    is no support bearing of a hinge on its line), and a joint a person
+    stated (:func:`_person_stated`) is never fixed here.
+
     Returns {key: (the joint type, the axis) it had} for the edges it
     fixed."""
     demoted = {}
@@ -2104,6 +2118,9 @@ def _demote_coaxial_duplicates(edge, adjacency):
                  if m.get("type") == "CONCENTRIC"
                  for r in (m.get("radii") or []) if r]
         return max(radii) if radii else 0.0
+
+    def stated(key):
+        return _person_stated(adjacency.get(key, {}))
 
     groups = {}
     for key, (jt, ax, _note) in edge.items():
@@ -2121,16 +2138,18 @@ def _demote_coaxial_duplicates(edge, adjacency):
             jt, ax, note = edge[key]
             p = np.asarray(ax[0], float)
             d = np.asarray(ax[1], float)
-            dup = any(abs(float(d @ kd)) > 1.0 - 1e-6
-                      and np.linalg.norm(np.cross(p - kp, kd)) < 1e-4
-                      for kp, kd in kept)
+            kind = is_rotary(jt)
+            dup = not stated(key) and any(
+                kk == kind and abs(float(d @ kd)) > 1.0 - 1e-6
+                and np.linalg.norm(np.cross(p - kp, kd)) < 1e-4
+                for kp, kd, kk in kept)
             if dup:
                 edge[key] = ("fixed", None,
                              (note or "geo:") + "; coaxial support bearing "
                              "of an existing joint -> fixed")
                 demoted[key] = (jt, ax)
             else:
-                kept.append((p, d))
+                kept.append((p, d, kind))
     return demoted
 
 
