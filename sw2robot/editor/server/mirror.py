@@ -2,7 +2,7 @@
 import contextlib
 import os
 
-from sw2robot.exporter.namecfg import name_map_dict, names_section
+from sw2robot.exporter.namecfg import name_map, names_section
 from sw2robot.exporter.sectioncfg import joint_rows_as_written
 
 from .yamldoc import (
@@ -208,7 +208,7 @@ def _reroot_rows(graph_path, doc, path):
     from sw2robot.exporter.jointref import JointIndex, pair_key
 
     link_of, joints, frames = {}, [], {}
-    names = name_map_dict(doc.data, "joint_names")
+    names = name_map(doc.data, "joint_names")
     display = JointIndex.from_rows(joint_rows_as_written(doc.data),
                                    names).resolve_map(names, "joint_names",
                                                       report=None)

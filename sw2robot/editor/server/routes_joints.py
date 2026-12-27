@@ -8,7 +8,7 @@ from sw2robot.exporter.joint_types import (
     is_single_dof,
 )
 from sw2robot.exporter.modelparts.loops import MimicRingError
-from sw2robot.exporter.namecfg import name_map_dict
+from sw2robot.exporter.namecfg import name_map
 from sw2robot.exporter.names import (
     joint_ids_by_child,
     package_names,
@@ -441,7 +441,7 @@ def _set_mimic(ctx, body):
         except MimicRingError as e:
             # refused before the build, which would drop every mimic on
             # the ring; nothing of this request is saved
-            shown = name_map_dict(doc.data, "joint_names")
+            shown = name_map(doc.data, "joint_names")
             raise Answer(e.reply(
                 d.key, lambda k, shown=shown: str(shown.get(k, k))),
                 409) from e

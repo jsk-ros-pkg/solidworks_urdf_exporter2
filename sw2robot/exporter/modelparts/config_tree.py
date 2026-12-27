@@ -29,7 +29,7 @@ from ..name_index import (
     names_split_joint,
     names_split_link,
 )
-from ..namecfg import name_map_dict
+from ..namecfg import name_map
 from ..sectioncfg import joint_rows
 from ..state import edge_ends
 from .limits import _axis_cos, _carried_limit_misfit, _contact_point_on_axis
@@ -458,7 +458,7 @@ def check_joint_refs(config, model_index, cad_names, comps=()):
     """
     from ..jointref import JointIndex
 
-    names = name_map_dict(config, "joint_names")
+    names = name_map(config, "joint_names")
     rows = joint_rows(config)
     row_index = JointIndex.from_rows(rows, names)
 

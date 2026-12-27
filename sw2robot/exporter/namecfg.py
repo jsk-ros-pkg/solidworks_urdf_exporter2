@@ -12,13 +12,11 @@ What a section means when it is not a plain value:
 config / section            answer
 ==========================  ==============================================
 config not a mapping        as if every section were absent
-absent, null, empty         no renames: :func:`name_map` and
-                            :func:`name_map_dict` give ``{}``,
+absent, null, empty         no renames: :func:`name_map` gives ``{}``,
                             :func:`names_section` gives the value
                             (None when absent)
-a rename map not a mapping  :func:`name_map` hands it on as written (the
-                            build refuses it further on);
-                            :func:`name_map_dict` reads it as ``{}``
+a rename map not a mapping  ``ConfigError`` from :func:`names_section`,
+                            and :func:`name_map`
 a map entry with a falsy    no rename in :func:`rename_inverse`
 display name
 ``root_link_name:`` absent  :func:`root_link_name` gives None (the root is
@@ -26,16 +24,16 @@ display name
                             (the root keeps its own link name)
 ==========================  ==============================================
 
-The two answers for a rename map that is not a mapping are the callers'
-present results, kept apart on purpose: which one is right is listed in
-``tests/test_config_section_readers.py`` (``DIFFERS``) for the maintainer to
-decide.  Map keys are returned as written (a number stays a number).
+The build and the editor ask these same functions, so they refuse a
+malformed rename map with the same message.  Map keys are returned as written (a number stays a number).
 """
 
 from __future__ import annotations
 
 NAME_MAPS = ("link_names", "joint_names")
 ROOT_LINK_NAME = "root_link_name"
+NAME_EXAMPLE = {"link_names": "arm: upper_arm",
+                "joint_names": "base__arm: shoulder"}
 SECTIONS = (*NAME_MAPS, ROOT_LINK_NAME)
 
 
@@ -47,7 +45,8 @@ def _check(key):
 
 def names_section(cfg, key):
     """The section ``key`` as written; None when it is absent or ``cfg``
-    is not a mapping.
+    is not a mapping.  A rename map that is set and is not a mapping
+    raises ``ConfigError``.
 
     Parameters
     ----------
@@ -61,14 +60,19 @@ def names_section(cfg, key):
     object
     """
     _check(key)
-    return cfg.get(key) if isinstance(cfg, dict) else None
+    raw = cfg.get(key) if isinstance(cfg, dict) else None
+    if key in NAME_MAPS and raw and not isinstance(raw, dict):
+        from .sectioncfg import refuse
+        raise refuse(key, f"a mapping of key to display name "
+                          f"({key}: {{{NAME_EXAMPLE[key]}}})", raw)
+    return raw
 
 
 def name_map(cfg, key):
     """The rename map ``key`` (``link_names`` / ``joint_names``) as written;
     ``{}`` when it is absent, null or empty.
 
-    A value that is not a mapping is returned as it is.
+    Raises ``ConfigError`` when it is set and is not a mapping.
 
     Parameters
     ----------
@@ -85,22 +89,6 @@ def name_map(cfg, key):
     return names_section(cfg, key) or {}
 
 
-def name_map_dict(cfg, key):
-    """The rename map ``key`` when it is a mapping, else ``{}``.
-
-    Parameters
-    ----------
-    cfg : dict or None
-    key : str
-
-    Returns
-    -------
-    dict
-    """
-    m = name_map(cfg, key)
-    return m if isinstance(m, dict) else {}
-
-
 def rename_inverse(cfg, key):
     """``{display name: key}`` of a rename map of the config.
 
@@ -114,10 +102,10 @@ def rename_inverse(cfg, key):
     Returns
     -------
     dict
-        Empty when the map is absent or not a mapping; an entry without a
+        Empty when the map is absent; an entry without a
         display name is left out.
     """
-    return {disp: k for k, disp in name_map_dict(cfg, key).items() if disp}
+    return {disp: k for k, disp in name_map(cfg, key).items() if disp}
 
 
 def has_root_link_name(cfg):

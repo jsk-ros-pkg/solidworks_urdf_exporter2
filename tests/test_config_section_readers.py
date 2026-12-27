@@ -142,7 +142,7 @@ def test_moved_sections_are_read_by_their_reader_only():
            for k, line in reads if _forbidden(rel, k)]
     assert not bad, (
         "these take a section from the config directly; ask "
-        "sw2robot.exporter.namecfg (names_section, name_map, name_map_dict, "
+        "sw2robot.exporter.namecfg (names_section, name_map, "
         "rename_inverse, root_link_name) or sw2robot.exporter.sectioncfg "
         "(joints_section, joint_rows_as_written, joint_rows, colors_section, "
         "colors_map, frame_only_set, link_map, link_map_strict, "
@@ -191,20 +191,18 @@ def _cfg(key, value):
     return cfg
 
 
-@pytest.mark.parametrize("value, as_written, as_dict", [
-    (ABSENT, {}, {}),
-    (None, {}, {}),
-    ({}, {}, {}),
-    ({"arm": "upper"}, {"arm": "upper"}, {"arm": "upper"}),
-    ({1: "one"}, {1: "one"}, {1: "one"}),
-    (["arm"], ["arm"], {}),
-    ("arm", "arm", {}),
+@pytest.mark.parametrize("value, want", [
+    (ABSENT, {}),
+    (None, {}),
+    ({}, {}),
+    ("", {}),
+    ({"arm": "upper"}, {"arm": "upper"}),
+    ({1: "one"}, {1: "one"}),
 ])
 @pytest.mark.parametrize("key", namecfg.NAME_MAPS)
-def test_name_maps(key, value, as_written, as_dict):
+def test_name_maps(key, value, want):
     cfg = _cfg(key, value)
-    assert namecfg.name_map(cfg, key) == as_written
-    assert namecfg.name_map_dict(cfg, key) == as_dict
+    assert namecfg.name_map(cfg, key) == want
     assert namecfg.names_section(cfg, key) == (
         None if value is ABSENT else value)
 
@@ -254,35 +252,13 @@ def test_callers_answer_as_before():
     absent = {k: v for k, v in cfg.items() if k != "root_link_name"}
     assert PackageNames(absent).link_keys == {"upper": "arm",
                                               "base_link": "base"}
-    # a joint_names that is not a mapping: no display names
+    # a joint_names that is not a mapping: refused (see
+    # test_malformed_section_readers.py)
     bad = {**cfg, "joint_names": ["wrist"]}
-    assert PackageNames(bad).joint_keys == {}
-    assert PackageNames(bad).joint_index.match("wrist").key is None
+    with pytest.raises(jointcfg.ConfigError):
+        PackageNames(bad).joint_index.match("wrist")
     assert JointIndex.from_rows(cfg["joints"], None).match(
         "arm__plate").key == "arm__plate"
-
-
-# Where two readers answer one text differently today.  Each keeps its
-# result; the maintainer decides which one is right.
-#   text, reader A and its answer, reader B and its answer
-DIFFERS = [
-    ("link_names: [arm]",
-     "name_map (urdf_settings link_overrides, model_index, emitted_names, "
-     "the editor's rename check): the list, handed on",
-     "name_map_dict / rename_inverse (PackageNames.link_keys): no renames"),
-    ("joint_names: [arm__plate]",
-     "name_map (urdf_settings joint_overrides, variant renamed joints): the "
-     "list, handed on",
-     "name_map_dict (build_model, JointIndex, validate, the editor's mimic "
-     "rows): no renames"),
-]
-
-
-@pytest.mark.parametrize("text, a, b", DIFFERS)
-def test_differs_table_is_still_true(text, a, b):
-    cfg = jointcfg.loads(text)
-    key = next(iter(cfg))
-    assert namecfg.name_map(cfg, key) != namecfg.name_map_dict(cfg, key)
 
 
 # --- joints:, colors:, frame_only: ----------------------------------------
@@ -295,9 +271,6 @@ ROWS = [{"parent": "base", "child": "arm"}, "plate"]
     (None, None, [], []),
     ([], [], [], []),
     (ROWS, ROWS, ROWS, ROWS),          # a row that is no mapping: handed on
-    ({1: "arm"}, {1: "arm"}, {1: "arm"}, []),
-    ("arm", "arm", "arm", []),
-    (5, 5, 5, []),
 ])
 def test_joint_rows(value, section, as_written, rows):
     cfg = {"base": "base"}
@@ -314,15 +287,20 @@ def test_joint_rows(value, section, as_written, rows):
     ({}, {}, {}, set()),
     ({"arm": "#ff0000"}, {"arm": "#ff0000"}, {"arm": "#ff0000"}, {"arm"}),
     ({1: "#ff0000"}, {1: "#ff0000"}, {1: "#ff0000"}, {"1"}),
-    (["arm", 2], ["arm", 2], {}, {"arm", "2"}),
 ])
-def test_link_sections(value, section, as_map, frame_only):
+def test_colors(value, section, as_map, frame_only):
     cfg = {}
     if value is not ABSENT:
-        cfg["colors"] = cfg["frame_only"] = value
+        cfg["colors"] = value
     assert sectioncfg.colors_section(cfg) == section
     assert sectioncfg.colors_map(cfg) == as_map
-    assert sectioncfg.frame_only_set(cfg) == frame_only
+
+
+@pytest.mark.parametrize("value, want", [
+    (ABSENT, set()), (None, set()), ([], set()), (["arm", 2], {"arm", "2"})])
+def test_frame_only_set(value, want):
+    cfg = {} if value is ABSENT else {"frame_only": value}
+    assert sectioncfg.frame_only_set(cfg) == want
 
 
 def test_sections_of_no_mapping_are_absent():
@@ -345,39 +323,6 @@ def test_joint_rows_callers_answer_as_before():
         "'joints' must be a list, got dict"]
     assert PackageNames(ok).joint_index.match("arm__plate").key == \
         "arm__plate"
-    # joints: not a list -- no rows for the joint index
-    bad = {**ok, "joints": {"arm": "plate"}}
-    assert PackageNames(bad).joint_index.match("arm__plate").key is None
-
-
-DIFFERS_SECTIONS = [
-    ("joints: {arm: plate}",
-     "joint_rows_as_written / joints_section (validate, build_model's "
-     "user rows, the sw2urdf payload's joint ends, the editor's mirror): "
-     "the mapping, handed on",
-     "joint_rows (PackageNames.joint_index, check_refs): no rows"),
-    ("frame_only: {arm: 1}",
-     "frame_only_set (the editor's link table and package): {'arm'}",
-     "link_list_strict (apply_link_overrides): ConfigError"),
-    ("colors: [arm]",
-     "colors_section (the export's ROS, Isaac and MuJoCo packages, the "
-     "editor's preview): the list, handed on",
-     "colors_map (the editor's package colours): no colours"),
-]
-
-
-@pytest.mark.parametrize("text, a, b", DIFFERS_SECTIONS)
-def test_differs_sections_is_still_true(text, a, b):
-    cfg = jointcfg.loads(text)
-    if text.startswith("frame_only"):
-        assert sectioncfg.frame_only_set(cfg) == {"arm"}
-        with pytest.raises(jointcfg.ConfigError):
-            sectioncfg.link_list_strict(cfg, "frame_only")
-    elif "joints" in text:
-        assert sectioncfg.joint_rows_as_written(cfg) != \
-            sectioncfg.joint_rows(cfg)
-    else:
-        assert sectioncfg.colors_section(cfg) != sectioncfg.colors_map(cfg)
 
 
 # --- the per-link sections ------------------------------------------------
@@ -438,8 +383,7 @@ def test_link_lists(key, value, strict):
 @pytest.mark.parametrize("value, entries", [
     (ABSENT, []), (None, []), ([], []),
     (["arm", 1], ["arm", 1]),
-    ({"arm": 1}, ["arm"]),
-    ("arm", ["a", "r", "m"]),
+    ({"arm": 1}, ["arm"]),             # a mapping: its keys, as the build
 ])
 def test_exclude(value, entries):
     cfg = _per_link("exclude", value)

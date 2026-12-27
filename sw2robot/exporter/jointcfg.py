@@ -135,8 +135,8 @@ from sw2robot._cached_file import replace_text
 from .geometry import fmt_joint_num
 from .joint_types import URDF_JOINT_TYPES, has_range
 from .jointref import JointIndex, pair_key, row_id
-from .namecfg import name_map_dict
-from .sectioncfg import joint_rows_as_written
+from .namecfg import name_map
+from .sectioncfg import check_sections, joint_rows_as_written
 
 
 def _yaml_joint_num(value):
@@ -910,6 +910,8 @@ def validate(cfg, known_joints=None):
 
     Checks only what makes the joint tree or a mimic reference ill-defined:
 
+    - the list and mapping sections have their shape
+      (:func:`~.sectioncfg.check_sections`; the only problem then given);
     - every ``joints:`` row names a parent and a child (``parent``/``child``,
       or the legacy ``between: [parent, child]``);
     - a child appears in at most one row;
@@ -953,9 +955,14 @@ def validate(cfg, known_joints=None):
     """
     if not isinstance(cfg, dict):
         return [f"the top level must be a mapping, got {type(cfg).__name__}"]
+    try:
+        check_sections(cfg)
+    except ConfigError as e:
+        # a section of the wrong shape: the one problem the rest cannot
+        # be checked past
+        return [str(e)]
     rows = joint_rows_as_written(cfg)
-    if not isinstance(rows, list):
-        return [f"'joints' must be a list, got {type(rows).__name__}"]
+    joint_names = name_map(cfg, "joint_names")
     problems = []
     children = {}
     keys = {}
@@ -979,7 +986,6 @@ def validate(cfg, known_joints=None):
     for key, n in keys.items():
         if n > 1:
             problems.append(f"joint key {key!r} is used by {n} joints rows")
-    joint_names = name_map_dict(cfg, "joint_names")
     owners = {}
     for key, display in joint_names.items():
         if display:

@@ -33,7 +33,7 @@ import os
 from dataclasses import dataclass, field
 from functools import cached_property
 
-from .namecfg import name_map, name_map_dict, rename_inverse, root_link_name
+from .namecfg import name_map, rename_inverse, root_link_name
 from .sectioncfg import joint_rows, joint_rows_as_written
 
 
@@ -281,7 +281,7 @@ class PackageNames:
         from .jointref import JointIndex
 
         cfg = self.cfg or {}
-        return JointIndex.from_rows(joint_rows(cfg), name_map_dict(cfg, "joint_names"))
+        return JointIndex.from_rows(joint_rows(cfg), name_map(cfg, "joint_names"))
 
     def link_key(self, name):
         """The key of the link emitted as ``name``; ``name`` itself when it
@@ -526,10 +526,20 @@ def config_link_keys(index, cfg, sections):
     Returns
     -------
     set of str
+
+    Raises
+    ------
+    ConfigError
+        When a section of :data:`sectioncfg.LINK_LISTS` is not a list.
     """
+    from . import sectioncfg
+
     keys = set()
     for section in sections:
-        raw = cfg.get(section)
+        # a per-link list is read as the build reads it (ConfigError
+        # when it is not a list)
+        raw = (sectioncfg.link_list_strict(cfg, section)
+               if section in sectioncfg.LINK_LISTS else cfg.get(section))
         if isinstance(raw, dict):
             keys.update(index.resolve_map(raw, section, report=None))
         elif isinstance(raw, (list, tuple)):

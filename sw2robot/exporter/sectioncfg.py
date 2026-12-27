@@ -20,37 +20,38 @@ config not a mapping        as if every section were absent
                             :func:`joint_rows` ``[]``
 ``joints:`` null or empty   :func:`joints_section` the value;
                             the other two ``[]``
-``joints:`` not a list      :func:`joints_section` and
-                            :func:`joint_rows_as_written` hand it on (the
-                            validation reports it); :func:`joint_rows`
-                            ``[]``
+``joints:`` not a list      ``ConfigError`` "'joints' must be a list, got
+                            dict" from all three
 a row that is not a mapping handed on as written by every reader
 ``colors:``                 :func:`colors_section` the value as written
                             (None when absent); :func:`colors_map` the
-                            mapping, ``{}`` for anything else
-``frame_only:``             :func:`frame_only_set` ``{str(entry)}``;
-                            absent, null or empty give an empty set;
-                            :func:`link_list_strict` as below
+                            mapping, ``{}`` when null or empty; both
+                            ``ConfigError`` for anything else
+``frame_only:``,            :func:`link_list_strict`: ``[]`` when absent,
+``mass_only:``              null or empty, the list as written,
+                            ``ConfigError`` "expected a list of links"
+                            for anything else; :func:`frame_only_set`
+                            the same as a set of strings
 ``masses:``, ``densities:``, :func:`link_map_strict` (the build): ``{}``
 ``inertial:``               when absent, null or empty, the mapping as
                             written, ``ConfigError`` "expected a mapping
                             of link to value" for anything else;
                             :func:`link_map` (the editor): the mapping,
                             ``{}`` for anything else
-``mass_only:``              :func:`link_list_strict` (the build): ``[]``
-                            when absent, null or empty, the list as
-                            written, ``ConfigError`` "expected a list of
-                            links" for anything else
-``exclude:``                :func:`exclude_entries` ``list(value)``,
-                            ``[]`` when absent, null or empty;
+``exclude:``                :func:`exclude_entries` ``list(value)`` (a
+                            mapping gives its keys, as the build has
+                            always taken it), ``[]`` when absent, null or
+                            empty, ``ConfigError`` for anything else;
                             :func:`exclude_names` the same as strings
 ``materials:``              :func:`materials_section` the value as
                             written, None when absent
 ==========================  ==============================================
 
-Where two answers differ for one text, they are the callers' present
-results kept apart on purpose; ``DIFFERS`` in the test lists them for the
-maintainer to decide.
+A refusal names the section, what is expected (with a short example for
+the sections refused here first) and the type found: the build and the
+editor ask the same function, so they refuse the same text with the same
+message.  ``link_map`` and ``link_map_strict`` still differ; ``DIFFERS``
+in the test lists that for the maintainer to decide.
 """
 
 from __future__ import annotations
@@ -75,8 +76,44 @@ def _section(cfg, key):
     return cfg.get(key) if isinstance(cfg, dict) else None
 
 
+def refuse(key, expected, value):
+    """The ``ConfigError`` for section ``key`` holding ``value`` where
+    ``expected`` belongs; every strict reader of a section raises this.
+
+    Parameters
+    ----------
+    key : str
+    expected : str
+        What the section takes, e.g. ``"a list of links"``.
+    value : object
+        The value found.
+
+    Returns
+    -------
+    ConfigError
+    """
+    from .jointcfg import ConfigError
+    return ConfigError(f"{key}: expected {expected}, got "
+                       f"{type(value).__name__}")
+
+
+def _strict(cfg, key, kinds, expected):
+    """Section ``key`` as written when it is one of ``kinds`` or empty;
+    ``ConfigError`` for anything else."""
+    raw = _section(cfg, key)
+    if raw and not isinstance(raw, kinds):
+        raise refuse(key, expected, raw)
+    return raw
+
+
+COLORS_EXPECTED = "a mapping of link to colour (colors: {arm: '#ff0000'})"
+EXCLUDE_EXPECTED = "a list of parts (exclude: [arm, plate])"
+
+
 def joints_section(cfg):
     """``joints:`` as written; None when absent or ``cfg`` is no mapping.
+
+    Raises ``ConfigError`` when it is set and is not a list.
 
     Parameters
     ----------
@@ -87,13 +124,18 @@ def joints_section(cfg):
     -------
     object
     """
-    return _section(cfg, JOINTS)
+    rows = _section(cfg, JOINTS)
+    if rows and not isinstance(rows, list):
+        from .jointcfg import ConfigError
+        raise ConfigError(f"'joints' must be a list, got "
+                          f"{type(rows).__name__}")
+    return rows
 
 
 def joint_rows_as_written(cfg):
     """``joints:`` as written, ``[]`` when absent, null or empty.
 
-    A value that is not a list is returned as it is.
+    Raises ``ConfigError`` when it is set and is not a list.
 
     Parameters
     ----------
@@ -108,7 +150,10 @@ def joint_rows_as_written(cfg):
 
 
 def joint_rows(cfg):
-    """The rows of ``joints:`` when it is a list, else ``[]``.
+    """The rows of ``joints:``; ``[]`` when absent, null or empty.
+
+    The same answer as :func:`joint_rows_as_written`; ``ConfigError`` when
+    the section is not a list.
 
     Parameters
     ----------
@@ -118,12 +163,13 @@ def joint_rows(cfg):
     -------
     list
     """
-    rows = joints_section(cfg)
-    return rows if isinstance(rows, list) else []
+    return joints_section(cfg) or []
 
 
 def colors_section(cfg):
     """``colors:`` as written; None when absent.
+
+    Raises ``ConfigError`` when it is set and is not a mapping.
 
     Parameters
     ----------
@@ -133,11 +179,13 @@ def colors_section(cfg):
     -------
     object
     """
-    return _section(cfg, COLORS)
+    return _strict(cfg, COLORS, dict, COLORS_EXPECTED)
 
 
 def colors_map(cfg):
-    """``colors:`` when it is a mapping, else ``{}``.
+    """``colors:``; ``{}`` when absent, null or empty.
+
+    Raises ``ConfigError`` when it is set and is not a mapping.
 
     Parameters
     ----------
@@ -147,12 +195,12 @@ def colors_map(cfg):
     -------
     dict
     """
-    colors = colors_section(cfg)
-    return colors if isinstance(colors, dict) else {}
+    return colors_section(cfg) or {}
 
 
 def frame_only_set(cfg):
-    """The entries of ``frame_only:`` as strings.
+    """The entries of ``frame_only:`` as strings, read by
+    :func:`link_list_strict` (``ConfigError`` when it is not a list).
 
     Parameters
     ----------
@@ -162,7 +210,7 @@ def frame_only_set(cfg):
     -------
     set of str
     """
-    return {str(x) for x in (_section(cfg, FRAME_ONLY) or [])}
+    return {str(x) for x in link_list_strict(cfg, FRAME_ONLY)}
 
 
 def _known(key, keys):
@@ -208,15 +256,8 @@ def link_map_strict(cfg, key):
     ConfigError
         When the section is set and is not a mapping.
     """
-    raw = _section(cfg, _known(key, LINK_MAPS))
-    if not raw:
-        return {}
-    if not isinstance(raw, dict):
-        from .jointcfg import ConfigError
-        raise ConfigError(
-            f"{key}: expected a mapping of link to value, got "
-            f"{type(raw).__name__}")
-    return raw
+    return _strict(cfg, _known(key, LINK_MAPS), dict,
+                   "a mapping of link to value") or {}
 
 
 def link_list_strict(cfg, key):
@@ -239,18 +280,15 @@ def link_list_strict(cfg, key):
     ConfigError
         When the section is set and is not a list.
     """
-    raw = _section(cfg, _known(key, LINK_LISTS))
-    if not raw:
-        return []
-    if not isinstance(raw, (list, tuple)):
-        from .jointcfg import ConfigError
-        raise ConfigError(
-            f"{key}: expected a list of links, got {type(raw).__name__}")
-    return raw
+    return _strict(cfg, _known(key, LINK_LISTS), (list, tuple),
+                   "a list of links") or []
 
 
 def exclude_entries(cfg):
     """The entries of ``exclude:`` as written, ``[]`` when unset.
+
+    A mapping gives its keys (the build has always read it so).  Raises
+    ``ConfigError`` for any other value that is not a list.
 
     Parameters
     ----------
@@ -260,7 +298,8 @@ def exclude_entries(cfg):
     -------
     list
     """
-    return list(_section(cfg, EXCLUDE) or [])
+    return list(_strict(cfg, EXCLUDE, (list, tuple, dict),
+                        EXCLUDE_EXPECTED) or [])
 
 
 def exclude_names(cfg):
@@ -289,3 +328,31 @@ def materials_section(cfg):
     object
     """
     return _section(cfg, MATERIALS)
+
+
+def check_sections(cfg):
+    """Refuse a config whose list or mapping sections are of the wrong
+    shape: ``joints:``, ``colors:``, ``frame_only:``, ``mass_only:``,
+    ``exclude:``, ``link_names:`` and ``joint_names:``, each read by its one
+    reader above (or :mod:`.namecfg`).  The build calls this before it
+    reads any of them, and :func:`~.jointcfg.validate` reports what it
+    raises, so the build and the editor refuse the same text alike.
+
+    Parameters
+    ----------
+    cfg : dict or None
+
+    Raises
+    ------
+    ConfigError
+        The first section of the wrong shape, naming it.
+    """
+    from .namecfg import NAME_MAPS, names_section
+
+    joints_section(cfg)
+    for key in NAME_MAPS:
+        names_section(cfg, key)
+    colors_section(cfg)
+    for key in LINK_LISTS:
+        link_list_strict(cfg, key)
+    exclude_entries(cfg)
