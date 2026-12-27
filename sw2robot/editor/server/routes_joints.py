@@ -502,7 +502,8 @@ def _redetect_couplings(ctx, body):
         expand=cfg.get("expand"), no_expand=cfg.get("no_expand"),
         pkg_dir=ctx.pkg_dir)
     base = _M.choose_base(comps, _gnd, cfg.get("base"), adjacency)
-    joints = _M.build_tree(comps, adjacency, base)
+    joints = _M.build_tree(comps, adjacency, base,
+                           motors=_M.actuator_names(cfg))
     by_name = {j.name: j for j in joints}
     doc = ctx.doc
     applied, missed, drivers = [], [], {}

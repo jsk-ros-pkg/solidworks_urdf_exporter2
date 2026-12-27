@@ -300,6 +300,43 @@ def _fix_joint(j):
     j.mimic = None
 
 
+def _motor_mate_lines(comps, adjacency, extra=None, keep=None):
+    """``(actuator names, mate axes)``: the parts that are motors, and the
+    axis of each of their mates as ``(point, direction, link)``."""
+    actuators = {c.name for c in comps
+                 if is_actuator_part(c.name, extra=extra, keep=keep)}
+    # Drivers are named by LINK: an expanded assembly can hold several parts
+    # of one component name (four servos all "XL330-1", one per arm module).
+    # the horn of a servo modelled as an assembly turns on its output shaft:
+    # its mates give that axis though the horn is not the motor
+    horns = {c.name for c in comps
+             if len(c.name.split("/")) > 1
+             and _SERVO_ASSEMBLY.fullmatch(c.name.split("/")[-2])}
+    return actuators, list(_mate_lines(comps, adjacency, actuators | horns))
+
+
+def motor_axes(comps, adjacency, extra=None, keep=None):
+    """The axes a motor turns, read from the mates alone (before there is a
+    tree): each motor's mate axes and the shafts it turns through pulleys
+    and gears, as ``_unit_axis`` pairs for :func:`on_motor_axis`.  These are
+    the axes ``_actuated_decisions`` starts from, so the tree and a
+    four-bar's driver keep the hinge ``review_joint_drives`` later calls
+    ``motor``.  ``extra``/``keep`` as for :func:`is_actuator_part`."""
+    actuators, lines = _motor_mate_lines(comps, adjacency, extra, keep)
+    lines += _transmission_lines(comps, adjacency, actuators, lines)
+    return [u for u in (_unit_axis(p, d) for p, d, _ln in lines)
+            if u is not None]
+
+
+def on_motor_axis(axis, axes):
+    """True if ``axis`` ``(point, direction)`` lies on one of ``axes``
+    (:func:`motor_axes`)."""
+    if axis is None or not axes:
+        return False
+    unit = _unit_axis(*axis)
+    return any(_axes_on_line(unit, u) for u in axes)
+
+
 def _actuated_decisions(joints, comps, adjacency, extra=None, keep=None,
                         authored=()):
     """Which movable joints a motor turns: ``({joint: (class, reason)},
@@ -324,19 +361,9 @@ def _actuated_decisions(joints, comps, adjacency, extra=None, keep=None,
     without a recorded world axis is ``unknown``, and one named in
     ``authored`` (an SW2URDF configuration defines it) is ``authored``.
     """
-    actuators = {c.name for c in comps
-                 if is_actuator_part(c.name, extra=extra, keep=keep)}
+    actuators, lines = _motor_mate_lines(comps, adjacency, extra, keep)
     motor_links = {c.link_name for c in comps if c.name in actuators}
     by_link = {c.link_name: c for c in comps}
-    # Drivers are named by LINK: an expanded assembly can hold several parts
-    # of one component name (four servos all "XL330-1", one per arm module).
-    # the horn of a servo modelled as an assembly turns on its output shaft:
-    # its mates give that axis though the horn is not the motor
-    horns = {c.name for c in comps
-             if len(c.name.split("/")) > 1
-             and _SERVO_ASSEMBLY.fullmatch(c.name.split("/")[-2])}
-    lines = [(p, d, ln) for p, d, ln in
-             _mate_lines(comps, adjacency, actuators | horns)]
     # a motor mated only by faces (a propeller seated by two tangent mates)
     # has no mate axis; the joint the tree gives the motor itself carries it
     for j in joints:
