@@ -395,15 +395,9 @@ def _port_names(doc):
     named as the URDF writer names them (``urdf_writer._port_xml``): the
     entry's ``name`` (default ``dummy_link``, ``dummy_link2``, ...) and its
     ``joint_name`` (default ``dummy_joint`` plus the link name's suffix)."""
-    out = []
-    for i, p in enumerate((doc.data or {}).get("ports") or []):
-        p = p if isinstance(p, dict) else {}
-        name = str(p.get("name") or ("dummy_link" if i == 0
-                                     else f"dummy_link{i + 1}"))
-        suffix = (name[len("dummy_link"):] if name.startswith("dummy_link")
-                  else "_" + name)
-        out.append((name, str(p.get("joint_name") or "dummy_joint" + suffix)))
-    return out
+    from sw2robot.exporter.sectioncfg import port_names
+
+    return port_names(doc.data)
 
 
 def _port_named(doc, kind, name):

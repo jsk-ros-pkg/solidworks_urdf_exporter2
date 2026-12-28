@@ -342,8 +342,31 @@ def limb_copy_settings(cfg, robot, ref):
     from .commit import limb_copies
 
     owned = limb_copies(robot, ref)
-    links = {n for kind, n in owned if kind == "link"}
-    joints = {n for kind, n in owned if kind == "joint"}
+    return settings_naming(
+        cfg, {n for kind, n in owned if kind == "link"},
+        {n for kind, n in owned if kind == "joint"}, robot)
+
+
+def settings_naming(cfg, links, joints=(), robot=None):
+    """The joints.yaml entries of :data:`LIMB_SETTING_SECTIONS` that name
+    one of the URDF links ``links`` or joints ``joints``: ``[(section,
+    key)]``, ``key`` the mapping key or the list position.
+
+    Parameters
+    ----------
+    cfg : dict
+        The joint config.
+    links, joints : set of str
+        URDF names.
+    robot : Robot, optional
+        The served robot, to resolve a link reference written as a key or
+        SolidWorks name; without it only the URDF name itself matches.
+
+    Returns
+    -------
+    list of tuple
+    """
+    links, joints = set(links), set(joints)
 
     def names(how, entry):
         if how == "joint":
@@ -356,7 +379,8 @@ def limb_copy_settings(cfg, robot, ref):
             entry = entry.get(how)
         if not isinstance(entry, str):
             return False
-        return entry in links or robot.link_of(entry) in links
+        return entry in links or (
+            robot is not None and robot.link_of(entry) in links)
 
     out = []
     for section, how in LIMB_SETTING_SECTIONS.items():

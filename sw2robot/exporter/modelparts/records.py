@@ -449,6 +449,9 @@ class Port:
     # name, the same whichever sub-assemblies a build expands; empty for
     # any other port
     cad_frame: tuple = ()
+    # the position of the joints.yaml ``ports:`` entry it is built from;
+    # None for a port no entry gives (a CAD coordinate system's)
+    entry: int | None = None
 
 
 @dataclass
