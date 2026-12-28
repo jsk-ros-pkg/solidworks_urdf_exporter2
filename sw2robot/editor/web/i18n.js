@@ -44,6 +44,7 @@
     'common.openFirst': { en: 'open a package first', ja: 'まずパッケージを開いてください' },
     'common.compFail': { en: a => `cannot show the package's link data (masses, colours, excluded, mass-only and frame-only parts): ${a.e}`,
                          ja: a => `パッケージのリンク情報（質量・色・除外・質量のみ・フレームのみ）を表示できません: ${a.e}` },
+    'edit.note': { en: a => `edit note: ${a.m}`, ja: a => `編集の注意: ${a.m}` },
     'edit.failed': { en: a => `edit failed: ${a.e}`, ja: a => `編集に失敗: ${a.e}` },
     'bulk.colorLinkFail': { en: a => `colour of ${a.l} not saved: ${a.e}`, ja: a => `${a.l} の色を保存できません: ${a.e}` },
     'common.rebuilding': { en: a => `${a.what} + rebuilding …`, ja: a => `${a.what} ・再ビルド中 …` },

@@ -294,4 +294,11 @@ def _run(handler, cls, edit, body):
     if res.error is not None:
         raise refuse(f"rebuild failed, joints.yaml not changed: {res.error}",
                      500)
-    return save.reply(res)
+    reply = save.reply(res)
+    if res.notes:
+        # what the kept edit changed besides what it asked (a mirrored limb
+        # that copies other parts now: commit.limb_notes), for every edit
+        for line in res.notes:
+            print(f"[sw2robot.web] note: {line}")
+        reply = {**reply, "notes": list(res.notes)}
+    return reply

@@ -34,6 +34,7 @@
   'common.none': '（无）',
   'common.openFirst': '请先打开一个功能包',
   'common.compFail': a => `无法显示功能包的链接数据（质量、颜色、已排除、仅质量和仅坐标系的零件）：${a.e}`,
+  'edit.note': a => `编辑提示：${a.m}`,
   'edit.failed': a => `编辑失败：${a.e}`,
   'bulk.colorLinkFail': a => `${a.l} 颜色未保存：${a.e}`,
   'common.rebuilding': a => `${a.what}，正在重新生成 …`,

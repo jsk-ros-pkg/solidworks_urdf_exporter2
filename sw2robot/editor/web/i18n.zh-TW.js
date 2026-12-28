@@ -34,6 +34,7 @@
   'common.none': '（無）',
   'common.openFirst': '請先開啟一個套件',
   'common.compFail': a => `無法顯示套件的連結資料（質量、顏色、已排除、僅質量與僅座標系的零件）：${a.e}`,
+  'edit.note': a => `編輯提示：${a.m}`,
   'edit.failed': a => `編輯失敗：${a.e}`,
   'bulk.colorLinkFail': a => `${a.l} 顏色未儲存：${a.e}`,
   'common.rebuilding': a => `${a.what}，正在重建 …`,
