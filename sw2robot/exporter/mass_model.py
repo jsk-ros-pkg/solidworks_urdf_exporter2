@@ -585,7 +585,9 @@ def link_inertial(comp, mesh_dir, density):
     0. A complete authored inertial (``comp.inertial_override``), already in
        the link frame -- currently the SW2URDF payload's own mass properties
        under ``sw2urdf_config: sw2urdf_compat``.  It states the answer
-       outright, so nothing is recomputed and no density applies.
+       outright, so nothing is recomputed and the build's global density
+       does not apply -- but a per-link ``densities:`` entry does: what the
+       user states for the link wins over the add-in's numbers (step 2).
     1. SolidWorks-native mass properties (exact CAD geometry + material /
        manual override), unless the caller passed an explicit global
        ``density`` or the link carries a per-link density override -- both of
@@ -593,7 +595,9 @@ def link_inertial(comp, mesh_dir, density):
     2. With such a density: the density times the volume of the SolidWorks
        solid (its mass over its material density), with that solid's com and
        its inertia scaled to the new mass (``solidworks_volume``).  Exact, and
-       no mesh is involved.
+       no mesh is involved.  Without a SolidWorks solid but with an
+       authored inertial and the CAD material density it was computed with,
+       the authored values are scaled the same way (``sw2urdf_volume``).
     3. Only when SolidWorks gave no usable volume: the mesh estimate (volume x
        density via trimesh), with the part's SolidWorks material density
        winning over the global default.
@@ -629,16 +633,14 @@ def link_inertial(comp, mesh_dir, density):
         ``{'mass', 'com', 'inertia', 'method'}`` in the link frame.
     """
     info = None
-    # 0. an authored inertial: link-frame values to emit unchanged
-    override = getattr(comp, "inertial_override", None)
-    if override:
-        info = {"mass": float(override["mass"]),
-                "com": [float(v) for v in override["com"]],
-                "inertia": tuple(float(v) for v in override["inertia"]),
-                "method": "sw2urdf"}
-    # 1. SolidWorks-native values (only when no density override is in force)
-    if info is None and density is None and not getattr(
-            comp, "density_override", False):
+    authored = _authored_inertial(comp)
+    # the user's per-link `densities:` entry wins over every number computed
+    # for the link (SolidWorks' or the add-in's); the build's global density
+    # only over SolidWorks' own
+    link_density = bool(getattr(comp, "density_override", False))
+    if authored is not None and not link_density:
+        info = authored                                     # 0.
+    elif density is None and not link_density:             # 1.
         # SI already (kg, metres, kg.m^2) and expressed in the part's OWN
         # frame -- the frame the mesh is exported in -- so the visual origin
         # maps them into the link frame exactly as the mesh path does, with
@@ -655,7 +657,7 @@ def link_inertial(comp, mesh_dir, density):
     # inertia.  The volume was taken before an override replaced the density.
     if info is None:
         volume = getattr(comp, "sw_volume", None)
-        if volume is None and not getattr(comp, "density_override", False):
+        if volume is None and not link_density:
             volume = solidworks_solid_volume(comp)
         solid = transform_inertial(
             getattr(comp, "sw_mass", None), getattr(comp, "sw_com", None),
@@ -663,6 +665,13 @@ def link_inertial(comp, mesh_dir, density):
             comp.visual_xyz, comp.visual_rpy, method="solidworks")
         if volume is not None and solid is not None:
             info = scale_to_density(solid, volume, d, "solidworks_volume")
+    # 2b. no SolidWorks solid, but the add-in's inertial and the material it
+    # was computed with: the same scaling, on the add-in's values
+    if info is None and authored is not None:
+        cad = getattr(comp, "cad_density", None)
+        if cad:
+            info = scale_to_density(authored, authored["mass"] / float(cad),
+                                    d, "sw2urdf_volume")
     # 3. Mesh estimate
     if info is None and comp.mesh_file and mesh_dir:
         info = mesh_inertial(
@@ -680,6 +689,18 @@ def link_inertial(comp, mesh_dir, density):
     return with_link_mass_settings(
         info, getattr(comp, "mass_target", None),
         getattr(comp, "inertial_entry", None), comp.link_name)
+
+
+def _authored_inertial(comp):
+    """The complete inertial authored for ``comp`` (``inertial_override``,
+    link frame), as an inertial dict, or None."""
+    override = getattr(comp, "inertial_override", None)
+    if not override:
+        return None
+    return {"mass": float(override["mass"]),
+            "com": [float(v) for v in override["com"]],
+            "inertia": tuple(float(v) for v in override["inertia"]),
+            "method": "sw2urdf"}
 
 
 def with_link_mass_settings(info, mass_target, entry, link):
