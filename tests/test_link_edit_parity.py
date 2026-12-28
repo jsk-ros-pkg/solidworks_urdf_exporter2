@@ -154,8 +154,7 @@ def _difference(cad, urdf):
 #: case -> where the two sides differ (cad first, then urdf).
 #:
 #: By design: set_inertial on a CAD package and set_mass_only on a plain
-#: URDF (the side does not offer them), a link rename on a plain URDF, and
-#: the 409 / 400 of an unknown link in set_color with a good colour (the CAD
+#: URDF (the side does not offer them), and the 409 / 400 of an unknown link in set_color with a good colour (the CAD
 #: side only knows it from the build).  Not decided yet: where a mass-only
 #: link's frame and centre of mass end up.
 DIFFERS = {'color unknown link': {'replies': {'cad': [[409,
@@ -288,44 +287,7 @@ DIFFERS = {'color unknown link': {'replies': {'cad': [[409,
                                                                                       '0',
                                                                                'xyz': '0.3 '
                                                                                       '0 '
-                                                                                      '0.005'}}}]]}},
- 'rename link': {'joints': {'arm_x': ['{JA}', None], '{A}': [None, '{JA}']},
-                 'links': {'arm_x': [{'color': None,
-                                      'com': [0.03, 0.0, 0.0025],
-                                      'inertia': [2.83e-07,
-                                                  0.0,
-                                                  0.0,
-                                                  4.283e-06,
-                                                  0.0,
-                                                  4.533e-06],
-                                      'mass': 0.008},
-                                     None],
-                           '{A}': [None,
-                                   {'color': None,
-                                    'com': [0.03, 0.0, 0.0025],
-                                    'inertia': [2.83e-07,
-                                                0.0,
-                                                0.0,
-                                                4.283e-06,
-                                                0.0,
-                                                4.533e-06],
-                                    'mass': 0.008}]},
-                 'replies': {'cad': [[200,
-                                      {'kind': 'link',
-                                       'new': 'arm_x',
-                                       'ok': True,
-                                       'old': '{A}'}]],
-                             'urdf': [[400,
-                                       {'error': 'link rename is not yet '
-                                                 'supported in URDF-input '
-                                                 'mode'}]]}},
- 'rename link unknown': {'replies': {'cad': [[400,
-                                              {'error': "no link 'nothing'"}]],
-                                     'urdf': [[400,
-                                               {'error': 'link rename is not '
-                                                         'yet supported in '
-                                                         'URDF-input '
-                                                         'mode'}]]}}}
+                                                                                      '0.005'}}}]]}}}
 
 
 @pytest.mark.parametrize("case", sorted(CASES))

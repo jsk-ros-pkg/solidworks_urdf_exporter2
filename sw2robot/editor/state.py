@@ -143,6 +143,9 @@ class LinkEdit(_Edit):
     mass / inertia tensor.  All fields optional; only the set ones are applied on
     top of the base URDF.  Keyed by the link's name in the base URDF."""
 
+    # the name the link is served and exported as; left out of a dump when
+    # unset, so the sidecar of a link that is not renamed stays as it was
+    rename: str | None = Field(default=None, exclude_if=lambda v: v is None)
     color: str | None = None       # "#RRGGBB" (None = keep the URDF default)
     mass: float | None = None      # kg (None = keep)
     com: list[float] | None = None     # inertial origin xyz [x, y, z] (None = keep)
@@ -192,6 +195,38 @@ class RobotCompilerState(BaseModel):
     def effective_name(self, joint_name: str) -> str:
         e = self.edits.get(joint_name)
         return e.rename if (e and e.rename) else joint_name
+
+    def effective_link_name(self, link_name: str) -> str:
+        """The name the link ``link_name`` (its base-URDF name) is served
+        and exported as."""
+        e = self.link_edits.get(link_name)
+        return e.rename if (e and e.rename) else link_name
+
+    def served_joint_names(self) -> dict[str, str]:
+        """``{served joint name: base-URDF name}`` -- the overlay is keyed
+        by base-URDF names, the editor serves the effective ones."""
+        return {self.effective_name(j["name"]): j["name"] for j in self.joints}
+
+    def served_link_names(self) -> dict[str, str]:
+        """``{served link name: base-URDF name}``, as
+        :meth:`served_joint_names` for the links."""
+        return {self.effective_link_name(ln["name"]): ln["name"]
+                for ln in self.links}
+
+    def renames(self) -> tuple[dict[str, str], dict[str, str]]:
+        """``(joints, links)``: each ``{base-URDF name: new name}`` of the
+        names the overlay changes -- what :func:`core.rename_in_urdf`
+        applies."""
+        return ({k: e.rename for k, e in self.edits.items()
+                 if e.rename and e.rename != k},
+                {k: e.rename for k, e in self.link_edits.items()
+                 if e.rename and e.rename != k})
+
+    def link_colors(self) -> dict[str, str]:
+        """``{served link name: '#RRGGBB'}`` of the overlay's colours --
+        what an export repaints the meshes of the URDF it is given with."""
+        return {self.effective_link_name(k): e.color
+                for k, e in self.link_edits.items() if e.color}
 
     def effective_type(self, joint: dict) -> str | None:
         """The joint's type with the overlay's ``jtype`` override applied -- so a

@@ -3599,11 +3599,16 @@
   "good": {
    "joints_yaml": {},
    "reply": {
-    "error": "link rename is not yet supported in URDF-input mode"
+    "kind": "link",
+    "new": "arm_renamed",
+    "ok": true,
+    "old": "Lever_1"
    },
-   "sidecar": {},
-   "status": 400,
-   "undo": 0
+   "sidecar": {
+    "levers.sw2robot.json": "ae9c3ac2f6aad513"
+   },
+   "status": 200,
+   "undo": 1
   },
   "invalid_name": {
    "joints_yaml": {},
@@ -3658,43 +3663,59 @@
   "no_yaml": {
    "joints_yaml": {},
    "reply": {
-    "error": "link rename is not yet supported in URDF-input mode"
+    "kind": "link",
+    "new": "arm_renamed",
+    "ok": true,
+    "old": "Lever_1"
    },
-   "sidecar": {},
-   "status": 400,
-   "undo": 0
+   "sidecar": {
+    "levers.sw2robot.json": "ae9c3ac2f6aad513"
+   },
+   "status": 200,
+   "undo": 1
   },
   "refused": {
    "joints_yaml": {},
    "reply": {
-    "error": "link rename is not yet supported in URDF-input mode"
+    "kind": "link",
+    "new": "arm_renamed",
+    "ok": true,
+    "old": "Lever_1"
    },
-   "sidecar": {},
-   "status": 400,
-   "undo": 0
+   "sidecar": {
+    "levers.sw2robot.json": "ae9c3ac2f6aad513"
+   },
+   "status": 200,
+   "undo": 1
   },
   "reset": {
    "joints_yaml": {},
    "reply": {
-    "error": "link rename is not yet supported in URDF-input mode"
+    "kind": "link",
+    "new": "",
+    "ok": true,
+    "old": "Lever_1"
    },
    "sidecar": {},
-   "status": 400,
+   "status": 200,
    "undo": 0
   },
   "same_name": {
    "joints_yaml": {},
    "reply": {
-    "error": "link rename is not yet supported in URDF-input mode"
+    "kind": "link",
+    "new": "Lever_1",
+    "ok": true,
+    "old": "Lever_1"
    },
    "sidecar": {},
-   "status": 400,
+   "status": 200,
    "undo": 0
   },
   "taken_name": {
    "joints_yaml": {},
    "reply": {
-    "error": "link rename is not yet supported in URDF-input mode"
+    "error": "'Lever_2' already names another link"
    },
    "sidecar": {},
    "status": 400,
@@ -3703,7 +3724,7 @@
   "unknown": {
    "joints_yaml": {},
    "reply": {
-    "error": "link rename is not yet supported in URDF-input mode"
+    "error": "no link 'nothing'"
    },
    "sidecar": {},
    "status": 400,

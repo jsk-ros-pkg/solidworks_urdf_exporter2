@@ -10,7 +10,7 @@ what the editor serves.  Nothing here knows joints.yaml or the overlay; the
 writers of each side take a :class:`Decided` and look up their own entry
 (a CAD package also names a link by its component's key).
 
-The two sides do not offer the same edits (a plain URDF renames no link);
+The two sides do not offer the same edits;
 :data:`SIDES` holds what is each side's, so that a writer holds none of it.
 Their replies have one shape (:func:`rename_reply`,
 :func:`reset_names_reply`).  tests/test_link_edit_parity.py lists where the
@@ -48,8 +48,8 @@ SIDES = {
         "no_rename": "",
     },
     "overlay": {
-        "renames": ("joint",),
-        "no_rename": "link rename is not yet supported in URDF-input mode",
+        "renames": ("link", "joint"),
+        "no_rename": "",
     },
 }
 
@@ -146,11 +146,16 @@ def decide_rename(body, names, side):
                                       "unchanged": new == old})
 
 
-def rename_reply(d):
+def rename_reply(d, still_names=()):
     """The reply of a kept (or unchanged) rename ``d`` of
-    :func:`decide_rename`, the same on both sides."""
+    :func:`decide_rename`, the same on both sides.  ``still_names`` (when
+    any) are the places the rename could not follow, as
+    :func:`sw2robot.editor.core.rename_in_urdf` reports them."""
     v = d.values
-    return {"ok": True, "kind": v["kind"], "old": v["old"], "new": v["new"]}
+    out = {"ok": True, "kind": v["kind"], "old": v["old"], "new": v["new"]}
+    if still_names:
+        out["still_names"] = list(still_names)
+    return out
 
 
 def reset_names_reply(d):
