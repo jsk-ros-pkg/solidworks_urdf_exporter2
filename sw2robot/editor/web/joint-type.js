@@ -333,6 +333,9 @@ async function saveTypeChanges(post, changes, { reload = false } = {}) {
       // a mass-only toggle changes geometry (strip/restore + fold), so the
       // optimistic patch was skipped -- reload to show the new link set
       if (reload) { return { reload: true, compMeta: true }; }
+      // the build's per-link data follows the type too (a joint turned
+      // movable gets its motor class): take it as the build gives it
+      return { reload: false, compMeta: true };
     }
     return { reload: false, compMeta: false };
   } catch (e) {
@@ -354,8 +357,8 @@ async function persistTypeChanges(post, changes, opts) {
   const { reload, compMeta } = afterTypeSaves;
   afterTypeSaves = { reload: false, compMeta: false };
   if (!packageState.currentInfo) { return; }
+  if (compMeta) { await refreshCompMeta(); }
   if (reload) {
-    if (compMeta) { await refreshCompMeta(); }
     await loadRobot(packageState.currentInfo, { keepPose: true });
     return;
   }

@@ -162,7 +162,7 @@ function collapsedPreviewSlidersHtml(plan) {
       `<span class="jname" title="${htmlEsc(previewName)}">` +
       `${htmlEsc(label)}</span>` +
       `<span class="jtype">${htmlEsc(joint.jointType)}</span>` +
-      `<span class="jval">${htmlEsc(fmtDisp(Number(joint.angle) || 0))}</span>` +
+      `<span class="jval" data-session>${htmlEsc(fmtDisp(Number(joint.angle) || 0))}</span>` +
       `</div>` +
       `<div style="color:#6b7480;font-size:var(--text-tiny);overflow:hidden;` +
       `text-overflow:ellipsis;white-space:nowrap;margin-left:17px">` +
@@ -400,7 +400,7 @@ function renderJointRows(robot) {
       `<div class="row1">` +
       `<span class="caret">${(!flat && kids.length)
         ? (collapsed.has(child) ? '▸' : '▾') : '·'}</span>` +
-      `<input type="checkbox" class="pick">` +
+      `<input type="checkbox" class="pick" data-session>` +
       `<span class="jname" title="${t('row.jnameTitle',
         { name: j.name, parent, child })}">` +
       `${label === null ? htmlEsc(child) : numberedNameHtml(label)}</span>` +
@@ -429,7 +429,7 @@ function renderJointRows(robot) {
       typeOptionsHtml(packageState.massOnlyLinks.has(child) ? 'mass_only' : j.jointType,
                       typeShortLabel) +
       `</select>` +
-      `<span class="jval">${isMov ? fmtDisp(Number(j.angle)) : ''}</span>` +
+      `<span class="jval" data-session>${isMov ? fmtDisp(Number(j.angle)) : ''}</span>` +
       // export this link's shape + weight?  Unchecked = a CAD-only part
       // (dummy axis): the link stays, but exports as a bare frame.  CAD
       // packages only -- a URDF-input link has no graph component behind it.
@@ -439,7 +439,7 @@ function renderJointRows(robot) {
           `${packageState.compMeta[child]?.frame_only ? '' : ' checked'} ` +
           `title="${escAttr(t('row.geoTitle'))}">`) +
       // a mass-only / frame-only link has no geometry to hide/show
-      `<button class="eye${hiddenLinks.has(child) ? ' off' : ''}" ` +
+      `<button class="eye${hiddenLinks.has(child) ? ' off' : ''}" data-session ` +
       (packageState.massOnlyLinks.has(child)
         ? `disabled title="${t('row.eyeMassOnly')}"`
         : packageState.compMeta[child]?.frame_only
@@ -764,7 +764,7 @@ function renderJointRows(robot) {
         : `<input type="checkbox" class="geo"` +
           `${packageState.compMeta[rootName]?.frame_only ? '' : ' checked'} ` +
           `title="${escAttr(t('row.geoTitle'))}">`) +
-      `<button class="eye${hiddenLinks.has(rootName) ? ' off' : ''}" ` +
+      `<button class="eye${hiddenLinks.has(rootName) ? ' off' : ''}" data-session ` +
       (packageState.compMeta[rootName]?.frame_only
         ? `disabled title="${t('row.eyeFrameOnly')}"`
         : `title="${t('row.eyeTitle')}"`) + `>👁</button></div>`;
