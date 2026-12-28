@@ -542,7 +542,7 @@ def _mate_key(owners, etypes, points, dirs):
         in zip(owners, etypes, points, dirs)))
 
 
-def _concentric_lock_rotations(doc):
+def _concentric_lock_rotations(doc, suppression=None):
     """The Lock rotation option of every concentric mate of ``doc``.
 
     The ``IMate2`` that ``IComponent2.GetMates`` returns has no feature to
@@ -553,16 +553,19 @@ def _concentric_lock_rotations(doc):
     ----------
     doc : IModelDoc2
         An assembly.
+    suppression : MateSuppression, optional
+        Its :func:`mate_suppression`, when the caller has it already.
 
     Returns
     -------
     dict
-        :func:`_mate_key` -> bool, for each concentric mate whose option
-        could be read.
+        :func:`_mate_key` -> bool, for each concentric mate that is not
+        suppressed and whose option could be read.
     """
     out = {}
+    suppression = suppression or mate_suppression(doc)
     for mf in mate_features(doc):
-        if mf.type_name != "MateConcentric":
+        if mf.type_name != "MateConcentric" or suppression.leaves_out(mf):
             continue
         data = as_iface(safe_call(mf.feature, "GetDefinition"),
                         "IConcentricMateFeatureData")
@@ -592,8 +595,21 @@ class MateFeature:
 
     @functools.cached_property
     def mate(self):
+        """The ``IMate2``; None for an in-place mate, which is no
+        ``IMate2`` (see :attr:`in_place`)."""
+        if self.type_name == IN_PLACE_MATE:
+            return None
         return as_iface(safe_call(self.feature, "GetSpecificFeature2"),
                         "IMate2")
+
+    @functools.cached_property
+    def in_place(self):
+        """The ``IMateInPlace`` of an in-place mate (type name
+        :data:`IN_PLACE_MATE`), else None."""
+        if self.type_name != IN_PLACE_MATE:
+            return None
+        return as_iface(safe_call(self.feature, "GetSpecificFeature2"),
+                        "IMateInPlace")
 
     @functools.cached_property
     def mate_type(self):
@@ -621,7 +637,15 @@ class MateFeature:
         except Exception as e:
             raise_if_dead(e, f"reading {label or member} of a mate", self.name)
             self.read_errors[label or member] = repr(e)
+            if isinstance(e, AttributeError):
+                self.absent.add(label or member)
             return None
+
+    @functools.cached_property
+    def absent(self):
+        """The members of :attr:`read_errors` that the object has not (an
+        ``AttributeError``), as opposed to a read SolidWorks refused."""
+        return set()
 
     @functools.cached_property
     def suppressed(self):
@@ -680,6 +704,62 @@ class MateFeature:
                 points.append(eg[1])
                 dirs.append(eg[2])
         return _mate_key(owners, etypes, points, dirs)
+
+
+#: ``GetTypeName2`` of the mate a part made in the context of an assembly
+#: gets: its ``GetSpecificFeature2`` is an ``IMateInPlace``, not an ``IMate2``
+IN_PLACE_MATE = "MateInPlace"
+
+
+class MateSuppression:
+    """Which mates of one document are suppressed in the configuration
+    shown: the one place that decides it for every reader of the build
+    (edges, ground, origin, limit joints, lock rotation, dof folder).
+
+    A mate FEATURE knows whether it is suppressed (``IsSuppressed``, read
+    once in :attr:`MateFeature.suppressed`); the ``IMate2`` that
+    ``IComponent2.GetMates`` returns does not, and is matched to its
+    feature by :func:`_mate_key`.  A key that a suppressed feature and a
+    live one share is kept.  A mate whose suppression could not be read is
+    kept, as before, and the failed read recorded (``read_failures``).
+
+    Parameters
+    ----------
+    features : list of MateFeature
+        :func:`mate_features` of the document.
+    """
+
+    def __init__(self, features):
+        self._suppressed, self._live = set(), set()
+        self.unread = []           # names of the mates it could not read
+        for mf in features:
+            if mf.type_name == "FtrFolder" or mf.mate is None:
+                continue
+            state = mf.suppressed
+            if state is None and "IsSuppressed" not in mf.absent:
+                # a feature without the member (no SolidWorks one) is no
+                # failed read; either way the mate is kept, as before
+                self.unread.append(mf.name)
+                read_failures.record(
+                    read_failures.MATE_SUPPRESSION, mf.name,
+                    detail=mf.read_errors.get("IsSuppressed"))
+            (self._suppressed if state else self._live).add(mf.key)
+
+    def leaves_out(self, mf):
+        """Whether the build leaves out the mate feature ``mf``."""
+        return mf.suppressed is True
+
+    def leaves_out_key(self, key):
+        """Whether the build leaves out a mate ``GetMates`` returned, by its
+        :func:`_mate_key`: every feature with that key is suppressed."""
+        return key in self._suppressed and key not in self._live
+
+
+def mate_suppression(doc):
+    """The :class:`MateSuppression` of ``doc`` in the configuration shown,
+    read once per document and configuration like :func:`mate_features`."""
+    return per_document(doc, "mate_suppression",
+                        lambda d: MateSuppression(mate_features(d)))
 
 
 def _entity_owner(me):
@@ -848,11 +928,13 @@ def read_dof_edges(doc, name_set, folder_name=None):
     folder_name = folder_name or DOF_FOLDER_NAME
     found = False
     edges = {}                                    # frozenset(edge) -> set(mate types)
+    suppression = mate_suppression(doc)
     for mf, stack in mate_folders(mate_features(doc)):
         if mf.type_name == "FtrFolder":
             if stack and stack[-1] == folder_name and mf.name == folder_name:
                 found = True
-        elif folder_name in stack:                # a mate inside the dof folder
+        elif folder_name in stack and not suppression.leaves_out(mf):
+            # a mate inside the dof folder
             e, mt = _mate_edge(mf, name_set)
             if e is not None:
                 edges.setdefault(e, set()).add(mt)
@@ -899,7 +981,8 @@ def _add_mate(rec, mname, geo, axis):
         rec["axis"] = axis
 
 
-def build_mate_graph(doc, comps, origin_out=None, unresolved_out=None):
+def build_mate_graph(doc, comps, origin_out=None, unresolved_out=None,
+                     suppressed_out=None):
     """Adjacency over top-level component names.
 
     Returns ``(adjacency, ground)`` where ``adjacency[frozenset({a,b})]`` is a
@@ -923,12 +1006,20 @@ def build_mate_graph(doc, comps, origin_out=None, unresolved_out=None):
     assembly's own planes; such a mate is returned by both components, a
     mate to the origin by its one component only.  A mate to a component
     not listed is in ``ground`` as before, but is no mate to the origin: it
-    is named in a warning, and its components are in ``unresolved_out``."""
+    is named in a warning, and its components are in ``unresolved_out``.
+
+    A mate suppressed in the configuration shown (:func:`mate_suppression`)
+    takes part in nothing: no edge, no ground, no origin.  How many were
+    left out is said once; ``suppressed_out``, a dict, receives
+    ``{component: number of its suppressed mates}``."""
     name_set = {c.name for c in comps}
     adjacency = {}
     ground = set()
     raw = list(safe_call(doc, "GetComponents", True) or [])
-    locks = _concentric_lock_rotations(doc)
+    suppression = mate_suppression(doc)
+    locks = _concentric_lock_rotations(doc, suppression)
+    suppressed = {}        # own_name -> number of its mates left out so
+    suppressed_keys = set()
     mate_count = {}        # own_name -> number of mates GetMates returned
     unresolved = {}        # own_name -> {entity refs that are not known comps}
     to_origin = []         # (key, component, type, geo, axis) candidates
@@ -969,7 +1060,6 @@ def build_mate_graph(doc, comps, origin_out=None, unresolved_out=None):
                     else:
                         tops.append("__ground__")
                         if rn:        # record what this entity resolved to
-                            unresolved.setdefault(own_name, set()).add(rn)
                             unknown.append(rn)
                     if mtype == CONCENTRIC and axis is None:
                         axis = _entity_axis_world(me)
@@ -985,6 +1075,12 @@ def build_mate_graph(doc, comps, origin_out=None, unresolved_out=None):
                 # its other component's GetMates reads it the same way
                 mkey = _mate_key(geo["owners"], geo["etypes"],
                                  geo["points"], geo["dirs"])
+                if suppression.leaves_out_key(mkey):
+                    suppressed[own_name] = suppressed.get(own_name, 0) + 1
+                    suppressed_keys.add(mkey)
+                    continue
+                if unknown:
+                    unresolved.setdefault(own_name, set()).update(unknown)
                 returned_by.setdefault(mkey, set()).add((index, own_name))
                 if mtype == CONCENTRIC:
                     locked = locks.get(mkey)
@@ -1036,11 +1132,18 @@ def build_mate_graph(doc, comps, origin_out=None, unresolved_out=None):
         if c.name in incident or c.name in ground:
             continue
         seen = mate_count.get(c.name, 0)
+        off = suppressed.get(c.name, 0)
         refs = sorted(unresolved.get(c.name, ()))[:4]
         print(f"      WARN: '{c.name}' has NO mate edge "
               f"({seen} mates from GetMates"
+              + (", all of them suppressed" if off and off == seen else
+                 f", {off} of them suppressed" if off else "")
               + (f"; entities resolved to {refs}" if refs else "")
               + ") -> attaches FIXED")
+    if suppressed_keys:
+        print(f"      {len(suppressed_keys)} suppressed mate(s) left out")
+    if suppressed_out is not None:
+        suppressed_out.update(suppressed)
     # decided once every component is read: a mate another component
     # returns as one between two components is that, even where one of its
     # entities resolved to the assembly or to a component it does not list
@@ -1054,6 +1157,7 @@ def build_mate_graph(doc, comps, origin_out=None, unresolved_out=None):
     # components return is between two of them, one this assembly does not
     # list (where both were listed, it is in ``pair_keys``)
     origin_keys = set()
+    untold = {}            # component -> {the others that return the mate}
     for mkey, name, _mname, _geo, _axis in to_origin:
         if mkey in pair_keys:
             continue
@@ -1061,13 +1165,31 @@ def build_mate_graph(doc, comps, origin_out=None, unresolved_out=None):
             origin_keys.add(mkey)
         else:
             others = {n or "?" for _i, n in returned_by[mkey]} - {name}
-            unknown_refs.setdefault(name, set()).update(others or {"?"})
+            untold.setdefault(name, set()).update(others or {name})
     for name in sorted(unknown_refs):
         refs = sorted(unknown_refs[name])[:4]
         print(f"      WARN: '{name}' has a mate to a component this "
               f"assembly does not list (entities resolved to {refs}): it "
               f"counts as mated to the assembly itself, as before, but "
               f"that mate is not read as one to the assembly's origin")
+    for name in sorted(untold):
+        refs = sorted(untold[name])[:4]
+        if all(r not in name_set and r not in (name, "?")
+               for r in untold[name]):
+            # every other component that returns it is one this level
+            # does not list: that is what was found
+            print(f"      WARN: '{name}' has a mate to a component this "
+                  f"assembly does not list ({refs} return it too): it "
+                  f"counts as mated to the assembly itself, as before, but "
+                  f"that mate is not read as one to the assembly's origin")
+        else:
+            print(f"      WARN: '{name}' has a mate whose other entities "
+                  f"SolidWorks names as the assembly's own, but more than "
+                  f"one component returns it (also {refs}): which component "
+                  f"owns its other side could not be told.  It counts as "
+                  f"mated to the assembly itself, as before, but is not "
+                  f"read as a mate to the assembly's origin")
+        unknown_refs.setdefault(name, set()).update(untold[name])
     if origin_out is not None:
         for mkey, name, mname, geo, axis in to_origin:
             if mkey in origin_keys:
@@ -1419,7 +1541,10 @@ def extract_limit_joints(doc, comps, origin_out=None, origin=None):
         (name, _mate_key(g["owners"], g["etypes"], g["points"], g["dirs"]))
         for name, rec in (origin or {}).items() for g in rec["mates"]}
     out, widths = [], []
+    suppression = mate_suppression(doc)
     for mf in mate_features(doc):
+        if suppression.leaves_out(mf):
+            continue
         try:
             spec = (_limit_joint_from_feature(mf, name_set)
                     or _hinge_joint_from_feature(mf, name_set))
@@ -1487,18 +1612,21 @@ def extract_graph(doc, robot_name, source_assembly, progress=None,
     if _DOF_ACTIVE:
         print(f"      DOF-folder mode ON (mate folder '{DOF_FOLDER_NAME}'): only "
               f"its mates become joints; everything else is welded fixed")
+    suppressed = {}
     adjacency, ground = build_mate_graph(doc, comps, origin_out,
-                                         unresolved_out)
+                                         unresolved_out, suppressed)
     mated = set()
     for key in adjacency:
         mated.update(key)
     for c in comps:
         if c.name not in mated and c.name not in ground:
+            fix = (f" ({suppressed[c.name]} of its mates are suppressed and "
+                   f"left out)" if suppressed.get(c.name) else
+                   " (check for lightweight mates)")
             note_mate_less(
                 [c.name], "the top-level assembly", "the base",
                 why=" unless it is a mirror/pattern copy of a mated part",
-                fix=" (check for suppressed/lightweight mates)",
-                subject=c.name)
+                fix=fix, subject=c.name)
     _warn_unsolved_mates(comps, adjacency)
     return comps, adjacency, ground
 

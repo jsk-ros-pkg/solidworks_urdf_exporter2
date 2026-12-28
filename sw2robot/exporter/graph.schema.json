@@ -820,6 +820,18 @@
       "additionalProperties": false,
       "description": "One entity of a mate, as SolidWorks holds it (:class:`MateRecord`).",
       "properties": {
+        "entity_type": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Entity Type"
+        },
         "errors": {
           "anyOf": [
             {
@@ -1010,6 +1022,18 @@
           ],
           "default": null,
           "title": "Can Be Flipped"
+        },
+        "component": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Component"
         },
         "definition": {
           "anyOf": [
