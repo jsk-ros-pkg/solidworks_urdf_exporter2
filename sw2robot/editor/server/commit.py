@@ -886,19 +886,60 @@ def want_ports(item, check, reason=None):
     return Want(item, owns, check, reason)
 
 
+def limb_sources(r, ref):
+    """The links of robot ``r`` the ``mirror_limbs:`` entry whose ``root``
+    is ``ref`` copies (the sources of its generated links), as
+    :func:`limb_copies` reads the limb."""
+    src = r.link_of(ref)
+    if src is None:
+        return set()
+    limb = r.below(src)
+    return {s for s in r.mirror_of.values() if ("link", s) in limb}
+
+
+def limb_notes(specs, before, after):
+    """One line per ``mirror_limbs:`` entry of ``specs``
+    (:func:`~.package._read_mirror_limbs` of before) whose copy, after an edit,
+    copies fewer or other links than before (:func:`limb_sources`): the
+    limb and the links it no longer copies.  Only a link that is in the
+    robot both before and after counts: one the edit renamed is still
+    copied, and one it took out of the robot is what it was asked to do.
+
+    The build writes a rigid body's parts as fixed children of its root
+    link, so an edit elsewhere (a joint made fixed, a re-root) can leave a
+    limb a single part without a word in what it exports;
+    :func:`_edit_built` says it in the answer of every edit it keeps."""
+    out = []
+    for spec in specs:
+        ref = spec["root"]
+        was, now = limb_sources(before, ref), limb_sources(after, ref)
+        lost = sorted(s for s in was - now if s in after.links)
+        gained = sorted(s for s in now - was if s in before.links)
+        if not lost and not gained:
+            continue
+        name = before.link_of(ref) or ref
+        what = []
+        if lost:
+            what.append(f"no longer copies {', '.join(lost)}")
+        if gained:
+            what.append(f"now also copies {', '.join(gained)}")
+        out.append(f"mirror_limbs '{name}': after this edit the mirrored "
+                   f"limb {' and '.join(what)} (the limb is what hangs "
+                   f"below its link in the tree; naming the moving link of "
+                   f"the limb copies all of it)")
+    return out
+
+
 def limb_copies(r, ref):
     """What the ``mirror_limbs:`` entry whose ``root`` is ``ref`` generates
     in robot ``r``: each generated link with everything the build hangs
     below it (its ports and frames), and the joints, as :class:`Robot`
     keys.  The one answer to "what belongs to this limb's copy", read by
     :func:`want_mirror` and by :func:`~.mirror.limb_copy_settings`."""
-    src = r.link_of(ref)
-    if src is None:
-        return set()
-    limb = r.below(src)
+    sources = limb_sources(r, ref)
     out = set()
     for c, s in r.mirror_of.items():
-        if ("link", s) in limb:
+        if s in sources:
             out |= r.below(c)
             if c in r.by_child:
                 out.add(("joint", r.by_child[c].get("name")))
@@ -1314,6 +1355,7 @@ class EditResult:
         self.reasons = dict(reasons or {})
         self.error, self.robot = error, robot
         self.followed = Followed()
+        self.notes = []
 
     def reply(self):
         """The fields the page reads of a batch: ``applied``, ``missed`` and
@@ -1403,6 +1445,8 @@ def edit_package(pkg_dir, yml, new_text, label, urdf_rel=None, *, kind,
 def _edit_built(pkg_dir, yml, old_text, new_text, label, urdf_rel, kind,
                 wants, build):
     """:func:`edit_package` of an edit the editor rebuilds."""
+    from .package import _read_mirror_limbs
+
     may = EDIT_KINDS[kind]
     comparable = bool(urdf_rel)
     if urdf_rel and new_text != old_text \
@@ -1419,6 +1463,9 @@ def _edit_built(pkg_dir, yml, old_text, new_text, label, urdf_rel, kind,
     before = Robot.served(pkg_dir, urdf_rel) \
         if comparable else Robot(None)
     before.text = old_text
+    # the entries of before, read while joints.yaml on disk is still its
+    limbs = _read_mirror_limbs(pkg_dir, urdf_rel) \
+        if comparable and kind != "mirror" else []
     h = _hist(pkg_dir)
     history = {"undo": list(h["undo"]), "redo": list(h["redo"])}
     saved = new_text != old_text
@@ -1460,6 +1507,8 @@ def _edit_built(pkg_dir, yml, old_text, new_text, label, urdf_rel, kind,
         _restore_yaml(pkg_dir, yml, old_text, history, build)
         raise EditRefused(why, [], applied + missed,
                           {**reasons, **dict.fromkeys(applied, why)})
+    # an edit of the limb itself changes it on purpose: no limbs read
+    result.notes = limb_notes(limbs, before, after)
     return result
 
 

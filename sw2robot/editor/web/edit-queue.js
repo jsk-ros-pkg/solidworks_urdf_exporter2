@@ -44,6 +44,9 @@ async function post(url, body) {
     e.answer = r;          // what the server said about the refusal
     throw e;
   }
+  // what a kept edit changed besides what it asked (server: edit_front._run
+  // adds `notes` to the answer of every edit), as warnings
+  for (const m of r.notes ?? []) { log(t('edit.note', { m }), 'wrn'); }
   return r;
 }
 

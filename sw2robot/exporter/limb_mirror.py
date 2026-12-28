@@ -814,6 +814,8 @@ def mirror_limbs(model, specs, meshes_dir=None, link_overrides=None,
 
         links = [ln for ln in subtree_links(model.joints, limb_root)
                  if ln in anchors]
+        # before the copy's joints join model.joints
+        alone = _part_alone(model.joints, limb_root, links)
         if attach_to in links:
             # it would hang off a link inside its own copy -- a cycle, or a
             # parent that does not exist until the copy is made
@@ -962,12 +964,27 @@ def mirror_limbs(model, specs, meshes_dir=None, link_overrides=None,
 
         reports.append({"root": limb_root, "plane": plane, "links": len(links),
                         "mass": added_mass,
+                        "part_alone": alone,
                         "names": [names[ln] for ln in links],
                         "attach_to": attach_to,
                         "shared": _sharing_to_report(
                             model.joints, _in_frame(anchors, frame),
                             limb_root, plane, attach_to)})
     return reports
+
+
+def _part_alone(joints, limb_root, links):
+    """Whether the limb from ``limb_root`` is that one part although its
+    rigid body has more: the root hangs on a fixed joint, has nothing below
+    it, and the body's other parts are fixed children of the same link (a
+    rigid body writes its parts as fixed children of its root link)."""
+    if len(links) != 1:
+        return False
+    up = next((j for j in joints if j.child == limb_root), None)
+    if up is None or up.jtype != "fixed":
+        return False
+    return any(j.parent == up.parent and j.child != limb_root
+               and j.jtype == "fixed" for j in joints)
 
 
 def print_limb_report(reports):
@@ -988,6 +1005,11 @@ def print_limb_report(reports):
         print(f"      mirror_limbs: generated {r['links']} link(s) from "
               f"'{r['root']}' through the {r['plane']} plane "
               f"(+{r['mass']:.3f} kg): {', '.join(r['names'])}")
+        if r.get("part_alone"):
+            print(f"        mirror_limbs '{r['root']}': the limb is this "
+                  f"part alone -- it is a fixed part of a rigid body whose "
+                  f"other parts hang beside it, not below it; naming the "
+                  f"moving link of the limb copies all of it")
         sh = r.get("shared")
         if sh:
             report.note(
