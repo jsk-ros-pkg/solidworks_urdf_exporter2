@@ -503,8 +503,16 @@ def _lock_mate_less_children(comps, adjacency, ground):
             continue
         member = min(island, key=lambda m: (not by_name[m].sub_anchor,
                                             m.count("/"), m))
+        # what the CAD left unsaid is kept on the lock, so the build can
+        # say it once the tree is built (mateless.report_unstated_riders)
+        # and a force_fixed: row can name the part it rides
+        # (assemble.apply_force_fixed)
         adjacency[frozenset((anchor, member))] = {
             "types": ["LOCK"], "axis": None, "mate_less_lock": True,
+            "mate_less_island": tuple(sorted(island)),
+            "mate_less_of": prefix,
+            "mate_less_others": tuple(a for a in anchor_of[prefix]
+                                      if a != anchor and a not in island),
             _SYNTHETIC_LOCK: True,
             "mates": [{"type": "LOCK", "etypes": [], "points": [],
                        "dirs": [], "radii": [], "owners": []}]}

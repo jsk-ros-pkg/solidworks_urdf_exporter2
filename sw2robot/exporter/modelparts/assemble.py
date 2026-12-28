@@ -63,6 +63,7 @@ from .expand import (
 from .hardware import is_fastener_part, keep_actuated_joints, review_joint_drives
 from .limits import _attach_limit_joints, _limit_spec, attach_base_held_limits
 from .loops import resolve_mimic_masters, split_loop_joints
+from .mateless import report_unstated_riders
 from .records import (
     SW2URDF_BASE_TIE_TOLERANCE,
     Port,
@@ -904,11 +905,33 @@ def apply_config_reference_axes(comps, adjacency, graph, config, sw2cfg):
             (config or {}).get("axis_joints"))
 
 
+def _move_mate_less_lock(adjacency, pair):
+    """Put a mate-less island on the part a `force_fixed:` pair names.
+
+    ``expand._lock_mate_less_children`` locks an island of parts with no
+    mate to a part of its choosing; a pair joining a part of that island
+    with a part outside it says what the CAD did not, and takes the lock's
+    place.  Changes ``adjacency`` in place; nothing when no such lock is
+    found.
+    """
+    for key, rec in adjacency.items():
+        island = rec.get("mate_less_island") if rec.get(
+            "mate_less_lock") else None
+        if island and len([n for n in pair if n in island]) == 1:
+            del adjacency[key]
+            rec = {k: v for k, v in rec.items()
+                   if k not in ("mate_less_of", "mate_less_others")}
+            adjacency[pair] = rec
+            return
+
+
 def apply_force_fixed(comps, adjacency, config, cad_names):
     """Weld the `force_fixed:` pairs, so the auto tree is rebuilt around them.
 
     Editing a type in the joints list keeps the old tree shape; this
-    re-routes.  Marks the ``adjacency`` records in place; a pair that names
+    re-routes.  A pair joining a part with no mate in an expanded
+    sub-assembly to another part puts it on that part
+    (:func:`_move_mate_less_lock`).  Marks the ``adjacency`` records in place; a pair that names
     an excluded part or an expanded sub-assembly is skipped with a line.
 
     Raises
@@ -933,6 +956,8 @@ def apply_force_fixed(comps, adjacency, config, cad_names):
         key = frozenset((a, b)) if a and b else None
         gone = [str(end) for end, got in zip(pair, (a, b))
                 if got is None and names_cad_part(end, cad_names)]
+        if key is not None and key not in adjacency:
+            _move_mate_less_lock(adjacency, key)
         if key in adjacency:
             adjacency[key]["force_fixed"] = True
             print(f"      force_fixed: {pair[0]} -- {pair[1]}")
@@ -1562,6 +1587,7 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
                                         config, sw2, sw2_bound, ports,
                                         deferred_ports)
     review_drives(joints, comps, adjacency, config, sw2cfg, closures_out)
+    report_unstated_riders(comps, adjacency, joints)
     print(f"      joint types: {_joint_type_summary(joints)}")
     clear_movable_mass_only(comps, joints, base)
     _frame_bodiless(comps, joints)
