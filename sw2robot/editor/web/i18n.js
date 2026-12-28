@@ -436,6 +436,9 @@ ${a.n} 個のリンク: 名前をクリックで全選択、矢印で折りた�
     'mass.thValue': { en: 'material / mass', ja: '材質 / 質量' },
     'mass.thInertial': { en: 'measured', ja: '実測値' },
     'mass.inertialEdit': { en: 'edit', ja: '編集' },
+    'mass.inertialFromSource': {
+      en: a => `The measured values of ${a.src} hold here, reflected (shown greyed). An entry of this link's own replaces them.`,
+      ja: a => `${a.src} の実測値が反転されて適用されています（灰色表示）。このリンク自身の入力があればそちらが優先されます。` },
     'mass.inertialSet': { en: 'set', ja: '設定済' },
     'mass.inertialTitle': {
       en: 'Measured mass (kg), centre of mass (m) and inertia about the centre of mass (kg·m², URDF sign convention), '

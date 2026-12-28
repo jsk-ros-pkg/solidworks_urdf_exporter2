@@ -8,6 +8,8 @@ SETTINGS: a new per-link ``/api/set_*`` route without an entry here fails
 ``test_every_link_setting_route_has_a_case``.
 """
 import inspect
+import json
+from pathlib import Path
 
 import pytest
 
@@ -96,10 +98,65 @@ def test_a_row_that_does_not_hold_is_not_shown_as_a_setting(server):  # noqa: F8
     _post(base, "/api/set_masses", {"link": "right_arm_1", "mass": 0.5})
     _post(base, "/api/set_link_inertial",
           {"link": "right_arm_1", "inertial": {"mass": 0.7}})
-    # `inertial:` wins over `masses:` on the source, and neither reaches
-    # the copy: the copy's settings are the CAD's
+    # `inertial:` wins over `masses:` on the source; only what holds there,
+    # the `inertial:` entry, reaches the copy (a mass, which the mirror
+    # leaves as it is)
     src = _row(base, "right_arm_1")
     assert src["mass"] == 0.5                  # the row is still there
     assert set(src["settings"]) == {"inertial"}
     assert src["settings"]["inertial"]["from"] == "own"
-    assert _row(base, "left_arm_1")["settings"] == {}
+    assert _row(base, "left_arm_1")["settings"] == {
+        "inertial": {"value": {"mass": 0.7}, "from": "source"}}
+
+
+def test_a_copy_shows_the_source_inertial_as_the_urdf_holds_it(server):  # noqa: F811
+    # the source's `inertial:` entry reaches the copy reflected; the page
+    # shows it from the source, with the values the built URDF carries
+    base, _pkg = server
+    entry = {"mass": 0.7, "com": [0.01, 0.02, 0.03], "ixx": 3e-4,
+             "ixy": 1e-5, "ixz": -2e-5, "iyy": 4e-4, "iyz": 3e-5,
+             "izz": 5e-4}
+    code, r = _post(base, "/api/set_link_inertial",
+                    {"link": "right_arm_1", "inertial": entry})
+    assert code == 200, r
+    code, r = _post(base, "/api/set_mirror_limb",
+                    {"link": "right_arm_0", "on": True, "plane": "xz",
+                     "rename_from": "right", "rename_to": "left"})
+    assert code == 200, r
+    copy = _row(base, "left_arm_1")
+    shown = copy["settings"]["inertial"]
+    assert shown["from"] == "source"
+    assert copy["inertial"] is None            # no entry of its own
+    built = copy["urdf_inertial"]
+    assert shown["value"]["com"] == pytest.approx(built["com"])
+    assert built["com"] == pytest.approx([0.01, -0.02, 0.03])
+    for k in ("ixx", "ixy", "ixz", "iyy", "iyz", "izz"):
+        assert shown["value"][k] == pytest.approx(built[k]), k
+    assert (built["ixy"], built["iyz"]) == pytest.approx((-1e-5, -3e-5))
+    assert shown["value"]["mass"] == pytest.approx(copy["current_mass"])
+
+
+def test_a_package_of_an_older_build_shows_its_mirrored_copy(server):  # noqa: F811
+    # a links.json written before the reflection was recorded: the copy's
+    # row is still shown, with the source's entry reflected
+    base, pkg = server
+    entry = {"mass": 0.7, "com": [0.01, 0.02, 0.03]}
+    for route, body in (
+            ("/api/set_link_inertial",
+             {"link": "right_arm_1", "inertial": entry}),
+            ("/api/set_mirror_limb",
+             {"link": "right_arm_0", "on": True, "plane": "xz",
+              "rename_from": "right", "rename_to": "left"})):
+        code, r = _post(base, route, body)
+        assert code == 200, r
+    written = next((Path(str(pkg)) / "urdf").glob("*.links.json"))
+    table = json.loads(written.read_text(encoding="utf-8"))
+    links = table["links"].values()
+    assert all(("mirror_signs" in e) == bool(e["mirrored_from"])
+               for e in links)
+    signs = [e.pop("mirror_signs") for e in links if e["mirrored_from"]]
+    assert signs and all(s == [1, -1, 1] for s in signs)
+    written.write_text(json.dumps(table), encoding="utf-8", newline="\n")
+    assert _row(base, "left_arm_1")["settings"]["inertial"] == {
+        "value": {"mass": 0.7, "com": pytest.approx([0.01, -0.02, 0.03])},
+        "from": "source"}

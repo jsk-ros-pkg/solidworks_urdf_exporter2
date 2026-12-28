@@ -37,23 +37,27 @@ def test_every_per_link_section_has_an_entry():
 
 @pytest.mark.parametrize("section", sorted(ls.FROM_SOURCE))
 def test_source_own_and_both(section):
-    src = {section: {"arm": "S"}}
+    # a row in the link's own frame (a mass only) the mirror leaves as it is
+    S = {"mass": 0.5} if section in ls.REFLECTED else "S"
+    src = {section: {"arm": S}}
     own = {section: {"mirrored_arm": "C"}}
-    both = {section: {"arm": "S", "mirrored_arm": "C"}}
+    both = {section: {"arm": S, "mirrored_arm": "C"}}
     get = ls.effective_link_settings
-    want_src = ("S", ls.SOURCE) if ls.FROM_SOURCE[section] else None
-    assert get(src, "mirrored_arm", "arm").get(section) == want_src
-    assert get(own, "mirrored_arm", "arm")[section] == ("C", ls.OWN)
-    assert get(both, "mirrored_arm", "arm")[section] == ("C", ls.OWN)
+    xz = (1, -1, 1)
+    want_src = (S, ls.SOURCE) if ls.FROM_SOURCE[section] else None
+    assert get(src, "mirrored_arm", "arm", (), xz).get(section) == want_src
+    assert get(own, "mirrored_arm", "arm", (), xz)[section] == ("C", ls.OWN)
+    assert get(both, "mirrored_arm", "arm", (), xz)[section] == ("C", ls.OWN)
     # a link that is no copy takes its own row only
-    assert get(src, "arm")[section] == ("S", ls.OWN)
+    assert get(src, "arm")[section] == (S, ls.OWN)
     assert section not in get(src, "plate")
 
 
 @pytest.mark.parametrize("a,b", list(itertools.permutations(ls.MASS_GROUP, 2)))
 def test_a_copy_row_of_the_mass_group_keeps_the_source_row_off(a, b):
     rows = {a: {"arm": "S"}, b: {"mirrored_arm": "C"}}
-    got = ls.effective_link_settings(rows, "mirrored_arm", "arm")
+    got = ls.effective_link_settings(rows, "mirrored_arm", "arm", (),
+                                     (1, -1, 1))
     assert got == {b: ("C", ls.OWN)}
     assert ls.origin(got, a) == ls.CAD
 

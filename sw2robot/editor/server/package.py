@@ -494,6 +494,18 @@ def _link_table(pkg_dir, urdf_rel):
     return package_table(pkg_dir, served_urdf_path(pkg_dir, urdf_rel)) or {}
 
 
+def _link_mirror_signs(pkg_dir, urdf_rel):
+    """``{URDF link name: per-axis signs}`` of the links ``mirror_limbs:``
+    generated, as the build recorded them in the served URDF's table
+    (:func:`_link_table`): the reflection of the source's link frame into
+    the copy's, which a source's ``inertial:`` entry reaches the copy by
+    (:func:`~sw2robot.exporter.link_settings.effective_link_settings`)."""
+    return {name: tuple(entry["mirror_signs"])
+            for name, entry in (_link_table(pkg_dir, urdf_rel).get("links")
+                                or {}).items()
+            if entry.get("mirror_signs")}
+
+
 def _link_nodes(pkg_dir, urdf_rel, graph):
     """``{URDF link name: (key, instance nodes)}`` of the served URDF's
     links, as its table (:func:`_link_table`) says; the nodes are the CAD

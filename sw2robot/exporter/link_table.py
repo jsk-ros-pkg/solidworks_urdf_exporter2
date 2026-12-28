@@ -20,6 +20,10 @@ The table (a dict, stored as JSON)::
                                                     # whole
                                 "renamed": bool,    # name != key
                                 "mirrored_from": str or None,
+                                "mirror_signs": [3 ints],
+                                    # only of a mirrored link: the
+                                    # reflection of the source's link frame
+                                    # into the copy's
                                 "addin": bool}},    # named by an SW2URDF
                                                     # add-in configuration
      "joints": {URDF joint name: {"child": child link key,
@@ -68,9 +72,9 @@ placeholders as plain numbers, which read back as ``"config"`` too.
 
 A table whose ``"urdf"`` is not the digest of the URDF beside it (the URDF
 was written again without it, or put back from elsewhere), that cannot be
-read, or that has no ``"frames"`` or no joint ``"range"`` (an older
-build's), is not trusted: :func:`package_table` rebuilds it as for a package
-without one.
+read, or that has no ``"frames"``, no joint ``"range"`` or a mirrored link
+without its ``"mirror_signs"`` (an older build's), is not trusted:
+:func:`package_table` rebuilds it as for a package without one.
 """
 import contextlib
 import hashlib
@@ -128,6 +132,8 @@ def link_table(model, urdf_text):
             "renamed": name != c.link_name,
             "mirrored_from": getattr(c, "mirrored_from", None),
             "addin": bool(getattr(c, "component_key", None))})
+        if getattr(c, "mirror_signs", None):
+            entry["mirror_signs"] = list(c.mirror_signs)
         entry["components"].append(str(c.name))
     by_key = {e["key"]: e for e in links.values()}
     for c in model.components:
@@ -379,9 +385,11 @@ def _written_table(urdf_path):
     except (OSError, ValueError):
         return None
     if not isinstance(table, dict) or table.get("urdf") != urdf_digest(
-            urdf_text) or "frames" not in table or not _has_ranges(table):
+            urdf_text) or "frames" not in table or not _has_ranges(
+            table) or not _has_mirror_signs(table):
         # not this URDF's, or written by a build that did not record its
-        # frame links or its joints' range origins yet
+        # frame links, its joints' range origins or its mirrored links'
+        # reflections yet
         return None
     return table
 
@@ -392,6 +400,16 @@ def _has_ranges(table):
     joints = table.get("joints")
     return isinstance(joints, dict) and all(
         isinstance(j, dict) and "range" in j for j in joints.values())
+
+
+def _has_mirror_signs(table):
+    """Every mirrored link of ``table`` records its ``"mirror_signs"`` (an
+    older build's table does not)."""
+    links = table.get("links")
+    return isinstance(links, dict) and all(
+        isinstance(e, dict) and (not e.get("mirrored_from")
+                                 or e.get("mirror_signs"))
+        for e in links.values())
 
 
 def package_table(pkg_dir, urdf_path, yml_path=None):

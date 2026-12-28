@@ -1097,8 +1097,14 @@ inertial:
   unchanged in the URDF. The ROS packages keep the centre of mass at the same
   physical point, also where they move a fixed link's frame. The editor's
   make-root re-expresses a stored centre of mass and inertia in the new link
-  frame, as it does ports and sensors. A mirrored link takes only an entry
-  that names it.
+  frame, as it does ports and sensors.
+- A link made by `mirror_limbs:` takes the entry of its source, reflected
+  through its plane like the rest of the copy: the same mass, the centre of
+  mass mirrored and the products of inertia that cross the plane with their
+  sign changed. As with `masses:` and `densities:`, a `masses:`,
+  `densities:` or `inertial:` entry that names the copy wins, and then no
+  weight entry of the source reaches it; an entry naming the copy is in the
+  copy's frame and comes out unchanged.
 - The products of inertia use URDF's sign convention: `ixy` is the tensor's
   off-diagonal entry, `-∫xy dm`.
 - An omitted field keeps the value the build computes without the entry.

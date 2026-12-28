@@ -16,8 +16,11 @@ The rule, for a link that is a copy:
   the group, no row of the source's in that group reaches the copy.
   ``mass_only:`` is no member: it says whether the geometry is drawn, not
   what the link weighs, so it and the weight reach the copy separately;
-* without a row on the copy, the source's row applies (reflected by the
-  copy itself where it has a direction), as :data:`FROM_SOURCE` says.
+* without a row on the copy, the source's row applies, as
+  :data:`FROM_SOURCE` says.  A row written in the source's link frame
+  (:data:`REFLECTED`: ``inertial:``) reaches the copy reflected into the
+  copy's frame (:func:`~.limb_mirror.reflect_inertial_entry`), here, so
+  every reader gets the value the build writes.
 
 What reaches a copy from its source is what HOLDS on the source, not
 each of the source's rows by itself.  Within one link, copy or not, the
@@ -56,16 +59,16 @@ CAD = "cad"
 MASS_GROUP = (sectioncfg.MASSES, sectioncfg.DENSITIES, sectioncfg.INERTIAL)
 
 #: every per-link section and whether a source's row reaches its copy
-#: when the copy has no row of its own (in its group).  ``inertial:`` is
-#: written in its own link's frame, and the build has never carried it
-#: over; ``colors:``, ``materials:`` and ``collision:`` are resolved by
+#: when the copy has no row of its own (in its group).  ``inertial:``
+#: reaches it reflected (:data:`REFLECTED`); ``colors:``, ``materials:``
+#: and ``collision:`` are resolved by
 #: the link they name (a copy's CAD appearance and collision are its
 #: source's, reflected).  A new per-link section needs an entry here
 #: (``tests/test_link_settings.py`` fails without one).
 FROM_SOURCE = {
     sectioncfg.MASSES: True,
     sectioncfg.DENSITIES: True,
-    sectioncfg.INERTIAL: False,
+    sectioncfg.INERTIAL: True,
     sectioncfg.MASS_ONLY: True,
     sectioncfg.FRAME_ONLY: True,
     "colors": False,
@@ -76,6 +79,10 @@ FROM_SOURCE = {
     "link_names": False,
     "mass_reviewed": False,
 }
+
+#: the sections written in their link's own frame: a source's row reaches
+#: its copy reflected through the copy's plane
+REFLECTED = (sectioncfg.INERTIAL,)
 
 #: the group of each section: a section of no group is a group of itself
 GROUP_OF = {s: (MASS_GROUP if s in MASS_GROUP else (s,)) for s in FROM_SOURCE}
@@ -149,7 +156,21 @@ def _rows_of(rows, key):
             if key in (rows.get(s) or {})}
 
 
-def _resolve(rows, key, source, moving):
+def _from_source(section, value, source, signs):
+    """``value`` of the source's row of ``section`` as it holds on a copy
+    reflected through ``signs``."""
+    if section not in REFLECTED:
+        return value
+    if signs is None:
+        raise ValueError(
+            f"the {section}: entry of '{source}' reaches its mirrored copy "
+            f"reflected, and the copy's mirror plane is not known")
+    from .limb_mirror import reflect_inertial_entry
+    from .mass_model import parse_inertial_entry
+    return reflect_inertial_entry(parse_inertial_entry(source, value), signs)
+
+
+def _resolve(rows, key, source, moving, signs=None):
     """``({section: (value, origin)}, {section: why})``: the settings that
     hold for ``key`` and the rows naming ``key`` that do not."""
     own = _rows_of(rows, key)
@@ -164,7 +185,8 @@ def _resolve(rows, key, source, moving):
             continue
         if any(s in own for s in GROUP_OF[section]):
             continue           # the copy set this property its own way
-        merged[section] = (value, SOURCE)
+        merged[section] = (_from_source(section, value, source, signs),
+                           SOURCE)
     # the order within a link holds on the copy too; its own mass_only is
     # not checked against its joint (see the module docstring)
     held, lost = _hold({s: v for s, (v, _o) in merged.items()}, False)
@@ -172,7 +194,7 @@ def _resolve(rows, key, source, moving):
             {s: why for s, why in lost.items() if merged[s][1] == OWN})
 
 
-def effective_link_settings(rows, key, source=None, moving=()):
+def effective_link_settings(rows, key, source=None, moving=(), signs=None):
     """The settings that hold for link ``key`` and where each came from.
 
     Parameters
@@ -188,19 +210,26 @@ def effective_link_settings(rows, key, source=None, moving=()):
     moving : collection of str
         The links a ``mass_only:`` row does not hold on
         (:func:`moving_links`); empty while the tree is not known.
+    signs : sequence of 3 ints or None
+        The per-axis reflection of the copy's link frame
+        (``Component.mirror_signs``); needed when a :data:`REFLECTED` row
+        of the source reaches the copy.
 
     Returns
     -------
     dict
         ``{section: (value, origin)}`` for each section that holds for the
-        link, ``origin`` :data:`OWN` or :data:`SOURCE`; a section that is
+        link, ``origin`` :data:`OWN` or :data:`SOURCE`; a :data:`REFLECTED`
+        value from the source is reflected into the copy's frame (an
+        ``inertial:`` entry checked and reflected field by field).
+        A section that is
         absent holds what the CAD gives (:data:`CAD`).  A row another
         setting wins over is not in it (:func:`ignored_link_rows`).
     """
-    return _resolve(rows, key, source, moving)[0]
+    return _resolve(rows, key, source, moving, signs)[0]
 
 
-def ignored_link_rows(rows, key, source=None, moving=()):
+def ignored_link_rows(rows, key, source=None, moving=(), signs=None):
     """The rows naming link ``key`` that do not hold, and why.
 
     Parameters are those of :func:`effective_link_settings`.
@@ -212,7 +241,7 @@ def ignored_link_rows(rows, key, source=None, moving=()):
         :data:`MOVES` (a ``mass_only:`` row on a link that is no fixed
         child).
     """
-    return _resolve(rows, key, source, moving)[1]
+    return _resolve(rows, key, source, moving, signs)[1]
 
 
 def origin(settings, section):
