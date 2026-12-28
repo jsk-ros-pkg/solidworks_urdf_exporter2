@@ -50,6 +50,7 @@ from .joint_edits import (
     type_reply,
 )
 from .joint_rows import (
+    SourceValueKept,
     _flip_in_package_yaml,
     _joint_type_refusal,
     _repoint_mimic_masters,
@@ -316,10 +317,14 @@ def _set_physics(ctx, body):
     # joint (matched by child).  Applied = in the rebuilt URDF.  Only the
     # fields sent are written: the row keeps the others itself.
     live = ctx.live
-    written, no_row, unsaved = _save_rows(
-        ctx, decide_physics(body.get("physics") or [], _served(ctx)),
-        lambda doc, row, d: _set_joint_physics_yaml(
-            doc, row, d.values["sent"], live), "physics")
+    try:
+        written, no_row, unsaved = _save_rows(
+            ctx, decide_physics(body.get("physics") or [], _served(ctx)),
+            lambda doc, row, d: _set_joint_physics_yaml(
+                doc, row, d.values["sent"], live), "physics")
+    except SourceValueKept as e:
+        # nothing of this request is saved
+        raise refuse(str(e), 409) from e
     return Save(
         _rows_label("physics", len(written)), "joint", [
             want_joint(d.key, d.key,

@@ -975,7 +975,11 @@ pkg_dir = g.write("output")      # then sw2robot-check / build as usual
 names have; `mimic.joint` is another declared joint's `name`. For a
 prismatic joint, `velocity` and a mimic's `offset` are in `unit` and are
 converted to metres. A joint config row that sets any of them wins over the
-declared value, as its `lower`/`upper` do. The joints.yaml the build writes
+declared value, as its `lower`/`upper` do; a row without the key (or with
+`null`) takes the declared value. `mimic: false` in a row says the joint
+follows nothing although a mimic is declared (or the SW2URDF add-in's
+configuration states one); the editor's "✕ unlink mimic" writes it for such a
+joint, and a declared `effort`/`velocity` stays when its field is emptied. The joints.yaml the build writes
 carries each declared joint's `name:`, so a `mimic:` added to it by hand can
 name the joint.
 

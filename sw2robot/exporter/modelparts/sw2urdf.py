@@ -11,6 +11,7 @@ from ..joint_types import (
     RANGE_SW2URDF,
     range_end,
 )
+from ..jointcfg import SOURCE_VALUES
 from ..mate_relation import mate_relation
 from ..name_index import below, within
 from ..rigid_groups import SW2URDF as SW2URDF_GROUP
@@ -275,9 +276,9 @@ def _sw2urdf_directed_joints(swcfg):
                               "origin": range_end(RANGE_SW2URDF)}],
             "axis_point": [float(x) for x in child_origin],
             "axis_dir": axis_dir,
-            "mimic": j.get("mimic"),
-            "effort": j.get("effort"),
-            "velocity": j.get("velocity"),
+            # what the add-in states; a joints.yaml row over it decides
+            # (jointcfg.over_source)
+            "source": {k: j.get(k) for k in SOURCE_VALUES},
             "dynamics": j.get("dynamics"),
             "safety": j.get("safety"),
             "calibration": j.get("calibration"),

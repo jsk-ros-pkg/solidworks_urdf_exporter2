@@ -1751,9 +1751,29 @@ class JointsDoc:
                               p, ("type", "lower", "upper")) or "child")
 
     @_atomic
-    def clear_mimic(self, row):
-        """Remove a row's ``mimic:``; returns whether it had one."""
-        return self.remove_row_key(row, "mimic")
+    def clear_mimic(self, row, stated=False):
+        """Make a row follow nothing; returns whether it had a ``mimic:``.
+
+        Parameters
+        ----------
+        row : Row or int
+            The row.
+        stated : bool
+            The joint's source states a mimic (``Joint.source_stated``):
+            a row without the key takes it (jointcfg.over_source), so
+            ``mimic: false`` is written instead of removing the key.
+        """
+        if not stated:
+            return self.remove_row_key(row, "mimic")
+        p = self._ri(row)
+        had = self.has((*p, "mimic"))
+        if had:
+            self.replace_value((*p, "mimic"), False)
+        else:
+            self.insert_entry(p, "mimic", False,
+                              after=self._last_present(
+                                  p, ("type", "lower", "upper")) or "child")
+        return had
 
     @_atomic
     def set_physics(self, row, **keys):

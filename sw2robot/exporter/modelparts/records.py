@@ -385,6 +385,10 @@ class Joint:
     mate_types: list = field(default_factory=list)
     # mimic coupling (closed-loop / geared): {joint, multiplier, offset}
     mimic: dict | None = None
+    # which of effort / velocity / mimic a source besides joints.yaml (a
+    # declared joint, the SW2URDF add-in) states for this joint
+    # (jointcfg.over_source); a row says ``mimic: false`` to drop its mimic
+    source_stated: tuple = ()
     # debug: the SolidWorks concentric-axis line in WORLD coords (revolute only)
     sw_axis_point: list | None = None
     sw_axis_dir: list | None = None

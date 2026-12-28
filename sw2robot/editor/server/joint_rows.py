@@ -162,14 +162,28 @@ class _LiveRows(set):
     built from, a mirrored limb's joints left out (they have no row of
     their own to keep an edit in), and ``reversed_rows``: the positions of
     the rows the build read the other way round, ``reversed_joints`` the
-    names of the joints built from them."""
+    names of the joints built from them; ``source_rows``: ``{position:
+    keys}`` of the joint values (effort, velocity, mimic) a source besides
+    joints.yaml states for the joint each row made, as the build decided
+    them (``Joint.source_stated``)."""
 
     def __init__(self, rows, child_rows, reversed_rows=(),
-                 reversed_joints=()):
+                 reversed_joints=(), source_rows=None):
         super().__init__(rows)
         self.child_rows = child_rows
         self.reversed_rows = set(reversed_rows)
         self.reversed_joints = set(reversed_joints)
+        self.source_rows = dict(source_rows or {})
+
+
+def _source_stated(row, live):
+    """The keys of :data:`~sw2robot.exporter.jointcfg.SOURCE_VALUES` the
+    source of the joint ``row`` made states (the build's
+    ``Joint.source_stated``, read from its link table); empty without a
+    build to ask."""
+    if row is None or live is None:
+        return frozenset()
+    return frozenset(getattr(live, "source_rows", {}).get(row.index, ()))
 
 
 def _live_rows(pkg_dir, yml_txt):
@@ -206,7 +220,9 @@ def _live_rows(pkg_dir, yml_txt):
         {j["child"]: j["row"] for j in joints
          if j.get("row") is not None and j["child"] not in mirrored},
         {j["row"] for j in joints
-         if j.get("row") is not None and j.get("reversed")}, turned)
+         if j.get("row") is not None and j.get("reversed")}, turned,
+        {j["row"]: frozenset(j.get("source") or ()) for j in joints
+         if j.get("row") is not None})
 
 
 def _flip_joint_in_yaml(doc, child, joint_names, live=None):
@@ -244,6 +260,20 @@ def _flip_joint_in_yaml(doc, child, joint_names, live=None):
     doc.reverse_sense(row, set(joint_names) | doc.followers(row))
     doc.toggle_flip_axis(row)
     return True
+
+
+class SourceValueKept(ValueError):
+    """An edit empties an effort / velocity the joint's source states: a
+    row without it takes the source's (jointcfg.over_source), so the value
+    stays; the editor refuses the edit with HTTP 409 and says so."""
+
+    def __init__(self, child, keys):
+        self.child, self.keys = child, tuple(keys)
+        super().__init__(
+            f"'{child}': {' and '.join(self.keys)} "
+            f"{'comes' if len(self.keys) == 1 else 'come'} from the "
+            "source (a declared joint or the SW2URDF configuration) and "
+            "stays when emptied; enter a value to override it")
 
 
 class _UnsavedJointEdit(ValueError):
@@ -536,7 +566,7 @@ def _set_mimic_yaml(doc, child, master, multiplier, offset, clear, poly=None,
     if row is None:
         return False
     if clear or not master:
-        doc.clear_mimic(row)
+        doc.clear_mimic(row, stated="mimic" in _source_stated(row, live))
     else:
         from sw2robot.exporter.model import _negated_mimic
         m = {"multiplier": multiplier, "offset": offset,
@@ -686,6 +716,11 @@ def _set_joint_physics_yaml(doc, child, phys, live=None):
     row = _row_by_child(doc, child, live)
     if row is None:
         return 0
+    held = [k for k in ("effort", "velocity")
+            if k in phys and phys[k] is None
+            and k in _source_stated(row, live)]
+    if held:
+        raise SourceValueKept(child, held)
     # a reversed row is written the other way round, as the build reads it
     # back: turn what it has to the joint's sense, merge, turn back
     turn = ({"safety_controller": SAFETY_RANGE,

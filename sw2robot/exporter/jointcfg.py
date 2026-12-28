@@ -155,6 +155,58 @@ def _yaml_joint_num(value):
     return text
 
 
+#: The joint values a source the build reads besides joints.yaml can state
+#: for a joint (a joint declared in a GraphBuilder graph, the SW2URDF
+#: add-in's configuration).  A joints.yaml row that leaves one out (no key,
+#: or null) takes the source's; ``mimic: false`` (or ``{}``) says the joint
+#: follows nothing although the source states a mimic.
+SOURCE_VALUES = ("effort", "velocity", "mimic")
+
+
+def _no_mimic(value):
+    """Whether a ``mimic:`` value says "no mimic" (``false`` or ``{}``)."""
+    return value is False or (isinstance(value, dict) and not value)
+
+
+def over_source(row, *sources):
+    """The :data:`SOURCE_VALUES` of a joint: the row's, else the first
+    source's that states one; and which of them the sources state.
+
+    The one place that decides both, for the build (a row over a declared
+    joint or a SW2URDF joint) and, through the ``source`` of a joint in
+    the link table, for the editor (an unlink writes ``mimic: false`` only
+    when the source states a mimic).
+
+    Parameters
+    ----------
+    row : dict
+        The values the joints.yaml row gives (None: not given).
+    *sources : dict
+        What each source states, first wins (None: not stated).
+
+    Returns
+    -------
+    values : dict
+        ``{key: value}`` for each of :data:`SOURCE_VALUES`; a ``mimic``
+        that says "no mimic" is None.
+    stated : tuple of str
+        The keys a source states, in :data:`SOURCE_VALUES` order.
+    """
+    values, stated = {}, []
+    for key in SOURCE_VALUES:
+        given = [s.get(key) for s in sources if s
+                 and s.get(key) is not None
+                 and not (key == "mimic" and _no_mimic(s.get(key)))]
+        if given:
+            stated.append(key)
+        own = row.get(key)
+        values[key] = own if own is not None else (given[0] if given
+                                                   else None)
+    if _no_mimic(values["mimic"]):
+        values["mimic"] = None
+    return values, tuple(stated)
+
+
 def row_range_origin(lower, upper, known=()):
     """Where each end of a joints.yaml row's range comes from.
 
@@ -387,6 +439,10 @@ def write_template(model, path, settings=None):
             if m.get("poly"):
                 poly = ", ".join(repr(float(x) + 0.0) for x in m["poly"])
                 lines.append(f"      poly: [{poly}]")
+        elif "mimic" in getattr(j, "source_stated", ()):
+            # the source states a mimic this joint does not follow: a row
+            # without the key would take it back (over_source)
+            lines.append("    mimic: false")
         # round-trip optional joint physics so editor / hand edits survive a
         # rebuild and a re-extract (the editor rebuilds from this config, which
         # would otherwise drop these -- same reasoning as limits/mimic above).
