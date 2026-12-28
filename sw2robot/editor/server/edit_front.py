@@ -220,6 +220,39 @@ def run_edit(handler, edit):
         return handler._send_json(reply)
 
 
+def _has_files(edit, ctx):
+    """Whether the package holds ``<name>.joints.yaml`` and ``also_needs``."""
+    return all(os.path.exists(p) for p in (
+        ctx.yml, *(os.path.join(ctx.pkg_dir, f) for f in edit.also_needs)))
+
+
+def plain_urdf_refusal(edit, pkg_dir, urdf_rel):
+    """The message a plain URDF package (no graph.json) refuses ``edit``
+    with whatever the request holds, or None when it may take it.
+
+    The one rule of which edits work in URDF-input mode: :func:`_run`
+    refuses by it, and ``/api/info`` hands it to the page so it greys out
+    the controls of the refused edits (``refused_edits``).
+    """
+    if isinstance(edit.urdf, tuple):
+        return None
+    if edit.urdf != SAME_AS_CAD:
+        return edit.urdf
+    ctx = EditContext(pkg_dir, urdf_rel)
+    return None if _has_files(edit, ctx) else edit.missing.format(name=ctx.name)
+
+
+def plain_urdf_refusals(edits, pkg_dir, urdf_rel):
+    """``{route: message}`` of the edits of ``edits`` (``{route: Edit}``) a
+    plain URDF package refuses (:func:`plain_urdf_refusal`)."""
+    out = {}
+    for route, edit in edits.items():
+        msg = plain_urdf_refusal(edit, pkg_dir, urdf_rel)
+        if msg is not None:
+            out[route] = msg
+    return out
+
+
 def _run(handler, cls, edit, body):
     if not cls.pkg_dir:
         raise refuse(edit.needs_message)
@@ -248,8 +281,7 @@ def _run(handler, cls, edit, body):
         return None
     if cad and edit.check is not None:
         ctx.checked = edit.check(ctx, body)
-    if not all(os.path.exists(p) for p in (
-            ctx.yml, *(os.path.join(ctx.pkg_dir, f) for f in edit.also_needs))):
+    if not _has_files(edit, ctx):
         raise refuse(edit.missing.format(name=ctx.name))
     with open(ctx.yml, encoding="utf-8") as f:
         ctx.txt = f.read()

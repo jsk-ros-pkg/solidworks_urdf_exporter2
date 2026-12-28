@@ -6,6 +6,7 @@ import { pickAllRows, pickedJoints, rows, updatePickCount } from './joint-rows.j
 import { applyTypeChanges } from './joint-type.js';
 import { selectLink } from './link-info.js';
 import { loadRobot } from './load.js';
+import { editRefusal } from './refused-edits.js';
 import { refreshHistory } from './root-frame.js';
 import { _markerRestVisible } from './selection.js';
 import { op } from './session-log.js';
@@ -15,6 +16,8 @@ import {
 import { buildJointRows, syncTreeModeControls } from './tree.js';
 // 🗑 = REALLY remove from the built URDF (yaml exclude:), not just hide
 export function setExclude(body, what) {
+  const why = editRefusal('set_exclude');
+  if (why !== null) { log(t('refused.title', { e: why }), 'wrn'); return Promise.resolve(); }
   op('exclude', body);
   return queueEdit(async post => {
     log(t('common.rebuilding', { what }));

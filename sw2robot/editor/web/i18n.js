@@ -989,6 +989,8 @@ ${a.n} 個のリンク: 名前をクリックで全選択、矢印で折りた�
                         ja: a => `グレーアウト: 組立てはアドインで設定済み (${a.marker}) ですが、この graph.json は設定データを取り込む前のものです。再extractすると使えるようになります。` },
     'sw2urdf.tUrdf': { en: 'greyed out: this is a plain URDF opened directly, not a CAD package.',
                        ja: 'グレーアウト: これは直接開いたURDFで、CADパッケージではありません。' },
+    'refused.title': { en: a => `greyed out: a plain URDF opened directly cannot take this edit (${a.e}).`,
+                       ja: a => `グレーアウト: 直接開いたURDFではこの編集はできません（${a.e}）。` },
     'sw2urdf.start': { en: a => `switching to sw2urdf_config: ${a.mode} and rebuilding …`,
                        ja: a => `sw2urdf_config: ${a.mode} に切り替えて再ビルド中 …` },
     'sw2urdf.ok': { en: a => `sw2urdf_config: ${a.mode} ✓ (written to joints.yaml, Ctrl+Z to undo)`,

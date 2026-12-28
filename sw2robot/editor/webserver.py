@@ -68,6 +68,7 @@ from .server.commit import (  # noqa: F401
     _rebuild,
     _urdf_joint_names,
 )
+from .server.edit_front import plain_urdf_refusals
 from .server.export import (  # noqa: F401
     _export_gate,
     _export_params,
@@ -145,18 +146,22 @@ from .server.paths import (  # noqa: F401
     WEB_DIR,
 )
 from .server.routes_collision import (
+    COLLISION_EDITS,
     CollisionRoutes,
 )
 from .server.routes_export import (
     ExportRoutes,
 )
 from .server.routes_joints import (
+    JOINT_EDITS,
     JointRoutes,
 )
 from .server.routes_links import (
+    LINK_EDITS,
     LinkRoutes,
 )
 from .server.routes_robot import (
+    ROBOT_EDITS,
     RobotRoutes,
 )
 from .server.solidworks import (  # noqa: F401
@@ -661,8 +666,15 @@ class _Handler(JointRoutes, LinkRoutes, RobotRoutes, CollisionRoutes, ExportRout
         except (ValueError, OSError) as exc:
             saved = {}
             warning = f"Offline switching disabled. Cannot read {snapshots.INDEX}: {exc}"
+        cad = _cad_mode(cls.pkg_dir)
+        # the edits a plain URDF refuses, with the reason: the page greys
+        # their controls out with it instead of failing after the click
+        refused = {} if cad else plain_urdf_refusals(
+            {**ROBOT_EDITS, **LINK_EDITS, **JOINT_EDITS, **COLLISION_EDITS},
+            cls.pkg_dir, cls.urdf_rel)
         return {"name": cls.robot_name, "urdf": "/pkg/" + cls.urdf_rel,
-                "mode": "cad" if _cad_mode(cls.pkg_dir) else "urdf",
+                "mode": "cad" if cad else "urdf",
+                "refused_edits": refused,
                 # what a re-extract would re-open, and on which configuration.
                 # A null source disables the clear-mesh-cache control -- there
                 # would be nothing to rebuild the meshes from.
