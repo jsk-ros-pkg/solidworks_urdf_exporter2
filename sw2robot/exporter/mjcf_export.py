@@ -526,6 +526,66 @@ def _measured(root):
     return damping, base_height
 
 
+def _urdf_dynamics(joint_el):
+    """``(damping, friction)`` of a URDF ``<joint>``'s ``<dynamics>``; 0 when absent."""
+    dyn = joint_el.find("dynamics")
+    if dyn is None:
+        return 0.0, 0.0
+    return (float(dyn.get("damping") or 0.0),
+            float(dyn.get("friction") or 0.0))
+
+
+def _apply_joint_dynamics_file(mjcf_path, urdf_root, *, backemf_damping):
+    """Write each joint's URDF ``<dynamics>`` onto its MJCF ``<joint>``.
+
+    The pinned converter reads no ``<dynamics>``, so this is the one place the
+    MJCF gets them.  ``friction`` becomes ``frictionloss``; ``damping`` is the
+    joint's own viscous damping, on top of the motor's back-EMF damping when
+    that is on.  Both are written as absolute values computed from the URDF --
+    the back-EMF part by the converter's own rule -- never added to what the
+    converter wrote, so a converter that one day reads ``<dynamics>`` itself
+    cannot make them count twice.  A file whose joints carry no dynamics is
+    not rewritten, so it stays byte for byte what the converter wrote.
+
+    Returns ``{joint name: (damping, friction)}`` of the URDF values written.
+    """
+    from types import SimpleNamespace
+
+    from skrobot.utils.mjcf_converter import _backemf_damping
+
+    wanted = {}
+    for joint_el in urdf_root.findall("joint"):
+        damping, friction = _urdf_dynamics(joint_el)
+        if damping or friction:
+            wanted[joint_el.get("name")] = (joint_el, damping, friction)
+    written = {}
+    if not wanted:
+        return written
+    tree = ET.parse(mjcf_path)
+    for body in tree.getroot().iter("body"):
+        for joint in body.findall("joint"):
+            entry = wanted.get(joint.get("name"))
+            if entry is None:
+                continue
+            joint_el, damping, friction = entry
+            written[joint.get("name")] = (damping, friction)
+            total = damping
+            limit_el = joint_el.find("limit")
+            if backemf_damping and limit_el is not None:
+                backemf = _backemf_damping(SimpleNamespace(
+                    effort=float(limit_el.get("effort") or 0.0),
+                    velocity=float(limit_el.get("velocity") or 0.0)))
+                total += backemf or 0.0
+            if total:
+                joint.set("damping", f"{total:.9g}")
+            if friction:
+                joint.set("frictionloss", f"{friction:.9g}")
+    ET.indent(tree, space="  ")
+    with open(mjcf_path, "wb") as stream:
+        tree.write(stream, encoding="utf-8", xml_declaration=False)
+    return written
+
+
 def add_rl_extras(mjcf_path, *, foot_contacts=True,
                   imu_sensors=True, foot_links=None, base_link=None):
     """Add to a converted MJCF the parts that are specific to THIS robot.
@@ -975,6 +1035,9 @@ def _produce_mjcf_package(pkg_dir, robot_name, out_root, *, pkg,
     # joint-config capsules reach the converter as cylinder + two spheres
     # (URDF has none); MuJoCo has a native capsule, so give it that
     _merge_capsules_file(mjcf_path)
+    # before anything reads the damping back (the report, the README)
+    dynamics = _apply_joint_dynamics_file(mjcf_path, urdf_root,
+                                          backemf_damping=backemf_damping)
     _set_model_name(mjcf_path, robot_name)
     for line in _balance_inertias_file(mjcf_path, urdf_root):
         print(f"      NOTE: {line}")
@@ -990,6 +1053,8 @@ def _produce_mjcf_package(pkg_dir, robot_name, out_root, *, pkg,
         mjcf_path, foot_contacts=foot_contacts,
         foot_links=foot_links, imu_sensors=imu_sensors,
         base_link=urdf_base_link(urdf_root))
+    if dynamics:
+        report["dynamics"] = dynamics
     # nothing leaves as a MuJoCo package that MuJoCo refuses to load
     from .output_gate import require_loadable_mjcf
     what = f"{pkg}/mjcf/{os.path.basename(mjcf_path)}"
@@ -1032,12 +1097,23 @@ def _readme_notes(report):
         by_value = {}
         for name, value in damping.items():
             by_value.setdefault(round(value, 9), []).append(name)
+        source = ("as written, the URDF's `<dynamics damping>` included"
+                  if report.get("dynamics")
+                  else "from each joint's own `effort / velocity`")
         lines.append(
-            "* joint damping from each joint's own `effort / velocity` "
+            f"* joint damping {source} "
             "(N*m*s/rad): "
             + ", ".join("{:.4g} on {} joint{}".format(
                 value, len(names), "" if len(names) == 1 else "s")
                 for value, names in sorted(by_value.items())))
+    dynamics = report.get("dynamics") or {}
+    if dynamics:
+        # the damping line above already holds these; this names their source
+        lines.append(
+            "* the URDF's `<dynamics>` (damping in the line above, "
+            "friction as `frictionloss`): " + ", ".join(
+                f"`{name}` damping {d:.4g} friction {f:.4g}"
+                for name, (d, f) in sorted(dynamics.items())))
     feet = report.get("feet") or {}
     if feet:
         lines.append("* contact spheres sized from each foot's own contact "

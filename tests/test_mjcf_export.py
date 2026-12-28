@@ -543,3 +543,81 @@ def test_the_editor_export_without_mujoco_logs_the_line_once(
     finally:
         jobs._prog_finish()
     assert not any("not checked with MuJoCo" in ln for ln in log)
+
+
+def _export_with_dynamics(tmp_path, dynamics, extra="", **kwargs):
+    """The legged package with ``dynamics`` on ``l_hip`` and ``extra`` joints."""
+    from sw2robot.exporter.mjcf_export import write_mjcf_package
+
+    pkg_dir = _make_legged_pkg(tmp_path / "src", robot="rb")
+    path = os.path.join(pkg_dir, "urdf", "rb.urdf")
+    with open(path, encoding="utf-8") as f:
+        text = f.read()
+    text = text.replace(
+        '<child link="l_foot"/>\n',
+        '<child link="l_foot"/>\n' + dynamics, 1)
+    text = text.replace("</robot>", extra + "</robot>")
+    with open(path, "w", encoding="utf-8", newline="\n") as f:
+        f.write(text)
+    out = write_mjcf_package(pkg_dir, "rb", str(tmp_path / "out"), **kwargs)
+    mjcf = os.path.join(out, "mjcf", "rb.xml")
+    joints = {j.get("name"): j for body in ET.parse(mjcf).getroot().iter("body")
+              for j in body.findall("joint")}
+    return out, mjcf, joints
+
+
+_DYN = '    <dynamics damping="0.05" friction="0.2"/>\n'
+
+
+def test_urdf_dynamics_add_to_the_backemf_damping(tmp_path):
+    out, _mjcf, joints = _export_with_dynamics(tmp_path, _DYN)
+    assert float(joints["l_hip"].get("damping")) == pytest.approx(0.55)
+    assert float(joints["l_hip"].get("frictionloss")) == pytest.approx(0.2)
+    assert float(joints["r_hip"].get("damping")) == pytest.approx(0.5)
+    assert joints["r_hip"].get("frictionloss") is None
+    with open(os.path.join(out, "README.md"), encoding="utf-8") as f:
+        readme = f.read()
+    assert "0.55 on 1 joint" in readme and "included" in readme and "`l_hip` damping 0.05" in readme
+
+
+def test_urdf_dynamics_alone_without_backemf_damping(tmp_path):
+    _out, _mjcf, joints = _export_with_dynamics(tmp_path, _DYN,
+                                                backemf_damping=False)
+    assert float(joints["l_hip"].get("damping")) == pytest.approx(0.05)
+    assert float(joints["l_hip"].get("frictionloss")) == pytest.approx(0.2)
+    assert joints["r_hip"].get("damping") is None
+
+
+def test_a_prismatic_and_a_mimic_joint_keep_their_dynamics(tmp_path):
+    def link(name):
+        return (f'  <link name="{name}"><inertial><mass value="0.1"/>'
+                '<inertia ixx="1e-4" ixy="0" ixz="0" iyy="1e-4" iyz="0"'
+                ' izz="1e-4"/></inertial></link>\n')
+    extra = (link("plate") + link("arm")
+             + '  <joint name="slide" type="prismatic">\n'
+             '    <parent link="base_link"/><child link="plate"/>\n'
+             '    <axis xyz="0 0 1"/>\n'
+             '    <limit lower="0" upper="0.02" effort="10" velocity="0.1"/>\n'
+             '    <dynamics damping="2" friction="1.5"/>\n'
+             '  </joint>\n'
+             '  <joint name="follow" type="revolute">\n'
+             '    <parent link="base_link"/><child link="arm"/>\n'
+             '    <axis xyz="1 0 0"/>\n'
+             '    <limit lower="-1" upper="1" effort="3" velocity="6"/>\n'
+             '    <mimic joint="l_hip"/>\n'
+             '    <dynamics damping="0.1" friction="0.3"/>\n'
+             '  </joint>\n')
+    _out, _mjcf, joints = _export_with_dynamics(tmp_path, _DYN, extra=extra,
+                                                floating_base=False)
+    assert float(joints["slide"].get("damping")) == pytest.approx(102.0)
+    assert float(joints["slide"].get("frictionloss")) == pytest.approx(1.5)
+    assert float(joints["follow"].get("damping")) == pytest.approx(0.6)
+    assert float(joints["follow"].get("frictionloss")) == pytest.approx(0.3)
+
+
+def test_zero_dynamics_leave_the_mjcf_byte_for_byte(tmp_path):
+    _o, plain, _j = _export_with_dynamics(tmp_path / "a", "")
+    _o, zero, _j = _export_with_dynamics(
+        tmp_path / "b", '    <dynamics damping="0" friction="0"/>\n')
+    with open(plain, "rb") as a, open(zero, "rb") as b:
+        assert a.read() == b.read()
