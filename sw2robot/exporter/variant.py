@@ -88,6 +88,7 @@ from .jointcfg import (
     JOINT_TYPES,
     LEGACY_VARIANT_KEYS,
     SAFETY_RANGE,
+    limit_problem,
     turned_range,
 )
 from .mass_model import in_frame
@@ -294,10 +295,10 @@ def _parse_joint(raw, where):
         axis=axis,
         axis_reference=(str(raw["axis_reference"])
                         if raw.get("axis_reference") else None))
-    if (spec.lower is not None and spec.upper is not None
-            and spec.lower > spec.upper):
-        raise VariantError(f"{where}: lower {spec.lower:g} is above "
-                           f"upper {spec.upper:g}")
+    problem = limit_problem(spec.lower, spec.upper, spec.effort,
+                            spec.velocity)
+    if problem is not None:
+        raise VariantError(f"{where}: {problem}")
     return spec
 
 
@@ -2208,11 +2209,12 @@ def _plan_joints(plan, model, graph, joints):
             _issue(plan, "error", "missing_limits",
                    f"{g}: a {jtype} joint needs lower and upper limits",
                    link=g, joint=name)
-        elif (has_range(jtype) and out["lower"] > out["upper"]):
+        elif (has_range(jtype)
+              and limit_problem(out["lower"], out["upper"]) is not None):
             # one limit configured, the other taken from the source joint
             _issue(plan, "error", "inverted_limits",
-                   f"{g}: lower {out['lower']:g} is above upper "
-                   f"{out['upper']:g}", link=g, joint=name)
+                   f"{g}: {limit_problem(out['lower'], out['upper'])}",
+                   link=g, joint=name)
         if jtype == "continuous":
             out["lower"] = out["upper"] = None
 

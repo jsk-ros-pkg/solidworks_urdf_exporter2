@@ -11,8 +11,9 @@ resolves them,
 and, for a URDF the build makes (:func:`require_valid` with
 ``model_rules=True``), the rules the model itself keeps
 (:func:`model_problems`): a ``<mimic>`` only between joints of one
-coordinate (:func:`~.joint_types.can_mimic`) and no ring of mimics
-(:func:`~.modelparts.loops.mimic_rings`).  A plain URDF the user brings is
+coordinate (:func:`~.joint_types.can_mimic`), no ring of mimics
+(:func:`~.modelparts.loops.mimic_rings`) and numbers that make sense
+(:func:`number_problems`: limits, masses, axes, inertia tensors).  A plain URDF the user brings is
 the user's own file and is held to urdfdom's rules only.
 
 Mesh references are resolved the way the consumer of each output resolves them:
@@ -95,7 +96,8 @@ def model_problems(urdf_text: str | ET.Element) -> list[str]:
     A ``<mimic>`` is only on a joint of one coordinate, and names a master
     of one coordinate (:func:`~.joint_types.can_mimic`); mimics form no
     ring (:func:`~.modelparts.loops.mimic_rings`).  A mimic of a missing
-    joint or of the joint itself is :func:`structure_problems`'s.
+    joint or of the joint itself is :func:`structure_problems`'s.  Its
+    numbers make sense (:func:`number_problems`).
 
     Parameters
     ----------
@@ -139,6 +141,100 @@ def model_problems(urdf_text: str | ET.Element) -> list[str]:
             problems.append(
                 "Joints " + " -> ".join(f"'{j}'" for j in ring + ring[:1])
                 + " follow each other in a ring of mimics; drop one mimic")
+    return problems + number_problems(root)
+
+
+# How far an axis's length may be from 1, and a principal moment below 0
+# against the largest one, from the rounding of the numbers in the file.
+AXIS_LENGTH_TOLERANCE = 1e-3
+INERTIA_TOLERANCE = 1e-4
+
+
+def _number(el, attr):
+    """``el``'s attribute ``attr`` as a float, None when it is missing or
+    not a number (urdfdom's rules, :func:`structure_problems`, say that)."""
+    try:
+        return float(el.get(attr))
+    except (TypeError, ValueError):
+        return None
+
+
+def number_problems(root: ET.Element) -> list[str]:
+    """The numbers of a URDF the build makes that no robot can have.
+
+    A ``<limit>`` keeps :func:`~.jointcfg.limit_problem` (``lower`` and
+    ``upper`` only on a revolute or prismatic joint), a ``<mass>`` is not
+    negative, the ``<axis>`` of a joint that has one
+    (:func:`~.joint_types.takes_axis`) has length 1 and an inertia tensor has no
+    negative principal moment, both within the rounding of the file
+    (:data:`AXIS_LENGTH_TOLERANCE`, :data:`INERTIA_TOLERANCE`).  Nothing is
+    repaired: each problem is reported.
+
+    Parameters
+    ----------
+    root : Element
+        The parsed URDF.
+
+    Returns
+    -------
+    list of str
+        One line per problem; empty when the numbers hold.
+    """
+    import numpy as np
+
+    from .joint_types import has_range, takes_axis
+    from .jointcfg import limit_problem
+    problems = []
+    for joint in root.findall("joint"):
+        name, jtype = joint.get("name"), joint.get("type")
+        limit = joint.find("limit")
+        if limit is not None:
+            ranged = has_range(jtype)
+            problem = limit_problem(
+                _number(limit, "lower") if ranged else None,
+                _number(limit, "upper") if ranged else None,
+                _number(limit, "effort"), _number(limit, "velocity"))
+            if problem is not None:
+                problems.append(f"Joint '{name}' <limit>: {problem}")
+        axis = joint.find("axis")
+        if takes_axis(jtype) and axis is not None:
+            try:
+                xyz = [float(v) for v in (axis.get("xyz") or "").split()]
+            except ValueError:
+                xyz = []
+            if len(xyz) == 3:
+                length = float(np.linalg.norm(xyz))
+                if abs(length - 1.0) > AXIS_LENGTH_TOLERANCE:
+                    problems.append(
+                        f"Joint '{name}' <axis xyz=\"{axis.get('xyz')}\"> "
+                        f"has length {length:g}, not 1; give a unit vector")
+    for link in root.findall("link"):
+        name = link.get("name")
+        inertial = link.find("inertial")
+        if inertial is None:
+            continue
+        mass_el = inertial.find("mass")
+        mass = None if mass_el is None else _number(mass_el, "value")
+        if mass is not None and mass < 0:
+            problems.append(f"Link '{name}' <mass> {mass:g} is negative; "
+                            "make it 0 or more")
+        inertia = inertial.find("inertia")
+        if inertia is None:
+            continue
+        six = [_number(inertia, k)
+               for k in ("ixx", "ixy", "ixz", "iyy", "iyz", "izz")]
+        if None in six:
+            continue
+        ixx, ixy, ixz, iyy, iyz, izz = six
+        moments = np.linalg.eigvalsh(np.array(
+            [[ixx, ixy, ixz], [ixy, iyy, iyz], [ixz, iyz, izz]]))
+        largest = float(np.max(np.abs(moments)))
+        if float(moments[0]) < -INERTIA_TOLERANCE * largest:
+            problems.append(
+                f"Link '{name}' <inertia> has a negative principal moment "
+                f"{float(moments[0]):g} (moments "
+                + ", ".join(f"{float(m):g}" for m in moments)
+                + "); give a tensor whose principal moments are 0 or more")
     return problems
 
 
