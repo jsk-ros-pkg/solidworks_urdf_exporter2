@@ -1378,7 +1378,11 @@ def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
             logger.warning(f"      (dropped-geometry check skipped: {_e!r})")
     write_ros_package(model, pkg_dir)
     if not config_path:
-        jointcfg.write_template(model, tmpl)
+        # what this build was told that shapes the robot goes into the
+        # template, or a rebuild from it gives another robot
+        jointcfg.write_template(model, tmpl, settings={
+            "exclude": exclude, "world_link": world_link,
+            "density": density_arg})
     elif not os.path.exists(tmpl):
         replace_bytes(tmpl, config_bytes)
     elif not os.path.samefile(config_path, tmpl):
@@ -1666,6 +1670,38 @@ def export(assembly_path, out_dir=None, robot_name=None, visible=False,
                  share_part_meshes=share_part_meshes)
 
 
+# Every option of the `build` and `export` command lines, by argparse dest:
+# the joint-config key a build without --config writes it into (see
+# jointcfg.TEMPLATE_SETTINGS), or why it is not part of the robot that file
+# describes.  A rebuild from the written joints.yaml (the editor's, or
+# `build --config`) sees only the package and that file, so an option that
+# shapes the robot and is in neither place would be lost; the tests check
+# that each option of both parsers is named here.
+_PACKAGE = "shapes an exported package, not the package's URDF"
+CLI_OPTIONS = {
+    "exclude": ("template", "exclude"),
+    "world_link": ("template", "world_link"),
+    "base": ("template", "base"),  # written as the base the build chose
+    "config": ("not robot", "the joint config itself"),
+    "variant": ("not robot", "picks one of the --config's variants: and "
+                "leaves the joint template untouched"),
+    "pkg_dir": ("not robot", "the package being built"),
+    "assembly": ("not robot", "the CAD file extracted into the package"),
+    "out": ("not robot", "where the package goes"),
+    "name": ("not robot", "the robot name, kept in the package's graph"),
+    "visible": ("not robot", "how SolidWorks runs"),
+    "attach": ("not robot", "how SolidWorks runs"),
+    "configuration": ("not robot", "the extraction's CAD configuration, "
+                      "kept in the package's graph"),
+    "all_configurations": ("not robot", "extra extractions kept as "
+                           "snapshots in the package"),
+    "part_frames": ("not robot", "an extraction scan; the frames found are "
+                    "kept in the package's graph"),
+    "help": ("not robot", "prints help"),
+    **dict.fromkeys(("ros_pkg", "ros2", "ros_pkg_name", "ros_urdf_name", "ros_robot_name", "ros_mesh_dir", "combine_link_meshes", "share_part_meshes", "visual_format", "collision_format", "glb_up", "isaac", "isaac_pkg_name", "collision", "coacd_quality", "merge_fixed", "mujoco", "mujoco_pkg_name", "mujoco_name", "mujoco_fixed_base", "mujoco_actuator", "mujoco_kp", "mujoco_armature", "mujoco_self_collision", "mujoco_no_backemf_damping"), ("not robot", _PACKAGE)),
+}
+
+
 def _exclude_list(s):
     return [x.strip() for x in s.split(",")] if s else None
 
@@ -1726,6 +1762,20 @@ def main():
 
     configure_cli_logging()
 
+    args = parser().parse_args()
+    visual_format, collision_format = _ros_mesh_formats(args)
+    try:
+        _export_from_args(args, visual_format, collision_format)
+    except (SolidWorksUnavailable, OutputNotWritten) as e:
+        # a SolidWorks that could not be reached or died mid-extract: say so
+        # and fail, instead of building from a package that is not real
+        print(f"error: {e}", file=sys.stderr)
+        return 1
+    return 0
+
+
+def parser():
+    """The command line of ``export`` (see :data:`CLI_OPTIONS`)."""
     ap = argparse.ArgumentParser(description="extract + build (full export)")
     ap.add_argument("assembly",
                     help="path to a .SLDASM assembly, or a single .SLDPRT part "
@@ -1884,16 +1934,7 @@ def main():
                          "instead of the normal robot: writes "
                          "urdf/<name>_<NAME>.urdf, and the requested "
                          "packages from it")
-    args = ap.parse_args()
-    visual_format, collision_format = _ros_mesh_formats(args)
-    try:
-        _export_from_args(args, visual_format, collision_format)
-    except (SolidWorksUnavailable, OutputNotWritten) as e:
-        # a SolidWorks that could not be reached or died mid-extract: say so
-        # and fail, instead of building from a package that is not real
-        print(f"error: {e}", file=sys.stderr)
-        return 1
-    return 0
+    return ap
 
 
 def _export_from_args(args, visual_format, collision_format):
