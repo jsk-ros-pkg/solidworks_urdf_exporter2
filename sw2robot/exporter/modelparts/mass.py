@@ -5,11 +5,21 @@ hidden / carried / overridden mass.
 from __future__ import annotations
 
 import numpy as np
+from skrobot.utils.inertia import validate_inertia
 
 from .. import read_failures
 from .. import report as _report
 from ..inertia import solidworks_solid_volume
-from ..mass_model import combine, in_frame, record_inertial, scale_mass
+from ..mass_model import (
+    AGREE_TOL,
+    combine,
+    in_frame,
+    record_inertial,
+    scale_mass,
+    share_in_frame,
+    shifted_mass,
+    spread_record,
+)
 from ..mate_relation import (
     _COUPLING_MATES,
     _ORIENTATION_ONLY_MATES,
@@ -318,8 +328,9 @@ def _sw_props_of(md):
         return None
 
 
-def _keep_overridden_mass(inst, children):
-    """Scale an expanded sub-assembly's parts to its overridden mass.
+def _keep_overridden_mass(inst, children, document=None,
+                          opposite_hand=False, beyond=False):
+    """Give an expanded sub-assembly's parts its overridden mass properties.
 
     A sub-assembly whose parts carry no real material (a bought servo) is
     weighed by typing its catalogue mass into SolidWorks' "Override Mass
@@ -328,8 +339,7 @@ def _keep_overridden_mass(inst, children):
     instance replaces it with its parts, each with its own SolidWorks mass,
     so the typed value would be lost.  Instead every part that carries an
     inertial is scaled by one factor so they sum to the override: the mass
-    and the inertia tensor about the centre of mass scale together, the
-    centre of mass stays.  The proportions between the parts are SolidWorks'
+    and the inertia tensor about the centre of mass scale together.  The proportions between the parts are SolidWorks'
     own.
 
     * A part with zero mass stays zero; the others carry the override.
@@ -350,12 +360,57 @@ def _keep_overridden_mass(inst, children):
       no factor reproduces the override: the parts are left as they are and
       the build report says the override is not kept.
 
+    The override may also state a centre of mass (and tensor) apart from
+    the parts'.  Whether it does is :class:`~..mass_model.MassModel`'s
+    decision (``beyond``, see
+    :meth:`~..mass_model.MassModel.holds_beyond`), the same one that
+    weighs the instance kept whole: a record whose centre of mass agrees
+    with an arrangement of its parts within
+    :data:`~..mass_model.AGREE_TOL` (a flexible instance posed otherwise
+    in the robot, or in its document, is no override) builds what it
+    always built.  Otherwise the record, taken in the sub-assembly's own
+    document, is compared with the scaled parts where that document puts
+    them (``document``) and the difference is shared out by
+    :func:`~..mass_model.spread_record`: the smallest moves of the parts'
+    centres of mass, each measured by the part's own spread of mass, and
+    each part's share of the tensor difference left, by its size.  So:
+
+    * parts that end up in one link (a rigid instance, a variant folding
+      the instance) give exactly the instance's mass, centre of mass and
+      tensor;
+    * parts in several links that move keep the instance's total mass and
+      centre of mass at the zero pose; how the difference is split between
+      them is a choice the CAD does not make, the smallest that keeps both;
+    * when a part's tensor would be no body's, the centre of mass is kept
+      but each part keeps its own tensor, and the build report says so;
+    * when a part's centre of mass would have to leave its own mass (one
+      standard deviation of it), the parts keep the scaled values only
+      and the build report says by how much the centre of mass is off and
+      what to write in the joint config;
+    * an opposite-hand configuration (its record is its parts' arrangement
+      mirrored, see :meth:`~..mass_model.MassModel.opposite_hand`) keeps
+      the scaled values: its record is no difference to share.
+
+    The moves are kept on each part (``mass_shift``, in its own frame), so
+    an instance kept whole inside and weighed again from its parts keeps
+    them (see ``expand._set_whole_inertial``), and an instance expanded
+    inside shares its own out over its parts in turn, whether or not its
+    record says more than its parts.
+
     Parameters
     ----------
     inst : Component
         The sub-assembly instance being expanded.
     children : list of Component
         The parts that replace it; changed in place.
+    document : dict, optional
+        Child component name -> its 4x4 pose in the sub-assembly document.
+        Without it the centre of mass is not compared.
+    opposite_hand : bool
+        The instance is an opposite-hand configuration.
+    beyond : bool
+        Its record says more than its parts (see
+        :meth:`~..mass_model.MassModel.holds_beyond`).
     """
     if not inst.sw_mass_overridden or inst.sw_mass is None:
         return
@@ -410,6 +465,130 @@ def _keep_overridden_mass(inst, children):
             f"part's mass and inertia are scaled by {factor:.6g} to keep "
             f"the override",
             subject=inst.link_name)
+    if document is None or opposite_hand:
+        return
+    if beyond or inst.mass_shift is not None:
+        _keep_overridden_com(inst, carrying, document, beyond)
+
+
+def _bodies(c):
+    """The inertials a component carries in its own frame: its own, the
+    hidden parts' total and each hidden piece."""
+    own = record_inertial(c)
+    out = [own] if own is not None and own["mass"] > 0 else []
+    if c.carried_mass:
+        out.append(c.carried_mass)
+    out += [piece for piece, _owners in c.carried_pieces or ()]
+    return out
+
+
+def _keep_overridden_com(inst, carrying, document, beyond):
+    """The centre-of-mass and tensor part of :func:`_keep_overridden_mass`,
+    after the parts were scaled to the record's mass.
+
+    The parts are to weigh the record when it says more than they do
+    (``beyond``), else themselves moved as the instance was moved inside
+    an expanded one (``inst.mass_shift``)."""
+    record = record_inertial(inst)
+    if record is None or not record["mass"] > 0:
+        return
+    weighing = [c for c in carrying if c.sw_mass]
+    unknown = [c.name for c in weighing
+               if record_inertial(c) is None or c.name not in document]
+    if unknown:
+        _report.note(
+            "cad",
+            f"sub-assembly '{inst.name}' has Override Mass Properties in "
+            f"SolidWorks, but {len(unknown)} of its parts have no "
+            f"SolidWorks centre of mass ({', '.join(map(repr, unknown))}), "
+            f"so its overridden centre of mass cannot be kept: its "
+            f"expanded parts keep their own -- set the links' "
+            f"`inertial:` in the joint config, or keep it whole with "
+            f"`no_expand:`", subject=inst.link_name)
+        return
+    T_inv = np.linalg.inv(inst.world)
+    parts = []
+    for c in weighing:
+        here = in_frame(record_inertial(c), document[c.name])
+        if c.carried_mass:
+            here = combine(here, in_frame(c.carried_mass, document[c.name]))
+        parts.append(here)
+    if not beyond:
+        record = shifted_mass(combine(*parts), *inst.mass_shift)
+    gap, shares = spread_record(record, parts)
+    if gap <= AGREE_TOL:
+        return
+    moved = shares is not None and _move_parts(weighing, shares, T_inv)
+    tensor_kept = moved
+    if shares is not None and not moved:
+        # the tensor share would give a part a tensor no body has: keep
+        # the total and the centre of mass, each part its own tensor
+        moved = _move_parts(weighing, [(d, (0.0,) * 6) for d, _ in shares],
+                            T_inv)
+    if not moved:
+        _report.note(
+            "cad",
+            f"sub-assembly '{inst.name}' has its centre of mass set in "
+            f"SolidWorks (Override Mass Properties) {gap * 1000:.3g} mm "
+            f"from its parts', more than its expanded parts can take "
+            f"with each one's centre of mass within its own mass and a "
+            f"tensor a body can have, so the expanded parts keep their own "
+            f"and the robot's "
+            f"centre of mass misses the override by that much -- set the "
+            f"links' `inertial:` in the joint config, or keep it whole "
+            f"with `no_expand:`", subject=inst.link_name)
+        return
+    if inst.mass_scaled_to is None:
+        _report.note(
+            "corrected",
+            f"sub-assembly '{inst.name}' has its centre of mass set in "
+            f"SolidWorks (Override Mass Properties) {gap * 1000:.3g} mm "
+            f"from its parts'; each expanded part's centre of mass moves "
+            f"within its own mass, along the way its mass spreads"
+            + (", and its inertia takes its share of the difference, to "
+               "keep the override" if tensor_kept else
+               " to keep it, but the override's inertia would give a part "
+               "an inertia no body has, so the parts keep their own -- set "
+               "the links' `inertial:` in the joint config to change it"),
+            subject=inst.link_name)
+    elif not tensor_kept:
+        _report.note(
+            "cad",
+            f"sub-assembly '{inst.name}': its overridden inertia would give "
+            f"an expanded part an inertia no body has, so the parts keep "
+            f"their own -- set the links' `inertial:` in the joint config "
+            f"to change it", subject=inst.link_name)
+
+
+def _move_parts(parts, shares, T_inv):
+    """Apply :func:`~..mass_model.spread_record`'s shares (instance frame)
+    to each part's bodies in its own frame, posed as the robot poses it.
+    False, and nothing changed, when a body would get a tensor no body
+    has."""
+    plans = []
+    for c, (shift, per_kg) in zip(parts, shares):
+        shift, per_kg = share_in_frame(
+            shift, per_kg, (T_inv @ np.asarray(c.world, float))[:3, :3])
+        for body in _bodies(c):
+            after = shifted_mass(body, shift, per_kg)
+            if (not validate_inertia(body["mass"], body["inertia"])
+                    and validate_inertia(after["mass"], after["inertia"])):
+                return False
+        plans.append((c, shift, per_kg))
+    for c, shift, per_kg in plans:
+        own = record_inertial(c)
+        if own is not None and own["mass"] > 0:
+            own = shifted_mass(own, shift, per_kg)
+            c.sw_com, c.sw_inertia = own["com"], list(own["inertia"])
+        if c.carried_mass:
+            c.carried_mass = shifted_mass(c.carried_mass, shift, per_kg)
+        if c.carried_pieces:
+            c.carried_pieces = [(shifted_mass(piece, shift, per_kg), owners)
+                                for piece, owners in c.carried_pieces]
+        c.mass_shift = ([float(v) for v in shift],
+                        [float(v) for v in per_kg])
+    return True
+
 
 
 def _weight_carriers(view, child_of):

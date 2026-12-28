@@ -123,6 +123,11 @@ class Component:
     # is weighed again from its parts (_weigh_whole_instances) is scaled by
     # it too, so it keeps its share of the outer override.
     mass_scale: float = 1.0
+    # the share of an overridden centre of mass and tensor _keep_overridden_mass
+    # gave this component after scaling it, in its own frame:
+    # ([dx, dy, dz] m, six tensor components per kg); None when none.  A
+    # sub-assembly kept whole that is weighed again from its parts keeps it.
+    mass_shift: tuple | None = None
     # what SolidWorks holds of the instance, uninterpreted (graph.json
     # is_pattern_instance / is_mirrored / remaining_dofs; see cad_record);
     # None when not recorded
