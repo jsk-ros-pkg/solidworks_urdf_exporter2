@@ -12,8 +12,8 @@ import { THREE } from './three-setup.js';
 // the tint system saves in `savedMats`, so a tint overlays the override and
 // deselect/dehover falls back to it (not the CAD colour).  The very first
 // override of a material stashes its original colour so 'reset' can restore it.
-// Materials are shared with the mesh cache, so this survives edit-rebuilds; on a
-// fresh page load applyPersistedColors() re-applies from the server.
+// Each placed mesh owns its materials (placeMeshInstance), so after every load or
+// edit-rebuild setUpLoadedRobot()/applyPersistedColors() re-applies from the server.
 const origMatColor = new WeakMap();   // material -> THREE.Color before overrides
 // the tint a link should currently wear, honouring colour-preview suppression
 export function _colorTint(name) {
@@ -57,7 +57,8 @@ function _linkBaseMaterials(linkName) {
   if (!link) { return out; }
   (function walk(node) {
     for (const c of node.children) {
-      if (c.isURDFJoint) { continue; }
+      // a collider wears the viewer's one collision material, shared by all
+      if (c.isURDFJoint || c.isURDFCollider) { continue; }
       if (c.isMesh && !c.userData.sw2robotMarker
           && c.material !== viewer.highlightMaterial) {
         const m = savedMats.get(c)
