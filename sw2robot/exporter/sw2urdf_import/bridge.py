@@ -23,7 +23,7 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from .. import report
-from ..instance_tree import InstanceTree
+from ..instance_tree import InstanceTree, find_subgraph
 from ..joint_types import at_most_one_dof, is_single_dof
 from ..jointcfg import CALIBRATION_RANGE, SAFETY_RANGE, turned_range
 from ..name_index import below, within
@@ -506,7 +506,8 @@ class _CoordFrames:
     component_by_name : dict
         Instances by path (:attr:`_ComponentPaths.component_by_name`).
     subassemblies : mapping or None
-        ``{part_path: SubGraph}``.
+        The graph's ``subassemblies``; an instance's internals are looked
+        up with :func:`find_subgraph`, in the instance's configuration.
     part_coordinate_systems : mapping or None
         Coordinate systems of each part document, by part path.
     """
@@ -540,7 +541,7 @@ def _resolve_coordsys_matrix(frames, coordsys_name):
         component = frames.component_by_name.get(m.group(2).strip())
         if component is not None:
             part_path = _field(component, "part_path")
-            sub = (frames.subassemblies or {}).get(part_path)
+            sub = find_subgraph(frames.subassemblies or {}, component)
             found = (_field(sub, "coordinate_systems", None)
                      or (frames.part_coordinate_systems or {}).get(part_path))
             for cs in found or []:
