@@ -28,7 +28,7 @@ from ..name_index import (
     NameIndex,
     names_cad_part,
     names_split_joint,
-    names_split_link,
+    names_unbuilt_link,
 )
 from ..namecfg import name_map
 from ..sectioncfg import joint_rows
@@ -375,10 +375,9 @@ def check_link_refs(config, index, cad_names, not_generated=(), comps=()):
             continue
         for ref in refs:
             if (index.match(ref).how == "none"
-                    and not names_cad_part(ref, cad_names)
-                    and not names_split_link(ref, index.entries, comps,
-                                             config.get("mirror_limbs"),
-                                             cad_names)):
+                    and not names_unbuilt_link(ref, index.entries, comps,
+                                               config.get("mirror_limbs"),
+                                               cad_names)):
                 bad.append(f"{section}: '{ref}' names no link and no part of "
                            "the assembly -- fix or remove the entry")
     if bad:

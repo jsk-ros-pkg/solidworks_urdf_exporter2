@@ -172,7 +172,7 @@ _FRAMED_SENSOR_TYPES = ("imu",)
 
 
 def place_sensor_frames(model, entries, link_overrides=None,
-                        joint_overrides=None):
+                        joint_overrides=None, cad_names=None):
     """Give each rotated sensor a frame link of its own.
 
     A sensor reports its readings in the frame its ``gz_frame_id`` names.
@@ -196,16 +196,24 @@ def place_sensor_frames(model, entries, link_overrides=None,
         that link's URDF name.
     link_overrides, joint_overrides : dict, optional
         The config's ``link_names`` / ``joint_names`` renames.
+    cad_names : set of str, optional
+        :func:`~.name_index.cad_part_names` of the graph.  A sensor whose
+        ``link`` names no link of the model but a part this build does not
+        make (:func:`~.name_index.names_unbuilt_link`: one the saved
+        configuration being built suppresses, say) is skipped with a log
+        line, as a port on such a part is.
 
     Returns
     -------
     list of dict
-        The entries, rotated sensors moved onto their frame links.
+        The entries, rotated sensors moved onto their frame links, those on
+        a part this build does not make left out.
 
     Raises
     ------
     ValueError
-        When a sensor's ``link`` names no link of the model at all,
+        When a sensor's ``link`` names no link of the model and no part
+        this build leaves out,
         or a frame link's or its joint's name is already taken.
     """
     import numpy as np
@@ -213,6 +221,8 @@ def place_sensor_frames(model, entries, link_overrides=None,
     from .geometry import matrix_to_xyz_rpy
     from .linkref import component_index
     from .model import Port
+    from .name_index import names_unbuilt_link
+    from .namecfg import rename_inverse
     from .names import emitted_names
 
     out = []
@@ -232,6 +242,15 @@ def place_sensor_frames(model, entries, link_overrides=None,
                 if found.note:
                     print(f"note: gazebo_sensors: {found.note}")
                 entry = dict(entry, link=outputs[found.key])
+            elif found.how == "none" and names_unbuilt_link(
+                    # a link_names display name stands for its link key
+                    rename_inverse({"link_names": link_overrides or {}},
+                                   "link_names").get(str(ref), ref),
+                    [c.link_name for c in model.components],
+                    model.components, cad_names=cad_names):
+                print(f"      gazebo_sensors: {entry.get('name')!r} is on "
+                      f"{ref!r}, which is not in this model; sensor skipped")
+                continue
             elif found.how == "none":
                 # the sidecar would name a link the URDF does not have, and
                 # the ROS export refuses that later (_gz_sensor_elements);

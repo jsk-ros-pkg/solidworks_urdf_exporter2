@@ -31,7 +31,7 @@ from ..name_index import (
     NameIndex,
     instance_link,
     names_cad_part,
-    names_split_link,
+    names_unbuilt_link,
     shared_instance_depth,
 )
 from ..state import edge_ends
@@ -503,9 +503,8 @@ def resolve_ports(comps, ports_cfg, index=None, deferred=None,
         if parent_link is None:
             if (ref and why == "names no link of the model"
                     and cad_names is not None
-                    and (names_cad_part(ref, cad_names)
-                         or names_split_link(ref, keys, comps,
-                                             mirror_specs, cad_names))):
+                    and names_unbuilt_link(ref, keys, comps,
+                                           mirror_specs, cad_names)):
                 print(f"      ports: parent '{ref}' is not in this model; "
                       "port skipped")
                 continue

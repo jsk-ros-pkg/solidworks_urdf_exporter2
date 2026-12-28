@@ -577,6 +577,36 @@ def names_split_link(ref, keys, comps=(), mirror_specs=None, cad_names=None):
                    ref, keys, comps, mirror_specs, cad_names))
 
 
+def names_unbuilt_link(ref, keys, comps=(), mirror_specs=None,
+                       cad_names=None):
+    """Whether a setting naming no built link names one this build does
+    not make: a part of the CAD graph (excluded, dropped by a variant, or
+    suppressed in the saved configuration being built) or a link this build
+    splits (:func:`names_split_link`).
+
+    The one place that decides, for every setting that names a link (a
+    port's parent, the per-link sections, a ``gazebo_sensors:`` link),
+    whether it is skipped rather than refused as naming nothing.
+
+    Parameters
+    ----------
+    ref : str
+    keys : iterable of str
+        The built links' keys.
+    comps : iterable of Component, optional
+    mirror_specs : list of dict, optional
+    cad_names : set of str, optional
+        :func:`cad_part_names` of the graph; ``None`` knows no part.
+
+    Returns
+    -------
+    bool
+    """
+    if cad_names is not None and names_cad_part(ref, cad_names):
+        return True
+    return names_split_link(ref, keys, comps, mirror_specs, cad_names)
+
+
 def names_split_joint(ref, names_joint, keys, comps=(), mirror_specs=None,
                       cad_names=None):
     """Whether ``ref`` names a joint of the normal build that this build
