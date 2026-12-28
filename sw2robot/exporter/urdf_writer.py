@@ -629,11 +629,34 @@ PACKAGE_XML = """<?xml version="1.0"?>
 </package>
 """
 
+# Directories a package installs as programs (install(PROGRAMS ...)), not as
+# shared data.
+CMAKE_PROGRAM_DIRS = ("scripts",)
+
+
+def cmake_install_dirs(rel_paths):
+    """The ``install(DIRECTORY ...)`` list of a package holding the files
+    ``rel_paths`` (package-relative, ``/``-separated): each top-level directory
+    that holds a file, once, ``urdf`` first and the rest in the order they
+    first appear.  Files at the package root (package.xml, CMakeLists.txt)
+    and :data:`CMAKE_PROGRAM_DIRS` are not listed.  A mesh directory inside
+    another (``urdf/mesh``) is installed with it."""
+    dirs = []
+    for rel in rel_paths:
+        top, sep, _ = rel.partition("/")
+        if sep and top not in CMAKE_PROGRAM_DIRS and top not in dirs:
+            dirs.append(top)
+    if "urdf" in dirs:
+        dirs.remove("urdf")
+        dirs.insert(0, "urdf")
+    return " ".join(dirs)
+
+
 CMAKELISTS = """cmake_minimum_required(VERSION 3.0.2)
 project({name})
 find_package(catkin REQUIRED)
 catkin_package()
-install(DIRECTORY urdf meshes
+install(DIRECTORY {install_dirs}
   DESTINATION ${{CATKIN_PACKAGE_SHARE_DESTINATION}})
 """
 
@@ -669,7 +692,7 @@ PACKAGE_XML_ROS2 = """<?xml version="1.0"?>
 CMAKELISTS_ROS2 = """cmake_minimum_required(VERSION 3.8)
 project({name})
 find_package(ament_cmake REQUIRED)
-install(DIRECTORY urdf meshes launch rviz config
+install(DIRECTORY {install_dirs}
   DESTINATION share/${{PROJECT_NAME}})
 ament_package()
 """
@@ -898,7 +921,7 @@ PACKAGE_XML_ROS2_COUPLED = """<?xml version="1.0"?>
 CMAKELISTS_ROS2_COUPLED = """cmake_minimum_required(VERSION 3.8)
 project({name})
 find_package(ament_cmake REQUIRED)
-install(DIRECTORY urdf meshes launch rviz config
+install(DIRECTORY {install_dirs}
   DESTINATION share/${{PROJECT_NAME}})
 # The relay must be executable for `ros2 run`/launch to find it in libexec.
 # `colcon build --symlink-install` symlinks the installed file back to this
@@ -1220,4 +1243,7 @@ def write_ros_package(model, pkg_dir, email="auto@example.com"):
     with open_lf(os.path.join(pkg_dir, "package.xml")) as f:
         f.write(PACKAGE_XML.format(name=model.name, email=email))
     with open_lf(os.path.join(pkg_dir, "CMakeLists.txt")) as f:
-        f.write(CMAKELISTS.format(name=model.name))
+        # the source package holds its URDF in urdf/ and meshes in meshes/
+        f.write(CMAKELISTS.format(
+            name=model.name,
+            install_dirs=cmake_install_dirs(["urdf/", "meshes/"])))
