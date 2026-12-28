@@ -20,7 +20,7 @@ import { selectLink } from './link-info.js';
 import { hiddenLinks, toggleLinkVisible } from './link-look.js';
 import { applyLinkEdit, postArgs } from './mass-editor.js';
 import {
-  _jointLimits, _jointUnit, labelTypeOptions, typeLabel, typeOptionsHtml, typeShortLabel,
+  _jointLimits, _jointUnit, jointRangeUnset, labelTypeOptions, typeLabel, typeOptionsHtml, typeShortLabel,
 } from './selection.js';
 import { keepPanelState } from './panel-state.js';
 import { shortNames } from './short-names.js';
@@ -355,10 +355,8 @@ function renderJointRows(robot) {
     row.className = 'joint';
     row.dataset.link = child;
     row.style.marginLeft = (depth * 14) + 'px';
-    let lo = Number(j.limit.lower), hi = Number(j.limit.upper);
-    if (j.jointType === 'continuous' || (lo === 0 && hi === 0)) {
-      lo = -3.14; hi = 3.14;
-    }
+    // the slider's range is the one the viewer clamps to (_jointLimits)
+    const [lo, hi] = _jointLimits(j);
     // show the angle in DEGREES (mm for a slide), and draw ruler ticks at the
     // cardinal values (0, ±45, ±90 …) inside the range so the slider can be
     // eyeballed to a round angle.
@@ -404,6 +402,8 @@ function renderJointRows(robot) {
       `${label === null ? htmlEsc(child) : numberedNameHtml(label)}</span>` +
       (isMimic ? `<span class="mimictag">mimic</span>` : '') +
       driveTagHtml(child, isMov) +
+      (!isMimic && jointRangeUnset(j)
+        ? `<span class="norangetag" title="${escAttr(t('row.noRange'))}">⚠</span>` : '') +
       (packageState.massOnlyLinks.has(child) ? `<span class="motag">mass</span>` : '') +
       (packageState.compMeta[child]?.frame_only
         ? `<span class="frameonlytag">frame</span>` : '') +
