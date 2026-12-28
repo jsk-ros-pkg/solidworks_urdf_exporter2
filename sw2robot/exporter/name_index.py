@@ -536,6 +536,43 @@ def split_copy_sources(ref, keys, comps=(), mirror_specs=None,
     return out
 
 
+def mirror_copy_source(ref, keys, mirror_specs=None):
+    """The link ``ref`` names the ``mirror_limbs:`` copy of, before the
+    copies exist, or None.
+
+    The names of the generated links follow from the config alone
+    (:func:`~.limb_mirror.mirror_source_names`): a reference that is the
+    copy's name of a built link, by an entry whose ``root`` is a built link
+    too, names a link ``mirror_limbs:`` will make.  Whether the source is in
+    the limb is known only once the tree is: the build's check
+    (:func:`~.modelparts.config_tree.check_link_refs`), which runs on the
+    built model, still stops on a copy that was not made.
+
+    Parameters
+    ----------
+    ref : str
+    keys : iterable of str
+        The built links' keys.
+    mirror_specs : list of dict, optional
+        The config's ``mirror_limbs:`` entries.
+
+    Returns
+    -------
+    str or None
+    """
+    from .limb_mirror import mirror_source_names
+
+    keys = set(keys)
+    specs = mirror_specs if isinstance(mirror_specs, (list, tuple)) else []
+    for spec in specs:
+        if not isinstance(spec, dict) or str(spec.get("root")) not in keys:
+            continue
+        for source in mirror_source_names(spec, ref):
+            if source in keys:
+                return source
+    return None
+
+
 def names_split_link(ref, keys, comps=(), mirror_specs=None, cad_names=None):
     """Whether ``ref`` names a link this build does not make whole: a
     sub-assembly it expands, or a ``mirror_limbs:`` copy of such a link or

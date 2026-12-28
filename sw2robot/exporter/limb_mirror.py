@@ -485,7 +485,7 @@ def _mirrored_component(comp, source_link, new_name, signs, mesh_file):
     visual = S @ origin_matrix(comp.visual_xyz, comp.visual_rpy) @ S
     out.visual_xyz, out.visual_rpy = matrix_to_xyz_rpy(visual)
     if getattr(comp, "collision", None) is not None:
-        out.collision = comp.collision.mirrored(S, source_link)
+        out.collision = reflect_collision(comp.collision, signs, source_link)
     if comp.sw_com is not None and comp.sw_inertia is not None:
         _mass, com, inertia = reflect_inertial(
             comp.sw_mass or 0.0, comp.sw_com, comp.sw_inertia, signs)
@@ -513,6 +513,25 @@ def _mirrored_component(comp, source_link, new_name, signs, mesh_file):
         out.inertial_override = {"mass": ov["mass"], "com": com,
                                  "inertia": inertia}
     return out
+
+
+def reflect_collision(spec, signs, source_link):
+    """The ``collision:`` of a source link, as it holds for its
+    ``mirror_limbs:`` copy reflected through ``signs``
+    (:meth:`~.collision.LinkCollision.mirrored`).
+
+    Parameters
+    ----------
+    spec : LinkCollision
+    signs : sequence of 3 ints
+        The copy's per-axis reflection.
+    source_link : str
+
+    Returns
+    -------
+    LinkCollision
+    """
+    return spec.mirrored(_reflection(signs), source_link)
 
 
 def reflect_inertial_entry(entry, signs):

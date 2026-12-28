@@ -1194,6 +1194,8 @@ ${a.n} 個のリンク: 名前をクリックで全選択、矢印で折りた�
       ja: "メッシュファイル" },
     'coll.mode.none': { en: "none",
       ja: "なし" },
+    'coll.fromSource': { en: a => `From the mirror source '${a.src}', reflected; an edit gives this link its own entry.`,
+      ja: a => `ミラー元 '${a.src}' の設定を反転したもの。編集するとこのリンク専用の設定になります。` },
     'coll.replaced': { en: "(replaced by the primitives)",
       ja: "（プリミティブで置換）" },
     'coll.threshold': { en: "threshold",

@@ -649,5 +649,7 @@
                        text-overflow: ellipsis; white-space: nowrap; }
   #linkinfo .cl-item.on .cl-pick { color: #7fe0ff; }
   #linkinfo .cl-note { color: #7f8a96; font-size: calc(var(--text-tiny) + .5px); }
+  /* a mirrored copy's collision that comes from its source: a sentence, wrapped */
+  #linkinfo .cl-from .cl-note { flex: 1 1 100%; min-width: 0; white-space: normal; }
   #linkinfo .cl-edit, #linkinfo .cl-fit { border: 1px solid #2f3b46; border-radius: 4px;
                                           padding: 3px 4px; margin: 4px 0; }
