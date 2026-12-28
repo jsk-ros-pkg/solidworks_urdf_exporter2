@@ -89,6 +89,27 @@ def name_map(cfg, key):
     return names_section(cfg, key) or {}
 
 
+def shown_name(cfg, key, ref):
+    """The name the build gives the link or joint whose key is ``ref``:
+    its display name in the rename map ``key``, or ``ref`` itself when the
+    map gives it none (absent or falsy, as in :func:`rename_inverse`).
+
+    Parameters
+    ----------
+    cfg : dict or None
+        The joint config.
+    key : str
+        ``link_names`` or ``joint_names``.
+    ref : object
+        A map key as written.
+
+    Returns
+    -------
+    object
+    """
+    return name_map(cfg, key).get(ref) or ref
+
+
 def rename_inverse(cfg, key):
     """``{display name: key}`` of a rename map of the config.
 
