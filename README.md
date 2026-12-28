@@ -464,7 +464,12 @@ one body per screw), then derives from the CAD itself:
 
 * **per-joint damping** of `effort / velocity` — the torque-speed slope of that
   joint's own servo, so a leg cannot be swung faster in sim than the real motor
-  can drive it;
+  can drive it, plus the joint's own viscous damping from its URDF
+  `<dynamics damping>` (joints.yaml `dynamics:`), and that `<dynamics
+  friction>` as the MJCF joint's `frictionloss` — scikit-robot's converter
+  reads no `<dynamics>`, so sw2robot writes both (absolute values, N*s/m on a
+  prismatic joint); a joint without `<dynamics>` gets exactly the converter's
+  damping;
 * **a contact sphere per foot**, sized from that foot's own contact patch and
   tangent to its lowest point, because the convex hull of a flat bracket end
   gives contact points that jump around under a walking policy;
@@ -484,7 +489,9 @@ package.
 
 Feeding it to an RL framework that brings its own actuator model (mjlab, say,
 which deletes the MJCF's actuators and keyframe and substitutes its own) needs
-two things: `--mujoco-no-backemf-damping`, so the joint is not damped twice, and
+two things: `--mujoco-no-backemf-damping`, so the joint is not damped twice
+(the MJCF damping is then the URDF's `<dynamics damping>` alone, none without
+it; `frictionloss` stays), and
 foot names that match what the task config selects on. The contact sphere and
 site are named after the link (`FL_foot_toe`, `FL_foot`) unless you say
 otherwise; `write_mjcf_package(foot_links={"FL_foot": "FL", ...})` names them
