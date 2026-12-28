@@ -474,6 +474,9 @@ class MateEntityRecord(BaseModel):
     # the reference component's full Name2 as SolidWorks names it; None for
     # the assembly itself (or not read: then ``errors`` says so)
     owner: str | None = None
+    # IMateInPlace.MateEntityType (swSelectType_e) of an in-place mate's
+    # entity; None for any other mate, or not read
+    entity_type: int | None = None
     # member -> what reading it raised; written only when one failed
     errors: dict[str, str] | None = None
 
@@ -505,6 +508,9 @@ class MateRecord(LaterKeysModel):
     maximum_variation: float | None = None  # IMate2.MaximumVariation
     minimum_variation: float | None = None  # IMate2.MinimumVariation
     entities: list[MateEntityRecord] | None = None
+    # IMateInPlace.Component of an in-place mate: the full Name2 of the
+    # part made in place; None for any other mate, or not read
+    component: str | None = None
     # the interface GetDefinition was read through (the type's in
     # cad_record.MATE_INTERFACES; None when it has none there)
     definition_interface: str | None = None

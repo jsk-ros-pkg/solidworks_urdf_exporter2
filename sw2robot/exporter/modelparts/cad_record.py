@@ -515,6 +515,8 @@ def _mate_record(mf, folders):
         rec.error_is_warning = _bool(code[1]) if len(code) > 1 else None
     else:
         rec.error_code = _int(code)
+    if mf.type_name == _com.IN_PLACE_MATE:
+        return _in_place_record(mf, rec, read)
     if mf.mate is None:
         read.errors.update(mf.read_errors)
         read.fail("GetSpecificFeature2", "SolidWorks gave no IMate2")
@@ -544,6 +546,47 @@ def _mate_record(mf, folders):
     rec.error = read.error_text()
     read.report()
     return rec
+
+
+def _in_place_record(mf, rec, read):
+    """Fill ``rec`` for an in-place mate through ``IMateInPlace``
+    (:attr:`~.com_parts.MateFeature.in_place`): per entity its owner
+    (``MateComponentName``) and type (``MateEntityType``), and the part made
+    in place (``Component``).  The ``IMate2`` members it has not are not
+    read, so they are no failure.  ``MateEntity(i)`` is not read: it gives
+    nothing for a suppressed part, which is no failure either."""
+    mate = mf.in_place
+    if mate is None:
+        read.errors.update(mf.read_errors)
+        read.fail("GetSpecificFeature2", "SolidWorks gave no IMateInPlace")
+    else:
+        count = _int(read.get(mate, "GetMateEntityCount", absent_ok=False))
+        rec.entities = []
+        for i in range(count or 0):
+            label = f"entity {i}"
+            owner = read.get(mate, "MateComponentName", i,
+                             label=f"{label} MateComponentName",
+                             absent_ok=False)
+            etype = read.get(mate, "MateEntityType", i,
+                             label=f"{label} MateEntityType",
+                             absent_ok=False)
+            mine = {k[len(label):].strip(): v
+                    for k, v in read.errors.items()
+                    if k.startswith(label + " ")}
+            rec.entities.append(MateEntityRecord(
+                owner=owner if isinstance(owner, str) and owner else None,
+                entity_type=_int(etype), errors=mine or None))
+        comp = query_iface(_none(read.get(mate, "Component",
+                                          absent_ok=False)), "IComponent2")
+        if comp is not None:
+            rec.component = _name2(comp, read, "Component")
+    rec.error = read.error_text()
+    read.report()
+    return rec
+
+
+def _none(value):
+    return None if value is NOT_READ else value
 
 
 def _seed(value):

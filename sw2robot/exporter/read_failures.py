@@ -64,12 +64,17 @@ BROKEN_FILE = ("reading a component's file",
 #: record (:mod:`.modelparts.cad_record`) could not read; no build reads it
 CAD_RECORD = ("recording what SolidWorks holds",
               "that value is null in graph.json's CAD record")
+#: whether a mate is suppressed (``IFeature.IsSuppressed``) could not be
+#: read (:class:`~.modelparts.com_parts.MateSuppression`)
+MATE_SUPPRESSION = ("reading whether a mate is suppressed",
+                    "the mate is read as not suppressed")
 
 #: the name each kind has in ``graph.json`` (:class:`~.state.ReadFailure`)
 KINDS = {"mass": MASS, "material": MATERIAL, "appearance": APPEARANCE,
          "placement": PLACEMENT, "mirror": MIRROR, "frame": FRAMES,
          "component": RESOLVE, "missing_file": MISSING_FILE,
-         "broken_file": BROKEN_FILE, "cad_record": CAD_RECORD}
+         "broken_file": BROKEN_FILE, "cad_record": CAD_RECORD,
+         "mate_suppression": MATE_SUPPRESSION}
 
 #: why a part has no mesh: (what was being done, what it means or what to
 #: do, why in a few words, whether the user is warned).  The mesh export
