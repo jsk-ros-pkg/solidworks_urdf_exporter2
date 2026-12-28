@@ -362,6 +362,85 @@ def _join_origin(level, adjacency, kept, world_of, rec_of):
         "b": host if lj.b == ORIGIN else lj.b}) for lj in limits], unread
 
 
+def _inner_pairs(sub, kept, world_of, rec_of, locks=()):
+    """The pairs the mates inside one sub-assembly give an expanded instance.
+
+    The one place that turns a sub-assembly's own mates into the build's
+    pairs: its mate edges, its origin (see :func:`_join_origin`), the parts
+    its ``ground`` lists locked together (with recorded origin mates, only
+    the ones tied to the origin by a mate that was not read), and the parts
+    a rigid hidden chain holds on a fixed part (see :func:`_hidden_anchors`).
+    The build of an expanded instance (:func:`_expand_one`) and the decision
+    whether a sub-assembly moves (:func:`_subgraph_is_movable`) both read
+    them, so a slide the build holds still is not taken for a moving one.
+
+    Parameters
+    ----------
+    sub : SubGraph
+        The sub-assembly's internals.
+    kept : dict
+        ``{child name: build name}`` of the children taking part.
+    world_of : dict
+        ``{child name: 4x4 world}`` of the same children.
+    rec_of : callable
+        ``rec_of(edge, *frame)``: the build record of one mate edge, its
+        geometry mapped with the frame of the first of the children
+        ``frame`` the build has a frame for.
+    locks : collection of frozenset
+        Child-name pairs a rigid hidden chain holds together.
+
+    Returns
+    -------
+    adjacency : dict
+        ``frozenset((a, b)) -> record`` of the build names.
+    origin_limits : list of LimitJoint
+        The limit mates to the sub-assembly's origin (see
+        :func:`_join_origin`).
+    """
+    adjacency = {}
+    for e in sub.edges:
+        if e.a in kept and e.b in kept:
+            adjacency[frozenset((kept[e.a], kept[e.b]))] = rec_of(e, e.a, e.b)
+    origin_limits = []
+    if getattr(sub, "origin", None) is not None:
+        _host, origin_limits, unread = _join_origin(
+            sub, adjacency, kept, world_of,
+            lambda e, host: rec_of(e, host, e.a))
+        grounded = [kept[g] for g in unread]
+    else:
+        grounded = [kept[g] for g in sub.ground if g in kept]
+    # a LOCK record, not just a type string, so the global solve sees its
+    # rows: otherwise grounded parts stay free there
+    for i in range(1, len(grounded)):
+        adjacency.setdefault(frozenset((grounded[0], grounded[i])),
+                             _lock_record())
+    for pair in locks:
+        adjacency.setdefault(frozenset(kept[n] for n in pair), _lock_record())
+    return adjacency, origin_limits
+
+
+def _lock_fixed_together(fixed, adjacency):
+    """Lock the parts Fixed in one document together.
+
+    Two parts FIXED in a sub-assembly document cannot move against each other
+    whatever else joins them: the lock goes on top of their mates, which
+    alone may make them a hinge.  One without any pair stays out: it only
+    makes the global solve larger, and the tree hangs it from the others (see
+    :func:`_fixed_host`).
+
+    Parameters
+    ----------
+    fixed : iterable of str
+        Build names of the parts Fixed in the document.
+    adjacency : dict
+        The pairs; changed in place.
+    """
+    mated = {n for key in adjacency for n in key}
+    fixed = sorted(n for n in fixed if n in mated)
+    for other in fixed[1:]:
+        _lock_on_top(adjacency, frozenset((fixed[0], other)))
+
+
 def _lock_mate_less_children(comps, adjacency, ground):
     """Fix each mate-less island of expanded sub-assembly children to the
     child fixed to the frame of the sub-assembly that holds it.
@@ -593,6 +672,50 @@ def observed_turning_pairs(graph, fasteners=(None, None)):
     return out
 
 
+def _slides_free_inside(sub, rec_of):
+    """Does the solve of ``sub``'s own pairs free a joint its edges weld?
+
+    An edge that leaves only a slide along its concentric axis classifies
+    fixed on its own; the assembly-wide solve
+    (:func:`~.solver._demote_globally_locked`) is what makes it prismatic
+    when nothing else holds it.  The expansion decision asks that same
+    solve, on the pairs an expanded instance of ``sub`` gives the build
+    (:func:`_inner_pairs`, the parts Fixed in the document locked
+    together), so a free rod expands whatever stops its turn, and a slide
+    the origin, the ground or a Fixed part holds does not.  Hidden parts
+    are counted: SolidWorks solves their mates, and which ones are hidden
+    is a matter of each instance.  The mates outside the sub-assembly are
+    not known here; the build's own solve judges them once expanded.
+
+    Parameters
+    ----------
+    sub : SubGraph
+        The sub-assembly's internals.
+    rec_of : callable
+        ``rec_of(edge, *frame)``: the record the build makes of one of its
+        mate edges (see :func:`_inner_pairs`).
+
+    Returns
+    -------
+    bool
+    """
+    if not sub.edges:
+        return False
+    kept = {cs.name: cs.name for cs in sub.components}
+    world_of = {cs.name: cs.world_matrix() for cs in sub.components}
+    adjacency, _limits = _inner_pairs(sub, kept, world_of, rec_of)
+    _lock_fixed_together((cs.name for cs in sub.components if cs.fixed),
+                         adjacency)
+    edge = {k: mate_relation(rec).joint for k, rec in adjacency.items()}
+    welded = {k for k, j in edge.items() if j[0] == "fixed"}
+    if not welded:
+        return False
+    from .solver import _demote_globally_locked
+    with _report.ignoring():
+        _demote_globally_locked(sub.components, adjacency, edge)
+    return any(edge[k][0] != "fixed" for k in welded)
+
+
 def _subgraph_is_movable(sub, subs, _seen=None, min_radius=None,
                          use_limit_joints=True, turning=None,
                          part_path=None, fasteners=None, solving=False,
@@ -622,15 +745,21 @@ def _subgraph_is_movable(sub, subs, _seen=None, min_radius=None,
     seen_turning = turning.get(part_path, ())
     hardware = _hardware_names(sub, fasteners)
 
-    def moves(e):
+    def rec_of(e, *_frame):
+        # the sub-assembly's own frame: no mapping
         rec = _edge_rec(e, lock_rotation)
         rec["strict"] = True
         rec["strict_min_radius"] = min_radius
         _bearing_evidence(rec, frozenset((e.a, e.b)), hardware, fasteners,
                           seen_turning)
-        return mate_relation(rec).movable
+        return rec
+
+    def moves(e):
+        return mate_relation(rec_of(e)).movable
 
     if any(moves(e) for e in sub.edges):
+        return True
+    if _slides_free_inside(sub, rec_of):
         return True
     # a part moving on the origin moves against the parts rigid with it
     # (see _join_origin); with none, the origin's mates are left out
@@ -793,20 +922,23 @@ weld_fasteners
                            for o in g.get("owners", [])]
         return rec
 
-    for e in (() if rigid else sub.edges):
-        if e.a not in name_map or e.b not in name_map:
-            continue
-        adjacency[frozenset((name_map[e.a], name_map[e.b]))] = internal_rec(
-            e, e.a, e.b)
-
-    # the sub-assembly's origin, where its mates were recorded: the parts it
-    # holds are locked together, and its mates to the others go on their
-    # pair with a held part (the origin's frame is that part's)
-    origin_limits, unread = [], []
-    if getattr(sub, "origin", None) is not None and not rigid:
-        _host, origin_limits, unread = _join_origin(
-            sub, adjacency, name_map, world_of,
-            lambda e, host: internal_rec(e, host, e.a))
+    # the mates inside, the origin's (the parts it holds are locked
+    # together, its mates to the others go on their pair with a held part),
+    # the grounded parts and the rigid hidden chains: see _inner_pairs.
+    # Solved as rigid, every child is welded where it sits instead
+    origin_limits = []
+    if rigid:
+        if children:
+            anchor = next((c.name for c in children if c.sub_anchor),
+                          children[0].name)
+            for c in children:
+                if c.name != anchor:
+                    adjacency.setdefault(frozenset((anchor, c.name)),
+                                         _lock_record())
+    else:
+        inner, origin_limits = _inner_pairs(sub, name_map, world_of,
+                                            internal_rec, locks)
+        adjacency.update(inner)
 
     # limit mates authored inside the sub-assembly: same sub-frame -> world
     # mapping as its edges, so the slide/hinge axis follows a flexible pose.
@@ -850,29 +982,6 @@ weld_fasteners
     if n_lim:
         print(f"        {n_lim} limit-mate joint(s) inside "
               f"(SolidWorks sliders/hinges)")
-
-    # children mated to the sub-assembly ORIGIN are rigid w.r.t. each other.
-    # The synthetic LOCK needs a mate RECORD (not just a type string) so the
-    # global twist solve sees its rows -- otherwise grounded electronics
-    # (RasPi PCB + headers) stay "free" globally despite being grounded.
-    # Where the origin mates were recorded, the parts they hold are locked
-    # in _join_origin; a part tied to the origin only by a mate that was not
-    # read is treated as ``ground`` was before.
-    grounded = ([name_map[g] for g in unread]
-                if getattr(sub, "origin", None) is not None
-                else [name_map[g] for g in sub.ground if g in name_map])
-    if rigid and children:
-        # weld every child where it sits, the ones no mate holds included
-        anchor = next((c.name for c in children if c.sub_anchor),
-                      children[0].name)
-        grounded = [anchor] + [c.name for c in children if c.name != anchor]
-    for i in range(1, len(grounded)):
-        key = frozenset((grounded[0], grounded[i]))
-        adjacency.setdefault(key, _lock_record())
-    # a part a rigid hidden chain held on a fixed part (see _hidden_anchors)
-    for pair in locks:
-        adjacency.setdefault(frozenset(name_map[n] for n in pair),
-                             _lock_record())
 
     def child_of_owner(owner):
         # inst.name itself may contain '/' once expansion nests, so match
@@ -932,20 +1041,14 @@ weld_fasteners
                     if np.linalg.norm(d) > 1e-9:
                         rec2["axis"] = (np.asarray(g["points"][0], float), d)
 
-    # Two parts FIXED in the sub-assembly document (`ground` lists only those
-    # mated to its origin) cannot move against each other whatever else joins
-    # them: the lock goes on top of their mates, which alone may make them a
-    # hinge.  Done once the outside mates are on the children, which may be
-    # the only ones a fixed part has.  One without any mate stays out: it
-    # only makes the global solve larger, and the tree hangs it from the
-    # others (see _fixed_host).
+    # The parts FIXED in the sub-assembly document (`ground` lists only those
+    # mated to its origin) are locked together (see _lock_fixed_together).
+    # Done once the outside mates are on the children, which may be the only
+    # ones a fixed part has.
     comps = [c for c in comps if c.name != inst.name] + children
-    mated = {n for key in adjacency for n in key}
     for unit in (inst.name, *inst.fixed_in):
-        fixed = sorted(c.name for c in comps
-                       if unit in c.fixed_in and c.name in mated)
-        for other in fixed[1:]:
-            _lock_on_top(adjacency, frozenset((fixed[0], other)))
+        _lock_fixed_together((c.name for c in comps if unit in c.fixed_in),
+                             adjacency)
 
     if inst.name in ground:
         # the instance was grounded as a whole; what stays put inside it is
