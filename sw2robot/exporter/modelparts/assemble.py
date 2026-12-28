@@ -325,6 +325,11 @@ def apply_link_overrides(comps, config, warn=True, index=None):
         # volume, not the SolidWorks value computed with the CAD
         # material (see urdf_writer._inertial_xml)
         c.density_override = True
+        # a density and a target mass exclude each other.  The editor keeps
+        # only one per link, but a mirrored copy takes its source's target
+        # mass: the copy's own density wins over that.  A `masses:` entry
+        # on the same link still wins: it is applied below.
+        c.mass_target = None
 
     # per-link target mass (kg) -- the web editor's direct-weight setting.
     # Mutually exclusive with a density override: a target mass rescales the
