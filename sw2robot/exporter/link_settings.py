@@ -51,6 +51,9 @@ from __future__ import annotations
 
 from . import sectioncfg
 
+#: the per-link collision section (:data:`~.collision.COLLISION_KEY`)
+COLLISION = "collision"
+
 OWN = "own"
 SOURCE = "source"
 CAD = "cad"
@@ -59,11 +62,10 @@ CAD = "cad"
 MASS_GROUP = (sectioncfg.MASSES, sectioncfg.DENSITIES, sectioncfg.INERTIAL)
 
 #: every per-link section and whether a source's row reaches its copy
-#: when the copy has no row of its own (in its group).  ``inertial:``
-#: reaches it reflected (:data:`REFLECTED`); ``colors:``, ``materials:``
-#: and ``collision:`` are resolved by
-#: the link they name (a copy's CAD appearance and collision are its
-#: source's, reflected).  A new per-link section needs an entry here
+#: when the copy has no row of its own (in its group).  ``inertial:`` and
+#: ``collision:`` reach it reflected (:data:`REFLECTED`); ``colors:`` and
+#: ``materials:`` are resolved by the link they name (a copy's CAD
+#: appearance is its source's).  A new per-link section needs an entry here
 #: (``tests/test_link_settings.py`` fails without one).
 FROM_SOURCE = {
     sectioncfg.MASSES: True,
@@ -73,7 +75,7 @@ FROM_SOURCE = {
     sectioncfg.FRAME_ONLY: True,
     "colors": False,
     sectioncfg.MATERIALS: False,
-    "collision": False,
+    COLLISION: True,
     # the link's name and the "weight checked" mark: a copy is named by its
     # mirror_limbs: entry (limb_mirror) and is checked on its own
     "link_names": False,
@@ -82,7 +84,12 @@ FROM_SOURCE = {
 
 #: the sections written in their link's own frame: a source's row reaches
 #: its copy reflected through the copy's plane
-REFLECTED = (sectioncfg.INERTIAL,)
+REFLECTED = (sectioncfg.INERTIAL, COLLISION)
+
+#: the settings that drop a link's geometry: a ``collision:`` that reaches
+#: a copy from its source holds on it only without one of them (a row the
+#: copy has of its own is refused beside them by the URDF writer)
+SHAPELESS = (sectioncfg.FRAME_ONLY, sectioncfg.MASS_ONLY)
 
 #: the group of each section: a section of no group is a group of itself
 GROUP_OF = {s: (MASS_GROUP if s in MASS_GROUP else (s,)) for s in FROM_SOURCE}
@@ -165,6 +172,9 @@ def _from_source(section, value, source, signs):
         raise ValueError(
             f"the {section}: entry of '{source}' reaches its mirrored copy "
             f"reflected, and the copy's mirror plane is not known")
+    if section == COLLISION:
+        from .limb_mirror import reflect_collision
+        return reflect_collision(value, signs, source)
     from .limb_mirror import reflect_inertial_entry
     from .mass_model import parse_inertial_entry
     return reflect_inertial_entry(parse_inertial_entry(source, value), signs)
@@ -187,6 +197,11 @@ def _resolve(rows, key, source, moving, signs=None):
             continue           # the copy set this property its own way
         merged[section] = (_from_source(section, value, source, signs),
                            SOURCE)
+    # the source's collision is part of the copy's geometry: a copy that
+    # drops its geometry drops it too
+    if (merged.get(COLLISION, (None, OWN))[1] == SOURCE
+            and any(s in merged for s in SHAPELESS)):
+        del merged[COLLISION]
     # the order within a link holds on the copy too; its own mass_only is
     # not checked against its joint (see the module docstring)
     held, lost = _hold({s: v for s, (v, _o) in merged.items()}, False)
@@ -202,7 +217,8 @@ def effective_link_settings(rows, key, source=None, moving=(), signs=None):
     rows : dict
         ``{section: {link key: value}}``, each section resolved to
         canonical link keys (:func:`resolved_link_rows`); a list section
-        holds ``True`` for each link it names.
+        holds ``True`` for each link it names, ``collision:`` a
+        :class:`~.collision.LinkCollision` for each.
     key : str
         The link.
     source : str or None
@@ -272,4 +288,8 @@ def resolved_link_rows(config, index, report=None):
         raw = sectioncfg.link_list_strict(config, section)
         rows[section] = dict.fromkeys(
             index.resolve_keys(raw, section, report=report), True)
+    from .collision import parse_collision_config
+    rows[COLLISION] = index.resolve_map(
+        parse_collision_config((config or {}).get(COLLISION)), COLLISION,
+        report=report)
     return rows

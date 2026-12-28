@@ -11,6 +11,7 @@ from test_variant_split_mirrored_link import _graph
 
 from sw2robot.exporter import link_settings as ls
 from sw2robot.exporter import sectioncfg
+from sw2robot.exporter.collision import LinkCollision
 from sw2robot.exporter.model import build_model
 from sw2robot.exporter.modelparts.config_tree import LINK_SECTIONS
 from sw2robot.exporter.variant import LINK_SETTING_KEYS
@@ -37,8 +38,10 @@ def test_every_per_link_section_has_an_entry():
 
 @pytest.mark.parametrize("section", sorted(ls.FROM_SOURCE))
 def test_source_own_and_both(section):
-    # a row in the link's own frame (a mass only) the mirror leaves as it is
-    S = {"mass": 0.5} if section in ls.REFLECTED else "S"
+    # a row in the link's own frame the mirror leaves as it is (a mass
+    # only; a collision without primitives)
+    S = ({"mass": 0.5} if section == sectioncfg.INERTIAL
+         else LinkCollision() if section in ls.REFLECTED else "S")
     src = {section: {"arm": S}}
     own = {section: {"mirrored_arm": "C"}}
     both = {section: {"arm": S, "mirrored_arm": "C"}}

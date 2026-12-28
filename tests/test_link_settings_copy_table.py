@@ -178,9 +178,11 @@ def test_a_copy_without_rows_exports_as_before(tmp_path, link, subset):
 
 
 def test_the_table_covers_every_source_section():
-    # a new per-link section that reaches a copy needs a row in this table
+    # a new per-link section that reaches a copy needs a row in this table;
+    # collision: is no weight setting, and what reaches a copy of it is
+    # measured in test_mirror_copy_collision
     reaching = {s for s, carried in ls.FROM_SOURCE.items()
-                if carried or s in ls.MASS_GROUP}
+                if carried or s in ls.MASS_GROUP} - {ls.COLLISION}
     assert reaching <= set(SECTIONS), reaching - set(SECTIONS)
     assert set(SECTIONS) <= {*sectioncfg.LINK_MAPS, *sectioncfg.LINK_LISTS}
 

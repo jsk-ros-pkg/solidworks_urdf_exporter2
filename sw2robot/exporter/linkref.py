@@ -44,7 +44,10 @@ MATCH_KINDS = ("key", "sw_name", "alias", "output", "mesh", "ambiguous",
                "none")
 
 #: What :meth:`LinkIndex.presence` answers for a reference.
-PRESENCE_STATES = ("present", "left_out", "ambiguous", "unknown")
+#: ``"generated"`` is a link ``mirror_limbs:`` will make, which an index of
+#: the links before the copies exist does not hold yet.
+PRESENCE_STATES = ("present", "generated", "left_out", "ambiguous",
+                   "unknown")
 
 
 @dataclass(frozen=True)
@@ -396,6 +399,11 @@ class LinkIndex:
     mirror_specs : list or None
         The config's ``mirror_limbs:``, for a link this build splits
         (:meth:`presence`).
+    copies_pending : bool
+        The index is of the links before ``mirror_limbs:`` made its copies:
+        a reference to a copy it will make is ``"generated"``
+        (:meth:`presence`).  False once the copies exist, when one that is
+        not there was not made.
     """
 
     entries: dict = field(default_factory=dict)
@@ -405,6 +413,7 @@ class LinkIndex:
     excluded: set = field(default_factory=set)
     cad_names: set | None = None
     mirror_specs: list | None = None
+    copies_pending: bool = False
 
     @classmethod
     def from_urdf(cls, root, components=None):
@@ -564,7 +573,10 @@ class LinkIndex:
         this build leaves out (``exclude:``, the saved configuration being
         built, a variant, a link it splits) is ``"left_out"`` and skipped;
         one naming nothing in the CAD is ``"unknown"``; one naming several
-        links is ``"ambiguous"`` (:meth:`match`).
+        links is ``"ambiguous"`` (:meth:`match`); one naming a copy
+        ``mirror_limbs:`` will make of a held link is ``"generated"``
+        (:func:`~.name_index.mirror_copy_source`): its setting is applied
+        once the copy exists.
 
         Parameters
         ----------
@@ -579,7 +591,11 @@ class LinkIndex:
         -------
         Presence
         """
-        from .name_index import names_split_link, names_unbuilt_link
+        from .name_index import (
+            mirror_copy_source,
+            names_split_link,
+            names_unbuilt_link,
+        )
 
         found = self.match(ref)
         if found.key is not None:
@@ -591,6 +607,11 @@ class LinkIndex:
             mirror_specs = self.mirror_specs
         if str(ref) in self.excluded:
             return Presence("left_out", None, "exclude:")
+        source = (mirror_copy_source(ref, keys, mirror_specs)
+                  if self.copies_pending else None)
+        if source is not None:
+            return Presence("generated", None,
+                            f"the mirror_limbs: copy of '{source}'")
         if names_unbuilt_link(ref, keys, self.components, mirror_specs,
                               self.cad_names):
             why = ("this build splits that link"

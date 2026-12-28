@@ -9,6 +9,7 @@ import threading
 from sw2robot.exporter.instance_tree import (
     find_subgraph,
 )
+from sw2robot.exporter.link_settings import OWN
 from sw2robot.exporter.names import (
     package_names,
 )
@@ -19,7 +20,12 @@ from .joint_rows import (
 from .package import (
     _cad_mode,
     _joints_yaml_path,
+    _link_mirror_signs,
+    _link_mirror_sources,
+    _load_graph,
     _package_variant_names,
+    _urdf_child_joint_types,
+    _urdf_link_names,
 )
 from .yamldoc import (
     _yaml_config,
@@ -80,14 +86,61 @@ def _collision_payload(txt, pkg_dir=None, urdf_rel=None):
     cfg = _yaml_config(txt)
     raw = cfg.get(C.COLLISION_KEY) or {}
     specs = C.parse_collision_config(raw)
-    display = package_names(txt, pkg_dir, urdf_rel).link_display
-    links = {display(key): {"key": key, "entry": spec.to_config()}
+    names = package_names(txt, pkg_dir, urdf_rel)
+    display = names.link_display
+    links = {display(key): {"key": key, "entry": spec.to_config(),
+                            "from": OWN}
              for key, spec in specs.items()}
+    links.update(_copied_collisions(cfg, names, pkg_dir, urdf_rel, links))
     return {"links": links, "modes": list(C.MODES),
             "default_mode": C.DEFAULT_MODE, "combines": list(C.COMBINES),
             "default_combine": C.DEFAULT_COMBINE,
             "types": {k: list(v) for k, v in C.PRIMITIVE_SIZE_KEYS.items()},
             "coacd_qualities": sorted(COACD_PRESETS)}
+
+
+def _copied_collisions(cfg, names, pkg_dir, urdf_rel, own):
+    """The ``collision:`` that holds for each ``mirror_limbs:`` copy of the
+    served URDF without an entry of its own (in ``own``, by URDF link
+    name): its source's, reflected, as the build writes it
+    (:func:`~sw2robot.exporter.link_settings.effective_link_settings`).
+
+    Returns
+    -------
+    dict
+        ``{URDF link name: {"key", "entry", "from": "source", "source"}}``.
+    """
+    from sw2robot.exporter.link_settings import (
+        COLLISION,
+        SOURCE,
+        effective_link_settings,
+        moving_links,
+        resolved_link_rows,
+    )
+    from sw2robot.exporter.names import config_link_index
+
+    sources = _link_mirror_sources(pkg_dir, urdf_rel)
+    copies = {dl: src for dl, src in sources.items() if dl not in own}
+    if not copies:
+        return {}
+    graph = _load_graph(pkg_dir)
+    index = config_link_index(pkg_dir, urdf_rel,
+                              graph.components if graph else [])
+    rows = resolved_link_rows(cfg, index)
+    signs = _link_mirror_signs(pkg_dir, urdf_rel)
+    key_of = names.link_keys
+    moving = {key_of.get(dl, dl) for dl in moving_links(
+        _urdf_link_names(pkg_dir, urdf_rel),
+        _urdf_child_joint_types(pkg_dir, urdf_rel))}
+    out = {}
+    for dl, src in copies.items():
+        key = key_of.get(dl, dl)
+        held = effective_link_settings(rows, key, src, moving,
+                                       signs.get(dl)).get(COLLISION)
+        if held is not None and held[1] == SOURCE:
+            out[dl] = {"key": key, "entry": held[0].to_config(),
+                       "from": SOURCE, "source": src}
+    return out
 
 
 def _set_link_collision_yaml(doc, link, entry, key=None, pkg_dir=None):

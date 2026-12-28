@@ -463,7 +463,13 @@ function renderPanel() {
   const modeOpts = meta.modes.map(m => [m, t(`coll.mode.${m}`)]);
   let modeSel = sel('cl-mode', modeOpts, replaced ? meta.default_mode : d.mode);
   if (replaced) { modeSel = modeSel.replace('<select ', '<select disabled '); }
-  let html = `<div class="cl-row">${t('coll.source')} ` + modeSel;
+  // a mirror_limbs: copy without an entry of its own holds its source's
+  const held = meta.links?.[collState.link];
+  let html = held?.from === 'source'
+    ? `<div class="cl-row cl-from"><span class="cl-note">` +
+      `${escAttr(t('coll.fromSource', { src: held.source }))}</span></div>`
+    : '';
+  html += `<div class="cl-row">${t('coll.source')} ` + modeSel;
   if (replaced) { html += ` <span class="cl-note">${t('coll.replaced')}</span>`; }
   html += '</div>';
   if (!replaced && d.mode === 'coacd') {

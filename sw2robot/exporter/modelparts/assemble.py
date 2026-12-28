@@ -367,6 +367,7 @@ def apply_link_overrides(comps, config, warn=True, index=None, moving=()):
     # which setting holds for each link, a mirrored copy's own rows against
     # what holds on its source included, is decided by link_settings alone
     from ..link_settings import (
+        COLLISION,
         effective_link_settings,
         ignored_link_rows,
         resolved_link_rows,
@@ -399,10 +400,13 @@ def apply_link_overrides(comps, config, warn=True, index=None, moving=()):
         # sits on a revolute joint.
         if sectioncfg.FRAME_ONLY in settings:
             c.frame_only = True
-
-    # per-link collision geometry (`collision:`); a malformed entry raises
-    from ..collision import apply_collision_config
-    apply_collision_config(comps, config, warn=warn, index=index)
+        # per-link collision geometry (`collision:`, a malformed entry
+        # raised in resolved_link_rows); a copy holds its source's,
+        # reflected, unless it has its own or drops its geometry
+        if COLLISION in settings:
+            c.collision = settings[COLLISION][0]
+        elif source is not None:
+            c.collision = None
 
 
 def share_link_settings(model):
@@ -484,9 +488,13 @@ def _config_link_index(comps, config, base_link, root_link_name,
     outputs = component_output_names(
         comps, base_link, root_link_name or base_link,
         name_map(config, "link_names"))
-    return component_index(comps, outputs, excluded=excluded,
-                           cad_names=cad_names,
-                           mirror_specs=(config or {}).get("mirror_limbs"))
+    index = component_index(comps, outputs, excluded=excluded,
+                            cad_names=cad_names,
+                            mirror_specs=(config or {}).get("mirror_limbs"))
+    # the copies mirror_limbs: makes are not built yet: a row naming one
+    # is applied once they are (build_mirror_limbs), not absent
+    index.copies_pending = True
+    return index
 
 
 def _check_cad_settings_recorded(graph, config):
