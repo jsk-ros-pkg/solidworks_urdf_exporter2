@@ -74,7 +74,15 @@ from skrobot.coordinates.math import (
 from . import representation
 from .geometry import matrix_to_xyz_rpy
 from .instance_tree import find_subgraph, instanced_file, level_anchors
-from .joint_types import has_range, is_movable, is_rotary, is_single_dof, takes_axis
+from .joint_types import (
+    RANGE_CONFIG,
+    has_range,
+    is_movable,
+    is_rotary,
+    is_single_dof,
+    range_end,
+    takes_axis,
+)
 from .jointcfg import (
     CALIBRATION_RANGE,
     JOINT_TYPES,
@@ -2177,17 +2185,24 @@ def _plan_joints(plan, model, graph, joints):
                                           @ np.asarray(src.axis, float)))
                    < 0.0)
         out["reversed"] = flipped
+        src_origin = src.range_origin or {}
+        out["range_origin"] = {}
         for key in ("lower", "upper", "effort", "velocity"):
             value = getattr(js, key)
+            end = range_end(RANGE_CONFIG) if value is not None else None
             if value is None and (same or key in ("effort", "velocity")) \
                     and is_single_dof(src.jtype):
                 if flipped and key in ("lower", "upper"):
-                    other = getattr(src, "upper" if key == "lower"
-                                    else "lower")
+                    other_key = "upper" if key == "lower" else "lower"
+                    other = getattr(src, other_key)
                     value = None if other is None else -other
+                    end = src_origin.get(other_key)
                 else:
                     value = getattr(src, key)
+                    end = src_origin.get(key)
             out[key] = value
+            if key in ("lower", "upper") and end is not None:
+                out["range_origin"][key] = dict(end)
         if has_range(jtype) and (out["lower"] is None
                                   or out["upper"] is None):
             _issue(plan, "error", "missing_limits",
@@ -2368,6 +2383,8 @@ def variant_model(model, plan, name=None, joint_names=None):
             src, parent=p, child=g, jtype=spec["type"],
             xyz=list(xyz), rpy=list(rpy), axis=spec["axis"],
             lower=spec["lower"], upper=spec["upper"],
+            range_origin=(spec.get("range_origin") or None
+                          if has_range(spec["type"]) else None),
             effort=spec["effort"], velocity=spec["velocity"],
             dynamics=src.dynamics if movable_src else None,
             safety=safety, calibration=calibration,

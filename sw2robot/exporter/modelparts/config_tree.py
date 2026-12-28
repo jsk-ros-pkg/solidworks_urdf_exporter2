@@ -13,8 +13,24 @@ from skrobot.coordinates.math import (
 
 from .. import report as _report
 from ..geometry import matrix_to_xyz_rpy
-from ..joint_types import has_range, is_rotary, is_single_dof, takes_axis
-from ..jointcfg import CALIBRATION_RANGE, SAFETY_RANGE, turned_range
+from ..joint_types import (
+    RANGE_CONFIG,
+    RANGE_LIMIT_MATE,
+    has_range,
+    is_rotary,
+    is_single_dof,
+    placeholder_range,
+    range_end,
+    range_origin,
+    takes_axis,
+    turned_origin,
+)
+from ..jointcfg import (
+    CALIBRATION_RANGE,
+    SAFETY_RANGE,
+    row_range_origin,
+    turned_range,
+)
 from ..jointref import JointIdentity
 from ..mass_model import in_frame
 from ..mate_relation import (
@@ -48,6 +64,7 @@ from .tree import (
     _auto_parent_map,
     _declared_physics,
     _oriented_limit,
+    limit_joint_end,
     read_group_relations,
 )
 
@@ -667,6 +684,10 @@ def _config_tree(comps, adjacency, base, directed, chain, say=print,
                              and jtype == lj["type"] and lj.get("ref"))
         parent_of[child] = parent
         lo = d.get("lower"); up = d.get("upper")
+        # the ranges other sources give this pair, in the row's sense: an
+        # end of the row that restates one keeps its origin
+        # (jointcfg.row_range_origin)
+        known = list(d.get("known_ranges") or ())
         mimic = d.get("mimic")
         safety, calibration = d.get("safety"), d.get("calibration")
         # turned around with the axis kept, the same motion is at -q: the
@@ -678,6 +699,7 @@ def _config_tree(comps, adjacency, base, directed, chain, say=print,
         if sense_reversed:
             lo, up = (None if up is None else -up,
                       None if lo is None else -lo)
+            known = [turned_range(k, ("lower", "upper")) for k in known]
             mimic = _negated_mimic(mimic, follower=False)
             safety = turned_range(safety, SAFETY_RANGE)
             calibration = turned_range(calibration, CALIBRATION_RANGE)
@@ -686,11 +708,25 @@ def _config_tree(comps, adjacency, base, directed, chain, say=print,
         effort, velocity = d.get("effort"), d.get("velocity")
         # a limit carried here from an excluded part is checked against this
         # joint's axis by _carry_limits, like one from a folded part
-        if lj and jtype == lj["type"] and not lj.get("carried"):
+        pair_limit = bool(lj and jtype == lj["type"] and not lj.get("carried"))
+        if pair_limit:
             _, olo, ohi = _oriented_limit(lj, by_name[child], by_name[parent])
+            stated = limit_joint_end(lj)
+            # a row with flip_axis holds its values flipped (the editor turns
+            # them with the flag); the mate's are turned below
+            mate = {"lower": olo, "upper": ohi, "origin": stated}
+            known.append(turned_range(mate, ("lower", "upper"))
+                         if d.get("flip_axis") else mate)
+        # where each end comes from, turned with the values above
+        origin = row_range_origin(lo, up, known)
+        if pair_limit:
             if lo is None or up is None:
                 limit_source = (("joint config + " if limit_source else "")
                                 + f"limit mate {lj.get('mate') or ''}".strip())
+            for end, own, mate_value in (("lower", lo, olo),
+                                         ("upper", up, ohi)):
+                if own is None and mate_value is not None:
+                    origin[end] = dict(stated)
             lo = olo if lo is None else lo
             up = ohi if up is None else up
             # a declared joint's actuator limits and mimic fill what the row
@@ -737,8 +773,9 @@ def _config_tree(comps, adjacency, base, directed, chain, say=print,
             "limits_given": (d.get("lower") is not None
                              or d.get("upper") is not None),
             "limit_source": limit_source,
-            "lower": -3.141592 if lo is None else lo,
-            "upper": 3.141592 if up is None else up,
+            "range_origin": origin,
+            "lower": placeholder_range(jtype)[0] if lo is None else lo,
+            "upper": placeholder_range(jtype)[1] if up is None else up,
             "mimic": mimic,
             "sense_reversed": sense_reversed,
             "effort": effort, "velocity": velocity,
@@ -789,6 +826,7 @@ def _config_tree(comps, adjacency, base, directed, chain, say=print,
             info["axis"] = (pt, -np.asarray(ax_dir, float))
             if not info.get("limits_given"):
                 info["lower"], info["upper"] = -info["upper"], -info["lower"]
+                info["range_origin"] = turned_origin(info.get("range_origin"))
     if not riders:
         _say_defaulted_axes(edge_info, say)
         return parent_of, edge_info
@@ -976,7 +1014,11 @@ def _carry_limits(adjacency, parent_of, edge_info, by_name, say=print):
     for (child, parent), info in sorted(edge_info.items()):
         if not has_range(info["type"]):
             continue
-        if info.get("limit_source"):
+        # a row's own range (no limit mate of the pair) keeps its values; an
+        # end that is the carried mate's, as the build wrote it, is the
+        # mate's restated (jointcfg.row_range_origin)
+        restated = info.get("limit_source") == "joint config"
+        if info.get("limit_source") and not restated:
             continue
         pl = link_of(parent)
         for pair, lj in limits:
@@ -985,27 +1027,42 @@ def _carry_limits(adjacency, parent_of, edge_info, by_name, say=print):
                 continue
             mate = lj.get("mate") or " <-> ".join(pair)
             if lj["type"] != info["type"]:
-                say(f"      note: {parent}->{child}: limit mate {mate} "
-                    f"is {lj['type']}, the joint is {info['type']}; "
-                    "not carried")
+                if not restated:
+                    say(f"      note: {parent}->{child}: limit mate {mate} "
+                        f"is {lj['type']}, the joint is {info['type']}; "
+                        "not carried")
                 continue
             side = links.index(child)
             (pt, d), lo, up = _oriented_limit(lj, by_name[pair[side]],
                                               by_name[pair[1 - side]])
+            if restated and (info.get("axis") is None
+                             or info.get("axis_defaulted")):
+                continue
             if info.get("axis") is None or info.get("axis_defaulted"):
                 info["axis"] = (pt, -d if info.get("flip_axis") else d)
                 info.pop("axis_defaulted", None)
             why = _carried_limit_misfit(lj["type"], d, info["type"],
                                         info["axis"])
             if why:
-                say(f"      note: {parent}->{child}: limit mate {mate} "
-                    f"{why}; not carried")
+                if not restated:
+                    say(f"      note: {parent}->{child}: limit mate {mate} "
+                        f"{why}; not carried")
                 continue
             lo, up = float(lo), float(up)
             reversed_axis = _axis_cos(info["axis"][1], d) < 0
             if reversed_axis:
                 lo, up = -up, -lo
+            carried = range_end(RANGE_LIMIT_MATE, mate)
+            if restated:
+                found = row_range_origin(
+                    info["lower"], info["upper"],
+                    [{"lower": lo, "upper": up, "origin": carried}])
+                for end in ("lower", "upper"):
+                    if info["range_origin"][end]["source"] == RANGE_CONFIG:
+                        info["range_origin"][end] = found[end]
+                break
             info["lower"], info["upper"] = lo, up
+            info["range_origin"] = range_origin(carried)
             via = f"; {lj['carried']}" if lj.get("carried") else ""
             info["limit_source"] = (
                 f"limit mate {mate} carried"
@@ -1473,7 +1530,7 @@ def _finalize_tree(comps, adjacency, base, parent_of, edge_info, root_rpy=None,
         info = edge_info.get((child, parent), {"type": "fixed", "axis": None})
         rec = adjacency.get(frozenset((child, parent)), {})
         jtype = info["type"]
-        axis = lower = upper = sw_pt = sw_dir = None
+        axis = lower = upper = origin = sw_pt = sw_dir = None
         axis_for_config = False
         if takes_axis(jtype):
             if info.get("axis") is None:
@@ -1501,6 +1558,7 @@ def _finalize_tree(comps, adjacency, base, parent_of, edge_info, root_rpy=None,
                 axis = [round(float(x), 8) for x in d_local]
                 if jtype != "planar":
                     lower = info.get("lower"); upper = info.get("upper")
+                    origin = info.get("range_origin")
                 sw_pt = [round(float(x), 8) for x in np.asarray(pt, float)]
         if jtype == "fixed":
             # write the WOULD-BE axis (best concentric/mate line) even for
@@ -1528,6 +1586,7 @@ def _finalize_tree(comps, adjacency, base, parent_of, edge_info, root_rpy=None,
             name=joint_name,
             parent=pa.link_name, child=ch.link_name, jtype=jtype,
             xyz=xyz, rpy=rpy, axis=axis, lower=lower, upper=upper,
+            range_origin=origin if has_range(jtype) else None,
             effort=info.get("effort") if movable else None,
             velocity=info.get("velocity") if movable else None,
             dynamics=info.get("dynamics") if movable else None,

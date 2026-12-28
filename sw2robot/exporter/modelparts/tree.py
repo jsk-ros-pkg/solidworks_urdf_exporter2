@@ -14,7 +14,16 @@ from collections import OrderedDict
 import numpy as np
 
 from .. import report as _report
-from ..joint_types import is_single_dof
+from ..joint_types import (
+    RANGE_DECLARED,
+    RANGE_LIMIT_MATE,
+    RANGE_NONE,
+    is_single_dof,
+    placeholder_origin,
+    placeholder_range,
+    range_end,
+    range_origin,
+)
 from ..jointcfg import ConfigError
 from ..jointref import JointIdentity
 from ..mate_relation import (
@@ -1262,16 +1271,21 @@ def _auto_parent_map(comps, adjacency, base, drive_axes=()):
         own = support.get(frozenset((child, parent)))
         lj = rec.get("limit_joint")
         declared = bool(lj and lj.get("declared"))
-        lo, hi = (-0.05, 0.05) if jt == "prismatic" else (-3.141592, 3.141592)
+        lo, hi = placeholder_range(jt)
+        origin = placeholder_origin()
         # a SolidWorks limit mate carries the real axis + travel range; orient it
         # parent -> child so the slider moves the way it does in SolidWorks
         if lj and jt == lj["type"]:
             ax, llo, lhi = _oriented_limit(lj, by_name[child], by_name[parent])
+            stated = limit_joint_end(lj)
             # a declared joint may leave its range open: keep the default then
+            origin = range_origin(RANGE_NONE if llo is None else stated,
+                                  RANGE_NONE if lhi is None else stated)
             lo = lo if llo is None else llo
             hi = hi if lhi is None else lhi
         edge_info[(child, parent)] = {"type": jt, "axis": ax, "note": note,
                                       "lower": lo, "upper": hi,
+                                      "range_origin": origin,
                                       "limit_source": (
                                           f"limit mate {lj.get('mate') or ''}"
                                           .strip()
@@ -1301,6 +1315,14 @@ def _auto_parent_map(comps, adjacency, base, drive_axes=()):
                               if frozenset(pair) in held})
     _warn_held_hinges(held_hinges, edge_info)
     return parent_of, edge_info
+
+
+def limit_joint_end(lj):
+    """The range_end a limit-joint record ``lj`` gives: its declared joint,
+    else its limit mate (with the mate's name)."""
+    if lj.get("declared"):
+        return range_end(RANGE_DECLARED)
+    return range_end(RANGE_LIMIT_MATE, lj.get("mate"))
 
 
 def _oriented_limit(lj, child_comp, parent_comp):

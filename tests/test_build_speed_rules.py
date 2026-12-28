@@ -10,7 +10,11 @@ import copy
 import numpy as np
 import pytest
 
-from sw2robot.exporter.joint_types import is_single_dof
+from sw2robot.exporter.joint_types import (
+    is_single_dof,
+    placeholder_origin,
+    placeholder_range,
+)
 from sw2robot.exporter.model import Component, _mirror_axis_fallback
 from sw2robot.exporter.modelparts.solver import (
     _MIRROR_LINE_TOL,
@@ -89,9 +93,9 @@ def _old_rule(comps, edge_info, inherit_type=False, sources=None):
                       if is_single_dof(type_by_child.get(s))}
             if len(ttypes) == 1:
                 info["type"] = next(iter(ttypes))
-                info["lower"], info["upper"] = (
-                    (-0.05, 0.05) if info["type"] == "prismatic"
-                    else (-3.141592, 3.141592))
+                info["lower"], info["upper"] = placeholder_range(
+                    info["type"])
+                info["range_origin"] = placeholder_origin()
     return edge_info
 
 

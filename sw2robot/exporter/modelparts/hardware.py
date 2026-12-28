@@ -295,7 +295,7 @@ def _transmission_lines(comps, adjacency, actuators, lines):
 
 
 def _fix_joint(j):
-    j.jtype, j.lower, j.upper = "fixed", None, None
+    j.jtype, j.lower, j.upper, j.range_origin = "fixed", None, None, None
     j.effort = j.velocity = j.dynamics = j.safety = j.calibration = None
     j.mimic = None
 

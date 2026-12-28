@@ -38,7 +38,14 @@ from skrobot.utils.inertia import validate_inertia
 
 from . import jointcfg, screws
 from .instance_tree import find_subgraph
-from .joint_types import at_most_one_dof, is_movable, is_multi_dof, is_single_dof
+from .joint_types import (
+    PLACEHOLDER_RANGES,
+    at_most_one_dof,
+    is_movable,
+    is_multi_dof,
+    is_placeholder_end,
+    is_single_dof,
+)
 from .model import build_model, mate_motion_basis
 from .state import GraphState, package_path
 
@@ -51,9 +58,9 @@ GRAPH_FILE = "graph.json"
 MOTION_TOL = 1e-6
 
 # The ranges the build falls back to for a movable joint nobody bounded
-# (model._auto_parent_map); a joint still carrying one was never given a range.
-DEFAULT_RANGES = {"revolute": (-3.141592, 3.141592),
-                  "prismatic": (-0.05, 0.05)}
+# (joint_types.placeholder_range); whether a joint has only that is said by
+# its range_origin, not by its numbers.
+DEFAULT_RANGES = PLACEHOLDER_RANGES
 
 # Standard gravity (m/s^2) for the static load estimates.
 GRAVITY = 9.80665
@@ -266,7 +273,8 @@ def check_model(model):
                 "from scalar joint control and limit sweeps", [j.name],
                 {"type": j.jtype}))
         default = DEFAULT_RANGES.get(j.jtype)
-        if default and (j.lower, j.upper) == default:
+        if default and all(is_placeholder_end(j.range_origin, end)
+                           for end in ("lower", "upper")):
             out.append(Finding(
                 "joint-default-range", "info",
                 f"{j.name}: {j.jtype} joint has no range from the CAD or the "

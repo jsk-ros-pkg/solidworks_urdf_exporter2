@@ -133,7 +133,14 @@ import yaml
 from sw2robot._cached_file import replace_text
 
 from .geometry import fmt_joint_num
-from .joint_types import URDF_JOINT_TYPES, has_range
+from .joint_types import (
+    RANGE_CONFIG,
+    RANGE_NONE,
+    URDF_JOINT_TYPES,
+    has_range,
+    is_placeholder_end,
+    range_origin,
+)
 from .jointref import JointIndex, pair_key, row_id
 from .namecfg import name_map
 from .sectioncfg import check_sections, joint_rows_as_written
@@ -146,6 +153,45 @@ def _yaml_joint_num(value):
     if exponent_separator and "." not in mantissa:
         return f"{mantissa}.0e{exponent}"
     return text
+
+
+def row_range_origin(lower, upper, known=()):
+    """Where each end of a joints.yaml row's range comes from.
+
+    The build writes the range a limit mate, a declared joint or an SW2URDF
+    add-in configuration gives into the row (:func:`write_template`), and
+    reads that row back on the next build: an end whose value is the one
+    such a source gives for it is that source's, restated, not a person's.
+
+    Parameters
+    ----------
+    lower, upper : float or None
+        The row's values, None for an end it leaves out.
+    known : iterable of dict
+        The ranges the other sources give the row's pair, each
+        ``{"lower": float or None, "upper": float or None, "origin":
+        range_end}``, oriented and turned as the row's values are.  The
+        first that matches an end wins.
+
+    Returns
+    -------
+    dict
+        A :func:`~.joint_types.range_origin`: ``"none"`` for an end the row
+        leaves out; the ``origin`` of a known range whose value for that end
+        is the row's, compared as this module writes them
+        (``_yaml_joint_num``); ``"config"`` for any other value.
+    """
+    known = list(known)
+
+    def end_origin(end, value):
+        if value is None:
+            return RANGE_NONE
+        text = _yaml_joint_num(value)
+        return next((k["origin"] for k in known if k.get(end) is not None
+                     and _yaml_joint_num(k[end]) == text), RANGE_CONFIG)
+
+    return range_origin(end_origin("lower", lower),
+                        end_origin("upper", upper))
 
 
 def _yaml_vec_num(value):
@@ -267,10 +313,21 @@ def write_template(model, path):
         # WITHOUT a SolidWorks limit mate (a promoted concentric slide) has no
         # other home for its limits, so omitting them here silently reset it to
         # the default on the next build.  continuous joints have no endpoints.
+        # An end nothing gives (no limit mate, no row value) is only the
+        # placeholder the URDF needs: it is left out, so the next build
+        # still knows it is none and a limit mate added later can fill it.
         if has_range(j.jtype) \
                 and j.lower is not None and j.upper is not None:
-            lines.append(f"    lower: {_yaml_joint_num(j.lower)}")
-            lines.append(f"    upper: {_yaml_joint_num(j.upper)}")
+            origin = getattr(j, "range_origin", None)
+            open_ends = [end for end in ("lower", "upper")
+                         if is_placeholder_end(origin, end)]
+            if open_ends:
+                lines.append(f"    # {' and '.join(open_ends)}: the CAD "
+                             "gives no range (the URDF has a placeholder)")
+            for end in ("lower", "upper"):
+                if end not in open_ends:
+                    lines.append(
+                        f"    {end}: {_yaml_joint_num(getattr(j, end))}")
         # round-trip an axis the pair's mates do not give back (a slide found
         # by the closed-loop analysis, say): without it the joint reads back
         # with no axis and silently becomes fixed.  Assembly frame, metres.
