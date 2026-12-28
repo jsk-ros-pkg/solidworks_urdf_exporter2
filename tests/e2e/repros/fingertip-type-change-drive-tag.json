@@ -1,0 +1,39 @@
+{
+ "example": "fingertip",
+ "seed": null,
+ "oracle": "stale",
+ "key": "/api/set_types:row/span.d-free.drvtag",
+ "detail": "a joint turned movable showed no motor tag in its tree row until the page was loaded again",
+ "original_length": 1,
+ "reproducible": true,
+ "steps": [
+  "select row:fingertip_front_2 select.jtypesel#0 = \"revolute\"  \"fixed\""
+ ],
+ "actions": [
+  {
+   "kind": "select",
+   "loc": {
+    "ctx": {
+     "type": "row",
+     "name": "fingertip_front_2"
+    },
+    "sig": "select.jtypesel",
+    "nth": 0
+   },
+   "label": "fixed",
+   "container": "tree",
+   "group": null,
+   "overlay": null,
+   "verify": {
+    "undoRedo": false,
+    "persist": false,
+    "stale": true
+   },
+   "value": "revolute",
+   "dialog": {
+    "prompt": null,
+    "confirm": true
+   }
+  }
+ ]
+}

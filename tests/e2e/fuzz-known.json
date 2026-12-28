@@ -1,9 +1,36 @@
 {
  "_comment": [
   "Editor bugs fuzz.mjs has found and that are not fixed yet.  A finding whose",
-  "oracle matches and whose key starts with `key` is noted in the summary and",
+  "oracle matches and whose key starts with `key` (holds it, for a `key` that",
+  "starts with a colon: any write) is noted in the summary and",
   "the sequence goes on, so one open bug does not stop every later seed.",
   "Remove an entry once its bug is fixed; FUZZ_NO_KNOWN=1 ignores the list."
  ],
- "known": []
+ "known": [
+  {
+   "oracle": "stale",
+   "key": ":row/span.rootcomp",
+   "why": "root row's component label: tree.js shows it only for base_link, root-frame.js for any root, so after a rename or re-root the page and a fresh load disagree"
+  },
+  {
+   "oracle": "stale",
+   "key": "/api/set_collision:link/collision shapes",
+   "why": "deleting a collision shape: the scene keeps more collision shapes than a fresh load draws"
+  },
+  {
+   "oracle": "stale",
+   "key": "/api/set_color:link/drawn",
+   "why": "colour reset: the page keeps the painted colour on the mesh, a fresh load draws the mesh's own"
+  },
+  {
+   "oracle": "stale",
+   "key": "/api/set_types:link/hidden",
+   "why": "a type change to planar/floating reloads the robot and the page keeps links hidden that a fresh load shows"
+  },
+  {
+   "oracle": "stale",
+   "key": "/api/set_frame_only:link/drawn",
+   "why": "with the TF view on, a rebuild after an edit draws some meshes solid; a fresh load of the TF view dims them all"
+  }
+ ]
 }

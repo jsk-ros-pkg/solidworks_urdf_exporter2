@@ -65,7 +65,7 @@
     <svg id="navgizmo" viewBox="0 0 104 104" role="group" aria-labelledby="navgizmo-title">
       <title id="navgizmo-title" data-i18n="t.gizmo">Click an axis to set the view or drag to orbit</title>
     </svg>
-    <div id="views">
+    <div id="views" data-session>
       <button type="button" data-v="iso" data-i18n-title="t.iso" title="isometric">◇ Iso</button>
       <button id="axes" class="toggle active" data-i18n-title="t.axes"
               title="joint axes">axes
@@ -136,7 +136,7 @@
            data-i18n="ui.emptyPick">
         最近のファイル・フルパス貼り付け・右の 🗄</div>
     </div>
-    <div id="fsmodal" style="position:absolute;left:50%;top:8%;
+    <div id="fsmodal" data-session style="position:absolute;left:50%;top:8%;
          transform:translateX(-50%);z-index:8;display:none;width:480px;
          max-height:80%;background:#1c2228f5;border:1px solid #456;
          border-radius:8px;padding:10px 12px;overflow:hidden;
@@ -220,7 +220,7 @@
          border:1px solid #444;border-radius:4px;padding:4px 8px;
          font-size: var(--text-label)">
       <span id="selname" style="color:#55d6ff"></span>
-      <button id="seleye" data-i18n-title="row.eyeTitle"
+      <button id="seleye" data-session data-i18n-title="row.eyeTitle"
               title="show/hide this link">👁</button>
       <button id="selexclude" data-i18n-title="t.selexclude"
               title="URDFから除外する (yaml exclude: に追加、Ctrl+Zで戻る)">🗑</button>
@@ -237,7 +237,7 @@
          the right.  Being one flex row, none can lie over another. -->
     <div id="bottomdock">
     <div id="keyoverlay" aria-hidden="true"></div>
-    <div id="bulkbar" style="display:none;gap:6px;
+    <div id="bulkbar" data-session style="display:none;gap:6px;
          align-items:center;background:#22252bf2;border:1px solid #567;
          border-radius:6px;padding:6px 10px;font-size: var(--text-label);color:#dde;
          box-shadow:0 4px 16px #0007">
@@ -421,7 +421,7 @@
     <div id="bulk">
       <div id="jfilterwrap" style="display:flex;gap:4px;align-items:center;
            width:100%">
-        <input id="jfilter" type="search" spellcheck="false"
+        <input id="jfilter" type="search" spellcheck="false" data-session
                data-i18n-ph="t.jfilterPh"
                data-i18n-title="t.jfilter"
                title="Filter joints/links whose name contains this text"
@@ -442,7 +442,7 @@
                        border:1px solid #3d5a80;border-radius:3px;
                        padding:1px 6px;font-size: var(--text-tiny);white-space:nowrap;
                        cursor:pointer">⚙ by motor</button>
-        <span id="jfiltercount" style="color:#8a93a3;font-size: var(--text-tiny);
+        <span id="jfiltercount" data-session style="color:#8a93a3;font-size: var(--text-tiny);
               white-space:nowrap"></span>
         <select id="treemode" data-i18n-title="t.treeMode"
                 title="switch between the expanded tree and CAD sub-assembly groups"
@@ -466,9 +466,9 @@
                 data-i18n-title="t.treeHideFrames"
                 title="Hide links that export only a coordinate frame">◇ frames</button>
       </div>
-      <input type="checkbox" id="selall" data-i18n-title="t.selall"
+      <input type="checkbox" id="selall" data-session data-i18n-title="t.selall"
              title="select all">
-      <span id="pickcount"></span>
+      <span id="pickcount" data-session></span>
       <span data-i18n="ui.selectedArrow">selected →</span>
       <select id="bulktype">
         <option value="fixed">fixed</option>
@@ -508,7 +508,7 @@
            padding:8px 2px" data-i18n="ui.playempty">
         動く関節がありません（すべて fixed）。</div>
     </div>
-    <div id="exportbox" style="border:1px solid #2d4a35;border-radius:4px;
+    <div id="exportbox" data-session style="border:1px solid #2d4a35;border-radius:4px;
          padding:6px 8px;margin:6px 0;background:#1e2620;font-size: var(--text-label)">
       <div style="color:#8fd99f;font-size: var(--text-compact);margin-bottom:4px">
         📦 Export</div>
