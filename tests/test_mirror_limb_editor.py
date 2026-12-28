@@ -180,3 +180,32 @@ def test_an_old_rule_on_the_part_name_keeps_its_names():
                               "front_left_thigh") == "front_right_thigh"
     assert mirrored_link_name({"rename": {"x": "y"}}, "thigh_1",
                               "front_left_thigh") == "thigh_1"
+
+
+def _joint_of(pkg, child):
+    root = ET.parse(str(pkg / "urdf" / "demo.urdf")).getroot()
+    return next(j.get("name") for j in root.findall("joint")
+                if j.find("child").get("link") == child)
+
+
+def test_remove_takes_the_copys_renamed_joint_with_it(server):
+    """A joint_names: / joint_reviewed: entry is keyed by the joint's
+    default name; after a rename the served URDF has the new one, and
+    remove must still find the entry as the copy's."""
+    base, pkg = server
+    assert _generate(base)[0] == 200
+    code, r = _post(base, "/api/set_joint_reviewed",
+                    {"link": "right_arm", "reviewed": True})
+    assert code == 200, r
+    code, r = _post(base, "/api/rename",
+                    {"kind": "joint", "old": _joint_of(pkg, "right_arm"),
+                     "new": "far_joint"})
+    assert code == 200, r
+    assert _joint_of(pkg, "right_arm") == "far_joint"
+    code, r = _post(base, "/api/set_mirror_limb",
+                    {"link": "left_arm", "on": False})
+    assert code == 200, r
+    cfg = _cfg(pkg)
+    assert "mirror_limbs" not in cfg
+    assert not cfg.get("joint_names") and not cfg.get("joint_reviewed")
+    assert not {"right_arm", "right_plate"} & _links(pkg)

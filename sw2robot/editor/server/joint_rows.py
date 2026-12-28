@@ -7,7 +7,7 @@ from sw2robot.exporter.instance_tree import (
     instanced_file,
 )
 from sw2robot.exporter.joint_types import URDF_JOINT_TYPES, takes_axis
-from sw2robot.exporter.namecfg import name_map
+from sw2robot.exporter.namecfg import name_map, shown_name
 from sw2robot.exporter.names import (
     config_names,
 )
@@ -489,9 +489,9 @@ def _mimic_ring_links(yml_txt, jid_of):
         doc = None
     if doc is None:
         return {}
-    shown = name_map(doc.data, "joint_names")
     rings = _mimic_ring_rows(doc)
-    return {c: [str(shown.get(k, k)) for k in rings[jid]]
+    return {c: [str(shown_name(doc.data, "joint_names", k))
+                for k in rings[jid]]
             for c, jid in jid_of.items() if jid in rings}
 
 

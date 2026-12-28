@@ -4,7 +4,7 @@ import os
 
 from sw2robot.exporter.jointcfg import CAD_SETTING_KEYS, LEGACY_VARIANT_KEYS
 from sw2robot.exporter.modelparts.config_tree import LINK_SECTIONS
-from sw2robot.exporter.namecfg import name_map, names_section
+from sw2robot.exporter.namecfg import name_map, names_section, shown_name
 from sw2robot.exporter.sectioncfg import joint_rows_as_written
 
 from .yamldoc import (
@@ -347,7 +347,11 @@ def limb_copy_settings(cfg, robot, ref):
 
     def names(how, entry):
         if how == "joint":
-            return isinstance(entry, str) and entry in joints
+            # a joint entry is keyed by the default name; after a rename
+            # the served URDF has the joint_names: one
+            return isinstance(entry, str) and (
+                entry in joints
+                or shown_name(cfg, "joint_names", entry) in joints)
         if isinstance(entry, dict):
             entry = entry.get(how)
         if not isinstance(entry, str):
