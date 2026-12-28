@@ -65,6 +65,11 @@ SolidWorks add-in. The two tools solve the same first mile differently, and they
   them. Add `sw2urdf_config: sw2urdf_compat` to the joint config to go further and
   reproduce the add-in's *own export* — its authored axis signs and the mass /
   inertia it computed — so a migrated URDF matches the one you already have.
+  What you state for a link still wins over the add-in's numbers: a `masses:`
+  or `inertial:` entry as in the default mode, and a `densities:` entry gives
+  the default mode's density × SolidWorks solid volume, or, for a link with no
+  SolidWorks solid, the add-in's mass and inertia scaled by the new density
+  over the material's (`inertia="sw2urdf_volume"`).
 
 Which one fits depends on your workflow, not on which is "better":
 

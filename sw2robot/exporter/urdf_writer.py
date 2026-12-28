@@ -169,7 +169,8 @@ def _report_inertia(methods):
     ``hull``/``bbox``/``placeholder`` are approximations."""
     if not methods:
         return
-    _EXACT = ("solidworks", "solidworks_volume", "sw2urdf", "inertial",
+    _EXACT = ("solidworks", "solidworks_volume", "sw2urdf", "sw2urdf_volume",
+              "inertial",
               "mesh")
     exact = {k: v for k, v in methods.items() if k in _EXACT}
     approx = {k: v for k, v in methods.items() if k not in _EXACT}
