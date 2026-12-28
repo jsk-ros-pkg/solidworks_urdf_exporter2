@@ -29,7 +29,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from sw2robot._cached_file import make_once, write_bytes
+from sw2robot._cached_file import file_digest, make_once, write_bytes
 
 from . import report
 from .instance_tree import instances_subassembly
@@ -48,12 +48,6 @@ MAX_REACH = 50.0
 _POSED = "__posed_"
 _DIGEST_CHARS = 10
 _POSED_STEM = re.compile(rf"(.+){_POSED}[0-9a-f]{{{_DIGEST_CHARS}}}")
-
-
-def file_digest(path):
-    """The SHA-256 of the file's bytes (``bytes``); raises ``OSError``."""
-    with open(path, "rb") as f:
-        return hashlib.file_digest(f, "sha256").digest()
 
 
 def derived_mesh_path(meshes_dir, source_mesh, tag, key):

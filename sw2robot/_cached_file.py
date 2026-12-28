@@ -279,3 +279,152 @@ def make_once(path, write, fresh=os.path.exists, tmp_name=None):
             path, write, tmp_name, None, None,
             lambda: os.path.exists(path) and fresh(path))
     return path
+
+
+# ------------------------------------------------ what a generated file holds
+# THE rule for reusing a generated file: it may be used again only when
+# everything that decides its content is the same -- each source file's
+# content (not its time), the configuration, plane or pose, the options, and
+# the version of the code that writes it.  Callers give those inputs; the
+# functions below decide the name (:func:`input_key`) or the freshness
+# (:func:`make_keyed`).  Nothing else compares a file's time with another's.
+
+_digests = {}
+_digests_guard = threading.Lock()
+
+
+def _stat_key(path):
+    """What tells, without reading it, that ``path`` may hold other bytes:
+    size, modification time, and -- since a file put back with an earlier
+    time keeps size and that time -- the inode and the change time, which
+    POSIX sets on every write and every ``utime``.  (Windows gives its
+    creation time there: a file rewritten in place with the same size and
+    its old time set back is not seen there.)"""
+    st = os.stat(path)
+    return st.st_size, st.st_mtime_ns, st.st_ino, st.st_ctime_ns
+
+
+def file_digest(path):
+    """The SHA-256 of the bytes of ``path`` (``bytes``).
+
+    Read at most once per process while the file's :func:`_stat_key` stays
+    the same; any change (also a time that goes backwards, a file replaced
+    by an older one) reads it again.  Raises
+    ``OSError`` when the file cannot be read."""
+    key = os.path.normcase(os.path.abspath(path))
+    stat = _stat_key(path)
+    with _digests_guard:
+        known = _digests.get(key)
+    if known is not None and known[0] == stat:
+        return known[1]
+    with open(path, "rb") as f:
+        digest = hashlib.file_digest(f, "sha256").digest()
+    with _digests_guard:
+        _digests[key] = (stat, digest)
+    return digest
+
+
+class Source:
+    """An input of :func:`input_key` that is a file: its content counts."""
+
+    __slots__ = ("path",)
+
+    def __init__(self, path):
+        self.path = path
+
+
+def input_key(*inputs):
+    """A ``hashlib`` SHA-256 object of everything that decides a generated
+    file's content, in order: a :class:`Source` adds its file's
+    :func:`file_digest`, ``bytes`` are added as they are, a ``str`` as UTF-8.
+    Put (part of) its hex digest in the file's name and two different
+    contents never share a name.  Raises ``OSError`` when a source cannot be
+    read."""
+    key = hashlib.sha256()
+    for item in inputs:
+        if isinstance(item, Source):
+            key.update(file_digest(item.path))
+        elif isinstance(item, str):
+            key.update(item.encode("utf-8"))
+        else:
+            key.update(bytes(item))
+    return key
+
+
+def key_path(path):
+    """The hidden file next to ``path`` that :func:`make_keyed` records its
+    inputs in."""
+    directory, name = os.path.split(path)
+    return os.path.join(directory, f".{name}.key")
+
+
+def _read_record(path):
+    import json
+    try:
+        with open(key_path(path), encoding="utf-8") as f:
+            record = json.load(f)
+    except (OSError, ValueError):
+        return None                 # none yet, or from an earlier version
+    return record if isinstance(record, dict) else None
+
+
+def _record_of(sources, values, known=None):
+    """``{"sources": [[*stat_key, digest], ...], "key": hex}`` of the
+    inputs now.  A source whose size and time are those in ``known`` keeps
+    its recorded digest, so an unchanged large mesh is not read again."""
+    seen = (known or {}).get("sources") or []
+    stats = []
+    key = hashlib.sha256()
+    for i, src in enumerate(sources):
+        stat = _stat_key(src)
+        old = seen[i] if i < len(seen) else None
+        if isinstance(old, list) and len(old) == len(stat) + 1 \
+                and tuple(old[:-1]) == stat:
+            digest = old[-1]
+        else:
+            digest = file_digest(src).hex()
+        stats.append([*stat, digest])
+        key.update(digest.encode("ascii"))
+    key.update(repr(list(values)).encode("utf-8"))
+    return {"sources": stats, "key": key.hexdigest()}
+
+
+def keyed_fresh(path, sources=(), values=()):
+    """Whether :func:`make_keyed` would use ``path`` as it is for these
+    inputs.  Raises ``OSError`` when a source cannot be read."""
+    if not os.path.exists(path):
+        return False
+    known = _read_record(path)
+    return known is not None and known.get("key") == _record_of(
+        list(sources), list(values), known)["key"]
+
+
+def make_keyed(path, write, sources=(), values=()):
+    """:func:`make_once` for a file whose name cannot hold its inputs (a name
+    the page or a user already knows): ``path`` is fresh only when it exists
+    and its recorded inputs (:func:`key_path`) are the ``sources`` (files,
+    by content) and ``values`` (plain data: options, version) given now.
+
+    A file of an earlier version, without a record, is made again; the
+    record is replaced with the file, so nothing piles up.  Raises
+    ``OSError`` when a source cannot be read, and what ``write`` raises."""
+    sources = list(sources)
+    values = list(values)
+
+    def fresh(p):
+        return keyed_fresh(p, sources, values)
+
+    if fresh(path):
+        return path
+    with _lock_for(path):
+        if fresh(path):
+            return path
+        import json
+        record = _record_of(sources, values)
+        # the old record no longer tells what the file holds: a write that
+        # fails below leaves a file without one, which is not fresh
+        _remove(key_path(path))
+        _write_and_replace(path, write, None, None, None, lambda: False)
+        replace_file(key_path(path),
+                     lambda t: write_text(t, json.dumps(record)))
+    return path

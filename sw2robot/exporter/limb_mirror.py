@@ -54,7 +54,6 @@ CAD when it did not.
 
 from __future__ import annotations
 
-import hashlib
 import logging
 import os
 import posixpath
@@ -62,12 +61,14 @@ import posixpath
 import numpy as np
 from skrobot.coordinates.math import rpy2homogeneous
 
+from sw2robot._cached_file import Source, input_key
+
 from . import report
 from .geometry import matrix_to_xyz_rpy
 from .joint_types import is_rotary
 from .jointref import JointIdentity, JointIndex
 from .mirror import reflect_inertial
-from .posed_mesh import derived_mesh_path, file_digest
+from .posed_mesh import derived_mesh_path
 from .state import package_path
 
 logger = logging.getLogger(__name__)
@@ -271,14 +272,13 @@ def mirror_mesh_file(src_path, dst_path, signs):
     kind of half-working that is worse than an extra file.
 
     An existing output at least as new as its source is REUSED.  Without that
-    the reflection re-runs on every build, and every build is every edit in the
-    editor: six limb meshes cost 13.6 s of a 13.8 s rebuild, so changing one
-    link's mass paid for re-mirroring geometry that had not moved.  The mtime
-    gate is the same one the per-part mesh cache uses (mesh._cache_is_fresh), so
-    editing the CAD and re-extracting still forces a fresh reflection.  The gate
+    the reflection re-runs on every build, and every build is every edit in
+    the editor: six limb meshes cost 13.6 s of a 13.8 s rebuild.  The gate
     cannot tell which source or plane wrote the file, so each needs its own
-    ``dst_path`` (:func:`mirror_limbs` names it with
-    :func:`~.posed_mesh.derived_mesh_path`).
+    ``dst_path``: :func:`mirror_limbs` names it with
+    :func:`~.posed_mesh.derived_mesh_path` from
+    :func:`~sw2robot._cached_file.input_key` of the source's content and the
+    plane, so a file under that name holds exactly those inputs.
 
     Returns the path written or reused, or None when the source could not be
     loaded.
@@ -846,7 +846,7 @@ def mirror_limbs(model, specs, meshes_dir=None, link_overrides=None,
                 # the file name alone handed one configuration's (or one
                 # plane's) reflection to the other
                 try:
-                    key = hashlib.sha256(file_digest(src))
+                    key = input_key(Source(src), plane)
                 except OSError as e:
                     # going on is right: the link is still built without
                     # geometry and the report below names it, as for a
@@ -855,7 +855,6 @@ def mirror_limbs(model, specs, meshes_dir=None, link_overrides=None,
                                    f"{e!r}")
                     dst_of[mesh_file] = None
                     continue
-                key.update(plane.encode("utf-8"))
                 dst = derived_mesh_path(meshes_dir, src,
                                         f"__mirrored_{plane}_", key)
                 dst_of[mesh_file] = dst
