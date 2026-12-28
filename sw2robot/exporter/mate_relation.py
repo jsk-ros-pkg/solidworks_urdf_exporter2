@@ -25,6 +25,7 @@ import numpy as np
 
 from . import report as _report
 from .joint_types import is_single_dof
+from .linalg import svd as _svd
 from .state import edge_ends
 
 
@@ -571,7 +572,7 @@ def _twist_nullspace(rows):
     must not depend on the machine's SVD.
     """
     A = np.asarray(rows, float)
-    _, s, vt = np.linalg.svd(A)
+    _, s, vt = _svd(A)
     tol = max(s[0] * 1e-8, 1e-12) if len(s) else 1e-12
     rank = int((s > tol).sum())
     return canonical_basis(vt[rank:].T)
@@ -648,7 +649,7 @@ def motion_margin(mates):
                                                       for m in mates]))
     if not rows:
         return 0.0
-    s = np.linalg.svd(np.asarray(rows, float), compute_uv=False)
+    s = _svd(np.asarray(rows, float), compute_uv=False)
     tol = max(s[0] * 1e-8, 1e-12)
     kept = s[s > tol]
     return float(kept[-1] / s[0]) if len(kept) else 0.0

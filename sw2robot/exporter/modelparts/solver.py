@@ -10,6 +10,7 @@ from skrobot.coordinates.math import rotation_matrix
 
 from .. import report as _report
 from ..joint_types import is_rotary, is_single_dof
+from ..linalg import svd as _svd
 from ..mate_relation import (
     _COUPLING_MATES,
     _dedup_geo,
@@ -305,7 +306,7 @@ def _lock_probe_rigid_bodies(cons):
                                     f[1]]) if f[0] == "t"
                     else np.concatenate([np.cross(f[1], f[2]), np.zeros(3)])
                     for f in forms]
-            held = np.linalg.svd(np.array(rows), compute_uv=False)
+            held = _svd(np.array(rows), compute_uv=False)
             if held[-1] > _LOCK_PROBE_HOLDS:
                 joined[a] = joined[b] = a
             else:
@@ -516,7 +517,7 @@ def _lock_probe_run(cons, keep):
     zero = np.zeros((m, 3))
     _, jac0 = _lock_probe_residual(local, eye, zero, size)
     try:
-        _, s, vt = np.linalg.svd(jac0, full_matrices=True)
+        _, s, vt = _svd(jac0, full_matrices=True)
     except np.linalg.LinAlgError as e:
         probe["why"] = f"the first-order motions could not be found ({e})"
         return probe
@@ -529,7 +530,7 @@ def _lock_probe_run(cons, keep):
         rigid[6 * i:6 * i + 6, :] = np.eye(6) / np.sqrt(m)
     inner = null - rigid @ (rigid.T @ null)
     if inner.size:
-        u_in, s_in, _ = np.linalg.svd(inner, full_matrices=False)
+        u_in, s_in, _ = _svd(inner, full_matrices=False)
         # the probe steps along each column and along mixes of them: the
         # columns must not depend on which basis the machine's SVD returned
         modes = canonical_basis(u_in[:, s_in > 1e-6])
@@ -1030,7 +1031,7 @@ def _relative_motion_span(rel):
     """
     if rel.shape[1] == 0:
         return np.zeros((6, 0))
-    u, s, _ = np.linalg.svd(rel, full_matrices=False)
+    u, s, _ = _svd(rel, full_matrices=False)
     return canonical_basis(u[:, s > _RELATIVE_MOTION_TOL])
 
 
@@ -1240,7 +1241,7 @@ def _svd_rows(A):
     """
     if not len(A):
         return None, np.zeros(0), np.eye(A.shape[1])
-    return np.linalg.svd(A, full_matrices=A.shape[0] < A.shape[1])
+    return _svd(A, full_matrices=A.shape[0] < A.shape[1])
 
 
 def _global_solve_bodies(idx, forms):

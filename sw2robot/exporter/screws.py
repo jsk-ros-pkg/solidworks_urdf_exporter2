@@ -44,6 +44,7 @@ import re
 import numpy as np
 
 from .instance_tree import InstanceTree
+from .linalg import svd as _svd
 from .model import is_fastener_part
 from .state import package_path
 
@@ -304,7 +305,7 @@ def measure_screw(mesh):
     vertices = np.asarray(mesh.vertices, float)
     center = vertices.mean(axis=0)
     offsets = vertices - center
-    _, singular, basis = np.linalg.svd(offsets, full_matrices=False)
+    _, singular, basis = _svd(offsets, full_matrices=False)
     variance = singular ** 2
 
     def asymmetry(index):
