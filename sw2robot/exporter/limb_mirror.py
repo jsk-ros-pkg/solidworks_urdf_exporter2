@@ -54,6 +54,7 @@ CAD when it did not.
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import os
 import posixpath
@@ -66,6 +67,7 @@ from .geometry import matrix_to_xyz_rpy
 from .joint_types import is_rotary
 from .jointref import JointIdentity, JointIndex
 from .mirror import reflect_inertial
+from .posed_mesh import derived_mesh_path, file_digest
 from .state import package_path
 
 logger = logging.getLogger(__name__)
@@ -274,12 +276,15 @@ def mirror_mesh_file(src_path, dst_path, signs):
     link's mass paid for re-mirroring geometry that had not moved.  The mtime
     gate is the same one the per-part mesh cache uses (mesh._cache_is_fresh), so
     editing the CAD and re-extracting still forces a fresh reflection.  The gate
-    cannot tell which plane wrote the file, so each plane needs its own
-    ``dst_path``.
+    cannot tell which source or plane wrote the file, so each needs its own
+    ``dst_path`` (:func:`mirror_limbs` names it with
+    :func:`~.posed_mesh.derived_mesh_path`).
 
     Returns the path written or reused, or None when the source could not be
     loaded.
     """
+    from sw2robot._cached_file import make_once, write_bytes
+
     from .mesh import _cache_is_fresh
     from .ros_export import _load_mesh_metres
 
@@ -298,9 +303,11 @@ def mirror_mesh_file(src_path, dst_path, signs):
     except Exception:                  # open / non-watertight: nothing to judge
         pass
     mesh.units = "meter"
-    os.makedirs(os.path.dirname(dst_path) or ".", exist_ok=True)
-    mesh.export(dst_path, file_type="glb")
-    return dst_path
+    # put in place whole: another build (the editor's, a variant's) may read
+    # the file while this one writes it
+    return make_once(
+        dst_path, lambda tmp: write_bytes(tmp, mesh.export(file_type="glb")),
+        fresh=lambda p: _cache_is_fresh(p, src_path))
 
 
 # Reflecting a limb's meshes is the only expensive part of this module, and the
@@ -833,17 +840,30 @@ def mirror_limbs(model, specs, meshes_dir=None, link_overrides=None,
                 if not mesh_file or mesh_file in dst_of:
                     continue
                 src = package_path(os.path.dirname(meshes_dir), mesh_file)
-                stem = os.path.splitext(os.path.basename(src))[0]
-                # the plane is part of the name: the reuse check looks only at
-                # size and mtime, so a file shared by two planes would hand one
-                # plane's reflection to the other
-                dst = os.path.join(meshes_dir, f"{stem}__mirrored_{plane}.glb")
+                # named by the source's CONTENT and the plane: every saved
+                # configuration builds into the one meshes/ folder, and the
+                # reuse check looks only at size and mtime, so a name from
+                # the file name alone handed one configuration's (or one
+                # plane's) reflection to the other
+                try:
+                    key = hashlib.sha256(file_digest(src))
+                except OSError as e:
+                    # going on is right: the link is still built without
+                    # geometry and the report below names it, as for a
+                    # mesh that cannot be reflected
+                    logger.warning(f"      WARN: cannot mirror mesh {src}: "
+                                   f"{e!r}")
+                    dst_of[mesh_file] = None
+                    continue
+                key.update(plane.encode("utf-8"))
+                dst = derived_mesh_path(meshes_dir, src,
+                                        f"__mirrored_{plane}_", key)
                 dst_of[mesh_file] = dst
                 jobs[dst] = (src, dst, signs)
         written = _mirror_meshes(jobs.values())
         mesh_cache = {
             mf: (posixpath.join("meshes", os.path.basename(dst))
-                 if written.get(dst) else None)
+                 if dst and written.get(dst) else None)
             for mf, dst in dst_of.items()}
 
         added_mass = 0.0

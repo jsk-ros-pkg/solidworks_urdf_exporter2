@@ -575,6 +575,38 @@ def test_one_mesh_mirrored_through_two_planes_gets_two_files(tmp_path):
     assert np.allclose(leg_centroid, _LIMB_CENTROID * PLANES["yz"], atol=1e-6)
 
 
+def test_another_configurations_source_mesh_is_mirrored_again(tmp_path):
+    """Switching to another saved configuration puts its part mesh in place
+    with the mtime it was extracted with, older than the reflection the last
+    build wrote under the same name.  The mirrored link has to be drawn from
+    the source this build reads, and the other configuration's reflection
+    must stay as it was."""
+    import os
+
+    import trimesh
+
+    pkg = tmp_path / "pkg"
+    config = _limb_package(pkg, [("arm", [0.1, -0.2, 0.3])])
+    config["mirror_limbs"] = [{"root": "arm", "plane": "xz",
+                               "prefix": "other_"}]
+    src = pkg / "meshes" / "servo.glb"
+    first, _c = _visual_mesh(pkg, _build_links(pkg, config)["other_arm"])
+
+    # the other configuration: the same part, 60 mm longer, extracted as long
+    # ago as the first one
+    stamp = src.stat().st_mtime
+    trimesh.creation.cylinder(radius=0.01, height=0.1, sections=64).export(
+        str(src), file_type="glb")
+    os.utime(src, (stamp, stamp))
+    links = _build_links(pkg, config)
+
+    name, _c = _visual_mesh(pkg, links["other_arm"])
+    mesh = trimesh.load(str(pkg / "meshes" / name), force="mesh")
+    assert mesh.extents[2] == pytest.approx(0.1, abs=1e-6)
+    kept = trimesh.load(str(pkg / "meshes" / first), force="mesh")
+    assert kept.extents[2] == pytest.approx(0.04, abs=1e-6)
+
+
 def test_a_windows_mesh_path_is_mirrored_on_any_os(tmp_path):
     """graph.json from a Windows extraction says ``meshes\\servo.glb``.  Built
     on Linux, the mirrored links came out with no visual at all."""
