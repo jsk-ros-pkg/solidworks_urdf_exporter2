@@ -57,7 +57,9 @@ __all__ = [
     "load_state",
     "movable_names",
     "register_module",
+    "rename_in_urdf",
     "rename_joint",
+    "rename_link",
     "reverse_direction",
     "save_state",
     "set_actuator",
@@ -475,8 +477,7 @@ def export_mjcf_package(state: RobotCompilerState, dest_dir, **options) -> Path:
     from sw2robot.exporter.mjcf_export import write_mjcf_package
 
     colors = dict(options.get("colors") or {})
-    colors.update({link: edit.color for link, edit in state.link_edits.items()
-                   if getattr(edit, "color", None)})
+    colors.update(state.link_colors())
     options["colors"] = colors or None
     return Path(write_mjcf_package(state.package_dir, state.robot_name,
                                    dest_dir, **options))
@@ -503,6 +504,20 @@ def rename_joint(state: RobotCompilerState, joint: str, new_name: str) -> None:
         if other != joint and state.effective_name(other) == new_name:
             raise ValueError(f"name '{new_name}' already used by '{other}'")
     state.edit_for(joint).rename = new_name
+
+
+def rename_link(state: RobotCompilerState, link: str, new_name: str) -> None:
+    """Serve and export the link ``link`` (its base-URDF name) as
+    ``new_name``, with everything that names it (:func:`rename_in_urdf`)."""
+    _require_link(state, link)
+    new_name = (new_name or "").strip()
+    if not name_is_valid(new_name):
+        raise ValueError(f"invalid link name '{new_name}' "
+                         f"(letters/digits/underscore, not starting with a digit)")
+    for other in (ln["name"] for ln in state.links):
+        if other != link and state.effective_link_name(other) == new_name:
+            raise ValueError(f"name '{new_name}' already used by '{other}'")
+    state.link_edit_for(link).rename = new_name
 
 
 def set_limits(state: RobotCompilerState, joint: str, lower: float, upper: float) -> None:
@@ -1020,6 +1035,118 @@ def _apply_limit(je, edit) -> None:
             lim.set(k, fmt_joint_num(v))
 
 
+#: Sensor elements whose whole text is the frame (a link) the sensor is in.
+_SENSOR_FRAME_TAGS = ("frame_name", "frameName", "gz_frame_id",
+                      "ignition_frame_id", "frame_id", "bodyName",
+                      "body_name")
+
+
+def rename_in_urdf(root, joints=None, links=None) -> list[str]:
+    """Rename joints and links of the URDF ``root`` in place, with every
+    place that names them.
+
+    ``joints`` / ``links`` are ``{old name: new name}``; all are applied at
+    once from the old names, so names swapped between two joints (or two
+    links) come out right.  Changed: the ``<joint>`` / ``<link>`` names,
+    a joint's ``<parent>`` / ``<child>``, ``<mimic joint=>``, the joints of
+    every ``<transmission>`` (top-level or in ``<ros2_control>``), the
+    joints of ``<ros2_control>``, ``<gazebo reference=>`` (a link first, as
+    the SDF converter reads it), a URDF ``<sensor>``'s ``<parent link=>``
+    and the frame of a sensor (:data:`_SENSOR_FRAME_TAGS`, or a ros2_control
+    ``<param name="frame_id">``).
+
+    A free-form plugin block (``<plugin>`` anywhere) is not guessed at: an
+    element in it whose whole text, ``name`` or ``joint`` attribute is an
+    old name is left as it is and returned.
+
+    Returns
+    -------
+    list of str
+        ``"<where> still names joint|link '<old>' (now '<new>')"`` for each
+        such element, in document order.
+    """
+    joints = {k: v for k, v in (joints or {}).items() if v != k}
+    links = {k: v for k, v in (links or {}).items() if v != k}
+    if not joints and not links:
+        return []
+    parent = {c: p for p in root.iter() for c in p}
+
+    def inside(el, tag):
+        while el is not None:
+            if el.tag == tag:
+                return True
+            el = parent.get(el)
+        return False
+
+    def swap(el, attr, names):
+        v = el.get(attr)
+        if v in names:
+            el.set(attr, names[v])
+
+    def swap_text(el, names):
+        v = (el.text or "").strip()
+        if v in names:
+            el.text = names[v]
+
+    for le in root.findall("link"):
+        swap(le, "name", links)
+    for je in root.findall("joint"):
+        swap(je, "name", joints)
+        for tag in ("parent", "child"):
+            for el in je.findall(tag):
+                swap(el, "link", links)
+        for el in je.findall("mimic"):
+            swap(el, "joint", joints)
+    for tr in root.iter("transmission"):
+        for el in tr.findall("joint"):
+            swap(el, "name", joints)
+    for rc in root.iter("ros2_control"):
+        for el in rc.findall("joint"):
+            swap(el, "name", joints)
+        for el in rc.iter("param"):
+            if el.get("name") == "frame_id" and not inside(el, "plugin"):
+                swap_text(el, links)
+    for gz in root.iter("gazebo"):
+        ref = gz.get("reference")
+        if ref in links:
+            gz.set("reference", links[ref])
+        elif ref in joints:
+            gz.set("reference", joints[ref])
+    for se in root.iter("sensor"):
+        for el in se.findall("parent"):
+            swap(el, "link", links)
+        for tag in _SENSOR_FRAME_TAGS:
+            for el in se.iter(tag):
+                if not inside(el, "plugin"):
+                    swap_text(el, links)
+
+    notes = []
+    for kind, names in (("joint", joints), ("link", links)):
+        for pl in root.iter("plugin"):
+            for el in pl.iter():
+                vals = [(el.text or "").strip(), el.get("name"),
+                        el.get("joint")]
+                for old in names:
+                    if old in vals:
+                        notes.append(f"<{el.tag}> in <plugin "
+                                     f"{pl.get('name') or ''}> still names "
+                                     f"{kind} '{old}' (now '{names[old]}')")
+    return notes
+
+
+def _base_urdf_root(state: RobotCompilerState):
+    """The base URDF of ``state`` parsed with its comments kept."""
+    parser = ET.XMLParser(target=ET.TreeBuilder(insert_comments=True))
+    return ET.fromstring(Path(state.urdf_path).read_text(encoding="utf-8"),
+                         parser=parser)
+
+
+def rename_leftovers(state: RobotCompilerState) -> list[str]:
+    """What the overlay's renames leave naming an old name, as
+    :func:`rename_in_urdf` returns it."""
+    return rename_in_urdf(_base_urdf_root(state), *state.renames())
+
+
 def build_urdf(state: RobotCompilerState, sanitize: bool = True,
                fold_mass_only: bool = True) -> str:
     """The CAD URDF with the interactive overlay baked in -- per-joint (rename,
@@ -1044,11 +1171,7 @@ def build_urdf(state: RobotCompilerState, sanitize: bool = True,
     # parser silently drops comments, so use a comment-keeping TreeBuilder; the
     # comment nodes have a non-string tag, so findall("link")/("joint") below
     # still ignore them.
-    parser = ET.XMLParser(target=ET.TreeBuilder(insert_comments=True))
-    root = ET.fromstring(Path(state.urdf_path).read_text(encoding="utf-8"),
-                         parser=parser)
-    renames = {j: e.rename for j, e in state.edits.items() if e.rename}
-
+    root = _base_urdf_root(state)
     for je in root.findall("joint"):
         e = state.edits.get(je.get("name"))
         if e is None or e.is_empty():
@@ -1079,8 +1202,6 @@ def build_urdf(state: RobotCompilerState, sanitize: bool = True,
             if ax is not None:
                 cur = [float(x) for x in ax.get("xyz", "0 0 1").split()]
                 _set_xyz(ax, [-v for v in cur])
-        if e.rename:
-            je.set("name", e.rename)
         _apply_limit(je, e)
         mim = je.find("mimic")
         if e.taken_away("mimic_joint") and mim is not None:
@@ -1116,11 +1237,8 @@ def build_urdf(state: RobotCompilerState, sanitize: bool = True,
         mim = je.find("mimic")
         if mim is not None:
             master = mim.get("joint")
-            if not can_mimic(je.get("type")) \
-                    or renames.get(master, master) in multi_dof:
+            if not can_mimic(je.get("type")) or master in multi_dof:
                 je.remove(mim)
-            elif master in renames:
-                mim.set("joint", renames[master])
 
     # per-link overlay: visual colour + inertial (keyed by the base-URDF name,
     # applied before the name sanitize so references stay consistent)
@@ -1152,6 +1270,9 @@ def build_urdf(state: RobotCompilerState, sanitize: bool = True,
     if mass_only and fold_mass_only:
         from skrobot.urdf import merge_fixed_links
         merge_fixed_links(root, only=mass_only)
+
+    # the overlay is keyed by the base URDF's names: the renames go last
+    rename_in_urdf(root, *state.renames())
 
     # final guarantee: no hyphens/spaces/etc. in any emitted link or joint name
     if sanitize:
@@ -1188,8 +1309,7 @@ def _portable_urdf(state: RobotCompilerState):
     -- the same conversion the editor's ROS ZIP export does."""
     from sw2robot.exporter.ros_export import build_ros_description
 
-    colors = {link: edit.color for link, edit in state.link_edits.items()
-              if getattr(edit, "color", None)} or None
+    colors = state.link_colors() or None
     files = build_ros_description(state.package_dir, state.robot_name,
                                   colors=colors, urdf_text=build_urdf(state),
                                   url_style="relative")

@@ -182,7 +182,8 @@ def _um_meaning(state):
                     ("edits", state.edits, _NOT_SERVED),
                     ("link_edits", state.link_edits, _NOT_SERVED))}
     off_urdf["colors"] = {k: v.color for k, v in state.link_edits.items()
-                          if v.color and k in unpainted}
+                          if v.color
+                          and state.effective_link_name(k) in unpainted}
     return _canonical_xml(root, materials), off_urdf
 
 
@@ -220,7 +221,7 @@ def _um_drop_no_edits(state, meant):
     edits = smaller(state.edits, "joint", state.effective_name, JointEdit,
                     lambda k: off["edits"].get(k, {}))
     link_edits = smaller(
-        state.link_edits, "link", str, LinkEdit,
+        state.link_edits, "link", state.effective_link_name, LinkEdit,
         lambda k: {**off["link_edits"].get(k, {}),
                    **({"color": off["colors"][k]} if k in off["colors"]
                       else {})})
@@ -345,8 +346,10 @@ def _um_live_urdf(pkg_dir, urdf_rel):
 
 
 def _um_joint_by_child(state, child):
-    """Map a child-link name (what the limits/types/mimic UI sends) to its joint
-    name (what the overlay is keyed by); None if no joint has that child."""
+    """Map a served child-link name (what the limits/types/mimic UI sends) to
+    its joint's base-URDF name (what the overlay is keyed by); None if no
+    joint has that child."""
+    child = state.served_link_names().get(child)
     return next((j["name"] for j in state.joints if j["child_link"] == child), None)
 
 
@@ -393,7 +396,7 @@ def _rewrite_package_urls(urdf_text, urdf_rel, pkg_dir):
 def _um_colors(state):
     """``{link -> '#RRGGBB'}`` from the overlay -- the ROS exporter uses this to
     repaint converted meshes (URDF mode has no joints.yaml ``colors:`` block)."""
-    return {ln: le.color for ln, le in state.link_edits.items() if le.color}
+    return state.link_colors()
 
 
 def _um_components(state, pkg_dir=None, urdf_rel=None):
@@ -416,9 +419,8 @@ def _um_components(state, pkg_dir=None, urdf_rel=None):
         except OSError:
             pass          # no usable live copy -> report no masses, not stale ones
     links, colors, mass_only = {}, {}, []
-    for ln in state.links:
-        name = ln["name"]
-        le = state.link_edits.get(name)
+    for name, orig in state.served_link_names().items():
+        le = state.link_edits.get(orig)
         col = le.color if le else None
         links[name] = {"material": None, "density": None, "name": name,
                        "override": None, "color": col,
@@ -526,7 +528,8 @@ def _um_set_types(state, changes):
             missed.append(d)
             continue
         core.set_joint_type(state, j, d.values["type"])
-        core.set_mass_only(state, d.key, d.values["mass_only"])
+        core.set_mass_only(state, state.served_link_names()[d.key],
+                           d.values["mass_only"])
         applied.append(d)
     if applied:
         _invalidate_preview_parts()
@@ -589,43 +592,33 @@ def _um_set_axis(state, joints):
     return {"applied": applied, "missed": missed}
 
 
-def _um_links(state):
-    """The names of the links the editor serves (a plain URDF renames no
-    link)."""
-    return {ln["name"] for ln in state.links}
-
-
-def _um_joint_names(state):
-    """``{served joint name: original name}``: the overlay is keyed by
-    original names, the editor serves the effective ones."""
-    return {state.effective_name(j["name"]): j["name"] for j in state.joints}
 
 
 def _um_set_color(state, body):
     from .. import core
-    d = decide_color(body, _um_links(state))
-    link = d.key
+    d = decide_color(body, state.served_link_names())
+    link = state.served_link_names()[d.key]
     core.set_color(state, link, d.values["color"])
 
     def reply(kept):
         # what the overlay _um_reply keeps holds: none for a colour the
         # link already has
         le = kept.link_edits.get(link)
-        return {"link": link, "color": le.color if le else None}
+        return {"link": d.key, "color": le.color if le else None}
     return reply
 
 
 def _um_set_inertial(state, body):
     from .. import core
-    d = decide_inertial(body, _um_links(state))
-    link = d.key
+    d = decide_inertial(body, state.served_link_names())
+    link = state.served_link_names()[d.key]
     core.set_inertial(state, link, **d.values)
 
     def reply(kept):
         # what the overlay _um_reply keeps holds: none for the values the
         # URDF already has
         le = kept.link_edits.get(link)
-        return {"link": link,
+        return {"link": d.key,
                 "mass": le.mass if le else None,
                 "com": le.com if le else None,
                 "inertia": le.inertia if le else None}
@@ -633,20 +626,39 @@ def _um_set_inertial(state, body):
 
 
 def _um_reset_names(state):
-    d = decide_reset_names({"joint": {
-        o: e.rename for o, e in state.edits.items() if e.rename}})
-    for orig in d.values["gone_keys"]["joint"]:
-        state.edits[orig].rename = None
+    edits = {"joint": state.edits, "link": state.link_edits}
+    d = decide_reset_names({tag: {o: e.rename for o, e in v.items()
+                                  if e.rename}
+                            for tag, v in edits.items()})
+    for tag, keys in d.values["gone_keys"].items():
+        for orig in keys:
+            edits[tag][orig].rename = None
     return reset_names_reply(d)
 
 
 def _um_rename(state, body):
+    """Rename a joint or a link of the overlay (an empty new name gives it
+    its base-URDF name back).  The reply lists, as ``still_names``, what in
+    a plugin block still names an old name (:func:`core.rename_in_urdf`
+    changes no free-form text); it is logged once, here, as the request
+    that caused it."""
     from .. import core
-    d = decide_rename(body, _um_joint_names(state), "overlay")
+    link = body.get("kind") == "link"
+    names = (state.served_link_names() if link
+             else state.served_joint_names())
+    d = decide_rename(body, names, "overlay")
     v = d.values
+    edits = state.link_edits if link else state.edits
     if v["reset"]:
-        if d.key in state.edits:
-            state.edits[d.key].rename = None
+        if d.key in edits:
+            edits[d.key].rename = None
     elif not v["unchanged"]:
-        core.rename_joint(state, d.key, v["new"])
-    return rename_reply(d)
+        (core.rename_link if link else core.rename_joint)(
+            state, d.key, v["new"])
+
+    def reply(kept):
+        notes = core.rename_leftovers(kept)
+        for note in notes:
+            logger.warning(f"[sw2robot.web] rename: {note}")
+        return rename_reply(d, notes)
+    return reply

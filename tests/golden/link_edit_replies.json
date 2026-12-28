@@ -3098,36 +3098,49 @@
   "joints_yaml": {},
   "replies": [
    [
-    400,
+    200,
     {
-     "error": "link rename is not yet supported in URDF-input mode"
+     "kind": "link",
+     "new": "arm_x",
+     "ok": true,
+     "old": "{K}"
     }
    ]
   ],
-  "sidecar": {},
-  "undo": 0,
+  "sidecar": {
+   "levers.sw2robot.json": "d523320ad22ed890"
+  },
+  "undo": 1,
   "urdf": {
-   ".levers.live.urdf": "11c8d1c936da5c8d"
+   ".levers.live.urdf": "91722d158c8647dc"
   }
  },
  "urdf rename link reset": {
   "joints_yaml": {},
   "replies": [
    [
-    400,
+    200,
     {
-     "error": "link rename is not yet supported in URDF-input mode"
+     "kind": "link",
+     "new": "arm_x",
+     "ok": true,
+     "old": "{K}"
     }
    ],
    [
-    400,
+    200,
     {
-     "error": "link rename is not yet supported in URDF-input mode"
+     "kind": "link",
+     "new": "",
+     "ok": true,
+     "old": "arm_x"
     }
    ]
   ],
-  "sidecar": {},
-  "undo": 0,
+  "sidecar": {
+   "levers.sw2robot.json": "90f486d4616a63f5"
+  },
+  "undo": 2,
   "urdf": {
    ".levers.live.urdf": "11c8d1c936da5c8d"
   }
@@ -3138,7 +3151,7 @@
    [
     400,
     {
-     "error": "link rename is not yet supported in URDF-input mode"
+     "error": "'Lever_2' already names another link"
     }
    ]
   ],
@@ -3154,7 +3167,7 @@
    [
     400,
     {
-     "error": "link rename is not yet supported in URDF-input mode"
+     "error": "no link 'nothing'"
     }
    ]
   ],
@@ -3292,21 +3305,26 @@
   "joints_yaml": {},
   "replies": [
    [
-    400,
+    200,
     {
-     "error": "link rename is not yet supported in URDF-input mode"
+     "kind": "link",
+     "new": "arm_x",
+     "ok": true,
+     "old": "{K}"
     }
    ],
    [
     200,
     {
      "ok": true,
-     "reset": 0
+     "reset": 1
     }
    ]
   ],
-  "sidecar": {},
-  "undo": 0,
+  "sidecar": {
+   "levers.sw2robot.json": "90f486d4616a63f5"
+  },
+  "undo": 2,
   "urdf": {
    ".levers.live.urdf": "11c8d1c936da5c8d"
   }
