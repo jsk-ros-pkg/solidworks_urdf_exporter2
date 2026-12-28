@@ -237,7 +237,42 @@ def _physics_yaml_lines(j):
     return lines
 
 
-def write_template(model, path):
+# The top-level keys a build's own arguments may set (export.build's
+# ``exclude``, ``world_link``, ``density``): the template writes each one the
+# build was given, so a rebuild from it makes the same robot.  Which command-
+# line option feeds which key is export.CLI_OPTIONS.
+TEMPLATE_SETTINGS = ("exclude", "world_link", "density")
+
+
+def _settings_yaml_lines(settings):
+    """The ``key: value`` lines of the given :data:`TEMPLATE_SETTINGS`.
+
+    A setting that is None (not given) writes nothing, so a build without
+    any writes the template it always wrote.
+    """
+    unknown = set(settings or ()) - set(TEMPLATE_SETTINGS)
+    if unknown:
+        raise ValueError(f"not a template setting: {sorted(unknown)}")
+    lines = []
+    for key in TEMPLATE_SETTINGS:
+        value = (settings or {}).get(key)
+        if value is None:
+            continue
+        if isinstance(value, tuple):
+            value = list(value)
+        text = yaml.safe_dump({key: value}, default_flow_style=False,
+                              allow_unicode=True, width=float("inf"))
+        lines.extend(text.rstrip("\n").split("\n"))
+    return lines
+
+
+def write_template(model, path, settings=None):
+    """Write the joint config of ``model`` to ``path``.
+
+    ``settings`` maps keys of :data:`TEMPLATE_SETTINGS` to what the build
+    was told (None: not told, nothing written).
+    """
+    head = _settings_yaml_lines(settings)
     lines = [
         "# Joint config -- this IS the kinematic tree.  Edit parent/child to",
         "# re-wire the chain and 'type' per edge, then re-run:",
@@ -294,6 +329,7 @@ def write_template(model, path):
         "#   safety_controller: {soft_lower_limit: -1, soft_upper_limit: 1,"
         " k_position: 100, k_velocity: 10}   calibration: {rising: 0.0}",
         f"base: {model.base_link}",
+        *head,
         "joints:",
     ]
     for j in model.joints:

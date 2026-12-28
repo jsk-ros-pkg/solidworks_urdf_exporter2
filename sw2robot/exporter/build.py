@@ -7,11 +7,31 @@ from __future__ import annotations
 import argparse
 import sys
 
-from .export import _add_ros_mesh_format_args, _ros_mesh_formats, build
+from .export import (
+    _add_ros_mesh_format_args,
+    _exclude_list,
+    _ros_mesh_formats,
+    build,
+)
 from .write_failure import OutputNotWritten
 
 
 def main():
+    args = parser().parse_args()
+    visual_format, collision_format = _ros_mesh_formats(args)
+    exclude = _exclude_list(args.exclude)
+    try:
+        _build_from_args(args, visual_format, collision_format, exclude)
+    except OutputNotWritten as e:
+        # an output that cannot be written (or a folder too long for them):
+        # one line, and a failed run
+        print(f"error: {e}", file=sys.stderr)
+        return 1
+    return 0
+
+
+def parser():
+    """The command line of ``build`` (see export.CLI_OPTIONS)."""
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("pkg_dir", help="package dir containing graph.json")
     ap.add_argument("--config", default=None)
@@ -74,17 +94,7 @@ def main():
                          "`variants:` instead (CAD sub-assemblies as single "
                          "links): writes urdf/<robot>_<NAME>.urdf, and the "
                          "requested packages from it")
-    args = ap.parse_args()
-    visual_format, collision_format = _ros_mesh_formats(args)
-    exclude = [x.strip() for x in args.exclude.split(",")] if args.exclude else None
-    try:
-        _build_from_args(args, visual_format, collision_format, exclude)
-    except OutputNotWritten as e:
-        # an output that cannot be written (or a folder too long for them):
-        # one line, and a failed run
-        print(f"error: {e}", file=sys.stderr)
-        return 1
-    return 0
+    return ap
 
 
 def _build_from_args(args, visual_format, collision_format, exclude):
