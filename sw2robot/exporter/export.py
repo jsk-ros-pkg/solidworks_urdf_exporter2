@@ -64,6 +64,7 @@ from .model import (
     safe_name,
     to_graph_state,
 )
+from .modelparts import cad_record
 from .output_room import check_run_fits
 from .sectioncfg import colors_section, materials_section
 from .state import CoordinateSystemState, GraphState
@@ -489,6 +490,7 @@ def _capture_assembly(sw, assembly_path, pkg_dir, meshes_dir, robot_name,
     _say("reading limit mates (sliders/hinges) ...")
     origin_limits = []
     limit_joints = extract_limit_joints(doc, comps, origin_limits, origin)
+    cad_record.read_assembly(None, doc)
     if limit_joints:
         _say(f"found {len(limit_joints)} limit-mate joint(s)")
 
@@ -598,6 +600,7 @@ def _capture_assembly(sw, assembly_path, pkg_dir, meshes_dir, robot_name,
                                                unresolved),
                            subassembly_origin=subassembly_origin)
     graph.sw2urdf_pid_names = sw2urdf_pid_names
+    cad_record.apply(graph)
     graph.read_failures = read_failures.collected()
     graph.save(os.path.join(pkg_dir, GRAPH_FILE))
     _part_frames_cache_save(pkg_dir, part_coordinate_systems,
@@ -691,7 +694,8 @@ def extract(assembly_path, out_dir=None, robot_name=None, visible=False,
             if len(names) > 1:
                 def one(dest, name):
                     # each configuration's graph keeps its own failed reads
-                    with read_failures.collecting(tell=_say):
+                    with (read_failures.collecting(tell=_say),
+                          cad_record.recording(tell=_say)):
                         _extract_into(session, assembly_path, str(dest),
                                       str(dest / "meshes"), robot_name, _say,
                                       _part, configuration=name,
@@ -700,7 +704,8 @@ def extract(assembly_path, out_dir=None, robot_name=None, visible=False,
 
                 return snapshots.capture(pkg_dir, names, configuration, one, _say)
         # failed reads are told once, when the reading ends (read_failures)
-        with read_failures.collecting(tell=_say):
+        with (read_failures.collecting(tell=_say),
+              cad_record.recording(tell=_say)):
             _extract_into(session, assembly_path, pkg_dir, meshes_dir,
                           robot_name, _say, _part, configuration=configuration,
                           scan_part_frames=scan_part_frames)

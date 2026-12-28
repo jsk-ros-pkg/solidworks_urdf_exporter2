@@ -118,6 +118,10 @@ class Component:
     # keep -- see _keep_overridden_mass.  Provenance only, like
     # mass_inherited_from: the scaled values are already in sw_mass/sw_inertia.
     mass_scaled_to: str | None = None
+    # what SolidWorks holds of the instance, uninterpreted (graph.json
+    # is_pattern_instance / is_mirrored / remaining_dofs; see cad_record);
+    # None when not recorded
+    cad: dict | None = None
     # the graph's link_name of a component an SW2URDF add-in configuration
     # renamed to one of its own links (``base_link``): the editor reads the
     # component back by it.  None when the link keeps the component's key.

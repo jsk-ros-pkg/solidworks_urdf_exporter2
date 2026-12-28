@@ -29,7 +29,7 @@ from __future__ import annotations
 
 import json
 import os
-from typing import Annotated, Literal
+from typing import Annotated, Any, ClassVar, Literal
 
 import numpy as np
 from pydantic import (
@@ -113,7 +113,24 @@ _DECLARED_JOINT_RULES = {
 }
 
 
-class ComponentState(BaseModel):
+class LaterKeysModel(BaseModel):
+    """A model whose keys added after it first shipped are written only when
+    set.  A file that does not use them then saves as the file it was, and
+    an sw2robot from before them (``extra="forbid"`` or not) loads it.
+
+    ``LATER_KEYS`` lists those keys; one that is None is left out."""
+    LATER_KEYS: ClassVar[tuple[str, ...]] = ()
+
+    @model_serializer(mode="wrap")
+    def _drop_unset_later_keys(self, handler):
+        data = handler(self)
+        for key in self.LATER_KEYS:
+            if data.get(key) is None:
+                data.pop(key, None)
+        return data
+
+
+class ComponentState(LaterKeysModel):
     name: str                       # SolidWorks Name2 (e.g. "linkB-2")
     link_name: str                  # URDF-safe
     part_path: str | None = None
@@ -171,6 +188,18 @@ class ComponentState(BaseModel):
     # a sub-assembly's Solve as mode in its parent assembly (SolvingMode).
     # None for a part, on older extracts, and when SolidWorks did not say.
     solving: SolvingMode | None = None
+    # What SolidWorks holds of the instance, recorded uninterpreted (no build
+    # reads them; see modelparts.cad_record).  None when not recorded (another
+    # CAD, an older extract) or not read (then also in read_failures).
+    # IComponent2.IsPatternInstance / IsMirrored:
+    is_pattern_instance: bool | None = None
+    is_mirrored: bool | None = None
+    # IComponent2.GetRemainingDOFs' whole answer: its return code (also in
+    # ``dof``) then its [out] values; the axes are only valid after a rebuild
+    remaining_dofs: list[Any] | None = None
+
+    LATER_KEYS: ClassVar[tuple[str, ...]] = (
+        "is_pattern_instance", "is_mirrored", "remaining_dofs")
 
     @field_validator("mesh_file", mode="before")
     @classmethod
@@ -277,10 +306,6 @@ class LimitJoint(BaseModel):
     b_owner: str | None = None
 
 
-# DeclaredJoint keys written only when set (see its serializer)
-_DECLARED_JOINT_LATER_KEYS = ("effort", "velocity", "mimic")
-
-
 class DeclaredMimic(BaseModel):
     """A declared joint's ``<mimic>``: it moves as
     ``multiplier * <joint> + offset``.
@@ -294,7 +319,7 @@ class DeclaredMimic(BaseModel):
     offset: float = 0.0
 
 
-class DeclaredJoint(BaseModel):
+class DeclaredJoint(LaterKeysModel):
     """A joint the source stated outright, rather than one to infer from mates.
 
     A CAD joint feature (Inventor/Fusion Assembly Joint), a user edit, or an AI
@@ -335,16 +360,7 @@ class DeclaredJoint(BaseModel):
     velocity: Annotated[float, Field(gt=0)] | None = None
     mimic: DeclaredMimic | None = None
 
-    @model_serializer(mode="wrap")
-    def _drop_unset_later_keys(self, handler):
-        # keys added after the class first shipped are left out while unset,
-        # so an sw2robot from before them (extra="forbid") still loads a
-        # file that does not use them
-        data = handler(self)
-        for key in _DECLARED_JOINT_LATER_KEYS:
-            if data.get(key) is None:
-                data.pop(key, None)
-        return data
+    LATER_KEYS: ClassVar[tuple[str, ...]] = ("effort", "velocity", "mimic")
 
     @model_validator(mode="after")
     def _check(self):
@@ -443,7 +459,101 @@ class OriginMates(BaseModel):
     unresolved: list[str] = []
 
 
-class SubGraph(BaseModel):
+class MateEntityRecord(BaseModel):
+    """One entity of a mate, as SolidWorks holds it (:class:`MateRecord`)."""
+    model_config = ConfigDict(extra="forbid")
+
+    # IMateEntity2.ReferenceType (swMateEntityType_e); None: not read
+    reference_type: int | None = None
+    # IMateEntity2.ReferenceType2 (swSelectType_e); None: not read, or this
+    # SolidWorks has not the member
+    reference_type2: int | None = None
+    # IMateEntity2.EntityParams, every number SolidWorks gives (8: point,
+    # direction, radius, second radius); None: not read
+    params: list[float | None] | None = None
+    # the reference component's full Name2 as SolidWorks names it; None for
+    # the assembly itself (or not read: then ``errors`` says so)
+    owner: str | None = None
+    # member -> what reading it raised; written only when one failed
+    errors: dict[str, str] | None = None
+
+
+class MateRecord(LaterKeysModel):
+    """One mate FEATURE of an assembly, as SolidWorks holds it in the
+    configuration read, uninterpreted.  No build reads it (``edges`` and
+    ``limit_joints`` are what the build uses); it is kept so a later build
+    can learn from it without the CAD files being read again.
+
+    A value is None when it was not read, and the record's ``error`` (or an
+    entity's ``errors``) says why.  ``definition`` holds every readable
+    property the type library gives the definition's interface (and its
+    ``Get...Count`` methods), so which members there are depends on the
+    SolidWorks version, not on a list in sw2robot."""
+    model_config = ConfigDict(extra="forbid")
+
+    name: str                               # IFeature.Name
+    type_name: str | None = None            # IFeature.GetTypeName2
+    mate_type: int | None = None            # IMate2.Type (swMateType_e)
+    mate_type_name: str | None = None       # its name (SW_MATE_TYPES)
+    folders: list[str] = []                 # mate folders, outermost first
+    suppressed: bool | None = None          # in the configuration read
+    error_code: int | None = None           # IFeature.GetErrorCode2
+    error_is_warning: bool | None = None    # its [out] warning flag
+    alignment: int | None = None            # IMate2.Alignment
+    flipped: bool | None = None             # IMate2.Flipped
+    can_be_flipped: bool | None = None      # IMate2.CanBeFlipped
+    maximum_variation: float | None = None  # IMate2.MaximumVariation
+    minimum_variation: float | None = None  # IMate2.MinimumVariation
+    entities: list[MateEntityRecord] | None = None
+    # the interface GetDefinition was read through (the type's in
+    # cad_record.MATE_INTERFACES; None when it has none there)
+    definition_interface: str | None = None
+    # its members as SolidWorks gives them (SI): numbers, bools, strings, a
+    # component by its full Name2, a feature as {"feature", "type",
+    # "component"}, another object as {"kind": <interface>}, lists of
+    # these; None: not read
+    definition: dict[str, Any] | None = None
+    # the members holding COM objects whose kind could not be told, left
+    # out of ``definition``
+    definition_left_out: list[str] | None = None
+    # what could not be read (the mate itself, or members of it)
+    error: str | None = None
+
+    LATER_KEYS: ClassVar[tuple[str, ...]] = (
+        "type_name", "mate_type", "mate_type_name", "suppressed",
+        "error_code", "error_is_warning", "alignment", "flipped",
+        "can_be_flipped", "maximum_variation", "minimum_variation",
+        "entities", "definition_interface", "definition",
+        "definition_left_out", "error")
+
+
+class ComponentPatternRecord(LaterKeysModel):
+    """A component pattern or mirror component feature of an assembly, as
+    SolidWorks holds it: its definition read like a mate's
+    (:class:`MateRecord`; a feature it holds as ``{"feature", "type",
+    "component"}``, another object as ``{"kind": <interface>}``), the
+    components it copies (``seeds``) and those it made (``instances``) by
+    full Name2.  None where it does not tell, or the read failed: ``error``
+    then."""
+    model_config = ConfigDict(extra="forbid")
+
+    name: str                               # IFeature.Name
+    type_name: str                          # IFeature.GetTypeName2
+    # SeedComponentArray or PatternComponentArray of the definition
+    seeds: list[str | None] | None = None
+    # the components of its ReferencePattern sub-features ([] for none)
+    instances: list[str | None] | None = None
+    definition_interface: str | None = None
+    definition: dict[str, Any] | None = None
+    definition_left_out: list[str] | None = None
+    error: str | None = None
+
+    LATER_KEYS: ClassVar[tuple[str, ...]] = (
+        "seeds", "instances", "definition_interface", "definition",
+        "definition_left_out", "error")
+
+
+class SubGraph(LaterKeysModel):
     """Internal structure of ONE sub-assembly part file, in ITS OWN frame.
 
     Stored once per unique .SLDASM path and configuration; every instance of
@@ -463,6 +573,18 @@ class SubGraph(BaseModel):
     # LimitDistance/LimitAngle mates authored INSIDE this sub-assembly, in its
     # own frame, ``a``/``b`` naming its children (empty on older extracts)
     limit_joints: list[LimitJoint] = []
+    # the mate features and component patterns of this sub-assembly in
+    # ``configuration``, as SolidWorks holds them (MateRecord); None when not
+    # recorded (older extracts)
+    mates: list[MateRecord] | None = None
+    component_patterns: list[ComponentPatternRecord] | None = None
+    # {GetTypeName2: count} of the features in no table of
+    # modelparts.cad_record and not ordinary (planes, origin, sketches,
+    # folders, mates, components); "?" for a type that could not be read
+    unrecorded_features: dict[str, int] | None = None
+
+    LATER_KEYS: ClassVar[tuple[str, ...]] = (
+        "mates", "component_patterns", "unrecorded_features")
 
 
 class ReadFailure(BaseModel):
@@ -475,7 +597,7 @@ class ReadFailure(BaseModel):
     error: str                      # what SolidWorks raised or answered
 
 
-class GraphState(BaseModel):
+class GraphState(LaterKeysModel):
     """The raw CAD graph extracted from the assembly (UI/build independent)."""
     schema_version: int = Field(SCHEMA_VERSION, ge=1, strict=True)
     source: SourceInfo | None = None
@@ -557,6 +679,18 @@ class GraphState(BaseModel):
     # there are any, so a graph without failures is the file it was before
     # the field existed (and an older sw2robot ignores the unknown field).
     read_failures: list[ReadFailure] = []
+    # the top assembly's mate features and component patterns, as SolidWorks
+    # holds them (MateRecord); None when not recorded (another CAD, older
+    # extracts).  Each SubGraph has its own.
+    mates: list[MateRecord] | None = None
+    component_patterns: list[ComponentPatternRecord] | None = None
+    # {GetTypeName2: count} of the features in no table of
+    # modelparts.cad_record and not ordinary (planes, origin, sketches,
+    # folders, mates, components); "?" for a type that could not be read
+    unrecorded_features: dict[str, int] | None = None
+
+    LATER_KEYS: ClassVar[tuple[str, ...]] = (
+        "mates", "component_patterns", "unrecorded_features")
 
     @model_validator(mode="after")
     def _check_mimics(self):

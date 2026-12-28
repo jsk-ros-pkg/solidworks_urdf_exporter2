@@ -47,7 +47,6 @@ ALLOWED = {
     ("exporter/modelparts/com_document.py", "capture_deep_worlds"): (1, "a hidden component is left out of the build; raise_if_dead stops a dead SolidWorks"),
     ("exporter/modelparts/com_document.py", "resolve_sw2urdf_pids"): (1, "counted and told once after the loop with the first failure; raise_if_dead stops a dead SolidWorks"),
     ("exporter/modelparts/com_parts.py", "_face_normal_world"): (1, "its caller warns that the hinge's angle faces could not be read; raise_if_dead stops a dead SolidWorks"),
-    ("exporter/modelparts/com_parts.py", "extract_components"): (1, "the remaining DOFs are informational (nothing is built from them); raise_if_dead stops a dead SolidWorks"),
     ("exporter/modelparts/mass.py", "_sw_mass_props"): (1, "probes a member some SolidWorks versions lack (ordinary there); raise_if_dead stops a dead one; which exception that is is not yet checked on a real SolidWorks"),
     ("exporter/modelparts/mass.py", "_sw_mass_props._arr"): (1, "probes a member some SolidWorks versions lack (ordinary there); raise_if_dead stops a dead one; which exception that is is not yet checked on a real SolidWorks"),
     ("exporter/modelparts/mass.py", "_sw_mass_props._axis"): (1, "probes a member some SolidWorks versions lack (ordinary there); raise_if_dead stops a dead one; which exception that is is not yet checked on a real SolidWorks"),
@@ -62,7 +61,7 @@ ALLOWED = {
     ("exporter/swcom.py", "ensure_alive"): (1, "a probe that answers with an error is still alive; raise_if_dead stops a dead one"),
     ("exporter/swcom.py", "rot_solidworks"): (1, "a running-object entry that cannot name itself belongs to another program"),
     ("exporter/swcom.py", "safe_call"): (1, "the generic probe: None is its answer; a read the robot depends on reports the None (read_failures)"),
-    ("exporter/swcom.py", "safe_prop"): (2, "the generic probe: None is its answer; a read the robot depends on reports the None (read_failures)"),
+    ("exporter/swcom.py", "safe_prop"): (1, "the generic probe: None is its answer; a read the robot depends on reports the None (read_failures)"),
     ("exporter/swinstance.py", "stop_solidworks"): (1, "cleanup when stopping; it tells the failure through progress()"),
 }
 

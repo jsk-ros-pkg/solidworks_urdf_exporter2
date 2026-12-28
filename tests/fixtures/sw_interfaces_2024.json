@@ -1,0 +1,404 @@
+{
+ "_about": "Members of SolidWorks API interfaces as the type library of SolidWorks 2024 (revision 32) gives them: the readable properties, then the methods named Get... . The fake COM objects of tests/test_cad_record.py are built from this file, so a fake cannot have a member the real interface has not. Exception: ILocalChainPatternFeatureData was added without that type library at hand, so it lists no member; its fakes can have none.",
+ "interfaces": {
+  "IAngleMateFeatureData": {
+   "properties": [
+    "Angle",
+    "EntitiesToMate",
+    "FlipDimension",
+    "IsAdvancedMate",
+    "MateAlignment",
+    "MaximumAngle",
+    "MinimumAngle",
+    "ReferenceEntity"
+   ],
+   "methods": []
+  },
+  "ICamFollowerMateFeatureData": {
+   "properties": [
+    "MateAlignment"
+   ],
+   "methods": [
+    "EntitiesToMate"
+   ]
+  },
+  "ICoincidentMateFeatureData": {
+   "properties": [
+    "EntitiesToMate",
+    "MateAlignment",
+    "PickPoints"
+   ],
+   "methods": []
+  },
+  "IConcentricMateFeatureData": {
+   "properties": [
+    "EntitiesToMate",
+    "LockRotation",
+    "MateAlignment",
+    "PickPoints"
+   ],
+   "methods": []
+  },
+  "IDerivedPatternFeatureData": {
+   "properties": [
+    "DrivingFeatureSkippedItemArray",
+    "ForceUseSeedConfiguration",
+    "PatternFeature",
+    "PropagateVisualProperty",
+    "SeedComponentArray",
+    "SeedPosition",
+    "SkippedItemArray"
+   ],
+   "methods": [
+    "GetSeedComponentCount",
+    "GetSkippedItemCount",
+    "GetTransform"
+   ]
+  },
+  "IDistanceMateFeatureData": {
+   "properties": [
+    "Distance",
+    "EntitiesToMate",
+    "FlipDimension",
+    "IsAdvancedMate",
+    "MateAlignment",
+    "MaximumDistance",
+    "MinimumDistance"
+   ],
+   "methods": []
+  },
+  "IGearMateFeatureData": {
+   "properties": [
+    "EntitiesToMate",
+    "GearRatioDenominator",
+    "GearRatioNumerator",
+    "Reverse"
+   ],
+   "methods": []
+  },
+  "IHingeMateFeatureData": {
+   "properties": [
+    "Angle",
+    "AngleSelection",
+    "MateAlignment",
+    "MaxVal",
+    "MinVal"
+   ],
+   "methods": [
+    "EntitiesToMate"
+   ]
+  },
+  "ILinearCouplerMateFeatureData": {
+   "properties": [
+    "CouplerRatioDenominator",
+    "CouplerRatioNumerator",
+    "MateEntity1",
+    "MateEntity2",
+    "ReferenceComponent1",
+    "ReferenceComponent2",
+    "Reverse"
+   ],
+   "methods": []
+  },
+  "ILocalChainPatternFeatureData": {
+   "properties": [],
+   "methods": []
+  },
+  "ILocalCircularPatternFeatureData": {
+   "properties": [
+    "Axis",
+    "Direction2",
+    "EqualSpacing",
+    "EqualSpacing2",
+    "ForceUseSeedConfiguration",
+    "ReverseDirection",
+    "SeedComponentArray",
+    "SkippedItemArray",
+    "Spacing",
+    "Spacing2",
+    "Symmetric",
+    "SynchronizeFlexibleComponents",
+    "TotalInstances",
+    "TotalInstances2"
+   ],
+   "methods": [
+    "GetAxisType",
+    "GetModifiedInstance",
+    "GetModifiedInstances",
+    "GetSeedComponentCount",
+    "GetSkippedItemCount",
+    "GetTransform"
+   ]
+  },
+  "ILocalCurvePatternFeatureData": {
+   "properties": [
+    "D1AlignmentMethod",
+    "D1CurveMethod",
+    "D1Direction",
+    "D1FaceNormal",
+    "D1InstanceCount",
+    "D1IsEqualSpaced",
+    "D1ReferencePoint",
+    "D1ReverseDirection",
+    "D1Spacing",
+    "D2Direction",
+    "D2InstanceCount",
+    "D2IsEqualSpaced",
+    "D2PatternSeedOnly",
+    "D2ReverseDirection",
+    "D2Spacing",
+    "Dir2Specified",
+    "ForceUseSeedConfiguration",
+    "PatternComponentArray",
+    "SelectedPoint",
+    "SkippedItemArray"
+   ],
+   "methods": [
+    "GetPatternComponentCount",
+    "GetSkippedItemCount",
+    "GetTransform"
+   ]
+  },
+  "ILocalLinearPatternFeatureData": {
+   "properties": [
+    "AlignToSeed",
+    "D1Axis",
+    "D1EndCondition",
+    "D1EndRefOffset",
+    "D1EndRefReverseOffset",
+    "D1EndReference",
+    "D1EndReferenceType",
+    "D1EndSeedReference",
+    "D1EndSeedReferenceType",
+    "D1EndUseSeedReference",
+    "D1EndUseSpacing",
+    "D1ReverseDirection",
+    "D1Spacing",
+    "D1TotalInstances",
+    "D2Axis",
+    "D2EndCondition",
+    "D2EndRefOffset",
+    "D2EndRefReverseOffset",
+    "D2EndReference",
+    "D2EndReferenceType",
+    "D2EndSeedReference",
+    "D2EndSeedReferenceType",
+    "D2EndUseSeedReference",
+    "D2EndUseSpacing",
+    "D2PatternSeedOnly",
+    "D2ReverseDirection",
+    "D2Spacing",
+    "D2TotalInstances",
+    "FixedAxisOfRotation",
+    "ForceUseSeedConfiguration",
+    "ReverseAxisOfRotation",
+    "RotateInstances",
+    "RotationAngle",
+    "RotationAxis",
+    "SeedAlignmentReferencePoint",
+    "SeedComponentArray",
+    "SkippedItemArray",
+    "SynchronizeFlexibleComponents"
+   ],
+   "methods": [
+    "GetD1AxisType",
+    "GetD2AxisType",
+    "GetModifiedInstance",
+    "GetModifiedInstances",
+    "GetSeedComponentCount",
+    "GetSkippedItemCount",
+    "GetTransform"
+   ]
+  },
+  "ILocalSketchPatternFeatureData": {
+   "properties": [
+    "ForceUseSeedConfiguration",
+    "PatternComponentArray",
+    "ReferencePoint",
+    "SelectedPoint",
+    "Sketch",
+    "SkippedItemArray"
+   ],
+   "methods": [
+    "GetBasePoint",
+    "GetPatternComponentCount",
+    "GetReferencePointType",
+    "GetSkippedItemCount",
+    "GetTransform"
+   ]
+  },
+  "ILockMateFeatureData": {
+   "properties": [
+    "EntitiesToMate"
+   ],
+   "methods": []
+  },
+  "IMate2": {
+   "properties": [
+    "Alignment",
+    "CanBeFlipped",
+    "DisplayDimension",
+    "DistanceFirstArcCondition",
+    "DistanceSecondArcCondition",
+    "Flipped",
+    "HasLoadBearingFaces",
+    "HasTreatInterferenceAsShrinkFit",
+    "IsLoadBearingFacesBonded",
+    "LockMagneticMate",
+    "MateLoadReference",
+    "MaximumVariation",
+    "MinimumVariation",
+    "Type"
+   ],
+   "methods": [
+    "GetConcentricAlignmentType",
+    "GetCurrentMisalignedDeviation",
+    "GetForce",
+    "GetLinkedMate",
+    "GetMateEntityCount",
+    "GetMaximumMisalignedDeviation",
+    "GetSupplementalFaces",
+    "GetTorque",
+    "GetUseMisalignedDeviationDocumentProperty"
+   ]
+  },
+  "IMateEntity2": {
+   "properties": [
+    "EntityParams",
+    "Reference",
+    "ReferenceComponent",
+    "ReferenceType",
+    "ReferenceType2"
+   ],
+   "methods": [
+    "GetEntityParamsSize"
+   ]
+  },
+  "IMateFeatureData": {
+   "properties": [
+    "ErrorStatus",
+    "TypeName"
+   ],
+   "methods": []
+  },
+  "IMirrorComponentFeatureData": {
+   "properties": [
+    "AlignmentReferences",
+    "BreakLinksToOriginalPart",
+    "ComponentOrientationsAlignToComponentOrigin",
+    "ComponentOrientationsAlignToSelection",
+    "ComponentsToInstanceAlignToComponentOrigin",
+    "ComponentsToInstanceAlignToSelection",
+    "CreateDerivedConfigurations",
+    "DimXpertScheme",
+    "FlipDirections",
+    "ForceUseSeedConfiguration",
+    "MirrorComponentsFolderLocation",
+    "MirrorPlane",
+    "MirrorTransferOptions",
+    "MirrorType",
+    "MirroredComponentFilenames",
+    "NameModifier",
+    "NameModifierType",
+    "OppositeHandComponents",
+    "PlaceFilesInOneFolder",
+    "PreserveZAxis",
+    "PropagateFromOriginalPart",
+    "ReplaceFileLocations",
+    "SyncFlexibleSubAssemblies"
+   ],
+   "methods": []
+  },
+  "IParallelMateFeatureData": {
+   "properties": [
+    "EntitiesToMate",
+    "MateAlignment",
+    "PickPoints"
+   ],
+   "methods": []
+  },
+  "IPerpendicularMateFeatureData": {
+   "properties": [
+    "EntitiesToMate",
+    "PickPoints"
+   ],
+   "methods": []
+  },
+  "IProfileCenterMateFeatureData": {
+   "properties": [
+    "EntitiesToMate",
+    "FlipDimension",
+    "LockRotation",
+    "MateAlignment",
+    "OffsetDistance"
+   ],
+   "methods": []
+  },
+  "IRackPinionMateFeatureData": {
+   "properties": [
+    "DiameterType",
+    "DiameterVal",
+    "Reverse"
+   ],
+   "methods": [
+    "EntitiesToMate"
+   ]
+  },
+  "IScrewMateFeatureData": {
+   "properties": [
+    "EntitiesToMate",
+    "MateAlignment",
+    "Reverse",
+    "RevolutionType",
+    "RevolutionVal"
+   ],
+   "methods": []
+  },
+  "ISlotMateFeatureData": {
+   "properties": [
+    "Constraint",
+    "Distance",
+    "EntitiesToMate",
+    "FlipDirection",
+    "MateAlignment",
+    "Percent"
+   ],
+   "methods": []
+  },
+  "ISymmetricMateFeatureData": {
+   "properties": [
+    "EntitiesToMate",
+    "MateAlignment",
+    "SymmetryPlane"
+   ],
+   "methods": []
+  },
+  "ITangentMateFeatureData": {
+   "properties": [
+    "EntitiesToMate",
+    "MateAlignment",
+    "PickPoints"
+   ],
+   "methods": []
+  },
+  "IUniversalJointMateFeatureData": {
+   "properties": [
+    "DefineJointPoint",
+    "EntitiesToMate",
+    "JointPoint"
+   ],
+   "methods": []
+  },
+  "IWidthMateFeatureData": {
+   "properties": [
+    "ConstraintType",
+    "DistanceFromEnd",
+    "FlipDimension",
+    "PercentDistanceFromEnd",
+    "TabSelection",
+    "WidthSelection"
+   ],
+   "methods": []
+  }
+ }
+}
