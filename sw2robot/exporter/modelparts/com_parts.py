@@ -23,9 +23,11 @@ from ..swcom import (
     component_identity,
     per_document,
     raise_if_dead,
+    read_prop,
     safe_call,
     safe_prop,
 )
+from . import cad_record
 from .mass import _read_part_props
 from .records import (
     CONCENTRIC,
@@ -443,13 +445,16 @@ def extract_components(doc, exclude=None, progress=None,
         if world is None:       # recorded; placed at the origin as before
             world = np.eye(4)
         fixed = bool(safe_call(ct, "IsFixed"))
+        dofs = dofs_error = None
         try:
-            dof = ct.GetRemainingDOFs()[0]
+            dofs = ct.GetRemainingDOFs()
+            dof = dofs[0]
         except Exception as e:
             # informational only (nothing is built from it); a dead
-            # SolidWorks stops the run
+            # SolidWorks stops the run; the CAD record reports it
             raise_if_dead(e, "reading remaining DOFs", name)
             dof = None
+            dofs_error = e
         ln = unique_name(safe_name(name), used)
         if progress:
             progress(ln)
@@ -472,6 +477,7 @@ def extract_components(doc, exclude=None, progress=None,
                                configuration=cfg,
                                solving=(_component_solving(ct) if is_asm
                                         else None)))
+        cad_record.read_component(comps[-1], ct, dofs, dofs_error)
     if n_skipped or n_excluded:
         print(f"      (skipped {n_skipped} suppressed/unnamed, "
               f"excluded {n_excluded} components)")
@@ -594,16 +600,71 @@ class MateFeature:
                 if self.mate is not None else None)
 
     @functools.cached_property
-    def entities(self):
-        """``[(owner, _entity_geo or None)]`` per mate entity, ``owner`` as
-        :func:`_entity_owner` gives it."""
+    def read_errors(self):
+        """``{member: repr(exception)}`` of the members read through
+        :meth:`read` whose reading raised; the CAD record
+        (:mod:`.cad_record`) reports them."""
+        return {}
+
+    def read(self, obj, member, label=None):
+        """``obj.member`` (property or no-argument method), None when the
+        read raised: noted in :attr:`read_errors` under ``label`` or
+        ``member``.
+
+        It goes on with None as the ``safe_prop`` it took over did: the
+        build reads these values as before (a mate entity it cannot read is
+        left out), and the failure is kept for the CAD record, which
+        reports it in ``read_failures``."""
+        try:
+            return read_prop(obj, member)
+        except Exception as e:
+            raise_if_dead(e, f"reading {label or member} of a mate", self.name)
+            self.read_errors[label or member] = repr(e)
+            return None
+
+    @functools.cached_property
+    def suppressed(self):
+        """``IFeature.IsSuppressed`` in the configuration shown: True,
+        False, or None when it could not be read (see :attr:`read_errors`).
+        The one read of a mate's suppression."""
+        value = _com_int(self.read(self.feature, "IsSuppressed"))
+        return bool(value) if value is not None else None
+
+    @functools.cached_property
+    def raw_entities(self):
+        """Each mate entity as SolidWorks answered, read once for the build
+        (:attr:`entities`) and the CAD record: a dict with ``owner``
+        (:func:`_reference_owner`), ``reference_type``, ``params``
+        (``EntityParams`` whole) and ``entity``, the ``IMateEntity2`` (None
+        when SolidWorks gave none).  A member whose reading raised is None
+        and noted in :attr:`read_errors` as ``entity <i> <member>``."""
         out = []
         for i in range(safe_call(self.mate, "GetMateEntityCount") or 0):
             me = as_iface(safe_call(self.mate, "MateEntity", i),
                           "IMateEntity2")
-            out.append((_entity_owner(me),
-                        _entity_geo(me) if me is not None else None))
+            ent = {"owner": None, "reference_type": None, "params": None,
+                   "entity": me}
+            if me is None:
+                self.read_errors[f"entity {i}"] = "SolidWorks gave no entity"
+            else:
+                def read(obj, member, i=i):
+                    return self.read(obj, member, f"entity {i} {member}")
+                ent["reference_type"] = read(me, "ReferenceType")
+                ent["params"] = read(me, "EntityParams")
+                ent["owner"] = _reference_owner(
+                    as_iface(read(me, "ReferenceComponent"), "IComponent2"),
+                    read)
+            out.append(ent)
         return out
+
+    @functools.cached_property
+    def entities(self):
+        """``[(owner, _entity_geo or None)]`` per mate entity, ``owner`` as
+        :func:`_entity_owner` gives it."""
+        return [(e["owner"],
+                 _entity_geo_of(e["reference_type"], e["params"])
+                 if e["entity"] is not None else None)
+                for e in self.raw_entities]
 
     @functools.cached_property
     def key(self):
@@ -640,10 +701,18 @@ def _entity_owner(me):
     -------
     str or None
     """
-    rc = as_iface(safe_prop(me, "ReferenceComponent"), "IComponent2")
-    if rc is None or _com_int(safe_call(rc, "IsRoot")) == 1:
+    return _reference_owner(
+        as_iface(safe_prop(me, "ReferenceComponent"), "IComponent2"))
+
+
+def _reference_owner(rc, read=safe_prop):
+    """The owner :func:`_entity_owner` gives a mate entity whose
+    ``ReferenceComponent`` is ``rc``: None for no component or the root
+    component, else its Name2 (None when empty).  ``read(obj, member)``
+    reads a member (None when it could not)."""
+    if rc is None or _com_int(read(rc, "IsRoot")) == 1:
         return None
-    return safe_prop(rc, "Name2") or None
+    return read(rc, "Name2") or None
 
 
 def _walk_mate_features(doc):
@@ -701,8 +770,13 @@ def _entity_geo(me):
     entity even when the direction is degenerate (e.g. point entities), so
     the geometric classifier sees every constraint.  Returns None only when
     EntityParams itself is unavailable."""
-    etype = safe_prop(me, "ReferenceType")     # swMateEntityType_e
-    ep = safe_prop(me, "EntityParams")
+    return _entity_geo_of(safe_prop(me, "ReferenceType"),
+                          safe_prop(me, "EntityParams"))
+
+
+def _entity_geo_of(etype, ep):
+    """:func:`_entity_geo` of a mate entity's ``ReferenceType`` (an
+    swMateEntityType_e) and ``EntityParams``, read already."""
     if not ep or not hasattr(ep, "__iter__"):
         return None
     vals = list(ep)
@@ -746,25 +820,37 @@ def _mate_edge(mf, name_set):
     return (frozenset((real[0], real[1])), mname) if len(real) >= 2 else (None, None)
 
 
-def read_dof_edges(doc, name_set, folder_name=None):
-    """``(found, edges)``: whether a mate folder named ``folder_name`` exists in
-    this doc's MateGroup, and the set of top-level component-pair edges the mates
-    inside it connect.  Folders are flat markers in the feature list -- a folder
-    START feature (its Name equals the folder name) and a separate '...EndTag___'
-    FtrFolder that closes the most-recently-opened folder -- so we track a stack."""
-    folder_name = folder_name or DOF_FOLDER_NAME
-    found = False
-    edges = {}                                    # frozenset(edge) -> set(mate types)
+def mate_folders(features):
+    """``(feature, folders)`` for each of ``features`` (:func:`mate_features`):
+    the names of the mate folders it sits in, outermost first.
+
+    Folders are flat markers in the feature list -- a folder START feature
+    (its Name is the folder's name) and a separate '...EndTag___' FtrFolder
+    that closes the most-recently-opened folder -- so a stack is kept.  A
+    folder START is given with itself as the innermost folder; an end tag
+    with the folders still open after it."""
     stack = []
-    for mf in mate_features(doc):
+    for mf in features:
         if mf.type_name == "FtrFolder":
             if "EndTag" in mf.name:               # closes the innermost open folder
                 if stack:
                     stack.pop()
             else:                                 # a folder START
                 stack.append(mf.name)
-                if mf.name == folder_name:
-                    found = True
+        yield mf, tuple(stack)
+
+
+def read_dof_edges(doc, name_set, folder_name=None):
+    """``(found, edges)``: whether a mate folder named ``folder_name`` exists in
+    this doc's MateGroup, and the set of top-level component-pair edges the mates
+    inside it connect (folders as :func:`mate_folders` reads them)."""
+    folder_name = folder_name or DOF_FOLDER_NAME
+    found = False
+    edges = {}                                    # frozenset(edge) -> set(mate types)
+    for mf, stack in mate_folders(mate_features(doc)):
+        if mf.type_name == "FtrFolder":
+            if stack and stack[-1] == folder_name and mf.name == folder_name:
+                found = True
         elif folder_name in stack:                # a mate inside the dof folder
             e, mt = _mate_edge(mf, name_set)
             if e is not None:

@@ -32,6 +32,7 @@ from ..swcom import (
     safe_prop,
     show_configuration,
 )
+from . import cad_record
 from .com_parts import (
     _component_solving,
     _coordsys_owner_component,
@@ -437,7 +438,8 @@ def _component_states(comps):
             mass_inherited_from=getattr(c, "mass_inherited_from", None),
             mass_target=c.mass_target,
             configuration=getattr(c, "configuration", None),
-            solving=getattr(c, "solving", None))
+            solving=getattr(c, "solving", None),
+            **(getattr(c, "cad", None) or {}))
             for c in comps]
 
 
@@ -645,6 +647,7 @@ def _read_subgraph(md, key, out, progress=None, coordinate_systems_out=None,
                                                      origin_limits, origin)
     if origin_out is not None:
         origin_out[key] = origin_mates(origin, origin_limits, unresolved)
+    cad_record.read_assembly(key, md)
     print(f"      sub-assembly {os.path.basename(path)}"
           f"{f' ({config})' if config else ''}: "
           f"{len(subcomps)} children, {len(subadj)} internal mate pairs")

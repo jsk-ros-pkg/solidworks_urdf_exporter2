@@ -60,12 +60,16 @@ MISSING_FILE = ("finding a component's file",
 BROKEN_FILE = ("reading a component's file",
                "the robot is written without it; repair or replace the "
                "file, or suppress it on purpose, then extract again")
+#: a member of a mate, pattern or component that the uninterpreted CAD
+#: record (:mod:`.modelparts.cad_record`) could not read; no build reads it
+CAD_RECORD = ("recording what SolidWorks holds",
+              "that value is null in graph.json's CAD record")
 
 #: the name each kind has in ``graph.json`` (:class:`~.state.ReadFailure`)
 KINDS = {"mass": MASS, "material": MATERIAL, "appearance": APPEARANCE,
          "placement": PLACEMENT, "mirror": MIRROR, "frame": FRAMES,
          "component": RESOLVE, "missing_file": MISSING_FILE,
-         "broken_file": BROKEN_FILE}
+         "broken_file": BROKEN_FILE, "cad_record": CAD_RECORD}
 
 #: why a part has no mesh: (what was being done, what it means or what to
 #: do, why in a few words, whether the user is warned).  The mesh export

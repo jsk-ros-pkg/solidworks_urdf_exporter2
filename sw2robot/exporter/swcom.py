@@ -38,7 +38,7 @@ import tempfile
 import threading
 
 from . import read_failures
-from .sw_user_prefs import SearchPrefs, join_folders, split_folders
+from .sw_user_prefs import COM_ERRORS, SearchPrefs, join_folders, split_folders
 
 # pywin32 is Windows-only and only needed for the SolidWorks `extract` phase.
 # Guard the imports so the SW-free `build` path (model/urdf_writer/editor.core)
@@ -604,6 +604,63 @@ def _makepy_solidworks():
                 print(f"  makepy failed for {tlbname}: {e!r}")
 
 
+def iface_class(iface_name):
+    """The early-bound class the installed SolidWorks type library gives the
+    interface ``iface_name`` (its readable properties in
+    ``_prop_map_get_``), or None when there is no type library or it has no
+    such interface."""
+    mod = ensure_typelibs()
+    return getattr(mod, iface_name, None) if mod is not None else None
+
+
+#: ``IID_IDispatch``, the second argument of :func:`query_iface`'s
+#: ``QueryInterface`` (its text form where pywin32 is not installed)
+IID_IDISPATCH = (pythoncom.IID_IDispatch if pythoncom is not None
+                 else "{00020400-0000-0000-C000-000000000046}")
+
+#: the HRESULT ``QueryInterface`` answers for an interface the object has not
+E_NOINTERFACE = -2147467262     # 0x80004002
+
+
+def query_iface(obj, iface_name):
+    """``obj`` as the early-bound ``iface_name`` when it is such an object
+    (it supports that interface), else None: the one question "is this
+    object an X".  :func:`as_iface` does not ask; it wraps whatever it is
+    given.
+
+    pywin32's one-argument ``QueryInterface(iid)`` raises TypeError when
+    the object DOES support the interface but pythoncom has no wrapper
+    registered for that IID (true for every SolidWorks interface), so the
+    question is asked for the interface's IDispatch:
+    ``QueryInterface(iid, IID_IDispatch)`` answers it, and raises
+    E_NOINTERFACE when the object has not the interface.
+
+    None too when there is no type library, or it has no such interface.
+
+    Raises
+    ------
+    pywintypes.com_error
+        Any other failure of the call (a dead SolidWorks among them).
+    """
+    if obj is None:
+        return None
+    cls = iface_class(iface_name)
+    if cls is None:
+        return None
+    if isinstance(obj, cls):
+        return obj
+    raw = getattr(obj, "_oleobj_", None)
+    if raw is None:
+        return None
+    try:
+        raw = raw.QueryInterface(cls.CLSID, IID_IDISPATCH)
+    except COM_ERRORS as e:
+        if com_hresult(e) == E_NOINTERFACE:
+            return None
+        raise
+    return cls(raw)
+
+
 def as_iface(obj, iface_name):
     """Wrap a (possibly dynamic) COM object as a typed SolidWorks interface.
 
@@ -613,10 +670,7 @@ def as_iface(obj, iface_name):
     ``IFeature``, ``IMathTransform`` are the ones we need."""
     if obj is None:
         return None
-    mod = ensure_typelibs()
-    if mod is None:
-        return obj
-    cls = getattr(mod, iface_name, None)
+    cls = iface_class(iface_name)
     if cls is None:
         return obj
     # The generated DispatchBaseClass wants a raw pythoncom PyIDispatch, NOT a
@@ -808,20 +862,31 @@ def is_com(val):
     return hasattr(val, "_oleobj_")
 
 
+def read_prop(obj, name):
+    """Read ``obj.name`` whether it is a property or a no-arg method.
+
+    A bound method is truthy, so a member that is a method in one type
+    library and a property in another is called here, not returned.
+
+    Raises
+    ------
+    AttributeError
+        ``obj`` has no member ``name`` (this SolidWorks version lacks it).
+    Exception
+        Whatever reading or calling the member raised.
+    """
+    val = getattr(obj, name)
+    if is_com(val) or not callable(val):
+        return val
+    return val()
+
+
 def safe_prop(obj, name):
     """Read ``obj.name`` whether it is a property or a no-arg method; None on fail."""
     try:
-        val = getattr(obj, name)
+        return read_prop(obj, name)
     except Exception:
         return None
-    if is_com(val):
-        return val
-    if callable(val):
-        try:
-            return val()
-        except Exception:
-            return None
-    return val
 
 
 def safe_call(obj, name, *args):
