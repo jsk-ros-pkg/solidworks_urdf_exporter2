@@ -63,8 +63,8 @@ from .urdf_writer import (
     CMAKELISTS_ROS2_COUPLED,
     CONTROL_LAUNCH_ROS2,
     DISPLAY_LAUNCH_ROS2,
-    DISPLAY_LAUNCH_ROS2_COUPLED,
     LOOP_COUPLING_RELAY_PY,
+    LOOP_RELAY_LAUNCH,
     PACKAGE_XML,
     PACKAGE_XML_ROS2,
     PACKAGE_XML_ROS2_COUPLED,
@@ -73,6 +73,9 @@ from .urdf_writer import (
     ROS2_CONTROL_XACRO,
     RVIZ_CONFIG_ROS2,
     cmake_install_dirs,
+    loop_relay_controllers_yaml,
+    loop_relay_fields,
+    loop_relay_launch,
 )
 
 # fallback <material> colour for an STL <visual> with no per-link override (STL
@@ -81,6 +84,9 @@ _DEFAULT_VISUAL_RGBA = (191, 191, 191, 255)   # neutral light grey (~0.75)
 
 # package-relative paths of the ROS 2 control configs
 _CONTROLLERS_YAML = "config/ros2_controllers.yaml"
+# the controller that publishes the joint states of what ros2_control has,
+# spawned first; skrobot's generate_controllers_yaml declares it by this name
+_JOINT_STATE_BROADCASTER = "joint_state_broadcaster"
 _GZ_BRIDGE_YAML = "config/ros_gz_bridge.yaml"
 # build() writes the joint config's `gazebo_sensors:` here, beside the
 # package, for the ROS export (CLI or editor ZIP) that only sees the package
@@ -1025,7 +1031,8 @@ def _set_macro_origin_defaults(xacro_root, xyz, rpy):
     macro.set("params", params)
 
 
-def _ros2_control_files(urdf_text, root, pkg, urdf_stem, spawn_z=0.0,
+def _ros2_control_files(urdf_text, root, pkg, urdf_stem, looped=False,
+                        spawn_z=0.0,
                         gz_sensors=(), gz_placements=None):
     """``[(arc, bytes)]``: the xacro and ros2_control half of a ROS 2 package.
 
@@ -1099,10 +1106,16 @@ def _ros2_control_files(urdf_text, root, pkg, urdf_stem, spawn_z=0.0,
     gazebo.extend(_gz_sensor_elements(urdf_text, gz_sensors, gz_placements)
                   if gz_sensors else [])
     ET.indent(gazebo, space="  ", level=2)
+    # the one list of controllers: declared in the config, spawned in this
+    # order by control.launch.py and gz_sim.launch.py; with a loop the
+    # broadcaster feeds the relay (loop_relay_controllers_yaml)
     controllers = generate_controllers_yaml(
         [{"name": "joint_trajectory_controller", "joints": joints}]
         if joints else [])
-    spawn = ', "joint_trajectory_controller"' if joints else ""
+    if looped:
+        controllers += loop_relay_controllers_yaml(_JOINT_STATE_BROADCASTER)
+    spawn = [_JOINT_STATE_BROADCASTER] + (
+        ["joint_trajectory_controller"] if joints else [])
     unsupported = [f"{j.get('name')} ({j.get('type')})"
                    for j in root.findall("joint")
                    if is_multi_dof(j.get("type"))]
@@ -1116,10 +1129,10 @@ def _ros2_control_files(urdf_text, root, pkg, urdf_stem, spawn_z=0.0,
             description_file=f"urdf/{urdf_stem}_control.urdf.xacro",
             xacro_args={"plugin": GZ_HARDWARE_PLUGIN},
             spawn_pose=(0.0, 0.0, spawn_z, 0.0, 0.0, 0.0),
-            controllers=["joint_state_broadcaster"]
-            + (["joint_trajectory_controller"] if joints else []),
+            controllers=spawn,
             bridge_config=_GZ_BRIDGE_YAML,
-            rviz_config=f"rviz/{urdf_stem}.rviz")
+            rviz_config=f"rviz/{urdf_stem}.rviz",
+            after_controllers_launch=LOOP_RELAY_LAUNCH if looped else None)
     files = [
         (f"{pkg}/urdf/{urdf_stem}.urdf.xacro", robot_xacro),
         (f"{pkg}/urdf/{urdf_stem}.ros2_control.xacro",
@@ -1134,13 +1147,22 @@ def _ros2_control_files(urdf_text, root, pkg, urdf_stem, spawn_z=0.0,
          .encode("utf-8")),
         (f"{pkg}/{_CONTROLLERS_YAML}", controllers.encode("utf-8")),
         (f"{pkg}/launch/control.launch.py",
-         CONTROL_LAUNCH_ROS2.format(name=pkg, robot=urdf_stem, spawn=spawn)
+         CONTROL_LAUNCH_ROS2.format(
+             name=pkg, robot=urdf_stem, controllers=json.dumps(spawn),
+             **loop_relay_fields(looped, pkg, urdf_stem,
+                                 broadcaster=_JOINT_STATE_BROADCASTER))
          .encode("utf-8")),
         (f"{pkg}/launch/gz_sim.launch.py", gz_launch.encode("utf-8")),
         (f"{pkg}/{_GZ_BRIDGE_YAML}",
          generate_ros_gz_bridge_yaml(gz_sensor_bridge_topics(gz_sensors))
          .encode("utf-8")),
     ]
+    if looped:
+        # what gz_sim.launch.py includes once the controllers are active
+        files.append((f"{pkg}/{LOOP_RELAY_LAUNCH}",
+                      loop_relay_launch(pkg, urdf_stem,
+                                        _JOINT_STATE_BROADCASTER)
+                      .encode("utf-8")))
     # xacro opens entry points and includes with the locale's default encoding.
     # Character references preserve Unicode in XML attributes and text while
     # keeping diagnostic comments readable as ASCII.
@@ -3583,20 +3605,23 @@ def _add_ros2_files(files, root, new_urdf, pkg, urdf_stem, email, tf_scale,
     # URDF's root: the link no joint has as its child.  The first link
     # written is the root only when the base part's name sorts first.
     fixed_frame = urdf_root_link(root) or "base_link"
-    # a detected kinematic loop ships the IK relay node + closure config + a
-    # launch wired GUI -> relay -> robot_state_publisher (linear <mimic>
-    # alone can't track a loop); a plain robot keeps the simpler GUI -> RSP
+    # a detected kinematic loop ships the IK relay node + closure config, and
+    # every launch file that starts robot_state_publisher puts the relay in
+    # front of it (loop_relay_fields; linear <mimic> alone can't track a
+    # loop); a plain robot keeps the simpler source -> RSP
     coupled = bool(loop_closures and loop_closures.get("closures"))
     pkg_xml = PACKAGE_XML_ROS2_COUPLED if coupled else PACKAGE_XML_ROS2
     cmake = CMAKELISTS_ROS2_COUPLED if coupled else CMAKELISTS_ROS2
-    launch = DISPLAY_LAUNCH_ROS2_COUPLED if coupled else DISPLAY_LAUNCH_ROS2
     from skrobot.urdf.ros_config import GZ_SIM_EXEC_DEPENDS
     files.append((f"{pkg}/package.xml",
                   _with_exec_depends(pkg_xml.format(name=pkg, email=email),
                                      GZ_SIM_EXEC_DEPENDS)
                   .encode("utf-8")))
     files.append((f"{pkg}/launch/display.launch.py",
-                  launch.format(name=pkg, robot=urdf_stem).encode("utf-8")))
+                  DISPLAY_LAUNCH_ROS2.format(name=pkg, robot=urdf_stem,
+                                             **loop_relay_fields(coupled, pkg,
+                                                               urdf_stem))
+                  .encode("utf-8")))
     files.append((f"{pkg}/rviz/{urdf_stem}.rviz",
                   RVIZ_CONFIG_ROS2.format(fixed_frame=fixed_frame,
                                           tf_scale=tf_scale, **rviz_view)
@@ -3608,6 +3633,7 @@ def _add_ros2_files(files, root, new_urdf, pkg, urdf_stem, email, tf_scale,
     spawn_z = (_gz_spawn_z(files, f"{pkg}/urdf/{urdf_stem}.urdf", pkg)
                if supports_gz else 0.0)
     files.extend(_ros2_control_files(new_urdf, root, pkg, urdf_stem,
+                                     looped=coupled,
                                      spawn_z=spawn_z, gz_sensors=gz_sensors,
                                      gz_placements=gz_placements))
     if coupled:

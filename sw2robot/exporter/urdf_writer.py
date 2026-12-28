@@ -700,6 +700,8 @@ ament_package()
 
 # {name} = package name, {robot} = urdf file stem.  Reads the plain URDF (not
 # xacro) and brings up robot_state_publisher + joint_state_publisher_gui + RViz.
+# {source_remap} and {relay} wire in the loop-closure relay
+# (see loop_relay_fields); all empty for a robot without a loop.
 DISPLAY_LAUNCH_ROS2 = '''import os
 
 from ament_index_python.packages import get_package_share_directory
@@ -723,8 +725,8 @@ def generate_launch_description():
         Node(
             package="joint_state_publisher_gui",
             executable="joint_state_publisher_gui",
-            output="screen",
-        ),
+            output="screen",{source_remap}
+        ),{relay}
         Node(
             package="rviz2",
             executable="rviz2",
@@ -826,8 +828,10 @@ ROS2_CONTROL_URDF_XACRO = """<?xml version="1.0"?>
 </robot>
 """
 
-# {name} = package name, {robot} = urdf file stem, {spawn} = the controllers
-# to start after joint_state_broadcaster
+# {name} = package name, {robot} = urdf file stem, {controllers} = the
+# controllers to spawn, in order, as a Python list; {relay} as in
+# DISPLAY_LAUNCH_ROS2 (loop_relay_fields with the broadcaster's name: the
+# relay listens to joint_state_broadcaster's own topic)
 CONTROL_LAUNCH_ROS2 = '''import os
 
 from ament_index_python.packages import get_package_share_directory
@@ -850,7 +854,7 @@ def generate_launch_description():
     spawners = [
         Node(package="controller_manager", executable="spawner",
              arguments=[c, "--controller-manager", "/controller_manager"])
-        for c in ["joint_state_broadcaster"{spawn}]
+        for c in {controllers}
     ]
     return LaunchDescription([
         DeclareLaunchArgument(
@@ -872,7 +876,7 @@ def generate_launch_description():
             # publishes as /robot_description
             parameters=[robot_description, controllers],
             remappings=[("~/robot_description", "/robot_description")],
-        ),
+        ),{relay}
         *spawners,
         Node(
             package="rviz2",
@@ -887,8 +891,8 @@ def generate_launch_description():
 # --- ROS 2 closed-loop variants ---------------------------------------------
 # A package with a detected kinematic loop ships three extra pieces: the loop
 # closure config, a relay node that CLOSES the loop by runtime IK (pure-numpy
-# URDF FK), and a launch file wired GUI -> relay -> robot_state_publisher so the
-# linkage tracks exactly in RViz.  (robot_state_publisher honours a URDF <mimic>
+# URDF FK), and launch files wired source -> relay -> robot_state_publisher
+# (loop_relay_fields, below) so the linkage tracks exactly in RViz.  (robot_state_publisher honours a URDF <mimic>
 # only LINEARLY, which a real loop is not; the relay solves the true closure.)
 PACKAGE_XML_ROS2_COUPLED = """<?xml version="1.0"?>
 <?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
@@ -937,11 +941,41 @@ install(PROGRAMS scripts/loop_closure_relay.py
 ament_package()
 """
 
-# {name} = package name, {robot} = urdf file stem.  Sliders drive the
-# independent joints; the dependent (loop) joints carry no slider.  The GUI
-# publishes on joint_states_source; the relay solves the loop closure for the
-# dependent joints and republishes on joint_states, which RSP consumes.
-DISPLAY_LAUNCH_ROS2_COUPLED = '''import os
+# --- the loop-closure relay's wiring, decided here for every launch file ------
+# In a package with loop closures the relay reads the joint states of their
+# source, adds the solved dependent joints and publishes the complete, closed
+# state on LOOP_RELAY_OUTPUT_TOPIC (/joint_states), the only thing that
+# publishes there and what robot_state_publisher reads.  It listens to
+# loop_relay_source: in display.launch.py the GUI is remapped onto
+# LOOP_RELAY_SOURCE_TOPIC; in control.launch.py and gz_sim.launch.py
+# joint_state_broadcaster is set to publish on its own ~/joint_states
+# (loop_relay_controllers_yaml, in the controllers config both read) and the
+# relay is remapped to that.  The broadcaster is not remapped through the
+# controller manager: ros2_control is dropping the remapping arguments it
+# passes on to its controllers.  The relay node itself
+# (LOOP_COUPLING_RELAY_PY) subscribes and publishes on these names.
+LOOP_RELAY_SOURCE_TOPIC = "joint_states_source"
+LOOP_RELAY_OUTPUT_TOPIC = "joint_states"
+# the launch file, relative to the package share, that starts the relay where
+# it cannot be put in directly (gz_sim.launch.py includes it)
+LOOP_RELAY_LAUNCH = "launch/loop_closure_relay.launch.py"
+
+# The relay node as every launch file starts it.  {name} = package name,
+# {robot} = urdf file stem, {sim_time} = extra parameters, {remap} = the
+# remapping of its input, or nothing.
+_LOOP_RELAY_NODE = """        Node(
+            package="{name}",
+            executable="loop_closure_relay.py",
+            output="screen",
+            parameters=[{{
+                "urdf_file": os.path.join(pkg, "urdf", "{robot}.urdf"),
+                "config_file": os.path.join(pkg, "config",
+                                            "loop_closures.yaml"),{sim_time}
+            }}],{remap}
+        ),"""
+
+# {name} = package name, {relay} = _LOOP_RELAY_NODE (under Gazebo's clock)
+_LOOP_RELAY_LAUNCH_ROS2 = '''import os
 
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
@@ -950,38 +984,71 @@ from launch_ros.actions import Node
 
 def generate_launch_description():
     pkg = get_package_share_directory("{name}")
-    urdf = os.path.join(pkg, "urdf", "{robot}.urdf")
-    with open(urdf, encoding="utf-8") as f:
-        robot_description = f.read()
-    rviz = os.path.join(pkg, "rviz", "{robot}.rviz")
-    closures = os.path.join(pkg, "config", "loop_closures.yaml")
     return LaunchDescription([
-        Node(
-            package="robot_state_publisher",
-            executable="robot_state_publisher",
-            output="screen",
-            parameters=[{{"robot_description": robot_description}}],
-        ),
-        Node(
-            package="joint_state_publisher_gui",
-            executable="joint_state_publisher_gui",
-            output="screen",
-            remappings=[("joint_states", "joint_states_source")],
-        ),
-        Node(
-            package="{name}",
-            executable="loop_closure_relay.py",
-            output="screen",
-            parameters=[{{"urdf_file": urdf, "config_file": closures}}],
-        ),
-        Node(
-            package="rviz2",
-            executable="rviz2",
-            output="screen",
-            arguments=["-d", rviz],
-        ),
+{relay}
     ])
 '''
+
+
+def loop_relay_source(broadcaster=None):
+    """The topic the relay of a looped package listens to: the one
+    joint_state_broadcaster ``broadcaster`` publishes on once
+    loop_relay_controllers_yaml has set it to its own ``~/joint_states``, or,
+    without a broadcaster, LOOP_RELAY_SOURCE_TOPIC, onto which the GUI is
+    remapped."""
+    if broadcaster is None:
+        return LOOP_RELAY_SOURCE_TOPIC
+    return f"/{broadcaster}/joint_states"
+
+
+def loop_relay_controllers_yaml(broadcaster):
+    """The section the ros2_control controllers config of a looped package
+    ends with: joint_state_broadcaster ``broadcaster`` publishes on its own
+    ``~/joint_states`` (loop_relay_source), which leaves /joint_states to the
+    relay.  ``use_local_topics`` is the broadcaster's own parameter, read the
+    same under ros2_control_node and gz_ros2_control."""
+    return (f"\n{broadcaster}:\n"
+            "  ros__parameters:\n"
+            "    use_local_topics: true\n")
+
+
+def _loop_relay_node(name, robot, broadcaster=None, sim_time=False):
+    source = loop_relay_source(broadcaster)
+    remap = ("" if source == LOOP_RELAY_SOURCE_TOPIC else
+             f'\n            remappings=[("{LOOP_RELAY_SOURCE_TOPIC}", '
+             f'"{source}")],')
+    return _LOOP_RELAY_NODE.format(
+        name=name, robot=robot, remap=remap,
+        sim_time='\n                "use_sim_time": True,' if sim_time else "")
+
+
+def loop_relay_launch(name, robot, broadcaster):
+    """LOOP_RELAY_LAUNCH's text: the relay alone, on Gazebo's clock, fed by
+    joint_state_broadcaster ``broadcaster`` inside gz_ros2_control."""
+    return _LOOP_RELAY_LAUNCH_ROS2.format(
+        name=name, relay=_loop_relay_node(name, robot, broadcaster,
+                                          sim_time=True))
+
+
+def loop_relay_fields(looped, name, robot, broadcaster=None):
+    """The text DISPLAY_LAUNCH_ROS2 and CONTROL_LAUNCH_ROS2 put in their
+    ``{source_remap}`` and ``{relay}`` fields.  With ``looped`` the relay is
+    started, fed by joint_state_broadcaster ``broadcaster`` (see
+    loop_relay_source) or, without one, by the GUI, which ``source_remap``
+    moves onto LOOP_RELAY_SOURCE_TOPIC; without ``looped``, all empty, so the
+    launch file is the plain one."""
+    if not looped:
+        return {"source_remap": "", "relay": ""}
+    source = loop_relay_source(broadcaster)
+    gui_remap = f'("{LOOP_RELAY_OUTPUT_TOPIC}", "{LOOP_RELAY_SOURCE_TOPIC}")'
+    return {
+        "source_remap": ("" if broadcaster is not None else
+                         f"\n            remappings=[{gui_remap}],"),
+        "relay": ("\n        # the loop-closure relay: "
+                  f"{source} -> {LOOP_RELAY_OUTPUT_TOPIC}\n"
+                  + _loop_relay_node(name, robot, broadcaster)),
+    }
+
 
 # A standalone rclpy node, pure numpy FK (no {{}} .format -- shipped verbatim).
 LOOP_COUPLING_RELAY_PY = '''#!/usr/bin/env python3
