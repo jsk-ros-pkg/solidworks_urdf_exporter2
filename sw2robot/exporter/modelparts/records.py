@@ -146,6 +146,9 @@ class Component:
     # mass and material density before a density override replaces the latter
     # (see inertia.solidworks_solid_volume); None when it cannot be derived
     sw_volume: float | None = None
+    # the CAD material's density, kept when a density override replaces
+    # ``density`` (a mirrored copy with mass rows of its own goes back to it)
+    cad_density: float | None = None
     # per-link target mass (kg): the inertial is rescaled to this exact weight
     # (config `masses:` / the web editor), mutually exclusive with a density
     # override -- see skrobot.utils.inertia.rescale_inertial_to_mass

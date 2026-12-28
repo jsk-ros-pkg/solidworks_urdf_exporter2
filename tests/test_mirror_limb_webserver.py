@@ -342,3 +342,25 @@ def test_an_edit_of_the_source_joint_reaches_its_copy(server, tmp_path,
     rebuilt = _elements(_joint(shadow, "left_arm_1"))
     assert rebuilt != before          # the edit reaches the copy in a build
     assert served == rebuilt
+
+
+def test_a_copy_reports_which_mass_setting_holds_and_from_where(server):
+    """/api/components asks link_settings: a copy without rows shows its
+    source's target mass, and its own density keeps that off it."""
+    base, _pkg = server
+    _post(base, "/api/set_masses", {"link": "right_arm_1", "mass": 0.5})
+    _post(base, "/api/set_mirror_limb",
+          {"link": "right_arm_0", "on": True, "plane": "xz",
+           "rename_from": "right", "rename_to": "left"})
+    links = _get_json(base, "/api/components")["links"]
+    assert links["left_arm_1"]["settings"] == {
+        "masses": {"value": 0.5, "from": "source"}}
+    assert links["right_arm_1"]["settings"] == {
+        "masses": {"value": 0.5, "from": "own"}}
+
+    code, r = _post(base, "/api/set_material",
+                    {"link": "left_arm_1", "density": 7850})
+    assert code == 200, r
+    links = _get_json(base, "/api/components")["links"]
+    assert links["left_arm_1"]["settings"] == {
+        "densities": {"value": 7850, "from": "own"}}

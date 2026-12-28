@@ -258,7 +258,66 @@ def _report_unused_excludes(graph, exclude):
 # Build (no SolidWorks): GraphState + config -> RobotModel
 # ====================================================================
 
-def apply_link_overrides(comps, config, warn=True, index=None):
+def _forget_source_mass(c):
+    """Clear the mass settings a mirrored copy ``c`` took over with its
+    source's fields, back to what the CAD gives; the settings that hold
+    for it are applied again from :func:`~..link_settings.effective_link_settings`."""
+    if c.density_override:
+        c.density = c.cad_density
+    c.density_override = False
+    c.mass_target = None
+    c.inertial_entry = None
+    c.mass_only = False
+
+
+def _set_density(c, v):
+    """Give component ``c`` the density ``v``, keeping what the CAD's gives
+    (its density and the solid's volume) for the mass."""
+    # the solid's volume is SolidWorks mass / SolidWorks density, so take it
+    # while ``density`` is still the CAD material's (once: a second pass
+    # sees the overridden density)
+    if not c.density_override:
+        c.cad_density = c.density
+        if c.sw_volume is None:
+            c.sw_volume = solidworks_solid_volume(c)
+    c.density = float(v)
+
+
+def _apply_mass_settings(c, settings, parse_inertial_entry):
+    """Put the mass settings of ``settings`` (``{section: (value, origin)}``,
+    the settings that hold, as link_settings decides them) on component
+    ``c``."""
+    key = c.link_name
+    if sectioncfg.DENSITIES in settings:
+        _set_density(c, settings[sectioncfg.DENSITIES][0])
+        # explicit density => mass is this density x the solid's
+        # volume, not the SolidWorks value computed with the CAD
+        # material (see urdf_writer._inertial_xml)
+        c.density_override = True
+    if sectioncfg.MASSES in settings:
+        # a target mass rescales the inertial to an exact weight (consumed
+        # in urdf_writer._inertial_xml)
+        v = settings[sectioncfg.MASSES][0]
+        try:
+            m = float(v)
+        except (TypeError, ValueError):
+            raise _config_error(
+                f"masses: '{key}' -> {v!r} is not a number") from None
+        if not (m > 0):
+            raise _config_error(f"masses: '{key}' -> {m} is not positive")
+        c.mass_target = m
+    if sectioncfg.INERTIAL in settings:
+        # the mass editor's fields replace the computed ones in
+        # mass_model.link_inertial
+        c.inertial_entry = parse_inertial_entry(
+            key, settings[sectioncfg.INERTIAL][0])
+    if sectioncfg.MASS_ONLY in settings:
+        # keep the weight, drop the geometry; the only-fixed check happens
+        # in build_model, once the tree is known
+        c.mass_only = True
+
+
+def apply_link_overrides(comps, config, warn=True, index=None, moving=()):
     """Apply the per-link config overrides to ``comps``.
 
     The sections are ``densities:``, ``masses:``, ``inertial:``,
@@ -288,6 +347,10 @@ def apply_link_overrides(comps, config, warn=True, index=None):
         The index the keys resolve in; a key resolving to a link not in
         ``comps`` is skipped.  Default: an index of ``comps`` alone, which
         knows no URDF names.
+    moving : collection of str, optional
+        The links a ``mass_only:`` row does not hold on
+        (:func:`~..link_settings.moving_links`); empty before the tree is
+        known, when :func:`clear_movable_mass_only` checks it afterwards.
     """
     from ..linkref import component_index
 
@@ -299,87 +362,39 @@ def apply_link_overrides(comps, config, warn=True, index=None):
 
     if index is None:
         index = component_index(comps)
-    by_ln = {c.link_name: c for c in comps}
-
-    def section_map(name):
-        raw = sectioncfg.link_map_strict(config, name)
-        return {key: value for key, value
-                in index.resolve_map(raw, name, report=report).items()
-                if key in by_ln}
-
-    def section_list(name):
-        raw = sectioncfg.link_list_strict(config, name)
-        return [key for key in index.resolve_keys(raw, name, report=report)
-                if key in by_ln]
-
-    # per-link density overrides (kg/m^3) -- the web editor's material
-    # setting; wins over the part's SolidWorks material
-    for key, v in section_map("densities").items():
-        c = by_ln[key]
-        # the solid's volume is SolidWorks mass / SolidWorks density,
-        # so take it while ``density`` is still the CAD material's
-        # (once: a second pass sees the overridden density)
-        if not c.density_override and c.sw_volume is None:
-            c.sw_volume = solidworks_solid_volume(c)
-        c.density = float(v)
-        # explicit density => mass is this density x the solid's
-        # volume, not the SolidWorks value computed with the CAD
-        # material (see urdf_writer._inertial_xml)
-        c.density_override = True
-        # a density and a target mass exclude each other.  The editor keeps
-        # only one per link, but a mirrored copy takes its source's target
-        # mass: the copy's own density wins over that.  A `masses:` entry
-        # on the same link still wins: it is applied below.
-        c.mass_target = None
-
-    # per-link target mass (kg) -- the web editor's direct-weight setting.
-    # Mutually exclusive with a density override: a target mass rescales the
-    # inertial to an exact weight, so clear any density override on the same
-    # link (mass wins).  Consumed in urdf_writer._inertial_xml via
-    # skrobot.utils.inertia.rescale_inertial_to_mass.
-    for key, v in section_map("masses").items():
-        c = by_ln[key]
-        try:
-            m = float(v)
-        except (TypeError, ValueError):
-            raise _config_error(
-                f"masses: '{key}' -> {v!r} is not a number") from None
-        if not (m > 0):
-            raise _config_error(f"masses: '{key}' -> {m} is not positive")
-        c.mass_target = m
-        c.density_override = False   # mass wins over any density override
-
-    # per-link measured inertial -- the mass editor's fields.  Its fields
-    # replace the computed ones in mass_model.link_inertial; it wins over a
-    # `masses:` entry on the same link, which is dropped with a warning.
+    # which setting holds for each link, a mirrored copy's own rows against
+    # what holds on its source included, is decided by link_settings alone
+    from ..link_settings import (
+        effective_link_settings,
+        ignored_link_rows,
+        resolved_link_rows,
+    )
     from ..mass_model import parse_inertial_entry
-    masses = section_map("masses")
-    for key, v in section_map("inertial").items():
-        c = by_ln[key]
-        c.inertial_entry = parse_inertial_entry(key, v)
-        if key in masses:
-            c.mass_target = None
-            print(f"      WARNING: link '{key}' has both an `inertial:` and "
-                  f"a `masses:` entry; `inertial:` wins and the `masses:` "
-                  f"entry ({masses[key]}) is ignored")
-
-    # mass-only links: keep the weight, drop the geometry.  The only-fixed
-    # check happens in build_model, once the tree (and so each part's joint)
-    # is known.
-    for key in section_list("mass_only"):
-        by_ln[key].mass_only = True
-
-    # frame-only links: a CAD-only part (dummy axis / locator) whose shape
-    # and weight are both fictional -- keep the frame, drop everything else.
-    # No only-fixed check, a dummy part is just as fictional when it sits on
-    # a revolute joint.
-    for key in section_list("frame_only"):
-        c = by_ln[key]
-        c.frame_only = True
-        # a frame carries no weight: drop any mass/density override that
-        # would otherwise fight the empty <inertial>
-        c.mass_target = None
-        c.mass_only = False
+    rows = resolved_link_rows(config, index, report=report)
+    for c in comps:
+        source = getattr(c, "mirrored_from", None)
+        settings = effective_link_settings(rows, c.link_name, source, moving)
+        if source is not None:
+            _forget_source_mass(c)
+        _apply_mass_settings(c, settings, parse_inertial_entry)
+        lost = ignored_link_rows(rows, c.link_name, source, moving)
+        if sectioncfg.DENSITIES in lost:
+            # a density that does not hold does not weigh the link (no
+            # density_override), but the link's provenance stamp has always
+            # recorded it; kept so a URDF exports byte for byte as before
+            _set_density(c, rows[sectioncfg.DENSITIES][c.link_name])
+        if lost.get(sectioncfg.MASSES) == sectioncfg.INERTIAL:
+            print(f"      WARNING: link '{c.link_name}' has both an "
+                  f"`inertial:` and a `masses:` entry; `inertial:` wins and "
+                  f"the `masses:` entry "
+                  f"({rows[sectioncfg.MASSES][c.link_name]}) is ignored")
+        # frame-only links: a CAD-only part (dummy axis / locator) whose
+        # shape and weight are both fictional -- keep the frame, drop
+        # everything else (no member of the mass group holds beside it).
+        # No only-fixed check, a dummy part is just as fictional when it
+        # sits on a revolute joint.
+        if sectioncfg.FRAME_ONLY in settings:
+            c.frame_only = True
 
     # per-link collision geometry (`collision:`); a malformed entry raises
     from ..collision import apply_collision_config
@@ -424,6 +439,7 @@ def share_link_settings(model):
         if link.density_override and not part.density_override:
             if part.sw_volume is None:
                 part.sw_volume = solidworks_solid_volume(part)
+            part.cad_density = part.density
             part.density = link.density
             part.density_override = True
         if (link.collision is not None and part.collision is None
@@ -1310,11 +1326,14 @@ def clear_movable_mass_only(comps, joints, base):
     link must keep its geometry, so the flag is cleared (in place) with a
     note saying why rather than emit an invisible movable link.
     """
+    from ..link_settings import moving_links
+
     if not any(c.mass_only for c in comps):
         return
     parent_jtype = {j.child: j.jtype for j in joints}
+    moving = moving_links([c.link_name for c in comps], parent_jtype)
     for c in comps:
-        if c.mass_only and parent_jtype.get(c.link_name) != "fixed":
+        if c.mass_only and c.link_name in moving:
             why = ("it is the base link" if c.link_name == base.link_name
                    else f"its joint is '{parent_jtype.get(c.link_name)}', "
                         f"not fixed")
@@ -1412,10 +1431,17 @@ def build_mirror_limbs(model, config, plane_config, sw2cfg, base_hint,
     not_generated = [r for r in limb_reports if r.get("skip")]
     generated = model.components[before:]
     if generated:
+        from ..link_settings import moving_links
         from ..linkref import model_index
+
+        # what reaches a copy is what holds on its source, its mass_only
+        # checked against the source's joint as clear_movable_mass_only did
+        moving = moving_links([c.link_name for c in model.components],
+                              {j.child: j.jtype for j in model.joints})
         apply_link_overrides(
             generated, config, warn=False,
-            index=model_index(model, names_section(config, "link_names")))
+            index=model_index(model, names_section(config, "link_names")),
+            moving=moving)
     return not_generated
 
 
