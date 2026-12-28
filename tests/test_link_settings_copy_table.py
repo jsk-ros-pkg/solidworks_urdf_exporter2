@@ -7,7 +7,9 @@ included), not each source row by itself: a ``masses:`` entry that loses to
 moving source, does not reach the copy either.  The expected values are
 those the build gave before :mod:`sw2robot.exporter.link_settings` decided
 it, for every combination of source rows, on a moving link (``arm``, on a
-hinge) and on a fixed one (``plate``, welded to the arm).
+hinge) and on a fixed one (``plate``, welded to the arm) -- except where
+the source's ``inertial:`` entry holds: that entry reaches the copy now,
+reflected through the xz plane (``ixy`` and ``iyz`` change sign).
 """
 import contextlib
 import io
@@ -95,35 +97,36 @@ def _key(link, subset):
 
 
 # what the copy of each link got from each combination of source rows
-# before link_settings, as the URDF writer wrote it
+# before link_settings, as the URDF writer wrote it; where `inertial:`
+# holds on the source, its entry reflected (mass 0.3, ixy and iyz negated)
 EXPECTED = {
     'arm:-': ('0.2', ('0.0002', '-1e-05', '2e-05', '0.0003', '-3e-05', '0.0004'), 1),
     'arm:masses': ('0.5', ('0.0005', '-2.5e-05', '5e-05', '0.00075', '-7.5e-05', '0.001'), 1),
     'arm:densities': ('0.581481', ('0.000581481', '-2.90741e-05', '5.81481e-05', '0.000872222', '-8.72222e-05', '0.00116296'), 1),
-    'arm:inertial': ('0.2', ('0.0002', '-1e-05', '2e-05', '0.0003', '-3e-05', '0.0004'), 1),
+    'arm:inertial': ('0.3', ('0.0001', '-1e-06', '2e-06', '0.0001', '-3e-06', '0.0001'), 1),
     'arm:mass_only': ('0.2', ('0.0002', '-1e-05', '2e-05', '0.0003', '-3e-05', '0.0004'), 1),
     'arm:frame_only': (None, None, 0),
     'arm:masses+densities': ('0.5', ('0.0005', '-2.5e-05', '5e-05', '0.00075', '-7.5e-05', '0.001'), 1),
-    'arm:masses+inertial': ('0.2', ('0.0002', '-1e-05', '2e-05', '0.0003', '-3e-05', '0.0004'), 1),
+    'arm:masses+inertial': ('0.3', ('0.0001', '-1e-06', '2e-06', '0.0001', '-3e-06', '0.0001'), 1),
     'arm:masses+mass_only': ('0.5', ('0.0005', '-2.5e-05', '5e-05', '0.00075', '-7.5e-05', '0.001'), 1),
     'arm:masses+frame_only': (None, None, 0),
-    'arm:densities+inertial': ('0.581481', ('0.000581481', '-2.90741e-05', '5.81481e-05', '0.000872222', '-8.72222e-05', '0.00116296'), 1),
+    'arm:densities+inertial': ('0.3', ('0.0001', '-1e-06', '2e-06', '0.0001', '-3e-06', '0.0001'), 1),
     'arm:densities+mass_only': ('0.581481', ('0.000581481', '-2.90741e-05', '5.81481e-05', '0.000872222', '-8.72222e-05', '0.00116296'), 1),
     'arm:densities+frame_only': (None, None, 0),
-    'arm:inertial+mass_only': ('0.2', ('0.0002', '-1e-05', '2e-05', '0.0003', '-3e-05', '0.0004'), 1),
+    'arm:inertial+mass_only': ('0.3', ('0.0001', '-1e-06', '2e-06', '0.0001', '-3e-06', '0.0001'), 1),
     'arm:inertial+frame_only': (None, None, 0),
     'arm:mass_only+frame_only': (None, None, 0),
-    'arm:masses+densities+inertial': ('0.2', ('0.0002', '-1e-05', '2e-05', '0.0003', '-3e-05', '0.0004'), 1),
+    'arm:masses+densities+inertial': ('0.3', ('0.0001', '-1e-06', '2e-06', '0.0001', '-3e-06', '0.0001'), 1),
     'arm:masses+densities+mass_only': ('0.5', ('0.0005', '-2.5e-05', '5e-05', '0.00075', '-7.5e-05', '0.001'), 1),
     'arm:masses+densities+frame_only': (None, None, 0),
-    'arm:masses+inertial+mass_only': ('0.2', ('0.0002', '-1e-05', '2e-05', '0.0003', '-3e-05', '0.0004'), 1),
+    'arm:masses+inertial+mass_only': ('0.3', ('0.0001', '-1e-06', '2e-06', '0.0001', '-3e-06', '0.0001'), 1),
     'arm:masses+inertial+frame_only': (None, None, 0),
     'arm:masses+mass_only+frame_only': (None, None, 0),
-    'arm:densities+inertial+mass_only': ('0.581481', ('0.000581481', '-2.90741e-05', '5.81481e-05', '0.000872222', '-8.72222e-05', '0.00116296'), 1),
+    'arm:densities+inertial+mass_only': ('0.3', ('0.0001', '-1e-06', '2e-06', '0.0001', '-3e-06', '0.0001'), 1),
     'arm:densities+inertial+frame_only': (None, None, 0),
     'arm:densities+mass_only+frame_only': (None, None, 0),
     'arm:inertial+mass_only+frame_only': (None, None, 0),
-    'arm:masses+densities+inertial+mass_only': ('0.2', ('0.0002', '-1e-05', '2e-05', '0.0003', '-3e-05', '0.0004'), 1),
+    'arm:masses+densities+inertial+mass_only': ('0.3', ('0.0001', '-1e-06', '2e-06', '0.0001', '-3e-06', '0.0001'), 1),
     'arm:masses+densities+inertial+frame_only': (None, None, 0),
     'arm:masses+densities+mass_only+frame_only': (None, None, 0),
     'arm:masses+inertial+mass_only+frame_only': (None, None, 0),
@@ -132,30 +135,30 @@ EXPECTED = {
     'plate:-': ('0.2', ('0.0002', '-1e-05', '2e-05', '0.0003', '-3e-05', '0.0004'), 1),
     'plate:masses': ('0.5', ('0.0005', '-2.5e-05', '5e-05', '0.00075', '-7.5e-05', '0.001'), 1),
     'plate:densities': ('0.581481', ('0.000581481', '-2.90741e-05', '5.81481e-05', '0.000872222', '-8.72222e-05', '0.00116296'), 1),
-    'plate:inertial': ('0.2', ('0.0002', '-1e-05', '2e-05', '0.0003', '-3e-05', '0.0004'), 1),
+    'plate:inertial': ('0.3', ('0.0001', '-1e-06', '2e-06', '0.0001', '-3e-06', '0.0001'), 1),
     'plate:mass_only': ('0.2', ('0.0002', '-1e-05', '2e-05', '0.0003', '-3e-05', '0.0004'), 0),
     'plate:frame_only': (None, None, 0),
     'plate:masses+densities': ('0.5', ('0.0005', '-2.5e-05', '5e-05', '0.00075', '-7.5e-05', '0.001'), 1),
-    'plate:masses+inertial': ('0.2', ('0.0002', '-1e-05', '2e-05', '0.0003', '-3e-05', '0.0004'), 1),
+    'plate:masses+inertial': ('0.3', ('0.0001', '-1e-06', '2e-06', '0.0001', '-3e-06', '0.0001'), 1),
     'plate:masses+mass_only': ('0.5', ('0.0005', '-2.5e-05', '5e-05', '0.00075', '-7.5e-05', '0.001'), 0),
     'plate:masses+frame_only': (None, None, 0),
-    'plate:densities+inertial': ('0.581481', ('0.000581481', '-2.90741e-05', '5.81481e-05', '0.000872222', '-8.72222e-05', '0.00116296'), 1),
+    'plate:densities+inertial': ('0.3', ('0.0001', '-1e-06', '2e-06', '0.0001', '-3e-06', '0.0001'), 1),
     'plate:densities+mass_only': ('0.581481', ('0.000581481', '-2.90741e-05', '5.81481e-05', '0.000872222', '-8.72222e-05', '0.00116296'), 0),
     'plate:densities+frame_only': (None, None, 0),
-    'plate:inertial+mass_only': ('0.2', ('0.0002', '-1e-05', '2e-05', '0.0003', '-3e-05', '0.0004'), 0),
+    'plate:inertial+mass_only': ('0.3', ('0.0001', '-1e-06', '2e-06', '0.0001', '-3e-06', '0.0001'), 0),
     'plate:inertial+frame_only': (None, None, 0),
     'plate:mass_only+frame_only': (None, None, 0),
-    'plate:masses+densities+inertial': ('0.2', ('0.0002', '-1e-05', '2e-05', '0.0003', '-3e-05', '0.0004'), 1),
+    'plate:masses+densities+inertial': ('0.3', ('0.0001', '-1e-06', '2e-06', '0.0001', '-3e-06', '0.0001'), 1),
     'plate:masses+densities+mass_only': ('0.5', ('0.0005', '-2.5e-05', '5e-05', '0.00075', '-7.5e-05', '0.001'), 0),
     'plate:masses+densities+frame_only': (None, None, 0),
-    'plate:masses+inertial+mass_only': ('0.2', ('0.0002', '-1e-05', '2e-05', '0.0003', '-3e-05', '0.0004'), 0),
+    'plate:masses+inertial+mass_only': ('0.3', ('0.0001', '-1e-06', '2e-06', '0.0001', '-3e-06', '0.0001'), 0),
     'plate:masses+inertial+frame_only': (None, None, 0),
     'plate:masses+mass_only+frame_only': (None, None, 0),
-    'plate:densities+inertial+mass_only': ('0.581481', ('0.000581481', '-2.90741e-05', '5.81481e-05', '0.000872222', '-8.72222e-05', '0.00116296'), 0),
+    'plate:densities+inertial+mass_only': ('0.3', ('0.0001', '-1e-06', '2e-06', '0.0001', '-3e-06', '0.0001'), 0),
     'plate:densities+inertial+frame_only': (None, None, 0),
     'plate:densities+mass_only+frame_only': (None, None, 0),
     'plate:inertial+mass_only+frame_only': (None, None, 0),
-    'plate:masses+densities+inertial+mass_only': ('0.2', ('0.0002', '-1e-05', '2e-05', '0.0003', '-3e-05', '0.0004'), 0),
+    'plate:masses+densities+inertial+mass_only': ('0.3', ('0.0001', '-1e-06', '2e-06', '0.0001', '-3e-06', '0.0001'), 0),
     'plate:masses+densities+inertial+frame_only': (None, None, 0),
     'plate:masses+densities+mass_only+frame_only': (None, None, 0),
     'plate:masses+inertial+mass_only+frame_only': (None, None, 0),
@@ -190,15 +193,16 @@ def test_an_ignored_source_row_is_not_reported_as_holding_on_the_copy():
                              {"arm": "revolute", "plate": "fixed"})
     assert moving == {"base", "arm"}
     get = ls.effective_link_settings
-    # inertial: holds on arm, and the build never carries it to a copy;
-    # masses: lost to it, mass_only: lost to the hinge
+    # inertial: holds on arm and reaches its copy reflected; masses: lost
+    # to it, mass_only: lost to the hinge, and neither reaches the copy
     assert get(rows, "arm", None, moving) == {
         "inertial": (INERTIAL, ls.OWN)}
     assert ls.ignored_link_rows(rows, "arm", None, moving) == {
         "masses": "inertial", "mass_only": ls.MOVES}
-    assert get(rows, "right_arm", "arm", moving) == {}
+    assert set(get(rows, "right_arm", "arm", moving, (1, -1, 1))) == {
+        "inertial"}
     # frame_only drops the whole mass group
-    assert get(rows, "right_plate", "plate", moving) == {
+    assert get(rows, "right_plate", "plate", moving, (1, -1, 1)) == {
         "frame_only": (True, ls.SOURCE)}
     assert ls.ignored_link_rows(rows, "plate", None, moving) == {
         "densities": "frame_only"}

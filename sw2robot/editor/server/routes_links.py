@@ -70,6 +70,7 @@ from .package import (
     _joint_notes,
     _joint_notes_from_urdf,
     _joint_reviewed_ids,
+    _link_mirror_signs,
     _link_mirror_sources,
     _link_nodes,
     _link_table,
@@ -211,6 +212,7 @@ class LinkRoutes:
         # through the rename map to its graph component for material etc.
         inv = package_names(yml_txt, cls.pkg_dir).link_keys
         mirror_sources = _link_mirror_sources(cls.pkg_dir, cls.urdf_rel)
+        mirror_signs = _link_mirror_signs(cls.pkg_dir, cls.urdf_rel)
         # the component each built link holds -- a part of an expanded
         # sub-assembly, an SW2URDF add-in link's component -- as the
         # build recorded it (its link table)
@@ -241,9 +243,10 @@ class LinkRoutes:
                 cur = c.sw_mass
             jid = jid_of.get(dl)
             src = mirror_sources.get(dl)
-            # the URDF records a copy's source by its key
+            # the URDF records a copy's source by its key; a source's
+            # `inertial:` entry comes reflected, as the build writes it
             settings = effective_link_settings(setting_rows, ck, src,
-                                               moving)
+                                               moving, mirror_signs.get(dl))
             links[dl] = {
                 "material": c.material if c else None,
                 "density": c.density if c else None,

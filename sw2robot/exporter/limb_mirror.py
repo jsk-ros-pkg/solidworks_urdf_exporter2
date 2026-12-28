@@ -499,8 +499,12 @@ def _mirrored_component(comp, source_link, new_name, signs, mesh_file):
     # the pieces only steer an expansion, which a mirrored copy is past;
     # left in place they would sit on the unmirrored side
     out.carried_pieces = None
-    # an `inertial:` entry is written in its own link's frame; the copy
-    # takes one only when the config names the copy
+    # the plane the copy's own frame is reflected through: an `inertial:`
+    # entry of the source reaches the copy reflected by it
+    # (link_settings.effective_link_settings, reflect_inertial_entry)
+    out.mirror_signs = tuple(int(v) for v in signs)
+    # the source's `inertial:` entry, in the source's frame: the second
+    # pass of apply_link_overrides puts on what holds for the copy
     out.inertial_entry = None
     if isinstance(getattr(comp, "inertial_override", None), dict):
         ov = comp.inertial_override
@@ -509,6 +513,41 @@ def _mirrored_component(comp, source_link, new_name, signs, mesh_file):
         out.inertial_override = {"mass": ov["mass"], "com": com,
                                  "inertia": inertia}
     return out
+
+
+def reflect_inertial_entry(entry, signs):
+    """An ``inertial:`` entry of a source link, as it holds for its
+    ``mirror_limbs:`` copy reflected through ``signs``.
+
+    The entry is written in the source's link frame and the copy's link
+    frame is that frame reflected by ``S = diag(signs)``
+    (:func:`_mirrored_component`), so each field maps by itself: the mass
+    is kept, the centre of mass is ``S @ com`` and the tensor ``S I S``
+    (:func:`~.mirror.reflect_inertial`).  A field the entry omits stays
+    omitted: on the copy it keeps the value the build computes, which is
+    the source's computed value reflected.
+
+    Parameters
+    ----------
+    entry : dict
+        The entry, checked (:func:`~.mass_model.parse_inertial_entry`).
+    signs : sequence of 3 ints
+        The copy's per-axis reflection.
+
+    Returns
+    -------
+    dict
+        The fields of ``entry``, reflected.
+    """
+    from .mass_model import INERTIA_FIELDS
+
+    # every field is reflected on its own (S is diagonal), so the absent
+    # ones may stand at zero and be dropped again
+    mass, com, inertia = reflect_inertial(
+        entry.get("mass", 0.0), entry.get("com", (0.0, 0.0, 0.0)),
+        [entry.get(k, 0.0) for k in INERTIA_FIELDS], signs)
+    reflected = {"mass": mass, "com": com, **dict(zip(INERTIA_FIELDS, inertia))}
+    return {k: reflected[k] for k in entry}
 
 
 def _in_frame(poses, frame):

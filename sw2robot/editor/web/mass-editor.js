@@ -147,6 +147,12 @@ function _inertialRow(ln, m, esc) {
   return `<tr class="ie-row" data-link="${esc(ln)}" data-panel-toggle hidden><td colspan="8" `
     + `style="white-space:normal" title="${esc(t('mass.inertialTitle'))}">`
     + `<div class="mass-note" style="max-width:640px">${t('mass.inertialTitle')}</div>`
+    // a mirrored copy without a weight row of its own: its source's entry
+    // holds, reflected; the greyed values are the ones the build wrote
+    + (m.settings?.inertial?.from === 'source'
+      ? `<div class="mass-note ie-from-source" style="max-width:640px">`
+        + `${t('mass.inertialFromSource', { src: esc(m.mirrored_from) })}</div>`
+      : '')
     + `<div>${t('mass.inertialMass')}: ${num('mass', entry.mass, cur)}</div>`
     + `<div>${t('mass.inertialCom')}: `
     + ['x', 'y', 'z'].map((a, i) => num(`com.${a}`, com[i], comNow[i])).join('')

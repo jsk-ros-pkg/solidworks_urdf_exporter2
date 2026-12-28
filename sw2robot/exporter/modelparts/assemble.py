@@ -375,11 +375,13 @@ def apply_link_overrides(comps, config, warn=True, index=None, moving=()):
     rows = resolved_link_rows(config, index, report=report)
     for c in comps:
         source = getattr(c, "mirrored_from", None)
-        settings = effective_link_settings(rows, c.link_name, source, moving)
+        signs = getattr(c, "mirror_signs", None)
+        settings = effective_link_settings(rows, c.link_name, source, moving,
+                                           signs)
         if source is not None:
             _forget_source_mass(c)
         _apply_mass_settings(c, settings, parse_inertial_entry)
-        lost = ignored_link_rows(rows, c.link_name, source, moving)
+        lost = ignored_link_rows(rows, c.link_name, source, moving, signs)
         if sectioncfg.DENSITIES in lost:
             # a density that does not hold does not weigh the link (no
             # density_override), but the link's provenance stamp has always

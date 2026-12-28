@@ -139,6 +139,9 @@ class Component:
     # index of the `mirror_limbs:` entry that generated this component (one
     # limb may be mirrored by several entries); None unless mirrored_from is
     mirror_spec: int | None = None
+    # the per-axis signs that reflect the source's link frame into this
+    # generated link's (limb_mirror); None unless mirrored_from is
+    mirror_signs: tuple | None = None
     # set when a per-link density override (config / web editor) should drive
     # the inertial, overriding the SolidWorks-native values
     density_override: bool = False
