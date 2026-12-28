@@ -72,6 +72,7 @@ from .urdf_writer import (
     ROS2_CONTROL_WORLD_LINK,
     ROS2_CONTROL_XACRO,
     RVIZ_CONFIG_ROS2,
+    cmake_install_dirs,
 )
 
 # fallback <material> colour for an STL <visual> with no per-link override (STL
@@ -3558,12 +3559,26 @@ def _urdf_text(root):
     return new_urdf
 
 
+def _add_cmake_lists(files, pkg, template):
+    """Append ``<pkg>/CMakeLists.txt`` from ``template``, installing the
+    directories of the files already in ``files`` (:func:`cmake_install_dirs`),
+    so it names what the package ships whatever its mesh directory."""
+    prefix = f"{pkg}/"
+    rels = [arc[len(prefix):] for arc, _ in files if arc.startswith(prefix)]
+    files.append((f"{pkg}/CMakeLists.txt",
+                  template.format(name=pkg,
+                                  install_dirs=cmake_install_dirs(rels))
+                  .encode("utf-8")))
+
+
 def _add_ros2_files(files, root, new_urdf, pkg, urdf_stem, email, tf_scale,
                     rviz_view, loop_closures, gz_sensors, gz_placements):
     """Append the ROS 2 package's own files to ``files`` (which already holds
     the URDF and meshes, read for the Gazebo spawn height): package.xml,
-    CMakeLists.txt, the display launch and RViz config, the ros2_control /
-    Gazebo files and, with a loop closure, its config and relay node."""
+    the display launch and RViz config, the ros2_control /
+    Gazebo files and, with a loop closure, its config and relay node.
+    Return the CMakeLists.txt template the package takes, which the caller
+    fills in once every other file is written (:func:`_add_cmake_lists`)."""
     # RViz draws the robot relative to its fixed frame, so that is the
     # URDF's root: the link no joint has as its child.  The first link
     # written is the root only when the base part's name sorts first.
@@ -3580,8 +3595,6 @@ def _add_ros2_files(files, root, new_urdf, pkg, urdf_stem, email, tf_scale,
                   _with_exec_depends(pkg_xml.format(name=pkg, email=email),
                                      GZ_SIM_EXEC_DEPENDS)
                   .encode("utf-8")))
-    files.append((f"{pkg}/CMakeLists.txt",
-                  cmake.format(name=pkg).encode("utf-8")))
     files.append((f"{pkg}/launch/display.launch.py",
                   launch.format(name=pkg, robot=urdf_stem).encode("utf-8")))
     files.append((f"{pkg}/rviz/{urdf_stem}.rviz",
@@ -3602,6 +3615,7 @@ def _add_ros2_files(files, root, new_urdf, pkg, urdf_stem, email, tf_scale,
                       _loop_closures_yaml(loop_closures).encode("utf-8")))
         files.append((f"{pkg}/scripts/loop_closure_relay.py",
                       LOOP_COUPLING_RELAY_PY.encode("utf-8")))
+    return cmake
 
 
 def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
@@ -3800,13 +3814,14 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
     new_urdf = _urdf_text(root)
     files.append((f"{pkg}/urdf/{urdf_stem}.urdf", new_urdf.encode("utf-8")))
     if ros_version == 2:
-        _add_ros2_files(files, root, new_urdf, pkg, urdf_stem, email, tf_scale,
-                        rviz_view, loop_closures, gz_sensors, gz_placements)
+        cmake = _add_ros2_files(files, root, new_urdf, pkg, urdf_stem, email,
+                                tf_scale, rviz_view, loop_closures, gz_sensors,
+                                gz_placements)
     else:
         files.append((f"{pkg}/package.xml",
                       PACKAGE_XML.format(name=pkg, email=email).encode("utf-8")))
-        files.append((f"{pkg}/CMakeLists.txt",
-                      CMAKELISTS.format(name=pkg).encode("utf-8")))
+        cmake = CMAKELISTS
+    _add_cmake_lists(files, pkg, cmake)
     # nothing leaves as a package that ROS would refuse to load or that names
     # a mesh the package does not ship
     from .output_gate import require_valid_files
@@ -3890,12 +3905,12 @@ ISAAC_README = """# {pkg}
 A URDF for NVIDIA Isaac Sim, written by sw2robot.
 
 * `urdf/{urdf}.urdf` -- mesh references are RELATIVE to this file
-  (`../meshes/...`), so no ROS package path is needed.
-* `meshes/*.glb` -- the <visual> meshes, one glTF primitive per CAD colour,
+  (`../{mesh}/...`), so no ROS package path is needed.
+* `{mesh}/*.glb` -- the <visual> meshes, one glTF primitive per CAD colour,
   each with a PBR material (baseColorFactor = that colour; metallic /
   roughness from the part's SolidWorks appearance or material, or a
   `materials:` override).
-* `meshes/*.stl` -- the <collision> meshes (no colour, as collision needs none).
+* `{mesh}/*.stl` -- the <collision> meshes (no colour, as collision needs none).
 
 To get it into Isaac Sim WITH the finishes, convert the URDF to USD with
 scikit-robot (`skrobot.export.usd.urdf_to_usd`, which binds a
@@ -3944,6 +3959,7 @@ def write_isaac_package(pkg_dir, robot_name, dest_dir, pkg_name=None,
     files = [(arc, data) for arc, data in files
              if not arc.endswith(("/package.xml", "/CMakeLists.txt"))]
     files.append((f"{pkg}/README.md",
-                  ISAAC_README.format(pkg=pkg, urdf=urdf_stem).encode("utf-8")))
+                  ISAAC_README.format(pkg=pkg, urdf=urdf_stem,
+                                      mesh=ros_mesh_dir(mesh_dir)).encode("utf-8")))
     _write_files(dest_dir, files)
     return os.path.join(os.path.abspath(dest_dir), pkg)
