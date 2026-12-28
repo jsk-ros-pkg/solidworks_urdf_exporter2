@@ -30,6 +30,7 @@ from ..joint_types import (
 from ..jointcfg import (
     CALIBRATION_RANGE,
     SAFETY_RANGE,
+    over_source,
     row_range_origin,
     turned_range,
 )
@@ -767,6 +768,8 @@ def _config_tree(comps, adjacency, base, directed, chain, say=print,
         # (jointcfg.row_range_origin)
         known = list(d.get("known_ranges") or ())
         mimic = d.get("mimic")
+        # what the SW2URDF add-in states for this joint, in the row's sense
+        source = dict(d.get("source") or {})
         safety, calibration = d.get("safety"), d.get("calibration")
         # turned around with the axis kept, the same motion is at -q: the
         # row's values are converted as the editor's make-root converts
@@ -779,11 +782,13 @@ def _config_tree(comps, adjacency, base, directed, chain, say=print,
                       None if lo is None else -lo)
             known = [turned_range(k, ("lower", "upper")) for k in known]
             mimic = _negated_mimic(mimic, follower=False)
+            source["mimic"] = _negated_mimic(source.get("mimic"),
+                                             follower=False)
             safety = turned_range(safety, SAFETY_RANGE)
             calibration = turned_range(calibration, CALIBRATION_RANGE)
         limit_source = ("joint config" if lo is not None or up is not None
                         else None)
-        effort, velocity = d.get("effort"), d.get("velocity")
+        declared = {}
         # a limit carried here from an excluded part is checked against this
         # joint's axis by _carry_limits, like one from a folded part
         pair_limit = bool(lj and jtype == lj["type"] and not lj.get("carried"))
@@ -810,10 +815,12 @@ def _config_tree(comps, adjacency, base, directed, chain, say=print,
             # a declared joint's actuator limits and mimic fill what the row
             # leaves out, as its range does
             declared = _declared_physics(lj)
-            effort = declared.get("effort") if effort is None else effort
-            velocity = declared.get("velocity") if velocity is None \
-                else velocity
-            mimic = declared.get("mimic") if mimic is None else mimic
+        # the row's effort / velocity / mimic, else the source's
+        stated_values, source_stated = over_source(
+            {"effort": d.get("effort"), "velocity": d.get("velocity"),
+             "mimic": mimic}, source, declared)
+        effort, velocity = stated_values["effort"], stated_values["velocity"]
+        mimic = stated_values["mimic"]
         # Carry the classifier's reason through even though the CONFIG decided
         # the type: the editor uses it to flag the joints a human should still
         # look at, and without it a configured build (which is every build once
@@ -857,6 +864,7 @@ def _config_tree(comps, adjacency, base, directed, chain, say=print,
             "mimic": mimic,
             "sense_reversed": sense_reversed,
             "effort": effort, "velocity": velocity,
+            "source_stated": source_stated,
             "dynamics": d.get("dynamics"), "safety": safety,
             "calibration": calibration}
     # Mirror / sibling fallback: a joint whose child got no axis (a SolidWorks
@@ -1674,6 +1682,7 @@ def _finalize_tree(comps, adjacency, base, parent_of, edge_info, root_rpy=None,
             # a follower that is no one coordinate is reported and its
             # mimic dropped once, for every joint (resolve_mimic_masters)
             mimic=info.get("mimic"),
+            source_stated=tuple(info.get("source_stated") or ()),
             sw_axis_point=sw_pt, sw_axis_dir=sw_dir,
             axis_follows_child=bool(info.get("axis_follows_child")),
             sense_reversed=bool(info.get("sense_reversed")),

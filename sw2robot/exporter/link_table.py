@@ -32,7 +32,11 @@ The table (a dict, stored as JSON)::
                                                      # other way round
                                                      # (sense_reversed)
                                   "range": {"lower": end, "upper": end}
-                                           or None}},  # see below
+                                           or None,  # see below
+                                  "source": [str]}},  # of effort,
+                                          # velocity, mimic: those a
+                                          # source besides joints.yaml
+                                          # states (jointcfg.over_source)
      "excluded": {graph instance path: link key},  # the components
                                           # ``exclude:`` took out
      "frames": {frame link name: [owner instance path, frame name]},
@@ -72,9 +76,9 @@ placeholders as plain numbers, which read back as ``"config"`` too.
 
 A table whose ``"urdf"`` is not the digest of the URDF beside it (the URDF
 was written again without it, or put back from elsewhere), that cannot be
-read, or that has no ``"frames"``, no joint ``"range"`` or a mirrored link
-without its ``"mirror_signs"`` (an older build's), is not trusted:
-:func:`package_table` rebuilds it as for a package without one.
+read, or that has no ``"frames"``, no joint ``"range"`` or ``"source"`` or a
+mirrored link without its ``"mirror_signs"`` (an older build's), is not
+trusted: :func:`package_table` rebuilds it as for a package without one.
 """
 import contextlib
 import hashlib
@@ -142,7 +146,8 @@ def link_table(model, urdf_text):
             entry["components"].append(str(c.name))
     joints = {j.name: {"child": j.child, "row": j.row,
                        "reversed": bool(j.sense_reversed),
-                       "range": _range_of(j)}
+                       "range": _range_of(j),
+                       "source": list(getattr(j, "source_stated", ()))}
               for j in model.joints}
     from .modelparts.records import safe_name
 
@@ -385,21 +390,22 @@ def _written_table(urdf_path):
     except (OSError, ValueError):
         return None
     if not isinstance(table, dict) or table.get("urdf") != urdf_digest(
-            urdf_text) or "frames" not in table or not _has_ranges(
+            urdf_text) or "frames" not in table or not _joints_complete(
             table) or not _has_mirror_signs(table):
         # not this URDF's, or written by a build that did not record its
-        # frame links, its joints' range origins or its mirrored links'
-        # reflections yet
+        # frame links, its joints' range origins, what their source states
+        # or its mirrored links' reflections yet
         return None
     return table
 
 
-def _has_ranges(table):
-    """Every joint of ``table`` records its ``"range"`` (an older build's
-    table does not)."""
+def _joints_complete(table):
+    """Every joint of ``table`` records its ``"range"`` and ``"source"``
+    (an older build's table does not)."""
     joints = table.get("joints")
     return isinstance(joints, dict) and all(
-        isinstance(j, dict) and "range" in j for j in joints.values())
+        isinstance(j, dict) and "range" in j and "source" in j
+        for j in joints.values())
 
 
 def _has_mirror_signs(table):
