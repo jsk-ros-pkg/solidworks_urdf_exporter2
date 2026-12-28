@@ -279,3 +279,111 @@ def make_once(path, write, fresh=os.path.exists, tmp_name=None):
             path, write, tmp_name, None, None,
             lambda: os.path.exists(path) and fresh(path))
     return path
+
+
+# ------------------------------------------------ what a generated file holds
+# THE rule for reusing a generated file: it may be used again only when
+# everything that decides its content is the same -- each source file's
+# content (not its time), the configuration, plane or pose, the options, and
+# the version of the code that writes it.  Callers give those inputs; the
+# functions below decide the name (:func:`input_key`) or the freshness
+# (:func:`make_keyed`).  Nothing else compares a file's time with another's.
+
+def file_digest(path):
+    """The SHA-256 of the bytes of ``path`` (``bytes``).
+
+    Read every time: a size and a time do not tell that a file holds the
+    same bytes.  Windows shows nothing at all when a file is rewritten with
+    the same size and its old time is set back, as putting the mesh of
+    another saved configuration in place does.  Reading is cheap next to
+    making what is kept (about 0.1 s for 100 MB).  Raises ``OSError`` when
+    the file cannot be read."""
+    with open(path, "rb") as f:
+        return hashlib.file_digest(f, "sha256").digest()
+
+
+class Source:
+    """An input of :func:`input_key` that is a file: its content counts."""
+
+    __slots__ = ("path",)
+
+    def __init__(self, path):
+        self.path = path
+
+
+def input_key(*inputs):
+    """A ``hashlib`` SHA-256 object of everything that decides a generated
+    file's content, in order: a :class:`Source` adds its file's
+    :func:`file_digest`, ``bytes`` are added as they are, a ``str`` as UTF-8.
+    Put (part of) its hex digest in the file's name and two different
+    contents never share a name.  Raises ``OSError`` when a source cannot be
+    read."""
+    key = hashlib.sha256()
+    for item in inputs:
+        if isinstance(item, Source):
+            key.update(file_digest(item.path))
+        elif isinstance(item, str):
+            key.update(item.encode("utf-8"))
+        else:
+            key.update(bytes(item))
+    return key
+
+
+def key_path(path):
+    """The hidden file next to ``path`` that :func:`make_keyed` records its
+    inputs in."""
+    directory, name = os.path.split(path)
+    return os.path.join(directory, f".{name}.key")
+
+
+def _read_record(path):
+    try:
+        with open(key_path(path), encoding="utf-8") as f:
+            return f.read().strip()
+    except (OSError, ValueError):
+        return None                 # none yet, or it cannot be read
+
+
+def _record_of(sources, values):
+    """The hex key of the inputs now: ``sources`` by content, ``values`` as
+    they print."""
+    return input_key(*(Source(src) for src in sources),
+                     repr(list(values))).hexdigest()
+
+
+def keyed_fresh(path, sources=(), values=()):
+    """Whether :func:`make_keyed` would use ``path`` as it is for these
+    inputs.  Raises ``OSError`` when a source cannot be read."""
+    if not os.path.exists(path):
+        return False
+    return _read_record(path) == _record_of(sources, values)
+
+
+def make_keyed(path, write, sources=(), values=()):
+    """:func:`make_once` for a file whose name cannot hold its inputs (a name
+    the page or a user already knows): ``path`` is fresh only when it exists
+    and its recorded inputs (:func:`key_path`) are the ``sources`` (files,
+    by content) and ``values`` (plain data: options, version) given now.
+
+    A file of an earlier version, without a record, is made again; the
+    record is replaced with the file, so nothing piles up.  Raises
+    ``OSError`` when a source cannot be read, and what ``write`` raises."""
+    sources = list(sources)
+    values = list(values)
+
+    def fresh(p):
+        return keyed_fresh(p, sources, values)
+
+    if fresh(path):
+        return path
+    with _lock_for(path):
+        if fresh(path):
+            return path
+        record = _record_of(sources, values)
+        # the old record no longer tells what the file holds: a write that
+        # fails below leaves a file without one, which is not fresh
+        _remove(key_path(path))
+        _write_and_replace(path, write, None, None, None, lambda: False)
+        replace_file(key_path(path),
+                     lambda t: write_text(t, record + "\n"))
+    return path

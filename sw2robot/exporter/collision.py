@@ -57,7 +57,6 @@ properties (or the visual mesh), never from the collision geometry.
 from __future__ import annotations
 
 import dataclasses
-import hashlib
 import json
 import math
 import os
@@ -65,7 +64,13 @@ import re
 
 import numpy as np
 
-from sw2robot._cached_file import make_once, replace_bytes, write_bytes
+from sw2robot._cached_file import (
+    Source,
+    input_key,
+    make_once,
+    replace_bytes,
+    write_bytes,
+)
 
 # the joint config's top-level key
 COLLISION_KEY = "collision"
@@ -620,10 +625,8 @@ def _hull_parts(src, cache_dir):
     """``[stl bytes]``: the convex hull of ``src``, cached by its content."""
     from .ros_export import _hull_part_stls
 
-    with open(src, "rb") as f:
-        digest = hashlib.sha1(f.read())
-    digest.update(json.dumps([MODE_HULL]).encode())
-    path = os.path.join(cache_dir, "hull", digest.hexdigest()[:16] + ".stl")
+    key = input_key(Source(src), json.dumps([MODE_HULL]))
+    path = os.path.join(cache_dir, "hull", key.hexdigest()[:16] + ".stl")
     make_once(path, lambda tmp: write_bytes(tmp, _hull_part_stls(src)[0]))
     with open(path, "rb") as f:
         return [f.read()]
