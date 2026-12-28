@@ -219,9 +219,13 @@ def place_sensor_frames(model, entries, link_overrides=None,
     import numpy as np
 
     from .geometry import matrix_to_xyz_rpy
-    from .linkref import component_index
+    from .linkref import (
+        component_index,
+        report_left_out,
+        unknown_line,
+        unknown_stops,
+    )
     from .model import Port
-    from .name_index import names_unbuilt_link
     from .namecfg import rename_inverse
     from .names import emitted_names
 
@@ -237,28 +241,38 @@ def place_sensor_frames(model, entries, link_overrides=None,
             # not a URDF link name: a link's key (or another name of it)
             outputs = {key[1]: name for key, name in links.items()
                        if key[0] == "comp"}
-            found = component_index(model.components, outputs).match(ref)
+            # a link_names display name stands for its link key
+            ref_key = rename_inverse({"link_names": link_overrides or {}},
+                                     "link_names").get(str(ref), ref)
+            index = component_index(
+                model.components, outputs,
+                excluded=list(getattr(model, "excluded", ()))
+                + list(getattr(model, "excluded_keys", ())),
+                cad_names=cad_names)
+            found = index.match(ref)
+            gone = (index.presence(ref_key) if found.how == "none"
+                    else None)
+            subject = f"{entry.get('name')!r} on link {ref!r}"
             if found.key in outputs:
                 if found.note:
                     print(f"note: gazebo_sensors: {found.note}")
                 entry = dict(entry, link=outputs[found.key])
-            elif found.how == "none" and names_unbuilt_link(
-                    # a link_names display name stands for its link key
-                    rename_inverse({"link_names": link_overrides or {}},
-                                   "link_names").get(str(ref), ref),
-                    [c.link_name for c in model.components],
-                    model.components, cad_names=cad_names):
-                print(f"      gazebo_sensors: {entry.get('name')!r} is on "
-                      f"{ref!r}, which is not in this model; sensor skipped")
+            elif gone is not None and gone.state == "left_out":
+                report_left_out("gazebo_sensors", subject, "sensor",
+                                gone.why)
                 continue
-            elif found.how == "none":
+            elif gone is not None:
                 # the sidecar would name a link the URDF does not have, and
                 # the ROS export refuses that later (_gz_sensor_elements);
                 # say so now, as for a turned sensor below
-                raise ValueError(
-                    f"gazebo_sensors: {entry.get('name')!r} is on link "
-                    f"{ref!r}, which the model does not have; its links "
-                    f"are {sorted(set(links.values()))}")
+                message = unknown_line(
+                    "gazebo_sensors", subject,
+                    "a link which the model does not have; its links are "
+                    f"{sorted(set(links.values()))}")
+                if unknown_stops("gazebo_sensors"):
+                    raise ValueError(message)
+                print("      WARN: " + message)
+                continue
             else:
                 print(f"      WARN: gazebo_sensors: {entry.get('name')!r}: "
                       f"{found.note}")

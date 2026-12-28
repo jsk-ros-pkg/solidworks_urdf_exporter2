@@ -14,6 +14,7 @@ from .. import sectioncfg
 from ..geometry import matrix_to_xyz_rpy
 from ..inertia import solidworks_solid_volume
 from ..instance_tree import InstanceTree, level_anchors
+from ..linkref import report_left_out
 from ..mass_model import MassModel
 from ..mate_relation import classify_edge
 from ..name_index import (
@@ -53,6 +54,7 @@ from .config_tree import (
     build_tree,
     check_joint_refs,
     check_link_refs,
+    check_pattern_refs,
 )
 from .expand import (
     _expand_subassemblies,
@@ -452,7 +454,7 @@ def share_link_settings(model):
 
 
 def _config_link_index(comps, config, base_link, root_link_name,
-                       excluded=()):
+                       excluded=(), cad_names=None):
     """The :class:`~.linkref.LinkIndex` of ``comps`` with their URDF names.
 
     Parameters
@@ -466,6 +468,9 @@ def _config_link_index(comps, config, base_link, root_link_name,
         The root link's emitted name; empty keeps ``base_link``.
     excluded : iterable of str, optional
         The names and keys of the parts ``exclude:`` removed.
+    cad_names : set of str, optional
+        :func:`~.name_index.cad_part_names` of the graph, so that a key
+        naming a part this build leaves out is told from a misspelt one.
 
     Returns
     -------
@@ -477,7 +482,9 @@ def _config_link_index(comps, config, base_link, root_link_name,
     outputs = component_output_names(
         comps, base_link, root_link_name or base_link,
         name_map(config, "link_names"))
-    return component_index(comps, outputs, excluded=excluded)
+    return component_index(comps, outputs, excluded=excluded,
+                           cad_names=cad_names,
+                           mirror_specs=(config or {}).get("mirror_limbs"))
 
 
 def _check_cad_settings_recorded(graph, config):
@@ -988,9 +995,9 @@ def apply_force_fixed(comps, adjacency, config, cad_names):
                       "names a sub-assembly this build expands -- name "
                       "one of its parts")
             else:
-                print(f"      force_fixed: {pair[0]} -- {pair[1]} "
-                      f"skipped: {', '.join(repr(g) for g in gone)} is "
-                      "not in this model (excluded)")
+                report_left_out(
+                    "force_fixed", f"{pair[0]} -- {pair[1]}: "
+                    + ", ".join(repr(g) for g in gone), "weld", "exclude:")
         else:
             raise _config_error(
                 f"force_fixed: {pair} is no mated pair of parts of the "
@@ -1197,7 +1204,8 @@ def config_ports(comps, config, link_index, cad_names, ports):
                               deferred=deferred_ports,
                               positions=port_positions,
                               cad_names=cad_names,
-                              mirror_specs=config.get("mirror_limbs")) + ports
+                              # the index holds the config's mirror_limbs:
+                              mirror_specs=link_index.mirror_specs) + ports
     return ports, deferred_ports, port_positions
 
 
@@ -1394,7 +1402,8 @@ def check_link_name_clash(model, config):
 
 
 def build_mirror_limbs(model, config, plane_config, sw2cfg, base_hint,
-                       anchors, base, meshes_dir, port_positions):
+                       anchors, base, meshes_dir, port_positions,
+                       cad_names=None):
     """`mirror_limbs:` builds the side that was never modelled.
 
     It runs after the tree exists, because reflecting a limb needs its link
@@ -1426,7 +1435,7 @@ def build_mirror_limbs(model, config, plane_config, sw2cfg, base_hint,
         link_overrides=names_section(config, "link_names"),
         frame=plane_frame,
         joint_names=names_section(config, "joint_names"),
-        config_ports=len(port_positions))
+        config_ports=len(port_positions), cad_names=cad_names)
     print_limb_report(limb_reports)
     not_generated = [r for r in limb_reports if r.get("skip")]
     generated = model.components[before:]
@@ -1532,7 +1541,11 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
     # collapsed from (variant.expanded_model), which roots in the normal
     # build's root frame
     from ..jointcfg import check_keys
+    from ..linkref import reset_absence_log
 
+    if not variant_source:
+        # a new build: each skipped reference is said once in it
+        reset_absence_log()
     # a top-level key no reader knows (a typo, a row key out of its row)
     # would be ignored without a word: refuse it, naming it
     check_keys(config)
@@ -1567,6 +1580,9 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
         excluded_out=excluded, excluded_keys_out=excluded_keys)
     comps, cad_names = settle_parts(graph, comps, adjacency, config, sw2,
                                     weld)
+    if config:
+        check_pattern_refs(config, comps, excluded + excluded_keys,
+                           cad_names, expand=variant_modes is None)
 
     directed, user_rows, row_index = resolve_joint_rows(
         comps, adjacency, config, sw2cfg, cad_names, problems)
@@ -1594,7 +1610,8 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
     # the root is known
     link_index = _config_link_index(comps, config, base.link_name,
                                     root.link_name,
-                                    excluded=excluded + excluded_keys)
+                                    excluded=excluded + excluded_keys,
+                                    cad_names=cad_names)
     apply_link_overrides(comps, config, index=link_index)
     # the config's ports come before the SW2URDF frame links
     ports, deferred_ports, port_positions = config_ports(
@@ -1632,11 +1649,12 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
                        loop_closures=closures_out[0] if closures_out else None,
                        lumped_links=lumped, up_axis=up_axis,
                        sw2urdf_hold=frozenset(sw2.hold or ()),
-                       excluded=excluded, excluded_keys=excluded_keys)
+                       excluded=excluded, excluded_keys=excluded_keys,
+                       cad_names=frozenset(cad_names))
     check_link_name_clash(model, config)
     not_generated = build_mirror_limbs(model, config, plane_config, sw2cfg,
                                        base_hint, anchors, base, meshes_dir,
-                                       port_positions)
+                                       port_positions, cad_names)
     place_deferred_ports(model, config, deferred_ports, port_positions,
                          cad_names)
     resolve_joint_names(model, config, cad_names)

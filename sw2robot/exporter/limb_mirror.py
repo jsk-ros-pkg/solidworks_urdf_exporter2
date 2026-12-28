@@ -683,7 +683,8 @@ def _mirror_frames(ports, names, anchors, mirrored_anchors, M, rules, prefix):
 
 
 def mirror_limbs(model, specs, meshes_dir=None, link_overrides=None,
-                 frame=None, joint_names=None, config_ports=0):
+                 frame=None, joint_names=None, config_ports=0,
+                 cad_names=None):
     """Add a mirrored copy of each limb named in ``specs`` to ``model``.
 
     ``specs`` is the ``mirror_limbs:`` block of joints.yaml::
@@ -733,6 +734,11 @@ def mirror_limbs(model, specs, meshes_dir=None, link_overrides=None,
     ``ports:`` entries and are not: the config names every one it wants,
     on a generated link too.
 
+    A ``root`` or ``attach_to`` naming a part the CAD has but this build
+    leaves out (``cad_names`` is :func:`~.name_index.cad_part_names` of the
+    graph) skips the entry as every section skips such a reference
+    (:meth:`~.linkref.LinkIndex.presence`): its report has ``left_out``.
+
     ``model`` is mutated; the return value is a list of report records for
     :func:`print_limb_report`.
     """
@@ -761,8 +767,15 @@ def mirror_limbs(model, specs, meshes_dir=None, link_overrides=None,
                                     + ", ".join(sorted(PLANES))})
             continue
         # root / attach_to name a link as the other per-link keys do
-        index = model_index(model, link_overrides)
+        index = model_index(model, link_overrides, cad_names=cad_names,
+                            mirror_specs=specs)
         found = index.match(limb_root) if limb_root is not None else None
+        gone = (index.presence(limb_root)
+                if found is not None and found.how == "none" else None)
+        if gone is not None and gone.state == "left_out":
+            reports.append({"root": limb_root, "skip": gone.why,
+                            "left_out": f"root '{limb_root}'"})
+            continue
         if found is None or found.key not in by_link:
             why = ("no such link in the model"
                    if found is None or found.how == "none" else found.note)
@@ -778,6 +791,12 @@ def mirror_limbs(model, specs, meshes_dir=None, link_overrides=None,
             continue
         if attach_to is not None:
             found = index.match(attach_to)
+            gone = (index.presence(attach_to) if found.how == "none"
+                    else None)
+            if gone is not None and gone.state == "left_out":
+                reports.append({"root": limb_root, "skip": gone.why,
+                                "left_out": f"attach_to '{attach_to}'"})
+                continue
             if found.key not in by_link:
                 why = (f"attach_to: {attach_to!r} is not a link in the model"
                        if found.how == "none"
@@ -953,7 +972,15 @@ def mirror_limbs(model, specs, meshes_dir=None, link_overrides=None,
 
 def print_limb_report(reports):
     """Print what :func:`mirror_limbs` generated, or say nothing."""
+    from .linkref import report_left_out
+
     for r in reports:
+        if r.get("left_out"):
+            # a part this build leaves out: skipped in the form of every
+            # section, once per build
+            report_left_out("mirror_limbs", r["left_out"], "copy",
+                            r["skip"])
+            continue
         if r.get("skip"):
             print(f"      mirror_limbs '{r['root']}': NOT generated -- "
                   f"{r['skip']}")

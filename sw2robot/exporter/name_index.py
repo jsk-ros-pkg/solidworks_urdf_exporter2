@@ -658,7 +658,9 @@ def instance_link(comp, ref):
         return None
     raw = str(ref)
     safe = _safe_name(raw)
-    for path, link in comp.instance_links.items():
+    # a component read back from graph.json (the ROS export) records none
+    links = getattr(comp, "instance_links", None) or {}
+    for path, link in links.items():
         if raw in (path, link) or safe == link:
             return link
     return None

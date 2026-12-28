@@ -76,6 +76,50 @@ _FASTENER_THREAD_TOKEN = re.compile(
 _MOTION_SCREW = _WORD_PATTERNS["motion_screw"]
 
 
+def fastener_hay(name, part_path):
+    """What ``fastener:`` / ``not_fastener:`` entries are matched in:
+    ``<library folder>/<name>``.
+
+    Parameters
+    ----------
+    name : str or None
+        The component name.
+    part_path : str or None
+        Its part file.
+
+    Returns
+    -------
+    str
+    """
+    return f"{_library_folder(part_path)}/{name or ''}"
+
+
+def _library_folder(part_path):
+    """The folder a part file sits in, ``""`` without one."""
+    # part_path is captured on Windows (backslash separators) but the build runs
+    # on any OS, so split on BOTH separators rather than os.path (which only
+    # honours the host's) -- otherwise the library folder is unreadable on Linux
+    if not part_path:
+        return ""
+    segs = [s for s in re.split(r"[\\/]+", part_path) if s]
+    return segs[-2] if len(segs) >= 2 else ""
+
+
+def fastener_entry_matches(entry, hay):
+    """Whether a ``fastener:`` / ``not_fastener:`` entry names ``hay``
+    (:func:`fastener_hay`): a substring of it, any case.
+
+    Parameters
+    ----------
+    entry, hay : str
+
+    Returns
+    -------
+    bool
+    """
+    return str(entry).lower() in hay.lower()
+
+
 def is_fastener_part(name, part_path, extra=None, keep=None):
     """True if ``name``/``part_path`` looks like standard fastener hardware.
 
@@ -83,18 +127,12 @@ def is_fastener_part(name, part_path, extra=None, keep=None):
     fastener (config ``fastener:``); ``keep`` -- substrings that VETO the match
     (config ``not_fastener:``), so a wrongly-caught part stays a real link."""
     hay_name = name or ""
-    # part_path is captured on Windows (backslash separators) but the build runs
-    # on any OS, so split on BOTH separators rather than os.path (which only
-    # honours the host's) -- otherwise the library folder is unreadable on Linux
-    folder = ""
-    if part_path:
-        segs = [s for s in re.split(r"[\\/]+", part_path) if s]
-        folder = segs[-2] if len(segs) >= 2 else ""
-    hay = f"{folder}/{hay_name}"
+    folder = _library_folder(part_path)
+    hay = fastener_hay(name, part_path)
     low = hay.lower()
-    if keep and any(k.lower() in low for k in keep):
+    if keep and any(fastener_entry_matches(k, low) for k in keep):
         return False
-    if extra and any(e.lower() in low for e in extra):
+    if extra and any(fastener_entry_matches(e, low) for e in extra):
         return True
     if _MOTION_SCREW.search(hay_name):
         return False
@@ -142,9 +180,9 @@ def is_actuator_part(name, extra=None, keep=None):
     path = (name or "").split("/")
     own = path[-1]
     low = own.lower()
-    if keep and any(k.lower() in low for k in keep):
+    if keep and any(fastener_entry_matches(k, low) for k in keep):
         return False
-    if extra and any(e.lower() in low for e in extra):
+    if extra and any(fastener_entry_matches(e, low) for e in extra):
         return True
     if _NOT_ACTUATOR_NAME.search(own):
         return False
