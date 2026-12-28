@@ -449,6 +449,9 @@
                                           border-color: #4f78a8; }
   .joint .mimictag { font-size: var(--text-tiny); padding: 0 4px; border-radius: 3px;
                      background: #3d3556; color: #c5b3ff; }
+  .joint .norangetag { font-size: var(--text-micro); color: #e0a050; border: 1px solid #6a5030;
+    border-radius: 3px; padding: 0 3px; margin-left: 4px; cursor: help; white-space: nowrap; }
+  .jp-norange { color: #e0a050; }
   .joint .motag { font-size: var(--text-tiny); padding: 0 4px; border-radius: 3px;
                   background: #4a3d22; color: #d6b36b; }
   /* a joint the classifier GUESSED at: the note says why, and clicking it

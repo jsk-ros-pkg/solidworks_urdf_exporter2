@@ -5,7 +5,9 @@ import {
 import { markHelper } from './bootstrap.js';
 import { viewer } from './dom.js';
 import { makeTriad } from './frames.js';
-import { EDITOR_JOINT_TYPES, isEditorOnly, isMovable, URDF_JOINT_TYPES } from './joint-types.js';
+import {
+  EDITOR_JOINT_TYPES, isEditorOnly, isMovable, isSingleDof, URDF_JOINT_TYPES,
+} from './joint-types.js';
 import {
   attachInlineRename, isMultiDof, multiDofFields, previewJoint, rows,
   wireJointSliderKeys, wireMultiDofFields,
@@ -136,16 +138,24 @@ export function _jointUnit(jtype) {
         toDisp: v => v * 180 / Math.PI, toNat: v => v * Math.PI / 180 };
 }
 
-// native [lo, hi] limits, falling back to a sensible range for continuous /
-// unlimited joints (mirrors the sidebar slider's behaviour)
+// native [lo, hi] travel of a joint: what the URDF says, which is also what
+// the viewer clamps a revolute/prismatic value to.  Only a continuous joint
+// (which has no ends) gets a display range of one turn.  Every slider, field
+// and snap list asks this one function, so the row, the panel, the play
+// panel and the robot agree -- a revolute with lower="0" upper="0" reads
+// 0 … 0 (and jointRangeUnset() says a range is needed), not a full turn the
+// robot would never follow.
 export function _jointLimits(j) {
-  let lo = Number(j.limit?.lower), hi = Number(j.limit?.upper);
-  const ang = j.jointType !== 'prismatic';
-  if (j.jointType === 'continuous' || !(hi > lo)) {
-    if (ang) { lo = -Math.PI; hi = Math.PI; }
-    else { lo = -0.05; hi = 0.05; }
-  }
-  return [lo, hi];
+  if (j.jointType === 'continuous') { return [-Math.PI, Math.PI]; }
+  const num = v => (Number.isFinite(Number(v)) ? Number(v) : 0);
+  return [num(j.limit?.lower), num(j.limit?.upper)];
+}
+
+// a one-DOF joint that should move but has no travel in the URDF
+export function jointRangeUnset(j) {
+  if (!isSingleDof(j.jointType) || j.jointType === 'continuous') { return false; }
+  const [lo, hi] = _jointLimits(j);
+  return !(hi > lo);
 }
 
 // current joint physics read straight off the URDF node (source of truth on
@@ -262,7 +272,8 @@ export function jointPanelHtml(j, parentLink, childLink) {
             `value="${limVal(dHi)}"${wait}>` +
           `<span class="jp-unit">${um.unit}</span>` +
           `<button class="jp-lim-apply"${wait}>${t('jp.limApply')}</button>` +
-        `</div>`;
+        `</div>` +
+        (jointRangeUnset(j) ? `<div class="jp-lim jp-norange">${t('jp.noRange')}</div>` : '');
     // the pose is view state (data-session): moving it writes nothing
     body =
       `<div class="jp-row" data-session>` +
