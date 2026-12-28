@@ -293,3 +293,50 @@ def test_a_record_taken_as_the_robot_poses_it_is_kept():
     node = tree.find(MODULE)
     assert not mass.moved(node)
     assert mass.inertial(node)["com"] == module.sw_com
+
+
+def _gripper(open_to):
+    """A body with two jaws sliding apart along x, symmetric about the
+    body's centre: its document has them at +-12 mm, the robot at
+    ``+-open_to``.  The centre of mass is the same either way."""
+    path = "X:/fake/gripper.SLDASM"
+    body = _part("body-1", _pose(), 0.2, (0.0, 0.0, 0.0),
+                 (1e-4, 0.0, 0.0, 1e-4, 0.0, 1e-4))
+    jaws = [_part(f"jaw-{i}", _pose((sign * 0.012, 0.0, 0.03)), 0.1,
+                  (0.0, 0.0, 0.0), (1e-5, 0.0, 0.0, 1e-5, 0.0, 1e-5))
+            for i, sign in ((1, -1), (2, 1))]
+    g_mass, g_com, g_inertia = _record([body, *jaws])
+    world = _pose((0.0, 0.0, 0.1), (0, 0, 1), 30.0)
+    gripper = ComponentState(
+        name="gripper-1", link_name="gripper_1", part_path=path,
+        is_subassembly=True, world=_flat(world), sw_mass=g_mass,
+        sw_com=g_com, sw_inertia=g_inertia)
+    base = _part("base-1", _pose(), 1.0, (0.0, 0.0, 0.0),
+                 (1e-3, 0.0, 0.0, 1e-3, 0.0, 1e-3))
+    deep = {"gripper-1": world, "gripper-1/body-1": world,
+            "gripper-1/jaw-1": world @ _pose((-open_to, 0.0, 0.03)),
+            "gripper-1/jaw-2": world @ _pose((open_to, 0.0, 0.03))}
+    return GraphState(
+        robot_name="t", source_assembly="t.SLDASM",
+        components=[base, gripper], ground=["base-1"],
+        subassemblies={path: SubGraph(components=[body, *jaws],
+                                      ground=["body-1"])},
+        deep_worlds={k: _flat(v) for k, v in deep.items()})
+
+
+@pytest.mark.parametrize("open_to", [0.05, 0.012])
+def test_parts_moved_without_moving_the_centre_of_mass_still_count(open_to):
+    """Jaws opened symmetrically leave the centre of mass where it was;
+    the tensor then tells the record's arrangement from the robot's, so
+    the instance weighs its jaws open, and a record already taken as the
+    robot has them stays."""
+    graph = _gripper(open_to)
+    tree = InstanceTree(graph)
+    mass = MassModel(tree)
+    node = tree.find("gripper-1")
+    _close(in_frame(mass.inertial(node), node.world),
+           _parts_as_posed(graph, under="gripper-1"))
+    assert mass.moved(node) is (open_to != 0.012)
+    whole, _ = _robot(graph, no_expand=["gripper-1"])
+    expanded, _ = _robot(graph, expand=[""])
+    _close(whole, expanded)
