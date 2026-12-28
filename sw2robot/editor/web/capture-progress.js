@@ -552,6 +552,20 @@ function mtlFailed(sidecar, error) {
   meshTick(sidecar.url.split('/').pop(), false, detail);
 }
 
+// The one way a cached mesh becomes a placed copy: Object3D.clone(true) copies
+// nodes but shares materials, and a colour or dim painted on one placement must
+// stay on that placement, so every copy gets its own materials.
+export function placeMeshInstance(cached) {
+  const instance = cached.clone(true);
+  instance.traverse(node => {
+    if (!node.isMesh) return;
+    node.material = Array.isArray(node.material)
+      ? node.material.map(m => m.clone())
+      : node.material.clone();
+  });
+  return instance;
+}
+
 function useObjSidecar(flat, sidecar, manager) {
   // urdf-loader synchronously attaches the flat mesh inside its callback.
   // Its parent carries the source XML for this particular mesh placement,
@@ -561,11 +575,7 @@ function useObjSidecar(flat, sidecar, manager) {
       || [...visual.urdfNode.children].some(child => child.localName === 'material')) return;
   const apply = shaded => {
     flat.removeFromParent();
-    const instance = shaded.clone(true);
-    instance.traverse(node => {
-      if (node.isMesh) node.material = node.material.clone();
-    });
-    visual.add(instance);
+    visual.add(placeMeshInstance(shaded));
   };
   if (sidecar.shaded) {
     apply(sidecar.shaded);
@@ -622,7 +632,7 @@ viewer.loadMeshFunc = (path, manager, done) => {
 
 function loadIdentifiedMesh(path, clean, name, lower, id, version, manager, safeDone, fail) {
   const show = cached => {
-    const instance = cached.clone(true);
+    const instance = placeMeshInstance(cached);
     safeDone(instance);
     const sidecar = objSidecars.get(path);
     if (sidecar?.id === id) useObjSidecar(instance, sidecar, manager);

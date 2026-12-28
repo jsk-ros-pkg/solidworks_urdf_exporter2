@@ -5,7 +5,9 @@
 //      body_1.3dxml (a name both packages use) has the quadruped's size, the
 //      same as in a new page;
 //   2. rewrite that file on disk and open the package again: the new shape;
-//   3. a keepPose reload (what a joint edit runs) asks for no mesh again.
+//   3. a keepPose reload (what a joint edit runs) asks for no mesh again;
+//   4. a colour set on one of the four shins (one mesh file) stays on that
+//      shin through an edit reload: each placed copy has its own materials.
 // The script builds both examples into a temp dir and serves them on a port
 // of its own, so the package the other scripts use stays open there.
 import assert from 'node:assert/strict';
@@ -125,6 +127,40 @@ try {
   await check('an edit reload fetches no mesh', () => {
     assert.deepEqual(meshRequests, []);
     assert.deepEqual(after, freshBody);
+  });
+
+  // the four shins are one file; after the reload above all come from memory
+  const shinColors = () => page.evaluate(() => {
+    const robot = document.getElementById('viewer').robot;
+    const out = {};
+    for (const name of ['front_left_shin', 'front_right_shin', 'rear_left_shin', 'rear_right_shin']) {
+      const colors = [];
+      robot.links[name].children.find(node => node.isURDFVisual).traverse(node => {
+        if (node.isMesh && !node.userData.sw2robotMarker) {
+          for (const m of [node.material].flat()) colors.push(m.color.getHexString());
+        }
+      });
+      out[name] = colors;
+    }
+    return out;
+  });
+  const cadShins = await shinColors();
+  await page.evaluate(async () => {
+    const { setLinkColor } = await import('/link-look.js');
+    await setLinkColor('front_left_shin', '#3366cc');
+  });
+  const paintedShins = await shinColors();
+  await loadIn(page, 'reload');
+  const reloadedShins = await shinColors();
+  console.log('shin colours: CAD', cadShins, 'painted', paintedShins, 'after a reload', reloadedShins);
+  await check('a colour on one copy of a mesh stays on that copy', () => {
+    for (const shins of [paintedShins, reloadedShins]) {
+      assert.ok(shins.front_left_shin.length > 0);
+      assert.ok(shins.front_left_shin.every(c => c === '3366cc'));
+      for (const other of ['front_right_shin', 'rear_left_shin', 'rear_right_shin']) {
+        assert.deepEqual(shins[other], cadShins[other], other);
+      }
+    }
   });
 
   // the file changes on disk (a new extract): opening the package again shows it

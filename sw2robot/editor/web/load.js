@@ -236,7 +236,7 @@ function setUpLoadedRobot(restore) {
   buildGrid();
   hiddenLinks.forEach(n => applyLinkVisibility(n));
   viewState.tfNodes = [];                  // old robot's TF nodes died with it
-  undimAll();                    // restore shared (cached) materials!
+  undimAll();                    // restore dimmed materials before forgetting them
   applyPersistedColors();        // re-paint server-saved colour overrides
   refreshMassHeat();             // ...then re-apply the heat view over them
   collisionState.collisionLinks = new Set();    // fresh meshes wear no stale red

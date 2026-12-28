@@ -166,9 +166,7 @@ function buildTF(robot) {
 }
 
 export function undimAll() {
-  // materials are SHARED with the mesh memory cache, so a dim that is not
-  // restored survives every reload as a permanently dark part -- always
-  // restore before clearing
+  // restore every dimmed material before forgetting it
   dimmedMats.forEach((orig, m) => {
     m.transparent = orig.t;
     m.opacity = orig.o;
