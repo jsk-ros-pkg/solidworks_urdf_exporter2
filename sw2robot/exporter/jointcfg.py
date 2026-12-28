@@ -440,13 +440,41 @@ def honors(cfg, key):
     return value
 
 
+def limit_problem(lower=None, upper=None, effort=None, velocity=None):
+    """What is wrong with a joint's ``<limit>`` numbers, or None.
+
+    The one rule every reader of a joint's limits and the output gate
+    (:func:`~.output_gate.model_problems`) hold them to: ``lower`` not above
+    ``upper`` (equal is a joint with no travel, allowed), ``effort`` and
+    ``velocity`` not negative (0 is allowed).  A value that is None is not
+    checked.
+
+    Parameters
+    ----------
+    lower, upper, effort, velocity : float or None
+
+    Returns
+    -------
+    str or None
+        The problem, naming the value and what to change; None when the
+        numbers hold.
+    """
+    if lower is not None and upper is not None and lower > upper:
+        return (f"lower {lower:g} is above upper {upper:g}; make lower at "
+                "most upper")
+    for key, value in (("effort", effort), ("velocity", velocity)):
+        if value is not None and value < 0:
+            return f"{key} {value:g} is negative; make it 0 or more"
+    return None
+
+
 def check_row_values(rows):
     """Refuse a ``joints:`` row whose values the URDF cannot carry.
 
     A row's ``type`` must be one of :data:`JOINT_TYPES` (it is written into
     ``<joint type=>`` as given, and urdfdom refuses any other), and its
-    ``lower`` / ``upper``, when given, must be finite numbers with ``lower``
-    not above ``upper`` -- the checks a variant's ``joint:``
+    ``lower`` / ``upper`` / ``effort`` / ``velocity``, when given, must be
+    finite numbers that keep :func:`limit_problem` -- the checks a variant's ``joint:``
     (:mod:`sw2robot.exporter.variant`) and the editor's limit fields make.
 
     Parameters
@@ -473,7 +501,7 @@ def check_row_values(rows):
             raise ConfigError(f"{where}: type must be one of "
                               f"{list(JOINT_TYPES)}, not {jtype!r}")
         limits = {}
-        for key in ("lower", "upper"):
+        for key in ("lower", "upper", "effort", "velocity"):
             value = row.get(key)
             if value is None:
                 continue
@@ -486,9 +514,9 @@ def check_row_values(rows):
                 raise ConfigError(f"{where}: {key} must be a finite number, "
                                   f"not {value!r}")
             limits[key] = number
-        if len(limits) == 2 and limits["lower"] > limits["upper"]:
-            raise ConfigError(f"{where}: lower {limits['lower']:g} is above "
-                              f"upper {limits['upper']:g}")
+        problem = limit_problem(**limits)
+        if problem is not None:
+            raise ConfigError(f"{where}: {problem}")
 
 
 # The older form of build variants: one coarse model, read as a variant
