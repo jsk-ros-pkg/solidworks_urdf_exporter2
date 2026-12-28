@@ -289,39 +289,17 @@ def make_once(path, write, fresh=os.path.exists, tmp_name=None):
 # functions below decide the name (:func:`input_key`) or the freshness
 # (:func:`make_keyed`).  Nothing else compares a file's time with another's.
 
-_digests = {}
-_digests_guard = threading.Lock()
-
-
-def _stat_key(path):
-    """What tells, without reading it, that ``path`` may hold other bytes:
-    size, modification time, and -- since a file put back with an earlier
-    time keeps size and that time -- the inode and the change time, which
-    POSIX sets on every write and every ``utime``.  (Windows gives its
-    creation time there: a file rewritten in place with the same size and
-    its old time set back is not seen there.)"""
-    st = os.stat(path)
-    return st.st_size, st.st_mtime_ns, st.st_ino, st.st_ctime_ns
-
-
 def file_digest(path):
     """The SHA-256 of the bytes of ``path`` (``bytes``).
 
-    Read at most once per process while the file's :func:`_stat_key` stays
-    the same; any change (also a time that goes backwards, a file replaced
-    by an older one) reads it again.  Raises
-    ``OSError`` when the file cannot be read."""
-    key = os.path.normcase(os.path.abspath(path))
-    stat = _stat_key(path)
-    with _digests_guard:
-        known = _digests.get(key)
-    if known is not None and known[0] == stat:
-        return known[1]
+    Read every time: a size and a time do not tell that a file holds the
+    same bytes.  Windows shows nothing at all when a file is rewritten with
+    the same size and its old time is set back, as putting the mesh of
+    another saved configuration in place does.  Reading is cheap next to
+    making what is kept (about 0.1 s for 100 MB).  Raises ``OSError`` when
+    the file cannot be read."""
     with open(path, "rb") as f:
-        digest = hashlib.file_digest(f, "sha256").digest()
-    with _digests_guard:
-        _digests[key] = (stat, digest)
-    return digest
+        return hashlib.file_digest(f, "sha256").digest()
 
 
 class Source:
@@ -359,34 +337,18 @@ def key_path(path):
 
 
 def _read_record(path):
-    import json
     try:
         with open(key_path(path), encoding="utf-8") as f:
-            record = json.load(f)
+            return f.read().strip()
     except (OSError, ValueError):
-        return None                 # none yet, or from an earlier version
-    return record if isinstance(record, dict) else None
+        return None                 # none yet, or it cannot be read
 
 
-def _record_of(sources, values, known=None):
-    """``{"sources": [[*stat_key, digest], ...], "key": hex}`` of the
-    inputs now.  A source whose size and time are those in ``known`` keeps
-    its recorded digest, so an unchanged large mesh is not read again."""
-    seen = (known or {}).get("sources") or []
-    stats = []
-    key = hashlib.sha256()
-    for i, src in enumerate(sources):
-        stat = _stat_key(src)
-        old = seen[i] if i < len(seen) else None
-        if isinstance(old, list) and len(old) == len(stat) + 1 \
-                and tuple(old[:-1]) == stat:
-            digest = old[-1]
-        else:
-            digest = file_digest(src).hex()
-        stats.append([*stat, digest])
-        key.update(digest.encode("ascii"))
-    key.update(repr(list(values)).encode("utf-8"))
-    return {"sources": stats, "key": key.hexdigest()}
+def _record_of(sources, values):
+    """The hex key of the inputs now: ``sources`` by content, ``values`` as
+    they print."""
+    return input_key(*(Source(src) for src in sources),
+                     repr(list(values))).hexdigest()
 
 
 def keyed_fresh(path, sources=(), values=()):
@@ -394,9 +356,7 @@ def keyed_fresh(path, sources=(), values=()):
     inputs.  Raises ``OSError`` when a source cannot be read."""
     if not os.path.exists(path):
         return False
-    known = _read_record(path)
-    return known is not None and known.get("key") == _record_of(
-        list(sources), list(values), known)["key"]
+    return _read_record(path) == _record_of(sources, values)
 
 
 def make_keyed(path, write, sources=(), values=()):
@@ -419,12 +379,11 @@ def make_keyed(path, write, sources=(), values=()):
     with _lock_for(path):
         if fresh(path):
             return path
-        import json
         record = _record_of(sources, values)
         # the old record no longer tells what the file holds: a write that
         # fails below leaves a file without one, which is not fresh
         _remove(key_path(path))
         _write_and_replace(path, write, None, None, None, lambda: False)
         replace_file(key_path(path),
-                     lambda t: write_text(t, json.dumps(record)))
+                     lambda t: write_text(t, record + "\n"))
     return path

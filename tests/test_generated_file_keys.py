@@ -7,7 +7,6 @@ import pathlib
 
 import pytest
 
-from sw2robot import _cached_file
 from sw2robot._cached_file import (
     Source,
     file_digest,
@@ -75,23 +74,25 @@ def test_file_of_an_earlier_version_without_record_is_made_again(tmp_path):
         ["plate.stl", "plate.glb", ".plate.glb.key"])
 
 
-def test_unchanged_source_is_read_once(tmp_path, monkeypatch):
-    src = tmp_path / "base.stl"
+@pytest.mark.parametrize("seen", ["a stat that tells", "a stat that does not"])
+def test_a_source_rewritten_with_its_size_and_time_is_seen(
+        tmp_path, monkeypatch, seen):
+    """Windows shows no change of such a file: not its size, not its times,
+    not its number."""
+    src, out = tmp_path / "base.stl", str(tmp_path / "base.glb")
     _write(src, b"x" * 1000, T0)
-    file_digest(str(src))
-    opened = []
-    real_open = open
-
-    def counting_open(path, *a, **k):
-        opened.append(path)
-        return real_open(path, *a, **k)
-
-    monkeypatch.setattr("builtins.open", counting_open)
-    file_digest(str(src))
-    assert str(src) not in [str(p) for p in opened]
-    monkeypatch.undo()
-    _write(src, b"y" * 1000, T0 - 10**9)       # older, same size
+    first = os.stat(src)
+    if seen == "a stat that does not":
+        real = os.stat
+        monkeypatch.setattr(os, "stat", lambda p, *a, **k: (
+            first if str(p) == str(src) else real(p, *a, **k)))
+    make_keyed(out, _copy_maker(str(src), []), sources=[str(src)])
+    name = input_key(Source(str(src))).hexdigest()
+    _write(src, b"y" * 1000, T0)
     assert file_digest(str(src)) == hashlib.sha256(b"y" * 1000).digest()
+    assert input_key(Source(str(src))).hexdigest() != name
+    make_keyed(out, _copy_maker(str(src), []), sources=[str(src)])
+    assert pathlib.Path(out).read_bytes() == b"y" * 1000
 
 
 @pytest.mark.parametrize("order", [("x", "y"), ("y", "x")])
@@ -156,8 +157,6 @@ def test_no_module_reads_modification_times_outside_the_helper():
     found = {}
     for path in ROOT.rglob("*.py"):
         rel = path.relative_to(ROOT).as_posix()
-        if rel == "_cached_file.py":
-            continue
         n = _mtime_uses(ast.parse(path.read_text(encoding="utf-8")))
         if n:
             found[rel] = n
@@ -165,4 +164,3 @@ def test_no_module_reads_modification_times_outside_the_helper():
     assert not extra, (
         f"modification times read outside sw2robot._cached_file: {extra}; "
         "name or check the file with input_key / make_keyed instead")
-    assert "_stat_key" in vars(_cached_file)
