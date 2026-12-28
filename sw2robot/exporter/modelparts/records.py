@@ -118,6 +118,11 @@ class Component:
     # keep -- see _keep_overridden_mass.  Provenance only, like
     # mass_inherited_from: the scaled values are already in sw_mass/sw_inertia.
     mass_scaled_to: str | None = None
+    # the factor _keep_overridden_mass scaled this component's sw_mass and
+    # sw_inertia by (1.0 when not scaled).  A sub-assembly kept whole that
+    # is weighed again from its parts (_weigh_whole_instances) is scaled by
+    # it too, so it keeps its share of the outer override.
+    mass_scale: float = 1.0
     # what SolidWorks holds of the instance, uninterpreted (graph.json
     # is_pattern_instance / is_mirrored / remaining_dofs; see cad_record);
     # None when not recorded
