@@ -495,6 +495,38 @@ def test_sw2urdf_payload_scoped_coordsys_resolves_via_subassembly():
                                atol=1e-12)
 
 
+
+def test_sw2urdf_payload_scoped_coordsys_uses_the_instance_configuration():
+    # the scoped instance uses its file in configuration "outboard": the
+    # frame must come from that configuration's internals, not from the
+    # ones stored under the path alone (the file's first configuration)
+    from sw2robot.exporter.instance_tree import subgraph_key
+    from sw2robot.exporter.state import SubGraph
+
+    xml = _payload_xml().replace(
+        "<CoordinateSystemName>frameA</CoordinateSystemName>",
+        "<CoordinateSystemName>frameA &lt;hip_link-1&gt;"
+        "</CoordinateSystemName>")
+    graph = _payload_graph(xml)
+    graph.coordinate_systems = [_coord("Origin_global", [0.0, 0.0, 0.0])]
+    path = r"C:\cad\carrier.SLDASM"
+    for c in graph.components:
+        if c.name == "hip_link-1":
+            c.part_path = path
+            c.configuration = "outboard"
+    graph.subassemblies = {
+        path: SubGraph(configuration="inboard", coordinate_systems=[
+            _coord("frameA", [-0.04, 0.0, 0.0])]),
+        subgraph_key(path, "outboard"): SubGraph(
+            configuration="outboard", coordinate_systems=[
+                _coord("frameA", [0.04, 0.0, 0.0])]),
+    }
+    model = build_model(graph, config={"sw2urdf_config": "auto"})
+    by_name = {j.name: j for j in model.joints}
+    np.testing.assert_allclose(by_name["hip_y"].xyz, [0.04, 0.0, 0.1],
+                               atol=1e-12)
+
+
 def _pid_blob2(*names):
     raw = b"\x10\x00\x00\x00\x02\x00\x00\x00"
     for name in names:
