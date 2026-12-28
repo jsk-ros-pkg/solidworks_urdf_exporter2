@@ -15,7 +15,7 @@ from ..instance_tree import (
     origin_unread,
     subgraph_key_of,
 )
-from ..mass_model import MassModel, in_frame, scale_mass
+from ..mass_model import MassModel, in_frame, scale_mass, shifted_mass
 from ..mate_relation import _COUPLING_MATES, mate_relation
 from ..name_index import NameIndex, below, expanded_link_name, unique_link
 from ..representation import NO_LOADED_PARTS, RepresentationPolicy
@@ -805,7 +805,7 @@ def _subgraph_is_movable(sub, subs, _seen=None, min_radius=None,
 def _expand_one(inst, view, comps, adjacency, ground, min_radius=None,
                 use_limit_joints=True, limit_specs=None, turning=None,
                 fasteners=None, weld_fasteners=True, mass=None, rigid=False,
-                lock_rotation=False):
+                lock_rotation=False, opposite_hand=False, beyond=False):
     """Splice the internals of sub-assembly instance ``inst`` into the build.
 
     Parameters
@@ -832,6 +832,12 @@ weld_fasteners
     lock_rotation : bool
         Apply the CAD's Lock rotation of concentric mates (see
         :func:`~.mate_relation.mate_records`).
+    opposite_hand : bool
+        The instance is an opposite-hand configuration (see
+        :meth:`~.mass_model.MassModel.opposite_hand`).
+    beyond : bool
+        The instance's Override Mass Properties record says more than its
+        parts (see :meth:`~.mass_model.MassModel.holds_beyond`).
 
     Returns
     -------
@@ -901,7 +907,9 @@ weld_fasteners
         lock_rotation=lock_rotation)
     if mass is not None:
         _carry_hidden_mass(inst, view, mass, child_of, dropped, relation)
-    _keep_overridden_mass(inst, children)
+    _keep_overridden_mass(
+        inst, children, {name_map[n]: pose for n, pose in local_of.items()},
+        opposite_hand, beyond)
     if inst.carried_mass:
         _pass_carried_mass(inst, view, child_of, relation)
     child_names = set(name_map.values())
@@ -1266,12 +1274,16 @@ def _set_whole_inertial(comp, info):
     The tree's records are SolidWorks' own; an instance inside an expanded
     one with Override Mass Properties was scaled to its share of that
     override (``comp.mass_scale``, see :func:`._keep_overridden_mass`), as
-    its parts would be had it been expanded too, so the inertial weighed
-    from its parts is scaled alike.
+    its parts would be had it been expanded too, and given its share of an
+    overridden centre of mass and tensor (``comp.mass_shift``), so the
+    inertial weighed from its parts is scaled and moved alike.
     """
     m, inertia = scale_mass(info["mass"], info["inertia"], comp.mass_scale)
-    comp.sw_mass, comp.sw_com = m, list(info["com"])
-    comp.sw_inertia = list(inertia)
+    info = dict(info, mass=m, inertia=inertia)
+    if comp.mass_shift is not None:
+        info = shifted_mass(info, *comp.mass_shift)
+    comp.sw_mass, comp.sw_com = info["mass"], list(info["com"])
+    comp.sw_inertia = list(info["inertia"])
 
 
 def _expand_subassemblies(graph, comps, adjacency, ground,
@@ -1348,5 +1360,7 @@ def _expand_subassemblies(graph, comps, adjacency, ground,
             fasteners=fasteners,
             weld_fasteners=weld_fasteners,
             mass=mass if hidden_mass else None,
+            opposite_hand=mass.opposite_hand(view.node),
+            beyond=mass.holds_beyond(view.node),
             rigid=policy.solves_rigid(view.node),
             lock_rotation=policy.lock_rotation)

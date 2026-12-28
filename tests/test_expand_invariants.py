@@ -28,6 +28,8 @@ import numpy as np
 import pytest
 from test_issue_steps_build import _servo_chain_graph
 
+from sw2robot.exporter.mass_model import _six, combine, in_frame, record_inertial
+
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
 STS = FIXTURES / "sts3215_quadruped.graph.json"
 STS_SERVO = r"C:\cad\STS3215.SLDASM"
@@ -44,7 +46,7 @@ def _records(graph):
         c for s in graph["subassemblies"].values() for c in s["components"]]
 
 
-def _sts(override=None):
+def _sts(override=None, com_mm=None, outer=None):
     """The quadruped graph, optionally with each servo's mass overridden.
 
     Parameters
@@ -54,16 +56,39 @@ def _sts(override=None):
         Mass Properties (``sw_mass`` with ``sw_mass_overridden``), as #503
         does.
 
+    com_mm : sequence of float, optional
+        mm the Override Mass Properties moves every servo's centre of mass
+        by from its parts', in the servo's own frame (the mass is kept
+        unless ``override`` is given too).
+    outer : tuple, optional
+        ``(part_path suffix, kg, com_mm)``: an override on the sub-assembly
+        the servos are nested in, too (kg None keeps its mass).
+
     Returns
     -------
     dict
         The graph.
     """
     graph = json.loads(STS.read_text(encoding="utf-8"))
-    if override is not None:
+    overrides = []
+    if override is not None or com_mm is not None:
+        overrides.append(("STS3215.SLDASM", override, com_mm))
+    if outer is not None:
+        overrides.append(outer)
+    for suffix, kg, mm in overrides:
         for c in _records(graph):
-            if (c["part_path"] or "").endswith("STS3215.SLDASM"):
-                c["sw_mass"], c["sw_mass_overridden"] = override, True
+            if (c["part_path"] or "").endswith(suffix):
+                if kg is not None and mm is not None:
+                    # SolidWorks scales the tensor with an overridden mass
+                    # (#503's case keeps the fixture's tensor as written)
+                    c["sw_inertia"] = (np.multiply(c["sw_inertia"], kg)
+                                       / c["sw_mass"]).tolist()
+                if kg is not None:
+                    c["sw_mass"] = kg
+                if mm is not None:
+                    c["sw_com"] = (np.add(c["sw_com"],
+                                          np.divide(mm, 1000.0))).tolist()
+                c["sw_mass_overridden"] = True
     return graph
 
 
@@ -203,6 +228,120 @@ def test_servos_with_an_overridden_mass_expanded_or_kept_whole(tmp_path):
     and its centre of mass stays."""
     assert _expanded_or_whole(_sts(override=0.055), tmp_path, STS_SERVO,
                               "STS3215") == []
+
+
+@pytest.mark.parametrize("override, com_mm", [
+    (None, (3.0, 0.0, 0.0)), (0.055, (2.0, 0.0, -4.0))])
+def test_servos_with_an_overridden_com_expanded_or_kept_whole(
+        override, com_mm, tmp_path):
+    """Override Mass Properties moving each servo's centre of mass from its
+    parts' (with its mass kept, or set too): expanded, the eight servos --
+    one file used eight times, nested in the legs and the body -- keep it,
+    so the robot's mass and centre of mass are the whole servos'."""
+    graph = _sts(override=override, com_mm=com_mm)
+    assert _expanded_or_whole(graph, tmp_path, STS_SERVO, "STS3215") == []
+
+
+def test_nested_overrides_expanded_or_kept_whole(tmp_path):
+    """The servos' centre of mass overridden, and the left legs holding
+    them too (mass and centre of mass): expanding the servos and the legs
+    or keeping the legs whole is the same robot."""
+    graph = _sts(com_mm=(3.0, 0.0, 0.0),
+                 outer=("leg_left.SLDASM", 0.09, (0.0, 2.0, 0.0)))
+    diffs = _expanded_or_whole(graph, tmp_path, r"C:\cad\leg_left.SLDASM",
+                               "leg_left")
+    # a whole leg draws its posed fasteners where its document has them
+    # (the meshes here are empty files): poses are not what this is about
+    assert [d for d in diffs if not d.startswith("part '")] == []
+
+
+def test_overridden_com_kept_in_a_variant(tmp_path):
+    """Every module one link again in a variant, with the servos' centre of
+    mass overridden: the mass and centre of mass of the servos kept whole,
+    expanded or folded."""
+    graph = _sts(com_mm=(3.0, 0.0, 0.0))
+    collapsed = sorted(c["link_name"] for c in graph["components"]
+                       if c["is_subassembly"])
+    fine, diffs = _variant(graph, tmp_path, ALL_WHOLE, "whole", collapsed)
+    assert diffs == []
+    whole = ei.build(graph, tmp_path / "whole",
+                     config="no_expand: [STS3215]\n")
+    mass, com = whole.mass()
+    assert fine.mass()[0] == pytest.approx(mass, rel=ei.MASS_RTOL)
+    assert np.allclose(fine.mass()[1], com, rtol=0.0, atol=ei.COM_TOL)
+    plain = ei.build(_sts(), tmp_path / "plain")
+    assert not np.allclose(plain.mass()[1], com, rtol=0.0, atol=ei.COM_TOL)
+
+
+def _servo_record(graph, com_mm, extra):
+    """Give the flexible fixture's servo an Override Mass Properties
+    record: its parts' inertial in its document, its centre of mass moved
+    by ``com_mm`` and ``extra`` (kg m^2) added to each principal moment.
+    """
+    sub = graph["subassemblies"][FLEX_SERVO]
+    parts = combine(*(in_frame(record_inertial(c),
+                               np.array(c["world"], float).reshape(4, 4))
+                      for c in sub["components"]))
+    servo = next(c for c in graph["components"]
+                 if c["name"] == FLEX_INSTANCE)
+    i = parts["inertia"]
+    tensor = np.array([[i[0], i[1], i[2]], [i[1], i[3], i[4]],
+                       [i[2], i[4], i[5]]]) + extra * np.eye(3)
+    servo["sw_mass"] = parts["mass"]
+    servo["sw_com"] = (np.add(parts["com"], np.divide(com_mm, 1000.0))
+                       ).tolist()
+    servo["sw_inertia"] = [tensor[0, 0], tensor[0, 1], tensor[0, 2],
+                           tensor[1, 1], tensor[1, 2], tensor[2, 2]]
+    servo["sw_mass_overridden"] = True
+
+
+def test_a_folded_instance_is_its_override(tmp_path):
+    """A variant folding an expanded servo into one link again (here with
+    the base it sits on) gives exactly the servo's overridden mass, centre
+    of mass and tensor, not its parts'."""
+    graph = _flex(horn_degrees=0.0)
+    _servo_record(graph, (3.0, -1.0, 2.0), 2e-7)
+    coarse = ei.build(graph, tmp_path / "pkg", config=ALL_WHOLE,
+                      variant="whole")
+    poses = coarse.urdf.link_poses()
+    built = combine(*(
+        in_frame({"mass": m, "com": list(c), "inertia": _six(tensor)},
+                 poses[link])
+        for link, (m, c, tensor) in coarse.urdf.inertials.items()))
+    want = combine(*(
+        in_frame({"mass": c["sw_mass"], "com": c["sw_com"],
+                  "inertia": c["sw_inertia"]},
+                 np.array(c["world"], float).reshape(4, 4))
+        for c in graph["components"]))
+    assert built["mass"] == pytest.approx(want["mass"], rel=ei.MASS_RTOL)
+    assert np.allclose(built["com"], want["com"], rtol=0.0, atol=ei.COM_TOL)
+    assert np.allclose(built["inertia"], want["inertia"], rtol=1e-5,
+                       atol=1e-11)
+
+
+@pytest.mark.parametrize("horn_degrees", [30.0, -45.0])
+def test_posed_servo_with_an_overridden_com(horn_degrees, tmp_path):
+    """The override's centre of mass is the servo document's: posed in the
+    robot, the servo expanded or kept whole keeps it apart from its parts
+    by the same amount, and its pose is not taken for an override."""
+    graph = _flex(horn_degrees=horn_degrees)
+    _servo_record(graph, (3.0, -1.0, 2.0), 2e-7)
+    assert _expanded_or_whole(graph, tmp_path, FLEX_SERVO,
+                              FLEX_INSTANCE) == []
+
+
+def test_an_override_too_far_from_its_parts_is_reported(tmp_path):
+    """A centre of mass set farther from the parts than they are large is
+    not spread over them: the build keeps their own and says by how much
+    the override is missed."""
+    graph = _flex(horn_degrees=0.0)
+    _servo_record(graph, (300.0, 0.0, 0.0), 0.0)
+    ei.build(graph, tmp_path / "pkg")
+    report = (tmp_path / "pkg" / "urdf"
+              / f"{graph['robot_name']}.build_report.json").read_text(
+                  encoding="utf-8")
+    assert "300 mm from its parts'" in report
+    assert "inertial:" in report
 
 
 def test_every_module_as_one_link_in_a_variant(sts_plain):
