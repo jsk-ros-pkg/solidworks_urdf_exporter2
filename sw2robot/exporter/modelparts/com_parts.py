@@ -29,6 +29,7 @@ from ..swcom import (
 )
 from . import cad_record
 from .mass import _read_part_props
+from .mateless import note_mate_less
 from .records import (
     CONCENTRIC,
     MATE_TYPES,
@@ -1493,10 +1494,11 @@ def extract_graph(doc, robot_name, source_assembly, progress=None,
         mated.update(key)
     for c in comps:
         if c.name not in mated and c.name not in ground:
-            print(f"      WARN: '{c.name}' has NO mates in the top-level "
-                  f"assembly -- the build welds it FIXED to the base unless "
-                  f"it is a mirror/pattern copy of a mated part "
-                  f"(check for suppressed/lightweight mates)")
+            note_mate_less(
+                [c.name], "the top-level assembly", "the base",
+                why=" unless it is a mirror/pattern copy of a mated part",
+                fix=" (check for suppressed/lightweight mates)",
+                subject=c.name)
     _warn_unsolved_mates(comps, adjacency)
     return comps, adjacency, ground
 
