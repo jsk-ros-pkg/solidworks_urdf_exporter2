@@ -50,6 +50,28 @@ _DIGEST_CHARS = 10
 _POSED_STEM = re.compile(rf"(.+){_POSED}[0-9a-f]{{{_DIGEST_CHARS}}}")
 
 
+def file_digest(path):
+    """The SHA-256 of the file's bytes (``bytes``); raises ``OSError``."""
+    with open(path, "rb") as f:
+        return hashlib.file_digest(f, "sha256").digest()
+
+
+def derived_mesh_path(meshes_dir, source_mesh, tag, key):
+    """Where a ``.glb`` made from the mesh ``source_mesh`` goes:
+    ``meshes_dir/<source stem><tag><digest>.glb``.
+
+    This is THE name of a mesh derived from another one: ``key`` (a hashlib
+    object) holds the source's content and everything else the result
+    depends on, so a different source (another saved configuration, a CAD
+    edit) gets its own file and a file once made is never stale."""
+    from .mesh import mesh_out_path
+
+    stem = posixpath.splitext(posixpath.basename(
+        str(source_mesh).replace("\\", "/")))[0]
+    return mesh_out_path(
+        meshes_dir, f"{stem}{tag}{key.hexdigest()[:_DIGEST_CHARS]}", ".glb")
+
+
 def file_mesh_stem(stem):
     """The name of the extract's mesh that a posed mesh stands in for.
 
@@ -120,9 +142,7 @@ class _PartMeshes:
         """The SHA-256 of the file's bytes."""
         if mesh_file not in self._digests:
             try:
-                with open(self.path(mesh_file), "rb") as f:
-                    self._digests[mesh_file] = hashlib.file_digest(
-                        f, "sha256").digest()
+                self._digests[mesh_file] = file_digest(self.path(mesh_file))
             except OSError as e:
                 # a read, not a write: it must not stop the build as an
                 # output that could not be written
@@ -171,17 +191,12 @@ def _posed_mesh(mesh_file, parts, meshes, meshes_dir):
     """
     import trimesh
 
-    from .mesh import mesh_out_path
-
     key = hashlib.sha256()
     for part in parts:
         key.update(meshes.digest(part.mesh_file))
         # + 0.0: a rounded -0.0 is 0.0
         key.update((np.round(part.posed, 9) + 0.0).astype("<f8").tobytes())
-    stem = posixpath.splitext(posixpath.basename(
-        mesh_file.replace("\\", "/")))[0]
-    out = mesh_out_path(
-        meshes_dir, f"{stem}{_POSED}{key.hexdigest()[:_DIGEST_CHARS]}", ".glb")
+    out = derived_mesh_path(meshes_dir, mesh_file, _POSED, key)
     def write(tmp):
         whole = trimesh.util.concatenate(
             [meshes.placed(p) for p in parts])
@@ -304,8 +319,6 @@ def _file_mesh_without(c, gone, meshes, meshes_dir):
         When the file's mesh or the mesh of a part in ``gone`` cannot be
         read.
     """
-    from .mesh import mesh_out_path
-
     missing = _no_mesh(gone)
     if missing:
         raise _PartlyFound(missing)
@@ -328,10 +341,7 @@ def _file_mesh_without(c, gone, meshes, meshes_dir):
 
     key = hashlib.sha256(meshes.digest(c.mesh_file))
     key.update(np.flatnonzero(removed).astype("<i8").tobytes())
-    stem = posixpath.splitext(posixpath.basename(
-        c.mesh_file.replace("\\", "/")))[0]
-    out = mesh_out_path(
-        meshes_dir, f"{stem}{_POSED}{key.hexdigest()[:_DIGEST_CHARS]}", ".glb")
+    out = derived_mesh_path(meshes_dir, c.mesh_file, _POSED, key)
 
     def write(tmp):
         kept = triangles.whole.copy()
