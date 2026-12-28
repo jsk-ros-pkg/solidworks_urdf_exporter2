@@ -86,3 +86,20 @@ def test_a_copy_without_its_own_value_is_told_apart(server):  # noqa: F811
     row = _row(base, "left_arm_1")
     # its weight follows the source, but it has no `masses:` entry of its own
     assert row["mirrored_from"] == "right_arm_1" and row["mass"] is None
+
+
+def test_a_row_that_does_not_hold_is_not_shown_as_a_setting(server):  # noqa: F811
+    base, _pkg = server
+    _post(base, "/api/set_mirror_limb",
+          {"link": "right_arm_0", "on": True, "plane": "xz",
+           "rename_from": "right", "rename_to": "left"})
+    _post(base, "/api/set_masses", {"link": "right_arm_1", "mass": 0.5})
+    _post(base, "/api/set_link_inertial",
+          {"link": "right_arm_1", "inertial": {"mass": 0.7}})
+    # `inertial:` wins over `masses:` on the source, and neither reaches
+    # the copy: the copy's settings are the CAD's
+    src = _row(base, "right_arm_1")
+    assert src["mass"] == 0.5                  # the row is still there
+    assert set(src["settings"]) == {"inertial"}
+    assert src["settings"]["inertial"]["from"] == "own"
+    assert _row(base, "left_arm_1")["settings"] == {}
