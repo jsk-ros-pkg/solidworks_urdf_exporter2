@@ -30,6 +30,7 @@ from dataclasses import dataclass, field, replace
 
 from .export import _loop_closures_cfg, world_link_kwargs
 from .model import RobotModel, build_model
+from .name_index import cad_part_names
 from .namecfg import name_map, names_section
 from .output_gate import file_exists_resolver, require_valid
 from .ros_export import gz_sensors_from_config, place_sensor_frames
@@ -212,7 +213,7 @@ def normal_output(graph, config, *, urdf_path=None, meshes_dir=None,
     # a rotated sensor gets a frame link of its own, which has to be in the
     # model before it is rendered
     sensors = place_sensor_frames(model, sensors, names_section(cfg, "link_names"),
-                                  model.joint_names)
+                                  model.joint_names, cad_part_names(graph))
     out = RobotOutput(model=model, settings=settings, sensors=sensors,
                       closures=_loop_closures_cfg(model, model.joint_names,
                                                   names_section(cfg, "link_names"))
@@ -347,7 +348,8 @@ def variant_output(graph, config, name, *, urdf_path=None, meshes_dir=None,
                                          model, names_section(cfg, "link_names"))
             sensors = place_sensor_frames(model, sensors,
                                           names_section(cfg, "link_names"),
-                                          model.joint_names)
+                                          model.joint_names,
+                                          cad_part_names(graph))
     except ValueError as e:
         return failed("gazebo_sensor", e)
     out.model, out.sensors = model, sensors
