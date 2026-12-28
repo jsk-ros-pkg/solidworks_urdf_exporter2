@@ -4,6 +4,7 @@ import { viewer } from './dom.js';
 import { loadRobot } from './load.js';
 import { replacePanel } from './panel-state.js';
 import { refreshHistory } from './root-frame.js';
+import { gateControl } from './refused-edits.js';
 import { packageState } from './state.js';
 import { dockPanelBelowViews } from './subassembly-choices.js';
 import { buildJointRows } from './tree.js';
@@ -278,6 +279,7 @@ function _renderMassList(data) {
 
   card.querySelectorAll('tr[data-link]').forEach(tr => {
     const ln = tr.dataset.link;
+    gateControl(tr.querySelector('.md'), 'set_material');
     // the source toggle: check -> pin an explicit target mass at the current
     // computed mass (user then edits it); uncheck -> clear it, back to material
     tr.querySelector('.bm')?.addEventListener('change', e => {

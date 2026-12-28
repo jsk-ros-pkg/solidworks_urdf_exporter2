@@ -32,6 +32,7 @@ import { cancelMimic } from './mimic.js';
 import { buildPlayRows, withJointOpSuppressed } from './play-mode.js';
 import { refreshRootBox } from './root-frame.js';
 import { refreshMassHeat } from './mass-heatmap.js';
+import { syncRefusedControls } from './refused-edits.js';
 import { mimicFollowers } from './selection.js';
 import { _cancelTweens, _resetSessionLogs, op } from './session-log.js';
 import {
@@ -381,6 +382,7 @@ function clearViewer() {
   packageState.currentInfo = null;
   syncSubassemblyAccessButton();
   syncSw2urdfButton();
+  syncRefusedControls();
   document.getElementById('title').textContent = t('ui.title');
   document.title = 'sw2robot';
   statusEl.textContent = t('view.cleared');
@@ -510,6 +512,7 @@ export function loadRobot(info, { drop = false, keepPose = false,
   }
   syncSubassemblyAccessButton();
   syncSw2urdfButton();
+  syncRefusedControls();
   syncClearMeshButton();
   refreshExportName();          // export field placeholder follows the open pkg
   // cover the reload gap with a display-only clone of the current robot

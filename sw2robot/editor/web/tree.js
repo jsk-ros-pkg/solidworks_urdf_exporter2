@@ -24,6 +24,7 @@ import {
 } from './selection.js';
 import { keepPanelState } from './panel-state.js';
 import { shortNames } from './short-names.js';
+import { gateControl } from './refused-edits.js';
 import { packageState, selectionState, treeState } from './state.js';
 import { htmlEsc, variantQuery } from './subassembly-choices.js';
 import { openSubassemblyPreview } from './subassembly-preview.js';
@@ -45,15 +46,18 @@ export function syncTreeModeControls() {
   }
   syncCadTools(effectiveMode === 'subassembly' && !readonly);
   labelTypeOptions(document.getElementById('bulktype'));
-  for (const id of ['selall', 'bulktype', 'bulkset', 'bulkdel']) {
+  for (const id of ['selall', 'bulktype', 'bulkset']) {
     const el = document.getElementById(id);
     if (el) { el.disabled = readonly; }
   }
+  gateControl(document.getElementById('bulkdel'), 'set_exclude', readonly);
   // the box-selection bar writes colours / densities of the normal robot
-  for (const id of ['bulk_color', 'bulk_resetcolor', 'bulk_mat']) {
+  const preview = treeState.robotViewMode === 'collapsed_preview';
+  for (const id of ['bulk_color', 'bulk_resetcolor']) {
     const el = document.getElementById(id);
-    if (el) { el.disabled = treeState.robotViewMode === 'collapsed_preview'; }
+    if (el) { el.disabled = preview; }
   }
+  gateControl(document.getElementById('bulk_mat'), 'set_material', preview);
 }
 
 function previewCardOpen() {
@@ -508,6 +512,7 @@ function renderJointRows(robot) {
                      { name: child }) });
       });
     }
+    gateControl(row.querySelector('.mkroot'), 'set_base');
     row.querySelector('.mkroot').addEventListener('click',
       () => reRoot(child));
     row.classList.toggle('hiddenlink', hiddenLinks.has(child));

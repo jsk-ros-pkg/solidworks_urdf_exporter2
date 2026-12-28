@@ -54,9 +54,11 @@ SolidWorks add-in. The two tools solve the same first mile differently, and they
   SolidWorks; *edit / build / export* run natively on Windows, macOS, and Linux
   from a single prebuilt binary — no SolidWorks and no Python.
 - **It also edits URDFs the classic exporter produced.** Already exporting with
-  the classic add-in? Open that `.urdf` in sw2robot's editor to re-root the tree,
-  retype joints, add limits/mimic, place end-coord frames, and re-export a ROS
-  package. sw2robot works on *any* URDF, not only its own output.
+  the classic add-in? Open that `.urdf` in sw2robot's editor to retype joints,
+  add limits/mimic, set colours and inertials, rename links and joints, and
+  re-export a ROS package. sw2robot works on *any* URDF, not only its own output.
+  Re-rooting, end-coord frames, the root frame, materials and deleting links need
+  a package extracted from CAD; on a plain `.urdf` those controls are greyed out.
 - **An assembly the add-in already configured is read, not re-guessed.** The
   add-in stores its whole configuration inside the `.SLDASM`; sw2robot finds it
   and uses the authored link tree, names, frames and axes instead of inferring
@@ -222,9 +224,12 @@ pip install -e ".[ui]"
 python -m sw2robot.editor.webserver path/to/robot.urdf
 ```
 
-The editor opens in URDF-input mode when you point it at a `.urdf` file: re-root,
-retype joints, set mimic/limits/materials, add end-coord ports, and re-export a
-ROS package — then closing the tab leaves your original `.urdf` untouched.
+The editor opens in URDF-input mode when you point it at a `.urdf` file: retype
+joints, set mimic/limits/colours/inertials, rename, and re-export a ROS package —
+then closing the tab leaves your original `.urdf` untouched. Make root, end-coord
+ports, the root frame, materials (density) and deleting links need a package
+extracted from CAD (its `joints.yaml`); in URDF-input mode their controls are
+greyed out, and hovering one says why.
 
 An `.obj` visual with no `<material>` in the URDF is drawn with the colours of
 the `.mtl` its `mtllib` line names (next to the `.obj`); before, such a visual

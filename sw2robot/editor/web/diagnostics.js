@@ -11,6 +11,7 @@ import { savedMats, tfOn } from './frames.js';
 import { fillLinkInfo, selectLink } from './link-info.js';
 import { hiddenLinks } from './link-look.js';
 import { syncSw2urdfButton } from './lists.js';
+import { syncRefusedControls } from './refused-edits.js';
 import { renderSwStatus } from './main.js';
 import { bulkSetType } from './mimic.js';
 import { doHistory, refreshHistory, rootDelta } from './root-frame.js';
@@ -143,6 +144,7 @@ window.onLangChange = () => {
   renderSwStatus();             // SolidWorks status line
   refreshCompMeta();            // 🗑 excluded chip text
   syncSw2urdfButton();          // its title is built in JS, not data-i18n-title
+  syncRefusedControls();        // so are the refused edits' reasons
   // #title shows the package name when one is open (language-neutral); only
   // the empty placeholder needs re-localizing.  #status is transient -- just
   // refresh the no-package case.

@@ -26,6 +26,7 @@ import {
   showSelectionVisuals, wireJointPanel,
 } from './selection.js';
 import { op } from './session-log.js';
+import { gateControl } from './refused-edits.js';
 import { packageState, selectionState, treeState } from './state.js';
 import { dockPanelBelowViews } from './subassembly-choices.js';
 import { THREE } from './three-setup.js';
@@ -304,10 +305,8 @@ export function fillLinkInfo(name) {
     }
     el.insertBefore(selbar, el.firstChild);
   }
-  for (const id of ['selexclude', 'selroot']) {
-    const b = document.getElementById(id);
-    if (b) { b.disabled = previewOnly; }
-  }
+  gateControl(document.getElementById('selexclude'), 'set_exclude', previewOnly);
+  gateControl(document.getElementById('selroot'), 'set_base', previewOnly);
   if (j) { wireJointPanel(el, j); }
   // source toggle: check -> pin an explicit target mass at the current mass;
   // uncheck -> clear it, back to material / density
@@ -410,6 +409,7 @@ export function fillLinkInfo(name) {
     setMass(e.target.checked ? (meta?.current_mass || 0.1) : null);
   });
   const sel = el.querySelector('.li_mat');    // matSelectHtml emits a class (density mode only)
+  gateControl(sel, 'set_material');
   sel?.addEventListener('change', async () => {
     const d = matPickDensity(sel.value);      // number, null (reset), or undefined
     if (d === undefined) { sel.selectedIndex = 0; return; }

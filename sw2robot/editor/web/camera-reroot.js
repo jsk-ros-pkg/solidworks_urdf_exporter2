@@ -5,6 +5,7 @@ import { rows } from './joint-rows.js';
 import { loadRobot } from './load.js';
 import { refreshHistory, seatRobot } from './root-frame.js';
 import { op } from './session-log.js';
+import { editRefusal } from './refused-edits.js';
 import { packageState } from './state.js';
 import { THREE } from './three-setup.js';
 // ---- camera: bbox helpers, SolidWorks-style view presets, auto-fit ------
@@ -97,6 +98,8 @@ export function setViewDir(dirThree, upThree) {
 }
 // ---- re-root: shared by the tree's ⌂ buttons and the 3D hover R key -----
 export function reRoot(link) {
+  const why = editRefusal('set_base');
+  if (why !== null) { log(t('refused.title', { e: why }), 'wrn'); return Promise.resolve(); }
   op('reRoot', { link });
   return queueEdit(async post => {
     if (!packageState.currentInfo) {

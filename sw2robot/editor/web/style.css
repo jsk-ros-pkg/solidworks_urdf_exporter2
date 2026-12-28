@@ -113,6 +113,8 @@
      this one is dead for every package that did NOT come from the add-in --
      so grey it out plainly instead of leaving it looking clickable */
   #sw2urdfbtn:disabled { opacity: .35; cursor: not-allowed; }
+  /* a control whose edit the open package refuses (refused-edits.js) */
+  [data-refused-title]:disabled { opacity: .35; cursor: not-allowed; }
   /* recording: red + slow pulse so it's obvious a capture is live */
   #record.active { background: #c0392b; border-color: #ff8a7a; color: #fff;
            animation: recpulse 1.2s ease-in-out infinite; }
