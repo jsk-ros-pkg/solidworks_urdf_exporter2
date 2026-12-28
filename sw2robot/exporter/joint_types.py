@@ -101,6 +101,75 @@ def has_range(jtype) -> bool:
     return _fact(jtype, "has_range")
 
 
+# The range a joint gets when nothing gives it one (no limit mate, no
+# declared range, no row value): URDF needs numbers on a revolute and a
+# prismatic joint, so the build writes these, but they say nothing about the
+# joint.  This is the one place that decides them; ask placeholder_range.
+PLACEHOLDER_RANGES = {"revolute": (-3.141592, 3.141592),
+                      "prismatic": (-0.05, 0.05)}
+
+# Where one end of a joint's range comes from (RangeEnd.source):
+RANGE_LIMIT_MATE = "limit_mate"   # a SolidWorks limit mate (``mate``: its name)
+RANGE_DECLARED = "declared"       # a joint the CAD graph declares
+RANGE_SW2URDF = "sw2urdf"         # an SW2URDF add-in configuration saved
+                                  # in the CAD (modelparts/sw2urdf.py)
+RANGE_CONFIG = "config"           # stated in the joint config (joints.yaml)
+RANGE_COMPUTED = "computed"       # worked out by the build (closed loops,
+                                  # a mimic follower's reach)
+RANGE_NONE = "none"               # nothing gives one: the value is the
+                                  # placeholder (placeholder_range)
+RANGE_SOURCES = (RANGE_LIMIT_MATE, RANGE_DECLARED, RANGE_SW2URDF,
+                 RANGE_CONFIG, RANGE_COMPUTED, RANGE_NONE)
+
+
+def placeholder_range(jtype) -> tuple[float, float]:
+    """``(lower, upper)`` a joint of ``jtype`` gets when nothing gives it a
+    range: +-0.05 m for a slide, +-3.141592 rad otherwise (a type without a
+    range never writes it)."""
+    return PLACEHOLDER_RANGES.get(jtype, PLACEHOLDER_RANGES["revolute"])
+
+
+def range_end(source, mate=None) -> dict:
+    """Where one end of a joint's range comes from, as the build carries it
+    and ``<urdf stem>.links.json`` records it: ``{"source": one of
+    RANGE_SOURCES}``, with ``"mate"`` for a limit mate's name."""
+    if source not in RANGE_SOURCES:
+        raise ValueError(f"unknown range source {source!r}")
+    out = {"source": source}
+    if source == RANGE_LIMIT_MATE and mate:
+        out["mate"] = str(mate)
+    return out
+
+
+def range_origin(lower, upper=None) -> dict:
+    """``{"lower": range_end, "upper": range_end}``; ``upper`` defaults to
+    ``lower``.  Each argument is a range_end dict or a source name."""
+    def end(x):
+        return dict(x) if isinstance(x, dict) else range_end(x)
+    return {"lower": end(lower), "upper": end(lower if upper is None
+                                              else upper)}
+
+
+def placeholder_origin() -> dict:
+    """The range origin of a joint that has only the placeholder range."""
+    return range_origin(RANGE_NONE)
+
+
+def turned_origin(origin):
+    """``origin`` for the range negated and swapped (the joint's sense
+    turned around): each end's origin goes with its value."""
+    if not origin:
+        return origin
+    return {"lower": origin["upper"], "upper": origin["lower"]}
+
+
+def is_placeholder_end(origin, end) -> bool:
+    """The ``end`` (``"lower"``/``"upper"``) of a joint with range ``origin``
+    is only the placeholder: nothing states it."""
+    return bool(origin) and (origin.get(end) or {}).get(
+        "source") == RANGE_NONE
+
+
 def takes_axis(jtype) -> bool:
     """A joint of ``jtype`` has an <axis> (a planar joint's plane normal)."""
     return _fact(jtype, "takes_axis")

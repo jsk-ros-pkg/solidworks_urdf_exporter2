@@ -360,6 +360,10 @@ class Joint:
     axis: list | None = None
     lower: float | None = None
     upper: float | None = None
+    # where each end of the range comes from (joint_types.range_origin):
+    # {"lower": range_end, "upper": range_end}; None for a joint without a
+    # range or one built without the tree (a variant's frozen joint)
+    range_origin: dict | None = None
     # actuator limits: None -> the URDF writer's defaults (effort 10, velocity 3.14)
     effort: float | None = None
     velocity: float | None = None

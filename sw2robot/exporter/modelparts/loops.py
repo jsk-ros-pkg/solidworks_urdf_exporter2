@@ -5,7 +5,13 @@ from __future__ import annotations
 import numpy as np
 
 from .. import report as _report
-from ..joint_types import can_mimic, is_rotary, is_single_dof
+from ..joint_types import (
+    RANGE_COMPUTED,
+    can_mimic,
+    is_rotary,
+    is_single_dof,
+    range_origin,
+)
 from ..jointref import JointIdentity, pair_key
 from ..mate_relation import _COUPLING_MATES, _perp_basis, canonical_sign, mate_relation
 from ..state import edge_ends
@@ -79,6 +85,7 @@ def _auto_mimic(comps, adjacency, parent_of, edge_info):
         mi = edge_info[master]
         fi["lower"], fi["upper"] = sorted((mult * mi["lower"],
                                            mult * mi["upper"]))
+        fi["range_origin"] = range_origin(RANGE_COMPUTED)
         note = fi.get("note") or "geo:"
         fi["note"] = note + (f"; mimic {mname} x{round(mult, 3)} "
                              f"(dual rack on {link_of.get(common, common)})")
@@ -473,7 +480,15 @@ def _auto_loop_mimic(comps, adjacency, parent_of, edge_info, base,
         d_hi = geo_hi if di.get("upper") is None else min(geo_hi, di["upper"])
         if d_hi - d_lo < np.radians(1):      # CAD limit disjoint -- keep linkage
             d_lo, d_hi = geo_lo, geo_hi
+        # an end the existing range decided keeps its origin; the
+        # linkage's own arc is computed
+        d_origin = range_origin(RANGE_COMPUTED)
+        for end, value in (("lower", d_lo), ("upper", d_hi)):
+            had = (di.get("range_origin") or {}).get(end)
+            if had and di.get(end) is not None and value == di[end]:
+                d_origin[end] = dict(had)
         di["lower"], di["upper"] = round(d_lo, 6), round(d_hi, 6)
+        di["range_origin"] = d_origin
 
         # sample the coupling over the REACHABLE range -> the poly fits the real
         # travel and each follower's limit is its actual swing (not mult*pi)
@@ -506,6 +521,7 @@ def _auto_loop_mimic(comps, adjacency, parent_of, edge_info, base,
             # driver's reachable arc
             fi["lower"], fi["upper"] = (round(float(qf.min()), 6),
                                         round(float(qf.max()), 6))
+            fi["range_origin"] = range_origin(RANGE_COMPUTED)
             note = fi.get("note") or "geo:"
             fi["note"] = note + (f"; mimic {mname} x{round(mult, 3)} "
                                  f"(four-bar loop closure)")

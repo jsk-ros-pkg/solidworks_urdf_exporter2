@@ -24,9 +24,11 @@ The table (a dict, stored as JSON)::
                                                     # add-in configuration
      "joints": {URDF joint name: {"child": child link key,
                                   "row": position in joints: or None,
-                                  "reversed": bool}},  # the row read the
-                                                       # other way round
-                                                       # (sense_reversed)
+                                  "reversed": bool,  # the row read the
+                                                     # other way round
+                                                     # (sense_reversed)
+                                  "range": {"lower": end, "upper": end}
+                                           or None}},  # see below
      "excluded": {graph instance path: link key},  # the components
                                           # ``exclude:`` took out
      "frames": {frame link name: [owner instance path, frame name]},
@@ -35,9 +37,39 @@ The table (a dict, stored as JSON)::
      "config": digest of the joint config text the build read,
      "urdf": digest of the URDF text it was written with}
 
+``"range"`` says, for a joint with a travel range (revolute, prismatic;
+None for the others), where each end of it comes from, so that "free, no
+range in the CAD" can be told from a real range.  Each end is
+``{"source": s}`` (:func:`~.joint_types.range_end`), ``s`` one of:
+
+* ``"limit_mate"`` -- a SolidWorks limit mate, named in ``"mate"``;
+* ``"declared"`` -- a joint the CAD graph declares with its range;
+* ``"sw2urdf"`` -- an SW2URDF add-in configuration saved in the CAD
+  (``modelparts/sw2urdf.py``);
+* ``"config"`` -- stated in the joint config (``joints.yaml``);
+* ``"computed"`` -- worked out by the build (the closed-loop analysis of
+  ``modelparts/loops.py``, a mimic follower's reach);
+* ``"none"`` -- nothing gives one: the number in the URDF is only the
+  placeholder URDF needs (:func:`~.joint_types.placeholder_range`), and the
+  build's ``joints.yaml`` leaves that end out.
+
+The two ends can differ (one stated in the config, the other from a limit
+mate).  The build writes a limit mate's, a declared joint's and an add-in's
+range into ``joints.yaml``; read back, an end whose row value is the value
+that source gives for it (compared as the build writes it, oriented and
+turned the same way) keeps that source, and only a value that differs is
+``"config"`` (:func:`~.jointcfg.row_range_origin`), so a build from the
+``joints.yaml`` the build wrote says the same origins as the first.  A
+computed range does not: the closed-loop analysis does not run on a build
+from a ``joints.yaml`` (its rows carry the mimic and the range it found), so
+nothing gives the values to compare with, and the row's range reads back as
+``"config"``.  A ``joints.yaml`` written by an older build holds its
+placeholders as plain numbers, which read back as ``"config"`` too.
+
 A table whose ``"urdf"`` is not the digest of the URDF beside it (the URDF
 was written again without it, or put back from elsewhere), that cannot be
-read, or that has no ``"frames"`` (an older build's), is not trusted: :func:`package_table` rebuilds it as for a package
+read, or that has no ``"frames"`` or no joint ``"range"`` (an older
+build's), is not trusted: :func:`package_table` rebuilds it as for a package
 without one.
 """
 import contextlib
@@ -103,7 +135,8 @@ def link_table(model, urdf_text):
         if entry is not None:
             entry["components"].append(str(c.name))
     joints = {j.name: {"child": j.child, "row": j.row,
-                       "reversed": bool(j.sense_reversed)}
+                       "reversed": bool(j.sense_reversed),
+                       "range": _range_of(j)}
               for j in model.joints}
     from .modelparts.records import safe_name
 
@@ -117,6 +150,22 @@ def link_table(model, urdf_text):
             "excluded": {str(n): str(k) for n, k in zip(
                 model.excluded, model.excluded_keys)},
             "frames": frames}
+
+
+def _range_of(joint):
+    """The ``"range"`` entry of ``joint``: where each end of its range comes
+    from, None for a joint without one."""
+    from .joint_types import has_range
+
+    origin = getattr(joint, "range_origin", None)
+    if not has_range(joint.jtype) or joint.lower is None \
+            or joint.upper is None:
+        return None
+    if not origin:
+        # every joint the tree builds carries its origin; one that does not
+        # was made elsewhere and its range is not known to be stated
+        raise ValueError(f"joint {joint.name!r} has a range but no origin")
+    return {end: dict(origin[end]) for end in ("lower", "upper")}
 
 
 def excluded_parts(table, name, full_names):
@@ -330,11 +379,19 @@ def _written_table(urdf_path):
     except (OSError, ValueError):
         return None
     if not isinstance(table, dict) or table.get("urdf") != urdf_digest(
-            urdf_text) or "frames" not in table:
+            urdf_text) or "frames" not in table or not _has_ranges(table):
         # not this URDF's, or written by a build that did not record its
-        # frame links yet
+        # frame links or its joints' range origins yet
         return None
     return table
+
+
+def _has_ranges(table):
+    """Every joint of ``table`` records its ``"range"`` (an older build's
+    table does not)."""
+    joints = table.get("joints")
+    return isinstance(joints, dict) and all(
+        isinstance(j, dict) and "range" in j for j in joints.values())
 
 
 def package_table(pkg_dir, urdf_path, yml_path=None):

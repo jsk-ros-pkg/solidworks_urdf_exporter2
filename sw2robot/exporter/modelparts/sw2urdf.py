@@ -5,7 +5,12 @@ from __future__ import annotations
 import numpy as np
 from skrobot.coordinates.math import rpy2homogeneous
 
-from ..joint_types import MOVABLE_JOINT_TYPES, MULTI_DOF_URDF_JOINT_TYPES
+from ..joint_types import (
+    MOVABLE_JOINT_TYPES,
+    MULTI_DOF_URDF_JOINT_TYPES,
+    RANGE_SW2URDF,
+    range_end,
+)
 from ..mate_relation import mate_relation
 from ..name_index import below, within
 from ..rigid_groups import SW2URDF as SW2URDF_GROUP
@@ -263,6 +268,11 @@ def _sw2urdf_directed_joints(swcfg):
             "type": j.get("type", "revolute"),
             "lower": j.get("lower"),
             "upper": j.get("upper"),
+            # the add-in's own range: a joints.yaml row restating it keeps
+            # this origin (jointcfg.row_range_origin)
+            "known_ranges": [{"lower": j.get("lower"),
+                              "upper": j.get("upper"),
+                              "origin": range_end(RANGE_SW2URDF)}],
             "axis_point": [float(x) for x in child_origin],
             "axis_dir": axis_dir,
             "mimic": j.get("mimic"),

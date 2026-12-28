@@ -9,7 +9,12 @@ import numpy as np
 from skrobot.coordinates.math import rotation_matrix
 
 from .. import report as _report
-from ..joint_types import is_rotary, is_single_dof
+from ..joint_types import (
+    is_rotary,
+    is_single_dof,
+    placeholder_origin,
+    placeholder_range,
+)
 from ..linalg import svd as _svd
 from ..mate_relation import (
     _COUPLING_MATES,
@@ -2333,8 +2338,9 @@ def _mirror_axis_fallback(comps, edge_info, inherit_type=False,
                 f"; its twins are {jt}, but" + _HELD_STILL_NOTE[1:])
             continue
         info["type"] = jt
-        info["lower"], info["upper"] = (
-            (-0.05, 0.05) if jt == "prismatic" else (-3.141592, 3.141592))
+        # the type changed: the range the old type had says nothing now
+        info["lower"], info["upper"] = placeholder_range(jt)
+        info["range_origin"] = placeholder_origin()
     return edge_info
 
 

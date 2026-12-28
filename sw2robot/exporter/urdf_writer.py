@@ -38,7 +38,7 @@ from . import names as _names
 from . import report
 from .collision import collision_xml_lines
 from .geometry import fmt_joint_num, fmt_urdf_vec, matrix_to_xyz_rpy
-from .joint_types import has_range
+from .joint_types import has_range, placeholder_range
 from .jointcfg import ConfigError
 from .mass_model import (
     INERTIA_FIELDS,
@@ -332,8 +332,9 @@ def _joint_xml(joint, rn=lambda n: n, jn=lambda n: n):
     eff = DEFAULT_EFFORT if eff is None else eff
     vel = DEFAULT_VELOCITY if vel is None else vel
     if has_range(joint.jtype):
-        lo = joint.lower if joint.lower is not None else -3.14159
-        up = joint.upper if joint.upper is not None else 3.14159
+        p_lo, p_up = placeholder_range(joint.jtype)
+        lo = joint.lower if joint.lower is not None else p_lo
+        up = joint.upper if joint.upper is not None else p_up
         lines.append(f'    <limit lower="{fmt_joint_num(lo)}" upper="{fmt_joint_num(up)}" '
                      f'effort="{fmt_joint_num(eff)}" velocity="{fmt_joint_num(vel)}"/>')
     elif joint.jtype == "continuous" and (

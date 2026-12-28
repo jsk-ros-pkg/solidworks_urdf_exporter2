@@ -34,6 +34,7 @@ from sw2robot.exporter.joint_types import (
     has_range,
     is_multi_dof,
     is_single_dof,
+    placeholder_range,
     retype_drops,
     takes_axis,
 )
@@ -689,6 +690,16 @@ def set_joint_type(state: RobotCompilerState, joint: str, jtype: str) -> None:
     state.edit_for(joint).jtype = jtype
 
 
+def _base_range(e, parsed):
+    """``(lower, upper)`` the served URDF gives the joint ``parsed`` before
+    the edit ``e``'s own limits: the base URDF's, or, for a joint the edit
+    gave another type, the placeholder of that type (as :func:`build_urdf`
+    writes it)."""
+    if e.jtype and e.jtype != parsed.get("type") and has_range(e.jtype):
+        return placeholder_range(e.jtype)
+    return parsed.get("lower_limit", 0.0), parsed.get("upper_limit", 0.0)
+
+
 def reverse_direction(state: RobotCompilerState, joint: str) -> None:
     """Reverse the joint's rotation sense: flip the axis AND remap the limits to
     ``[-upper, -lower]`` (negate+swap, so the range stays valid), and the
@@ -713,8 +724,9 @@ def reverse_direction(state: RobotCompilerState, joint: str) -> None:
     # only revolute/prismatic joints carry a travel range -- don't fabricate a
     # degenerate [0, 0] limit on a continuous/fixed joint that has none
     if has_range(state.effective_type(parsed)):
-        lo = e.lower if e.lower is not None else parsed.get("lower_limit", 0.0)
-        hi = e.upper if e.upper is not None else parsed.get("upper_limit", 0.0)
+        base_lo, base_hi = _base_range(e, parsed)
+        lo = e.lower if e.lower is not None else base_lo
+        hi = e.upper if e.upper is not None else base_hi
         e.lower, e.upper = -hi, -lo
     # the mimics that name this joint's value, its own and its followers',
     # turned for -q as the CAD side turns them (exporter _turned_mimic)
@@ -1049,6 +1061,15 @@ def build_urdf(state: RobotCompilerState, sanitize: bool = True,
                 el = je.find(tag)
                 if el is not None:
                     je.remove(el)
+            # the base's range was for another type (radians, metres or
+            # none): the joint gets the placeholder of its new type, as a
+            # CAD build gives a row without lower/upper; a range the edit
+            # states is applied over it below
+            lim = je.find("limit")
+            if has_range(e.jtype) and lim is not None:
+                lo, up = placeholder_range(e.jtype)
+                lim.set("lower", fmt_joint_num(lo))
+                lim.set("upper", fmt_joint_num(up))
         # backfill the <axis> BEFORE the flip, so flipping a joint that this same
         # edit just made movable (it had no axis) still takes effect
         if takes_axis(je.get("type")) and je.find("axis") is None:
@@ -1077,8 +1098,9 @@ def build_urdf(state: RobotCompilerState, sanitize: bool = True,
         ftype = je.get("type")
         if has_range(ftype) and je.find("limit") is None:
             lim = ET.SubElement(je, "limit")
-            lim.set("lower", "-3.14159" if ftype == "revolute" else "0")
-            lim.set("upper", "3.14159" if ftype == "revolute" else "0.1")
+            lo, up = placeholder_range(ftype)
+            lim.set("lower", fmt_joint_num(lo))
+            lim.set("upper", fmt_joint_num(up))
             lim.set("effort", fmt_joint_num(DEFAULT_EFFORT))
             lim.set("velocity", fmt_joint_num(DEFAULT_VELOCITY))
         # optional <dynamics>/<safety_controller>/<calibration> from the overlay

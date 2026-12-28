@@ -83,6 +83,7 @@ OTHER_KINDS = {
         "the sw2urdf payload's link record",
     ("exporter/sw2urdf_import/payload.py", "inertial"):
         "the sw2urdf configuration's link record",
+    ("exporter/link_table.py", "joints"): "a link table's joints",
     ("editor/server/joint_rows.py", "joints"):
         "the link table's joints / a parsed URDF's joints",
     ("editor/server/routes_collision.py", "joints"):
