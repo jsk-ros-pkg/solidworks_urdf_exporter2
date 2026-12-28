@@ -509,7 +509,10 @@ def check_joint_refs(config, model_index, cad_names, comps=()):
     whose root this build splits, names a joint of the normal build that
     this build does not make either (:func:`~.name_index.names_split_joint`,
     the one place that decides it), and is left alone as well: a variant
-    builds from this model and checks it there.
+    builds from this model and checks it there.  So is the copy of a joint
+    this build does not make for any other reason (a row it left out, as a
+    variant's expanded model leaves out a row it cannot place and reports
+    that problem instead): the copy is not made here under that name either.
 
     Parameters
     ----------
@@ -536,15 +539,32 @@ def check_joint_refs(config, model_index, cad_names, comps=()):
         One line per unknown reference.
     """
     from ..jointref import JointIndex
+    from ..limb_mirror import mirror_joint_source_names
 
     names = name_map(config, "joint_names")
     rows = joint_rows(config)
     row_index = JointIndex.from_rows(rows, names)
 
-    def names_joint(ref):
-        return (model_index.match(ref).how != "none"
-                or row_index.match(ref).how != "none"
+    def names_unmade(ref):
+        # a joint the config names that this build does not make: a row
+        # left out (its parts excluded or dropped, or a row this model
+        # could not place) or a pair of CAD parts
+        return (row_index.match(ref).how != "none"
                 or _names_part_pair(ref, cad_names))
+
+    mirror_specs = config.get("mirror_limbs")
+    specs = [s for s in mirror_specs or [] if isinstance(s, dict)]
+
+    def names_joint(ref):
+        return model_index.match(ref).how != "none" or names_unmade(ref)
+
+    def names_unmade_copy(ref):
+        # the `mirror_limbs:` copy of a joint this build does not make is
+        # not made here either (under that name), whatever made the source
+        # go missing; a misspelt copy names no source and stays refused
+        return any(model_index.match(src).how == "none" and names_unmade(src)
+                   for spec in specs
+                   for src in mirror_joint_source_names(spec, ref))
 
     keys = [c.link_name for c in comps]
 
@@ -556,9 +576,11 @@ def check_joint_refs(config, model_index, cad_names, comps=()):
             return m.note
         if names_joint(ref):
             return None
-        if names_split_joint(ref, names_joint, keys, comps,
-                             config.get("mirror_limbs"), cad_names):
+        if names_split_joint(ref, names_joint, keys, comps, mirror_specs,
+                             cad_names):
             split.append((where, str(ref)))
+            return None
+        if names_unmade_copy(ref):
             return None
         return f"'{ref}' names no joint and no joints: row"
 
