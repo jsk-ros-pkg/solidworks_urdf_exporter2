@@ -410,10 +410,12 @@ class MassModel:
         if self._mirror_plane(node) is not None:
             self._mirrored[id(node)] = True
             return own
-        gaps = [np.linalg.norm(np.subtract(share["com"], own["com"]))
-                for share in shares]
-        best = int(np.argmin(gaps))
-        if gaps[best] > AGREE_TOL:
+        # the arrangement the record was taken in: nearest by centre of
+        # mass, then by tensor (as for a mirror plane), so an arrangement
+        # that keeps the centre of mass is told apart by its tensor
+        misfits = [_misfit(share, own) for share in shares]
+        best = min(range(len(shares)), key=misfits.__getitem__)
+        if misfits[best][0] > AGREE_TOL:
             self._unmatched[id(node)] = True
             return own
         then = shares[best]
@@ -517,8 +519,12 @@ def _placed_through(placements, mirror):
 def _misfit(info, record):
     """How far an arrangement is from a record: the centre-of-mass gap
     (m), then the largest tensor difference relative to the record's
-    largest component."""
+    largest component.  The gap is rounded to :data:`POSE_TOL`, so gaps
+    equal up to the rounding of composed poses tie and the tensor decides;
+    compared as a tuple, it ranks the arrangements a record may have been
+    taken in."""
     gap = float(np.linalg.norm(np.subtract(info["com"], record["com"])))
+    gap = round(gap / POSE_TOL) * POSE_TOL
     tensor = _tensor(record["inertia"])
     scale = float(np.abs(tensor).max()) or 1.0
     return gap, float(np.abs(_tensor(info["inertia"]) - tensor).max()) / scale
