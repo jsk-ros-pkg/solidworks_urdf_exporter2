@@ -822,15 +822,25 @@ def _may_name_a_link(ctx, ref):
     """Whether joints.yaml reference ``ref`` may reach a link or a part of
     the CAD package before a build: a served link, one the build's index
     resolves, or a part of the graph (as the build's own check of a
-    per-link entry takes it)."""
-    from sw2robot.exporter.name_index import cad_part_names, names_cad_part
+    per-link entry takes it: :meth:`~sw2robot.exporter.linkref.LinkIndex.
+    presence` is not ``"unknown"``)."""
+    import dataclasses
+
+    from sw2robot.exporter.linkref import LinkIndex
+    from sw2robot.exporter.name_index import cad_part_names
     if not isinstance(ref, str) or not ref:
         return False
     robot = Robot.served(ctx.pkg_dir, ctx.urdf_rel)
     if ref in robot.links or robot.link_of(ref) is not None:
         return True
     graph = _load_graph(ctx.pkg_dir)
-    return graph is not None and names_cad_part(ref, cad_part_names(graph))
+    if graph is None:
+        return False
+    # the served index holds the graph's records, not built components:
+    # no link this build splits can be told from them, so none is asked
+    index = dataclasses.replace(robot.index or LinkIndex(), components=[],
+                                cad_names=cad_part_names(graph))
+    return index.presence(ref).state != "unknown"
 
 
 def _color_check(ctx, body):

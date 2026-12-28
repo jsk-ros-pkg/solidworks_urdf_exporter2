@@ -469,6 +469,10 @@ class RobotModel:
     # the link keys of those components: a config entry keyed by one goes
     # with the part, not to a copy sharing its mesh (linkref.LinkIndex)
     excluded_keys: list = field(default_factory=list)
+    # every name a joint config may use for a part of the CAD
+    # (``config_part_names``), built or not: an index of this model tells a
+    # part the build leaves out from a misspelt name (linkref.model_index)
+    cad_names: frozenset | None = None
     # the instances an embedded SW2URDF configuration holds as links of
     # their own (RepresentationPolicy's ``hold``): a build variant keeps
     # them whole as the normal build does

@@ -5,6 +5,7 @@ base, and the parent map chosen from the mates.
 from __future__ import annotations
 
 import copy
+import dataclasses
 import hashlib
 import pickle
 import sys
@@ -26,6 +27,13 @@ from ..joint_types import (
 )
 from ..jointcfg import ConfigError
 from ..jointref import JointIdentity
+from ..linkref import (
+    LEFT_OUT_WHY,
+    left_out_stops,
+    report_left_out,
+    unknown_line,
+    unknown_stops,
+)
 from ..mate_relation import (
     _COUPLING_MATES,
     MERGED_INTO,
@@ -40,7 +48,6 @@ from ..name_index import (
     NameIndex,
     instance_link,
     names_cad_part,
-    names_unbuilt_link,
     shared_instance_depth,
 )
 from ..state import edge_ends
@@ -403,14 +410,18 @@ def _resolve_row(j, comps, index, by_name, adjacency, row_index, cad_names):
         unknown = [r for r, n in ((pa, np_), (ca, nc))
                    if not n and cad_names is not None
                    and not names_cad_part(r, cad_names)]
+        subject = f"row '{pa}->{ca}'"
         if unknown:
-            raise _config_error(
-                f"joint config row '{pa}->{ca}' names "
-                + " and ".join(repr(r) for r in unknown)
-                + ", which is no part of the assembly -- fix or remove "
-                "the row")
-        print(f"      joint config row '{pa}->{ca}': a part it names is "
-              "not in this model; skipped")
+            message = unknown_line(
+                "joints", subject,
+                " and ".join(repr(r) for r in unknown)
+                + ", which is no part of the assembly")
+            if unknown_stops("joints"):
+                raise _config_error(message)
+            print("      WARN: " + message)
+            return None
+        report_left_out("joints", subject + ": a part it names", "",
+                        LEFT_OUT_WHY)
         return None
     return {"name": j.get("name"),
             "id": JointIdentity(p_link or by_name[np_].link_name,
@@ -510,13 +521,18 @@ def resolve_ports(comps, ports_cfg, index=None, deferred=None,
             deferred.append((i, {**p, "name": name}))
             continue
         if parent_link is None:
-            if (ref and why == "names no link of the model"
-                    and cad_names is not None
-                    and names_unbuilt_link(ref, keys, comps,
-                                           mirror_specs, cad_names)):
-                print(f"      ports: parent '{ref}' is not in this model; "
-                      "port skipped")
-                continue
+            if ref and why == "names no link of the model":
+                found = dataclasses.replace(
+                    index, cad_names=cad_names).presence(
+                        ref, keys, mirror_specs)
+                if found.state == "left_out":
+                    report_left_out("ports", f"parent '{ref}'", "port",
+                                    found.why)
+                    continue
+                if not unknown_stops("ports"):
+                    print("      WARN: " + unknown_line(
+                        "ports", f"parent '{ref}'"))
+                    continue
             raise _config_error(
                 f"ports: parent '{ref}': {why} -- fix the port's parent in "
                 "the joint config")
@@ -556,13 +572,19 @@ def choose_base(comps, ground, base_hint=None, adjacency=None,
         if found is not None:
             return found
         if cad_names and names_cad_part(base_hint, cad_names):
-            raise _config_error(
-                f"base '{base_hint}' names a part this build excludes -- "
-                "the robot cannot be rooted at it; choose another base in "
-                "the joint config (or --base), or keep the part")
-        raise _config_error(
-            f"base '{base_hint}' names no part of the model -- fix the "
-            "base in the joint config (or --base)")
+            if left_out_stops("base"):
+                raise _config_error(
+                    f"base '{base_hint}' names a part this build excludes "
+                    "-- the robot cannot be rooted at it; choose another "
+                    "base in the joint config (or --base), or keep the "
+                    "part")
+            report_left_out("base", f"'{base_hint}'", "", LEFT_OUT_WHY)
+        else:
+            message = unknown_line("base", f"'{base_hint}'",
+                                   "the base in the joint config or --base")
+            if unknown_stops("base"):
+                raise _config_error(message)
+            print("      WARN: " + message)
 
     deg = {c.name: 0 for c in comps}
     for key in (adjacency or ()):

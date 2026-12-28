@@ -4,6 +4,8 @@ config tree, finalizing it and build_tree.
 
 from __future__ import annotations
 
+import dataclasses
+
 import numpy as np
 from skrobot.coordinates.math import (
     matrix_relative,
@@ -32,6 +34,7 @@ from ..jointcfg import (
     turned_range,
 )
 from ..jointref import JointIdentity
+from ..linkref import keyed_link_sections, unknown_line, unknown_stops
 from ..mass_model import in_frame
 from ..mate_relation import (
     _BEARING_RADIAL_TOL,
@@ -44,7 +47,6 @@ from ..name_index import (
     NameIndex,
     names_cad_part,
     names_split_joint,
-    names_unbuilt_link,
 )
 from ..namecfg import name_map
 from ..sectioncfg import joint_rows
@@ -340,9 +342,9 @@ def _config_parent_map(comps, adjacency, base, directed):
     return _config_tree(comps, adjacency, base, directed, chain or ())
 
 
-# the per-link sections of the joint config that change the built links
-LINK_SECTIONS = ("densities", "masses", "inertial", "mass_only",
-                 "frame_only", "colors", "materials", "collision")
+# the sections of the joint config keyed by link references, as the one
+# table of what a section does with an absent part says
+LINK_SECTIONS = keyed_link_sections()
 
 
 def check_link_refs(config, index, cad_names, not_generated=(), comps=()):
@@ -391,15 +393,69 @@ def check_link_refs(config, index, cad_names, not_generated=(), comps=()):
         else:
             continue
         for ref in refs:
-            if (index.match(ref).how == "none"
-                    and not names_unbuilt_link(ref, index.entries, comps,
-                                               config.get("mirror_limbs"),
-                                               cad_names)):
-                bad.append(f"{section}: '{ref}' names no link and no part of "
-                           "the assembly -- fix or remove the entry")
+            if index.match(ref).how != "none":
+                continue
+            found = dataclasses.replace(
+                index, cad_names=cad_names, components=list(comps),
+                mirror_specs=config.get("mirror_limbs")).report_absent(
+                    ref, section, stops=unknown_stops(section))
+            if found.state == "unknown" and unknown_stops(section):
+                bad.append(unknown_line(section, f"'{ref}'"))
     if bad:
         bad += [f"mirror_limbs '{r.get('root')}' was not generated -- "
                 f"{r['skip']}" for r in not_generated]
+        raise _config_error("; ".join(bad))
+
+
+def check_pattern_refs(config, comps, excluded, cad_names, expand=True):
+    """Say each entry of a name-pattern section that names nothing this
+    build holds (:meth:`~.linkref.LinkIndex.report_patterns`): left out
+    here, or named nowhere in the CAD.
+
+    ``fastener:`` / ``not_fastener:`` are matched as
+    :func:`~.hardware.is_fastener_part` matches them, ``expand:`` /
+    ``no_expand:`` against the instance paths (:data:`RULES`) of the
+    components and of the sub-assemblies they were expanded from.
+
+    Parameters
+    ----------
+    config : dict
+        The joint config.
+    comps : sequence of Component
+        The components the build made from the graph.
+    excluded : iterable of str
+        The instance paths and link keys ``exclude:`` removed.
+    cad_names : set of str
+        :func:`cad_part_names` of the graph.
+    expand : bool, optional
+        The build follows ``expand:`` / ``no_expand:`` (not a variant's
+        modes).
+
+    Raises
+    ------
+    ConfigError
+        For an entry naming nothing in the CAD, in a section that stops the
+        build on one (:func:`~.linkref.unknown_stops`).
+    """
+    from ..linkref import LinkIndex
+    from ..name_index import rule_matches
+    from .hardware import fastener_entry_matches, fastener_hay
+
+    index = LinkIndex(excluded=set(excluded), cad_names=cad_names)
+    hays = [fastener_hay(c.name, c.part_path) for c in comps]
+    bad = []
+    for section in ("fastener", "not_fastener"):
+        bad += index.report_patterns(section, config.get(section), hays,
+                                     fastener_entry_matches)
+    if expand:
+        paths = {str(c.name) for c in comps}
+        for c in comps:
+            paths.update(c.instance_links)
+        for section in ("expand", "no_expand"):
+            bad += index.report_patterns(
+                section, config.get(section), paths,
+                lambda p, n, s=section: rule_matches(s, [p], n))
+    if bad:
         raise _config_error("; ".join(bad))
 
 

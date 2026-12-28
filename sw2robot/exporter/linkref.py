@@ -43,6 +43,257 @@ from .posed_mesh import file_mesh_stem
 MATCH_KINDS = ("key", "sw_name", "alias", "output", "mesh", "ambiguous",
                "none")
 
+#: What :meth:`LinkIndex.presence` answers for a reference.
+PRESENCE_STATES = ("present", "left_out", "ambiguous", "unknown")
+
+
+@dataclass(frozen=True)
+class AbsentPolicy:
+    """What a joints.yaml section does with a reference to a part.
+
+    Attributes
+    ----------
+    names : str
+        What its references name (``"link"``, ``"part"``, ``"joint"``,
+        ``"sub-assembly"``), ``""`` for a section that names none.
+    unknown_stops : bool
+        Whether a reference naming nothing in the CAD at all (a misspelt
+        name) stops the build.
+    left_out_stops : bool
+        Whether a reference to a part the CAD has but this build left out
+        stops the build; otherwise (every section but ``base:``, whose part
+        the robot cannot be rooted at when it is gone) it is skipped
+        (:func:`report_left_out`).
+    keyed : bool
+        Whether the section is a mapping keyed by, or a list of, link
+        references (``colors:``, ``mass_only:``), which the build checks
+        all at once (:func:`keyed_link_sections`).
+    """
+
+    names: str
+    unknown_stops: bool = False
+    keyed: bool = False
+    left_out_stops: bool = False
+
+
+_NONE = AbsentPolicy("")
+_LINK = AbsentPolicy("link", unknown_stops=True)
+_KEYED = AbsentPolicy("link", unknown_stops=True, keyed=True)
+
+#: Every top-level key of joints.yaml (``jointcfg.TOP_LEVEL_KEYS``) and what
+#: it does with a reference to a part that is absent.  The one table: a
+#: reader asks it instead of deciding at its own place
+#: (tests/test_absent_refs.py checks every key has an entry).
+ABSENT_POLICY = {
+    "base": AbsentPolicy("part", unknown_stops=True, left_out_stops=True),
+    "joints": AbsentPolicy("part", unknown_stops=True),
+    "link_names": AbsentPolicy("link", keyed=True),
+    "joint_names": AbsentPolicy("joint", unknown_stops=True),
+    "joint_reviewed": AbsentPolicy("joint"),
+    "mirror_limbs": AbsentPolicy("link"),
+    "variants": AbsentPolicy("part"),
+    **dict.fromkeys((
+        "subassembly_modes", "subassembly_parent_overrides",
+        "subassembly_origin_links", "subassembly_frame_sources",
+        "subassembly_frame_names", "subassembly_driver_joints",
+        "collapsed_driver_joints", "collapsed_joint_axis_sources",
+        "collapsed_joint_axis_names", "subassembly_cycle_break_joints"),
+        AbsentPolicy("sub-assembly")),
+    "world_link": _NONE,
+    "root_link_name": _NONE,
+    "root_rpy": _NONE,
+    "root_xyz": _NONE,
+    "root_z_offset": _NONE,
+    "up_axis": _NONE,
+    "ports": _LINK,
+    "coordinate_system_links": _NONE,
+    "colors": _KEYED,
+    "materials": _KEYED,
+    "densities": _KEYED,
+    "masses": _KEYED,
+    "inertial": _KEYED,
+    "mass_only": _KEYED,
+    "frame_only": _KEYED,
+    "mass_reviewed": AbsentPolicy("link", keyed=True),
+    "collision": _KEYED,
+    "density": _NONE,
+    "gazebo_sensors": _LINK,
+    "expand": AbsentPolicy("sub-assembly"),
+    "no_expand": AbsentPolicy("sub-assembly"),
+    "strict_min_radius": _NONE,
+    "use_limit_joints": _NONE,
+    "weld_fasteners": _NONE,
+    "hidden_mass": _NONE,
+    "honor_solve_as_rigid": _NONE,
+    "honor_lock_rotation": _NONE,
+    "fastener": AbsentPolicy("part"),
+    "not_fastener": AbsentPolicy("part"),
+    "use_declared_joints": _NONE,
+    "force_fixed": AbsentPolicy("part", unknown_stops=True),
+    "exclude": AbsentPolicy("part"),
+    "reference_axes": _NONE,
+    "axis_joints": AbsentPolicy("part"),
+    "actuators": AbsentPolicy("joint"),
+    "not_actuator": AbsentPolicy("joint"),
+    "actuated_joints_only": _NONE,
+    "sw2urdf_config": _NONE,
+}
+
+
+def unknown_stops(section):
+    """Whether a reference of ``section`` naming nothing in the CAD stops
+    the build (:data:`ABSENT_POLICY`).
+
+    Parameters
+    ----------
+    section : str
+
+    Returns
+    -------
+    bool
+    """
+    return ABSENT_POLICY[section].unknown_stops
+
+
+def left_out_stops(section):
+    """Whether a reference of ``section`` to a part this build left out
+    stops the build (:data:`ABSENT_POLICY`).
+
+    Parameters
+    ----------
+    section : str
+
+    Returns
+    -------
+    bool
+    """
+    return ABSENT_POLICY[section].left_out_stops
+
+
+def keyed_link_sections():
+    """The sections keyed by link references (:attr:`AbsentPolicy.keyed`),
+    in :data:`ABSENT_POLICY`'s order.
+
+    Returns
+    -------
+    tuple of str
+    """
+    return tuple(section for section, policy in ABSENT_POLICY.items()
+                 if policy.names == "link" and policy.keyed)
+
+
+@dataclass(frozen=True)
+class Presence:
+    """What :meth:`LinkIndex.presence` found for a reference.
+
+    Attributes
+    ----------
+    state : str
+        One of :data:`PRESENCE_STATES`.
+    key : str or None
+        The link's key when ``state`` is ``"present"``.
+    why : str or None
+        The note of a link found by another name; why it is left out; why
+        it names no single link.
+    """
+
+    state: str
+    key: str | None
+    why: str | None
+
+
+#: Why :meth:`LinkIndex.presence` says a reference to a part of the CAD,
+#: not ``exclude:``d by name, is left out of this build.
+LEFT_OUT_WHY = ("the configuration, variant or exclude: being built leaves "
+                "it out")
+
+
+#: (section, subject) already reported as absent (left out or unknown) in
+#: this build: one row, one line.
+_SAID = set()
+
+
+def reset_absence_log():
+    """Forget what :func:`report_left_out` and :func:`report_unknown` said:
+    a new build starts."""
+    _SAID.clear()
+
+
+def left_out_line(section, subject, what="", why=""):
+    """The one form of the line for a reference this build leaves out.
+
+    Parameters
+    ----------
+    section : str
+        The joints.yaml section (``ports``).
+    subject : str
+        What names the part (``parent 'arm'``).
+    what : str, optional
+        What is skipped (``port``); empty for the whole row.
+    why : str, optional
+        Why it is absent (:attr:`Presence.why`).
+
+    Returns
+    -------
+    str
+    """
+    tail = f" ({why})" if why else ""
+    skipped = f"{what} skipped" if what else "skipped"
+    return f"      {section}: {subject} is not in this model; {skipped}{tail}"
+
+
+def report_left_out(section, subject, what="", why="", report=print):
+    """Say once per build that a reference is skipped as left out here.
+
+    The row stays in joints.yaml; it only does not apply to this build.
+
+    Parameters
+    ----------
+    section, subject, what, why
+        As :func:`left_out_line`.
+    report : callable
+    """
+    if (section, subject) in _SAID:
+        return
+    _SAID.add((section, subject))
+    report(left_out_line(section, subject, what, why))
+
+
+def report_unknown(section, subject, detail="", report=print):
+    """Warn once per build of a reference naming nothing in the CAD, for a
+    section where that does not stop the build (:func:`unknown_line`).
+
+    Parameters
+    ----------
+    section, subject, detail
+        As :func:`unknown_line`.
+    report : callable
+    """
+    if (section, subject) in _SAID:
+        return
+    _SAID.add((section, subject))
+    report("      WARN: " + unknown_line(section, subject, detail))
+
+
+def unknown_line(section, subject, detail=""):
+    """The one form of the message for a reference naming nothing in the
+    CAD (a mistake of the author).  Whether it stops the build is
+    :data:`ABSENT_POLICY`'s ``unknown_stops``.
+
+    Parameters
+    ----------
+    section, subject : str
+        As :func:`left_out_line`.
+    detail : str, optional
+
+    Returns
+    -------
+    str
+    """
+    tail = f" ({detail})" if detail else ""
+    return (f"{section}: {subject} names no link and no part of the "
+            f"assembly{tail} -- fix or remove the entry")
+
 
 @dataclass(frozen=True)
 class LinkMatch:
@@ -139,6 +390,12 @@ class LinkIndex:
     excluded : set
         Names and keys of parts of the assembly this index does not hold
         (excluded); they name no link, not even by mesh.
+    cad_names : set or None
+        :func:`~.name_index.cad_part_names` of the graph: every part the
+        CAD has, built or not.  None knows no part beyond the links.
+    mirror_specs : list or None
+        The config's ``mirror_limbs:``, for a link this build splits
+        (:meth:`presence`).
     """
 
     entries: dict = field(default_factory=dict)
@@ -146,6 +403,8 @@ class LinkIndex:
     aliases: dict = field(default_factory=dict)
     components: list = field(default_factory=list)
     excluded: set = field(default_factory=set)
+    cad_names: set | None = None
+    mirror_specs: list | None = None
 
     @classmethod
     def from_urdf(cls, root, components=None):
@@ -271,9 +530,12 @@ class LinkIndex:
             key = outputs[ref]
             return LinkMatch(key, f"'{ref}' is the URDF name of link "
                                   f"'{key}'; use '{key}'", "output")
-        if ref in self.excluded:
-            return LinkMatch(None, f"'{ref}' names a part this build "
-                                   "excludes", "none")
+        if self._names_unheld_part(ref):
+            # a part this build leaves out (excluded, hidden, not in the
+            # configuration or variant being built) names no link, not even
+            # through the mesh a copy of it shares; why it is absent is
+            # :meth:`presence`'s to say
+            return LinkMatch(None, f"'{ref}' matched no link", "none")
         users = sorted(e.key for e in self.entries.values()
                        if ref in e.meshes)
         if len(users) == 1:
@@ -293,6 +555,184 @@ class LinkIndex:
                                    "entry by the link -- applied to none",
                              "ambiguous")
         return LinkMatch(None, f"'{ref}' matched no link", "none")
+
+    def presence(self, ref, keys=None, mirror_specs=None):
+        """Whether ``ref`` is in this build, left out of it, or unknown.
+
+        The one answer for every section of joints.yaml
+        (:data:`ABSENT_POLICY`): a reference to something the CAD has but
+        this build leaves out (``exclude:``, the saved configuration being
+        built, a variant, a link it splits) is ``"left_out"`` and skipped;
+        one naming nothing in the CAD is ``"unknown"``; one naming several
+        links is ``"ambiguous"`` (:meth:`match`).
+
+        Parameters
+        ----------
+        ref : str
+        keys : iterable of str, optional
+            The built links' keys; default the index's own.
+        mirror_specs : list of dict, optional
+            ``mirror_limbs:``, for a link this build splits; default the
+            index's own.
+
+        Returns
+        -------
+        Presence
+        """
+        from .name_index import names_split_link, names_unbuilt_link
+
+        found = self.match(ref)
+        if found.key is not None:
+            return Presence("present", found.key, found.note)
+        if found.how == "ambiguous":
+            return Presence("ambiguous", None, found.note)
+        keys = list(self.entries if keys is None else keys)
+        if mirror_specs is None:
+            mirror_specs = self.mirror_specs
+        if str(ref) in self.excluded:
+            return Presence("left_out", None, "exclude:")
+        if names_unbuilt_link(ref, keys, self.components, mirror_specs,
+                              self.cad_names):
+            why = ("this build splits that link"
+                   if names_split_link(ref, keys, self.components,
+                                       mirror_specs, self.cad_names)
+                   else LEFT_OUT_WHY)
+            return Presence("left_out", None, why)
+        return Presence("unknown", None, found.note)
+
+    def pattern_presence(self, pattern, held, rule):
+        """:meth:`presence` of an entry of a name-pattern section
+        (``expand:``, ``fastener:``), which names parts by its own rule
+        rather than one link.
+
+        Parameters
+        ----------
+        pattern : str
+        held : iterable of str
+            The names the build holds, as the section's rule reads them.
+        rule : callable
+            ``rule(pattern, name)``: whether the entry names ``name``.
+
+        Returns
+        -------
+        Presence
+            ``"present"`` when it names something the build holds;
+            ``"left_out"`` when it names a part ``exclude:`` removed, or
+            another part of the CAD (:attr:`cad_names`); ``"unknown"``
+            otherwise.
+        """
+        from .name_index import names_cad_part
+
+        if any(rule(pattern, name) for name in held):
+            return Presence("present", None, None)
+        if str(pattern) in self.excluded or any(
+                rule(pattern, name) for name in self.excluded):
+            return Presence("left_out", None, "exclude:")
+        if self.cad_names is not None and names_cad_part(pattern,
+                                                         self.cad_names):
+            return Presence("left_out", None, LEFT_OUT_WHY)
+        return Presence("unknown", None, None)
+
+    def report_patterns(self, section, patterns, held, rule, report=print):
+        """:meth:`pattern_presence` of every entry of a name-pattern
+        section, each absent one said once per build in the one form.
+
+        Parameters
+        ----------
+        section : str
+        patterns : iterable of str
+        held, rule
+            As :meth:`pattern_presence`.
+        report : callable
+
+        Returns
+        -------
+        list of str
+            :func:`unknown_line` of each entry naming nothing in the CAD,
+            when the section stops the build on one (:func:`unknown_stops`);
+            the caller raises them.
+        """
+        held = list(held)
+        stops = unknown_stops(section)
+        bad = []
+        for pattern in patterns or ():
+            if not isinstance(pattern, str):
+                continue
+            found = self.pattern_presence(pattern, held, rule)
+            if found.state == "left_out":
+                report_left_out(section, f"'{pattern}'", "", found.why,
+                                report)
+            elif found.state == "unknown" and stops:
+                bad.append(unknown_line(section, f"'{pattern}'"))
+            elif found.state == "unknown":
+                report_unknown(section, f"'{pattern}'", report=report)
+        return bad
+
+    def _names_unheld_part(self, ref):
+        """Whether ``ref`` is the name of a part of the assembly this index
+        holds no link of: one the build excluded, or (with
+        :attr:`cad_names`) a part of the CAD named exactly, which is neither
+        a held component nor a part inside a sub-assembly kept whole as one
+        (:meth:`_collapsed_holders`).
+
+        Parameters
+        ----------
+        ref : str
+
+        Returns
+        -------
+        bool
+        """
+        from .name_index import _safe_name
+
+        if ref in self.excluded:
+            return True
+        if self.cad_names is None:
+            return False
+        names = {ref.lower(), _safe_name(ref).lower()}
+        if not any(name in self.cad_names for name in names):
+            return False
+        held = {key.lower() for key in self.entries}
+        for comp in self.components:
+            held.update((str(comp.name).lower(),
+                         _safe_name(comp.name).lower(),
+                         str(comp.link_name).lower()))
+        return not names & held and not self._collapsed_holders(ref)
+
+    def report_absent(self, ref, section, subject=None, what="setting",
+                      stops=False, report=print):
+        """:meth:`presence` of a reference that names no link, said once
+        per build in the one form of every section.
+
+        A reference left out here is skipped (:func:`report_left_out`); one
+        naming nothing in the CAD is warned of (:func:`report_unknown`)
+        unless ``stops``, when the caller stops the build on it.
+
+        Parameters
+        ----------
+        ref : str
+        section : str
+            The joints.yaml section (``colors``).
+        subject : str, optional
+            What names the part; default ``'<ref>'``.
+        what : str, optional
+            What is skipped (``setting``, ``port``).
+        stops : bool, optional
+            The caller stops the build on an unknown reference
+            (:func:`unknown_stops`), so it is not warned of here.
+        report : callable
+
+        Returns
+        -------
+        Presence
+        """
+        subject = f"'{ref}'" if subject is None else subject
+        found = self.presence(ref)
+        if found.state == "left_out":
+            report_left_out(section, subject, what, found.why, report)
+        elif found.state == "unknown" and not stops:
+            report_unknown(section, subject, report=report)
+        return found
 
     def _collapsed_holders(self, ref):
         """Keys of the collapsed sub-assembly links ``ref`` is a member of.
@@ -362,10 +802,17 @@ class LinkIndex:
         """
         out, exact = {}, set()
         for ref, value in (mapping or {}).items():
-            key, note = self.resolve(ref)
+            found = self.match(ref)
+            key, note = found.key, found.note
             if key is None:
-                if report is not None:
+                if report is None:
+                    continue
+                if found.how == "ambiguous":
                     report(f"      WARN: {section}: {note}")
+                else:
+                    # left out here, or a name the CAD has nowhere: one
+                    # line per build (the build's check says it too)
+                    self.report_absent(ref, section, report=report)
                 continue
             if note and report is not None:
                 report(f"note: {section}: {note}")
@@ -377,7 +824,8 @@ class LinkIndex:
         return out
 
 
-def component_index(comps, outputs=None, excluded=()):
+def component_index(comps, outputs=None, excluded=(), cad_names=None,
+                    mirror_specs=None):
     """The index of a model's components, before or without a URDF.
 
     Parameters
@@ -389,6 +837,10 @@ def component_index(comps, outputs=None, excluded=()):
         component_output_names`); without it no output name resolves.
     excluded : iterable of str, optional
         The names and keys of the parts the build excluded.
+    cad_names : set of str, optional
+        :func:`~.name_index.cad_part_names` of the graph.
+    mirror_specs : list of dict, optional
+        The config's ``mirror_limbs:``.
 
     Returns
     -------
@@ -397,7 +849,8 @@ def component_index(comps, outputs=None, excluded=()):
     from .model import legacy_link_aliases
 
     outputs = outputs or {}
-    index = LinkIndex(components=list(comps), excluded=set(excluded))
+    index = LinkIndex(components=list(comps), excluded=set(excluded),
+                      cad_names=cad_names, mirror_specs=mirror_specs)
     for comp in comps:
         key = comp.link_name
         entry = index.entries.setdefault(key, LinkEntry(key))
@@ -410,7 +863,8 @@ def component_index(comps, outputs=None, excluded=()):
     return index
 
 
-def model_index(model, link_overrides=None):
+def model_index(model, link_overrides=None, cad_names=None,
+                mirror_specs=None):
     """The index of a built model's links, named as its URDF names them.
 
     Parameters
@@ -418,6 +872,9 @@ def model_index(model, link_overrides=None):
     model : RobotModel
     link_overrides : dict, optional
         The joint config's ``link_names:``.
+    cad_names, mirror_specs : optional
+        As :func:`component_index`; ``cad_names`` defaults to the model's
+        own (``RobotModel.cad_names``).
 
     Returns
     -------
@@ -425,6 +882,8 @@ def model_index(model, link_overrides=None):
     """
     from .names import component_output_names
 
+    if cad_names is None:
+        cad_names = getattr(model, "cad_names", None)
     outputs = component_output_names(
         model.components, model.base_link,
         getattr(model, "root_link_name", "") or model.base_link,
@@ -432,7 +891,8 @@ def model_index(model, link_overrides=None):
     return component_index(
         model.components, outputs,
         excluded=list(getattr(model, "excluded", ()))
-        + list(getattr(model, "excluded_keys", ())))
+        + list(getattr(model, "excluded_keys", ())),
+        cad_names=cad_names, mirror_specs=mirror_specs)
 
 
 def graph_components(graph_path):
