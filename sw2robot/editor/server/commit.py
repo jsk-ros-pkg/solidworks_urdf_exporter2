@@ -874,9 +874,10 @@ def want_links(item, refs, check, owns_below=True, reason=None):
 
 def want_ports(item, check, reason=None):
     """A ``ports:`` edit: it owns every port link and its joint, before and
-    after -- ports without a ``name:`` are named by their place in the list
-    (dummy_link, dummy_link2 ...), so removing one renames those after
-    it."""
+    after.  Ports without a ``name:`` are named by their place in the list
+    (:func:`~sw2robot.exporter.sectioncfg.port_name`); an edit that moves
+    them writes their names in first, and its ``check`` says that the other
+    ports kept their names."""
     def owns(before, after):
         out = set()
         for r in (before, after):

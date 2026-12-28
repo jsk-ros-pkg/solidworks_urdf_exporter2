@@ -2671,6 +2671,7 @@ def _refolded_ports(expanded, plan, config, normal_model):
     (see :func:`variant_ports`)."""
     from .linkref import model_index
     from .model import Port
+    from .sectioncfg import port_name
 
     cfg = config if isinstance(config, dict) else {}
     entries = cfg.get("ports")
@@ -2685,8 +2686,7 @@ def _refolded_ports(expanded, plan, config, normal_model):
         ref = p.get("parent") or p.get("link")
         if ref and index.match(ref).key is None:
             # the port's name as resolve_ports gives it
-            folded.append(p.get("name") or ("dummy_link" if i == 0
-                                            else f"dummy_link{i + 1}"))
+            folded.append(port_name(p, i))
     if not folded:
         return list(expanded.ports)
     normal = normal_model()

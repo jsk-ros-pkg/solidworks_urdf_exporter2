@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 import os
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 from skrobot.coordinates.math import matrix_relative
@@ -1479,7 +1479,7 @@ def place_deferred_ports(model, config, deferred_ports, port_positions,
                              cad_names=cad_names,
                              mirror_specs=(config or {}).get(
                                  "mirror_limbs"))
-        placed += [(i, p) for p in late]
+        placed += [(i, replace(p, entry=i)) for p in late]
     placed.sort(key=lambda ip: ip[0])
     model.ports = ([p for _i, p in placed]
                    + model.ports[len(port_positions):])

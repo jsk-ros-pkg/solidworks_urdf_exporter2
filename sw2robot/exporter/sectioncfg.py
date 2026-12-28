@@ -356,3 +356,83 @@ def check_sections(cfg):
     for key in LINK_LISTS:
         link_list_strict(cfg, key)
     exclude_entries(cfg)
+
+
+#: The link name of a ``ports:`` entry without ``name:`` is this, numbered
+#: by the entry's place in the list (``dummy_link``, ``dummy_link2`` ...).
+PORT_PREFIX = "dummy_link"
+
+
+def port_default_name(i):
+    """The link name a ``ports:`` entry without ``name:`` at position ``i``
+    gets: ``dummy_link``, ``dummy_link2`` ...
+
+    Parameters
+    ----------
+    i : int
+
+    Returns
+    -------
+    str
+    """
+    return PORT_PREFIX if i == 0 else f"{PORT_PREFIX}{i + 1}"
+
+
+def port_name(entry, i):
+    """The link name of the ``ports:`` entry ``entry`` at position ``i``:
+    its ``name:``, else :func:`port_default_name`.  The one rule; the build
+    and the editor both ask it.
+
+    Parameters
+    ----------
+    entry : dict or None
+    i : int
+
+    Returns
+    -------
+    str
+    """
+    named = entry.get("name") if isinstance(entry, dict) else None
+    return str(named) if named else port_default_name(i)
+
+
+def port_joint_name(name, joint_name=None):
+    """The joint name of a port whose link is ``name``: ``joint_name`` when
+    given, else ``dummy_joint`` plus the link name's suffix after
+    ``dummy_link`` (``_<name>`` for another name).  Not made safe: the URDF
+    writer does that.
+
+    Parameters
+    ----------
+    name : str
+    joint_name : str, optional
+
+    Returns
+    -------
+    str
+    """
+    if joint_name:
+        return str(joint_name)
+    suffix = (name[len(PORT_PREFIX):] if name.startswith(PORT_PREFIX)
+              else "_" + name)
+    return "dummy_joint" + suffix
+
+
+def port_names(cfg):
+    """``[(link name, joint name)]`` of each ``ports:`` entry of ``cfg``, in
+    order, as :func:`port_name` and :func:`port_joint_name` give them.
+
+    Parameters
+    ----------
+    cfg : dict or None
+
+    Returns
+    -------
+    list of tuple of str
+    """
+    out = []
+    for i, p in enumerate(_section(cfg, "ports") or []):
+        name = port_name(p, i)
+        out.append((name, port_joint_name(
+            name, p.get("joint_name") if isinstance(p, dict) else None)))
+    return out

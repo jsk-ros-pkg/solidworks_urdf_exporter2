@@ -109,12 +109,12 @@ def _forbidden(rel, k):
 # parsed URDF's ``links``), which the count includes.
 OTHER_READS = {
     "editor/server/export.py": 2,
-    "editor/server/joint_rows.py": 2,
+    "editor/server/joint_rows.py": 1,
     "editor/server/mirror.py": 2,
     "editor/server/package.py": 3,
     "editor/server/routes_joints.py": 3,
     "editor/server/routes_links.py": 3,
-    "editor/server/routes_robot.py": 4,
+    "editor/server/routes_robot.py": 3,
     "editor/server/urdf_mode.py": 3,
     "editor/server/variant_edits.py": 3,
     "exporter/check.py": 3,

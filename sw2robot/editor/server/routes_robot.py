@@ -9,11 +9,13 @@ from sw2robot.exporter.model import (
     unique_name,
 )
 from sw2robot.exporter.modelparts.loops import MimicRingError
-from sw2robot.exporter.namecfg import name_map, root_link_name
+from sw2robot.exporter.namecfg import name_map, names_section, root_link_name
 from sw2robot.exporter.names import (
     package_names,
+    port_entry_names,
     rename_inverse,
 )
+from sw2robot.exporter.sectioncfg import port_joint_name, port_names
 
 from .commit import (
     Robot,
@@ -41,6 +43,7 @@ from .jobs import (
     _invalidate_preview_parts,
 )
 from .joint_rows import (
+    _built_model,
     _canonical_tree_payload,
     _model_parts,
     _model_root,
@@ -65,6 +68,7 @@ from .mirror import (
     _mirrored_limb_holding,
     _MirrorPlaneMoved,
     _reroot_rows,
+    settings_naming,
 )
 from .package import (
     _cad_mode,
@@ -773,11 +777,7 @@ def _add_port(ctx, body):
     # before it adds the ports, so a port on another port would
     # be skipped (its link is the entry's `name`, by default
     # dummy_link, dummy_link2 ...)
-    ports = [p if isinstance(p, dict) else {}
-             for p in (doc.data or {}).get("ports") or []]
-    port_links = {str(p.get("name") or (
-        "dummy_link" if i == 0 else f"dummy_link{i + 1}"))
-        for i, p in enumerate(ports)}
+    port_links = {name for name, _joint in port_names(doc.data)}
     if link in port_links or comp in port_links:
         raise refuse(f"'{link}' is a port, not a link of the assembly; "
                      f"add the port on the link it hangs from")
@@ -833,28 +833,66 @@ def _add_port(ctx, body):
         f"the rebuilt robot has no new port on '{comp}'")], reply)
 
 
+def _shown_port_names(ctx, written):
+    """``[(link, joint)]`` of each ``ports:`` entry as the build emits them
+    (:func:`~sw2robot.exporter.names.port_entry_names`); an entry the
+    build skips, or a package without the CAD graph, as ``written``
+    (:func:`~sw2robot.exporter.sectioncfg.port_names`) gives it."""
+    if not _cad_mode(ctx.pkg_dir):
+        return list(written)
+    try:
+        model = _built_model(ctx.pkg_dir, ctx.txt)
+    except ValueError as e:
+        raise refuse(str(e)) from e
+    cfg = ctx.doc.data
+    built = port_entry_names(model, names_section(cfg, "link_names"),
+                             names_section(cfg, "joint_names"))
+    return [built.get(i, names) for i, names in enumerate(written)]
+
+
 def _remove_port(ctx, body):
-    """Drop a previously-added dummy_link port by its emitted name."""
+    """Drop a previously-added dummy_link port by its emitted name.
+
+    The ports after it without a ``name:`` would be numbered one place
+    lower (:func:`~sw2robot.exporter.sectioncfg.port_name`), so they get
+    the name they have written in first: every other port keeps its link
+    and joint.  An entry naming the port (a sensor, ``link_names:``, a port
+    on it ...) would follow it to nothing: the removal is refused and the
+    entries named."""
     pname = body.get("name")
     doc = ctx.doc
-    ports = (doc.data or {}).get("ports") or []
-    idx = None
-    for i, p in enumerate(ports):
-        pn = (p or {}).get("name") or (
-            "dummy_link" if i == 0 else f"dummy_link{i + 1}")
-        if pn == pname:
-            idx = i
-            break
+    written = port_names(doc.data)
+    shown = _shown_port_names(ctx, written)
+    idx = next((i for i, (link, _joint) in enumerate(shown)
+                if link == pname), None)
     if idx is None:
         raise refuse(f"no port '{pname}'")
+    users = settings_naming(doc.data, {pname, written[idx][0]},
+                            {shown[idx][1], written[idx][1]})
+    if users:
+        raise refuse(f"port '{pname}' is used by "
+                     + ", ".join(f"{sec}: {key}" if isinstance(key, str)
+                                 else f"{sec}[{key}]"
+                                 for sec, key in users)
+                     + "; remove or change those entries first")
+    ports = (doc.data or {}).get("ports") or []
+    for i in range(idx + 1, len(ports)):
+        entry = ports[i]
+        if not isinstance(entry, dict):
+            continue
+        link, joint = shown[i]
+        if not entry.get("name") or str(entry["name"]) != link:
+            doc.set_value(("ports", i, "name"), link)
+        if not entry.get("joint_name") and port_joint_name(link) != joint:
+            doc.set_value(("ports", i, "joint_name"), joint)
     doc.remove_list_item("ports", idx)
 
     def reply(_res):
         print(f"[sw2robot.web] remove_port: {pname}")
         return {"ok": True, "name": pname}
     return Save(f"remove port {pname}", "port", [want_ports(
-        pname, lambda b, a: pname in b.ports() and len(
-            a.ports()) == len(b.ports()) - 1 and _ports_on(
+        pname, lambda b, a: pname in b.ports()
+        and a.ports() == b.ports() - {pname} and _ports_on(
                 a, _port_parent(b, pname)) == _ports_on(
                 b, _port_parent(b, pname)) - 1,
         f"the rebuilt robot still has port '{pname}'")], reply)

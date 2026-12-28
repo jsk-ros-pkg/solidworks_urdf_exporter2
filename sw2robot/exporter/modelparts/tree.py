@@ -50,6 +50,7 @@ from ..name_index import (
     names_cad_part,
     shared_instance_depth,
 )
+from ..sectioncfg import port_name
 from ..state import edge_ends
 from .hardware import on_motor_axis
 from .records import (
@@ -516,7 +517,7 @@ def resolve_ports(comps, ports_cfg, index=None, deferred=None,
                           "matching in a later release)")
             else:
                 why = match.note
-        name = p.get("name") or ("dummy_link" if i == 0 else f"dummy_link{i + 1}")
+        name = port_name(p, i)
         if parent_link is None and unknown and deferred is not None:
             deferred.append((i, {**p, "name": name}))
             continue
@@ -541,7 +542,7 @@ def resolve_ports(comps, ports_cfg, index=None, deferred=None,
         out.append(Port(name=name, parent_link=parent_link,
                         xyz=list(p.get("xyz", [0.0, 0.0, 0.0])),
                         rpy=list(p.get("rpy", [0.0, 0.0, 0.0])),
-                        joint_name=p.get("joint_name") or ""))
+                        joint_name=p.get("joint_name") or "", entry=i))
     return out
 
 

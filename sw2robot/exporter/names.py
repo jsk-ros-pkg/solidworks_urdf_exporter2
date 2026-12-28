@@ -34,7 +34,7 @@ from dataclasses import dataclass, field
 from functools import cached_property
 
 from .namecfg import name_map, rename_inverse, root_link_name
-from .sectioncfg import joint_rows, joint_rows_as_written
+from .sectioncfg import joint_rows, joint_rows_as_written, port_joint_name
 
 
 def _load_cfg(yml_txt):
@@ -741,9 +741,8 @@ def emitted_names(model, ports, link_overrides, joint_overrides):
     joint_items = (
         [(("joint", j.name), joint_overrides.get(j.name, j.name))
          for j in model.joints]
-        + [(("port", i), p.joint_name or ("dummy_joint" + (
-            p.name[len("dummy_link"):] if p.name.startswith("dummy_link")
-            else "_" + p.name))) for i, p in enumerate(ports)])
+        + [(("port", i), port_joint_name(p.name, p.joint_name))
+           for i, p in enumerate(ports)])
     asked_links = _asked_link_keys(model.components, model.base_link,
                                    link_overrides)
     asked_joints = {("joint", k) for k in joint_overrides}
@@ -751,6 +750,30 @@ def emitted_names(model, ports, link_overrides, joint_overrides):
     _refuse_asked_twice(joint_items, asked_joints, "joint", "joint_names:")
     return (_unique_safe(link_items, asked_links),
             _unique_safe(joint_items, asked_joints))
+
+
+def port_entry_names(model, link_overrides, joint_overrides):
+    """The emitted ``(link, joint)`` names of each ``ports:`` entry the
+    model built, keyed by the entry's position (:attr:`Port.entry`), as
+    :func:`emitted_names` gives them: the name an entry asks for once
+    another link has it takes a ``_2``.
+
+    Parameters
+    ----------
+    model : RobotModel
+    link_overrides, joint_overrides : dict
+
+    Returns
+    -------
+    dict
+        ``{position: (link name, joint name)}``; an entry the build skipped
+        is not in it.
+    """
+    ports = list(getattr(model, "ports", []))
+    links, joints = emitted_names(model, ports, link_overrides or {},
+                                  joint_overrides or {})
+    return {p.entry: (links[("port", i)], joints[("port", i)])
+            for i, p in enumerate(ports) if p.entry is not None}
 
 
 def _refuse_asked_twice(items, asked, kind, section):
