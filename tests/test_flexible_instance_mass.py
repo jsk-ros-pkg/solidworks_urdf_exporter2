@@ -340,3 +340,23 @@ def test_parts_moved_without_moving_the_centre_of_mass_still_count(open_to):
     whole, _ = _robot(graph, no_expand=["gripper-1"])
     expanded, _ = _robot(graph, expand=[""])
     _close(whole, expanded)
+
+
+@pytest.mark.parametrize("case", ["inner flexible", "both flexible"])
+def test_an_instance_kept_whole_keeps_its_share_of_an_outer_override(case):
+    """The module is set to 0.3 kg in SolidWorks and expanded: its parts,
+    the servo kept whole among them, are scaled to the override.  The servo
+    posed apart from its document is weighed again from its parts, and
+    keeps that scale: the robot weighs the same as when everything is
+    expanded."""
+    graph = _module(**FLEXIBLE[case], override=0.3)
+    expanded, names = _robot(graph, expand=[""])
+    assert f"{MODULE}/{SERVO}/horn-1" in names
+    inner_whole, names = _robot(graph, expand=[MODULE],
+                                no_expand=[f"{MODULE}/{SERVO}"])
+    assert f"{MODULE}/{SERVO}" in names
+    whole, _names = _robot(graph, no_expand=[MODULE])
+    base = graph.components[0].sw_mass
+    assert expanded["mass"] == pytest.approx(base + 0.3, rel=1e-12)
+    _close(inner_whole, expanded)
+    _close(whole, expanded)

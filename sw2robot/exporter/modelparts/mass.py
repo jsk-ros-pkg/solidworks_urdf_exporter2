@@ -400,6 +400,7 @@ def _keep_overridden_mass(inst, children):
         c.carried_pieces = pieces or c.carried_pieces
         c.sw_mass_overridden = True
         c.mass_scaled_to = origin
+        c.mass_scale *= factor
     if inst.mass_scaled_to is None and abs(factor - 1.0) > 1e-9:
         _report.note(
             "corrected",

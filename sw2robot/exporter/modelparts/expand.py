@@ -15,7 +15,7 @@ from ..instance_tree import (
     origin_unread,
     subgraph_key_of,
 )
-from ..mass_model import MassModel, in_frame
+from ..mass_model import MassModel, in_frame, scale_mass
 from ..mate_relation import _COUPLING_MATES, mate_relation
 from ..name_index import NameIndex, below, expanded_link_name, unique_link
 from ..representation import NO_LOADED_PARTS, RepresentationPolicy
@@ -1217,8 +1217,7 @@ def _weigh_whole_instances(comps, tree, mass, left_out=frozenset()):
         if cut:
             info = in_frame(mass.without(node, left_out),
                             np.linalg.inv(c.world) @ node.world)
-            c.sw_mass, c.sw_com = info["mass"], list(info["com"])
-            c.sw_inertia = list(info["inertia"])
+            _set_whole_inertial(c, info)
             print(f"      sub-assembly '{c.name}' kept whole without the "
                   f"{len(cut)} parts exclude: takes out: {c.sw_mass:.6g} kg")
             continue
@@ -1240,8 +1239,7 @@ def _weigh_whole_instances(comps, tree, mass, left_out=frozenset()):
         if info is None or not info["mass"] > 0:
             continue
         before = None if unweighed else np.asarray(c.sw_com, float)
-        c.sw_mass, c.sw_com = info["mass"], list(info["com"])
-        c.sw_inertia = list(info["inertia"])
+        _set_whole_inertial(c, info)
         if unweighed:
             print(f"      sub-assembly '{c.name}' has no SolidWorks mass; kept "
                   f"whole, it weighs its parts: {c.sw_mass:.6g} kg")
@@ -1252,6 +1250,20 @@ def _weigh_whole_instances(comps, tree, mass, left_out=frozenset()):
         print(f"      sub-assembly '{c.name}' is posed apart from its "
               f"document; kept whole, its centre of mass moves {shift:.3g} mm "
               f"with its parts{kept}")
+
+
+def _set_whole_inertial(comp, info):
+    """Give a kept-whole instance the inertial weighed from its parts.
+
+    The tree's records are SolidWorks' own; an instance inside an expanded
+    one with Override Mass Properties was scaled to its share of that
+    override (``comp.mass_scale``, see :func:`._keep_overridden_mass`), as
+    its parts would be had it been expanded too, so the inertial weighed
+    from its parts is scaled alike.
+    """
+    m, inertia = scale_mass(info["mass"], info["inertia"], comp.mass_scale)
+    comp.sw_mass, comp.sw_com = m, list(info["com"])
+    comp.sw_inertia = list(inertia)
 
 
 def _expand_subassemblies(graph, comps, adjacency, ground,
