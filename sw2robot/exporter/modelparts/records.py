@@ -270,7 +270,9 @@ def make_component(record, *, name, link_name, world, nested=False,
         :attr:`InstanceView.anchors`).  Only for ``nested``.
     hidden_support : bool
         A hidden part kept, without geometry, because visible parts hang on
-        it (see :func:`_hidden_anchors`): it becomes ``frame_only``.
+        it or the add-in made it a link (see :func:`_hidden_anchors`): it
+        has no mesh and becomes ``frame_only`` (in ``sw2urdf_compat`` the
+        add-in's inertial then makes it a link with mass, still undrawn).
     bodiless : bool
         The record has nothing that weighs or can be drawn (see
         :func:`is_bodiless`); :func:`_frame_bodiless` decides, once the
@@ -286,7 +288,8 @@ def make_component(record, *, name, link_name, world, nested=False,
         is_subassembly=record.is_subassembly, world=world,
         fixed=False if nested else record.fixed,
         dof=None if nested else record.dof,
-        mesh_file=record.mesh_file,
+        # a hidden part is not drawn (see hidden_support)
+        mesh_file=None if hidden_support else record.mesh_file,
         material=record.material, density=record.density,
         appearance=getattr(record, "appearance", None),
         color=getattr(record, "color", None),
