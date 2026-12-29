@@ -113,11 +113,28 @@ lock_rotation
     return relation
 
 
+def sw2urdf_hidden_links(links, prefix=None):
+    """The names, at one assembly level, of the components the SW2URDF
+    add-in configured as links.
+
+    ``links`` holds full instance paths (``"arm-1"``, ``"arm-1/plate-1"``);
+    ``prefix`` is the path of the expanded instance whose children are
+    asked for (None: the top level).  :func:`_hidden_anchors` keeps the
+    hidden ones.
+    """
+    if prefix is None:
+        return {n for n in links if "/" not in n}
+    head = prefix + "/"
+    return {n[len(head):] for n in links
+            if n.startswith(head) and "/" not in n[len(head):]}
+
+
 def _hidden_anchors(graph, names, hidden, use_limit_joints, *, strict=False,
                     min_radius=None, hardware=None, fasteners=None,
-                    turning=(), weld_fasteners=False, lock_rotation=False):
+                    turning=(), weld_fasteners=False, lock_rotation=False,
+                    links=frozenset()):
     """Hidden parts to keep as frame-only links because visible parts hang on
-    them.
+    them, or because the add-in's link tree names them as links.
 
     A hidden part is still in the assembly: SolidWorks solves its mates and
     only does not draw it.  Dropping it drops its mates, so a visible part
@@ -165,6 +182,11 @@ def _hidden_anchors(graph, names, hidden, use_limit_joints, *, strict=False,
     lock_rotation : bool
         Apply the CAD's Lock rotation of concentric mates (see
         :func:`~.mate_relation.mate_records`).
+    links : collection of str
+        Component names at this level that the SW2URDF add-in configured as
+        links (see :func:`sw2urdf_hidden_links`).  A hidden one is always
+        kept: the add-in authored it as a link with its joint, whatever
+        visible parts need.
 
     Returns
     -------
@@ -182,6 +204,7 @@ def _hidden_anchors(graph, names, hidden, use_limit_joints, *, strict=False,
 
     visible = names - hidden
     held = set(level_anchors(graph)) & names
+    authored = hidden & set(links)
     relation = _edge_relation(
         graph, names, strict=strict, min_radius=min_radius,
         hardware=hardware, fasteners=fasteners, turning=turning,
@@ -228,7 +251,7 @@ def _hidden_anchors(graph, names, hidden, use_limit_joints, *, strict=False,
                     todo.append(other)
         return seen
 
-    anchors = set()
+    anchors = set(authored)
     locks = set()
     changed = True
     while changed:
@@ -805,7 +828,8 @@ def _subgraph_is_movable(sub, subs, _seen=None, min_radius=None,
 def _expand_one(inst, view, comps, adjacency, ground, min_radius=None,
                 use_limit_joints=True, limit_specs=None, turning=None,
                 fasteners=None, weld_fasteners=True, mass=None, rigid=False,
-                lock_rotation=False, opposite_hand=False, beyond=False):
+                lock_rotation=False, opposite_hand=False, beyond=False,
+                hidden_links=frozenset()):
     """Splice the internals of sub-assembly instance ``inst`` into the build.
 
     Parameters
@@ -849,13 +873,14 @@ weld_fasteners
     turning = turning or set()
     hardware = _hardware_names(sub, fasteners)
     names = {cs.name for cs in sub.components}
-    supports, locks = set(), set()
+    links = sw2urdf_hidden_links(hidden_links, inst.name)
+    supports, locks = set(view.hidden) & links, set()
     if not rigid:
         supports, locks = _hidden_anchors(
             sub, names, set(view.hidden), use_limit_joints, strict=True,
             min_radius=min_radius, hardware=hardware, fasteners=fasteners,
             turning=turning, weld_fasteners=weld_fasteners,
-            lock_rotation=lock_rotation)
+            lock_rotation=lock_rotation, links=links)
     print(f"      expanding sub-assembly '{inst.name}' "
           f"({len(sub.components)} children"
           + (", solved as rigid: welded" if rigid else "") + ")")
@@ -1292,7 +1317,8 @@ def _expand_subassemblies(graph, comps, adjacency, ground,
                           use_limit_joints=True, limit_specs=None,
                           fasteners=(None, None), weld_fasteners=True,
                           hidden_mass=True, policy=None, exclude=None,
-                          left_out=None, whole_out=None):
+                          left_out=None, whole_out=None,
+                          hidden_links=frozenset()):
     """Expand the instances ``policy`` expands.  The limit mates inside them
     are appended to ``limit_specs`` for :func:`from_graph` to attach.
     ``hidden_mass`` keeps the weight of an expanded instance's hidden parts
@@ -1363,4 +1389,4 @@ def _expand_subassemblies(graph, comps, adjacency, ground,
             opposite_hand=mass.opposite_hand(view.node),
             beyond=mass.holds_beyond(view.node),
             rigid=policy.solves_rigid(view.node),
-            lock_rotation=policy.lock_rotation)
+            lock_rotation=policy.lock_rotation, hidden_links=hidden_links)

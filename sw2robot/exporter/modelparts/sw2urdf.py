@@ -216,6 +216,11 @@ def _apply_sw2urdf_inertials(comps, swcfg):
             "inertia": (tensor[0, 0], tensor[0, 1], tensor[0, 2],
                         tensor[1, 1], tensor[1, 2], tensor[2, 2]),
         }
+        if comp.hidden_support:
+            # a hidden part the add-in made a link: its geometry stays
+            # undrawn, as for every hidden part, but it carries the mass the
+            # add-in computed for it instead of being a bare frame
+            comp.frame_only = False
         applied += 1
     print(f"      SW2URDF config: {applied} link inertial(s) copied from "
           "the payload")
