@@ -65,7 +65,11 @@ from .expand import (
 )
 from .hardware import is_fastener_part, keep_actuated_joints, review_joint_drives
 from .limits import _attach_limit_joints, _limit_spec, attach_base_held_limits
-from .loops import resolve_mimic_masters, split_loop_joints
+from .loops import (
+    report_unrepresented_couplings,
+    resolve_mimic_masters,
+    split_loop_joints,
+)
 from .mateless import report_unstated_riders
 from .records import (
     SW2URDF_BASE_TIE_TOLERANCE,
@@ -1723,6 +1727,7 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
                                         deferred_ports)
     review_drives(joints, comps, adjacency, config, sw2cfg, closures_out)
     report_unstated_riders(comps, adjacency, joints)
+    report_unrepresented_couplings(comps, adjacency, joints, closures_out)
     print(f"      joint types: {_joint_type_summary(joints)}")
     clear_movable_mass_only(comps, joints, base)
     _frame_bodiless(comps, joints)

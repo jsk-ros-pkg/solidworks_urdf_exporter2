@@ -13,7 +13,13 @@ from ..joint_types import (
     range_origin,
 )
 from ..jointref import JointIdentity, pair_key
-from ..mate_relation import _COUPLING_MATES, _perp_basis, canonical_sign, mate_relation
+from ..mate_relation import (
+    _COUPLING_MATES,
+    _perp_basis,
+    canonical_sign,
+    mate_relation,
+    unmodelled_mates,
+)
 from ..state import edge_ends
 from .hardware import on_motor_axis
 from .limits import _carried_limit_misfit
@@ -1068,3 +1074,97 @@ def check_mimic_ring(master_of, follower, master):
         if follower in ring:
             i = ring.index(follower)
             raise MimicRingError(follower, master, ring[i:] + ring[:i])
+
+
+def report_unrepresented_couplings(comps, adjacency, joints, closures=()):
+    """Say which mates the robot does not represent between two links.
+
+    A mate the twist analysis leaves out
+    (:func:`~..mate_relation.unmodelled_mates`: a gear, rack and pinion,
+    screw or slot mate ...) ties the motions of its two parts together.
+    When the parts sit on different links and no ``<mimic>`` or loop
+    closure of the built robot ties the joints between those links, the
+    coupling is not in the robot: one note per mate type says so, with the
+    link pairs.  Nothing here changes a joint.
+
+    Parameters
+    ----------
+    comps : list of Component
+    adjacency : dict
+        The pairs the tree was built from.
+    joints : list of Joint
+        The built tree.
+    closures : iterable of dict
+        The loop-closure data of :func:`_collect_loop_closures`.
+    """
+    link_of = {c.name: c.link_name for c in comps}
+    up = {j.child: j for j in joints}
+    # joints whose motions the robot ties: a mimic and its master, the
+    # members of one closed loop
+    tie = {}
+
+    def find(x):
+        tie.setdefault(x, x)
+        while tie[x] != x:
+            x = tie[x]
+        return x
+
+    def union(a, b):
+        tie[find(a)] = find(b)
+
+    for j in joints:
+        if j.mimic and j.mimic.get("joint"):
+            union(j.name, j.mimic["joint"])
+    for lc in closures or ():
+        for loop in lc.get("loops") or ():
+            members = list(loop.get("members") or ())
+            for m in members[1:]:
+                union(members[0], m)
+
+    def chain(link):
+        out, seen = [link], {link}
+        while link in up and up[link].parent not in seen:
+            link = up[link].parent
+            seen.add(link)
+            out.append(link)
+        return out
+
+    def movable_between(la, lb):
+        ca, cb = chain(la), chain(lb)
+        common = next((x for x in ca if x in set(cb)), None)
+        if common is None:
+            return None
+        path = ca[:ca.index(common)] + cb[:cb.index(common)]
+        return [up[x].name for x in path if up[x].jtype != "fixed"]
+
+    def represented(la, lb):
+        moving = movable_between(la, lb)
+        if moving is None:
+            return False
+        if not moving:                       # one rigid body: nothing to tie
+            return True
+        roots = {find(n) for n in moving}
+        return len(roots) == 1 and sum(
+            find(n) == next(iter(roots)) for n in tie) >= 2
+
+    found = {}
+    for key, rec in adjacency.items():
+        if len(key) != 2:
+            continue
+        a, b = edge_ends(key)
+        la, lb = link_of.get(a), link_of.get(b)
+        if la is None or lb is None or la == lb:
+            continue
+        types = unmodelled_mates(rec.get("mates"))
+        if not types or represented(la, lb):
+            continue
+        for t in types:
+            found.setdefault(t, set()).add(tuple(sorted((la, lb))))
+    for t, pairs in sorted(found.items()):
+        listed = ", ".join(f"{x}--{y}" for x, y in sorted(pairs))
+        _report.note(
+            "cad",
+            f"{t} mate between {listed}: the coupling it states is not in "
+            f"the robot (no mimic or loop closure ties these links); "
+            f"`mimic:` in joints.yaml can state it",
+            subject=t)
