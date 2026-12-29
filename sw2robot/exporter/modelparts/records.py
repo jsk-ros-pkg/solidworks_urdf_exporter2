@@ -470,6 +470,10 @@ class RobotModel:
     # link is written as (the convention is ``base_link`` = input port).
     ports: list = field(default_factory=list)
     root_link_name: str = "base_link"
+    # whether something named the base (the config's `base:`, --base, the
+    # graph's `base`, an SW2URDF root or marker) and the build rooted the
+    # robot at it; False when choose_base picked the part on its own
+    base_named: bool = False
     # closed-loop (four-bar / parallel) data for the runtime-IK relay:
     # {closures:[{link_a,link_b,point,axis}], dependent:[...], independent:[...]}
     loop_closures: dict | None = None

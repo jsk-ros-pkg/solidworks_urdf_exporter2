@@ -36,7 +36,7 @@ from typing import Literal
 import numpy as np
 from skrobot.utils.inertia import validate_inertia
 
-from . import jointcfg, screws
+from . import jointcfg, screws, snapshots
 from .instance_tree import find_subgraph
 from .joint_types import (
     PLACEHOLDER_RANGES,
@@ -47,7 +47,7 @@ from .joint_types import (
     is_single_dof,
 )
 from .model import build_model, mate_motion_basis
-from .state import GraphState, package_path
+from .state import GraphState, package_path, written_by_solidworks
 
 Severity = Literal["error", "warning", "info"]
 
@@ -185,10 +185,6 @@ def _check_components(graph, pkg_dir, constrained):
             "base-unknown", "error",
             f"base {graph.base!r} is not a component of the graph",
             [graph.base]))
-    if graph.components and not ground:
-        out.append(Finding(
-            "ground-missing", "warning",
-            "no component is grounded; the build picks a base on its own"))
     for c in graph.components:
         if c.mesh_file and pkg_dir is not None:
             root = os.path.realpath(pkg_dir)
@@ -289,14 +285,48 @@ def check_model(model):
     return out
 
 
-def _weight_is_stated(c):
+def base_findings(model, graph):
+    """``ground-missing``: nothing named the base the build rooted the robot
+    at (no ``base:`` in the config, no ``base`` in the graph, no grounded
+    component), so :func:`~.model.choose_base` picked it on its own.
+
+    Parameters
+    ----------
+    model : RobotModel
+        The model the build made; it says how its base was decided.
+    graph : GraphState
+
+    Returns
+    -------
+    list[Finding]
+    """
+    if not graph.components or graph.ground or model.base_named:
+        return []
+    return [Finding(
+        "ground-missing", "warning",
+        "no component is grounded and no base is named; the build picked "
+        f"{model.base_link} on its own; set `base:` in the joint config",
+        [model.base_link])]
+
+
+def _weight_is_stated(c, own_density):
     """Whether something other than a material gives part ``c`` its weight:
-    a SolidWorks mass override, a config density or target mass, or an
-    authored inertial."""
+    a SolidWorks mass override, a config density or target mass, an
+    authored inertial, or (``own_density``: the graph's author, not
+    SolidWorks, wrote the parts' densities) the part's own density, which
+    the build weighs it by."""
     return bool(c.sw_mass_overridden or getattr(c, "density_override", False)
+                or (own_density and c.density is not None)
                 or getattr(c, "mass_target", None) is not None
                 or getattr(c, "inertial_override", None) is not None
                 or "mass" in (getattr(c, "inertial_entry", None) or {}))
+
+
+def _own_density(graph):
+    """Whether the parts' ``density`` in ``graph`` was stated by its author
+    (:func:`~.state.written_by_solidworks`)."""
+    return not written_by_solidworks(graph.source.cad if graph.source
+                                     else None)
 
 
 def _unweighed_parts(c, graph, prefix="", seen=()):
@@ -317,7 +347,7 @@ def _unweighed_parts(c, graph, prefix="", seen=()):
         return [], []
     if c.sw_mass_overridden:
         return [], [path]
-    if _weight_is_stated(c):
+    if _weight_is_stated(c, _own_density(graph)):
         return [], []
     if not c.is_subassembly:
         return ([] if c.material else [path]), []
@@ -342,8 +372,9 @@ def _named(paths):
 def material_findings(model, graph, density=None):
     """Findings about where the links' weights come from.
 
-    ``material-missing``: parts with no SolidWorks material, no mass override
-    and no config ``densities:`` / ``masses:`` entry.  Their weight is
+    ``material-missing``: parts with no SolidWorks material, no mass override,
+    no config ``densities:`` / ``masses:`` entry and no density or mass of
+    their own in a graph written in code.  Their weight is
     SolidWorks' guess for an unassigned material, not the real part's, so the
     links' masses, centres of mass and every load computed from them are off.
 
@@ -395,7 +426,8 @@ def _part_count(c, graph, seen=()):
         return 0
     sub = find_subgraph(graph.subassemblies, c) if c.is_subassembly \
         else None
-    if sub is None or c.part_path in seen or _weight_is_stated(c):
+    if (sub is None or c.part_path in seen
+            or _weight_is_stated(c, _own_density(graph))):
         return 1
     return sum(_part_count(child, graph, (*seen, c.part_path))
                for child in sub.components)
@@ -762,9 +794,21 @@ def check_package(path, config_path=None, screw_check=True, stock=None):
     findings = []
     try:
         graph = GraphState.load(graph_path)
+        # the build uses the configuration configurations.yaml marks active;
+        # it is read from its snapshot, the package is left as it is
+        index = snapshots.read(pkg_dir)
+        active = snapshots.pending(index, graph)
+        if active:
+            graph = snapshots.load_state(pkg_dir, index, active)
     except (OSError, ValueError) as e:
         findings.append(Finding("graph-invalid", "error", str(e), [graph_path]))
         return _report(graph_path, None, findings, None)
+    if active:
+        findings.append(Finding(
+            "configuration-not-built", "info",
+            f"checked configuration {active!r}, which {snapshots.INDEX} marks "
+            "active; the package root holds another until the next build",
+            [active], {"configuration": active}))
     findings += check_graph(graph, pkg_dir)
     findings += _urdf_gz_findings(pkg_dir)
     config, config_error = None, None
@@ -795,6 +839,7 @@ def check_package(path, config_path=None, screw_check=True, stock=None):
                                 f"{type(e).__name__}: {e}", [graph_path]))
     if model is not None:
         findings += check_model(model)
+        findings += base_findings(model, graph)
         density = (config or {}).get("density")
         findings += material_findings(
             model, graph, None if density is None else float(density))

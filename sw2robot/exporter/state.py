@@ -818,6 +818,25 @@ def _urdf_products(data):
                                for k, v in enumerate(t)]
 
 
+def written_by_solidworks(cad):
+    """Whether a graph whose ``source.cad`` is ``cad`` was written by the
+    SolidWorks extractor (a graph with no ``source`` is one of its older
+    files).  Its fields are then what SolidWorks read; a graph another
+    source wrote states them itself (a part's ``density`` is the one its
+    author chose, not SolidWorks' default for a part with no material).
+
+    Parameters
+    ----------
+    cad : str | None
+        ``graph.source.cad``, None when the graph has no ``source``.
+
+    Returns
+    -------
+    bool
+    """
+    return cad in (None, "solidworks")
+
+
 def _sw_mate_type_names(data):
     """Rename, in place, the mate types of a SolidWorks graph.json written
     before version 4 to the names :data:`SW_MATE_TYPES` gives them.
@@ -834,8 +853,7 @@ def _sw_mate_type_names(data):
     data : dict
         The parsed graph.json, changed in place.
     """
-    cad = (data.get("source") or {}).get("cad")
-    if cad not in (None, "solidworks"):
+    if not written_by_solidworks((data.get("source") or {}).get("cad")):
         return
     number = {name: k for k, name in _SW_MATE_TYPES_BEFORE_4.items()}
     number.update({str(k): k for k in SW_MATE_TYPES})

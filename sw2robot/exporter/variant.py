@@ -848,7 +848,6 @@ def variant_inputs(graph, config, name, pkg_dir=None):
 
     from . import snapshots
     from .jointcfg import merge_settings
-    from .state import GraphState
 
     cfg = config if isinstance(config, dict) else {}
     meshes_dir = os.path.join(pkg_dir, "meshes") if pkg_dir else None
@@ -876,19 +875,9 @@ def variant_inputs(graph, config, name, pkg_dir=None):
             f"{where}: the package has no saved configurations; extract it "
             f"with --all-configurations to build from {wanted!r}")
     try:
-        source = snapshots.snapshot_dir(pkg_dir, index, wanted)
-        snapshots.load_graph(source, wanted)
+        snapshot = snapshots.load_state(pkg_dir, index, wanted)
     except ValueError as e:
         raise VariantError(f"{where}: {e}") from e
-    snapshot = GraphState.load(os.path.join(source, snapshots.GRAPH_FILE))
-    prefix = source.relative_to(pkg_dir).as_posix() + "/"
-    for comp in [*snapshot.components,
-                 *(c for sub in snapshot.subassemblies.values()
-                   for c in sub.components)]:
-        if comp.mesh_file:
-            comp.mesh_file = prefix + comp.mesh_file
-    if snapshot.assembly_mesh:
-        snapshot.assembly_mesh = prefix + snapshot.assembly_mesh
     return snapshot, config, meshes_dir
 
 
@@ -2415,7 +2404,8 @@ def variant_model(model, plan, name=None, joint_names=None):
         lumped_links=lumped, up_axis=model.up_axis,
         joint_names=dict(joint_names or {}),
         excluded=list(model.excluded),
-        excluded_keys=list(model.excluded_keys))
+        excluded_keys=list(model.excluded_keys),
+        base_named=model.base_named)
 
 
 def _variant_loop_closures(model, plan, movable):

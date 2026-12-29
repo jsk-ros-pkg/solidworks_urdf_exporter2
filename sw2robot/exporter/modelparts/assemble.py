@@ -1191,10 +1191,12 @@ def marker_base_hint(graph, comps, sw2):
 
 
 def choose_root(comps, ground, base_hint, adjacency, cad_names, asked_base):
-    """The base component, printed; a `base:` the SW2URDF root overrode is
-    noted."""
+    """The base component, printed, and whether ``base_hint`` named it
+    (False: :func:`choose_base` picked it on its own); a `base:` the
+    SW2URDF root overrode is noted."""
     base = choose_base(comps, ground, base_hint, adjacency,
                        cad_names=cad_names)
+    named = bool(base_hint) and NameIndex(comps).base(base_hint) is base
     print(f"      base link: {base.link_name}")
     if asked_base and NameIndex(comps).base(asked_base) is not base:
         # the add-in's configuration fixes the root: a `base:` (or
@@ -1204,7 +1206,7 @@ def choose_root(comps, ground, base_hint, adjacency, cad_names, asked_base):
             f"base '{asked_base}' ignored: the SW2URDF add-in "
             f"configuration roots the robot at '{base.link_name}'",
             subject="base")
-    return base
+    return base, named
 
 
 def config_ports(comps, config, link_index, cad_names, ports):
@@ -1621,7 +1623,7 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
     if not base_hint:
         base_hint = marker_base_hint(graph, comps, sw2) or base_hint
 
-    base = choose_root(comps, ground, base_hint, adjacency, cad_names,
+    base, base_named = choose_root(comps, ground, base_hint, adjacency, cad_names,
                        asked_base)
     if base_held:
         attach_base_held_limits(adjacency, base, base_held,
@@ -1665,6 +1667,7 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
                               {c.name: c.link_name for c in comps})
     model = RobotModel(name=robot_name, components=comps, joints=joints,
                        detected_edges=detected, base_link=base.link_name,
+                       base_named=base_named,
                        ports=ports,
                        root_link_name=root.link_name or base.link_name,
                        loop_closures=closures_out[0] if closures_out else None,
