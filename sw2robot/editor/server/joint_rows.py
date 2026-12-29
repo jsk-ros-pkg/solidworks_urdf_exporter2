@@ -643,7 +643,7 @@ def _unsaved_joint_edits(pkg_dir, urdf_rel, children, what):
             for c in children if c in by_child}
 
 
-def _joint_type_refusal(pkg_dir, urdf_rel, children, applies, what):
+def _joint_type_refusal(served, children, applies, what):
     """Why an edit cannot apply to the joints of ``children``, or None.
 
     A range belongs to a revolute or prismatic joint and the actuator and
@@ -653,8 +653,9 @@ def _joint_type_refusal(pkg_dir, urdf_rel, children, applies, what):
 
     Parameters
     ----------
-    pkg_dir, urdf_rel : str
-        The package and its served URDF.
+    served : (dict, dict)
+        ``(by_name, by_child)`` of the served URDF's ``<joint>`` elements
+        (``routes_joints._served``).
     children : list of str
         The URDF child links the edit names.
     applies : callable
@@ -669,14 +670,13 @@ def _joint_type_refusal(pkg_dir, urdf_rel, children, applies, what):
         The message; None when the edit applies to every joint found
         (children with no joint are left to be reported as not matched).
     """
-    parsed = _parse_urdf(pkg_dir, urdf_rel)
-    by_child = {j["child_link"]: j for j in (parsed or {}).get("joints", [])}
+    by_child = served[1]
     bad = [by_child[c] for c in children
-           if c in by_child and not applies(by_child[c]["type"])]
+           if c in by_child and not applies(by_child[c].get("type"))]
     if not bad:
         return None
     types = " or ".join(t for t in URDF_JOINT_TYPES if applies(t))
-    return "; ".join(f"'{j['name']}' is {j['type']}: {what} needs a "
+    return "; ".join(f"'{j.get('name')}' is {j.get('type')}: {what} needs a "
                      f"{types} joint" for j in bad)
 
 

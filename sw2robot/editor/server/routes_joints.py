@@ -70,11 +70,14 @@ from .joint_values import (
 )
 from .link_edits import mass_only_lists
 from .package import (
+    _cad_mode,
     _joint_reviewed_ids,
     _refuse_shapeless_with_collision,
 )
 from .urdf_mode import (
+    _um,
     _um_live_urdf,
+    _um_served,
     _um_set_axis,
     _um_set_limits,
     _um_set_mimic,
@@ -220,9 +223,12 @@ class JointRoutes:
 
 def _served(ctx):
     """``(by_name, by_child)`` of the URDF the editor serves (the edits made
-    so far included), for both kinds of package."""
-    return _rebuilt_joints(ctx.pkg_dir,
-                           _um_live_urdf(ctx.pkg_dir, ctx.urdf_rel)[1])
+    so far included), for both kinds of package: the built URDF of a CAD
+    package, the in-memory overlay of a plain URDF (:func:`_um_served`),
+    which needs no file written beside it."""
+    if _cad_mode(ctx.pkg_dir) or _um["state"] is None:
+        return _rebuilt_joints(ctx.pkg_dir, ctx.urdf_rel)
+    return _um_served(_um["state"])
 
 
 def _limits_before(ctx, body):
@@ -230,12 +236,13 @@ def _limits_before(ctx, body):
     for both kinds of package before the way of saving is chosen: a range
     on a joint that has none is refused."""
     try:
-        decided = decide_limits(body.get("limits") or [], _served(ctx),
+        served = _served(ctx)
+        decided = decide_limits(body.get("limits") or [], served,
                                 bool(body.get("sweep")))
     except ValueError as e:
         raise refuse(str(e)) from e
     refusal = _joint_type_refusal(
-        ctx.pkg_dir, _um_live_urdf(ctx.pkg_dir, ctx.urdf_rel)[1],
+        served,
         [d.key for d in decided
          if not d.values["continuous"] and d.values["type"] is None],
         has_range, "a range")
@@ -305,7 +312,7 @@ def _physics_before(ctx, body):
         if problem is not None:
             raise refuse(f"{it.get('child')}: {problem}")
     refusal = _joint_type_refusal(
-        ctx.pkg_dir, _um_live_urdf(ctx.pkg_dir, ctx.urdf_rel)[1],
+        _served(ctx),
         [it.get("child") for it in body.get("physics") or []],
         is_single_dof, "physics")
     if refusal is not None:
