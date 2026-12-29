@@ -279,10 +279,44 @@ try {
         JSON.stringify(posts));
   check('the preview stays open after the edit keys',
         after.mode === 'collapsed_preview' && after.links > 0, JSON.stringify(after));
+  // the heat map speaks about the robot on screen: its heaviest link and
+  // every mass it reads are the preview URDF's, not the built robot's
+  const heaviest = async () => page.evaluate(async () => {
+    const { viewer } = await import('./dom.js');
+    const { packageState } = await import('./state.js');
+    const url = viewer.urdf;
+    const doc = new DOMParser().parseFromString(
+      await (await fetch(url)).text(), 'application/xml');
+    const shown = {};
+    for (const l of doc.querySelectorAll('robot > link')) {
+      const m = l.querySelector('inertial > mass');
+      if (m) { shown[l.getAttribute('name')] = Number(m.getAttribute('value')); }
+    }
+    const top = Object.entries(shown).sort((a, b) => b[1] - a[1])[0];
+    const row = document.querySelector('#heatlegend .heatrow');
+    const table = packageState.urdfMasses;
+    return { top, row: row?.dataset.link,
+             same: Object.keys(shown).length === Object.keys(table).length
+               && Object.entries(shown).every(([k, v]) => Math.abs(table[k] - v) < 1e-9) };
+  });
+  await page.click('#massheat');
+  await page.waitForSelector('#heatlegend .heatrow', { visible: true, timeout: 10000 });
+  const heat = await heaviest();
+  check('heat map over the preview reads the preview URDF\'s masses',
+        heat.same && heat.row === heat.top?.[0], JSON.stringify(heat));
   if (process.env.E2E_SHOT) { await page.screenshot({ path: process.env.E2E_SHOT }); }
   page.off('request', onReq);
   await clickAndWaitForRobot('normal', () => [...document.querySelectorAll('#renamelist button')]
     .find(b => b.textContent.includes('normal robot')).click());
+  await page.waitForFunction(async () => {
+    const { packageState } = await import('./state.js');
+    const { viewer } = await import('./dom.js');
+    return Object.keys(packageState.urdfMasses).every(k => viewer.robot?.links[k]);
+  }, { timeout: 15000 });
+  const back = await heaviest();
+  check('heat map over the normal robot reads its own masses again',
+        back.same && back.row === back.top?.[0], JSON.stringify(back));
+  await page.click('#massheat');
 }
 
 // ---- unresolved issues: a one-line pointer that opens the card -----------

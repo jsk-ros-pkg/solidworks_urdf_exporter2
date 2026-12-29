@@ -222,22 +222,11 @@ function heatEntries() {
     .sort((a, b) => b[1] - a[1]);
 }
 
-// which links carry a placeholder mass.  `default_mass_links` is keyed by the
-// COMPONENT name in CAD mode, so match a display link both ways -- the same
-// two-sided lookup the mass panel does.
+// which links carry a placeholder mass: `default_mass_links` names them by the
+// shown URDF's link names, acknowledged ones already left out by the server.
 function flaggedSet(entries) {
   const flagged = new Set(packageState.defaultMassLinks ?? []);
-  const out = new Set();
-  for (const [ln] of entries) {
-    const comp = packageState.compMeta[ln];
-    const acked = comp?.reviewed;
-    if (acked) { continue; }        // user acknowledged it: treat as real
-    if (flagged.has(ln) || (comp?.name && flagged.has(comp.name))
-        || comp?.default_mass) {
-      out.add(ln);
-    }
-  }
-  return out;
+  return new Set(entries.map(([ln]) => ln).filter(ln => flagged.has(ln)));
 }
 
 function clearPaint() {

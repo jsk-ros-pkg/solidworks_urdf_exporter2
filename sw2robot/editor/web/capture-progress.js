@@ -93,6 +93,33 @@ export async function fetchComponents({ again = false } = {}) {
   return null;
 }
 
+// The per-link tables of the URDF the viewer shows: its mass-only links,
+// masses, placeholder-mass links and mesh sizes, keyed by its link names.
+// The one place they are stored -- from /api/components for the built robot,
+// from /api/collapsed_preview_urdf for a variant's preview -- so the views
+// that read them (mass total, heat map, tree) always speak about the robot
+// on screen.
+function setViewTables(r) {
+  packageState.massOnlyLinks = new Set(r.mass_only ?? []);
+  packageState.urdfMasses = r.urdf_masses ?? {};
+  packageState.defaultMassLinks = r.default_mass_links ?? [];
+  packageState.urdfMeshBytes = r.urdf_mesh_bytes ?? {};
+  packageState.urdfMeshMissing = r.urdf_mesh_missing ?? [];
+}
+
+function repaintViewTables(r) {
+  updateMassChip(r);
+  refreshMassHeat();
+}
+
+// Show the tables of a URDF other than the built one (a variant preview).
+// An /api/components answer still on its way is the built robot's: drop it.
+export function showViewTables(r) {
+  compMetaGen += 1;
+  setViewTables(r);
+  repaintViewTables(r);
+}
+
 export async function refreshCompMeta() {
   const gen = ++compMetaGen;
   const r = await fetchComponents();
@@ -102,14 +129,7 @@ export async function refreshCompMeta() {
     packageState.linkColors = r.colors ?? {};   // keyed by viewer link name (composed too)
     applyPersistedColors();     // meta may arrive after geometry-loaded
     packageState.excludedList = r.excluded ?? [];
-    // mass-only links (final URDF link names == the viewer's link names)
-    packageState.massOnlyLinks = new Set(r.mass_only ?? []);
-    // the built URDF's per-link masses drive the total readout and the heat
-    // view; both repaint here so every edit that rebuilds is reflected
-    packageState.urdfMasses = r.urdf_masses ?? {};
-    packageState.defaultMassLinks = r.default_mass_links ?? [];
-    packageState.urdfMeshBytes = r.urdf_mesh_bytes ?? {};
-    packageState.urdfMeshMissing = r.urdf_mesh_missing ?? [];
+    setViewTables(r);
     // `mirror_limbs:` entries, so a link panel knows whether THIS link
     // already generates the limb on the other side
     packageState.mirrorLimbs = r.mirror_limbs ?? [];
@@ -117,8 +137,7 @@ export async function refreshCompMeta() {
     packageState.mimicRings = r.mimic_rings ?? {};
     packageState.buildReport = r.build_report ?? [];
     logBuildReport(packageState.buildReport);
-    updateMassChip(r);
-    refreshMassHeat();
+    repaintViewTables(r);
     const chip = document.getElementById('exclchip');
     chip.style.display = packageState.excludedList.length ? '' : 'none';
     chip.textContent = t('excl.chip', { n: packageState.excludedList.length });
