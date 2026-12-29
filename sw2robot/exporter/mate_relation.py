@@ -406,6 +406,32 @@ def _mate_constraints(m, axes_out, flags):
     return [], None
 
 
+def unmodelled_mates(mates):
+    """The types of the mates whose constraint the twist analysis leaves out.
+
+    The one place that says it: a mate :func:`_mate_constraints` reads as
+    a coupling (gear, rack and pinion, screw ...) or does not model (a slot,
+    an entity combination it cannot read) gives it no rows.
+
+    Parameters
+    ----------
+    mates : list of MateGeo or dict
+        One pair's mate geometry.
+
+    Returns
+    -------
+    list of str
+        The types, sorted, one entry per such mate.
+    """
+    out = []
+    for m in _dedup_geo([_as_dict(m) for m in mates or ()]):
+        flags = set()
+        rows, _ = _mate_constraints(m, [], flags)
+        if not rows and flags & {"coupling", "partial"}:
+            out.append(str(m["type"]))
+    return sorted(out)
+
+
 def _cluster_axes(axes):
     """Merge collinear (point, dir) axis candidates; keep first of each line."""
     out = []
