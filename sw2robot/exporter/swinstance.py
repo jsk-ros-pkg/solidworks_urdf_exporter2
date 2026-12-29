@@ -37,6 +37,7 @@ from .swcom import (
     solidworks_exe,
     solidworks_startup_lock,
 )
+from .swcom import com_init as _com_init
 
 START_TIMEOUT_S = 300.0      # a cold start measured 25-27 s; licence checks vary
 STOP_TIMEOUT_S = 120.0
@@ -46,14 +47,6 @@ NOTE_S = 10.0
 
 def _say(msg):
     print(f"[sw2robot-solidworks] {msg}", file=sys.stderr, flush=True)
-
-
-def _com_init():
-    import pythoncom
-    try:
-        pythoncom.CoInitialize()
-    except pythoncom.com_error:
-        pass    # this thread's apartment is set up already
 
 
 def _session_of(pid):
