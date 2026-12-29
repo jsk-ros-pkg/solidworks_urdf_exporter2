@@ -1068,28 +1068,28 @@ def root_settings(config):
         link_name=root_link_name)
 
 
-def sw2urdf_frame_ports(sw2cfg, sw2_bound, comps):
+def sw2urdf_frame_ports(sw2cfg, sw2_bound, comps, anchors):
     """The configuration's component-less links, as ports (empty dummy links).
 
-    Their pose is the authored frame expressed in the parent link's anchor;
-    one whose parent is not in the model is skipped with a note.
+    Their pose is the authored frame expressed in the parent link's anchor
+    as the tree placed it (``anchors``, :func:`_finalize_tree`) -- for the
+    root that is the authored frame turned by the root keys, so the frame
+    keeps its place on the parts.  One whose parent is not in the model is
+    skipped with a note.
     """
     ports = []
     for fl in sw2cfg.get("frame_links") or []:
         parent_comp = fl["parent_component"]
-        parent_rec = sw2cfg["links"].get(parent_comp) or {}
-        parent_anchor = np.asarray(
-            parent_rec.get("origin", np.eye(4)), float).reshape(4, 4)
-        rel = matrix_relative(parent_anchor,
-                              np.asarray(fl["origin"], float))
-        xyz, rpy = matrix_to_xyz_rpy(rel)
         parent_comp = sw2_bound.get(parent_comp, parent_comp)
         parent_link = next((c.link_name for c in comps
                             if c.name == parent_comp), None)
-        if parent_link is None:
+        if parent_link is None or parent_comp not in anchors:
             _report.note("cad", f"frame link {fl['link_name']!r} parent "
                   f"{parent_comp!r} is not in the model; skipping")
             continue
+        rel = matrix_relative(anchors[parent_comp],
+                              np.asarray(fl["origin"], float))
+        xyz, rpy = matrix_to_xyz_rpy(rel)
         ports.append(Port(name=safe_name(fl["link_name"]),
                           parent_link=parent_link,
                           xyz=list(xyz), rpy=list(rpy),
@@ -1109,9 +1109,10 @@ def sw2urdf_joint_tree(comps, adjacency, sw2, config, user_rows, row_index,
 
     Returns
     -------
-    tuple of (list, dict, list)
+    tuple of (list, dict)
         The directed joints, the configuration's component -> the part
-        bound in its place, and its frame links as ports.
+        bound in its place.  Its frame links are placed once the tree is
+        built (:func:`sw2urdf_frame_ports`).
     """
     sw2cfg = sw2.cfg
     # a SW2URDF link names a component this build expanded (a variant,
@@ -1153,12 +1154,11 @@ def sw2urdf_joint_tree(comps, adjacency, sw2, config, user_rows, row_index,
         directed = claimed + resolve_directed(
             comps, user_rows, adjacency, row_index=row_index,
             cad_names=cad_names, problems=problems)
-    ports = sw2urdf_frame_ports(sw2cfg, sw2_bound, comps)
     directed, _replaced = _sw2urdf_merge_directed(
         sw2_directed, directed or [])
     print("      SW2URDF config: using directed revolute tree "
           f"({len(directed)} joints)")
-    return directed, sw2_bound, ports
+    return directed, sw2_bound
 
 
 def marker_base_hint(graph, comps, sw2):
@@ -1612,9 +1612,9 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
     if config:
         base_hint = base_hint or config.get("base")
     root = root_settings(config)
-    ports, sw2_bound, asked_base = [], {}, None
+    sw2_bound, asked_base = {}, None
     if sw2cfg is not None:
-        directed, sw2_bound, ports = sw2urdf_joint_tree(
+        directed, sw2_bound = sw2urdf_joint_tree(
             comps, adjacency, sw2, config, user_rows, row_index, cad_names,
             problems)
         asked_base = base_hint
@@ -1638,7 +1638,7 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
     apply_link_overrides(comps, config, index=link_index)
     # the config's ports come before the SW2URDF frame links
     ports, deferred_ports, port_positions = config_ports(
-        comps, config, link_index, cad_names, ports)
+        comps, config, link_index, cad_names, [])
     closures_out = []
     anchor_frames = anchor_frames_of(sw2cfg, sw2_bound, comps, base,
                                      base_hint, variant_source)
@@ -1649,6 +1649,11 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
                         root_xyz=root.xyz, closures_out=closures_out,
                         anchor_frames=anchor_frames, anchors_out=anchors,
                         up_axis=up_axis, motors=actuator_names(config))
+    if sw2cfg is not None:
+        # in the parent's anchor as the tree placed it (the root's is
+        # turned by the root keys), as the CAD coordinate systems are
+        ports = ports + sw2urdf_frame_ports(sw2cfg, sw2_bound, comps,
+                                            anchors)
     ports = cad_coordinate_system_ports(graph, comps, joints, anchors, base,
                                         config, sw2, sw2_bound, ports,
                                         deferred_ports)
