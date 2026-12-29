@@ -3032,16 +3032,17 @@ def _fold_links(root, merge_fixed, mass_only):
         merge_fixed_links(root, only=mass_only)
 
 
-def _fold_tree(root, merge_fixed, mass_only, free_root, ros_version,
+def _fold_tree(root, merge_fixed, mass_only, free_root, keep_closures,
                loop_closures, gazebo_sensors, gz_sensors, gz_placements):
     """Fold the links (:func:`_fold_links`) and give a moving link without
     an ``<inertial>`` a negligible one, both in ``root`` in place, printing
-    a note naming those; move the sensors and (ROS 2) loop-closure ends on a
-    folded link onto the link it becomes part of.
+    a note naming those; move the sensors and (``keep_closures``: a ROS 2
+    package, or a caller that asked for the closures) the loop-closure ends
+    on a folded link onto the link it becomes part of.
 
     Returns ``(loop_closures, gazebo_sensors, gz_sensors, gz_placements)``
     as they are after the fold."""
-    if loop_closures and ros_version == 2:
+    if loop_closures and keep_closures:
         # the relay reads each closure from the root, which neither the fold
         # nor the re-centring below moves
         loop_closures = root_loop_closures(loop_closures, root)
@@ -3060,7 +3061,7 @@ def _fold_tree(root, merge_fixed, mass_only, free_root, ros_version,
         print(f"note: {len(weighed)} link(s) with no <inertial> on a moving "
               f"joint given a negligible one ({NEGLIGIBLE_MASS:g} kg): "
               f"{', '.join(weighed)}")
-    if loop_closures and ros_version == 2:
+    if loop_closures and keep_closures:
         # a closure end on a folded link moves onto the link it becomes part
         # of, which the shipped relay finds in the URDF
         loop_closures = fold_loop_closures(
@@ -3700,7 +3701,8 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
                           zero_origins=True, progress=None, should_cancel=None,
                           materials=None, url_style="package", glb_up="z",
                           gazebo_sensors=None, mass_only=None, urdf_text=None, combine_link_meshes=False,
-                          share_part_meshes=False, free_root=False):
+                          share_part_meshes=False, free_root=False,
+                          closures_out=None):
     """``pkg_dir`` (a built package) -> ``[(arcname, bytes), ...]`` for a portable
     ROS package, all behind ``package://`` URLs.  The package is named
     ``pkg_name`` if given (validated, see :func:`ros_pkg_name`), else
@@ -3807,6 +3809,10 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
     CoACD/primitive source warmed) or ``"meshes"`` (per unique mesh converted),
     so a UI can show a live per-stage bar.
 
+    ``closures_out`` -- if given, a list -- gets the loop-closure config as
+    this URDF has it (each ``point``/``axis`` in its root link's frame, each
+    end on a link it keeps), whatever ``ros_version``; nothing without one.
+
     ``should_cancel`` -- if given -- is a zero-arg predicate checked between
     links/meshes; once it returns true the build raises :class:`ExportCancelled`
     (CoACD is not interruptible mid-link, so a cancel lands at the next
@@ -3853,8 +3859,9 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
     colors = index.resolve_map(colors, "colors")
     materials = index.resolve_map(materials, "materials")
     loop_closures, gazebo_sensors, gz_sensors, gz_placements = _fold_tree(
-        root, merge_fixed, mass_only, free_root, ros_version,
-        loop_closures, gazebo_sensors, gz_sensors, gz_placements)
+        root, merge_fixed, mass_only, free_root,
+        ros_version == 2 or closures_out is not None, loop_closures,
+        gazebo_sensors, gz_sensors, gz_placements)
     # load each source mesh ONCE and reuse it (size measurement + visual .dae +
     # collision .stl all share one load); disk-cache converted bytes + the size
     # measurement so a re-export of an unchanged model touches no trimesh at all
@@ -3885,6 +3892,10 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
                     should_cancel)
     _raise_export_errors(errors)
 
+    if closures_out is not None and loop_closures:
+        # the closures as this package's URDF has them (root frame, folded
+        # ends), for a caller that converts this URDF further (MuJoCo)
+        closures_out.append(loop_closures)
     new_urdf = _urdf_text(root)
     files.append((f"{pkg}/urdf/{urdf_stem}.urdf", new_urdf.encode("utf-8")))
     if ros_version == 2:
@@ -3914,7 +3925,8 @@ def write_ros_description_package(pkg_dir, robot_name, dest_dir,
                                   ctx_fmt=None, materials=None, glb_up="z",
                                   gazebo_sensors=None, mass_only=None,
                                   urdf_text=None, combine_link_meshes=False,
-                                  share_part_meshes=False, free_root=False):
+                                  share_part_meshes=False, free_root=False,
+                                  closures_out=None):
     """Write the ROS package under ``dest_dir`` and return its directory path.
     The package is named ``pkg_name`` if given, else ``<robot_name>_description``;
     the URDF inside is named ``urdf_name`` if given, else the package name, and
@@ -3929,7 +3941,7 @@ def write_ros_description_package(pkg_dir, robot_name, dest_dir,
     (``"y"`` writes ``.glb`` in the glTF Y-up convention), ``gazebo_sensors``,
     ``mass_only``, ``urdf_text`` and ``free_root`` (the base is free, so
     the body that gets the free joint moves: see
-    :func:`_weigh_moving_frames`) are passed through
+    :func:`_weigh_moving_frames`) and ``closures_out`` are passed through
     to :func:`build_ros_description`."""
     pkg = ros_pkg_name(robot_name, pkg_name)
     files = build_ros_description(pkg_dir, robot_name, email=email,
@@ -3947,7 +3959,8 @@ def write_ros_description_package(pkg_dir, robot_name, dest_dir,
                                   mass_only=mass_only, urdf_text=urdf_text,
                                   combine_link_meshes=combine_link_meshes,
                                   share_part_meshes=share_part_meshes,
-                                  free_root=free_root)
+                                  free_root=free_root,
+                                  closures_out=closures_out)
     _write_files(dest_dir, files)
     return os.path.join(os.path.abspath(dest_dir), pkg)
 
