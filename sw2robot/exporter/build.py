@@ -86,6 +86,12 @@ def parser():
                     help="--mujoco actuator per joint (default: position)")
     ap.add_argument("--mujoco-kp", type=float, default=50.0,
                     help="gain of the --mujoco position servos (default 50)")
+    ap.add_argument("--mujoco-kv", type=float, default=None,
+                    help="gain of the --mujoco-actuator velocity servos "
+                         "(also the D term of the position ones); default: "
+                         "each velocity servo is its joint's motor, of "
+                         "torque-speed slope effort/velocity, and the "
+                         "position ones get 1")
     ap.add_argument("--mujoco-armature", type=float, default=0.0,
                     help="reflected rotor inertia on every --mujoco joint "
                          "(kg*m^2); not derivable from CAD, so default 0")
@@ -116,6 +122,7 @@ def _build_from_args(args, visual_format, collision_format, exclude):
           mujoco_name=args.mujoco_name,
           mujoco_fixed_base=args.mujoco_fixed_base,
           mujoco_actuator=args.mujoco_actuator, mujoco_kp=args.mujoco_kp,
+          mujoco_kv=args.mujoco_kv,
           mujoco_armature=args.mujoco_armature,
           mujoco_self_collision=args.mujoco_self_collision,
           mujoco_backemf_damping=not args.mujoco_no_backemf_damping,
