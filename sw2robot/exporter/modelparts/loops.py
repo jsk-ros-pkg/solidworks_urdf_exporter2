@@ -26,6 +26,7 @@ from ..state import edge_ends
 from .hardware import on_motor_axis
 from .limits import _carried_limit_misfit
 from .records import safe_name
+from .ties import pick_min
 
 
 def _auto_mimic(comps, adjacency, parent_of, edge_info):
@@ -584,9 +585,9 @@ def _auto_loop_mimic(comps, adjacency, parent_of, edge_info, base,
         # unit linkage travel, so it is the natural input (and the
         # best-conditioned to drive).  Ties by the names of the links it
         # joins, not by the tree around it.
-        driver = min(drivers, key=lambda h: (not h["motor"],
-                                             round(moving_bar(h), 9),
-                                             h["names"]))
+        driver = pick_min(drivers, lambda h: (not h["motor"],
+                                              float(moving_bar(h)),
+                                              h["names"]))
         other_ground = next(h for h in ground_h if h is not driver)
         g_in = moving_group(driver)
         g_out = moving_group(other_ground)

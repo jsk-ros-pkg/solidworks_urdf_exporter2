@@ -26,6 +26,7 @@ import numpy as np
 from . import report as _report
 from .joint_types import is_single_dof
 from .linalg import svd as _svd
+from .modelparts.ties import clearly_below
 from .state import edge_ends
 
 
@@ -754,7 +755,9 @@ def _cluster_axes(axes):
 # robot came out with 0 revolute joints.  `strict_min_radius:` in joints.yaml
 # lets such a machine lower it without weakening the default for everyone else.
 # A non-fastener pair whose mates leave a single turn, or that the CAD shows
-# turned, is exempt without it (see _small_boss_bearing).
+# turned, is exempt without it (see _small_boss_bearing).  A radius equal to
+# the cut-off within the tie tolerance is not below it (ties.clearly_below):
+# 3 mm is a usual shaft size, recorded a few bits either side of 0.003.
 _STRICT_MIN_RADIUS = 0.003
 
 
@@ -1081,7 +1084,8 @@ def _classify_geometry(geo, strict=False, min_radius=None):
         if np.linalg.norm(r) < 1e-6 * np.linalg.norm(xi):
             if strict:
                 rmax = _max_concentric_radius(recs)
-                if rmax is not None and rmax < strict_min_radius(min_radius):
+                if rmax is not None and clearly_below(
+                        rmax, strict_min_radius(min_radius)):
                     return "fixed", None, \
                         (f"geo: free axis but r={rmax*1000:.1f}mm "
                          f"= fastener, not bearing -> fixed" + extra)
@@ -1608,8 +1612,8 @@ class JointAxes:
         -------
         bool
             A line is off an axis when its direction is not within 0.999
-            of the axis' (either sense) or its point lies farther than
-            ``radial_tol`` from it.
+            of the axis' (either sense) or its point lies clearly farther
+            than ``radial_tol`` from it (:func:`~.ties.clearly_below`).
         """
         on_axis = np.ones(len(self.dirs), bool)
         for q, e in lines:
@@ -1618,7 +1622,7 @@ class JointAxes:
             radial = np.sqrt(((off - along[:, None] * self.dirs) ** 2)
                              .sum(axis=1))
             off_axis = ((np.abs((self.dirs * e).sum(axis=1)) < 0.999)
-                        | (radial > radial_tol))
+                        | clearly_below(radial_tol, radial))
             on_axis &= ~off_axis
         return bool(on_axis.any())
 

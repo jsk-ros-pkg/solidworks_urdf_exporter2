@@ -67,6 +67,7 @@ from .solver import (
     _warn_held_hinges,
     _welds_keeping_hinges,
 )
+from .ties import pick_max, pick_min
 
 # How many part names a binding error lists before it only counts the rest.
 _LISTED_CANDIDATES = 8
@@ -600,14 +601,8 @@ def choose_base(comps, ground, base_hint=None, adjacency=None,
         return (deg[c.name], bool(c.fixed) or c.name in ground,
                 -float(np.sum((p - centroid) ** 2)))
     pool = [c for c in comps if not c.is_fastener] or comps
-    return max(pool, key=score)
+    return pick_max(pool, score)
 
-
-# Two mate-less hosts this close (metres) to a part count as equally near.
-# Mirrored or patterned CAD positions agree only to the last few bits of a
-# float (~1e-12 m), far below any real modelling offset, so an exact float
-# comparison would let that noise -- not the tie-break -- pick the host.
-_HOST_TIE_DISTANCE = 1e-9
 
 # Two joint axes are one when their directions agree to this (1 - |cos|), and
 # for a hinge each point lies this close (m) to the other line.
@@ -1076,9 +1071,10 @@ def _auto_parent_map(comps, adjacency, base, drive_axes=()):
         jt, ax, _note = edge[key]
         return is_single_dof(jt) and on_motor_axis(ax, drive_axes)
 
-    def dist2(name):
-        t = by_name[name].world[:3, 3]
-        return float(t @ t)
+    def dist(name):
+        # the distance itself, not its square: the tie band of pick_min is
+        # then a length everywhere
+        return float(np.linalg.norm(by_name[name].world[:3, 3]))
 
     visited = {base.name}
     parent_of = {}
@@ -1148,8 +1144,7 @@ def _auto_parent_map(comps, adjacency, base, drive_axes=()):
         # Copies of one sub-assembly often share an origin, so a part sits
         # exactly as far from the matching part of every copy. Keep it in
         # its own copy: the deepest shared instance path wins a tie.
-        return (round(distance / _HOST_TIE_DISTANCE),
-                -shared_instance_depth(name, root), name not in visited,
+        return (distance, -shared_instance_depth(name, root), name not in visited,
                 current != base.name, name)
 
     def _twin_host(root):
@@ -1166,8 +1161,8 @@ def _auto_parent_map(comps, adjacency, base, drive_axes=()):
         if that instance is already placed; otherwise (the same-side parent is
         not reached yet) defer, so the rule never crosses sides."""
         parent_parts = _twin_parent_parts(root)
-        host = min((c.name for c in comps if c.part_path in parent_parts),
-                   key=lambda name: host_key(name, root), default=None)
+        host = pick_min((c.name for c in comps if c.part_path in parent_parts),
+                        lambda name: host_key(name, root))
         return host if host in visited else None
 
     def _fixed_host(root):
@@ -1176,7 +1171,7 @@ def _auto_parent_map(comps, adjacency, base, drive_axes=()):
         for unit in by_name[root].fixed_in:
             there = [n for n in visited if unit in by_name[n].fixed_in]
             if there:
-                return min(there, key=lambda name: host_key(name, root))
+                return pick_min(there, lambda name: host_key(name, root))
         return None
 
     def _depth(name):
@@ -1247,12 +1242,13 @@ def _auto_parent_map(comps, adjacency, base, drive_axes=()):
         mirrorable = [(r, _twin_host(r)) for r in rem] if not held else []
         mirrorable = [(r, h) for r, h in mirrorable if h is not None]
         if held:
-            root, host = min(held, key=lambda rh: (dist2(rh[0]), rh[0]))
+            root, host = pick_min(held, lambda rh: (dist(rh[0]), rh[0]))
             print(f"      note: '{root}' has no usable mates; it is fixed in "
                   f"its sub-assembly, so attaching it to '{host}', fixed "
                   "there too")
         elif mirrorable:
-            root, host = min(mirrorable, key=lambda rh: (dist2(rh[0]), rh[0]))
+            root, host = pick_min(mirrorable,
+                                  lambda rh: (dist(rh[0]), rh[0]))
             print(f"      note: '{root}' has no mates; mirroring its mated "
                   f"twin's connection -> '{host}'")
         else:
@@ -1265,11 +1261,11 @@ def _auto_parent_map(comps, adjacency, base, drive_axes=()):
             # Within an expanded sub-assembly that has no outside mates, start
             # from the child fixed to its frame: hanging the unit from a MOVING
             # child (the arm of a hinge) inverts the joint in the world.
-            root = min(rem, key=lambda r: (_twin_depth(r),
-                                           not by_name[r].sub_anchor,
-                                           dist2(r), r))
+            root = pick_min(rem, lambda r: (_twin_depth(r),
+                                            not by_name[r].sub_anchor,
+                                            dist(r), r))
             if _twin_depth(root) < (1 << 30):
-                host = min(visited, key=lambda name: host_key(name, root))
+                host = pick_min(visited, lambda name: host_key(name, root))
                 print(f"      note: '{root}' has no usable mates; anchoring "
                       f"its mirrored limb on the nearest component '{host}'")
             else:

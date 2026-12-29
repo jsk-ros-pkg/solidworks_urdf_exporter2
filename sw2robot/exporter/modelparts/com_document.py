@@ -47,6 +47,7 @@ from .com_parts import (
 )
 from .mass import _read_part_props
 from .records import Component, safe_name
+from .ties import clearly_below
 
 
 def _sw2urdf_attribute_string(attribute, parameter_name):
@@ -413,7 +414,7 @@ def _snap_unsolved_mates(comps, adjacency, pkg_dir=None):
         clash = min((float(np.linalg.norm(new_pos - q))
                      for nm, q in same_part_pos.get(c.part_path, [])
                      if nm != top), default=np.inf)
-        if clash < 0.003:                    # 3 mm: a clear overlap, not a repair
+        if clearly_below(clash, 0.003):      # 3 mm: a clear overlap, not a repair
             print(f"      skipped auto-correct of '{top}': snapping "
                   f"{np.linalg.norm(move)*1000:.1f} mm would stack it on a "
                   f"sibling instance (same part in a different role) -- "

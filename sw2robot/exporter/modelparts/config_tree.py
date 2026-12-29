@@ -64,6 +64,7 @@ from .loops import (
 )
 from .records import Joint, _cad_lock, _config_error
 from .solver import _mirror_axis_fallback, _warn_held_hinges
+from .ties import clearly_below, pick_min
 from .tree import (
     _auto_parent_map,
     _declared_physics,
@@ -1296,8 +1297,9 @@ def _mate_bonds(comps, adjacency, base_name, parent_of, edge_info):
             d = np.asarray(d, float) / np.linalg.norm(d)
             v = p - np.asarray(q, float)
             along = float(v @ d)
-            if (abs(along) <= _PIN_REACH
-                    and np.linalg.norm(v - along * d) <= _BEARING_RADIAL_TOL):
+            if (not clearly_below(_PIN_REACH, abs(along))
+                    and not clearly_below(_BEARING_RADIAL_TOL,
+                                  float(np.linalg.norm(v - along * d)))):
                 return parent
         return None
 
@@ -1495,7 +1497,7 @@ def _supports_ride_their_parts(comps, adjacency, supports, seen, rides,
             if not others or not all(rides.get(m) for m in others):
                 continue
             at = by_name[n].world[:3, 3]
-            found[n] = min(others, key=lambda m: (float(np.linalg.norm(
+            found[n] = pick_min(others, lambda m: (float(np.linalg.norm(
                 by_name[m].world[:3, 3] - at)), m))
             seen.add(n)
             rides[n] = True
