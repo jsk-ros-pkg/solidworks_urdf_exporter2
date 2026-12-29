@@ -46,8 +46,17 @@ page.on('pageerror', e => {
   console.log('PAGEERROR', e.stack ?? e.message);
   fails += 1;
 });
+// the package each edit names (X-Sw2robot-Package), and the one /api/info gives
+const sentPackage = [];
+page.on('request', r => {
+  if (r.method() === 'POST' && r.url().includes('/api/set_collision')) {
+    sentPackage.push(r.headers()['x-sw2robot-package'] ?? '(none)');
+  }
+});
 await page.goto(URL, { waitUntil: 'networkidle2', timeout: 60000 });
 await page.waitForSelector('.joint .jname', { timeout: 30000 });
+const shownPackage = encodeURIComponent(await page.evaluate(async () =>
+  (await (await fetch('/api/info')).json()).package));
 
 const entry = () => page.evaluate(async l =>
   (await (await fetch('/api/collision_config')).json()).links[l]?.entry ?? null,
@@ -216,6 +225,39 @@ try {
   await click('#li_coll .cl-del[data-i="0"]');
   check('delete removes it', await waitFor(async () =>
     (await entry())?.primitives?.length === before - 1));
+
+  // --- every edit names the package the page shows (api-fetch.js) ----------
+  check('edits carry the page\'s package', sentPackage.length > 0
+        && sentPackage.every(h => h === shownPackage), sentPackage.slice(0, 3).join());
+
+  // --- a save made on an older entry drops nothing -------------------------
+  // another tab (here: a request this panel does not see) adds a box; this
+  // panel's draft still lacks it, so its next save is refused and re-read,
+  // and the save made then keeps the box
+  const other = { name: 'other_0', type: 'box', xyz: [0, 0, 0], rpy: [0, 0, 0],
+                  size: [0.004, 0.004, 0.004] };
+  const was = await entry();
+  const elsewhere = await page.evaluate(async (l, e) => (await fetch('/api/set_collision', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ link: l, entry: e }) })).status,
+  LINK, { ...was, primitives: [...was.primitives, other] });
+  check('another tab adds a box', elsewhere === 200, String(elsewhere));
+  const n = was.primitives.length;
+  await click('#li_coll .cl-add[data-type="sphere"]');
+  await sleep(1500);
+  const afterStale = (await entry())?.primitives?.map(p => p.name) ?? [];
+  check('the stale save is refused and keeps the other tab\'s box',
+        afterStale.includes('other_0') && afterStale.length === n + 1,
+        afterStale.join());
+  check('the panel shows the saved entry again', await waitFor(async () =>
+    (await page.$$('#li_coll .cl-del')).length === n + 1));
+  await page.waitForSelector('#li_coll .cl-add[data-type="sphere"]', { timeout: 10000 });
+  await click('#li_coll .cl-add[data-type="sphere"]');
+  check('the change made again keeps the box', await waitFor(async () => {
+    const names = (await entry())?.primitives?.map(p => p.name) ?? [];
+    return names.includes('other_0') && names.length === n + 2;
+  }), JSON.stringify((await entry())?.primitives?.map(p => p.name)));
+  await shot('04_stale_save_refused');
 } finally {
   const cleared = await page.evaluate(async l => (await fetch('/api/set_collision', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },

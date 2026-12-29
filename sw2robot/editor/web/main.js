@@ -1,3 +1,4 @@
+import './api-fetch.js';     // first: every request names the package shown
 import { extractFlow } from './export-box.js';
 import { loadRobot } from './load.js';
 import './state.js';
@@ -73,6 +74,14 @@ export function renderSwStatus() {
     }
   } catch { /* status is best-effort */ }
 })();
+
+// the server holds another package than this page shows (api-fetch.js):
+// nothing was saved; offer to show the one it holds
+globalThis.addEventListener('sw2robot:package-changed', ev => {
+  const held = ev.detail?.info;
+  if (!held?.urdf) { return; }
+  if (confirm(t('edit.reloadOther', { name: held.name }))) { loadRobot(held); }
+});
 
 const info = await (await fetch('/api/info')).json();
 if (info.urdf) { loadRobot(info); }

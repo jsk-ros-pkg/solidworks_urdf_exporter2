@@ -124,6 +124,11 @@ class Edit:
     reads_body : bool
         False for an edit that takes no body: the request's body is not
         read (a malformed one is not refused) and ``body`` is ``{}``.
+    entry : callable, optional
+        For an edit whose request replaces an entry whole:
+        ``entry(ctx, body, raw)`` -> ``raw`` (the request's ``base``, or
+        :data:`ON_DISK` for the entry joints.yaml holds) normalised, so
+        that :func:`refuse_stale` can compare them.
     """
     cad: Any
     urdf: Any
@@ -136,6 +141,34 @@ class Edit:
     reads_body: bool = True
     label: Callable[[dict], str] | None = None
     fields: dict | None = None
+    entry: Callable | None = None
+
+
+#: ``entry(ctx, body, ON_DISK)``: the entry as joints.yaml now holds it.
+ON_DISK = object()
+
+#: The request field naming the entry the page's change was made on.
+BASE = "base"
+
+
+def refuse_stale(edit, ctx, body):
+    """Refuse (409) an edit that sends a whole entry made on another one
+    than joints.yaml holds now.
+
+    An edit whose request replaces an entry whole (``Edit.entry``) may send
+    ``base``: the entry, as the page read it, that its change was made on.
+    When the file holds another one now (another tab saved, or a hand
+    edit), saving would drop what the page never showed: refused, nothing
+    written.  Both are compared as ``edit.entry`` normalises them.  A
+    request without ``base`` (a script, an older page) is not checked."""
+    if edit.entry is None or BASE not in body:
+        return
+    now = edit.entry(ctx, body, ON_DISK)
+    if edit.entry(ctx, body, body[BASE]) != now:
+        raise refuse("the entry was changed elsewhere (another tab, or by hand "
+                     "in joints.yaml) since this page read it; nothing was "
+                     "saved, the page shows the saved one now: make the "
+                     "change again", 409)
 
 
 def with_requests(edits, requests):
@@ -285,6 +318,7 @@ def _run(handler, cls, edit, body):
         raise refuse(edit.missing.format(name=ctx.name))
     with open(ctx.yml, encoding="utf-8") as f:
         ctx.txt = f.read()
+    refuse_stale(edit, ctx, body)
     save = way(ctx, body)
     res = edit_package(ctx.pkg_dir, ctx.yml, ctx.doc.text, save.label,
                        ctx.urdf_rel, kind=save.kind, wants=save.wants,
