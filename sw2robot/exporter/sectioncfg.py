@@ -436,3 +436,62 @@ def port_names(cfg):
         out.append((name, port_joint_name(
             name, p.get("joint_name") if isinstance(p, dict) else None)))
     return out
+
+
+def addin_parts(addin_names):
+    """Add-in link name -> the part it names, for a build with
+    ``sw2urdf_config: off`` (:func:`rows_by_part`, ``base:``).
+
+    Parameters
+    ----------
+    addin_names : dict
+        Component name -> add-in link name
+        (:func:`~.modelparts.assemble._addin_link_names`).
+
+    Returns
+    -------
+    dict
+        Each link name to the first component the add-in gives it, the
+        component a followed configuration binds that name to.
+    """
+    part = {}
+    for comp, link in (addin_names or {}).items():
+        if link:
+            part.setdefault(str(link), comp)
+    return part
+
+
+def rows_by_part(config, parts):
+    """``config`` with its ``joints:`` row ends that name an add-in link
+    naming its part instead (:func:`addin_parts`).
+
+    Parameters
+    ----------
+    config : dict or None
+    parts : dict
+        :func:`addin_parts`.
+
+    Returns
+    -------
+    dict or None
+        A copy with the rows renamed when ``parts`` names any link;
+        ``config`` itself otherwise.  The rows keep their order, so a row's
+        position is its position as written.
+    """
+    if not config or not parts or not joints_section(config):
+        return config
+
+    def end(name):
+        return parts.get(name, name) if isinstance(name, str) else name
+
+    rows = []
+    for row in joint_rows_as_written(config):
+        if isinstance(row, dict):
+            row = dict(row)
+            for key in ("parent", "child"):
+                if key in row:
+                    row[key] = end(row[key])
+            if isinstance(row.get("between"), (list, tuple)):
+                row["between"] = [end(n) for n in row["between"]]
+        rows.append(row)
+    return {**config, "joints": rows}
