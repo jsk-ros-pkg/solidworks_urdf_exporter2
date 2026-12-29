@@ -35,6 +35,8 @@
   'common.openFirst': '请先打开一个功能包',
   'common.compFail': a => `无法显示功能包的链接数据（质量、颜色、已排除、仅质量和仅坐标系的零件）：${a.e}`,
   'edit.note': a => `编辑提示：${a.m}`,
+  'edit.otherPackage': a => `已拒绝，服务器上打开的是另一个机器人：${a.e}`,
+  'edit.reloadOther': a => `服务器现在打开的是 ${a.name}（另一个标签页打开了它，或服务器已重启）。没有保存任何内容。要在此页面加载 ${a.name} 吗？`,
   'edit.failed': a => `编辑失败：${a.e}`,
   'bulk.colorLinkFail': a => `${a.l} 颜色未保存：${a.e}`,
   'common.rebuilding': a => `${a.what}，正在重新生成 …`,

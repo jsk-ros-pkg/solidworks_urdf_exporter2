@@ -143,6 +143,39 @@ def _copied_collisions(cfg, names, pkg_dir, urdf_rel, own):
     return out
 
 
+def _link_collision_key(doc, link, key=None, pkg_dir=None):
+    """The ``collision:`` key of URDF link ``link`` in ``doc`` (a
+    JointsDoc): ``key`` when the section has it, else the key ``pkg_dir``'s
+    names give the link."""
+    from sw2robot.exporter import collision as C
+
+    raw = (doc.data or {}).get(C.COLLISION_KEY) or {}
+    if not key or key not in raw:
+        key = package_names(doc.text, pkg_dir).link_keys.get(link, link)
+    return key
+
+
+def _normal_link_collision(entry, key):
+    """``entry`` (one link's ``collision:`` mapping, or None) as the
+    section saves it; ``{}`` for none or all defaults.  CollisionConfigError
+    for a malformed entry."""
+    from sw2robot.exporter import collision as C
+
+    if entry is None:
+        return {}
+    return C.parse_link_collision(entry, f"{C.COLLISION_KEY}.{key}").to_config()
+
+
+def _link_collision_entry(doc, link, key=None, pkg_dir=None):
+    """``(key, entry)`` of link ``link``'s ``collision:`` entry as ``doc``
+    holds it, normalised (``{}`` for none)."""
+    from sw2robot.exporter import collision as C
+
+    key = _link_collision_key(doc, link, key, pkg_dir)
+    raw = ((doc.data or {}).get(C.COLLISION_KEY) or {}).get(key)
+    return key, _normal_link_collision(raw, key)
+
+
 def _set_link_collision_yaml(doc, link, entry, key=None, pkg_dir=None):
     """Set link ``link``'s ``collision:`` entry to ``entry`` (None or
     all-defaults removes it).
@@ -155,14 +188,9 @@ def _set_link_collision_yaml(doc, link, entry, key=None, pkg_dir=None):
     CollisionConfigError for a malformed entry."""
     from sw2robot.exporter import collision as C
 
-    cfg = doc.data or {}
-    raw = dict(cfg.get(C.COLLISION_KEY) or {})
-    if not key or key not in raw:
-        key = package_names(doc.text, pkg_dir).link_keys.get(link, link)
-    normal = {}
-    if entry is not None:
-        normal = C.parse_link_collision(
-            entry, f"{C.COLLISION_KEY}.{key}").to_config()
+    raw = dict((doc.data or {}).get(C.COLLISION_KEY) or {})
+    key = _link_collision_key(doc, link, key, pkg_dir)
+    normal = _normal_link_collision(entry, key)
     if normal:
         raw[key] = normal
     else:

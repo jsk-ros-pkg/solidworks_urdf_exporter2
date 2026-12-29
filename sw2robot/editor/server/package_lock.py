@@ -35,6 +35,39 @@ def _key(pkg_dir):
     return os.path.normcase(os.path.abspath(pkg_dir)) if pkg_dir else ""
 
 
+#: The request header in which the page names the package it shows (the
+#: ``package`` of ``/api/info``, percent-encoded); sent by every page request
+#: (web/api-fetch.js) and checked by :func:`shown_package_refusal`.
+PACKAGE_HEADER = "X-Sw2robot-Package"
+
+
+def package_id(pkg_dir, urdf_rel):
+    """The identity of the open package: its folder (as :func:`package_lock`
+    keys it) and the URDF in it; ``""`` when none is open."""
+    if not pkg_dir:
+        return ""
+    return _key(pkg_dir) + "|" + (urdf_rel or "")
+
+
+def shown_package_refusal(header_value, pkg_dir, urdf_rel):
+    """The message refusing a request whose page shows another package than
+    the open one, or None when it may go on.
+
+    ``header_value`` is the request's :data:`PACKAGE_HEADER` (None when not
+    sent: a script or an older page, which go on as before)."""
+    if header_value is None:
+        return None
+    import urllib.parse
+
+    shown = urllib.parse.unquote(header_value)
+    if shown == package_id(pkg_dir, urdf_rel):
+        return None
+    now = os.path.splitext(os.path.basename(urdf_rel))[0] if urdf_rel else None
+    return ("this page shows another robot than the one the server has open "
+            f"now ({now or 'none'}): it was opened in another tab, or the "
+            "server was restarted. Nothing was saved; load the robot again.")
+
+
 def package_lock(pkg_dir):
     """The re-entrant lock of the package ``pkg_dir`` (one per folder; ``None``
     when no package is open has its own)."""

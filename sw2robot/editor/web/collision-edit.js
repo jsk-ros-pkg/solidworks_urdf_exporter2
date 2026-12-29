@@ -341,6 +341,22 @@ function commitGizmo() {
 }
 
 // ---- save --------------------------------------------------------------------
+// the entry of `link` that joints.yaml holds as the page knows it (null: no
+// entry of its own; a mirror copy's shown entry is its source's)
+function savedEntry(link) {
+  const l = collState.data?.links?.[link];
+  return l?.from === 'own' ? l.entry : null;
+}
+// take in what a kept save wrote, so the next queued save is made on it
+function keepSaved(r) {
+  const links = collState.data?.links;
+  if (!links || !r?.link) { return; }
+  if (r.entry && Object.keys(r.entry).length) {
+    links[r.link] = { key: r.key, entry: r.entry, from: 'own' };
+  } else if (links[r.link]?.from === 'own') {
+    delete links[r.link];
+  }
+}
 // saves go in the page's one line of edits (edit-queue.js)
 let lastSave = Promise.resolve();
 let pendingSaves = 0;      // saves queued or in flight
@@ -355,8 +371,13 @@ function save(label) {
   lastSave = queueEdit(async post => {
     let failed = false;
     try {
-      const r = await post('/api/set_collision', { link, key, entry, label });
+      // the link's own entry as the page last read or saved it: the server
+      // refuses the change when the file holds another one now (another
+      // tab, a hand edit) instead of dropping what the page never showed
+      const base = savedEntry(link);
+      const r = await post('/api/set_collision', { link, key, entry, label, base });
       if (r.changed) { log(t('coll.saved', { link }), 'ok'); }
+      keepSaved(r);
       refreshHistory();
     } catch (e) {
       failed = true;

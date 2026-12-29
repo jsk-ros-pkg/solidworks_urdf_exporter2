@@ -18,6 +18,7 @@ from .commit import (
     want_setting,
 )
 from .edit_front import (
+    ON_DISK,
     Answer,
     Edit,
     Save,
@@ -44,6 +45,8 @@ from .package_lock import (
 )
 from .variants import (
     _collision_payload,
+    _link_collision_entry,
+    _normal_link_collision,
     _set_link_collision_yaml,
 )
 from .yamldoc import (
@@ -281,10 +284,22 @@ def _set_collision(ctx, body):
         reply, checked=checked)
 
 
+def _collision_entry(ctx, body, raw):
+    """The link's ``collision:`` entry ``raw`` (``ON_DISK``: as joints.yaml
+    holds it) normalised as it is saved, for the stale check of
+    :func:`edit_front.refuse_stale`."""
+    try:
+        key, now = _link_collision_entry(ctx.doc, body.get("link"),
+                                         body.get("key"), ctx.pkg_dir)
+        return now if raw is ON_DISK else _normal_link_collision(raw, key)
+    except ValueError as e:
+        raise refuse(str(e)) from e
+
+
 #: The collision edits: the CAD function and the plain-URDF one of each.
 COLLISION_EDITS = with_requests({
     "set_collision": Edit(
-        cad=_set_collision,
+        cad=_set_collision, entry=_collision_entry,
         urdf="collision geometry is set in a CAD package's joints.yaml",
         needs=lambda b: b.get("link"), needs_message="no package/link"),
 }, LINK_REQUESTS)

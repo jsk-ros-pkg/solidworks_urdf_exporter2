@@ -139,7 +139,13 @@ from .server.package import (  # noqa: F401
     _urdf_link_mesh_bytes,
     _urdf_root_link,
 )
-from .server.package_lock import holding_open_package, package_lock
+from .server.package_lock import (
+    PACKAGE_HEADER,
+    holding_open_package,
+    package_id,
+    package_lock,
+    shown_package_refusal,
+)
 from .server.paths import (  # noqa: F401
     _DATA_DIR,
     HERE,
@@ -476,6 +482,9 @@ POST_READS = {
 # waits for an edit.  Nor do the long jobs (extraction, export, collision
 # preview) hold the lock: an edit or another package would wait minutes.
 GET_CHANGES = {"/api/open"}
+# GET routes whose answer is the open package (an export): like every
+# POST_CHANGES, refused when the page shows another one
+GET_OF_PACKAGE = {"/api/export/zip", "/api/export/zip/start"}
 
 
 def _post_route(path):
@@ -652,7 +661,7 @@ class _Handler(JointRoutes, LinkRoutes, RobotRoutes, CollisionRoutes, ExportRout
     def _info(self):
         cls = type(self)
         if not cls.urdf_rel:
-            return {"name": None, "urdf": None, "mode": None}
+            return {"name": None, "urdf": None, "mode": None, "package": ""}
         # 'cad' = joints.yaml + build() path; 'urdf' = direct overlay editing
         # (the frontend gates URDF-only controls such as inertial editing on this)
         from sw2robot.exporter import snapshots
@@ -673,6 +682,8 @@ class _Handler(JointRoutes, LinkRoutes, RobotRoutes, CollisionRoutes, ExportRout
             {**ROBOT_EDITS, **LINK_EDITS, **JOINT_EDITS, **COLLISION_EDITS},
             cls.pkg_dir, cls.urdf_rel)
         return {"name": cls.robot_name, "urdf": "/pkg/" + cls.urdf_rel,
+                # the page sends it back with every request (PACKAGE_HEADER)
+                "package": package_id(cls.pkg_dir, cls.urdf_rel),
                 "mode": "cad" if cad else "urdf",
                 "refused_edits": refused,
                 # what a re-extract would re-open, and on which configuration.
@@ -746,6 +757,8 @@ class _Handler(JointRoutes, LinkRoutes, RobotRoutes, CollisionRoutes, ExportRout
                 return self._send_json(_job)
             if path == "/api/extract/cancel":
                 return self._get_extract_cancel(path, query, cls)
+            if path in GET_OF_PACKAGE and self._refuse_other_package():
+                return None
             if path in GET_CHANGES:      # only /api/open
                 with holding_open_package(lambda: cls.pkg_dir):
                     return self._get_open(path, query, cls)
@@ -1062,7 +1075,23 @@ class _Handler(JointRoutes, LinkRoutes, RobotRoutes, CollisionRoutes, ExportRout
         # a change of the package runs alone, from its first read to its
         # answer (see server/package_lock.py)
         with holding_open_package(lambda: type(self).pkg_dir):
+            if self._refuse_other_package():
+                return None
             return self._dispatch_post(handler, parsed)
+
+    def _refuse_other_package(self):
+        """Refuse (409, nothing done) a request from a page that shows
+        another package than the open one; True when it was refused.  The
+        one check of every request that changes or exports the package."""
+        cls = type(self)
+        msg = shown_package_refusal(self.headers.get(PACKAGE_HEADER),
+                                    cls.pkg_dir, cls.urdf_rel)
+        if msg is None:
+            return False
+        logger.error(f"[sw2robot.web] {self.path}: refused: {msg}")
+        self._send_json({"error": msg, "package_changed": True,
+                         "info": self._info()}, 409)
+        return True
 
     def _post_configuration(self, parsed):
         """POST /api/configuration"""
