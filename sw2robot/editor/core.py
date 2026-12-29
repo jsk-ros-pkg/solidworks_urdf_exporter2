@@ -202,18 +202,21 @@ def load_module(urdf_path, package_dir=None) -> RobotCompilerState:
 
 
 def import_module(package_dir, config_path=None, base_hint=None,
-                  exclude=None, variant=None) -> RobotCompilerState:
+                  exclude=None, variant=None,
+                  fresh_config=False) -> RobotCompilerState:
     """Build the CAD module headlessly (sw2robot.exporter build half, NO
     SolidWorks) from a cached ``graph.json`` package, then load it into a
     state.
 
     With ``variant`` (a name under the config's ``variants:``) the build
     variant is built and loaded instead; its state is named
-    ``<robot>_<variant>``."""
+    ``<robot>_<variant>``.  Without ``config_path`` the package's own
+    joint config is used (:func:`~sw2robot.exporter.export.package_config`)."""
     from sw2robot.exporter.export import build
 
     urdf_path = build(package_dir, config_path=config_path,
-                      base_hint=base_hint, exclude=exclude, variant=variant)
+                      base_hint=base_hint, exclude=exclude, variant=variant,
+                      fresh_config=fresh_config)
     return load_module(urdf_path, package_dir=package_dir)
 
 
@@ -230,7 +233,8 @@ def package_inputs(package_dir, config_path=None, base_hint=None,
     package_dir : str
         A package with a ``graph.json``.
     config_path : str, optional
-        The joint config.
+        The joint config; without it the one the build uses
+        (:func:`~sw2robot.exporter.export.package_config`).
     base_hint, exclude : optional
         As for :func:`import_module`.
     variant : str, optional
@@ -251,6 +255,7 @@ def package_inputs(package_dir, config_path=None, base_hint=None,
     import os
 
     from sw2robot.exporter import jointcfg
+    from sw2robot.exporter.export import package_config
     from sw2robot.exporter.pipeline import normal_output, variant_output
     from sw2robot.exporter.report import ignoring
     from sw2robot.exporter.ros_export import _own_pkg_names
@@ -258,6 +263,7 @@ def package_inputs(package_dir, config_path=None, base_hint=None,
     from sw2robot.exporter.variant import variant_robot_name
 
     graph = GraphState.load(os.path.join(package_dir, "graph.json"))
+    config_path = package_config(package_dir, config_path)
     config = jointcfg.load(config_path) if config_path else None
     stem = (variant_robot_name(graph.robot_name, variant, config)
             if variant else graph.robot_name)
@@ -306,18 +312,8 @@ def extract_and_import(assembly_path, out_dir=None, robot_name=None,
                       visible=visible, progress=progress, sw=sw,
                       configuration=configuration)
     # A re-extract regenerates graph.json but extract() leaves the existing
-    # <name>.joints.yaml in place.  Without a config the build would take the
-    # auto path and OVERWRITE that file -- silently dropping every edit the user
-    # made (joint types, axes, renames, base, and the travel range of a joint
-    # with no SolidWorks limit mate, which lives ONLY here).  So reuse it as the
-    # config: re-extracting refreshes the geometry while keeping the user's work.
-    if config_path is None:
-        existing = sorted(Path(pkg_dir).glob("*.joints.yaml"))
-        if existing:
-            config_path = str(existing[0])
-            if progress:
-                progress(f"reusing your joint config {existing[0].name} "
-                         f"(keeps types/limits/renames across the re-extract)")
+    # <name>.joints.yaml in place; the build uses it (package_config), so
+    # re-extracting refreshes the geometry while keeping the user's work.
     if progress:
         progress("building URDF from the CAD graph ...")
     return import_module(pkg_dir, config_path=config_path, base_hint=base_hint)

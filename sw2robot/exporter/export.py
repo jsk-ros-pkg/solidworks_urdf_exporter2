@@ -1216,6 +1216,29 @@ def _sharing_meshes(fn):
     return wrapper
 
 
+def package_config(pkg_dir, config_path=None, fresh_config=False):
+    """The joint config a build of ``pkg_dir`` uses.
+
+    The one place that decides it: ``config_path`` when given; otherwise the
+    package's own ``<robot>.joints.yaml`` (the file the editor saves every
+    edit to) when it exists; otherwise None, and the build writes a template
+    there.  ``fresh_config`` asks for that template even over an existing
+    file (``--fresh-config``).
+
+    Raises
+    ------
+    OSError, ValueError
+        When ``graph.json`` cannot be read (only asked without a config).
+    """
+    if config_path:
+        return config_path
+    if fresh_config:
+        return None
+    robot = GraphState.load(os.path.join(pkg_dir, GRAPH_FILE)).robot_name
+    own = os.path.join(pkg_dir, robot + ".joints.yaml")
+    return own if os.path.isfile(own) else None
+
+
 @_reporting
 @_sharing_meshes
 def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
@@ -1228,8 +1251,13 @@ def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
           mujoco_backemf_damping=True, visual_format="dae", isaac=False,
           isaac_pkg_name=None, world_link=None, glb_up="z", variant=None,
           collision_format="stl", combine_link_meshes=False,
-          share_part_meshes=False):
+          share_part_meshes=False, fresh_config=False):
     """Build the URDF (and the requested packages) from ``pkg_dir``.
+
+    The joint config is the one :func:`package_config` names: without
+    ``config_path`` the package's own ``<robot>.joints.yaml`` is used and
+    left as it is; a template is written only when there is none, or when
+    ``fresh_config`` asks for one.
 
     With ``variant`` (a name under the joint config's ``variants:``), the
     variant is built instead and written as ``urdf/<robot>_<variant>.urdf``;
@@ -1244,6 +1272,11 @@ def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
     _tolerant_console()
     from . import snapshots
 
+    given = config_path
+    config_path = package_config(pkg_dir, config_path, fresh_config)
+    if config_path and not given:
+        print(f"[build] joint config: {config_path} (the package's own; "
+              "--fresh-config writes a new template over it)")
     config_bytes = Path(config_path).read_bytes() if config_path else None
     config = jointcfg.loads(config_bytes.decode("utf-8")) if config_bytes is not None else None
     index = snapshots.read(pkg_dir)
@@ -1356,8 +1389,6 @@ def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
     # off and it runs when a package is exported instead (webserver._export_zip).
     tmpl = os.path.join(pkg_dir, robot_name + ".joints.yaml")
     if not check_geometry:
-        # name the package's joint config: a build without --config writes a
-        # fresh template over it, dropping every edit the editor saved there
         print("      (dropped-geometry check skipped -- it runs on export; "
               f"`python -m sw2robot.exporter.build \"{pkg_dir}\" "
               f"--config \"{tmpl}\"` runs it now)")
@@ -1456,8 +1487,8 @@ def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
     if mjcf_dir:
         print(f"  MuJoCo: {mjcf_dir}  (MJCF + .stl assets)")
     if not config_path:
-        print(f"  Config: {tmpl}  (edit, re-run: "
-              "python -m sw2robot.exporter.build with --config)")
+        print(f"  Config: {tmpl}  (new template; edit it, re-run "
+              "python -m sw2robot.exporter.build, which uses it)")
     print(f"  View:   uv run visualize-urdf \"{urdf_path}\"")
     return urdf_path
 
@@ -1639,7 +1670,8 @@ def export(assembly_path, out_dir=None, robot_name=None, visible=False,
            visual_format="dae", isaac=False, isaac_pkg_name=None,
            world_link=None, glb_up="z", variant=None,
            collision_format="stl", combine_link_meshes=False,
-           all_configurations=False, share_part_meshes=False):
+           all_configurations=False, share_part_meshes=False,
+           fresh_config=False):
     # the whole run (the build's packages too) before the extraction starts
     _name, pkg = _pkg_paths(os.path.abspath(assembly_path), out_dir,
                             robot_name)
@@ -1652,7 +1684,7 @@ def export(assembly_path, out_dir=None, robot_name=None, visible=False,
                       scan_part_frames=scan_part_frames,
                       all_configurations=all_configurations)
     return build(pkg_dir, config_path=config_path, base_hint=base_hint,
-                 exclude=exclude, ros_pkg=ros_pkg, ros_version=ros_version,
+                 fresh_config=fresh_config, exclude=exclude, ros_pkg=ros_pkg, ros_version=ros_version,
                  ros_pkg_name=ros_pkg_name, ros_urdf_name=ros_urdf_name,
                  ros_robot_name=ros_robot_name,
                  collision=collision, coacd_quality=coacd_quality,
@@ -1684,6 +1716,8 @@ CLI_OPTIONS = {
     "world_link": ("template", "world_link"),
     "base": ("template", "base"),  # written as the base the build chose
     "config": ("not robot", "the joint config itself"),
+    "fresh_config": ("not robot", "writes a new joint template instead of "
+                     "building with the package's own"),
     "variant": ("not robot", "picks one of the --config's variants: and "
                 "leaves the joint template untouched"),
     "pkg_dir": ("not robot", "the package being built"),
@@ -1813,7 +1847,13 @@ def parser():
                          ".SLDPRT itself carries a named coordinate system; "
                          "'sw2urdf-extract <pkg_dir> --refresh frames' adds "
                          "them later without a full re-extract")
-    ap.add_argument("--config", default=None)
+    ap.add_argument("--config", default=None,
+                    help="joint-config YAML (default: the package's own "
+                         "<robot>.joints.yaml when it exists, kept as it is)")
+    ap.add_argument("--fresh-config", action="store_true",
+                    help="without --config, build from the CAD defaults and "
+                         "write a new <robot>.joints.yaml template over the "
+                         "package's own")
     ap.add_argument("--base", default=None)
     ap.add_argument("--exclude", default=None)
     ap.add_argument("--ros-pkg", action="store_true",
@@ -1942,8 +1982,8 @@ def _export_from_args(args, visual_format, collision_format):
     export(args.assembly, args.out, args.name, args.visible,
            configuration=args.configuration, attach=args.attach,
            all_configurations=args.all_configurations,
-           config_path=args.config, base_hint=args.base,
-           exclude=_exclude_list(args.exclude),
+           config_path=args.config, fresh_config=args.fresh_config,
+           base_hint=args.base, exclude=_exclude_list(args.exclude),
            ros_pkg=args.ros_pkg or args.ros2,
            ros_version=2 if args.ros2 else 1,
            ros_pkg_name=args.ros_pkg_name, ros_urdf_name=args.ros_urdf_name,

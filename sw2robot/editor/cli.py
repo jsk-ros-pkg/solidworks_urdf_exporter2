@@ -1,6 +1,6 @@
 """Headless CLI for the CAD -> robot-compiler bridge.
 
-    uv run python -m sw2robot.editor <package_dir> [--config c.yaml]
+    uv run python -m sw2robot.editor <package_dir> [--config c.yaml | --fresh-config]
         [--register <registry_dir>] [--export <out.zip>] [--state-out s.json]
         [--export-mujoco <dir>] [--variant NAME]
 
@@ -25,7 +25,13 @@ def run(argv=None):
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("package_dir",
                     help="sw2robot.exporter package dir (has graph.json)")
-    ap.add_argument("--config", default=None, help="joint-config YAML")
+    ap.add_argument("--config", default=None,
+                    help="joint-config YAML (default: the package's own "
+                         "<robot>.joints.yaml when it exists, kept as it is)")
+    ap.add_argument("--fresh-config", action="store_true",
+                    help="without --config, build from the CAD defaults and "
+                         "write a new <robot>.joints.yaml template over the "
+                         "package's own")
     ap.add_argument("--base", default=None, help="base/root link hint")
     ap.add_argument("--register", default=None, metavar="DIR",
                     help="copy the module into this robot-compiler registry dir")
@@ -62,7 +68,8 @@ def run(argv=None):
 
     try:
         state = core.import_module(args.package_dir, config_path=args.config,
-                                   base_hint=args.base, variant=args.variant)
+                                   base_hint=args.base, variant=args.variant,
+                                   fresh_config=args.fresh_config)
     except VariantError as e:
         raise SystemExit(f"[sw2robot] {e}") from None
     print(f"[sw2robot] imported '{state.robot_name}': {len(state.joints)} joints "

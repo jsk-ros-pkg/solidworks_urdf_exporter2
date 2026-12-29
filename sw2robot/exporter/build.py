@@ -1,6 +1,6 @@
 """CLI: build URDF from a cached graph.json (fast, no SolidWorks).
 
-    uv run python -m sw2robot.exporter.build <pkg_dir> [--config c.yaml] [--base S] [--exclude a,b] [--ros-pkg] [--ros2] [--visual-format F] [--collision-format F] [--mujoco] [--variant NAME]
+    uv run python -m sw2robot.exporter.build <pkg_dir> [--config c.yaml | --fresh-config] [--base S] [--exclude a,b] [--ros-pkg] [--ros2] [--visual-format F] [--collision-format F] [--mujoco] [--variant NAME]
 """
 from __future__ import annotations
 
@@ -34,7 +34,13 @@ def parser():
     """The command line of ``build`` (see export.CLI_OPTIONS)."""
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("pkg_dir", help="package dir containing graph.json")
-    ap.add_argument("--config", default=None)
+    ap.add_argument("--config", default=None,
+                    help="joint-config YAML (default: the package's own "
+                         "<robot>.joints.yaml when it exists, kept as it is)")
+    ap.add_argument("--fresh-config", action="store_true",
+                    help="without --config, build from the CAD defaults and "
+                         "write a new <robot>.joints.yaml template over the "
+                         "package's own")
     ap.add_argument("--base", default=None)
     ap.add_argument("--exclude", default=None)
     ap.add_argument("--ros-pkg", action="store_true")
@@ -99,6 +105,7 @@ def parser():
 
 def _build_from_args(args, visual_format, collision_format, exclude):
     build(args.pkg_dir, config_path=args.config, base_hint=args.base,
+          fresh_config=args.fresh_config,
           exclude=exclude, ros_pkg=args.ros_pkg or args.ros2,
           ros_version=2 if args.ros2 else 1, ros_pkg_name=args.ros_pkg_name,
           ros_urdf_name=args.ros_urdf_name, ros_robot_name=args.ros_robot_name,
