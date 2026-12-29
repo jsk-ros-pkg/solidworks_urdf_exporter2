@@ -303,8 +303,9 @@ def part_identity_comment(node):
 
 
 def fold_keeping_parts(root, part_names=None, link_of=None, **merge_kwargs):
-    """skrobot's ``merge_fixed_links`` with each folded part's identity kept
-    on the blocks it brings along (see :func:`stamp_parts`).
+    """The fold of :func:`~.ros_export.fold_fixed_links` with each folded
+    part's identity kept on the blocks it brings along (see
+    :func:`stamp_parts`).
 
     Parameters
     ----------
@@ -313,16 +314,16 @@ def fold_keeping_parts(root, part_names=None, link_of=None, **merge_kwargs):
     part_names, link_of : dict or None
         Passed to :func:`stamp_parts`.
     **merge_kwargs
-        Passed to ``merge_fixed_links``.
+        Passed to :func:`~.ros_export.fold_fixed_links`.
 
     Returns
     -------
     int
         How many links were folded away.
     """
-    from skrobot.urdf import merge_fixed_links
+    from .ros_export import fold_fixed_links
     stamp_parts(root, part_names, link_of)
-    merged = merge_fixed_links(root, **merge_kwargs)
+    merged = fold_fixed_links(root, **merge_kwargs)
     unstamp_unfolded(root)
     return merged
 
