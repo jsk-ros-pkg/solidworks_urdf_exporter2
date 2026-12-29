@@ -161,6 +161,11 @@ class Component:
     # (config `masses:` / the web editor), mutually exclusive with a density
     # override -- see skrobot.utils.inertia.rescale_inertial_to_mass
     mass_target: float | None = None
+    # set when a config / web-editor `masses:` entry replaced ``mass_target``;
+    # ``cad_mass_target`` then keeps the CAD's own target (a robot written in
+    # code states it with ``mass=``), which a mirrored copy goes back to
+    mass_override: bool = False
+    cad_mass_target: float | None = None
     # a complete <inertial> to emit as-is, already in the LINK frame:
     # {'mass': kg, 'com': [x,y,z], 'inertia': (ixx,ixy,ixz,iyy,iyz,izz)}.
     # Set by `sw2urdf_config: sw2urdf_compat` from the add-in's own payload so

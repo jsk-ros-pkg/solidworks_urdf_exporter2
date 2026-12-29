@@ -267,7 +267,9 @@ def _forget_source_mass(c):
     if c.density_override:
         c.density = c.cad_density
     c.density_override = False
-    c.mass_target = None
+    if c.mass_override:
+        c.mass_target = c.cad_mass_target
+    c.mass_override = False
     c.inertial_entry = None
     c.mass_only = False
 
@@ -283,6 +285,15 @@ def _set_density(c, v):
         if c.sw_volume is None:
             c.sw_volume = solidworks_solid_volume(c)
     c.density = float(v)
+
+
+def _set_mass_target(c, m):
+    """Give component ``c`` the config's target mass ``m``, keeping the
+    CAD's own target (once: a second pass sees the overridden one)."""
+    if not c.mass_override:
+        c.cad_mass_target = c.mass_target
+    c.mass_override = True
+    c.mass_target = m
 
 
 def _apply_mass_settings(c, settings, parse_inertial_entry):
@@ -307,7 +318,7 @@ def _apply_mass_settings(c, settings, parse_inertial_entry):
                 f"masses: '{key}' -> {v!r} is not a number") from None
         if not (m > 0):
             raise _config_error(f"masses: '{key}' -> {m} is not positive")
-        c.mass_target = m
+        _set_mass_target(c, m)
     if sectioncfg.INERTIAL in settings:
         # the mass editor's fields replace the computed ones in
         # mass_model.link_inertial
