@@ -797,7 +797,7 @@ def check_package(path, config_path=None, screw_check=True, stock=None):
         # the build uses the configuration configurations.yaml marks active;
         # it is read from its snapshot, the package is left as it is
         index = snapshots.read(pkg_dir)
-        active = snapshots.pending(index, graph)
+        active = snapshots.pending(index, graph.configuration)
         if active:
             graph = snapshots.load_state(pkg_dir, index, active)
     except (OSError, ValueError) as e:

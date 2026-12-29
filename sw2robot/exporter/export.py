@@ -883,7 +883,7 @@ def refresh_frames(target, out_dir=None, robot_name=None, visible=False,
 
     graph = GraphState.load(graph_path)
     index = snapshots.read(pkg_dir)
-    if snapshots.pending(index, graph):
+    if snapshots.pending(index, graph.configuration) is not None:
         raise ValueError("Build the selected configuration before refreshing its frames")
     if assembly_path is None:
         assembly_path = graph.source_assembly
@@ -1291,7 +1291,7 @@ def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
         ros_urdf_name=ros_urdf_name, isaac=isaac,
         isaac_pkg_name=isaac_pkg_name, mujoco=mujoco,
         mujoco_pkg_name=mujoco_pkg_name, mujoco_name=mujoco_name)
-    active = snapshots.pending(index, graph)
+    active = snapshots.pending(index, graph.configuration)
     if active:
         source = snapshots.snapshot_dir(pkg_dir, index, active)
         with snapshots.publication(Path(pkg_dir), source):

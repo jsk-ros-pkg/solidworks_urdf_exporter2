@@ -1666,9 +1666,27 @@ def _built_from(pkg_dir, urdf_rel, yml_txt):
     or one that differs from it only in sections the build does not read
     (:data:`UNBUILT_SECTIONS`) and that an edit without a rebuild replaced.
     A URDF with no table to tell (an older build) counts as built from it;
-    one whose table cannot be made from the files on disk does not."""
+    one whose table cannot be made from the files on disk does not.
+
+    Neither is one of a package whose root holds another configuration
+    than the one its ``configurations.yaml`` marks active
+    (:func:`sw2robot.exporter.snapshots.pending`): the build activates that
+    one first, and one whose ``configurations.yaml`` cannot be read is
+    not known to be either (the build refuses it and says why)."""
+    from sw2robot.exporter import snapshots
     from sw2robot.exporter.link_table import config_digest, package_table
 
+    from .package import _graph_origin
+
+    try:
+        index = snapshots.read(pkg_dir)
+    except (ValueError, OSError) as e:
+        logger.warning(f"[sw2robot.web] {urdf_rel} is not known to be the build of "
+              f"the active configuration: {snapshots.INDEX} cannot be read "
+              f"({e!r})")
+        return False
+    if index and snapshots.pending(index, _graph_origin(pkg_dir)[1]):
+        return False
     try:
         table = package_table(pkg_dir, os.path.join(pkg_dir, urdf_rel))
     except Exception as e:
@@ -1684,6 +1702,54 @@ def _built_from(pkg_dir, urdf_rel, yml_txt):
     noted = _served_input.get(pkg_dir)
     return noted is not None and noted[0] == digest \
         and noted[1] == _build_input(yml_txt)
+
+
+def bring_up_to_date(pkg_dir, urdf_rel):
+    """Rebuild the served URDF when it is not the build of the saved files
+    (:func:`_built_from`: the joints.yaml on disk and the active saved
+    configuration), as the editor's rebuild builds it.  An unchanged
+    package is not rebuilt, joints.yaml is only read, and a package without
+    one is left as it is (its build would write one).
+
+    Opening a package, the page's load and the export ask this, so the
+    robot the page shows is the one the export writes.
+
+    Parameters
+    ----------
+    pkg_dir, urdf_rel : str
+        A CAD package and its robot URDF.
+
+    Returns
+    -------
+    str or None
+        None when the served URDF is the build of the saved files (it was,
+        or it was built now).  Else why the saved files do not build: the
+        last robot built stays served, and the caller shows the message.
+    """
+    stem = os.path.splitext(os.path.basename(urdf_rel))[0]
+    yml = os.path.join(pkg_dir, stem + ".joints.yaml")
+    try:
+        with open(yml, encoding="utf-8") as f:
+            text = f.read()
+    except FileNotFoundError:
+        # a build without one writes a fresh template there: opening never
+        # writes joints.yaml, and the edits refuse a package without it
+        return None
+    try:
+        if _built_from(pkg_dir, urdf_rel, text):
+            return None
+        logger.info(f"[sw2robot.web] {urdf_rel} is not the build of the "
+                    f"saved files; rebuilding it")
+        _rebuild(pkg_dir, yml)
+    except Exception as e:
+        # going on is right: the page still shows (and may edit) the last
+        # robot built, and says the saved files do not build
+        msg = (f"the saved joints.yaml / configurations.yaml of {pkg_dir} do "
+               f"not build ({e!r}); showing the last robot built, which is "
+               f"not what an export writes")
+        logger.warning(f"[sw2robot.web] {msg}")
+        return msg
+    return None
 
 
 def step_history(pkg_dir, yml, src):
