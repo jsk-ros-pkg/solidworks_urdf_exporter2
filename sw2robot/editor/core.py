@@ -37,6 +37,7 @@ from sw2robot.exporter.joint_types import (
     placeholder_range,
     retype_drops,
     takes_axis,
+    urdf_axis_xyz,
 )
 from sw2robot.exporter.sectioncfg import colors_section
 from sw2robot.exporter.urdf_writer import DEFAULT_EFFORT, DEFAULT_VELOCITY
@@ -1192,12 +1193,13 @@ def build_urdf(state: RobotCompilerState, sanitize: bool = True,
         # backfill the <axis> BEFORE the flip, so flipping a joint that this same
         # edit just made movable (it had no axis) still takes effect
         if takes_axis(je.get("type")) and je.find("axis") is None:
-            ET.SubElement(je, "axis").set("xyz", "0 0 1")
+            # written out as the axis the joint already had (the URDF
+            # default), so the edit does not turn it about another line
+            _set_xyz(ET.SubElement(je, "axis"), urdf_axis_xyz(je))
         if e.flip_axis:
             ax = je.find("axis")
             if ax is not None:
-                cur = [float(x) for x in ax.get("xyz", "0 0 1").split()]
-                _set_xyz(ax, [-v for v in cur])
+                _set_xyz(ax, [-v for v in urdf_axis_xyz(je)])
         _apply_limit(je, e)
         mim = je.find("mimic")
         if e.taken_away("mimic_joint") and mim is not None:

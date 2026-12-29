@@ -259,7 +259,7 @@ def test_flip_axis_on_just_converted_joint(tmp_path):
     j = next(x for x in ET.fromstring(c.build_urdf(st, sanitize=False))
              .findall("joint") if x.get("name") == "j")
     xyz = [float(v) for v in j.find("axis").get("xyz").split()]
-    assert xyz == [0.0, 0.0, -1.0]      # backfilled 0 0 1, then flipped
+    assert xyz == [-1.0, 0.0, 0.0]      # the URDF default 1 0 0, then flipped
 
 
 def test_no_link_edits_leaves_urdf_structurally_unchanged(state):

@@ -45,6 +45,7 @@ from .joint_types import (
     is_multi_dof,
     is_placeholder_end,
     is_single_dof,
+    urdf_axis_xyz,
 )
 from .model import build_model, mate_motion_basis
 from .state import GraphState, package_path, written_by_solidworks
@@ -471,10 +472,7 @@ def _urdf_tree(urdf):
             continue
         frame = (poses.get(parent, np.eye(4))
                  @ urdf_origin_matrix(j.find("origin"), strict=False))
-        axis_el = j.find("axis")
-        axis = np.array([float(x) for x in (
-            axis_el.get("xyz") if axis_el is not None else "1 0 0").split()])
-        axis = frame[:3, :3] @ axis
+        axis = frame[:3, :3] @ np.array(urdf_axis_xyz(j))
         limit = j.find("limit")
         effort = (float(limit.get("effort")) if limit is not None
                   and limit.get("effort") is not None else None)

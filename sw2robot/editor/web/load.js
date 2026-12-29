@@ -21,6 +21,7 @@ import {
   undimAll,
 } from './frames.js';
 import { isMultiDof, rows } from './joint-rows.js';
+import { URDF_DEFAULT_AXIS } from './joint-types.js';
 import { selectLink } from './link-info.js';
 import {
   applyLinkVisibility, applyPersistedColors, hiddenLinks, initCollision,
@@ -79,7 +80,7 @@ function jointSig(j) {
   const node = j.urdfNode;
   const kid = tag => [...(node?.children ?? [])].find(e => e.tagName === tag) ?? null;
   const o = kid('origin');
-  const axis = kid('axis') ? numsOf(kid('axis'), 'xyz', 3) : [1, 0, 0];
+  const axis = kid('axis') ? numsOf(kid('axis'), 'xyz', 3) : URDF_DEFAULT_AXIS;
   return { type: j.jointType, nums: [...numsOf(o, 'xyz', 3), ...numsOf(o, 'rpy', 3), ...axis] };
 }
 function sameSig(a, b) {

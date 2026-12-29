@@ -52,6 +52,8 @@ const FACTS = {
     "editor_only": true
   }
 };
+// URDF: <axis> defaults to (1,0,0); a joint without one turns about x.
+export const URDF_DEFAULT_AXIS = [1.0, 0.0, 0.0];
 
 const fact = (t, name) => (Object.hasOwn(FACTS, t) ? FACTS[t][name] : false);
 export const EDITOR_JOINT_TYPES = Object.keys(FACTS);
