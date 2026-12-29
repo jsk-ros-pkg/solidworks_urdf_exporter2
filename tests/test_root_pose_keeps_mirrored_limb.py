@@ -279,3 +279,42 @@ def test_an_exclusion_no_plane_survives_is_refused(tmp_path):
     assert code == 409, reply
     assert "make a part the root first" in reply["error"]
     assert yml.read_bytes() == text
+
+
+def _port_places(pkg, cfg, source):
+    """Each port's frame in the frame of the link ``source``."""
+    import contextlib
+    import io
+
+    from sw2robot.exporter.model import build_model
+    from sw2robot.exporter.state import GraphState
+    from sw2robot.exporter.variant import _pose_matrix, link_frames
+
+    with contextlib.redirect_stdout(io.StringIO()):
+        model = build_model(GraphState.load(str(pkg / "graph.json")),
+                            config=cfg, meshes_dir=str(pkg / "meshes"))
+    frames = link_frames(model)
+    return {p.name: np.linalg.inv(frames[source]) @ frames[p.parent_link]
+            @ _pose_matrix(p.xyz, p.rpy) for p in model.ports}
+
+
+def test_turning_the_root_keeps_a_port_on_a_mirrored_link(tmp_path):
+    """A port on a generated link hangs on the copy, which a root frame
+    change makes again in the turned frame: the edit owns it, and the port
+    stays where it was on the copy."""
+    cfg = {"base": "x-1", **HUB_CFG, "ports": [
+        {"name": "tip", "parent": "a_1", "xyz": [0.01, -0.02, 0.03],
+         "rpy": [0, 0, 0]},
+        {"name": "tip_m", "parent": PREFIX + "a_1",
+         "xyz": [0.01, -0.02, 0.03], "rpy": [0, 0, 0]}]}
+    pkg, yml = _package(tmp_path, _hub_graph((0, 0, 0.05)), cfg)
+    was = _port_places(pkg, cfg, "a_1")
+    with _serve(pkg) as base:
+        reply = _ok(base, "/api/set_root_pose", {"rpy": [np.pi / 2, 0, 0]})
+    after = yaml.safe_load(yml.read_text())
+    assert reply["mirror_planes_renamed"] == ["a_1: xz -> xy"]
+    assert after["root_rpy"] == [1.5708, 0, 0]
+    now = _port_places(pkg, after, "a_1")
+    assert set(now) == {"tip", "tip_m"}
+    for name in was:
+        np.testing.assert_allclose(now[name], was[name], atol=ATOL)
