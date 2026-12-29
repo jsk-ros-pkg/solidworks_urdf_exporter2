@@ -186,6 +186,64 @@ def load_graph(source, name):
     return graph
 
 
+def pending(index, graph):
+    """The configuration the build uses when the package root holds another.
+
+    The build uses the configuration ``index`` marks active; the root holds
+    ``graph`` (the root's graph.json).
+
+    Parameters
+    ----------
+    index : dict
+        The package's index (:func:`read`); ``{}`` when it has none.
+    graph : GraphState
+        The graph in the package root.
+
+    Returns
+    -------
+    str or None
+        The active configuration's name, or None when the root already
+        holds it (or the package has saved no configurations).
+    """
+    if index and index["active"] != getattr(graph, "configuration", None):
+        return index["active"]
+    return None
+
+
+def load_state(pkg, index, name):
+    """Configuration ``name``'s graph read from its snapshot, without
+    copying anything into the package root.
+
+    Its mesh paths are made relative to the package, so whatever reads them
+    from the package (the model, the URDF in ``urdf/``) finds the snapshot's
+    meshes.
+
+    Returns
+    -------
+    GraphState
+
+    Raises
+    ------
+    ValueError
+        When the index has no such configuration, or its snapshot is
+        incomplete (:func:`load_graph`).
+    """
+    from sw2robot.exporter.state import GraphState
+
+    source = snapshot_dir(pkg, index, name)
+    load_graph(source, name)
+    snapshot = GraphState.load(str(source / GRAPH_FILE))
+    prefix = source.relative_to(pkg).as_posix() + "/"
+    for comp in [*snapshot.components,
+                 *(c for sub in snapshot.subassemblies.values()
+                   for c in sub.components)]:
+        if comp.mesh_file:
+            comp.mesh_file = prefix + comp.mesh_file
+    if snapshot.assembly_mesh:
+        snapshot.assembly_mesh = prefix + snapshot.assembly_mesh
+    return snapshot
+
+
 def activate(pkg, index):
     """Copy the active configuration's products into the package root, where
     every graph and mesh reader looks."""

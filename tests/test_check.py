@@ -324,3 +324,102 @@ def test_a_zero_effort_is_unknown_not_too_weak():
     found = _codes(check.gravity_findings(_ARM_URDF,
                                           declared_effort={"rail": 0.0}))
     assert "joint-effort-below-gravity" not in found
+
+
+def _code_robot(tmp_path, base_density=1000, plate=True):
+    """base (stated density) + arm (stated mass) on a hinge, written in code;
+    with ``plate``, a plate whose weight nothing states."""
+    import trimesh
+
+    from sw2robot.exporter.graph_builder import GraphBuilder
+
+    g = GraphBuilder("coded", cad="code")
+    box = trimesh.creation.box(extents=[0.1, 0.1, 0.02])
+    g.add_part("base", box, fixed=True, density=base_density)
+    pose = np.eye(4)
+    pose[:3, 3] = [0.1, 0, 0]
+    g.add_part("arm", box, pose=pose, mass=0.4)
+    if plate:
+        pose = pose.copy()
+        pose[:3, 3] = [0.2, 0, 0]
+        g.add_part("plate", box, pose=pose)
+        g.add_joint("arm", "plate", "fixed")
+    g.add_joint("base", "arm", "revolute", axis_dir=[0, 0, 1],
+                axis_point=[0.05, 0, 0], lower=-1.0, upper=1.0, name="elbow")
+    return g.write(str(tmp_path))
+
+
+def test_a_density_stated_in_code_is_no_guess(tmp_path):
+    # the build weighs base by the density its author wrote; only the plate,
+    # given neither density nor mass, is weighed by a guess
+    report = check.check_package(_code_robot(tmp_path), screw_check=False)
+    missing = [f for f in report["findings"] if f["code"] == "material-missing"]
+    assert [f["subjects"] for f in missing] == [["plate"]]
+
+
+def test_a_solidworks_part_without_material_is_still_a_guess():
+    # SolidWorks gives a part with no material a density of its own default
+    from sw2robot.exporter.model import build_model
+
+    comps = [_comp("base", fixed=True, material="Aluminum", density=2700.0,
+                   sw_mass=1.0),
+             _comp("arm", PIN, density=1000.0, sw_mass=0.2)]
+    graph = _graph(components=comps)
+    found = _codes(check.material_findings(build_model(graph), graph))
+    assert found["material-missing"].subjects == ["arm"]
+
+
+def _ungrounded(tmp_path):
+    comps = [_comp("base"), _comp("arm", PIN)]
+    graph = GraphState(robot_name="t", source_assembly="t.iam",
+                       components=comps, edges=[_hinge_edge()], ground=[])
+    return _package(tmp_path, graph)
+
+
+def test_a_base_in_the_config_answers_the_missing_ground(tmp_path):
+    pkg = _ungrounded(tmp_path)
+    codes = {f["code"] for f in check.check_package(
+        pkg, screw_check=False)["findings"]}
+    assert "ground-missing" in codes
+    cfg = tmp_path / "t.joints.yaml"
+    cfg.write_text("base: arm\n", encoding="utf-8", newline="\n")
+    codes = {f["code"] for f in check.check_package(
+        pkg, str(cfg), screw_check=False)["findings"]}
+    assert "ground-missing" not in codes
+
+
+def test_the_check_reads_the_active_configuration_and_leaves_the_package(
+        tmp_path):
+    import yaml
+
+    from sw2robot.exporter import snapshots
+
+    pkg = tmp_path / "pkg"
+    pkg.mkdir()
+    (pkg / "meshes").mkdir()
+    full = _graph()
+    full.configuration = "Two parts"
+    plate = _comp("plate", [0.2, 0, 0])
+    three = _graph(components=[_comp("base", fixed=True), _comp("arm", PIN),
+                               plate],
+                   edges=[_hinge_edge(),
+                          MateEdge(a="arm", b="plate", types=["LOCK"])])
+    three.configuration = "Three parts"
+    folders = {}
+    for i, g in enumerate((full, three)):
+        d = pkg / snapshots.STORE / str(i)
+        (d / "meshes").mkdir(parents=True)
+        g.save(str(d / "graph.json"))
+        folders[g.configuration] = f"{snapshots.STORE}/{i}"
+    full.save(str(pkg / "graph.json"))
+    (pkg / snapshots.INDEX).write_text(
+        yaml.safe_dump({"active": "Three parts", "snapshots": folders}),
+        encoding="utf-8", newline="\n")
+    before = {p: p.read_bytes() for p in pkg.rglob("*") if p.is_file()}
+
+    report = check.check_package(str(pkg), screw_check=False)
+
+    assert report["counts"]["links"] == 3
+    assert "configuration-not-built" in {f["code"] for f in report["findings"]}
+    after = {p: p.read_bytes() for p in pkg.rglob("*") if p.is_file()}
+    assert after == before
