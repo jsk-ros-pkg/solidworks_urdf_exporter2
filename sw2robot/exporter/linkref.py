@@ -211,6 +211,25 @@ LEFT_OUT_WHY = ("the configuration, variant or exclude: being built leaves "
                 "it out")
 
 
+def kept_whole_why(holders):
+    """Why a reference to a part inside a sub-assembly kept whole is left
+    out: it names the sub-assemblies that hold it.
+
+    Parameters
+    ----------
+    holders : iterable of str
+        The kept-whole instances.
+
+    Returns
+    -------
+    str
+    """
+    names = ", ".join(f"'{h}'" for h in holders)
+    return (f"it lies inside {names}, which this build keeps whole "
+            "(no_expand:, or a sub-assembly not expanded), so it has no "
+            "effect")
+
+
 #: (section, subject) already reported as absent (left out or unknown) in
 #: this build: one row, one line.
 _SAID = set()
@@ -651,8 +670,32 @@ class LinkIndex:
             return Presence("left_out", None, "exclude:")
         if self.cad_names is not None and names_cad_part(pattern,
                                                          self.cad_names):
+            holders = self._pattern_holders(pattern, held, rule)
+            if holders:
+                return Presence("left_out", None, kept_whole_why(holders))
             return Presence("left_out", None, LEFT_OUT_WHY)
         return Presence("unknown", None, None)
+
+    def _pattern_holders(self, pattern, held, rule):
+        """The held instances that keep whole a part of the CAD the entry
+        names: a name of :attr:`cad_names` the rule matches lies below one.
+
+        Parameters
+        ----------
+        pattern : str
+        held, rule
+            As :meth:`pattern_presence`.
+
+        Returns
+        -------
+        list of str
+            Sorted held names; empty when the entry names no such part.
+        """
+        from .name_index import within
+
+        named = [n for n in self.cad_names if rule(pattern, n)]
+        return sorted({h for h in held for n in named
+                       if n != h.lower() and within(n, h.lower())})
 
     def report_patterns(self, section, patterns, held, rule, report=print):
         """:meth:`pattern_presence` of every entry of a name-pattern

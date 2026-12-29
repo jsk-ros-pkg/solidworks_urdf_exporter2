@@ -593,6 +593,10 @@ class Sw2urdfSource:
         Exposed part path -> main component of the SW2URDF link it rides.
     unplaced : list
         Exposed parts no link of their sub-assembly places.
+    addin_names : dict
+        With ``mode`` ``off``: component name -> the link name of the
+        add-in's configuration the build does not follow
+        (:func:`~..sectioncfg.addin_parts`).
     """
 
     mode: str
@@ -604,6 +608,7 @@ class Sw2urdfSource:
     opened: set = field(default_factory=set)
     exposed_riders: dict = field(default_factory=dict)
     unplaced: list = field(default_factory=list)
+    addin_names: dict = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -742,6 +747,61 @@ def _reconstruct_sw2urdf(graph, config, sw2_mode, sw2_compat, sw2_marker):
     return sw2cfg, sw2_route
 
 
+def _sw2urdf_link_layout(graph, sw2cfg):
+    """The instances the add-in's links keep whole, those expanded to
+    expose a part one names, the parts that exposes, and the link name of
+    each component.
+
+    Returns
+    -------
+    tuple of (set, set, list, dict)
+
+    Raises
+    ------
+    ValueError
+        When the link names cannot be made valid
+        (:func:`_sw2urdf_sanitized_link_names`).
+    """
+    hold = set()
+    for group in sw2urdf_groups(sw2cfg):
+        hold.update(group.members)
+    held_tree = InstanceTree(graph)
+    exposed = parts_exposed_by_hold(held_tree, hold)
+    opened = held_part_ancestors(held_tree, hold)
+    link_names = _sw2urdf_sanitized_link_names(
+        sw2cfg, graph.components, opened=opened,
+        exposed={node.path: node.link_name for node in exposed
+                 if node.link_name})
+    return hold, opened, exposed, link_names
+
+
+def _addin_link_names(graph, config, marker):
+    """Component name -> the link name the add-in's configuration gives it,
+    for a build with ``sw2urdf_config: off``, which does not follow it.
+
+    The joints.yaml an add-in build wrote names its rows by these names;
+    with them the rows bind to the same parts as when the configuration is
+    followed (:func:`~..sectioncfg.addin_parts`).
+
+    Returns
+    -------
+    dict
+        Empty when the graph has no add-in configuration.
+    """
+    sw2cfg, _ = _reconstruct_sw2urdf(graph, config, "auto", False, marker)
+    if sw2cfg is None:
+        return {}
+    try:
+        return _sw2urdf_link_layout(graph, sw2cfg)[3]
+    except ValueError as e:
+        # the build follows no add-in configuration here: it goes on, and
+        # a row naming an add-in link is refused as naming nothing
+        print("      WARN: sw2urdf_config: off: the add-in's link names "
+              f"cannot be read ({e!r}); joints: rows naming them do not "
+              "bind")
+        return {}
+
+
 def sw2urdf_source(graph, config):
     """What the add-in's configuration decides for this build.
 
@@ -772,11 +832,12 @@ def sw2urdf_source(graph, config):
     )
     sw2_marker = str(getattr(graph, "sw2urdf_marker", "") or "").strip() or None
     none = Sw2urdfSource(mode=sw2_mode, compat=sw2_compat, marker=sw2_marker)
+    if sw2_mode == "off":
+        return replace(
+            none, addin_names=_addin_link_names(graph, config, sw2_marker))
     sw2cfg, sw2_route = _reconstruct_sw2urdf(graph, config, sw2_mode,
                                              sw2_compat, sw2_marker)
     # post-processing runs for whichever route produced the mapping
-    if sw2_mode == "off":
-        return none
     if sw2cfg is None:
         if sw2_mode == "require":
             if sw2_marker is not None:
@@ -794,18 +855,9 @@ def sw2urdf_source(graph, config):
             print("      !!! SW2URDF config detected but reconstruction "
                   "failed; falling back to normal mate inference")
         return none
-    sw2_force_no_expand = set()
-    for group in sw2urdf_groups(sw2cfg):
-        sw2_force_no_expand.update(group.members)
-    held_tree = InstanceTree(graph)
-    exposed = parts_exposed_by_hold(held_tree, sw2_force_no_expand)
-    sw2_opened = held_part_ancestors(held_tree, sw2_force_no_expand)
     try:
-        sw2_link_names = _sw2urdf_sanitized_link_names(
-            sw2cfg, graph.components,
-            opened=sw2_opened,
-            exposed={node.path: node.link_name for node in exposed
-                     if node.link_name})
+        sw2_force_no_expand, sw2_opened, exposed, sw2_link_names = (
+            _sw2urdf_link_layout(graph, sw2cfg))
     except ValueError as e:
         if sw2_mode in ("require", "sw2urdf_compat"):
             raise RuntimeError(
@@ -1613,10 +1665,16 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
         check_pattern_refs(config, comps, excluded + excluded_keys,
                            cad_names, expand=variant_modes is None)
 
+    # with `sw2urdf_config: off` the rows an add-in build wrote name its
+    # links: they bind to the same parts as when it is followed
+    addin = sectioncfg.addin_parts(sw2.addin_names)
     directed, user_rows, row_index = resolve_joint_rows(
-        comps, adjacency, config, sw2cfg, cad_names, problems)
+        comps, adjacency, sectioncfg.rows_by_part(config, addin), sw2cfg,
+        cad_names, problems)
     if config:
-        base_hint = base_hint or config.get("base")
+        written = config.get("base")
+        base_hint = base_hint or (addin.get(written, written)
+                                  if isinstance(written, str) else written)
     root = root_settings(config)
     sw2_bound, asked_base = {}, None
     if sw2cfg is not None:
