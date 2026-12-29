@@ -11,7 +11,7 @@ from ..joint_types import (
     RANGE_SW2URDF,
     range_end,
 )
-from ..jointcfg import SOURCE_VALUES
+from ..jointcfg import SOURCE_VALUES, row_range_origin, turned_range
 from ..mate_relation import mate_relation
 from ..name_index import below, within
 from ..rigid_groups import SW2URDF as SW2URDF_GROUP
@@ -21,6 +21,8 @@ from ..rigid_groups import (
     fixed_rows,
     sw2urdf_groups,
 )
+from ..sw2urdf_import._common import _normalize_axis_direction
+from .config_tree import _same_axis
 from .records import Component, safe_name
 from .tree import resolve_directed
 
@@ -282,12 +284,71 @@ def _sw2urdf_directed_joints(swcfg):
             "dynamics": j.get("dynamics"),
             "safety": j.get("safety"),
             "calibration": j.get("calibration"),
+            "restated": _normalised_restatement(j, axis_dir),
         })
     # SW2URDF links may bundle several loose components; the main one carries
     # the joint tree and the rest ride along as rigid FIXED children.
     for group in sorted(sw2urdf_groups(swcfg), key=lambda g: g.link):
         out.extend(fixed_rows(group))
     return out
+
+
+def _normalised_restatement(joint, axis_dir):
+    """What a build that normalised the sign of SW2URDF ``joint`` wrote.
+
+    Outside ``sw2urdf_compat`` the build gives a SW2URDF axis the canonical
+    sign (largest component positive, ``_normalize_axis_direction``) and
+    turns the range with it; the joints.yaml template it writes restates
+    those values.  Under ``sw2urdf_compat`` the joint keeps the authored
+    sign, so such a row would turn it back although nobody asked for it.
+
+    Returns
+    -------
+    dict or None
+        ``{"axis_dir": the canonical sign, "range": the range turned}``,
+        None when the joint's sign is already the canonical one (nothing a
+        build wrote can then differ from it).
+    """
+    if axis_dir is None:
+        return None
+    canonical, turned = _normalize_axis_direction(axis_dir)
+    if not turned:
+        return None
+    return {"axis_dir": [float(x) for x in canonical],
+            "range": turned_range({"lower": joint.get("lower"),
+                                   "upper": joint.get("upper")},
+                                  ("lower", "upper"))}
+
+
+def _restated_keys(row, entry):
+    """The keys of joints.yaml ``row`` that only restate what a build
+    normalising the sign of SW2URDF ``entry`` wrote
+    (:func:`_normalised_restatement`), not a choice of the row's own.
+
+    An ``axis_dir`` on the entry's line with the canonical sign, and a
+    range whose ends are both that build's turned range (compared as
+    :func:`~..jointcfg.row_range_origin` compares them; a row with
+    ``flip_axis`` states its range in the flipped sense, so it is its own).
+    A person turns a joint with ``flip_axis: true`` (the editor's flip),
+    which this never takes away.
+    """
+    restated = entry.get("restated")
+    if not restated:
+        return ()
+    keys = []
+    row_dir = row.get("axis_dir")
+    if row_dir is not None and _same_axis(
+            (None, row_dir), (None, restated["axis_dir"]), entry["type"]):
+        keys.append("axis_dir")
+    if not row.get("flip_axis"):
+        lo, up = row.get("lower"), row.get("upper")
+        origin = row_range_origin(lo, up, [dict(
+            restated["range"], origin=range_end(RANGE_SW2URDF))])
+        if lo is not None and up is not None and all(
+                origin[end]["source"] == RANGE_SW2URDF
+                for end in ("lower", "upper")):
+            keys.extend(("lower", "upper"))
+    return tuple(keys)
 
 
 def _sw2urdf_rebind_expanded(comps, directed, adjacency, sw2cfg=None,
@@ -793,21 +854,38 @@ def _sw2urdf_merge_directed(sw2_directed, user_directed):
     repeating a configured joint (same child, parent and type) contributes
     only its explicit overrides; an entry that RE-WIRES a configured child
     replaces that joint.  Returns ``(directed, replaced_names)``.
+
+    A value of the entry that only restates what a build normalising the
+    SW2URDF sign wrote (:func:`_restated_keys`) is not an override: the
+    joint keeps the sign and range of the mode in effect, also when the
+    entry changes only the joint's type and so replaces it.  The joints are
+    named once in the log.
     """
     by_child = {d["child"]: dict(d) for d in sw2_directed}
-    extra, replaced = [], []
+    extra, replaced, restating = [], [], []
     for u in user_directed:
         s = by_child.get(u["child"])
         if s is None:
             extra.append(u)
             continue
-        if u["parent"] == s["parent"] and u.get("type") == s.get("type"):
+        same_pair = u["parent"] == s["parent"]
+        skip = _restated_keys(u, s) if same_pair else ()
+        if skip:
+            restating.append(f"{s['name']} ({', '.join(skip)})")
+        if same_pair and u.get("type") == s.get("type"):
             for k, v in u.items():
-                if k in ("parent", "child", "type") or v is None:
+                if k in ("parent", "child", "type", *skip) or v is None:
                     continue
                 s[k] = v
         else:
             replaced.append(s["name"])
-            by_child[u["child"]] = u
+            by_child[u["child"]] = dict(u, **{k: s[k] for k in skip})
+    if restating:
+        # an older template and a hand-typed value look the same here; the
+        # log names each joint so a turn someone typed is not lost unseen
+        print("      SW2URDF config: the add-in's sign kept over the "
+              "normalised one joints.yaml restates: "
+              + ", ".join(restating)
+              + " (to turn a joint, set flip_axis: true on its row)")
     ordered = [by_child[d["child"]] for d in sw2_directed]
     return ordered + extra, replaced
