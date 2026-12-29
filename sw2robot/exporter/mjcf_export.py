@@ -222,6 +222,26 @@ def _carrying_body(link, urdf_root, bodies):
     return at if at in bodies else link
 
 
+def _loop_joints(worldbody, la, lb):
+    """Names of the joints on the body-tree path between ``la`` and ``lb``:
+    the joints of the loop that a cut between the two closes."""
+    parent = {child: body for body in worldbody.iter("body")
+              for child in body.findall("body")}
+    by_name = {b.get("name"): b for b in worldbody.iter("body")}
+
+    def up(name):
+        chain, body = [], by_name[name]
+        while body is not None:
+            chain.append(body)
+            body = parent.get(body)
+        return chain
+
+    pa, pb = up(la), up(lb)
+    common = set(map(id, pa)) & set(map(id, pb))
+    path = [b for b in pa + pb if id(b) not in common]
+    return {j.get("name") for b in path for j in b.findall("joint")}
+
+
 def close_loops(root, urdf_root, closures):
     """Hold every recorded closed loop of the model closed, in place.
 
@@ -272,6 +292,10 @@ def close_loops(root, urdf_root, closures):
     for c, (la, _lb) in zip(closures.get("closures") or [], ends):
         if not is_rotary(c.get("type", "revolute")):
             slides_on[la] = slides_on.get(la, 0) + 1
+    # the home pose (closed_home closed every loop in it), before any slide
+    # body adds its joint
+    home_frames = (_world_frames(worldbody, _home_angles(root))
+                   if slides_on else {})
     lines = []
     for i, c in enumerate(closures.get("closures") or []):
         la, lb = ends[i]
@@ -314,7 +338,15 @@ def close_loops(root, urdf_root, closures):
                             slide_pose, share)
             joint = ET.SubElement(body, "joint", name=name, type="slide",
                                   axis=_fmt(inv_b[:3, :3] @ axis))
-            # every keyframe gets the new slide at 0, the pose it closes in
+            # the slide's travel at home: where link_a's point of the cut is
+            # along the axis from link_b's (0 at qpos0, where it closes)
+            (ra, pa), (rb, pb) = home_frames[la], home_frames[lb]
+            travel = float(
+                (ra @ (inv_a @ np.append(point, 1.0))[:3] + pa
+                 - rb @ (inv_b @ np.append(point, 1.0))[:3] - pb)
+                @ (rb @ inv_b[:3, :3] @ axis)) + 0.0
+            # every other keyframe gets the new slide at 0, the pose it
+            # closes in
             at = _joint_qpos_index(worldbody, joint)
             for key in root.iter("key"):
                 if key.get("qvel") or key.get("act"):
@@ -323,7 +355,8 @@ def close_loops(root, urdf_root, closures):
                         f"the slide body {name!r} would shift")
                 if key.get("qpos") is not None:
                     qpos = key.get("qpos").split()
-                    qpos.insert(at, "0")
+                    qpos.insert(at, _fmt((travel,)) if key is _home_key(root)
+                                else "0")
                     key.set("qpos", " ".join(qpos))
             # all-zero quaternion: the relative pose at qpos0
             ET.SubElement(equality, "weld", body1=name, body2=la,
@@ -337,9 +370,17 @@ def close_loops(root, urdf_root, closures):
         inertial.set("diaginertia", _fmt(
             _floats(inertial.get("diaginertia"), ()) / (n + 1)))
     dependent = set(closures.get("dependent") or [])
+    members = set()
+    for la, lb in ends:
+        members.update(_loop_joints(worldbody, la, lb))
     for el in list(equality.findall("joint")):
         if el.get("joint1") in dependent:
             equality.remove(el)
+        elif el.get("joint1") in members:
+            # a <mimic> to a joint outside the loop drives it: as stiff as
+            # the loop it moves, else the loop joints' damping holds the
+            # light linkage back by tenths of a radian
+            el.set("solref", solref)
     actuators = root.find("actuator")
     if actuators is not None:
         gone = [i for i, el in enumerate(actuators)
@@ -356,6 +397,153 @@ def close_loops(root, urdf_root, closures):
                      "equality of their own: " + ", ".join(
                          f"`{n}`" for n in sorted(dependent)))
     return lines
+
+
+# the closures of the home pose are solved to this gap (m) ...
+_HOME_CLOSED_M = 1e-9
+# ... and a home pose left open by more than this (m) is refused
+_HOME_OPEN_M = 1e-6
+
+
+def _urdf_poses_at(urdf_root, angles):
+    """``{link: 4x4 world pose}`` of a URDF at the joint values ``angles``.
+
+    A movable joint missing from ``angles`` is at 0.  The URDF's own tree,
+    from its root at the identity, every joint origin read by
+    :func:`~.geometry.urdf_origin_matrix`.
+    """
+    from .geometry import urdf_origin_matrix
+
+    children = {}
+    for j in urdf_root.findall("joint"):
+        children.setdefault(j.find("parent").get("link"), []).append(j)
+    child_links = {j.find("child").get("link")
+                   for j in urdf_root.findall("joint")}
+    poses = {}
+    stack = [(ln.get("name"), np.eye(4)) for ln in urdf_root.findall("link")
+             if ln.get("name") not in child_links]
+    while stack:
+        link, pose = stack.pop()
+        poses[link] = pose
+        for j in children.get(link, ()):
+            t = pose @ urdf_origin_matrix(j.find("origin"))
+            kind = j.get("type")
+            value = float(angles.get(j.get("name"), 0.0))
+            if is_single_dof(kind) and value:
+                ax_el = j.find("axis")
+                axis = _floats(None if ax_el is None else ax_el.get("xyz"),
+                               (1, 0, 0))
+                motion = np.eye(4)
+                if is_rotary(kind):
+                    motion[:3, :3] = _axis_rotation(axis, value)
+                else:
+                    motion[:3, 3] = axis * value
+                t = t @ motion
+            stack.append((j.find("child").get("link"), t))
+    return poses
+
+
+def closed_home(urdf_path, urdf_root, closures, home=None):
+    """The ``home`` pose with every closed loop of ``closures`` closed.
+
+    The converter decides the start value of each joint (``home``, else the
+    value of its range nearest 0, a ``<mimic>`` follower where its mimic
+    puts it: ``skrobot``'s ``_home_angles``); the joints a loop decides
+    (``closures['dependent']``) are then solved so that each cut joint is
+    closed with every other joint held there -- the linear ``<mimic>`` the
+    URDF has for them is exact at 0 only.  Passed back to the converter as
+    its ``home``, so the keyframe and the base height it measures are of the
+    closed pose.
+
+    Parameters
+    ----------
+    urdf_path : str
+        The URDF the converter reads.
+    urdf_root : xml.etree.ElementTree.Element
+        Its root.
+    closures : dict
+        The loop-closure config as that URDF has it (see :func:`close_loops`).
+    home : dict or None
+        ``{joint name: value}`` asked for.
+
+    Returns
+    -------
+    dict
+        ``{joint name: value}`` of every hinge and slide joint.
+
+    Raises
+    ------
+    ValueError
+        When the loops cannot be closed with the other joints at their home
+        values.
+    """
+    from skrobot.utils.mjcf_converter import _expand_home, _home_angles
+    from skrobot.utils.urdf import URDF
+
+    from .ros_export import urdf_root_link
+
+    urdf = URDF.load(urdf_path)
+    angles = dict(_home_angles(_expand_home(dict(home or {}), urdf), urdf))
+    asked = set(home or ())
+    dependent = [n for n in closures.get("dependent") or []
+                 if n in angles and n not in asked]
+    cuts = closures.get("closures") or []
+    if not dependent or not cuts:
+        return angles
+    zero = _urdf_poses_at(urdf_root, {})
+    frame = closures.get("frame") or urdf_root_link(urdf_root)
+    ends = []
+    for c in cuts:
+        to_world = zero[frame]
+        point = (to_world @ np.append(np.asarray(c["point"], float), 1.0))[:3]
+        axis = to_world[:3, :3] @ np.asarray(c["axis"], float)
+        axis = axis / (np.linalg.norm(axis) or 1.0)
+        pts = [point, point + axis * _AXIS_POINT_M]
+        rotary = is_rotary(c.get("type", "revolute"))
+        if not rotary:                        # the turn about it is held too
+            off = np.cross(axis, [1.0, 0.0, 0.0])
+            if np.linalg.norm(off) < 0.1:
+                off = np.cross(axis, [0.0, 1.0, 0.0])
+            pts.append(point + off / np.linalg.norm(off) * _AXIS_POINT_M)
+        local = [[(np.linalg.inv(zero[c[k]]) @ np.append(q, 1.0))[:3]
+                  for q in pts] for k in ("link_a", "link_b")]
+        ends.append((c["link_a"], c["link_b"], local, axis, rotary))
+
+    def gaps(values):
+        poses = _urdf_poses_at(urdf_root, {**angles, **dict(
+            zip(dependent, values))})
+        out = []
+        for la, lb, (pa, pb), axis, rotary in ends:
+            d = [(poses[la] @ np.append(a, 1.0))[:3]
+                 - (poses[lb] @ np.append(b, 1.0))[:3] for a, b in zip(pa, pb)]
+            if not rotary:                    # free to slide along the axis
+                along = poses[lb][:3, :3] @ (np.linalg.inv(zero[lb])[:3, :3]
+                                              @ axis)
+                d = [v - (d[0] @ along) * along for v in d]
+            out.extend(d)
+        return np.concatenate(out)
+
+    q = np.array([angles[n] for n in dependent], float)
+    r = gaps(q)
+    for _ in range(100):
+        if np.abs(r).max() < _HOME_CLOSED_M:
+            break
+        jac = np.empty((r.size, q.size))
+        for i in range(q.size):
+            dq = np.zeros(q.size)
+            dq[i] = 1e-7
+            jac[:, i] = (gaps(q + dq) - r) / 1e-7
+        step = np.linalg.lstsq(jac, -r, rcond=None)[0]
+        q = q + step
+        r = gaps(q)
+    open_m = float(np.abs(r).max())
+    if open_m > _HOME_OPEN_M:
+        raise ValueError(
+            f"the closed loops of {urdf_path} stay {open_m * 1e3:.3g} mm "
+            f"open in the home pose ({', '.join(dependent)} solved, every "
+            "other joint at its home value): the home pose cannot close them")
+    angles.update((n, float(v) + 0.0) for n, v in zip(dependent, q))
+    return angles
 
 
 def _close_loops_file(mjcf_path, urdf_root, closures):
@@ -381,7 +569,8 @@ def _home_angles(root):
 
     The ``home`` keyframe is the converter's decision of the start pose (a
     joint it does not name starts at the value of its range nearest to 0, a
-    mimic joint where its equality puts it), so the pose is read from it
+    mimic joint where its equality puts it, a joint a closed loop decides
+    where the loop puts it: :func:`closed_home`), so the pose is read from it
     rather than decided a second time here.  qpos is laid out in the order the
     joints appear in the body tree: a free joint takes 7 entries, a ball 4, a
     hinge or slide 1; a planar or floating URDF joint is several MJCF joints
@@ -1439,7 +1628,9 @@ def _produce_mjcf_package(pkg_dir, robot_name, out_root, *, pkg,
             joint_damping=0.0,
             add_ground=add_ground, self_collision=self_collision,
             integrator=MJCF_INTEGRATOR,
-            home=dict(home or {}), home_base_height="auto",
+            home=closed_home(urdf_path, urdf_root, closures_out[0], home)
+            if closures_out else dict(home or {}),
+            home_base_height="auto",
             convex_decompose_collision=False)
     finally:
         shutil.rmtree(staging, ignore_errors=True)

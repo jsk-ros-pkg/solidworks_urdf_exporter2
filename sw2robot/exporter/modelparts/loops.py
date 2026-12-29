@@ -599,6 +599,50 @@ def loop_closure_link_keys(model):
     return keys
 
 
+def _loop_solved(cyc, edge_info, jname, link_of, root_path):
+    """The joints of one loop that the loop closure decides.
+
+    The one rule for it.  A ``<mimic>`` that follows a joint of the same
+    loop (the four-bar pass's fit) only approximates the loop, so the loop
+    decides that joint.  A ``<mimic>`` that follows a joint OUTSIDE the loop
+    (a ``joints.yaml`` mimic, a gear mate to another linkage) is what drives
+    the loop: the loop decides the others and the mimic keeps its joint.  A
+    loop with no such follower is driven by its joint nearest the root.
+
+    Parameters
+    ----------
+    cyc : list of tuple
+        The loop's movable tree edges ``(child, parent)``.
+    edge_info : dict
+        Each edge's joint data; its ``mimic`` names the joint it follows.
+    jname : callable
+        The id of the joint an edge becomes.
+    link_of : dict
+        ``{component: link name}``.
+    root_path : callable
+        A component and its ancestors up to the root.
+
+    Returns
+    -------
+    set of str
+    """
+    ids = {}
+    for te in cyc:
+        c, p = te
+        ids[te] = {jname(te), pair_key(link_of[p], link_of[c]),
+                   JointIdentity(link_of[p], link_of[c]).key}
+    in_loop = set().union(*ids.values())
+    followers = [te for te in cyc if edge_info[te].get("mimic")]
+    inner = [te for te in followers
+             if edge_info[te]["mimic"].get("joint") in in_loop]
+    outer = [te for te in followers if te not in inner]
+    if inner:
+        return {jname(te) for te in inner}
+    drivers = outer or [min(cyc, key=lambda te: (len(root_path(te[0])),
+                                                  jname(te)))]
+    return {jname(te) for te in cyc if te not in drivers}
+
+
 def _collect_loop_closures(comps, adjacency, parent_of, edge_info, base):
     """General closed-loop data for the runtime-IK relay.
 
@@ -695,12 +739,7 @@ def _collect_loop_closures(comps, adjacency, parent_of, edge_info, base):
                 cyc.append((v, u))
         if not cyc:
             continue
-        mimic_deps = [te for te in cyc if edge_info[te].get("mimic")]
-        if mimic_deps:
-            solved = {jname(te) for te in mimic_deps}
-        else:                                 # general loop: nearest-root drives
-            driver = min(cyc, key=lambda te: (len(root_path(te[0])), jname(te)))
-            solved = {jname(te) for te in cyc if te != driver}
+        solved = _loop_solved(cyc, edge_info, jname, link_of, root_path)
         loops.append({"members": sorted(jname(te) for te in cyc),
                       "solved": sorted(solved)})
         pt, d = ax
