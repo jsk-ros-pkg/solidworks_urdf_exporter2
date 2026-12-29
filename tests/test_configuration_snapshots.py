@@ -140,7 +140,9 @@ def test_offline_selection_rebuilds_geometry(tmp_path):
             for cache in caches:
                 cache.write_bytes(b"stale")
         snapshots.write(tmp_path, {**snapshots.read(tmp_path), "active": name})
-        export.build(str(tmp_path), check_geometry=False)
+        # each configuration from the CAD defaults: the template the first
+        # build wrote names parts another configuration suppresses
+        export.build(str(tmp_path), check_geometry=False, fresh_config=True)
         tree = ET.parse(tmp_path / "urdf" / (robot + ".urdf"))
         assert len(tree.findall("link/visual")) == count
         assert json.loads((tmp_path / "graph.json").read_bytes())["configuration"] == name

@@ -254,13 +254,11 @@ def _build_missing_base_urdf(pkg_dir, urdf_rel):
         return False
     from sw2robot.exporter.export import build
 
-    stem = os.path.splitext(os.path.basename(urdf_rel))[0]
-    yml = os.path.join(pkg_dir, stem + ".joints.yaml")
-    config = yml if os.path.exists(yml) else None
     print(f"[sw2robot.web] {urdf_rel} has not been built; building it from "
-          f"graph.json{' and ' + yml if config else ''}")
+          "graph.json")
     try:
-        build(pkg_dir, config_path=config, check_geometry=False)
+        # the build uses the package's own joints.yaml (package_config)
+        build(pkg_dir, check_geometry=False)
     except Exception as e:
         raise ValueError(f"could not build {full}: {e}") from e
     if not os.path.isfile(full):

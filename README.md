@@ -451,6 +451,14 @@ resolve referenced parts.
 python -m sw2robot.editor            # see the CLI
 ```
 
+Without `--config`, `sw2robot`, `python -m sw2robot.editor`,
+`python -m sw2robot.exporter.build` and `sw2urdf` (a fresh extract over an
+existing package too) build with the package's own `<robot>.joints.yaml` —
+the file the editor saves to — and leave it as it is; the log names the file
+used. A template is written there only when the package has none. To start
+over from the CAD defaults, pass `--fresh-config`: it writes a new template
+over the package's file.
+
 **Export a MuJoCo model.** `--mujoco` writes a standalone `<robot>_mjcf`
 package — an MJCF model plus its binary-STL assets — next to the URDF one, and
 the editor has the same thing as a **⬇ MuJoCo (MJCF)** button:

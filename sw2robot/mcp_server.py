@@ -57,17 +57,13 @@ def _package_config(package_dir: str, config_path: str | None) -> str | None:
     """
     if config_path:
         return config_path
-    from .exporter.export import GRAPH_FILE
-    from .exporter.state import GraphState
-    graph_path = (package_dir if package_dir.endswith(".json")
-                  else os.path.join(package_dir, GRAPH_FILE))
+    from .exporter.export import package_config
+    pkg = (os.path.dirname(os.path.abspath(package_dir))
+           if package_dir.endswith(".json") else package_dir)
     try:
-        robot = GraphState.load(graph_path).robot_name
+        return package_config(pkg)
     except (OSError, ValueError):
         return None
-    own = os.path.join(os.path.dirname(os.path.abspath(graph_path)),
-                       robot + ".joints.yaml")
-    return own if os.path.isfile(own) else None
 
 
 # The tools return `dict[str, Any]`, not bare `dict`: the SDK only returns
