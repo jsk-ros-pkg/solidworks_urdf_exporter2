@@ -1,6 +1,7 @@
 import { queueEdit } from './edit-queue.js';
 import { restoreTreeViewMode } from './cad-tree.js';
 import { viewer } from './dom.js';
+import { showViewTables } from './capture-progress.js';
 import { loadRobot } from './load.js';
 import { replacePanel } from './panel-state.js';
 import { refreshHistory } from './root-frame.js';
@@ -113,6 +114,7 @@ async function loadCollapsedPreviewRobot() {
     const resp = await fetch('/api/collapsed_preview_urdf' + variantQuery());
     const r = await resp.json();
     if (!resp.ok || r.error) { throw new Error(r.error ?? resp.status); }
+    showViewTables(r);       // the masses etc. of the robot about to show
     loadRobot({
       ...packageState.currentInfo,
       name: `${packageState.currentInfo.name} [${r.variant}]`,

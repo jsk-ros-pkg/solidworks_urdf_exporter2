@@ -74,6 +74,7 @@ from .package import (
     _cad_mode,
     _load_graph,
     _urdf_names,
+    _urdf_view_tables,
 )
 from .urdf_mode import (
     SW2URDF_MODES,
@@ -186,7 +187,12 @@ class RobotRoutes:
             "ok": True, "variant": preview["name"],
             "urdf": "/pkg/" + urllib.parse.quote(rel),
             "collapse_plan": payload["collapse_plan"],
-            "preview_counts": payload["preview_counts"]})
+            "preview_counts": payload["preview_counts"],
+            # what the views that speak about the robot on screen (mass
+            # total, heat map) read, of THIS URDF, not of the built one
+            "mass_only": sorted(preview["mass_only"]),
+            **_urdf_view_tables(cls.pkg_dir, cls.urdf_rel, rel,
+                                preview["urdf"], preview["model"])})
 
     def _variant_post(self, path):
         from sw2robot.exporter.variant import (

@@ -524,12 +524,17 @@ def _link_nodes(pkg_dir, urdf_rel, graph):
     -------
     dict
     """
+    return _table_nodes(_link_table(pkg_dir, urdf_rel), graph)
+
+
+def _table_nodes(table, graph):
+    """``{URDF link name: (key, instance nodes)}`` as the link table
+    ``table`` says (see :func:`_link_nodes`)."""
     from sw2robot.exporter.instance_tree import InstanceTree
 
     tree = InstanceTree(graph)
     out = {}
-    for name, entry in (_link_table(pkg_dir, urdf_rel).get("links")
-                        or {}).items():
+    for name, entry in ((table or {}).get("links") or {}).items():
         paths = entry.get("components") or []
         nodes = [tree.find(p) for p in paths]
         if not nodes or nodes[0] is None:
@@ -539,7 +544,7 @@ def _link_nodes(pkg_dir, urdf_rel, graph):
     return out
 
 
-def _default_mass_links(pkg_dir, urdf_rel):
+def _default_mass_links(pkg_dir, urdf_rel, view=None):
     """Link names whose mass looks like an unreviewed SolidWorks *default*.
 
     A part with no material assigned still gets a mass from SolidWorks' default
@@ -554,7 +559,12 @@ def _default_mass_links(pkg_dir, urdf_rel):
     default.  A sub-assembly link never carries a material of its own -- its
     SolidWorks mass is the sum of its parts' -- so it is judged by those parts
     (recursively) when their extract is available.  Returns an empty set for a
-    non-CAD / missing package."""
+    non-CAD / missing package.
+
+    ``view`` is ``(root, table)`` of another URDF of the package than the
+    built one (a variant's preview, rendered in memory): its links are
+    judged instead, by the same rule.  The config's overrides are the
+    package's either way."""
     if not pkg_dir or not urdf_rel:
         return set()
     gs = _load_graph(pkg_dir)
@@ -598,9 +608,16 @@ def _default_mass_links(pkg_dir, urdf_rel):
     # one of them has a default mass, unless the link, or that part under
     # its own name, is resolved.  A link without an <inertial>
     # (frame-only) carries no mass to review
-    massless = set(_links_without_inertial(pkg_dir, urdf_rel))
+    if view is None:
+        massless = set(_links_without_inertial(pkg_dir, urdf_rel))
+        link_nodes = _link_nodes(pkg_dir, urdf_rel, gs)
+    else:
+        root, table = view
+        massless = {ln.get("name") for ln in root.findall("link")
+                    if ln.find("inertial") is None}
+        link_nodes = _table_nodes(table, gs)
     flagged = set()
-    for name, (key, nodes) in _link_nodes(pkg_dir, urdf_rel, gs).items():
+    for name, (key, nodes) in link_nodes.items():
         if not nodes or name in massless or key in settled:
             continue
         if any(_default_mass(node) for i, node in enumerate(nodes)
@@ -610,10 +627,15 @@ def _default_mass_links(pkg_dir, urdf_rel):
     return flagged
 
 
-def _default_mass_names(pkg_dir, urdf_rel, keys):
+def _default_mass_names(pkg_dir, urdf_rel, keys, table=None):
     """``keys`` (as :func:`_default_mass_links` returns them) under the names
     the built URDF gives their links, sorted: a renamed link is listed as the
-    row the user sees, not by its key.  A key with no URDF name stays itself."""
+    row the user sees, not by its key.  A key with no URDF name stays itself.
+    With the link ``table`` of another URDF, the names are that URDF's."""
+    if table is not None:
+        names = {e.get("key") or n: n
+                 for n, e in (table.get("links") or {}).items()}
+        return sorted(names.get(k, k) for k in keys)
     index = served_link_index(pkg_dir, served_urdf_path(pkg_dir, urdf_rel)) \
         if keys else None
     names = ({key: name for name, key in index.outputs().items()}
@@ -642,6 +664,12 @@ def _urdf_link_masses(pkg_dir, urdf_rel):
     root = _load_urdf_root(pkg_dir, urdf_rel)
     if root is None:
         return {}
+    return _root_link_masses(root)
+
+
+def _root_link_masses(root):
+    """``{link name -> mass (kg)}`` of the parsed URDF ``root``'s
+    ``<inertial>`` (see :func:`_urdf_link_masses`)."""
     out = {}
     for ln in root.findall("link"):
         mass = ln.find("inertial/mass")
@@ -703,6 +731,12 @@ def _urdf_link_mesh_bytes(pkg_dir, urdf_rel):
     root = _load_urdf_root(pkg_dir, urdf_rel)
     if root is None:
         return {}, []
+    return _root_link_mesh_bytes(pkg_dir, urdf_rel, root)
+
+
+def _root_link_mesh_bytes(pkg_dir, urdf_rel, root):
+    """:func:`_urdf_link_mesh_bytes` of the parsed URDF ``root``, served as
+    ``urdf_rel`` (its relative mesh paths resolve from there)."""
     from ..package_uri import resolve_package_uri
     path = os.path.join(pkg_dir, urdf_rel)
     urdf_dir = os.path.dirname(path)
@@ -952,3 +986,32 @@ def _list_packages(root):
         except (ValueError, OSError):
             continue
     return out
+
+
+def _urdf_view_tables(pkg_dir, urdf_rel, served_rel, urdf_text, model):
+    """The per-link tables the editor's views (mass total, heat map) read,
+    of a URDF of the package other than the built one -- a variant's
+    preview, rendered in memory as ``urdf_text`` from ``model`` and served
+    as ``served_rel`` -- by the rules ``/api/components`` gives the built
+    URDF ``urdf_rel``'s (whose config the overrides come from).
+
+    Returns
+    -------
+    dict
+        ``urdf_masses``, ``urdf_mesh_bytes``, ``urdf_mesh_missing`` and
+        ``default_mass_links``, as ``/api/components`` names them.
+    """
+    import xml.etree.ElementTree as ET
+
+    from sw2robot.exporter.link_table import link_table
+
+    root = ET.fromstring(urdf_text)
+    table = link_table(model, urdf_text)
+    mesh_bytes, mesh_missing = _root_link_mesh_bytes(pkg_dir, served_rel,
+                                                     root)
+    flagged = _default_mass_links(pkg_dir, urdf_rel, view=(root, table))
+    return {"urdf_masses": _root_link_masses(root),
+            "urdf_mesh_bytes": mesh_bytes,
+            "urdf_mesh_missing": mesh_missing,
+            "default_mass_links": _default_mass_names(
+                pkg_dir, urdf_rel, flagged, table=table)}
