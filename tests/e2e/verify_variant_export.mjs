@@ -85,6 +85,37 @@ try {
   await page.select('#expvariant', '');
   const normal = await page.$eval('#exppkg', e => e.placeholder);
   check('normal robot selected again', !normal.includes(VARIANT), normal);
+
+  // names typed into the export box belong to the robot they were typed for:
+  // reloading the same package keeps them, opening another one clears them
+  const FIELDS = ['#exppkg', '#expurdf', '#exprobot', '#expmeshdir'];
+  for (const f of FIELDS) { await page.type(f, 'typed_name'); }
+  const values = () => page.evaluate(fs =>
+    fs.map(f => document.querySelector(f).value), FIELDS);
+  const swap = urdfSuffix => page.evaluate(async sfx => {
+    const { packageState } = await import('./state.js');
+    const { refreshExportName } = await import('./export-names.js');
+    const info = packageState.currentInfo;
+    packageState.currentInfo = sfx === null ? info
+      : { ...info, urdf: info.urdf + sfx, name: 'plate' };
+    refreshExportName();
+    return { info, pkg: document.getElementById('exppkg').placeholder };
+  }, urdfSuffix);
+  await swap(null);
+  const kept = await values();
+  check('typed export names kept when the same robot reloads',
+        kept.every(v => v === 'typed_name'), kept.join(','));
+  const { info: orig, pkg } = await swap('.other');
+  const cleared = await values();
+  check('typed export names cleared when another robot opens',
+        cleared.every(v => v === ''), cleared.join(','));
+  check('placeholder names the other robot', pkg === 'plate_description', pkg);
+  await page.evaluate(async i => {
+    const { packageState } = await import('./state.js');
+    const { refreshExportName } = await import('./export-names.js');
+    packageState.currentInfo = i;
+    refreshExportName();
+  }, orig);
 } finally {
   const undo = await page.evaluate(async () =>
     (await fetch('/api/undo', { method: 'POST' })).status);
