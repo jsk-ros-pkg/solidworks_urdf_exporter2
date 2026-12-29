@@ -945,6 +945,30 @@ class SolidWorksUnavailable(RuntimeError):
     restored."""
 
 
+#: Why SolidWorks cannot be driven on this machine at all.
+NO_COM = ("this command needs Windows with SolidWorks installed (it drives "
+          "SolidWorks over COM through pywin32, which is not available here: "
+          f"{sys.platform}); the build/editor steps work on any OS")
+
+
+def com_init():
+    """Set up COM on the calling thread.  The one place that decides whether
+    SolidWorks can be driven here at all: every path into SolidWorks calls it
+    first.
+
+    Raises
+    ------
+    SolidWorksUnavailable
+        No pywin32 (not Windows), so there is no COM to drive SolidWorks with.
+    """
+    if pythoncom is None:
+        raise SolidWorksUnavailable(NO_COM)
+    try:
+        pythoncom.CoInitialize()
+    except pythoncom.com_error:
+        pass    # this thread's apartment is set up already
+
+
 class SolidWorksPinError(SolidWorksUnavailable, ValueError):
     """``$SOLIDWORKS_PID`` is set but is not a process id (see
     :func:`dedicated_pid`).  A SolidWorksUnavailable, so every command reports
@@ -1269,10 +1293,7 @@ class SolidWorks:
             return
         self._attached = attach
         if attach:
-            try:
-                pythoncom.CoInitialize()
-            except pythoncom.com_error:
-                pass    # this thread's apartment is set up already
+            com_init()
             _require_typelibs()
             try:
                 self.app = win32com.client.GetActiveObject(
@@ -1298,10 +1319,7 @@ class SolidWorks:
         # pythoncom normally CoInitializes the importing thread, but some
         # launch contexts (sandboxed shells) reach here uninitialized --
         # calling it again is harmless (returns S_FALSE).
-        try:
-            pythoncom.CoInitialize()
-        except pythoncom.com_error:
-            pass    # this thread's apartment is set up already
+        com_init()
         _require_typelibs()  # load typelibs first so Dispatch returns typed
         before = sldworks_pids()
         try:
@@ -1365,10 +1383,7 @@ class SolidWorks:
         """Attach to SolidWorks process ``pid`` via its ROT moniker (see
         __init__).  No fallback to Dispatch: that could hand back another
         runner's SolidWorks."""
-        try:
-            pythoncom.CoInitialize()
-        except pythoncom.com_error:
-            pass    # this thread's apartment is set up already
+        com_init()
         _require_typelibs()
         app = rot_solidworks(pid)
         if app is None:
