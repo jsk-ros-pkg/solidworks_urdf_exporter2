@@ -57,7 +57,10 @@ logger = logging.getLogger(__name__)
 # undo/redo in URDF mode snapshot the overlay (edits + link_edits) as JSON, since
 # there is no joints.yaml to snapshot (the CAD path's history mechanism).
 # ``base`` (set once needed) is _um_meaning of the base URDF with no overlay.
-_um = {"state": None, "rev": 0, "live_rev": -1, "undo": [], "redo": []}
+# ``unkept`` is set once the user has been told the sidecar cannot be written
+# (see _um_save), so the warning comes once per opened package.
+_um = {"state": None, "rev": 0, "live_rev": -1, "undo": [], "redo": [],
+       "unkept": False}
 
 
 def _um_close():
@@ -65,7 +68,8 @@ def _um_close():
     closing a package.  The hidden .live.urdf copy is intentionally NOT deleted:
     a background collision / auto-limit worker may still be reading it, and the
     file is hidden + gitignored and overwritten on the package's next use."""
-    _um.update(state=None, rev=0, live_rev=-1, undo=[], redo=[])
+    _um.update(state=None, rev=0, live_rev=-1, undo=[], redo=[],
+               unkept=False)
     _um.pop("base", None)
 
 
@@ -136,6 +140,7 @@ def _um_load(pkg_dir, urdf_rel):
     _um["state"] = state
     _um["rev"], _um["live_rev"] = 0, -1
     _um["undo"], _um["redo"] = [], []
+    _um["unkept"] = False
     _um.pop("base", None)
     return state
 
@@ -300,17 +305,39 @@ def _um_put_back(snap):
 
 def _um_restore(snap):
     """Replace the live overlay with a snapshot's edits/link_edits and save
-    it (an undo or redo step)."""
-    _um_save(_um_put_back(snap))
+    it (an undo or redo step); -> the notes of :func:`_um_save`."""
+    return _um_save(_um_put_back(snap))
 
 
 def _um_save(state):
+    """Save the overlay to the ``.sw2robot.json`` sidecar beside the URDF.
+
+    Returns
+    -------
+    list of str
+        Notes for the user: the first time the sidecar cannot be written
+        (a read-only folder, such as an installed ROS package), that the
+        edits cannot be kept and are lost when the editor ends; empty
+        otherwise.
+    """
     from .. import core
     _um["rev"] += 1                   # invalidate the live URDF / disk caches
     try:
         core.save_state(state)
-    except OSError:
-        pass                          # persistence is best-effort
+    except OSError as e:
+        # going on is right: the edit is applied to the in-memory overlay
+        # the editor serves and exports; only keeping it past this session
+        # fails, and the user is told so (once, not on every edit)
+        if _um["unkept"]:
+            return []
+        _um["unkept"] = True
+        msg = (f"the edits cannot be kept beside the URDF "
+               f"({core.state_path(state)}: {e!r}); they are applied and "
+               f"can be exported, but are lost when the editor ends")
+        logger.warning(f"[sw2robot.web] {msg}")
+        return [msg]
+    _um["unkept"] = False
+    return []
 
 
 def _um_live_urdf(pkg_dir, urdf_rel):

@@ -273,6 +273,7 @@ class RobotRoutes:
                 e.reply(getattr(e, "child", e.follower), _um["state"].effective_name), 409)
         except ValueError as e:
             return self._send_json({"error": str(e)}, 400)
+        notes = []
         if snap is not None:
             now = _um_meaning(st)
             if meant != now:
@@ -280,11 +281,15 @@ class RobotRoutes:
                 del _um["undo"][:-50]
                 _um["redo"].clear()
                 _um_drop_no_edits(st, now)
-                _um_save(st)
+                notes = _um_save(st)
             else:
                 st = _um_put_back(snap)
         if callable(result):
             result = result(st)
+        if notes:
+            # shown by the page as warnings (edit-queue.js), as a CAD
+            # edit's notes are (edit_front._run)
+            result = {**result, "notes": notes}
         return self._send_json(result)
 
     def _get_root_pose(self, path, query, cls):
@@ -425,12 +430,13 @@ class RobotRoutes:
                 return self._send_json({"error": f"nothing to {src}"}, 400)
             label, snap = _um[src].pop()
             _um[dst].append((label, _um_overlay_json(_um["state"])))
-            _um_restore(snap)
+            notes = _um_restore(snap)
             _invalidate_preview_parts()
             print(f"[sw2robot.web] {src}: {label}")
             return self._send_json(
                 {"done": src, "label": label, "undo": len(_um["undo"]),
-                 "redo": len(_um["redo"])})
+                 "redo": len(_um["redo"]),
+                 **({"notes": notes} if notes else {})})
         name = os.path.splitext(os.path.basename(cls.urdf_rel))[0]
         yml = os.path.join(cls.pkg_dir, name + ".joints.yaml")
         label, err = step_history(cls.pkg_dir, yml, src)
