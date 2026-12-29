@@ -110,6 +110,24 @@ def snapshot_dir(pkg, index, name):
     return Path(pkg, paths[name])
 
 
+def saved_graphs(graph_path):
+    """``(name, folder)`` of every saved configuration of the package that
+    holds ``graph_path`` (its root graph.json or one snapshot's), or ``[]``
+    when the package saved no configurations.
+
+    Raises
+    ------
+    ValueError
+        When the package's index exists but is malformed.
+    """
+    folder = Path(graph_path).parent
+    store = folder.parent
+    pkg = store.parent if store.name == STORE else folder
+    index = read(pkg)
+    return [(name, snapshot_dir(pkg, index, name))
+            for name in index.get("snapshots") or {}]
+
+
 @contextmanager
 def publication(pkg, source):
     """Restore the package files ``source`` would overwrite if any step of
