@@ -197,11 +197,20 @@ def _broadcaster(files):
     return name, f"/{name}/joint_states" if local else "/joint_states"
 
 
-def _driven(files):
+def _broadcast(files):
     """The joints ros2_control has, so joint_state_broadcaster publishes."""
     xacro = files["rig_description/urdf/rig_description.ros2_control.xacro"]
     return [j.get("name").replace("${prefix}", "")
             for j in ET.fromstring(xacro).iter("joint")]
+
+
+def _driven(files):
+    """The joints ros2_control can command: a mimic is listed with state
+    interfaces only, so it is broadcast but not driven."""
+    xacro = files["rig_description/urdf/rig_description.ros2_control.xacro"]
+    return [j.get("name").replace("${prefix}", "")
+            for j in ET.fromstring(xacro).iter("joint")
+            if j.find("command_interface") is not None]
 
 
 def test_every_launch_wires_source_relay_robot_state_publisher(
@@ -270,6 +279,7 @@ def test_relay_closes_the_loop_from_the_broadcast_joints(tmp_path,
         monkeypatch, share,
         files["rig_description/scripts/loop_closure_relay.py"].decode())
     driven = _driven(files)
+    broadcast = _broadcast(files)
     (driver,) = cfg["independent"]
     assert driver in driven
     assert not set(cfg["dependent"]) & set(driven)
@@ -292,8 +302,8 @@ def test_relay_closes_the_loop_from_the_broadcast_joints(tmp_path,
         angle = 0.0
         while abs(angle) < np.pi and closes(angle):
             msg = joint_state()
-            msg.name = driven               # what the broadcaster sends
-            msg.position = [angle if n == driver else 0.0 for n in driven]
+            msg.name = broadcast            # what the broadcaster sends
+            msg.position = [angle if n == driver else 0.0 for n in broadcast]
             node._cb(msg)
             q = dict(zip(published[-1].name, published[-1].position))
             assert set(cfg["dependent"]) <= set(q)

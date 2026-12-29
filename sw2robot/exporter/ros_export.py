@@ -1031,6 +1031,41 @@ def _set_macro_origin_defaults(xacro_root, xyz, rpy):
     macro.set("params", params)
 
 
+def _ros2_control_mimic_joints(urdf_text, names, pkg):
+    """``<joint>`` elements of ``<ros2_control>`` for the mimic joints
+    ``names`` of ``urdf_text``: state interfaces and the ``mimic`` /
+    ``multiplier`` / ``offset`` parameters, no command interface.
+
+    gz sim's default physics (dartsim) does not apply a URDF ``<mimic>``:
+    gz_ros2_control holds a mimic joint to its leader only when the joint is
+    in ``<ros2_control>``.  Jazzy's ros2_control takes multiplier and offset
+    from the URDF ``<mimic>`` of any joint listed there (and refuses one with
+    a command interface); Humble's gz_ros2_control and mock components read
+    the ``mimic`` and ``multiplier`` parameters and ignore any offset, so a
+    mimic with an offset is reported in the build log."""
+    mimics = {j.get("name"): j.find("mimic")
+              for j in ET.fromstring(urdf_text).findall("joint")}
+    out = []
+    for name in names:
+        mimic = mimics[name]
+        multiplier = mimic.get("multiplier", "1")
+        offset = mimic.get("offset", "0")
+        if float(offset) != 0.0:
+            print(f"      WARN: {pkg}: mimic joint {name!r} has offset "
+                  f"{offset}; ROS 2 Humble's gz_ros2_control and mock "
+                  "components ignore a mimic offset, so there it follows "
+                  f"{mimic.get('joint')!r} without it (Jazzy applies it)")
+        joint = ET.Element("joint", attrib={"name": "${prefix}" + name})
+        for key, value in (("mimic", "${prefix}" + mimic.get("joint")),
+                           ("multiplier", multiplier), ("offset", offset)):
+            ET.SubElement(joint, "param", attrib={"name": key}).text = value
+        for interface in ("position", "velocity"):
+            ET.SubElement(joint, "state_interface",
+                          attrib={"name": interface})
+        out.append(joint)
+    return out
+
+
 def _ros2_control_files(urdf_text, root, pkg, urdf_stem, looped=False,
                         spawn_z=0.0,
                         gz_sensors=(), gz_placements=None):
@@ -1047,9 +1082,10 @@ def _ros2_control_files(urdf_text, root, pkg, urdf_stem, looped=False,
     gz_ros2_control system plugin in the ros2_control xacro; the robot is
     spawned ``spawn_z`` metres up (:func:`_gz_spawn_z`) and ``gz_sensors``
     (``[GzSensor]``, placed by ``gz_placements``) are added to it and
-    bridged to ROS.  A mimic joint
-    follows its leader and a fixed one does not move, so neither gets an
-    interface."""
+    bridged to ROS.  A fixed joint does not move, so it gets no
+    interface; a mimic joint follows its leader, so it gets state
+    interfaces and the mimic parameters but no command interface
+    (:func:`_ros2_control_mimic_joints`)."""
     from lxml import etree
     from skrobot.urdf import transform_urdf_to_macro
     from skrobot.urdf.modularize_urdf import find_root_link
@@ -1086,9 +1122,9 @@ def _ros2_control_files(urdf_text, root, pkg, urdf_stem, looped=False,
     robot_xacro = etree.tostring(xacro_root, pretty_print=True,
                                  xml_declaration=True, encoding="utf-8")
 
-    driven = [j for j in parse_urdf_content(urdf_text)["joints"]
-              if is_single_dof(j["type"])
-              and not j["is_mimic"]]
+    moving = [j for j in parse_urdf_content(urdf_text)["joints"]
+              if is_single_dof(j["type"])]
+    driven = [j for j in moving if not j["is_mimic"]]
     joints = [j["name"] for j in driven]
     # every name is ${prefix}-ed and the plugin is a xacro parameter, so the
     # macro can be instantiated twice and pointed at real hardware
@@ -1100,6 +1136,8 @@ def _ros2_control_files(urdf_text, root, pkg, urdf_stem, looped=False,
                                                 j["upper_limit"])
                       for j in driven if j["type"] != "continuous"
                       and j["lower_limit"] < j["upper_limit"]})
+    ros2_control.extend(_ros2_control_mimic_joints(
+        urdf_text, [j["name"] for j in moving if j["is_mimic"]], pkg))
     ET.indent(ros2_control, space="  ", level=2)
     gazebo = gz_ros2_control_xacro_conditional(gazebo)
     # sensors only exist in Gazebo, so they sit in the same conditional

@@ -409,8 +409,9 @@ def _make_joint_kinds_pkg(tmp_path, robot="jk"):
 
 def test_ros2_package_ships_xacro_and_ros2_control(tmp_path):
     """A ROS 2 package carries the robot as a xacro macro, a ros2_control
-    interface for every joint a controller can drive (not the mimic, not the
-    fixed one), and a controllers config that lists the same joints."""
+    entry for every moving joint (not the fixed one): the mimic with state
+    interfaces and the mimic parameters only, no command interface, and still
+    not in the trajectory controller's joints, which lists the others."""
     import xml.etree.ElementTree as ET
 
     import yaml
@@ -427,7 +428,7 @@ def test_ros2_package_ships_xacro_and_ros2_control(tmp_path):
     control = files[urdf_dir + "jk_description.ros2_control.xacro"].decode()
     root = ET.fromstring(control)
     joints = {j.get("name"): j for j in root.iter("joint")}
-    assert set(joints) == {"${prefix}rev", "${prefix}cont"}
+    assert set(joints) == {"${prefix}rev", "${prefix}cont", "${prefix}mim"}
     rev = joints["${prefix}rev"]
     params = {p.get("name"): p.text for p in rev.iter("param")}
     # mock hardware starts at initial_value: 0 is outside [0.2, 1], so 0.2
@@ -442,6 +443,40 @@ def test_ros2_package_ships_xacro_and_ros2_control(tmp_path):
     assert "$(find jk_description)/urdf/jk_description.urdf.xacro" in top
     assert "jk_description/launch/control.launch.py" in files
     assert "config" in files["jk_description/CMakeLists.txt"].decode()
+
+
+def test_ros2_control_holds_mimic_to_its_leader(tmp_path, capsys):
+    """gz sim's physics does not apply a URDF <mimic>; gz_ros2_control does,
+    for a joint listed in <ros2_control> with its mimic parameters.  So the
+    follower is listed, state interfaces only, and an offset (which Humble
+    ignores) is reported in the build log."""
+    import xml.etree.ElementTree as ET
+
+    import yaml
+
+    from sw2robot.exporter.ros_export import build_ros_description
+
+    pkg_dir = _make_joint_kinds_pkg(tmp_path)
+    urdf = tmp_path / "urdf" / "jk.urdf"
+    text = urdf.read_text(encoding="utf-8").replace(
+        '<mimic joint="rev" multiplier="1"/>',
+        '<mimic joint="rev" multiplier="-1" offset="0.1"/>')
+    with open(urdf, "w", encoding="utf-8", newline="\n") as f:
+        f.write(text)
+    files = dict(build_ros_description(pkg_dir, "jk", ros_version=2))
+    control = files["jk_description/urdf/jk_description.ros2_control.xacro"]
+    root = ET.fromstring(control.decode())
+    mim = next(j for j in root.iter("joint")
+               if j.get("name") == "${prefix}mim")
+    assert {p.get("name"): p.text for p in mim.iter("param")} == {
+        "mimic": "${prefix}rev", "multiplier": "-1", "offset": "0.1"}
+    assert [i.get("name") for i in mim.iter("state_interface")] \
+        == ["position", "velocity"]
+    assert not list(mim.iter("command_interface"))
+    cfg = yaml.safe_load(files["jk_description/config/ros2_controllers.yaml"])
+    assert "mim" not in \
+        cfg["joint_trajectory_controller"]["ros__parameters"]["joints"]
+    assert "'mim' has offset 0.1" in capsys.readouterr().out
 
 
 def test_control_xacro_runs_the_robot_unprefixed(tmp_path):
