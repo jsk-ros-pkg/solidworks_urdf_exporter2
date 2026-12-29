@@ -1049,3 +1049,140 @@ def test_sw2urdf_compat_densities_entry_matches_the_default_mode():
     assert compat["mass"] == pytest.approx(auto["mass"])
     np.testing.assert_allclose(compat["com"], auto["com"])
     np.testing.assert_allclose(compat["inertia"], auto["inertia"])
+
+
+# ------------------------------- a generated joints.yaml under sw2urdf_compat
+#
+# A build without the line gives the add-in's axis the canonical sign and
+# turns its range with it; the joints.yaml it writes must not hold that sign
+# as if a person had chosen it, or adding `sw2urdf_config: sw2urdf_compat`
+# to the file reverses the joint against the add-in's own URDF.
+
+
+def _hip_row(**values):
+    return dict({"parent": "base_link-1", "child": "hip_link-1",
+                 "type": "revolute", "name": "hip_y"}, **values)
+
+
+def _compat_joint(row):
+    graph = _payload_graph(_payload_xml_full(axis_xyz=(-1.0, 0.0, 0.0)))
+    model = build_model(graph, config={"sw2urdf_config": "sw2urdf_compat",
+                                       "joints": [row]})
+    return {j.name: j for j in model.joints}["hip_y"]
+
+
+def _mated_against_the_canonical_sign():
+    """The payload graph with the hinge's mate along the authored -X: the
+    canonical +X a build outside compat gives the joint differs from the
+    mate's, so the template it writes states ``axis_dir``."""
+    graph = _payload_graph(_payload_xml_full(axis_xyz=(-1.0, 0.0, 0.0)))
+    graph.edges = [_edge("base_link-1", "hip_link-1",
+                         [0.0, 0.0, 0.1], [-1.0, 0.0, 0.0])]
+    return graph
+
+
+def _template(graph, path):
+    import yaml
+
+    from sw2robot.exporter import jointcfg
+
+    jointcfg.write_template(
+        build_model(graph, config={"sw2urdf_config": "auto"}), str(path))
+    return yaml.safe_load(path.read_text(encoding="utf-8"))
+
+
+def test_a_template_switched_to_compat_gives_the_authored_sign(tmp_path,
+                                                               capsys):
+    graph = _mated_against_the_canonical_sign()
+    cfg = _template(graph, tmp_path / "robot.joints.yaml")
+    (row,) = [r for r in cfg["joints"] if r.get("name") == "hip_y"]
+    # the template states the sign and range of the mode it was built in
+    assert row["axis_dir"] == [1, 0, 0]
+    assert (row["lower"], row["upper"]) == pytest.approx((-0.5, 1.0))
+    capsys.readouterr()
+    hip = {j.name: j for j in build_model(
+        graph, config=dict(cfg, sw2urdf_config="sw2urdf_compat")).joints}[
+            "hip_y"]
+    np.testing.assert_allclose(hip.axis, [-1.0, 0.0, 0.0])
+    assert (hip.lower, hip.upper) == pytest.approx((-1.0, 0.5))
+    # the normal case after adding the line: information, not a warning
+    (line,) = [ln for ln in capsys.readouterr().out.splitlines()
+               if "hip_y (axis_dir, lower, upper)" in ln]
+    assert "WARN" not in line and "!!!" not in line
+    assert "flip_axis: true" in line
+
+
+def test_an_older_template_row_keeps_the_authored_sign_in_compat(capsys):
+    # what earlier versions wrote: the canonical +X and the range turned
+    hip = _compat_joint(_hip_row(axis_dir=[1.0, 0.0, 0.0],
+                                 lower=-0.5, upper=1.0))
+    np.testing.assert_allclose(hip.axis, [-1.0, 0.0, 0.0])
+    assert (hip.lower, hip.upper) == pytest.approx((-1.0, 0.5))
+    out = capsys.readouterr().out
+    assert "hip_y (axis_dir, lower, upper)" in out
+    assert "flip_axis" in out
+
+
+def test_a_flip_in_compat_turns_the_authored_axis(capsys):
+    # the editor's flip: flip_axis with the range in the flipped sense
+    hip = _compat_joint(_hip_row(flip_axis=True, lower=-0.5, upper=1.0))
+    np.testing.assert_allclose(hip.axis, [1.0, 0.0, 0.0])
+    assert (hip.lower, hip.upper) == pytest.approx((-0.5, 1.0))
+    # on a row an earlier version wrote, the flip turns the authored sign
+    hip = _compat_joint(_hip_row(flip_axis=True, axis_dir=[1.0, 0.0, 0.0],
+                                 lower=-0.5, upper=1.0))
+    np.testing.assert_allclose(hip.axis, [1.0, 0.0, 0.0])
+    assert (hip.lower, hip.upper) == pytest.approx((-0.5, 1.0))
+
+
+def test_a_range_of_the_rows_own_stays_in_compat():
+    hip = _compat_joint(_hip_row(lower=-0.25, upper=0.25))
+    np.testing.assert_allclose(hip.axis, [-1.0, 0.0, 0.0])
+    assert (hip.lower, hip.upper) == pytest.approx((-0.25, 0.25))
+
+
+def _urdf_joint(pkg, name):
+    import xml.etree.ElementTree as ET
+
+    (urdf,) = (pkg / "urdf").glob("*.urdf")
+    joint = next(j for j in ET.parse(urdf).getroot().iter("joint")
+                 if j.get("name") == name)
+    return (joint.get("type"),
+            [float(x) for x in joint.find("axis").get("xyz").split()],
+            [float(x) for x in joint.find("origin").get("xyz").split()])
+
+
+@pytest.mark.parametrize("compat", [False, True])
+@pytest.mark.parametrize("jtype", ["prismatic", "continuous"])
+def test_an_editor_type_change_keeps_the_add_in_joints_axis(tmp_path, compat,
+                                                            jtype):
+    """Changing only the type of an add-in joint in the editor replaces the
+    add-in's joint with the row; the row's axis and range are still what
+    the build wrote, so the joint keeps its axis, sign and origin in the
+    default mode, and the authored sign under sw2urdf_compat."""
+    import contextlib
+    import io
+
+    from test_config_invariants import _post, _serve
+
+    from sw2robot.exporter.export import build
+
+    pkg = tmp_path / "robot"
+    pkg.mkdir()
+    _mated_against_the_canonical_sign().save(str(pkg / "graph.json"))
+    with contextlib.redirect_stdout(io.StringIO()):
+        build(str(pkg), check_geometry=False)
+    with _serve(pkg) as base:
+        if compat:
+            code, reply = _post(base, "/api/set_sw2urdf_mode",
+                                {"mode": "sw2urdf_compat"})
+            assert code == 200, reply
+        _, axis, origin = _urdf_joint(pkg, "hip_y")
+        np.testing.assert_allclose(axis, [-1.0 if compat else 1.0, 0, 0])
+        code, reply = _post(base, "/api/set_types", {"changes": [
+            {"child": "hip_link", "type": jtype}]})
+        assert code == 200, reply
+    got_type, got_axis, got_origin = _urdf_joint(pkg, "hip_y")
+    assert got_type == jtype
+    np.testing.assert_allclose(got_axis, axis)
+    np.testing.assert_allclose(got_origin, origin)
