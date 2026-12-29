@@ -305,10 +305,10 @@ def _set_limits(ctx, body):
 def _physics_before(ctx, body):
     """Checked on the served URDF before the way of saving is chosen, as
     /api/set_limits does."""
-    from sw2robot.exporter.jointcfg import limit_problem
+    from sw2robot.exporter.jointcfg import stated_limit_problem
     for it in body.get("physics") or []:
-        problem = limit_problem(effort=it.get("effort"),
-                                velocity=it.get("velocity"))
+        problem = stated_limit_problem(effort=it.get("effort"),
+                                       velocity=it.get("velocity"))
         if problem is not None:
             raise refuse(f"{it.get('child')}: {problem}")
     refusal = _joint_type_refusal(

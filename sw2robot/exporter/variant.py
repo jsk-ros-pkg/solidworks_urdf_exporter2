@@ -71,6 +71,7 @@ from skrobot.coordinates.math import (
     rpy2homogeneous,
 )
 
+from . import report as _report
 from . import representation
 from .geometry import matrix_to_xyz_rpy
 from .instance_tree import find_subgraph, instanced_file, level_anchors
@@ -88,6 +89,8 @@ from .jointcfg import (
     JOINT_TYPES,
     LEGACY_VARIANT_KEYS,
     SAFETY_RANGE,
+    blank_limits,
+    blank_limits_note,
     limit_problem,
     turned_range,
 )
@@ -295,6 +298,7 @@ def _parse_joint(raw, where):
         axis=axis,
         axis_reference=(str(raw["axis_reference"])
                         if raw.get("axis_reference") else None))
+    # an effort or velocity of 0 passes: it states nothing (blank_limits)
     problem = limit_problem(spec.lower, spec.upper, spec.effort,
                             spec.velocity)
     if problem is not None:
@@ -2177,8 +2181,11 @@ def _plan_joints(plan, model, graph, joints):
         out["reversed"] = flipped
         src_origin = src.range_origin or {}
         out["range_origin"] = {}
+        # a 0 the variant gives states nothing: the source joint's applies
+        out["blank"] = blank_limits({"effort": js.effort,
+                                     "velocity": js.velocity})
         for key in ("lower", "upper", "effort", "velocity"):
-            value = getattr(js, key)
+            value = None if key in out["blank"] else getattr(js, key)
             end = range_end(RANGE_CONFIG) if value is not None else None
             if value is None and (same or key in ("effort", "velocity")) \
                     and is_single_dof(src.jtype):
@@ -2346,12 +2353,15 @@ def variant_model(model, plan, name=None, joint_names=None):
     turned = {plan.boundary[g] for g, j in plan.joints.items()
               if j["reversed"]}
     internal = {str(v): str(k) for k, v in (joint_names or {}).items()}
+    blank = []
     for src in _tree_order(model, _children_of(model)):
         g = plan.group_of[src.child]
         if plan.boundary.get(g) != src.name:
             continue
         p = plan.group_of[src.parent]
         spec = plan.joints[g]
+        if spec.get("blank"):
+            blank.append((src.name, spec["blank"], "variant"))
         xyz, rpy = matrix_to_xyz_rpy(
             np.linalg.inv(plan.frames[p]) @ plan.frames[g])
         mimic = src.mimic if is_single_dof(spec["type"]) else None
@@ -2380,6 +2390,8 @@ def variant_model(model, plan, name=None, joint_names=None):
             dynamics=src.dynamics if movable_src else None,
             safety=safety, calibration=calibration,
             mimic=mimic, sw_axis_point=None, sw_axis_dir=None))
+    if blank:
+        _report.note("inferred", blank_limits_note(blank))
     ports = []
     for p in model.ports:
         g = plan.group_of.get(p.parent_link, p.parent_link)
