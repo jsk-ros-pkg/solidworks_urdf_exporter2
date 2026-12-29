@@ -8,7 +8,6 @@ held at all.  The cut joint is now held by its type, the loop's dependent
 joints get no actuator, and the gap is measured here by stepping MuJoCo.
 """
 import xml.etree.ElementTree as ET
-from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -154,27 +153,22 @@ def test_four_bar_stays_closed_over_the_driver_range(tmp_path, fixed_base,
 
 
 def test_dependent_joints_have_no_linear_equality(tmp_path):
-    from skrobot.utils.mjcf_converter import _backemf_damping
-
-    from sw2robot.exporter.mjcf_export import LOOP_JOINT_DAMPING_FRACTION
+    from sw2robot.exporter.mjcf_export import loop_joint_damping
 
     mjcf, closures = _build(tmp_path, True)
     root = ET.parse(mjcf).getroot()
     followers = {el.get("joint1") for el in root.iter("joint")
                  if el.get("joint1")}
     assert not followers & set(closures["dependent"])
-    # no motor: the loop joint's fraction of the back-EMF damping its own
-    # limits give, not the motor's whole
+    # no motor: the damping of a joint a closed loop decides
     urdf = ET.parse(next((tmp_path / "fourbar").glob("urdf/*.urdf"))).getroot()
-    limits = {j.get("name"): j.find("limit") for j in urdf.iter("joint")}
+    joints = {j.get("name"): j for j in urdf.iter("joint")}
     damping = {el.get("name"): float(el.get("damping", 0.0))
                for el in root.iter("joint") if el.get("name")}
     for name in closures["dependent"]:
-        backemf = _backemf_damping(SimpleNamespace(
-            effort=float(limits[name].get("effort")),
-            velocity=float(limits[name].get("velocity"))))
+        assert loop_joint_damping(joints[name]) > 0
         assert damping[name] == pytest.approx(
-            LOOP_JOINT_DAMPING_FRACTION * backemf, rel=1e-6)
+            loop_joint_damping(joints[name]), rel=1e-6)
     readme = (tmp_path / "fourbar_mjcf" / "README.md").read_text(encoding="utf-8")
     assert "closed loops held closed" in readme
     assert "not from the CAD" in readme

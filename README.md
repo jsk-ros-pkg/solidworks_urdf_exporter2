@@ -481,8 +481,17 @@ one body per screw), then derives from the CAD itself:
   `<dynamics damping>` (joints.yaml `dynamics:`), and that `<dynamics
   friction>` as the MJCF joint's `frictionloss` — scikit-robot's converter
   reads no `<dynamics>`, so sw2robot writes both (absolute values, N*s/m on a
-  prismatic joint); a joint without `<dynamics>` gets exactly the converter's
-  damping;
+  prismatic joint).  A mimic joint and a joint a closed loop decides have no
+  servo of their own -- no actuator, a constraint moves them -- so instead of a
+  motor's slope they get a small damping that keeps MuJoCo from letting them
+  ring: a mimic joint 2 * its inertia / the time constant of its equality, a
+  joint of a closed loop a tenth of its own `effort / velocity`.
+  That one is not from the CAD; the package README lists it.
+  With `--mujoco-actuator velocity` each servo is that motor, `slope * command`
+  on top of the slope as joint damping: it reaches the speed it is commanded
+  without load, gives the joint's effort at stall, and slows under load along
+  the motor's own slope (`--mujoco-kv` writes a plain velocity servo with
+  that gain instead);
 * **a contact sphere per foot**, sized from that foot's own contact patch and
   tangent to its lowest point, because the convex hull of a flat bracket end
   gives contact points that jump around under a walking policy;
@@ -504,7 +513,7 @@ Feeding it to an RL framework that brings its own actuator model (mjlab, say,
 which deletes the MJCF's actuators and keyframe and substitutes its own) needs
 two things: `--mujoco-no-backemf-damping`, so the joint is not damped twice
 (the MJCF damping is then the URDF's `<dynamics damping>` alone, none without
-it; `frictionloss` stays), and
+it, plus the small damping of a mimic joint; `frictionloss` stays), and
 foot names that match what the task config selects on. The contact sphere and
 site are named after the link (`FL_foot_toe`, `FL_foot`) unless you say
 otherwise; `write_mjcf_package(foot_links={"FL_foot": "FL", ...})` names them

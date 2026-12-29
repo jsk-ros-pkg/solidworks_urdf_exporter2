@@ -18,10 +18,12 @@ still fails, or trains badly, in MuJoCo:
 Entry point: :func:`write_mjcf_package`.
 
 The URDF -> MJCF conversion itself is :func:`skrobot.urdf.urdf_to_mjcf`, and so
-is anything derivable from the URDF alone: this module asks it for
-``joint_damping='backemf'`` (each joint damped by its own ``effort / velocity``,
-the torque-speed slope of its actual servo) and ``home_base_height='auto'`` (a
+is the home keyframe: this module asks it for ``home_base_height='auto'`` (a
 home keyframe whose base height is measured so nothing starts below the floor).
+The joints' damping -- each servo's own ``effort / velocity``, the torque-speed
+slope of its actual motor (with a velocity servo, also that servo's gain), a
+small numerical damping on a joint no servo drives, plus the URDF's
+``<dynamics>`` -- is written here (:func:`_apply_joint_dynamics_file`).
 What stays here is what needs to know what the links MEAN -- which of them are
 feet, and where the IMU goes -- plus preparing the converter's input.
 """
@@ -150,18 +152,6 @@ _QPOS_WIDTH = {"free": 7, "ball": 4, "hinge": 1, "slide": 1}
 # distance of the second point on a hinge's axis (m), as the ROS 2 relay
 # takes it
 _AXIS_POINT_M = 0.03
-# A joint a closed loop decides (a ``dependent`` one) has no motor, so none
-# of a motor's back-EMF damping; but MuJoCo needs some dissipation on a joint
-# only the stiff closure drives, or a light part of the loop (a roller, a
-# bracket of a gram) rings up and the model diverges while it only stands.
-# It gets this fraction of the back-EMF damping its own effort / velocity
-# give.  The full value, reflected through the loop, adds to the driver's
-# load and holds it back (a four-bar's crank no longer reaches its target);
-# 0.1 leaves the driver free and holds the light parts.  It is added for the
-# integration, not from the CAD, and the package's README says so.
-LOOP_JOINT_DAMPING_FRACTION = 0.1
-# MuJoCo's own timestep when ``<option>`` sets none (s)
-_MUJOCO_TIMESTEP = 0.002
 
 
 def _fmt(values):
@@ -272,10 +262,7 @@ def close_loops(root, urdf_root, closures):
     # a cut joint is as rigid as the joints of the tree: the stiffest closure
     # MuJoCo integrates stably, a time constant of two timesteps (its
     # default, 0.02 s, lets a light linkage open by millimetres as it moves)
-    option = root.find("option")
-    step = float(option.get("timestep", _MUJOCO_TIMESTEP)
-                 if option is not None else _MUJOCO_TIMESTEP)
-    solref = _fmt((2 * step, 1.0))
+    solref = _fmt((LOOP_CONSTRAINT_STEPS * _timestep(root), 1.0))
     # each slide body takes an equal share of its link_a's inertia, the
     # link keeping one too (see _share_inertial)
     ends = [tuple(_carrying_body(c[k], urdf_root, bodies)
@@ -747,9 +734,9 @@ def _base_body(worldbody, base_link=None):
 def _measured(root):
     """Read back what the converter derived: per-joint damping and base height.
 
-    These are ``urdf_to_mjcf``'s doing (``joint_damping='backemf'`` and
-    ``home_base_height='auto'``), so the numbers are taken from the model it
-    wrote rather than recomputed here and risk disagreeing with it.
+    The damping is :func:`_apply_joint_dynamics_file`'s and the base height
+    ``urdf_to_mjcf``'s (``home_base_height='auto'``), so the numbers are taken
+    from the model written rather than recomputed and risk disagreeing.
     """
     damping = {}
     for body in root.iter("body"):
@@ -773,77 +760,231 @@ def _urdf_dynamics(joint_el):
             float(dyn.get("friction") or 0.0))
 
 
-def _apply_joint_dynamics_file(mjcf_path, urdf_root, *, backemf_damping,
-                               unmotored=()):
-    """Write each joint's URDF ``<dynamics>`` onto its MJCF ``<joint>``.
+# the velocity gain of a joint whose servo has no torque-speed slope (no
+# effort / velocity, or back-EMF damping off), the converter's own default
+VELOCITY_KV_UNDAMPED = 1.0
 
-    The pinned converter reads no ``<dynamics>``, so this is the one place the
-    MJCF gets them.  ``friction`` becomes ``frictionloss``; ``damping`` is the
-    joint's own viscous damping, on top of the motor's back-EMF damping when
-    that is on.  Both are written as absolute values computed from the URDF --
-    the back-EMF part by the converter's own rule -- never added to what the
-    converter wrote, so a converter that one day reads ``<dynamics>`` itself
-    cannot make them count twice.  A file whose joints carry no dynamics is
-    not rewritten, so it stays byte for byte what the converter wrote.
-    A joint of ``unmotored`` (one a closed loop decides, with no actuator)
-    has no motor and so no back-EMF damping: its own, plus the loop
-    joint's damping (:data:`LOOP_JOINT_DAMPING_FRACTION`), whether or not
-    ``backemf_damping`` is on, since no actuator model a consumer adds
-    reaches a joint without an actuator.
+# MuJoCo's own <option timestep> when the model states none (the converter
+# writes none): https://mujoco.readthedocs.io/en/stable/XMLreference.html#option
+MUJOCO_DEFAULT_TIMESTEP = 0.002
 
-    Returns
-    -------
-    written : dict
-        ``{joint name: (damping, friction)}`` of the URDF values written.
-    loop : dict
-        ``{joint name: damping}`` added to each joint of ``unmotored``;
-        None for one whose URDF ``<limit>`` gives no effort and velocity to
-        take it from.
+# the time constant MuJoCo gives a constraint that states none (the mimic
+# equalities the converter writes; solref's default):
+# https://mujoco.readthedocs.io/en/stable/modeling.html#solver-parameters
+MUJOCO_DEFAULT_CONSTRAINT_TIME = 0.02
+# the time constant a closed loop is held with, in timesteps (close_loops)
+LOOP_CONSTRAINT_STEPS = 2
+# the damping of a joint a closed loop decides, as a fraction of the
+# back-EMF damping its own effort / velocity would give
+# (see :func:`loop_joint_damping`)
+LOOP_JOINT_DAMPING_FRACTION = 0.1
+
+
+def _timestep(root):
+    """The timestep (s) of an MJCF model."""
+    option = root.find("option")
+    if option is None or not option.get("timestep"):
+        return MUJOCO_DEFAULT_TIMESTEP
+    return float(option.get("timestep"))
+
+
+def _servo_damping(joint_el):
+    """Back-EMF damping of the servo driving a URDF ``<joint>``; 0 when none.
+
+    The one rule for it: a joint's ``effort / velocity`` (the converter's
+    :func:`~skrobot.utils.mjcf_converter._backemf_damping`, the torque-speed
+    slope of the motor driving it).  Asked only for a joint an actuator of the
+    MJCF drives: a joint without one (a ``<mimic>`` follower, moved by its
+    equality) has no motor, and its URDF ``<limit>`` (often defaults) says
+    nothing about one -- it gets :func:`passive_joint_damping` instead.
     """
     from types import SimpleNamespace
 
     from skrobot.utils.mjcf_converter import _backemf_damping
 
-    wanted = {}
-    for joint_el in urdf_root.findall("joint"):
-        damping, friction = _urdf_dynamics(joint_el)
-        if damping or friction or joint_el.get("name") in unmotored:
-            wanted[joint_el.get("name")] = (joint_el, damping, friction)
-    written, loop = {}, {}
-    if not wanted:
-        return written, loop
-    tree = ET.parse(mjcf_path)
-    for body in tree.getroot().iter("body"):
-        for joint in body.findall("joint"):
-            name = joint.get("name")
-            entry = wanted.get(name)
-            if entry is None:
-                continue
-            joint_el, damping, friction = entry
-            if damping or friction:
-                written[name] = (damping, friction)
-            total = damping
-            limit_el = joint_el.find("limit")
-            backemf = None if limit_el is None else _backemf_damping(
-                SimpleNamespace(
-                    effort=float(limit_el.get("effort") or 0.0),
-                    velocity=float(limit_el.get("velocity") or 0.0)))
-            if name in unmotored:
-                loop[name] = (LOOP_JOINT_DAMPING_FRACTION * backemf
-                              if backemf else None)
-                total += loop[name] or 0.0
-            elif backemf_damping:
-                total += backemf or 0.0
-            if total:
-                joint.set("damping", f"{total:.9g}")
+    limit_el = joint_el.find("limit")
+    if limit_el is None:
+        return 0.0
+    return _backemf_damping(SimpleNamespace(
+        effort=float(limit_el.get("effort") or 0.0),
+        velocity=float(limit_el.get("velocity") or 0.0))) or 0.0
+
+
+def passive_joint_damping(inertia, constraint_time):
+    """Damping a joint that no servo drives gets in MuJoCo.
+
+    Such a joint (a ``<mimic>`` follower) has no motor, so no back-EMF slope -- but with no damping at all MuJoCo
+    lets it ring against the constraint that moves it, and a light linkage
+    diverges.  A MuJoCo constraint pulls like a spring and damper with the
+    rate ``2 / constraint_time``; the joint gets that same rate,
+    ``2 * inertia / constraint_time``.  It then follows the constraint
+    about two time constants behind (0.04 s for a follower).  A motor's
+    slope on a follower is far larger against a light link: it made the
+    joint lag by seconds.  A closed loop's joint has its own rule,
+    :func:`loop_joint_damping`.
+
+    Parameters
+    ----------
+    inertia : float
+        What the joint moves (:func:`joint_inertia`, armature included):
+        kg*m^2 about a hinge, kg along a slide.
+    constraint_time : float
+        The time constant of the constraint that moves it (s).
+
+    Returns
+    -------
+    float
+        N*m*s/rad on a hinge, N*s/m on a slide.  This is a numerical
+        necessity of MuJoCo, not a property of the CAD.
+    """
+    return 2.0 * inertia / constraint_time
+
+
+def loop_joint_damping(joint_el):
+    """Damping of a joint a closed loop decides; 0 when its URDF ``<limit>``
+    gives no effort and velocity to take it from.
+
+    No servo drives it either, but its own inertia is no measure here
+    (:func:`passive_joint_damping`): the loop puts the driver's torque on
+    parts of a few grams, which rang up and diverged with so little, and one
+    that carries a whole arm froze with so much.  It gets
+    :data:`LOOP_JOINT_DAMPING_FRACTION` of the slope its own ``effort /
+    velocity`` give; the whole slope, reflected through the loop, would hold
+    the driver back.  Like the other, not a property of the CAD.
+    """
+    return LOOP_JOINT_DAMPING_FRACTION * _servo_damping(joint_el)
+
+
+def joint_inertia(urdf_root, joint_name):
+    """What a URDF joint moves at the zero pose: kg*m^2 about a hinge's axis,
+    kg along a slide.
+
+    The joint's child link and every link below it, each inertia taken about
+    the joint's axis -- the diagonal of MuJoCo's mass matrix at that pose
+    (``dof_M0``), without armature.  Read from the URDF so it is the same
+    with or without MuJoCo installed.
+    """
+    from .geometry import urdf_origin_matrix
+
+    joints = {j.get("name"): j for j in urdf_root.findall("joint")}
+    links = {link.get("name"): link for link in urdf_root.findall("link")}
+    below = {}
+    for j in joints.values():
+        below.setdefault(j.find("parent").get("link"), []).append(j)
+    joint = joints[joint_name]
+    axis_el = joint.find("axis")
+    axis = np.array([float(v) for v in (
+        axis_el.get("xyz") if axis_el is not None else "1 0 0").split()])
+    axis = axis / np.linalg.norm(axis)
+    slide = joint.get("type") == "prismatic"
+    total = 0.0
+    # child link frames relative to the joint's frame (the child's frame at
+    # the zero pose)
+    stack = [(joint.find("child").get("link"), np.eye(4))]
+    while stack:
+        name, pose = stack.pop()
+        inertial = links[name].find("inertial") if name in links else None
+        mass_el = inertial.find("mass") if inertial is not None else None
+        if mass_el is not None:
+            mass = float(mass_el.get("value"))
+            if slide:
+                total += mass
             else:
-                joint.attrib.pop("damping", None)
-            if friction:
-                joint.set("frictionloss", f"{friction:.9g}")
+                frame = pose @ urdf_origin_matrix(inertial.find("origin"))
+                el = inertial.find("inertia")
+                k = {key: float(el.get(key) or 0.0) if el is not None
+                     else 0.0 for key in
+                     ("ixx", "ixy", "ixz", "iyy", "iyz", "izz")}
+                tensor = np.array([[k["ixx"], k["ixy"], k["ixz"]],
+                                   [k["ixy"], k["iyy"], k["iyz"]],
+                                   [k["ixz"], k["iyz"], k["izz"]]])
+                rot, com = frame[:3, :3], frame[:3, 3]
+                total += float(axis @ rot @ tensor @ rot.T @ axis) \
+                    + mass * float(com @ com - (axis @ com) ** 2)
+        for child in below.get(name, ()):
+            stack.append((child.find("child").get("link"),
+                          pose @ urdf_origin_matrix(child.find("origin"))))
+    return total
+
+
+def _apply_joint_dynamics_file(mjcf_path, urdf_root, *, backemf_damping,
+                               velocity_kv=None, armature=0.0,
+                               loop_joints=()):
+    """Write each joint's damping and friction onto its MJCF ``<joint>``.
+
+    This is the one place the MJCF's joint damping is decided (the converter
+    is asked for none).  A joint an actuator drives gets its servo's damping
+    (:func:`_servo_damping`, when ``backemf_damping``), the motor's
+    torque-speed slope; a joint none drives gets
+    :func:`passive_joint_damping` of its own inertia (``armature``
+    included), one of ``loop_joints`` :func:`loop_joint_damping`.  Added to either is the URDF's ``<dynamics damping>``;
+    ``<dynamics friction>`` becomes ``frictionloss``.  The pinned converter
+    reads no ``<dynamics>``.
+
+    A ``<velocity>`` actuator on a joint with a slope ``b`` becomes that
+    motor: ``b * cmd - b * v``, the ``- b * v`` being the joint damping and
+    ``b * cmd`` a plain ``<general>`` gain.  It reaches the commanded speed
+    without load, gives the effort at stall, and slows under load along the
+    motor's slope; ``|b * cmd|`` never exceeds the effort inside its
+    ``ctrlrange``, so the force clamp never acts, and the damping stays where
+    MuJoCo integrates it implicitly (a ``kv`` whose force is clamped is not).
+    ``velocity_kv`` instead keeps every ``<velocity>`` servo with that gain;
+    a servo without a slope keeps :data:`VELOCITY_KV_UNDAMPED`.
+
+    Returns ``(dynamics, passive)``: ``{joint name: (damping, friction)}`` of
+    the URDF ``<dynamics>`` values written, and ``{joint name: damping}`` of
+    the passive damping added.
+    """
+    tree = ET.parse(mjcf_path)
+    root = tree.getroot()
+    actuators = root.find("actuator")
+    servos = {a.get("joint"): a for a in (
+        actuators if actuators is not None else ()) if a.get("joint")}
+    mjcf_joints = {j.get("name"): j for body in root.iter("body")
+                   for j in body.findall("joint")}
+    written = {}
+    passive = {}
+    for joint_el in urdf_root.findall("joint"):
+        name = joint_el.get("name")
+        joint = mjcf_joints.get(name)
+        if joint is None:
+            continue
+        damping, friction = _urdf_dynamics(joint_el)
+        if damping or friction:
+            written[name] = (damping, friction)
+        servo_el = servos.get(name)
+        if servo_el is None:
+            extra = (loop_joint_damping(joint_el) if name in loop_joints
+                     else passive_joint_damping(
+                         joint_inertia(urdf_root, name) + armature,
+                         MUJOCO_DEFAULT_CONSTRAINT_TIME))
+            passive[name] = extra
+        else:
+            extra = _servo_damping(joint_el) if backemf_damping else 0.0
+            if servo_el.tag == "velocity":
+                _set_velocity_servo(servo_el, extra, velocity_kv)
+        total = damping + extra
+        if total:
+            joint.set("damping", f"{total:.9g}")
+        if friction:
+            joint.set("frictionloss", f"{friction:.9g}")
     ET.indent(tree, space="  ")
     with open(mjcf_path, "wb") as stream:
         tree.write(stream, encoding="utf-8", xml_declaration=False)
-    return written, loop
+    return written, passive
+
+
+def _set_velocity_servo(servo_el, slope, velocity_kv):
+    """Make a converter ``<velocity>`` actuator the motor of slope ``slope``
+    (see :func:`_apply_joint_dynamics_file`)."""
+    if velocity_kv is not None or not slope:
+        kv = VELOCITY_KV_UNDAMPED if velocity_kv is None else velocity_kv
+        servo_el.set("kv", f"{kv:.9g}")
+        return
+    servo_el.tag = "general"
+    servo_el.attrib.pop("kv", None)
+    servo_el.set("gainprm", f"{slope:.9g}")
+    servo_el.set("biastype", "none")
 
 
 def add_rl_extras(mjcf_path, *, foot_contacts=True,
@@ -1093,7 +1234,7 @@ def write_mjcf_package(pkg_dir, robot_name, dest_dir, *, pkg_name=None,
                        mjcf_name=None, collision="copy",
                        coacd_quality="balanced", merge_fixed=True, colors=None,
                        loop_closures=None, floating_base=True,
-                       actuator="position", actuator_kp=50.0, actuator_kv=1.0,
+                       actuator="position", actuator_kp=50.0, actuator_kv=None,
                        armature=0.0, self_collision=False, add_ground=True,
                        backemf_damping=True, foot_contacts=None,
                        foot_links=None, imu_sensors=None, home=None,
@@ -1122,8 +1263,13 @@ def write_mjcf_package(pkg_dir, robot_name, dest_dir, *, pkg_name=None,
         arm bolted to a table.
     actuator : {'position', 'velocity', 'motor'}
         Actuator type emitted per joint.
-    actuator_kp, actuator_kv : float
-        Gains for the position / velocity actuators.
+    actuator_kp : float
+        Gain of the position actuators.
+    actuator_kv : float or None
+        Velocity gain: the D term of the position actuators (1 when None),
+        and the gain of the velocity actuators.  ``None`` gives each
+        velocity actuator its joint's own ``effort / velocity`` (the motor's
+        torque-speed slope, see :func:`_apply_joint_dynamics_file`).
     armature : float
         Rotor inertia reflected through the gearbox, added to every joint.  A
         CAD model cannot supply this -- it depends on the motor and gear ratio
@@ -1208,7 +1354,7 @@ def _produce_mjcf_package(pkg_dir, robot_name, out_root, *, pkg,
                           coacd_quality="balanced", merge_fixed=True,
                           colors=None, loop_closures=None, floating_base=True,
                           actuator="position", actuator_kp=50.0,
-                          actuator_kv=1.0, armature=0.0, self_collision=False,
+                          actuator_kv=None, armature=0.0, self_collision=False,
                           add_ground=True, backemf_damping=True,
                           foot_contacts=None, foot_links=None,
                           imu_sensors=None, home=None, progress=None,
@@ -1284,10 +1430,13 @@ def _produce_mjcf_package(pkg_dir, robot_name, out_root, *, pkg,
             urdf_path, mjcf_path, mesh_dir=asset_dir,
             floating_base=floating_base,
             add_position_actuators=True, actuator_type=actuator,
-            actuator_kp=actuator_kp, actuator_kv=actuator_kv,
+            actuator_kp=actuator_kp,
+            actuator_kv=VELOCITY_KV_UNDAMPED if actuator_kv is None
+            else actuator_kv,
             add_actuator_forcerange=True,
             joint_armature=armature,
-            joint_damping="backemf" if backemf_damping else 0.0,
+            # every joint's damping is decided in _apply_joint_dynamics_file
+            joint_damping=0.0,
             add_ground=add_ground, self_collision=self_collision,
             integrator=MJCF_INTEGRATOR,
             home=dict(home or {}), home_base_height="auto",
@@ -1302,9 +1451,10 @@ def _produce_mjcf_package(pkg_dir, robot_name, out_root, *, pkg,
     # (URDF has none); MuJoCo has a native capsule, so give it that
     _merge_capsules_file(mjcf_path)
     # before anything reads the damping back (the report, the README)
-    dynamics, loop_damping = _apply_joint_dynamics_file(
+    dynamics, passive = _apply_joint_dynamics_file(
         mjcf_path, urdf_root, backemf_damping=backemf_damping,
-        unmotored=set(closures_out[0].get("dependent") or [])
+        velocity_kv=actuator_kv, armature=armature,
+        loop_joints=(closures_out[0].get("dependent") or ())
         if closures_out else ())
     _set_model_name(mjcf_path, robot_name)
     for line in _balance_inertias_file(mjcf_path, urdf_root):
@@ -1323,14 +1473,10 @@ def _produce_mjcf_package(pkg_dir, robot_name, out_root, *, pkg,
         base_link=urdf_base_link(urdf_root))
     if dynamics:
         report["dynamics"] = dynamics
+    if passive:
+        report["passive_damping"] = passive
     if loops:
         report["loops"] = loops
-    if loop_damping:
-        report["loop_damping"] = loop_damping
-        for name in sorted(n for n, v in loop_damping.items() if v is None):
-            print(f"      NOTE: joint '{name}' is decided by a closed loop "
-                  "and gets no damping: its URDF limit gives no effort and "
-                  "velocity")
     # nothing leaves as a MuJoCo package that MuJoCo refuses to load
     from .output_gate import require_loadable_mjcf
     what = f"{pkg}/mjcf/{os.path.basename(mjcf_path)}"
@@ -1366,11 +1512,7 @@ def _off_zero(root, angles):
 
 def _readme_notes(report):
     lines = []
-    loop_damping = report.get("loop_damping") or {}
-    # a loop joint's damping is not its motor's: it has a line of its own
-    damping = {name: value for name, value
-               in (report.get("damping") or {}).items()
-               if name not in loop_damping}
+    damping = report.get("damping") or {}
     if damping:
         # a robot built from identical servos gets one value on every joint, so
         # grouping keeps this to a line instead of a wall of joint names
@@ -1386,6 +1528,19 @@ def _readme_notes(report):
             + ", ".join("{:.4g} on {} joint{}".format(
                 value, len(names), "" if len(names) == 1 else "s")
                 for value, names in sorted(by_value.items())))
+    passive = report.get("passive_damping") or {}
+    if passive:
+        # numerical, not from the CAD: say so where the damping is listed
+        lines.append(
+            "* added by the export, not from the CAD: the joints no servo "
+            "drives get a small damping (a mimic follower 2 * its inertia / "
+            "the time constant of its equality, a joint a closed loop decides "
+            f"{LOOP_JOINT_DAMPING_FRACTION:g} of its own `effort / velocity`), "
+            "without which MuJoCo lets them ring (included in the line "
+            "above): "
+            + ", ".join(
+                f"`{name}` {value:.4g}"
+                for name, value in sorted(passive.items())))
     dynamics = report.get("dynamics") or {}
     if dynamics:
         # the damping line above already holds these; this names their source
@@ -1404,18 +1559,6 @@ def _readme_notes(report):
     if loops:
         lines.append("* closed loops held closed at the cut joint, as the "
                      "CAD closes them: " + "; ".join(loops))
-    if loop_damping:
-        undamped = sorted(n for n, v in loop_damping.items() if v is None)
-        lines.append(
-            "* joints a closed loop decides have no motor; each gets "
-            f"{LOOP_JOINT_DAMPING_FRACTION:g} of the back-EMF damping its own "
-            "`effort / velocity` would give, so that MuJoCo integrates the "
-            "loop stably.  This damping is not from the CAD (N*m*s/rad): "
-            + ", ".join(f"`{n}` {v:.4g}" for n, v in sorted(
-                loop_damping.items()) if v is not None)
-            + ("; none on " + ", ".join(f"`{n}`" for n in undamped)
-               + ", whose URDF limit gives no effort and velocity"
-               if undamped else ""))
     if report.get("imu"):
         lines.append("* IMU site `{}` and sensors `{}`, `{}`".format(
             _IMU_SITE, "`, `".join(n for _t, n in _SENSORS), _ANGMOM_SENSOR))

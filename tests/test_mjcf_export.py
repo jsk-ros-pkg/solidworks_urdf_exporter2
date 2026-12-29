@@ -611,7 +611,9 @@ def test_a_prismatic_and_a_mimic_joint_keep_their_dynamics(tmp_path):
                                                 floating_base=False)
     assert float(joints["slide"].get("damping")) == pytest.approx(102.0)
     assert float(joints["slide"].get("frictionloss")) == pytest.approx(1.5)
-    assert float(joints["follow"].get("damping")) == pytest.approx(0.6)
+    # a mimic follower has no servo, so its own <dynamics damping> and the
+    # passive damping of a joint without one: 2 * arm's 1e-4 / 0.02 s
+    assert float(joints["follow"].get("damping")) == pytest.approx(0.1 + 0.01)
     assert float(joints["follow"].get("frictionloss")) == pytest.approx(0.3)
 
 
