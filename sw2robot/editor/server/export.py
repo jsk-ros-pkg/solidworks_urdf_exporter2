@@ -507,6 +507,13 @@ def _export_params(pkg_dir, urdf_rel, robot_name, params):
     """
     if not _cad_mode(pkg_dir):
         return robot_name, _um_export_params(pkg_dir, params)
+    from .commit import bring_up_to_date
+
+    # the root graph.json the build reads is the active configuration's,
+    # and the page shows what is exported
+    error = bring_up_to_date(pkg_dir, urdf_rel)
+    if error is not None:
+        raise ValueError(error)
     if not (params.get("variant") or ""):
         return robot_name, _normal_export_params(pkg_dir, urdf_rel, params)
     from sw2robot.exporter.state import GraphState

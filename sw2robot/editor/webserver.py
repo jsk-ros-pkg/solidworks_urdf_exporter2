@@ -67,6 +67,7 @@ from .server.commit import (  # noqa: F401
     _history,
     _rebuild,
     _urdf_joint_names,
+    bring_up_to_date,
 )
 from .server.edit_front import plain_urdf_refusals
 from .server.export import (  # noqa: F401
@@ -658,7 +659,9 @@ class _Handler(JointRoutes, LinkRoutes, RobotRoutes, CollisionRoutes, ExportRout
             return None
         return full
 
-    def _info(self):
+    def _info(self, build_warning=None):
+        """The open package for the page; ``build_warning`` says that the
+        saved files do not build (:func:`bring_up_to_date`)."""
         cls = type(self)
         if not cls.urdf_rel:
             return {"name": None, "urdf": None, "mode": None, "package": ""}
@@ -692,7 +695,11 @@ class _Handler(JointRoutes, LinkRoutes, RobotRoutes, CollisionRoutes, ExportRout
                 "source_assembly": src,
                 "configuration": cfg,
                 "offline_configurations": list(saved.get("snapshots", {})),
-                "configuration_warning": warning,
+                # the page shows this one line beside the picker: the
+                # saved files that do not build are said there too
+                "configuration_warning": " ".join(
+                    w for w in (warning, build_warning) if w) or None,
+                "build_warning": build_warning,
                 "sw2urdf": _sw2urdf_status(cls.pkg_dir, cls.urdf_rel),
                 "variant": cls.default_variant}
 
@@ -707,7 +714,7 @@ class _Handler(JointRoutes, LinkRoutes, RobotRoutes, CollisionRoutes, ExportRout
             if path in ("/", "/index.html"):
                 return self._send_file(os.path.join(WEB_DIR, "index.html"))
             if path == "/api/info":
-                return self._send_json(self._info())
+                return self._get_info(path, query, cls)
             if path == "/api/list":
                 return self._send_json(_list_packages(cls.root_dir))
             if path == "/api/version":
@@ -943,11 +950,21 @@ class _Handler(JointRoutes, LinkRoutes, RobotRoutes, CollisionRoutes, ExportRout
         with package_lock(pkg):
             return self._open_package(pkg, rel, cls)
 
+    def _get_info(self, path, query, cls):
+        """GET /api/info: the page's load, so the robot it is about to show
+        is first made the build of the saved files (a hand edit of
+        joints.yaml or configurations.yaml since the last build)."""
+        with holding_open_package(lambda: cls.pkg_dir) as pkg:
+            warning = bring_up_to_date(pkg, cls.urdf_rel) \
+                if cls.urdf_rel and _cad_mode(pkg) else None
+            return self._send_json(self._info(warning))
+
     def _open_package(self, pkg, rel, cls):
         try:
             _build_missing_base_urdf(pkg, rel)
         except ValueError as e:
             return self._send_json({"error": str(e)}, 400)
+        warning = bring_up_to_date(pkg, rel) if _cad_mode(pkg) else None
         cls.pkg_dir, cls.urdf_rel = pkg, rel
         cls.default_variant = None
         cls.robot_name = os.path.splitext(os.path.basename(rel))[0]
@@ -961,7 +978,7 @@ class _Handler(JointRoutes, LinkRoutes, RobotRoutes, CollisionRoutes, ExportRout
         print(f"[sw2robot.web] open: {cls.robot_name} ({pkg})"
               f"{'' if _cad_mode(pkg) else ' [urdf-input mode]'}")
         _preconvert_meshes(pkg)
-        return self._send_json(self._info())
+        return self._send_json(self._info(warning))
 
     def _get_pkg(self, path, query, cls):
         """GET /pkg/<file>"""
@@ -1404,7 +1421,12 @@ def serve(package_dir=None, root_dir=None, port=None, open_browser=True,
         _require_variant(pkg, rel, variant)
     if package_dir:
         # before anything else starts: a failed build is reported, not served
-        _build_missing_base_urdf(*_resolve_package(package_dir))
+        pkg, rel = _resolve_package(package_dir)
+        _build_missing_base_urdf(pkg, rel)
+        if _cad_mode(pkg):
+            # a hand edit since the last build; one that does not build is
+            # said here and again by the page, which shows the last robot
+            bring_up_to_date(pkg, rel)
     explicit_port = port is not None
     if not explicit_port:
         port = DEFAULT_PORT

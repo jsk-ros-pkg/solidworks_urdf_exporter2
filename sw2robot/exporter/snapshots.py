@@ -186,26 +186,25 @@ def load_graph(source, name):
     return graph
 
 
-def pending(index, graph):
-    """The configuration the build uses when the package root holds another.
-
-    The build uses the configuration ``index`` marks active; the root holds
-    ``graph`` (the root's graph.json).
+def pending(index, configuration):
+    """The saved configuration a build has to activate first: the index's
+    active one when the package root holds another (``configuration``, the
+    root graph.json's), else None.  The one rule for "the root is not the
+    active configuration", asked by the build, the check and the editor.
 
     Parameters
     ----------
     index : dict
-        The package's index (:func:`read`); ``{}`` when it has none.
-    graph : GraphState
-        The graph in the package root.
+        :func:`read`'s result (``{}`` for a package without saved
+        configurations).
+    configuration : str or None
+        The configuration recorded in the package root's graph.json.
 
     Returns
     -------
     str or None
-        The active configuration's name, or None when the root already
-        holds it (or the package has saved no configurations).
     """
-    if index and index["active"] != getattr(graph, "configuration", None):
+    if index and index["active"] != configuration:
         return index["active"]
     return None
 
