@@ -6,7 +6,7 @@ success with a warning: :func:`require_valid` raises :class:`OutputInvalid`
 listing every problem.  The rules are scikit-robot's
 ``validate_urdf_structure(parser_rules=True)`` (link and joint references,
 one root, no cycle, what urdfdom rejects, a ``<mimic>`` of a missing joint)
-plus the mesh references, resolved the way the consumer of each output
+plus the mesh and material texture references, resolved the way the consumer of each output
 resolves them,
 and, for a URDF the build makes (:func:`require_valid` with
 ``model_rules=True``), the rules the model itself keeps
@@ -251,6 +251,21 @@ def _mesh_refs(urdf_text: str | ET.Element) -> list[tuple[str, str]]:
     return refs
 
 
+def texture_problems(root: ET.Element,
+                     exists: Callable[[str], bool | None]) -> list[str]:
+    """``<material>`` textures of ``root`` that do not resolve, as
+    :func:`mesh_problems` for the meshes (``exists`` is the same)."""
+    problems = []
+    for material in root.iter("material"):
+        for texture in material.findall("texture"):
+            ref = texture.get("filename") or ""
+            if ref and exists(ref) is False:
+                problems.append(
+                    f"Material '{material.get('name')}' texture '{ref}' is "
+                    "not in the output")
+    return problems
+
+
 def mesh_problems(urdf_text: str | ET.Element,
                   exists: Callable[[str], bool | None]) -> list[str]:
     """Mesh references of ``urdf_text`` that do not resolve.
@@ -378,6 +393,7 @@ def require_valid(what: str, urdf_text: str,
     problems = structure_problems(urdf_text)
     if root is not None:
         problems += mesh_problems(root, exists)
+        problems += texture_problems(root, exists)
         if model_rules:
             problems += model_problems(root)
     if problems:

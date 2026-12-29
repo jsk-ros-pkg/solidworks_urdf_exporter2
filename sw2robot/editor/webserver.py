@@ -996,9 +996,10 @@ class _Handler(JointRoutes, LinkRoutes, RobotRoutes, CollisionRoutes, ExportRout
                 return txt
             import xml.etree.ElementTree as _ET
 
-            from skrobot.urdf import merge_fixed_links
-
-            from sw2robot.exporter.ros_export import _read_mass_only
+            from sw2robot.exporter.ros_export import (
+                _read_mass_only,
+                fold_fixed_links,
+            )
             # fold the mass-only links too, so the "merge fixed" preview
             # matches what the export produces (build_ros_description folds
             # them via the same sidecar; a variant's export folds the
@@ -1008,7 +1009,7 @@ class _Handler(JointRoutes, LinkRoutes, RobotRoutes, CollisionRoutes, ExportRout
             if mass_only is None:
                 mass_only = _read_mass_only(cls.pkg_dir)
             root = _ET.fromstring(txt)
-            merge_fixed_links(root, force_merge=mass_only)
+            fold_fixed_links(root, force_merge=mass_only)
             return _ET.tostring(root, encoding="unicode")
         # a build variant's preview, rendered in memory
         with _VARIANT_PREVIEW_CACHE_LOCK:
