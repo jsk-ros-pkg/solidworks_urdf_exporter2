@@ -3,6 +3,8 @@ import logging
 import os
 import re
 
+import yaml
+
 from sw2robot._cached_file import replace_text
 from sw2robot.exporter import sectioncfg
 from sw2robot.exporter.jointcfg import (
@@ -12,23 +14,114 @@ from sw2robot.exporter.package_file import PackageFileError
 
 logger = logging.getLogger(__name__)
 
-# undo/redo: every persistent edit is a joints.yaml rewrite, so history is
-# simply labelled snapshots of the yaml text, per package
-_history = {}     # pkg_dir -> {"undo": [(label, text)], "redo": [...]}
+# undo/redo: every persistent edit is a joints.yaml rewrite, so the history
+# of a package is its edits, each as the text before and the text after it
+# (:class:`_Step`).  A step makes the one edit's change (after -> before for
+# undo, before -> after for redo) in the file as it is now, so a change made
+# to the file outside the editor stays (:func:`step_history`)
+_history = {}     # pkg_dir -> {"undo": [_Step], "redo": [_Step]}
+
+
+class _Step(tuple):
+    """One edit of the history: the pair ``(label, before)``, with the text
+    the edit left as ``after``.
+
+    It unpacks and reads as the pair the routes list (``label, _ =
+    step``); two steps are equal when their label and both texts are.
+    """
+
+    def __new__(cls, label, before, after):
+        step = super().__new__(cls, (label, before))
+        step.after = after
+        return step
+
+    @property
+    def label(self):
+        return self[0]
+
+    @property
+    def before(self):
+        return self[1]
+
+    def __eq__(self, other):
+        if isinstance(other, _Step):
+            return tuple.__eq__(self, other) and self.after == other.after
+        return tuple.__eq__(self, other)
+
+    def __ne__(self, other):
+        return not self == other
+
+    __hash__ = tuple.__hash__
 
 
 def _hist(pkg_dir):
     return _history.setdefault(pkg_dir, {"undo": [], "redo": []})
 
 
-def _snapshot(pkg_dir, yml, label):
-    try:
-        with open(yml, encoding="utf-8") as f:
-            txt = f.read()
-    except OSError:
-        return
+def _hist_copy(pkg_dir):
+    """A copy of the history of ``pkg_dir``, for :func:`_hist_put`."""
     h = _hist(pkg_dir)
-    h["undo"].append((label, txt))
+    return {"undo": list(h["undo"]), "redo": list(h["redo"])}
+
+
+def _hist_put(pkg_dir, history):
+    """Put back a history :func:`_hist_copy` took."""
+    h = _hist(pkg_dir)
+    h["undo"][:] = history["undo"]
+    h["redo"][:] = history["redo"]
+
+
+class HistoryConflict(Exception):
+    """An undo or redo that cannot take back only its own edit, because
+    joints.yaml was changed outside the editor where that edit changed it.
+
+    File and history are left as they are (``do_POST`` answers HTTP 409).
+    """
+
+    def __init__(self, src, label, yml):
+        super().__init__(
+            f"{src} of {label!r} not done: {os.path.basename(yml)} was "
+            f"changed outside the editor where that edit changed it")
+        self.src, self.label, self.yml = src, label, yml
+
+
+def _take_back(source, target, current):
+    """``current`` with the change from ``source`` to ``target`` made in it.
+
+    ``source`` and ``target`` are the two texts of one edit (in the order
+    the step goes), ``current`` the file now: ``source`` with whatever
+    else was changed since.  The step's lines are changed where no other
+    change touches them or their neighbours; otherwise there is doubt and
+    None is returned.
+    """
+    import difflib
+    if current == source:
+        return target
+    base = source.splitlines(keepends=True)
+    to = target.splitlines(keepends=True)
+    now = current.splitlines(keepends=True)
+
+    def hunks(new):
+        ops = difflib.SequenceMatcher(None, base, new, autojunk=False)
+        return [(i1, i2, new[j1:j2]) for tag, i1, i2, j1, j2
+                in ops.get_opcodes() if tag != "equal"]
+    step, since = hunks(to), hunks(now)
+    for a1, a2, _ in step:
+        for b1, b2, _ in since:
+            if a1 <= b2 and b1 <= a2:
+                return None
+    out, pos = [], 0
+    for i1, i2, lines in sorted(step + since, key=lambda x: x[0]):
+        out += base[pos:i1] + lines
+        pos = i2
+    return "".join(out + base[pos:])
+
+
+def _snapshot(pkg_dir, label, before, after):
+    """Note the edit ``label`` from ``before`` to ``after`` in the history;
+    it clears the redo stack."""
+    h = _hist(pkg_dir)
+    h["undo"].append(_Step(label, before, after))
     del h["undo"][:-50]
     h["redo"].clear()
 
@@ -81,8 +174,8 @@ def _commit_yaml(pkg_dir, yml, new_text, label, urdf_rel=None):
     :func:`sw2robot.exporter.jointcfg.validate`.  Only problems the current
     file does not already have count, so a legacy file with one stays
     editable; an edit that introduces one is refused before anything is
-    written.  Otherwise the current text goes onto the undo stack
-    (:func:`_snapshot`) and ``new_text`` is written.
+    written.  Otherwise ``new_text`` is written and the edit (the current
+    text and ``new_text``) goes onto the undo stack (:func:`_snapshot`).
 
     Parameters
     ----------
@@ -108,8 +201,10 @@ def _commit_yaml(pkg_dir, yml, new_text, label, urdf_rel=None):
     """
     _check_yaml(pkg_dir, yml, new_text, urdf_rel)
     _check_room(pkg_dir)
-    _snapshot(pkg_dir, yml, label)
+    with open(yml, encoding="utf-8") as f:
+        old_text = f.read()
     replace_text(yml, new_text)
+    _snapshot(pkg_dir, label, old_text, new_text)
 
 
 def _rebuild(pkg_dir, yml):
@@ -129,7 +224,7 @@ def _restore_yaml(pkg_dir, yml, text, history, build=None):
     text : str
         The joints.yaml text before the edit.
     history : dict
-        ``{"undo": [...], "redo": [...]}`` copied before the edit.
+        The history :func:`_hist_copy` took before the edit.
     build : callable, optional
         The rebuild the edit used (see :func:`_commit_and_build`), so the
         built files come back as that build makes them.
@@ -140,9 +235,7 @@ def _restore_yaml(pkg_dir, yml, text, history, build=None):
         Whether the restored joints.yaml built.
     """
     replace_text(yml, text)
-    h = _hist(pkg_dir)
-    h["undo"][:] = history["undo"]
-    h["redo"][:] = history["redo"]
+    _hist_put(pkg_dir, history)
     try:
         if build is None:
             _rebuild(pkg_dir, yml)
@@ -256,8 +349,7 @@ def _commit_and_build(pkg_dir, yml, new_text, label, urdf_rel=None,
     """
     with open(yml, encoding="utf-8") as f:
         old_text = f.read()
-    h = _hist(pkg_dir)
-    history = {"undo": list(h["undo"]), "redo": list(h["redo"])}
+    history = _hist_copy(pkg_dir)
     _commit_yaml(pkg_dir, yml, new_text, label, urdf_rel)
     try:
         if build is None:
@@ -1470,8 +1562,7 @@ def _edit_built(pkg_dir, yml, old_text, new_text, label, urdf_rel, kind,
     # the entries of before, read while joints.yaml on disk is still its
     limbs = _read_mirror_limbs(pkg_dir, urdf_rel) \
         if comparable and kind != "mirror" else []
-    h = _hist(pkg_dir)
-    history = {"undo": list(h["undo"]), "redo": list(h["redo"])}
+    history = _hist_copy(pkg_dir)
     saved = new_text != old_text
     if saved:
         err = _commit_and_build(pkg_dir, yml, new_text, label, urdf_rel,
@@ -1596,28 +1687,64 @@ def _built_from(pkg_dir, urdf_rel, yml_txt):
 
 
 def step_history(pkg_dir, yml, src):
-    """Undo (``src="undo"``) or redo one edit: write the snapshot, rebuild,
-    and put file and history back when it does not build.
+    """Undo (``src="undo"``) or redo one edit: take back only that edit's
+    change, rebuild, and put file and history back when it does not build.
+
+    The step makes its edit's change (after -> before for undo, before ->
+    after for redo) in the file as it is now (:func:`_take_back`), so a
+    change made outside the editor since stays, whenever it was made.  The
+    edit then goes onto the other stack as the same pair.
+
+    A file that does not load as YAML has nothing a build could use: then
+    the step writes its edit's text whole (the way to repair the file from
+    the page), and the other stack gets the edit with the broken text on
+    the side it comes from, so the opposite step brings it back; the
+    returned note says so.
 
     Returns
     -------
-    (str or None, Exception or None)
-        The label of the step (None when there is none) and the rebuild's
-        error.
+    (str or None, Exception or None, str or None)
+        The label of the step (None when there is none), the rebuild's
+        error and a note for the user.
+
+    Raises
+    ------
+    HistoryConflict
+        The file was changed outside the editor where the step would change
+        it.  File and history are left as they are.
     """
     dst = "redo" if src == "undo" else "undo"
     h = _hist(pkg_dir)
     if not h[src]:
-        return None, None
-    history = {"undo": list(h["undo"]), "redo": list(h["redo"])}
-    label, snap = h[src].pop()
+        return None, None, None
+    step = h[src][-1]
+    source, target = ((step.after, step.before) if src == "undo"
+                      else (step.before, step.after))
     with open(yml, encoding="utf-8") as f:
         current = f.read()
-    h[dst].append((label, current))
-    replace_text(yml, snap)
+    note = None
+    back = step
+    try:
+        yaml.safe_load(current)
+    except yaml.YAMLError as e:
+        # the file cannot be built as it is: going to the edit's text is
+        # the repair, and the broken text stays one step away
+        text = target
+        back = (_Step(step.label, step.before, current) if src == "undo"
+                else _Step(step.label, current, step.after))
+        note = (f"{os.path.basename(yml)} did not load ({e!r}); it was "
+                f"replaced whole, {dst} brings that text back")
+    else:
+        text = _take_back(source, target, current)
+    if text is None:
+        raise HistoryConflict(src, step.label, yml)
+    history = _hist_copy(pkg_dir)
+    h[src].pop()
+    h[dst].append(back)
+    replace_text(yml, text)
     try:
         _rebuild(pkg_dir, yml)
     except Exception as e:
         _restore_yaml(pkg_dir, yml, current, history)
-        return label, e
-    return label, None
+        return step.label, e, None
+    return step.label, None, note

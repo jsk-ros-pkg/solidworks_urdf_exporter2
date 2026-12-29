@@ -18,6 +18,7 @@ from sw2robot.exporter.names import (
 from sw2robot.exporter.sectioncfg import port_joint_name, port_names
 
 from .commit import (
+    HistoryConflict,
     Robot,
     Want,
     _hist,
@@ -445,7 +446,11 @@ class RobotRoutes:
                  **({"notes": notes} if notes else {})})
         name = os.path.splitext(os.path.basename(cls.urdf_rel))[0]
         yml = os.path.join(cls.pkg_dir, name + ".joints.yaml")
-        label, err = step_history(cls.pkg_dir, yml, src)
+        try:
+            label, err, note = step_history(cls.pkg_dir, yml, src)
+        except HistoryConflict as e:
+            # file and history are as they were: the user decides
+            return self._send_json({"error": str(e)}, 409)
         if label is None:
             return self._send_json({"error": f"nothing to {src}"},
                                    400)
@@ -456,10 +461,12 @@ class RobotRoutes:
                 500)
         h = _hist(cls.pkg_dir)
         _invalidate_preview_parts()
-        print(f"[sw2robot.web] {src}: {label}")
+        print(f"[sw2robot.web] {src}: {label}"
+              + (f" ({note})" if note else ""))
         return self._send_json(
             {"done": src, "label": label,
-             "undo": len(h["undo"]), "redo": len(h["redo"])})
+             "undo": len(h["undo"]), "redo": len(h["redo"]),
+             **({"note": note} if note else {})})
 
 
 # --- the edits (see edit_front.py) -------------------------------------------
