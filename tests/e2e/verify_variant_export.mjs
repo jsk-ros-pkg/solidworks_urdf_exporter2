@@ -12,6 +12,9 @@
 //   3. once:        cd tests/e2e && npm i
 // Run:
 //   node tests/e2e/verify_variant_export.mjs [url]
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import puppeteer from 'puppeteer-core';
 
 const BASE = process.argv[2] ?? 'http://127.0.0.1:8092';
@@ -89,33 +92,50 @@ try {
   // names typed into the export box belong to the robot they were typed for:
   // reloading the same package keeps them, opening another one clears them
   const FIELDS = ['#exppkg', '#expurdf', '#exprobot', '#expmeshdir'];
-  for (const f of FIELDS) { await page.type(f, 'typed_name'); }
   const values = () => page.evaluate(fs =>
     fs.map(f => document.querySelector(f).value), FIELDS);
-  const swap = urdfSuffix => page.evaluate(async sfx => {
+  // open a folder through the editor (the Open dialog's path) and wait until
+  // the page shows it
+  const open = dir => page.evaluate(async d => {
+    const { openServerPath } = await import('./export-box.js');
     const { packageState } = await import('./state.js');
-    const { refreshExportName } = await import('./export-names.js');
-    const info = packageState.currentInfo;
-    packageState.currentInfo = sfx === null ? info
-      : { ...info, urdf: info.urdf + sfx, name: 'plate' };
-    refreshExportName();
-    return { info, pkg: document.getElementById('exppkg').placeholder };
-  }, urdfSuffix);
-  await swap(null);
-  const kept = await values();
-  check('typed export names kept when the same robot reloads',
-        kept.every(v => v === 'typed_name'), kept.join(','));
-  const { info: orig, pkg } = await swap('.other');
-  const cleared = await values();
-  check('typed export names cleared when another robot opens',
-        cleared.every(v => v === ''), cleared.join(','));
-  check('placeholder names the other robot', pkg === 'plate_description', pkg);
-  await page.evaluate(async i => {
-    const { packageState } = await import('./state.js');
-    const { refreshExportName } = await import('./export-names.js');
-    packageState.currentInfo = i;
-    refreshExportName();
-  }, orig);
+    const before = packageState.currentInfo;
+    await openServerPath(d);
+    for (let i = 0; i < 600 && packageState.currentInfo === before; i += 1) {
+      await new Promise(r => setTimeout(r, 100));
+    }
+    return packageState.currentInfo;
+  }, dir);
+  const shown = await page.evaluate(async () =>
+    (await import('./state.js')).packageState.currentInfo);
+  // `package` is "<folder>|<urdf>"; two copies of that folder in two places
+  // are two packages whose URDF has the same name
+  const origDir = shown.package.slice(0, shown.package.lastIndexOf('|'));
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'sw2robot-variant-'));
+  const dirA = path.join(tmp, 'a', 'plate');
+  const dirB = path.join(tmp, 'b', 'plate');
+  try {
+    for (const d of [dirA, dirB]) { fs.cpSync(origDir, d, { recursive: true }); }
+    const infoA = await open(dirA);
+    for (const f of FIELDS) { await page.type(f, 'typed_name'); }
+    // a reload of the same package keeps the typed names
+    await page.evaluate(async () => {
+      (await import('./export-names.js')).refreshExportName();
+    });
+    const kept = await values();
+    check('typed export names kept when the same robot reloads',
+          kept.every(v => v === 'typed_name'), kept.join(','));
+    const infoB = await open(dirB);
+    check('both copies have the same URDF path',
+          infoA?.urdf === infoB?.urdf && infoA?.package !== infoB?.package,
+          `${infoA?.urdf} ${infoB?.urdf}`);
+    const cleared = await values();
+    check('typed export names cleared when another package with the same URDF name opens',
+          cleared.every(v => v === ''), cleared.join(','));
+  } finally {
+    await open(origDir);
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
 } finally {
   const undo = await page.evaluate(async () =>
     (await fetch('/api/undo', { method: 'POST' })).status);

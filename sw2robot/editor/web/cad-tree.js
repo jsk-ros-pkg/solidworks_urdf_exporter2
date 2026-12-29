@@ -12,7 +12,7 @@
 // package in localStorage, so they survive reloads and rebuilds.
 import { viewer } from './dom.js';
 import { jointLinkOf } from './joint-rows.js';
-import { packageState, treeState } from './state.js';
+import { packageIdOf, packageState, treeState } from './state.js';
 import { buildJointRows } from './tree.js';
 
 // models with more links than this open with their groups folded
@@ -24,8 +24,7 @@ let prefs = { mode: null, open: {}, hideFrames: false };
 let lastLayout = null;        // the groups of the last CAD render
 
 function packageId() {
-  const info = packageState.currentInfo;
-  return info ? `${info.name ?? ''}|${info.urdf ?? ''}` : null;
+  return packageIdOf(packageState.currentInfo);
 }
 
 // load the open package's remembered state, once
