@@ -28,7 +28,7 @@
 // with it.  Written by the loader / the extractor; read by nearly every panel.
 export const packageState = {
   dropMode: false,          // meshes come from dropped blobs, not /pkg/
-  currentInfo: null,        // {name, urdf} of the open server package
+  currentInfo: null,        // /api/info of the open server package ({name, urdf, package, ...})
   compMeta: {},             // link -> {material, density, name, override}
   linkColors: {},           // URDF/viewer link name -> '#rrggbb' override
   excludedList: [],         // component names excluded from the URDF
@@ -49,6 +49,19 @@ export const packageState = {
   rootBaseName: null,       // which COMPONENT is base_link right now
                             // (the URDF rename hides it)
 };
+
+// Which package an /api/info answer is of: the server's `package` id (its
+// folder and the URDF in it, `webserver.package_id`), null when none.  The one
+// rule for "the same package": `urdf` alone is a path inside the package and
+// is the same for two packages whose URDF has the same name.
+export function packageIdOf(info) {
+  return info?.package || null;
+}
+
+// Whether an /api/info answer is of the package the page shows now.
+export function isShownPackage(info) {
+  return packageIdOf(info) === packageIdOf(packageState.currentInfo);
+}
 
 // What the 3D view is currently showing.
 export const viewState = {

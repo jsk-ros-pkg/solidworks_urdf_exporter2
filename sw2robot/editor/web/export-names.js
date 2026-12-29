@@ -5,7 +5,7 @@ import {
 import {
   collModeSel, cqualitySel, expmeshdir, exppkg, exprobot, expurdf, expvariant,
 } from './dom.js';
-import { collisionState, packageState } from './state.js';
+import { collisionState, packageIdOf, packageState } from './state.js';
 // ---- export names: thread the chosen package + URDF + robot names into the
 // ZIP links.  The ROS1/ROS2/glb downloads are plain <a download> links; on click
 // we rewrite their ?name=&urdf=&robotname= from these fields so the exported
@@ -49,8 +49,8 @@ let exportVariantPackage = null;
 async function refreshExportVariants() {
   if (!expvariant) { return; }
   const info = packageState.currentInfo;
-  const fresh = (info?.urdf ?? null) !== exportVariantPackage;
-  exportVariantPackage = info?.urdf ?? null;
+  const fresh = packageIdOf(info) !== exportVariantPackage;
+  exportVariantPackage = packageIdOf(info);
   // the names typed into the box belong to the package they were typed for:
   // another package starts from its own defaults (the placeholders), a reload
   // or rebuild of the same one keeps them -- the same rule as the variant below

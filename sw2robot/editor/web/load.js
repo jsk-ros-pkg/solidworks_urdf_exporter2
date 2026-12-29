@@ -37,7 +37,7 @@ import { syncRefusedControls } from './refused-edits.js';
 import { mimicFollowers } from './selection.js';
 import { _cancelTweens, _resetSessionLogs, op } from './session-log.js';
 import {
-  collisionState, loadState, mimicState, packageState, selectionState,
+  collisionState, isShownPackage, loadState, mimicState, packageState, selectionState,
   treeState, viewState,
 } from './state.js';
 import { THREE } from './three-setup.js';
@@ -505,7 +505,7 @@ export function loadRobot(info, { drop = false, keepPose = false,
     if (!previewOnly) {
       // a freshly opened package starts on the variant it was opened with
       // (--variant), an edit reload keeps the one the panels show
-      if (!keepPose && info?.urdf !== packageState.currentInfo?.urdf) {
+      if (!keepPose && !isShownPackage(info)) {
         treeState.variant = info?.variant ?? null;
       }
       packageState.currentInfo = info;
