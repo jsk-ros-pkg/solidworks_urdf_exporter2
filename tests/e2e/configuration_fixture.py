@@ -33,6 +33,11 @@ def main(out):
                                    if c["name"] not in DROPPED]
             state["edges"] = [e for e in graph["edges"]
                               if not {e["a"], e["b"]} & DROPPED]
+            # the extractor skips a suppressed component everywhere: no
+            # record of the graph names it
+            state["deep_worlds"] = {
+                k: v for k, v in graph.get("deep_worlds", {}).items()
+                if k.split("/")[0] not in DROPPED}
         shutil.copytree(EXAMPLE / "meshes", out / rel / "meshes")
         (out / rel / "graph.json").write_text(json.dumps(state), encoding="utf-8")
     index = {"active": NAMES[0], "snapshots": paths}

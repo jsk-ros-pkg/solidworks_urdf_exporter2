@@ -36,6 +36,7 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    PrivateAttr,
     field_validator,
     model_serializer,
     model_validator,
@@ -698,6 +699,20 @@ class GraphState(LaterKeysModel):
     LATER_KEYS: ClassVar[tuple[str, ...]] = (
         "mates", "component_patterns", "unrecorded_features")
 
+    # the graph.json this graph was loaded from (None: built in memory), and
+    # the part names of the package's saved configurations once read
+    _path: str | None = PrivateAttr(None)
+    _saved_part_names: frozenset | None = PrivateAttr(None)
+
+    def __eq__(self, other):
+        # where a graph was read from is not part of what it holds
+        if not isinstance(other, GraphState):
+            return NotImplemented
+        return (type(self) is type(other) and self.__dict__ == other.__dict__
+                and self.__pydantic_extra__ == other.__pydantic_extra__)
+
+    __hash__ = None
+
     @model_validator(mode="after")
     def _check_mimics(self):
         check_declared_mimics(self.joints)
@@ -733,7 +748,11 @@ class GraphState(LaterKeysModel):
         if version < 4:
             _sw_mate_type_names(data)
         data["schema_version"] = SCHEMA_VERSION
-        return cls.model_validate(data)
+        graph = cls.model_validate(data)
+        # the file it was read from: the package's other saved configurations
+        # are found beside it (name_index.cad_part_names)
+        graph._path = os.path.abspath(path)
+        return graph
 
 
 def check_declared_mimics(joints):

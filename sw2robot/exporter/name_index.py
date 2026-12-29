@@ -49,6 +49,7 @@ Nothing here changes a name; it only reads the components and the graph.
 
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass
 
 import numpy as np
@@ -280,12 +281,56 @@ def cad_part_names(graph):
     component names at every depth and their URDF link-name forms,
     lower-cased.
 
+    A graph read from a package that saved several configurations
+    (:mod:`~.snapshots`) also knows the parts of every one of them: a
+    configuration that suppresses a part has no record of it at all, and a
+    shared joint config's row for it must read as left out by this
+    configuration, not as naming nothing.
+
     A part inside a sub-assembly is also named as an expanded build names
     it, through every instance it sits in: ``<instance>/<part>`` and the
     link name ``<instance link>__<part link>``.  A joint config written by a
     build that expanded the sub-assembly uses those names, and a build that
     keeps it whole must still know them as parts of the assembly.
     """
+    return _graph_part_names(graph) | _saved_part_names(graph)
+
+
+def _saved_part_names(graph):
+    """:func:`_graph_part_names` of every saved configuration of the package
+    ``graph`` was loaded from (empty for a graph not read from a file),
+    read once per graph.
+
+    Raises
+    ------
+    ValueError
+        When the package's configurations.yaml or a snapshot's graph.json
+        cannot be read.
+    """
+    path = getattr(graph, "_path", None)
+    if not path:
+        return frozenset()
+    if graph._saved_part_names is None:
+        from . import snapshots
+        from .state import GraphState
+        names = set()
+        for name, folder in snapshots.saved_graphs(path):
+            other = os.path.abspath(folder / snapshots.GRAPH_FILE)
+            if other == path:
+                names |= _graph_part_names(graph)
+                continue
+            snapshots.load_graph(folder, name)
+            try:
+                saved = GraphState.load(other)
+            except (OSError, ValueError) as e:
+                raise ValueError(f"Cannot read graph.json for {name!r}: {e}") from e
+            names |= _graph_part_names(saved)
+        graph._saved_part_names = frozenset(names)
+    return graph._saved_part_names
+
+
+def _graph_part_names(graph):
+    """The names of :func:`cad_part_names` that ``graph`` itself records."""
     names = set()
     subs = getattr(graph, "subassemblies", None) or {}
     for c in graph.components or []:
