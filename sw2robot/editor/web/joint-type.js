@@ -5,7 +5,7 @@ import {
 import { viewer } from './dom.js';
 import { queueEdit } from './edit-queue.js';
 import { isMultiDof, playRows, rows } from './joint-rows.js';
-import { atMostOneDof, takesAxis } from './joint-types.js';
+import { URDF_DEFAULT_AXIS, atMostOneDof, takesAxis } from './joint-types.js';
 import { selectLink } from './link-info.js';
 import { loadRobot, servedUrdfUrl } from './load.js';
 import { buildPlayRows, withJointOpSuppressed } from './play-mode.js';
@@ -51,7 +51,7 @@ function patchJointTypeLive(j, type) {
     return;
   }
   // -> movable: ensure a usable axis (a freshly un-fixed joint may carry none)
-  const arr = jointAxisArray(j) ?? [0, 0, 1];
+  const arr = jointAxisArray(j) ?? URDF_DEFAULT_AXIS;
   if (!j.axis) { j.axis = new THREE.Vector3(); }
   j.axis.set(arr[0], arr[1], arr[2]).normalize();
   j.jointType = type;

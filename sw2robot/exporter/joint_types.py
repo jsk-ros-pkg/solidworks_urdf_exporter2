@@ -185,6 +185,21 @@ def is_rotary(jtype) -> bool:
     return turns(jtype) and is_single_dof(jtype)
 
 
+# URDF: "<axis> (optional: defaults to (1,0,0))".  Every reader of a joint
+# without an <axis>, and every edit that writes one in, asks this.
+URDF_DEFAULT_AXIS = (1.0, 0.0, 0.0)
+
+
+def urdf_axis_xyz(joint_el):
+    """The axis of URDF ``<joint>`` element ``joint_el`` as three floats:
+    its ``<axis xyz>``, or the URDF default when it has none."""
+    ax = joint_el.find("axis")
+    xyz = None if ax is None else ax.get("xyz")
+    if xyz is None:
+        return URDF_DEFAULT_AXIS
+    return tuple(float(v) for v in xyz.split())
+
+
 def can_mimic(jtype) -> bool:
     """A joint of ``jtype`` can be a mimic follower or master: one scalar."""
     return is_single_dof(jtype)
@@ -222,6 +237,8 @@ def page_module() -> str:
 // Regenerate: python -m sw2robot.exporter.joint_types > sw2robot/editor/web/joint-types.js
 // What each joint type is; ask these instead of writing a list of types.
 const FACTS = {table};
+// URDF: <axis> defaults to (1,0,0); a joint without one turns about x.
+export const URDF_DEFAULT_AXIS = {json.dumps(list(URDF_DEFAULT_AXIS))};
 
 const fact = (t, name) => (Object.hasOwn(FACTS, t) ? FACTS[t][name] : false);
 export const EDITOR_JOINT_TYPES = Object.keys(FACTS);
