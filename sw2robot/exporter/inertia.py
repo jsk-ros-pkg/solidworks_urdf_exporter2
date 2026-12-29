@@ -74,6 +74,25 @@ def mesh_scale_to_metres(mesh_path):
     return 1.0
 
 
+def mesh_to_metres(mesh, mesh_path):
+    """Put a loaded mesh of ``mesh_path`` in metres, in place, and return it.
+
+    The one rule for a mesh file's size: a unit the file declares (a
+    COLLADA ``<unit meter="0.001"/>``, trimesh's ``mm`` tag on ``.3dxml``) is
+    converted, and only a mesh that declares none gets its format's
+    :func:`mesh_scale_to_metres`.  The result is tagged ``"meter"`` so a
+    unit-aware reader does not scale it again.
+    """
+    if mesh.units is not None and mesh.units != "meter":
+        mesh.convert_units("meter")
+    elif mesh.units is None:
+        scale = mesh_scale_to_metres(mesh_path)
+        if scale != 1.0:
+            mesh.apply_scale(scale)
+    mesh.units = "meter"
+    return mesh
+
+
 @functools.cache
 def _declared_units(mesh_path, mtime):
     """Unit the file declares to trimesh (e.g. ``"mm"``), or None.

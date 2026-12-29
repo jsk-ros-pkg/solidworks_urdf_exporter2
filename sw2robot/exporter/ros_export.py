@@ -53,7 +53,7 @@ from .geometry import (
     urdf_link_world_poses,
     urdf_origin_matrix,
 )
-from .inertia import mesh_scale_to_metres
+from .inertia import mesh_to_metres
 from .joint_types import is_multi_dof, is_single_dof
 from .linkref import LinkIndex, graph_components, link_key
 from .package_file import PackageFileError
@@ -1405,13 +1405,7 @@ def _decode_mesh_metres(src):
             mesh = loaded.dump(concatenate=True)
     else:
         mesh = loaded
-    scale = mesh_scale_to_metres(src)      # 3DXML tessellation is in mm
-    if scale != 1.0:
-        mesh.apply_scale(scale)
-    # the 'mm' units tag survives apply_scale; leaving it makes unit-aware
-    # loaders shrink the mesh 1000x, so pin it to metres
-    mesh.units = "meter"
-    return mesh, loaded_plain
+    return mesh_to_metres(mesh, src), loaded_plain
 
 
 def _hex_to_rgba(hex_color):
@@ -2455,8 +2449,12 @@ def _face_rgba(mesh):
         mesh.visual = mesh.visual.to_color()
     kind = getattr(mesh.visual, "kind", None)
     if kind == "vertex":
-        face_colors = vcolor.vertex_to_face_color(mesh.visual.vertex_colors,
-                                                  mesh.faces)
+        vertex_colors = np.asarray(mesh.visual.vertex_colors)
+        if vertex_colors.ndim == 1:
+            # a texture with no UV coordinates (a COLLADA material's one
+            # diffuse colour) bakes to a single RGBA for the whole mesh
+            return np.tile(vertex_colors.astype(np.uint8), (len(mesh.faces), 1))
+        face_colors = vcolor.vertex_to_face_color(vertex_colors, mesh.faces)
     elif kind == "face":
         face_colors = mesh.visual.face_colors
     else:
@@ -2924,6 +2922,9 @@ class _MeshSettings:
     colors: dict | None
     materials: dict | None
     named_materials: dict
+    # every name a visual's colour may refer to: named_materials over the
+    # robot-level definitions, for every format
+    colour_materials: dict
 
 
 def _read_urdf(pkg_dir, robot_name, urdf_text):
@@ -2942,18 +2943,26 @@ def _read_urdf(pkg_dir, robot_name, urdf_text):
     return ET.parse(urdf_path, parser=parser).getroot()
 
 
+def _robot_materials(root):
+    """The robot-level ``<material>`` definitions of ``root`` by name: what a
+    name-only ``<material name=.../>`` of a visual refers to (URDF)."""
+    return {mat.get("name"): mat for mat in root.findall("material")}
+
+
 def _define_inline_materials(root, ctx_fmt, combine_link_meshes):
     """The named ``<material>`` definitions a visual's material may refer to,
-    for OBJ visuals and combined link meshes (both bake the colour).
+    for OBJ visuals and combined link meshes (both bake the colour and drop
+    the visual's material).
 
     Returns ``(named_materials, material_copies)``: ``{name: element}``, and
     the definitions copied from an inline material to ``root`` (which this
     appends them to) because some other visual refers to it by name only.
-    Neither is needed otherwise: ``({}, [])``."""
+    Neither is needed otherwise: ``({}, [])``; the colour of a dae / glb
+    visual is resolved against :func:`_robot_materials` alone."""
     named_materials = {}
     material_copies = []
     if combine_link_meshes or ("visual", "obj") in ctx_fmt:
-        named_materials = {mat.get("name"): mat for mat in root.findall("material")}
+        named_materials = _robot_materials(root)
         inline = root.findall("link/visual/material")
         references = {mat.get("name") for mat in inline if not len(mat)}
         for mat in inline:
@@ -3331,7 +3340,7 @@ class _MeshPlanner:
             combine = s.combine_link_meshes and (ctx == "visual" or s.collision == "copy")
             for block in link.findall(ctx):
                 material_color = (
-                    _material_hex(block, s.named_materials if combine or fmt == "obj" else None)
+                    _material_hex(block, s.colour_materials)
                     if ctx == "visual" else None
                 )
                 if (ctx == "collision" and s.collision != "copy"
@@ -3826,7 +3835,8 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
     planner = _MeshPlanner(
         _MeshSettings(ctx_fmt, collision, combine_link_meshes,
                       share_part_meshes, glb_up, colors, materials,
-                      named_materials),
+                      named_materials,
+                      {**_robot_materials(root), **named_materials}),
         pkg_dir, own_pkgs, bake,
         _sensor_collisions(gz_sensors, gz_placements, combine_link_meshes),
         layout, names, errors)
