@@ -23,7 +23,6 @@ from ..joint_types import (
     is_single_dof,
     placeholder_range,
     range_end,
-    range_origin,
     takes_axis,
     turned_origin,
 )
@@ -1116,13 +1115,21 @@ def _carry_limits(adjacency, parent_of, edge_info, by_name, say=print):
         # end that is the carried mate's, as the build wrote it, is the
         # mate's restated (jointcfg.row_range_origin)
         restated = info.get("limit_source") == "joint config"
-        if info.get("limit_source") and not restated:
+        # a joint whose only range is its own pair's limit mate meets the
+        # carried ones; a range a person wrote in joints.yaml wins
+        own_mate = (bool(info.get("limit_source"))
+                    and not restated and not info.get("limits_given")
+                    and str(info["limit_source"]).startswith("limit mate"))
+        if info.get("limit_source") and not restated and not own_mate:
             continue
         pl = link_of(parent)
+        found = []
         for pair, lj in limits:
             links = [link_of(x) for x in pair]
             if set(links) != {child, pl} or child == pl:
                 continue
+            if own_mate and set(pair) == {child, parent}:
+                continue    # the joint's own mate, already its range
             mate = lj.get("mate") or " <-> ".join(pair)
             if lj["type"] != info["type"]:
                 if not restated:
@@ -1150,25 +1157,88 @@ def _carry_limits(adjacency, parent_of, edge_info, by_name, say=print):
             reversed_axis = _axis_cos(info["axis"][1], d) < 0
             if reversed_axis:
                 lo, up = -up, -lo
-            carried = range_end(RANGE_LIMIT_MATE, mate)
-            if restated:
-                found = row_range_origin(
-                    info["lower"], info["upper"],
-                    [{"lower": lo, "upper": up, "origin": carried}])
-                for end in ("lower", "upper"):
-                    if info["range_origin"][end]["source"] == RANGE_CONFIG:
-                        info["range_origin"][end] = found[end]
-                break
-            info["lower"], info["upper"] = lo, up
-            info["range_origin"] = range_origin(carried)
             via = f"; {lj['carried']}" if lj.get("carried") else ""
-            info["limit_source"] = (
-                f"limit mate {mate} carried"
-                f"{' (axis reversed)' if reversed_axis else ''}{via}")
-            say(f"      limits {parent}->{child}: {lo} .. {up} from "
-                f"{info['limit_source']}")
-            break
+            found.append({"lower": lo, "upper": up, "mate": mate,
+                          "origin": range_end(RANGE_LIMIT_MATE, mate),
+                          "source": (f"limit mate {mate} carried"
+                                     f"{' (axis reversed)' if reversed_axis else ''}"
+                                     f"{via}")})
+        if not found:
+            continue
+        if restated:
+            known = [{k: f[k] for k in ("lower", "upper", "origin")}
+                     for f in found]
+            stated = row_range_origin(info["lower"], info["upper"], known)
+            for end in ("lower", "upper"):
+                if info["range_origin"][end]["source"] == RANGE_CONFIG:
+                    info["range_origin"][end] = stated[end]
+            continue
+        _meet_limits(parent, child, info, found, own_mate, say)
 
+
+def _meet_limits(parent, child, info, found, own_mate, say):
+    """Set ``info``'s range to the intersection of its limit mates.
+
+    Every limit mate on a joint holds in SolidWorks at once, so the joint
+    moves only where all allow: the highest lower end and the lowest upper
+    end, each end keeping the origin of the mate it came from.  The joint's
+    own pair's mate (``own_mate``) comes first, then the carried ones in
+    ``found`` (name order); one that has nothing in common with the range
+    met so far is warned about, naming the mates, and left out, so the
+    joint's own range stays.
+
+    Parameters
+    ----------
+    parent, child : str
+        The joint's ends, for the log.
+    info : dict
+        The joint's info; ``lower``, ``upper``, ``range_origin`` and
+        ``limit_source`` are updated in place.
+    found : list of dict
+        The carried mates: ``lower``, ``upper``, ``mate``, ``origin`` (a
+        range_end) and ``source`` (its log text).
+    own_mate : bool
+        Whether ``info`` already holds its own pair's limit mate.
+    say : callable
+        Prints a line.
+    """
+    ends = {"lower": None, "upper": None}
+    origin = {"lower": None, "upper": None}
+    sources, names = [], []
+    if own_mate:
+        own_origin = info.get("range_origin") or {}
+        for end in ("lower", "upper"):
+            o = own_origin.get(end) or {}
+            if o.get("source") == RANGE_LIMIT_MATE:
+                ends[end], origin[end] = float(info[end]), dict(o)
+        sources.append(info["limit_source"])
+        names.append(info["limit_source"])
+    for f in found:
+        lo = f["lower"] if ends["lower"] is None else max(ends["lower"],
+                                                          f["lower"])
+        up = f["upper"] if ends["upper"] is None else min(ends["upper"],
+                                                          f["upper"])
+        if lo > up:
+            say(f"      warning: {parent}->{child}: limit mate {f['mate']} "
+                f"({f['lower']} .. {f['upper']}) has nothing in common with "
+                f"{' + '.join(names)} ({ends['lower']} .. {ends['upper']}); "
+                "not carried")
+            continue
+        for end, value in (("lower", lo), ("upper", up)):
+            if ends[end] is None or value != ends[end]:
+                origin[end] = dict(f["origin"])
+            ends[end] = value
+        sources.append(f["source"])
+        names.append(f"limit mate {f['mate']}")
+    if len(sources) == (1 if own_mate else 0):
+        return
+    for end in ("lower", "upper"):
+        if ends[end] is not None:
+            info[end] = ends[end]
+            info["range_origin"][end] = origin[end]
+    info["limit_source"] = " + ".join(sources)
+    say(f"      limits {parent}->{child}: {info['lower']} .. "
+        f"{info['upper']} from {info['limit_source']}")
 
 # How far (metres) along a hinge's axis, from the axis point it was given, an
 # unmated part on that axis is still its pin: a hinge is a few centimetres
