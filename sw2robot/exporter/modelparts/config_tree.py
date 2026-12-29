@@ -30,6 +30,8 @@ from ..joint_types import (
 from ..jointcfg import (
     CALIBRATION_RANGE,
     SAFETY_RANGE,
+    blank_limits,
+    blank_limits_note,
     over_source,
     row_range_origin,
     turned_range,
@@ -689,6 +691,7 @@ def _config_tree(comps, adjacency, base, directed, chain, say=print,
     parent_of = {}
     edge_info = {}
     top = chain[-1] if chain else base.name
+    blank = []      # (joint, keys, where) a file gives an effort/velocity of 0
     for lower, upper in zip(chain[1:], chain):
         parent_of[lower] = upper
         # the id the normal tree gives it (where ``lower`` holds ``upper``),
@@ -820,6 +823,11 @@ def _config_tree(comps, adjacency, base, directed, chain, say=print,
             {"effort": d.get("effort"), "velocity": d.get("velocity"),
              "mimic": mimic}, source, declared)
         effort, velocity = stated_values["effort"], stated_values["velocity"]
+        # each file's 0 (jointcfg.blank_limits), a source's only where the
+        # row gives no value of its own
+        row_zeros = blank_limits(d)
+        source_zeros = tuple(k for k in blank_limits(source)
+                             if d.get(k) is None or k in row_zeros)
         mimic = stated_values["mimic"]
         # Carry the classifier's reason through even though the CONFIG decided
         # the type: the editor uses it to flag the joints a human should still
@@ -844,6 +852,8 @@ def _config_tree(comps, adjacency, base, directed, chain, say=print,
         # joint_names:, a mimic of it and the URDF name stay with it
         identity = _directed_identity(d, by_name)
         name = d.get("name") or identity.key
+        blank.extend((name, zeros, where) for where, zeros in
+                     (("row", row_zeros), ("source", source_zeros)) if zeros)
         edge_info[(child, parent)] = {
             "name": name,
             "identity": identity,
@@ -867,6 +877,8 @@ def _config_tree(comps, adjacency, base, directed, chain, say=print,
             "source_stated": source_stated,
             "dynamics": d.get("dynamics"), "safety": safety,
             "calibration": calibration}
+    if blank and say is not _quiet:
+        _report.note("inferred", blank_limits_note(blank))
     # Mirror / sibling fallback: a joint whose child got no axis (a SolidWorks
     # mirror-feature copy, or a wheel mated only by coincident planes) inherits
     # its mated twin's axis.  The config already supplies the joint TYPE here, so

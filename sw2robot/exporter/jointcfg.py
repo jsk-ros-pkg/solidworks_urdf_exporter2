@@ -168,6 +168,76 @@ def _no_mimic(value):
     return value is False or (isinstance(value, dict) and not value)
 
 
+#: The :data:`SOURCE_VALUES` that are actuator limits.  A 0 for one of them
+#: in a file states nothing: the SW2URDF add-in writes 0 for a field left
+#: blank, older builds copied that 0 into the joints.yaml they wrote, and a
+#: joint that can never move (gz sim's force limit 0) or one with unlimited
+#: force (MuJoCo) is not what it means.
+ACTUATOR_LIMITS = ("effort", "velocity")
+
+
+def blank_limits(values):
+    """The :data:`ACTUATOR_LIMITS` that ``values`` gives as 0, in order.
+
+    The one rule for a 0 read from a file (the SW2URDF add-in's
+    configuration, a joints.yaml row, a variant's ``joint:``): it states
+    nothing, so the joint takes what it would take without the key
+    (:func:`over_source`; a variant joint the source joint's), and the
+    build names these joints once in its log (:func:`blank_limits_note`).
+    A value somebody types in the editor is held to
+    :func:`stated_limit_problem` instead.
+
+    Parameters
+    ----------
+    values : dict or None
+        The values a file gives a joint (None: nothing).
+
+    Returns
+    -------
+    tuple of str
+    """
+    if not values:
+        return ()
+    return tuple(k for k in ACTUATOR_LIMITS
+                 if values.get(k) is not None and float(values[k]) == 0)
+
+
+#: Where a :func:`blank_limits` 0 was read, as the log names it.
+BLANK_FROM = {"source": "the SW2URDF add-in", "row": "joints.yaml",
+              "variant": "a variant"}
+
+
+def blank_limits_note(blank):
+    """The one log line naming the joints whose 0 states nothing.
+
+    Parameters
+    ----------
+    blank : list of (str, tuple of str, str)
+        ``(joint, keys, where)`` for each joint and file a
+        :func:`blank_limits` 0 was read from; ``where`` a key of
+        :data:`BLANK_FROM`.
+
+    Returns
+    -------
+    str or None
+        The line, None when ``blank`` is empty.
+    """
+    if not blank:
+        return None
+    # one entry per joint, the files that give it the same keys together
+    joints = {}
+    for name, keys, where in blank:
+        joints.setdefault(name, {}).setdefault(tuple(keys), []).append(
+            BLANK_FROM[where])
+    return ("effort/velocity 0 states no actuator limit (the SW2URDF "
+            "add-in writes it for a field left blank), so the joint takes "
+            "the value it has without it (the source's, else the default): "
+            + ", ".join(f"{name} (" + "; ".join(
+                f"{'/'.join(keys)} in {' and '.join(wheres)}"
+                for keys, wheres in by_keys.items()) + ")"
+                for name, by_keys in joints.items()))
+
+
 def over_source(row, *sources):
     """The :data:`SOURCE_VALUES` of a joint: the row's, else the first
     source's that states one; and which of them the sources state.
@@ -191,15 +261,19 @@ def over_source(row, *sources):
         that says "no mimic" is None.
     stated : tuple of str
         The keys a source states, in :data:`SOURCE_VALUES` order.
+
+    A 0 for an actuator limit, in the row or a source, states nothing
+    (:func:`blank_limits`).
     """
     values, stated = {}, []
     for key in SOURCE_VALUES:
         given = [s.get(key) for s in sources if s
                  and s.get(key) is not None
+                 and key not in blank_limits(s)
                  and not (key == "mimic" and _no_mimic(s.get(key)))]
         if given:
             stated.append(key)
-        own = row.get(key)
+        own = None if key in blank_limits(row) else row.get(key)
         values[key] = own if own is not None else (given[0] if given
                                                    else None)
     if _no_mimic(values["mimic"]):
@@ -560,14 +634,45 @@ def limit_problem(lower=None, upper=None, effort=None, velocity=None):
     return None
 
 
+def stated_limit_problem(lower=None, upper=None, effort=None, velocity=None):
+    """What is wrong with ``<limit>`` numbers somebody types for a joint
+    in the editor, or None.
+
+    :func:`limit_problem`, and an ``effort`` or ``velocity`` of 0 is
+    refused too: a stated actuator limit is greater than 0, as a joint
+    declared in code (:class:`~.state.DeclaredJoint`) holds it.  A 0 read
+    from a file states nothing instead (:func:`blank_limits`): older builds
+    wrote the add-in's 0 into joints.yaml, and such a package keeps
+    building.
+
+    Parameters
+    ----------
+    lower, upper, effort, velocity : float or None
+
+    Returns
+    -------
+    str or None
+    """
+    problem = limit_problem(lower, upper, effort, velocity)
+    if problem is not None:
+        return problem
+    for key, value in (("effort", effort), ("velocity", velocity)):
+        if value is not None and value == 0:
+            return (f"{key} 0 is no actuator limit; give a value greater "
+                    "than 0, or leave it out for the default")
+    return None
+
+
 def check_row_values(rows):
     """Refuse a ``joints:`` row whose values the URDF cannot carry.
 
     A row's ``type`` must be one of :data:`JOINT_TYPES` (it is written into
     ``<joint type=>`` as given, and urdfdom refuses any other), and its
     ``lower`` / ``upper`` / ``effort`` / ``velocity``, when given, must be
-    finite numbers that keep :func:`limit_problem` -- the checks a variant's ``joint:``
-    (:mod:`sw2robot.exporter.variant`) and the editor's limit fields make.
+    finite numbers that keep :func:`limit_problem` -- the checks a
+    variant's ``joint:`` (:mod:`sw2robot.exporter.variant`) makes.  An
+    ``effort`` or ``velocity`` of 0 passes: it states nothing
+    (:func:`blank_limits`).
 
     Parameters
     ----------
