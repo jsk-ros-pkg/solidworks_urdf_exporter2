@@ -937,10 +937,18 @@ def limb_copies(r, ref):
     below it (its ports and frames), and the joints, as :class:`Robot`
     keys.  The one answer to "what belongs to this limb's copy", read by
     :func:`want_mirror` and by :func:`~.mirror.limb_copy_settings`."""
-    sources = limb_sources(r, ref)
+    return generated_links(r, limb_sources(r, ref))
+
+
+def generated_links(r, sources=None):
+    """Each link ``mirror_limbs:`` generates in robot ``r`` from one of
+    ``sources`` (every source when None), with everything the build hangs
+    below it (its ports and frames) and the joints, as :class:`Robot` keys:
+    a copy is made as one piece, so what hangs on it is made again with
+    it.  :func:`limb_copies` reads one limb, :func:`_mirror_copies` all."""
     out = set()
     for c, s in r.mirror_of.items():
-        if s in sources:
+        if sources is None or s in sources:
             out |= r.below(c)
             if c in r.by_child:
                 out.add(("joint", r.by_child[c].get("name")))
@@ -1148,14 +1156,9 @@ def _root_part(robot):
 
 
 def _mirror_copies(b, a):
-    """Every link ``mirror_limbs:`` generates, and its joint."""
-    out = set()
-    for r in (b, a):
-        for c in r.mirror_of:
-            out.add(("link", c))
-            if c in r.by_child:
-                out.add(("joint", r.by_child[c].get("name")))
-    return out
+    """Everything ``mirror_limbs:`` generates before or after an edit
+    (:func:`generated_links`)."""
+    return generated_links(b) | generated_links(a)
 
 
 def _everything(b, a):
