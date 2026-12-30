@@ -865,6 +865,8 @@ ${a.n} 個のリンク: 名前をクリックで全選択、矢印で折りた�
     'urdf.parsed': { en: a => `URDF parsed ✓ — ${a.n} links, ${a.m} movable joints`,
                      ja: a => `URDF を解析 ✓ — ${a.n} リンク、可動関節 ${a.m}` },
     'urdf.error': { en: a => `URDF error: ${a.detail}`, ja: a => `URDF エラー: ${a.detail}` },
+    'urdf.rereadFail': { en: a => `could not read the rebuilt URDF (${a.e}); loading the robot again`,
+      ja: a => `再ビルドした URDF を読めません (${a.e})。ロボットを読み込み直します` },
     'urdf.seeConsole': { en: '(see console)', ja: '(コンソール参照)' },
     'urdf.loading': { en: a => `loading URDF ${a.urdf} …`, ja: a => `URDF ${a.urdf} を読み込み中 …` },
     'urdf.loadingBar': { en: a => `loading ${a.name} …`, ja: a => `${a.name} を読み込み中 …` },

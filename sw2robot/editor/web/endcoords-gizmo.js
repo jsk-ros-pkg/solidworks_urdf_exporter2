@@ -12,16 +12,18 @@ import { highlightLink, pickPort } from './frames.js';
 import { selectLink } from './link-info.js';
 import { loadRobot } from './load.js';
 import { mimicPick } from './mimic.js';
-import { refreshHistory } from './root-frame.js';
+import { urdfFrameOf } from './root-frame.js';
 import { op } from './session-log.js';
 import { mimicState, packageState, selectionState } from './state.js';
 import { THREE, TransformControls } from './three-setup.js';
 // ===== Blender-style end-coords (port) placement gizmo =====================
 // A port/end-coords is a fixed-joint dummy_link; the editor places it with a
 // TransformControls gizmo so the user can freely set its offset + rotation and
-// a name, then commits via /api/add_port.  The frame is parented UNDER the link
-// object, so its LOCAL transform is exactly the port's xyz/rpy in the link frame
-// (URDF convention) -- no Y-up<->Z-up juggling.
+// a name, then commits via /api/add_port.  The frame is parented under a host
+// that sits at the link's URDF frame (urdfFrameOf: the drawn root link keeps
+// its load-time frame after an in-place root pose), so its LOCAL transform is
+// exactly the port's xyz/rpy in the link frame (URDF convention) -- no
+// Y-up<->Z-up juggling.
 export let ecTool = null;                 // active placement session, or null
 
 function quatToRpy(q) {             // quaternion -> URDF roll/pitch/yaw (XYZ fixed)
@@ -40,13 +42,16 @@ function startEndcoords(link, originWorld, zdirWorld) {
   const lo = viewer.robot?.links?.[link];
   if (!lo) { log(t('port.linkNotFound', { link }), 'err'); return; }
   clearFaceOverlay();
-  lo.updateMatrixWorld(true);
+  const host = new THREE.Object3D();
+  host.applyMatrix4(urdfFrameOf(lo));
+  lo.add(host);
+  host.updateMatrixWorld(true);
   const frame = new THREE.Object3D();
-  lo.add(frame);
-  frame.position.copy(lo.worldToLocal(originWorld.clone()));
+  host.add(frame);
+  frame.position.copy(host.worldToLocal(originWorld.clone()));
   if (zdirWorld) {                 // orient +Z along the clicked face normal
     const zl = zdirWorld.clone()
-      .applyQuaternion(lo.getWorldQuaternion(new THREE.Quaternion()).invert())
+      .applyQuaternion(host.getWorldQuaternion(new THREE.Quaternion()).invert())
       .normalize();
     frame.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), zl);
   }
@@ -67,7 +72,7 @@ function startEndcoords(link, originWorld, zdirWorld) {
   tc.addEventListener('objectChange',
     () => { ecSyncPanelFromFrame(); viewer.redraw?.(); });
   tc.addEventListener('change', () => viewer.redraw?.());
-  ecTool = { link, lo, frame, axes, tc, mode: 'translate', space: 'local',
+  ecTool = { link, lo, host, frame, axes, tc, mode: 'translate', space: 'local',
              snap: false, faceSnap: null };
   ecShowPanel();
   ecSyncPanelFromFrame();
@@ -77,9 +82,9 @@ function startEndcoords(link, originWorld, zdirWorld) {
 
 export function cancelEndcoords() {
   if (!ecTool) { return; }
-  const { tc, frame, lo } = ecTool;
+  const { tc, host, lo } = ecTool;
   try { tc.detach(); tc.dispose(); viewer.scene.remove(tc); } catch (e) { /**/ }
-  try { lo.remove(frame); } catch (e) { /**/ }
+  try { lo.remove(host); } catch (e) { /**/ }
   ecTool = null;
   ecHidePanel();
   viewer.controls.enabled = true;
@@ -102,7 +107,6 @@ function commitEndcoords() {
       cancelEndcoords();
       portBtn.classList.remove('active');
       await loadRobot(packageState.currentInfo, { keepPose: true });
-      refreshHistory();
     } catch (e) {
       log(t('ec.placeFail', { e: e.message ?? e }), 'err');
     }
@@ -144,7 +148,7 @@ function ecArmFaceSnap(kind) {
 // snap the frame ORIGIN (and, for a face, +Z) to a clicked surface point
 function ecDoFaceSnap(hit) {
   if (!ecTool || !hit?.face) { return; }
-  const lo = ecTool.lo;
+  const host = ecTool.host;
   let wPoint, nWorld = null;
   if (ecTool.faceSnap === 'vertex') {
     const g = hit.object.geometry, pos = g.attributes.position;
@@ -167,11 +171,11 @@ function ecDoFaceSnap(hit) {
       nWorld = hit.face.normal.clone().transformDirection(hit.object.matrixWorld);
     }
   }
-  lo.updateMatrixWorld(true);
-  ecTool.frame.position.copy(lo.worldToLocal(wPoint.clone()));
+  host.updateMatrixWorld(true);
+  ecTool.frame.position.copy(host.worldToLocal(wPoint.clone()));
   if (nWorld) {
     const zl = nWorld.clone()
-      .applyQuaternion(lo.getWorldQuaternion(new THREE.Quaternion()).invert())
+      .applyQuaternion(host.getWorldQuaternion(new THREE.Quaternion()).invert())
       .normalize();
     ecTool.frame.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), zl);
   }

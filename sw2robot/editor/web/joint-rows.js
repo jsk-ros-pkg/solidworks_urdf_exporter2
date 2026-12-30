@@ -2,7 +2,6 @@ import { queueEdit } from './edit-queue.js';
 import { viewer } from './dom.js';
 import { selectLink } from './link-info.js';
 import { loadRobot } from './load.js';
-import { refreshHistory } from './root-frame.js';
 import { packageState, selectionState } from './state.js';
 // ---- joint rows: slider (movable) + type select + bulk checkbox ---------
 export function fmt(v) { return (Math.abs(v) < 1e-10 ? 0 : v).toFixed(2); }
@@ -146,7 +145,6 @@ export function doRename(kind, oldName, newName) {
       await post('/api/rename', { kind, old: oldName, new: newName });
       log(reset ? t('rename.resetOk', { kind, name: oldName })
                 : t('rename.ok', { kind, old: oldName, new: newName }), 'ok');
-      refreshHistory();
       // a link rename invalidates the current selection (its name changed); clear
       // it so the reload doesn't reference a link that no longer exists
       selectLink(null);
@@ -168,7 +166,6 @@ export function resetAllNames() {
     try {
       await post('/api/reset_names');
       log(t('rename.resetAllOk'), 'ok');
-      refreshHistory();
       selectLink(null);
       document.getElementById('renamelist')?.remove();
       await loadRobot(packageState.currentInfo, { keepPose: true });

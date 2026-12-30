@@ -3,7 +3,7 @@ import { alignBtn, portBtn, viewer } from './dom.js';
 import { cancelEndcoords } from './endcoords-gizmo.js';
 import { queueEdit } from './edit-queue.js';
 import { loadGeneration, loadRobot } from './load.js';
-import { refreshHistory, rootDelta, rootPoseApplied } from './root-frame.js';
+import { refreshHistory, rootPoseApplied, urdfFrameOf } from './root-frame.js';
 import { op } from './session-log.js';
 import { packageState } from './state.js';
 import { THREE } from './three-setup.js';
@@ -495,8 +495,9 @@ async function postAlignedRoot(post, linkName, pLink, nLink) {
   const wPoint = link.localToWorld(pLink.clone());
   const nWorld = nLink.clone().transformDirection(link.matrixWorld);
   // robot-local = LOAD-time root frame; convert into the CURRENT root
-  // frame (in-place edits move the frame without reloading the URDF)
-  const inv = rootDelta.clone().invert();
+  // frame, the root link's URDF frame (in-place edits move the frame
+  // without reloading the URDF)
+  const inv = urdfFrameOf(viewer.robot).invert();
   const pLocal = viewer.robot.worldToLocal(wPoint).applyMatrix4(inv);
   const qInv = viewer.robot.getWorldQuaternion(
     new THREE.Quaternion()).invert();
@@ -528,7 +529,6 @@ export function removePort(name) {
       await post('/api/remove_port', { name });
       log(t('port.removed', { name }), 'ok');
       await loadRobot(packageState.currentInfo, { keepPose: true });
-      refreshHistory();
     } catch (e) {
       log(t('port.removeFail', { e: e.message ?? e }), 'err');
     }

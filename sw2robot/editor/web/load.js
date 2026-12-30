@@ -31,7 +31,7 @@ import {
 } from './lists.js';
 import { cancelMimic } from './mimic.js';
 import { buildPlayRows, withJointOpSuppressed } from './play-mode.js';
-import { refreshRootBox } from './root-frame.js';
+import { refreshHistory, refreshRootBox } from './root-frame.js';
 import { refreshMassHeat } from './mass-heatmap.js';
 import { syncRefusedControls } from './refused-edits.js';
 import { mimicFollowers } from './selection.js';
@@ -557,6 +557,10 @@ export function loadRobot(info, { drop = false, keepPose = false,
   if (!drop) {
     rootBox = refreshRootBox({ resetBaseline: true });
     if (!previewOnly) { refreshCompMeta(); }
+    // the undo / redo buttons are read here, for every robot loaded (a page
+    // opened anew, another package or variant, an edit's reload), so an edit
+    // that reloads need not ask again
+    refreshHistory();
   }
   statusEl.textContent = t('status.loadingUrdf');
   log(t('urdf.loading', { urdf: info.urdf }));
@@ -574,5 +578,32 @@ export function loadRobot(info, { drop = false, keepPose = false,
 // (cache-busted, so a rebuilt URDF is never served stale)
 export function servedUrdfUrl(info) {
   return info.urdf + '?v=' + Date.now() + (viewState.mergedView ? '&merged=1' : '');
+}
+
+// The served URDF of `info` could not be read: which file, and why.
+export class ServedUrdfError extends Error {
+  constructor(urdf, why) {
+    super(`${urdf}: ${why}`);
+    this.name = 'ServedUrdfError';
+  }
+}
+
+// The URDF the server builds for `info`, the same file a reload loads, as a
+// parsed document -- for a view that takes the rebuilt URDF in place instead
+// of loading the robot again.  Throws ServedUrdfError when it cannot be had.
+export async function fetchServedUrdf(info) {
+  let resp;
+  try {
+    resp = await fetch(servedUrdfUrl(info));
+  } catch (e) {
+    if (!(e instanceof TypeError)) { throw e; }   // fetch's network failure
+    throw new ServedUrdfError(info.urdf, e.message);
+  }
+  if (!resp.ok) { throw new ServedUrdfError(info.urdf, `HTTP ${resp.status}`); }
+  const doc = new DOMParser().parseFromString(await resp.text(), 'application/xml');
+  if (doc.querySelector('parsererror') || doc.documentElement?.tagName !== 'robot') {
+    throw new ServedUrdfError(info.urdf, 'not a URDF document');
+  }
+  return doc;
 }
 

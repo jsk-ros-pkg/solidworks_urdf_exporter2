@@ -6,7 +6,6 @@ import { _tintLink, baseTint } from './frames.js';
 import { isMultiDof, rows } from './joint-rows.js';
 import { applyTypeChanges } from './joint-type.js';
 import { loadRobot } from './load.js';
-import { refreshHistory } from './root-frame.js';
 import { mimicFollowers } from './selection.js';
 import { op } from './session-log.js';
 import { mimicState, packageState, selectionState } from './state.js';
@@ -85,7 +84,6 @@ export function applyMimic() {
       }
       log(t('mimic.done', { n: r.applied?.length ?? 0 }), 'ok');
       await loadRobot(packageState.currentInfo, { keepPose: true });
-      refreshHistory();
     } catch (e) {
       if (e.answer?.mimic_ring) { logMimicRing(e.answer.mimic_ring); return; }
       log(t('mimic.fail', { e: e.message ?? e }), 'err');
@@ -113,7 +111,6 @@ export function clearMimic(child) {
       await post('/api/set_mimic', { changes: [{ child, clear: true }] });
       log(t('mimic.unlinked'), 'ok');
       await loadRobot(packageState.currentInfo, { keepPose: true });
-      refreshHistory();
     } catch (e) {
       if (e.answer?.mimic_ring) { logMimicRing(e.answer.mimic_ring); return; }
       log(t('mimic.fail', { e: e.message ?? e }), 'err');
@@ -128,7 +125,6 @@ export function updateMimic(child, master, multiplier, offset) {
       await post('/api/set_mimic', { changes: [{ child, master, multiplier, offset }] });
       log(t('mimic.done', { n: 1 }), 'ok');
       await loadRobot(packageState.currentInfo, { keepPose: true });
-      refreshHistory();
     } catch (e) {
       if (e.answer?.mimic_ring) { logMimicRing(e.answer.mimic_ring); return; }
       log(t('mimic.fail', { e: e.message ?? e }), 'err');

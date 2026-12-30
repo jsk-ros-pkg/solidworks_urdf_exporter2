@@ -1069,7 +1069,9 @@ export function makeSession({ browser, editor, workDir }) {
     const panel = await S.eval(() => window.__fz.panelSnapshot());
     await S.page.mouse.move(1, 1);
     await S.eval(() => document.activeElement?.blur?.());
-    if (panel.selected) {
+    // Escape first closes what lies over the scene (the mass list), and only
+    // then unselects
+    for (let i = 0; i < 3 && await S.eval(() => window.__fz.selected()); i++) {
       await S.page.keyboard.press('Escape');
       await S.settle();
     }

@@ -3,7 +3,7 @@ import { axisMarkers } from './axis-markers.js';
 import { viewer } from './dom.js';
 import { rows } from './joint-rows.js';
 import { loadRobot } from './load.js';
-import { refreshHistory, seatRobot } from './root-frame.js';
+import { seatRobot } from './root-frame.js';
 import { op } from './session-log.js';
 import { editRefusal } from './refused-edits.js';
 import { packageState } from './state.js';
@@ -112,7 +112,6 @@ export function reRoot(link) {
       const r = await post('/api/set_base', { link });
       log(t('reroot.ok', { base: r.base, flipped: r.flipped }), 'ok');
       await loadRobot(packageState.currentInfo, { keepPose: true, followCamera: true });
-      refreshHistory();
     } catch (e) {
       log(t('reroot.fail', { e: e.message ?? e }), 'err');
     }
@@ -128,7 +127,6 @@ function redetectMimic() {
       if (!r.applied || !r.applied.length) { log(t('redetect.none'), 'wrn'); return; }
       log(t('redetect.ok', { n: r.applied.length }), 'ok');
       await loadRobot(packageState.currentInfo, { keepPose: true, followCamera: true });
-      refreshHistory();
     } catch (e) {
       log(t('redetect.fail', { e: e.message ?? e }), 'err');
     }

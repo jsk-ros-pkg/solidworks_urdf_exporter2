@@ -1,13 +1,12 @@
 import { queueEdit } from './edit-queue.js';
 import { fetchComponents, refreshCompMeta } from './capture-progress.js';
-import { viewer } from './dom.js';
 import { loadRobot } from './load.js';
+import { refillLinkWindow, showServerLinkState } from './link-info.js';
 import { replacePanel } from './panel-state.js';
 import { refreshHistory } from './root-frame.js';
 import { gateControl } from './refused-edits.js';
-import { packageState } from './state.js';
+import { packageState, selectionState } from './state.js';
 import { dockPanelBelowViews } from './subassembly-choices.js';
-import { buildJointRows } from './tree.js';
 // shared material/density presets (label -> density kg/m³; 'custom' = prompt),
 // used by both the mass editor and the per-link select popup
 const MAT_PRESETS = [['PLA', '1240'], ['ABS', '1040'], ['PETG', '1270'],
@@ -105,24 +104,34 @@ export async function openMassList() {
   }
 }
 
-// one per-link edit -> POST -> (optionally) rebuild the robot -> refresh the
-// metadata and repaint both the mass popup and the joint tree.  Shared by the
-// mass panel and the joint rows' frame-only checkbox.
-export function applyLinkEdit([path, body], { rebuild, okMsg } = {}) {
+// one per-link edit -> POST -> refresh the metadata (repaints the mass popup
+// and the joint tree) -> (optionally) rebuild the robot.  Shared by the mass
+// panel, the joint rows' frame-only checkbox and the link window, so every
+// control that edits a link's settings ends the same way: kept, or refused /
+// failed and then shown with the server's value again (showServerLinkState).
+// `reselect`: the link whose window the rebuild opens again.
+export function applyLinkEdit([path, body], { rebuild, okMsg, failMsg = e => t('mass.fail', { e }),
+                                              reselect = null } = {}) {
   return queueEdit(async post => {
     try {
       await post(path, body);
-      log(okMsg ?? t('mass.setOk'), 'ok');
-      if (rebuild) { await loadRobot(packageState.currentInfo, { keepPose: true }); }
-      refreshHistory();             // every edit, rebuilt or not, can be undone
-      await refreshCompMeta();      // repaints the mass popup (see refreshCompMeta)
-      // sync the main tree so a mass-only / frame-only toggle shows there too
-      if (viewer.robot) { buildJointRows(viewer.robot); }
-      return true;
     } catch (e) {
-      log(t('mass.fail', { e: e.message ?? e }), 'err');
+      // what the user asked for stays in the log; the control does not keep it
+      log(failMsg(e.message ?? e), 'err');
+      await showServerLinkState();
       return false;
     }
+    log(okMsg ?? t('mass.setOk'), 'ok');
+    // metadata FIRST, so a window the rebuild reopens shows the new state
+    await refreshCompMeta();      // repaints the mass popup and the tree rows
+    if (rebuild) {
+      if (reselect) { selectionState.reselectAfterLoad = reselect; }
+      await loadRobot(packageState.currentInfo, { keepPose: true });
+    } else {
+      refreshHistory();           // loads no robot, and can be undone
+      refillLinkWindow();         // the open window reads the new metadata
+    }
+    return true;
   });
 }
 // the edit applyLinkEdit sends: an editing route and its JSON body
