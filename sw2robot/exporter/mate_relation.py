@@ -738,15 +738,25 @@ def _fits_limit_axis(m, jtype, axis):
     if n < 1e-12:
         return True
     a = a / n
-    for et, _p, d in _mate_entities(m):
-        if d is None:
-            continue
-        c = abs(float(d @ a))
-        if jtype == "revolute" and c > _LIMIT_AXIS_TOL:
-            return False
-        if jtype == "prismatic" and et == 3 and c < 1.0 - _LIMIT_AXIS_TOL:
-            return False
-    return True
+    cos = [(et, abs(float(d @ a))) for et, _p, d in _mate_entities(m)
+           if d is not None]
+    if jtype == "revolute":
+        # saved at an angle, the limit's axis is the faces' line, square to
+        # both; saved at 0 or 180 degrees the extraction keeps the face
+        # normal for its axis, along both
+        return all(c <= _LIMIT_AXIS_TOL for _et, c in cos) or \
+            all(c >= 1.0 - _LIMIT_AXIS_TOL for _et, c in cos)
+    return all(c >= 1.0 - _LIMIT_AXIS_TOL for et, c in cos if et == 3)
+
+
+def _at_limit_point(m, point):
+    """Whether one of a mate's entities sits at a limit's ``axis_point``
+    (the extraction writes the point of the limit mate's first entity)."""
+    if point is None:
+        return False
+    p = np.asarray(point, float)
+    return any(np.linalg.norm(q - p) < 1e-6
+               for _et, q, _d in _mate_entities(m) if q is not None)
 
 
 def limit_mates(mates, limits):
@@ -791,6 +801,13 @@ def limit_mates(mates, limits):
         cand = [i for i, m in enumerate(mates) if m.get("type") == mtype
                 and any(_fits_limit_axis(m, jtype, lj.get("axis_dir"))
                         for lj in ljs)]
+        # an ordinary mate of the same type on the pair is not one: when
+        # some candidates hold a limit's own point, they are the limit mates
+        at = [i for i in cand
+              if any(_at_limit_point(mates[i], lj.get("axis_point"))
+                     for lj in ljs)]
+        if at:
+            cand = at
         distinct = {_mate_content(mates[i], digits=9) for i in cand}
         idx.update(cand)
         if len(distinct) > len(ljs):
@@ -1665,6 +1682,28 @@ class MateRelation:
         the axis the mate geometry leaves free.
         """
         return self.declared_axis or self.mate_axis is not None
+
+    @cached_property
+    def turn_line(self):
+        """The line the pair turns about, or None.
+
+        The one answer for a hinge whose mates (not a limit mate's record)
+        give its line: the single line the mates leave free to turn about,
+        whatever mates leave it (a Concentric, a Hinge, an axis-axis or
+        edge-edge Coincident, or several together); else, when the mates
+        leave no such turn, the line of the first concentric or hinge mate
+        (:attr:`concentric_axis`, also one with Lock rotation).
+
+        ``(point, unit direction)`` in the record's frame.
+        """
+        if self.geometry is not None:
+            try:
+                jtype, axis, _note = _classify_geometry(self.geometry)
+            except (ValueError, np.linalg.LinAlgError) as e:
+                raise ValueError(f"mates could not be read: {e!r}") from e
+            if jtype == "revolute":
+                return axis
+        return self.concentric_axis
 
     @cached_property
     def concentric_axis(self):
