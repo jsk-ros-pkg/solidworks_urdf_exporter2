@@ -87,7 +87,10 @@ _LOCK_PROBE_MAX_MODES = 48
 # matrices it factors (about 1e9 a second on one core).  A probe whose steps,
 # each taking all _LOCK_PROBE_ITERS iterations, would pass it is not run; one
 # that passes it anyway stops and cannot tell the pairs it has not seen move.
-_LOCK_PROBE_MAX_COST = 1e11
+# The estimate is far above what a probe spends: most steps settle in a few
+# iterations (59 parts and 628 mate rows along 94 steps, 2.2e11 by it, add
+# no measurable time to a 3 s build).
+_LOCK_PROBE_MAX_COST = 3e11
 # The runs on parts of a group too large to probe whole
 # (_lock_probe_answer) share this bound, in the same units: they look for
 # a pair the group's own mates lock, and most pairs asked are not.

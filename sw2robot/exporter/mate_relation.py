@@ -188,24 +188,386 @@ def _dedup_geo(mates):
 
 
 def _mate_entities(m):
-    """[(etype, point, dir|None), ...] with unit dirs, None when degenerate."""
+    """[(etype, point, dir|None), ...] with unit dirs.
+
+    The direction is None when it is degenerate, and for a point or a
+    sphere: SolidWorks records a placeholder ``(1, 0, 0)`` there, which is
+    no axis and no normal of anything.
+    """
     out = []
-    for i, p in enumerate(m["points"]):
-        et = m["etypes"][i] if i < len(m["etypes"]) else None
-        d = np.asarray(m["dirs"][i], float) if i < len(m["dirs"]) else None
-        if d is not None and np.linalg.norm(d) < 1e-9:
+    etypes, dirs = m.get("etypes") or (), m.get("dirs") or ()
+    for i, p in enumerate(m.get("points") or ()):
+        et = etypes[i] if i < len(etypes) else None
+        d = np.asarray(dirs[i], float) if i < len(dirs) else None
+        if et in _NO_DIRECTION or (d is not None
+                                   and np.linalg.norm(d) < 1e-9):
             d = None
+        if d is not None:
+            d = d / np.linalg.norm(d)
         out.append((et, np.asarray(p, float), d))
     return out
 
 
-def _axis_entity(ents):
-    """First entity with a usable direction (axis or normal), with its index:
-    ``(i, etype, point, dir)``."""
+# swMateEntityType_e value of a conical face
+_ET_CONE = 7
+# entity kinds whose recorded direction is a placeholder
+_NO_DIRECTION = (_ET_POINT, _ET_SPHERE)
+# What a mate entity is to the constraint table: a plane (point, normal), a
+# line (an edge or an axis: point, direction), a cylinder (a point on its
+# axis, the axis; the face lies at its radius around it), a circle (its
+# centre, its axis), a cone (a point on its axis, the axis), a sphere (its
+# centre) or a point (a vertex).  Any other entity is a "surface" the table
+# knows only as tangent to a plane.
+_KIND = {_ET_PLANE: "plane", _ET_LINE: "line", _ET_CYL: "cylinder",
+         _ET_CIRCLE: "circle", _ET_CONE: "cone", _ET_SPHERE: "sphere",
+         _ET_POINT: "point"}
+_KIND_ORDER = ("plane", "line", "cylinder", "circle", "cone", "sphere",
+               "point", "surface")
+# the kinds that name an axis line, and those that name only a centre
+_AXIAL = ("line", "cylinder", "circle", "cone")
+_CENTRED = ("sphere", "point")
+# Two directions whose cross product is below this are parallel.  Saved
+# directions of parallel entities differ by up to ~1e-6 (rounding in the
+# CAD's transforms); lines a mate holds crossed are far apart from that.
+_PARALLEL_TOL = 1e-4
+
+
+@dataclass(frozen=True)
+class _Ent:
+    """One mate entity as the constraint table reads it."""
+
+    i: int            # its index in the mate record
+    kind: str         # see _KIND
+    p: np.ndarray
+    d: object         # unit direction, or None (sphere, point, surface)
+
+
+def _table_entities(ents, mtype):
+    """The entities of ``ents`` (:func:`_mate_entities`) of a ``mtype`` mate
+    as :class:`_Ent`, sorted by kind so the table sees one order whatever
+    the pick order (entities of one kind stay in the mate's order).
+
+    An entity without a recorded kind is a surface, but on a CONCENTRIC or
+    HINGE mate its direction can only be the axis: a record keeps a
+    direction only where it means one (:class:`~.state.MateGeo`).
+    """
+    out = []
     for i, (et, p, d) in enumerate(ents):
-        if d is not None:
-            return i, et, p, d
+        kind = _KIND.get(et, "surface")
+        if et is None and d is not None and mtype in ("CONCENTRIC", "HINGE"):
+            kind = "line"
+        if kind not in _CENTRED and d is None:
+            kind = "surface"          # no usable axis or normal
+        out.append(_Ent(i, kind, p, d))
+    return sorted(out, key=lambda e: _KIND_ORDER.index(e.kind))
+
+
+def _parallel(a, b):
+    return np.linalg.norm(np.cross(a.d, b.d)) < _PARALLEL_TOL
+
+
+def _first(a, b):
+    """The one of two entities the mate lists first.
+
+    Where the rows read one of two entities that should coincide (two axes
+    made one, two points made one), they read this one, so the rows and
+    the axis they give stay what they were when the mate was read by its
+    first entity: the saved pose does not always satisfy a mate (one
+    suppressed in this configuration, a nested instance posed differently
+    from its document), and the axis' sign is the joint's.
+    """
+    return a if a.i < b.i else b
+
+
+def _separation(a, b):
+    """Unit vector from ``a`` to ``b`` normal to ``a``'s direction (or the
+    full offset when ``a`` has none); None when they touch."""
+    s = b.p - a.p
+    if a.d is not None:
+        s = s - (s @ a.d) * a.d
+    n = np.linalg.norm(s)
+    return None if n < 1e-9 else s / n
+
+
+def _plane_plane(m, a, b, axes_out):
+    # the two rotation rows keep the normal, so the translation row may act
+    # at any point of the plane -- the reference point will do
+    u1, u2 = _perp_basis(a.d)
+    return [_con_trans(a.d, a.p), _con_rot(u1, a.d), _con_rot(u2, a.d)], a.i
+
+
+def _plane_line(m, a, b, axes_out):
+    # a line held in (or parallel at a distance to) a plane.  A circle is
+    # read as its axis through its centre, as it always was: in a plane it
+    # keeps its centre's height (its axis along the normal adds no row).
+    w = np.cross(b.d, a.d)
+    rows = [_con_trans(a.d, b.p)]
+    if np.linalg.norm(w) > 1e-9:
+        rows.append(_con_dirs(w / np.linalg.norm(w), a.d, b.d))
+    return rows, a.i
+
+
+def _plane_point(m, a, b, axes_out):
+    # the one row acts at the point (a sphere's centre, two points kept
+    # symmetric: their midpoint): no rotation row goes with it, so it
+    # depends on where it acts, and the plane's reference point is anywhere
+    # on the plane.  A ball on a plate still rolls about any axis.
+    return [_con_trans(a.d, b.p)], a.i
+
+
+def _plane_surface(m, a, b, axes_out):
+    # a curved face on a plane: it only cannot leave the plane.  The record
+    # does not give the contact, so the row stays at the plane's point.
+    return [_con_trans(a.d, a.p)], a.i
+
+
+def _axis_rows(a, b, axes_out):
+    """A shared axis: no slide across it, no tilt.  Read on the entity the
+    mate lists first (:func:`_first`)."""
+    f = _first(a, b)
+    axes_out.append((f.p, f.d))
+    u1, u2 = _perp_basis(f.d)
+    return [_con_trans(u1, f.p), _con_trans(u2, f.p),
+            _con_rot(u1, f.d), _con_rot(u2, f.d)]
+
+
+def _line_line_on(m, a, b, axes_out):
+    # two lines, two cylinders, or circles on them: one axis
+    return _axis_rows(a, b, axes_out), _first(a, b).i
+
+
+def _line_on_cylinder(m, a, b, axes_out):
+    # a line ``a`` on the face of cylinder ``b``: it stays parallel to the
+    # axis, at the radius from it; it may roll round the axis, turn about
+    # itself and slide along itself
+    if not _parallel(a, b):
+        return None
+    s = _separation(b, a)
+    if s is None:                       # the line is the axis itself
+        return _line_line_on(m, a, b, axes_out)
+    u1, u2 = _perp_basis(b.d)
+    return [_con_trans(s, a.p), _con_rot(u1, b.d), _con_rot(u2, b.d)], b.i
+
+
+def _same_circle(m, a, b, axes_out):
+    # two cones, or a circle on a cone: one axis and one place along it
+    # (the apex, the circle's seat), only the turn about the axis is left.
+    # A cone's record does not give its apex, but with the tilts blocked
+    # the axial row reads the same anywhere on the axis.
+    f = _first(a, b)
+    return [*_axis_rows(a, b, axes_out), _con_trans(f.d, f.p)], f.i
+
+
+def _lines_apart(m, a, b, axes_out):
+    # two lines (or cylinder axes) keep their distance: one row along the
+    # line between them.  Parallel lines: along their separation; once
+    # they tilt the distance depends on where it is measured, and it is
+    # measured at the midpoint of the two points.  Crossed lines: along
+    # their common normal, at the closest point, where the distance does
+    # not change to first order as the closest points move.
+    w = np.cross(a.d, b.d)
+    if np.linalg.norm(w) < _PARALLEL_TOL:
+        s = _separation(a, b)
+        if s is None:
+            return None
+        return [_con_trans(s, (a.p + b.p) / 2.0)], a.i
+    n = w / np.linalg.norm(w)
+    # the point of ``b`` closest to ``a``: (b.p + t b.d - a.p) . (a.d x n) = 0
+    t = float((a.p - b.p) @ np.cross(a.d, n)) / float(b.d @ np.cross(a.d, n))
+    return [_con_trans(n, b.p + t * b.d)], a.i
+
+
+def _line_point_on(m, a, b, axes_out):
+    # a point on a line: no motion of it across the line
+    u1, u2 = _perp_basis(a.d)
+    return [_con_trans(u1, b.p), _con_trans(u2, b.p)], a.i
+
+
+def _point_from_line(m, a, b, axes_out):
+    # a point at a distance from a line, or on a cylinder's face: it keeps
+    # its distance from the axis
+    s = _separation(a, b)
+    if s is None:
+        return None
+    return [_con_trans(s, b.p)], a.i
+
+
+def _circle_point_on(m, a, b, axes_out):
+    # a point on a circle: it stays in the circle's plane and at its radius
+    s = _separation(a, b)
+    if s is None:
+        return None
+    return [_con_trans(a.d, b.p), _con_trans(s, b.p)], a.i
+
+
+def _point_point_on(m, a, b, axes_out):
+    f = _first(a, b)
+    return [_con_trans(e, f.p) for e in np.eye(3)], f.i
+
+
+def _point_point_apart(m, a, b, axes_out):
+    s = _separation(a, b)
+    if s is None:
+        return None
+    return [_con_trans(s, b.p)], a.i
+
+
+def _concentric_axes(m, a, b, axes_out):
+    f = _first(a, b)
+    rows = _axis_rows(a, b, axes_out)
+    if m["type"] == "HINGE":                   # hinge also blocks axial slide
+        rows.append(_con_trans(f.d, f.p))
+    if m.get(ROTATION_LOCKED):
+        # Lock rotation: no turn about the axis; the slide along it is
+        # left to the other mates, as in SolidWorks
+        u1, u2 = _perp_basis(f.d)
+        rows.append(_con_dirs(f.d, u2, u1))
+    return rows, f.i
+
+
+def _concentric_point(m, a, b, axes_out):
+    # a point (a sphere's centre) on an axis: it may turn about any line
+    # through the point, so no tilt is blocked
+    axes_out.append((b.p, a.d))
+    return _line_point_on(m, a, b, axes_out)
+
+
+def _parallel_dirs(m, a, b, axes_out):
+    # the first-listed direction stays put: two rows
+    f = _first(a, b)
+    u1, u2 = _perp_basis(f.d)
+    return [_con_rot(u1, f.d), _con_rot(u2, f.d)], f.i
+
+
+def _parallel_line_plane(m, a, b, axes_out):
+    # an edge e parallel to a plane of normal n: e . n = 0, the one row
+    # omega . (e x n) = 0
+    w = np.cross(b.d, a.d)
+    if np.linalg.norm(w) < 1e-9:
+        return None
+    return [_con_dirs(w / np.linalg.norm(w), a.d, b.d)], a.i
+
+
+def _pairs(kinds):
+    """Every (k1, k2) of ``kinds`` with k1 not after k2 in _KIND_ORDER."""
+    return [(k1, k2) for k1 in kinds for k2 in kinds
+            if _KIND_ORDER.index(k1) <= _KIND_ORDER.index(k2)]
+
+
+# The constraint rows of a two-entity mate, by (mate type, kind, kind) with
+# the kinds in _KIND_ORDER.  Each entry gives ``(constraints, holder)``, or
+# None when the saved geometry does not fit it (a line "on" a cylinder's
+# face that is not parallel to its axis).  What is not here adds no rows
+# and is named in the build report.
+_MATE_TABLE = {}
+for _t in ("COINCIDENT", "DISTANCE", "TANGENT"):
+    for _k in ("line", "cylinder", "circle"):
+        _MATE_TABLE[_t, "plane", _k] = _plane_line
+    _MATE_TABLE[_t, "plane", "point"] = _plane_point
+    _MATE_TABLE[_t, "plane", "plane"] = _plane_plane
+for _t in ("COINCIDENT", "DISTANCE"):
+    # a sphere or a cone on a plane keeps the plane's normal, as it always
+    # did (a ball at a distance from a plate does not roll here)
+    for _k in ("sphere", "cone"):
+        _MATE_TABLE[_t, "plane", _k] = _plane_plane
+_MATE_TABLE["TANGENT", "plane", "sphere"] = _plane_point
+_MATE_TABLE["TANGENT", "plane", "cone"] = _plane_surface
+_MATE_TABLE["TANGENT", "plane", "surface"] = _plane_surface
+for _t in ("DISTANCE", "TANGENT"):
+    for _k1, _k2 in _pairs(("line", "cylinder")):
+        _MATE_TABLE[_t, _k1, _k2] = _lines_apart
+    for _k1 in ("line", "cylinder"):
+        for _k2 in _CENTRED:
+            _MATE_TABLE[_t, _k1, _k2] = _point_from_line
+for _k1, _k2 in _pairs(("line", "cylinder", "circle")):
+    _MATE_TABLE["COINCIDENT", _k1, _k2] = _line_line_on
+_MATE_TABLE["COINCIDENT", "line", "cylinder"] = _line_on_cylinder
+for _k1, _k2 in (("circle", "cone"), ("cone", "cone")):
+    _MATE_TABLE["COINCIDENT", _k1, _k2] = _same_circle
+_MATE_TABLE["COINCIDENT", "line", "point"] = _line_point_on
+_MATE_TABLE["COINCIDENT", "cylinder", "point"] = _point_from_line
+_MATE_TABLE["COINCIDENT", "circle", "point"] = _circle_point_on
+_MATE_TABLE["COINCIDENT", "point", "point"] = _point_point_on
+_MATE_TABLE["DISTANCE", "point", "point"] = _point_point_apart
+for _t in ("CONCENTRIC", "HINGE"):
+    for _k1, _k2 in _pairs(_AXIAL):
+        _MATE_TABLE[_t, _k1, _k2] = _concentric_axes
+for _k1 in _AXIAL:
+    for _k2 in _CENTRED:
+        _MATE_TABLE["CONCENTRIC", _k1, _k2] = _concentric_point
+for _k1, _k2 in _pairs(_CENTRED):
+    _MATE_TABLE["CONCENTRIC", _k1, _k2] = _point_point_on
+for _k1, _k2 in [("plane", "plane"), ("plane", "circle"), *_pairs(_AXIAL)]:
+    _MATE_TABLE["PARALLEL", _k1, _k2] = _parallel_dirs
+for _k in ("line", "cylinder", "cone"):
+    _MATE_TABLE["PARALLEL", "plane", _k] = _parallel_line_plane
+del _t, _k, _k1, _k2
+
+
+def _table_pair(m, ents):
+    """The two entities the table reads of a mate record, or None.
+
+    A two-entity mate is its two entities.  WIDTH and SYMMETRIC name more
+    (the width's four faces, the symmetry plane): they are read as the
+    first plane with the first entity of another kind, or with the second
+    plane when all are planes.
+    """
+    if len(ents) == 2:
+        return ents
+    if m["type"] in ("WIDTH", "SYMMETRIC") and len(ents) > 2 \
+            and ents[0].kind == "plane":
+        if m["type"] == "SYMMETRIC" and ents[-1].kind == "point":
+            # two points kept symmetric: their midpoint stays on the plane
+            pts = [e for e in ents if e.kind == "point"]
+            mid = np.mean([e.p for e in pts], axis=0)
+            return ents[0], _Ent(pts[0].i, "point", mid, None)
+        other = next((e for e in ents if e.kind != "plane"), ents[1])
+        return ents[0], other
     return None
+
+
+def _table_rule(m, ents):
+    """``(rule, (a, b))`` of one mate, or ``(None, label)`` when the table
+    does not know it; ``label`` names the mate type and entity kinds."""
+    pair = _table_pair(m, ents)
+    t = "COINCIDENT" if m["type"] in ("WIDTH", "SYMMETRIC") else m["type"]
+    if pair is not None:
+        rule = _MATE_TABLE.get((t, pair[0].kind, pair[1].kind))
+        if rule is not None:
+            return rule, pair
+    return None, f"{m['type']} {'-'.join(e.kind for e in ents) or 'empty'}"
+
+
+def mate_axis_line(m):
+    """The line a CONCENTRIC or HINGE mate puts its parts on, or None.
+
+    Parameters
+    ----------
+    m : dict or MateGeo
+        A mate record.
+
+    Returns
+    -------
+    tuple or None
+        ``(point, unit direction)`` of the axis the mate's constraint rows
+        read (:data:`_MATE_TABLE`; for two axes, the one listed first), or
+        of its one entity when it names only one; None for any other mate,
+        for a ball in its socket (no axis), and for geometry the table does
+        not know.
+    """
+    m = _as_dict(m)
+    if m.get("type") not in ("CONCENTRIC", "HINGE"):
+        return None
+    ents = _table_entities(_mate_entities(m), m["type"])
+    if len(ents) == 1 and ents[0].kind in _AXIAL:
+        return ents[0].p, ents[0].d           # the one axis it names
+    rule, pair = _table_rule(m, ents)
+    if rule is None:
+        return None
+    axes = []
+    if rule(m, *pair, axes) is None or not axes:
+        return None
+    return axes[0]
 
 
 def _con_trans(u, p):
@@ -287,6 +649,11 @@ def _mate_constraints(m, axes_out, flags):
     the second.  :func:`_lock_moves_beyond_first_order` uses it to move the
     assembly a finite step.
 
+    The rows of every mate but a LOCK, a coupling, a PERPENDICULAR and an
+    ANGLE come from :data:`_MATE_TABLE`, by mate type and entity kinds; a
+    mate it does not know, or whose saved geometry does not fit its entry,
+    adds no row and leaves an :data:`_UNMODELLED` flag naming it.
+
     Which part is the first one is a property of the mate, not of the order
     the two parts are listed in: the plane of a line held in a plane belongs
     to one part and the line to the other, and the two readings differ past
@@ -311,99 +678,32 @@ def _mate_constraints(m, axes_out, flags):
         return [_con_rot(eye[i], eye[(i + 1) % 3]) for i in range(3)] + \
                [_con_trans(e, np.zeros(3)) for e in eye], None
 
-    ax = _axis_entity(ents)
-    if ax is None:
-        flags.add("partial")
-        return [], None
-    i_ax, _, p, d = ax
-
-    if t in ("CONCENTRIC", "HINGE"):
-        axes_out.append((p, d))
-        u1, u2 = _perp_basis(d)
-        rows = [_con_trans(u1, p), _con_trans(u2, p),
-                _con_rot(u1, d), _con_rot(u2, d)]
-        if t == "HINGE":                      # hinge also blocks axial slide
-            rows.append(_con_trans(d, p))
-        if m.get(ROTATION_LOCKED):
-            # Lock rotation: no turn about the axis; the slide along it is
-            # left to the other mates, as in SolidWorks
-            rows.append(_con_dirs(d, u2, u1))
-        return rows, i_ax
-
-    if t == "PARALLEL":
-        u1, u2 = _perp_basis(d)
-        return [_con_rot(u1, d), _con_rot(u2, d)], i_ax
-
     if t in ("PERPENDICULAR", "ANGLE"):
-        dirs = [dd for _, _, dd in ents if dd is not None]
+        dirs = [(i, dd) for i, (_, _, dd) in enumerate(ents) if dd is not None]
         if len(dirs) >= 2:
-            w = np.cross(dirs[0], dirs[1])
+            w = np.cross(dirs[0][1], dirs[1][1])
             n = np.linalg.norm(w)
             if n > 1e-9:
-                return [_con_dirs(w / n, dirs[0], dirs[1])], i_ax
+                return [_con_dirs(w / n, dirs[0][1], dirs[1][1])], dirs[0][0]
         flags.add("partial")
         return [], None
 
-    if t in ("COINCIDENT", "DISTANCE", "WIDTH", "SYMMETRIC", "TANGENT"):
-        etypes = [et for et, _, _ in ents]
-        planes = [(i, pp, dd) for i, (et, pp, dd) in enumerate(ents)
-                  if et == _ET_PLANE and dd is not None]
-        lines = [(i, pp, dd) for i, (et, pp, dd) in enumerate(ents)
-                 if et in (_ET_LINE, _ET_CYL, _ET_CIRCLE) and dd is not None]
-        points = [(i, pp) for i, (et, pp, _) in enumerate(ents)
-                  if et in (_ET_POINT, None)]
-        if len(planes) >= 1 and not lines and (_ET_POINT not in etypes):
-            i_pl, pp, n = planes[0]
-            if t == "TANGENT":
-                # a curved face on a plane: it only cannot leave the plane;
-                # a ball on a plate still rolls about any axis, so no
-                # rotation row.  Alone, the one row depends on where it
-                # acts: on the line through the contact along n.  A
-                # sphere's recorded point is its centre, on that line.  Any
-                # other face's recorded point (a cone's, a general
-                # surface's) need not be, and the record does not give the
-                # contact, so the row stays at the plane's reference point.
-                at = next((q for et, q, _ in ents if et == _ET_SPHERE), pp)
-                return [_con_trans(n, at)], i_pl
-            # a plane on a plane: the two rotation rows keep the normal, so
-            # the translation row may act at any point of the plane -- the
-            # reference point will do
-            u1, u2 = _perp_basis(n)
-            return [_con_trans(n, pp), _con_rot(u1, n), _con_rot(u2, n)], i_pl
-        if planes and lines:                  # line constrained into a plane
-            i_pl, _, n = planes[0]
-            _, lp, ld = lines[0]
-            w = np.cross(ld, n)
-            rows = [_con_trans(n, lp)]
-            if np.linalg.norm(w) > 1e-9:
-                rows.append(_con_dirs(w / np.linalg.norm(w), n, ld))
-            return rows, i_pl
-        if planes and _ET_POINT in etypes:    # point held on a plane
-            # the one row acts at the point (two points kept symmetric:
-            # their midpoint): no rotation row goes with it, so it depends
-            # on where it acts, and the plane's reference point is anywhere
-            # on the plane
-            i_pl, _, n = planes[0]
-            pt = np.mean([q for et, q, _ in ents if et == _ET_POINT], axis=0)
-            return [_con_trans(n, pt)], i_pl
-        if len(lines) >= 2 and t == "COINCIDENT":   # edge-on-edge = axis
-            i_ln, lp, ld = lines[0]
-            axes_out.append((lp, ld))
-            u1, u2 = _perp_basis(ld)
-            return [_con_trans(u1, lp), _con_trans(u2, lp),
-                    _con_rot(u1, ld), _con_rot(u2, ld)], i_ln
-        if len(points) >= 2 and t == "COINCIDENT":  # point-on-point
-            i_pt, pp = points[0]
-            return [_con_trans(e, pp) for e in np.eye(3)], i_pt
-        # unknown entity combination: fall back to plane-like if any dir
-        if t != "TANGENT":
-            u1, u2 = _perp_basis(d)
-            return [_con_trans(d, p), _con_rot(u1, d), _con_rot(u2, d)], i_ax
+    rule, pair = _table_rule(m, _table_entities(ents, t))
+    if rule is None:
         flags.add("partial")
+        flags.add(_UNMODELLED + pair)
         return [], None
+    out = rule(m, *pair, axes_out)
+    if out is None:
+        flags.add("partial")
+        flags.add(_UNMODELLED +
+                  f"{t} {pair[0].kind}-{pair[1].kind} (geometry does not fit)")
+        return [], None
+    return out
 
-    flags.add("partial")                      # unmodelled mate type
-    return [], None
+
+# prefix of a flag naming a mate the constraint table does not model
+_UNMODELLED = "unmodelled: "
 
 
 def unmodelled_mates(mates):
@@ -756,6 +1056,13 @@ def axis_has_line(axis):
     return axis is not None and not isinstance(axis, LinelessAxis)
 
 
+def _unmodelled_names(flags):
+    """The mates the constraint table did not model, from a geometry's
+    flags: ``["DISTANCE line-plane", ...]``, sorted."""
+    return sorted(f[len(_UNMODELLED):] for f in flags
+                  if f.startswith(_UNMODELLED))
+
+
 def _classify_geometry(geo, strict=False, min_radius=None):
     """(jtype, axis, note) of one analysed mate set (see classify_edge_geo)."""
     recs, N, axes, flags = geo.recs, geo.basis, geo.axes, geo.flags
@@ -861,6 +1168,10 @@ def _auto_joint(rec):
                     jt, ax, note = _classify_geometry(geo, strict=False)
                     if jt != "fixed":
                         return jt, ax, f"{note}; small boss, but {why}"
+            if geo is not None:
+                for what in _unmodelled_names(geo.flags):
+                    _report.note("cad", f"mate {what} is not modelled; it "
+                                 "adds no constraint", once=True)
             if out is not None:
                 return out
         except Exception as e:
@@ -971,17 +1282,12 @@ def _concentric_axis_of(rec):
         return None
     locked = None
     for m in recs:
-        if m.get("type") in ("CONCENTRIC", "HINGE"):
-            pts, dirs = m.get("points") or [], m.get("dirs") or []
-            if pts and dirs:
-                d = np.asarray(dirs[0], float)
-                n = float(np.linalg.norm(d))
-                if n > 1e-9:
-                    axis = np.asarray(pts[0], float), d / n
-                    if m.get(ROTATION_LOCKED):
-                        locked = locked or axis
-                        continue
-                    return axis
+        axis = mate_axis_line(m)
+        if axis is not None:
+            if m.get(ROTATION_LOCKED):
+                locked = locked or axis
+                continue
+            return axis
     return locked
 
 
@@ -1039,11 +1345,10 @@ def _bearing_lines(mates):
     for m in mates:
         if m.get("type") != "CONCENTRIC":
             continue
-        pts, dirs = m.get("points") or [], m.get("dirs") or []
-        if not (pts and dirs) or np.linalg.norm(dirs[0]) < 1e-9:
+        line = mate_axis_line(m)
+        if line is None:
             return None
-        out.append((np.asarray(pts[0], float),
-                    np.asarray(dirs[0], float) / np.linalg.norm(dirs[0])))
+        out.append(line)
     return tuple(out)
 
 

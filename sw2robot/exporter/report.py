@@ -90,7 +90,8 @@ def keeping_lines() -> Iterator[list[str]]:
 
 
 def note(kind: str, message: str, subject: str | None = None,
-         indent: str = "      ", echo: bool = True) -> None:
+         indent: str = "      ", echo: bool = True,
+         once: bool = False) -> None:
     """Print ``WARN: message`` and record it in the open report.
 
     Parameters
@@ -106,6 +107,9 @@ def note(kind: str, message: str, subject: str | None = None,
     echo : bool
         False when the caller has already told the console (a Python
         warning, a longer block of lines).
+    once : bool
+        True for a note many callers make about the same thing: it is left
+        out when the open report already holds the same note.
 
     Raises
     ------
@@ -115,11 +119,14 @@ def note(kind: str, message: str, subject: str | None = None,
     if kind not in KINDS:
         raise ValueError(f"unknown build note kind {kind!r}; "
                          f"one of {sorted(KINDS)}")
+    notes = _notes.get()
+    made = Note(kind, message, subject)
+    if once and notes is not None and made in notes:
+        return
     if echo:
         say(f"{indent}WARN: {message}")
-    notes = _notes.get()
     if notes is not None:
-        notes.append(Note(kind, message, subject))
+        notes.append(made)
 
 
 @contextlib.contextmanager
