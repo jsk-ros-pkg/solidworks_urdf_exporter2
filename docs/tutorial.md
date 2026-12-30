@@ -233,10 +233,10 @@ than like a robot:
         --config examples/quadruped/quadruped.joints.yaml
     ```
 
-!!! warning "Re-extracting overwrites the joint config"
-    Running `sw2urdf` again without `--config` writes a fresh
-    `quadruped.joints.yaml`. After editing it, re-extract with
-    `--config examples/quadruped/quadruped.joints.yaml`.
+!!! note "Re-extracting keeps the joint config"
+    Running `sw2urdf` again without `--config` builds with the package's own
+    `quadruped.joints.yaml` and leaves it as it is. Only `--fresh-config`
+    writes a new template over it, starting again from the CAD defaults.
 
 ### Where the joint origin ends up {#joint-origin}
 
