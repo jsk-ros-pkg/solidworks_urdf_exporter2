@@ -9,6 +9,7 @@ import numpy as np
 from .. import report as _report
 from ..instance_tree import (
     InstanceTree,
+    holding_first,
     instances_subassembly,
     level_anchors,
     origin_locked,
@@ -16,7 +17,10 @@ from ..instance_tree import (
     subgraph_key_of,
 )
 from ..mass_model import MassModel, in_frame, scale_mass, shifted_mass
-from ..mate_relation import _COUPLING_MATES, mate_relation
+from ..mate_relation import (
+    _COUPLING_MATES,
+    mate_relation,
+)
 from ..name_index import NameIndex, below, expanded_link_name, unique_link
 from ..representation import NO_LOADED_PARTS, RepresentationPolicy
 from ..rigid_groups import whole_instance_inertial
@@ -24,7 +28,12 @@ from ..state import ORIGIN, edge_ends
 from .com_parts import _instances
 from .hardware import is_fastener_part
 from .limits import _limit_spec, _posed_limit_offset
-from .mass import _carry_hidden_mass, _keep_overridden_mass, _pass_carried_mass
+from .mass import (
+    _carry_hidden_mass,
+    _keep_overridden_mass,
+    _pass_carried_mass,
+    _pins_rigidly,
+)
 from .records import (
     _SYNTHETIC_LOCK,
     _edge_rec,
@@ -132,7 +141,7 @@ def sw2urdf_hidden_links(links, prefix=None):
 def _hidden_anchors(graph, names, hidden, use_limit_joints, *, strict=False,
                     min_radius=None, hardware=None, fasteners=None,
                     turning=(), weld_fasteners=False, lock_rotation=False,
-                    links=frozenset()):
+                    links=frozenset(), carriers=()):
     """Hidden parts to keep as frame-only links because visible parts hang on
     them, or because the add-in's link tree names them as links.
 
@@ -187,6 +196,11 @@ def _hidden_anchors(graph, names, hidden, use_limit_joints, *, strict=False,
         links (see :func:`sw2urdf_hidden_links`).  A hidden one is always
         kept: the add-in authored it as a link with its joint, whatever
         visible parts need.
+    carriers : collection of str
+        Parts of this level that own a mate of an outer level (see
+        :func:`_outer_carriers`).  A hidden one is kept, and held as a
+        visible part is: the outer joint hangs on it.  One that holds the
+        level is not when a visible part holds it too.
 
     Returns
     -------
@@ -205,6 +219,11 @@ def _hidden_anchors(graph, names, hidden, use_limit_joints, *, strict=False,
     visible = names - hidden
     held = set(level_anchors(graph)) & names
     authored = hidden & set(links)
+    carried = set(carriers) & hidden
+    if visible & held:
+        # a hidden part holding the level stands as the level's visible
+        # holders do: the outer mates go to those (see _expand_one)
+        carried -= held
     relation = _edge_relation(
         graph, names, strict=strict, min_radius=min_radius,
         hardware=hardware, fasteners=fasteners, turning=turning,
@@ -251,13 +270,13 @@ def _hidden_anchors(graph, names, hidden, use_limit_joints, *, strict=False,
                     todo.append(other)
         return seen
 
-    anchors = set(authored)
+    anchors = authored | carried
     locks = set()
     changed = True
     while changed:
         changed = False
         shown = visible | anchors
-        loose = [v for v in sorted(visible - held)
+        loose = [v for v in sorted((visible | carried) - held)
                  if not _path_to_held(v, shown, neighbors, held)]
         for v in loose:
             chain = _path_to_held(v, names, neighbors, held)
@@ -284,6 +303,54 @@ def _hidden_anchors(graph, names, hidden, use_limit_joints, *, strict=False,
                 changed = True
                 break
     return anchors, locks
+
+
+def _outer_carriers(unit, adjacency, limit_specs=None):
+    """The children of instance ``unit`` that carry a mate of an outer level.
+
+    The mates to the instance, and the limit mates collected so far, name
+    the part that owns each face by its full path; the child of ``unit``
+    on that path owns the mate, wherever it sits below.  It carries the
+    outer pair when the mates it owns there hold the pair rigidly (see
+    :func:`~.mass._pins_rigidly`: a part bolted to a servo's horn), or it
+    owns an end of a limit mate.  Mates that leave the pair a motion (a
+    shaft turning in a bearing) or only align faces move the same on the
+    part it sits on, and carry nothing.
+
+    Parameters
+    ----------
+    unit : str
+        The instance's build name.
+    adjacency : dict
+        The build's pairs.
+    limit_specs : list of dict or None
+        The limit mates collected so far (``a_owner``/``b_owner``).
+
+    Returns
+    -------
+    set of str
+        Child names within the instance's sub-graph.
+    """
+    pre = unit + "/"
+
+    def child(owner):
+        return owner[len(pre):].split("/")[0] \
+            if owner and owner.startswith(pre) else None
+
+    carriers = set()
+    for key, rec in adjacency.items():
+        if unit not in key:
+            continue
+        mates_of = {}
+        for g in rec.get("mates", []):
+            for c in {child(o) for o in g.get("owners", [])} - {None}:
+                mates_of.setdefault(c, []).append(g)
+        # only a part the outer mates hold rigidly carries what the part it
+        # sits on cannot: a hinge or slide on it (a shaft in a hidden
+        # bearing) moves the same on that part
+        carriers |= {c for c, gs in mates_of.items() if _pins_rigidly(gs)}
+    return carriers | {child(s.get(k)) for s in limit_specs or ()
+                       for k in ("a_owner", "b_owner")} - {None}
 
 
 def _lock_on_top(adjacency, key):
@@ -339,18 +406,15 @@ def _join_origin(level, adjacency, kept, world_of, rec_of):
         named after the host; empty when nothing is rigid with the origin.
     unread : list of str
         The level names of the kept parts :func:`origin_unread` names,
-        Fixed ones first, then by place, then by name.
+        Fixed ones first, then in component order (see
+        :func:`~.instance_tree.holding_first`).
     """
-    fixed = {cs.name for cs in level.components if cs.fixed}
-
-    def rank(n):
-        # Fixed parts first, then the place, so names and order do not
-        # choose
-        place = tuple(np.round(np.asarray(world_of[n], float)[:3, 3], 9))
-        return (n not in fixed, place, n)
-
-    held = [n for n in origin_locked(level) if n in kept]
-    unread = sorted((n for n in origin_unread(level) if n in kept), key=rank)
+    # Fixed parts first, then the component order (see holding_first): not
+    # the place in the world, which turning the whole assembly changes
+    held = holding_first(level, (n for n in origin_locked(level)
+                                 if n in kept))
+    unread = holding_first(level, (n for n in origin_unread(level)
+                                   if n in kept))
     if unread:
         print(f"        anchors as ground named them, locked to nothing: "
               f"{unread[:4]} (a mate to a component this assembly does not "
@@ -365,7 +429,7 @@ def _join_origin(level, adjacency, kept, world_of, rec_of):
                   "left out")
         return None, [], unread
     # the host only names the pairs: every held part is locked to it
-    host = min(held, key=rank)
+    host = held[0]
     for n in held:
         if n != host:
             _lock_on_top(adjacency, frozenset((kept[host], kept[n])))
@@ -880,7 +944,8 @@ weld_fasteners
             sub, names, set(view.hidden), use_limit_joints, strict=True,
             min_radius=min_radius, hardware=hardware, fasteners=fasteners,
             turning=turning, weld_fasteners=weld_fasteners,
-            lock_rotation=lock_rotation, links=links)
+            lock_rotation=lock_rotation, links=links,
+            carriers=_outer_carriers(inst.name, adjacency, limit_specs))
     print(f"      expanding sub-assembly '{inst.name}' "
           f"({len(sub.components)} children"
           + (", solved as rigid: welded" if rigid else "") + ")")
@@ -943,17 +1008,47 @@ weld_fasteners
     # strict mode (fastener-radius heuristics) at build time.  The mate
     # geometry is stored in the sub-assembly's SAVED frame; for a flexible
     # instance the joint moved with its child, so map sub-frame -> world
-    # through one owning child:  M = world_actual(child) @ inv(local(child))
-    def sub_to_world(a, b):
-        for owner in (a, b):
+    # through the part that owns the mate's face, which may sit deeper than
+    # the child it is filed under (see InstanceView.mate_end):
+    #     M = world_actual(owner) @ inv(local(owner))
+    def end(side, owner):
+        if side not in local_of:
+            return None
+        return view.mate_end(side, owner, local_of[side], world_of[side])
+
+    def sub_to_world(*ends):
+        for e in ends:
+            if e is None:
+                continue
             try:
-                return world_of[owner] @ np.linalg.inv(local_of[owner])
-            except (KeyError, np.linalg.LinAlgError):
+                return e[2] @ np.linalg.inv(e[1])
+            except np.linalg.LinAlgError:
                 continue    # no usable frame for this owner: try the other
         return T
 
+    def mate_to_world(owners, sides):
+        # through the part owning the mate's face on the first of ``sides``
+        # the build has a frame for
+        return sub_to_world(*(
+            end(side, next((o for o in owners if o and (
+                o == side or o.startswith(side + "/"))), None))
+            for side in sides))
+
     def internal_rec(e, *frame):
-        rec = _transform_rec(_edge_rec(e, lock_rotation), sub_to_world(*frame))
+        raw = _edge_rec(e, lock_rotation)
+        # each mate moves with the part that owns its faces: two mates of
+        # one edge can belong to different parts of a nested unit (its case
+        # and its turned horn), so one frame for the whole edge misplaces
+        # the other's.  The edge's axis is its concentric mate's.
+        axis_mate = next((g for g in raw["mates"]
+                          if g.get("type") == "CONCENTRIC"),
+                         raw["mates"][0] if raw["mates"] else {})
+        rec = _transform_rec({**raw, "mates": []}, mate_to_world(
+            axis_mate.get("owners", []), frame))
+        rec["mates"] = [
+            _transform_rec({"types": [g["type"]], "mates": [g]},
+                           mate_to_world(g.get("owners", []), frame))
+            ["mates"][0] for g in raw["mates"]]
         rec["strict"] = True
         rec["strict_min_radius"] = min_radius
         _bearing_evidence(rec, frozenset((e.a, e.b)), hardware, fasteners,
@@ -968,10 +1063,11 @@ weld_fasteners
     # the grounded parts and the rigid hidden chains: see _inner_pairs.
     # Solved as rigid, every child is welded where it sits instead
     origin_limits = []
+    # the children holding the unit: Fixed or held by its origin
+    held = [name_map[n] for n in view.holders() if n in name_map]
     if rigid:
         if children:
-            anchor = next((c.name for c in children if c.sub_anchor),
-                          children[0].name)
+            anchor = (held or [children[0].name])[0]
             for c in children:
                 if c.name != anchor:
                     adjacency.setdefault(frozenset((anchor, c.name)),
@@ -990,12 +1086,14 @@ weld_fasteners
     for lj in (sub_limits if use_limit_joints and not rigid else []):
         if lj.a not in name_map or lj.b not in name_map:
             continue
-        spec = _limit_spec(lj, inst.name + "/", sub_to_world(lj.a, lj.b))
+        end_a = end(lj.a, getattr(lj, "a_owner", None))
+        end_b = end(lj.b, getattr(lj, "b_owner", None))
+        spec = _limit_spec(lj, inst.name + "/", sub_to_world(end_a, end_b))
         # the stops count from the sub-assembly document's pose; URDF
-        # position 0 is this instance's pose (#504)
+        # position 0 is this instance's pose (#504), both of the parts
+        # the mate's faces belong to
         offset, off_axis = _posed_limit_offset(
-            lj, local_of[lj.a], local_of[lj.b], world_of[lj.a],
-            world_of[lj.b])
+            lj, end_a[1], end_b[1], end_a[2], end_b[2])
         unit, scale = ("deg", np.degrees(1.0)) if lj.type == "revolute" \
             else ("mm", 1000.0)
         label = f"limit mate {spec['a']!r} <-> {spec['b']!r}"
@@ -1024,6 +1122,9 @@ weld_fasteners
         print(f"        {n_lim} limit-mate joint(s) inside "
               f"(SolidWorks sliders/hinges)")
 
+    # the children holding the unit the expansion leaves out (hidden)
+    held_out = {n for n in view.holders() if n not in name_map}
+
     def child_of_owner(owner):
         # inst.name itself may contain '/' once expansion nests, so match
         # by prefix, not by first path segment
@@ -1033,6 +1134,9 @@ weld_fasteners
             cand = pre + tail
             if cand in child_names:
                 return cand
+            if tail in held_out and held:
+                # a hidden part holding the unit stands as the unit does
+                return held[0]
         return None
 
     def nearest_child(point):
@@ -1056,9 +1160,8 @@ weld_fasteners
             if target is None and g.get("type") == "LOCK" \
                     and not g.get("owners"):
                 # a lock the build put on the whole unit holds the child
-                # that is fixed in it, not one that moves inside
-                target = min((c.name for c in children if c.fixed_in),
-                             default=None)
+                # that holds the unit, not one that moves inside
+                target = held[0] if held else None
             (groups.setdefault(target, []) if target else leftovers) \
                 .append(g)
         if leftovers:
@@ -1095,7 +1198,6 @@ weld_fasteners
         # the instance was grounded as a whole; what stays put inside it is
         # the child fixed to its frame, which need not be the nearest one
         ground.discard(inst.name)
-        held = [name_map[n] for n in view.anchors if n in name_map]
         ground.update(held or [nearest_child(inst.world[:3, 3])])
     return comps, adjacency, ground
 
