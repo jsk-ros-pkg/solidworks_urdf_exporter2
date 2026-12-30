@@ -18,8 +18,11 @@ from ..joint_types import (
 )
 from ..jointcfg import row_range_origin
 from ..jointref import JointIdentity, pair_key
+from ..linalg import svd as _svd
 from ..mate_relation import (
     _COUPLING_MATES,
+    _con_rot,
+    _con_trans,
     _perp_basis,
     canonical_sign,
     mate_relation,
@@ -31,6 +34,7 @@ from ..state import edge_ends
 from .hardware import on_motor_axis
 from .limits import _carried_limit_misfit
 from .records import safe_name
+from .solver import _lock_probe_run
 from .ties import pick_min
 
 
@@ -1076,20 +1080,117 @@ def loop_closure_link_keys(model):
     return keys
 
 
-def _loop_solved(cyc, edge_info, jname, link_of, root_path):
-    """The joints of one loop that the loop closure decides.
+def _joint_twist(jtype, axis, centre, scale):
+    """The unit twist ``[w; v]`` a single-DOF joint allows, in world frame.
 
-    The one rule for it.  A ``<mimic>`` that follows a joint of the same
-    loop (the four-bar pass's fit) only approximates the loop, so the loop
-    decides that joint.  A ``<mimic>`` that follows a joint OUTSIDE the loop
-    (a ``joints.yaml`` mimic, a gear mate to another linkage) is what drives
-    the loop: the loop decides the others and the mimic keeps its joint.  A
-    loop with no such follower is driven by its joint nearest the root.
+    Positions are taken about ``centre`` and divided by ``scale`` so that
+    the angular and linear rows weigh alike whatever the assembly's size.
+    """
+    pt, d = axis
+    d = np.asarray(d, float)
+    d = d / np.linalg.norm(d)
+    if jtype == "prismatic":
+        return np.concatenate([np.zeros(3), d])
+    r = (np.asarray(pt, float) - centre) / scale
+    return np.concatenate([d, np.cross(r, d)])
+
+
+# a singular value below this (relative to the largest) is no constraint: CAD
+# axes are parallel to about this, and a real constraint is far above it
+_RANK_TOL = 1e-3
+
+
+def _rank(cols):
+    if not cols:
+        return 0
+    s = _svd(np.array(cols).T, compute_uv=False)
+    return int(np.sum(s > _RANK_TOL * max(1.0, s[0])))
+
+
+def _joint_forms(jtype, axis):
+    """The finite mate forms (see :func:`~..mate_relation._mate_constraints`)
+    that a single-DOF joint keeps between its two bodies at any pose: one
+    shared axis, and no slide along it (a hinge) or no turn about it (a
+    slide)."""
+    pt, d = axis
+    p = np.asarray(pt, float)
+    d = np.asarray(d, float)
+    d = d / np.linalg.norm(d)
+    u1, u2 = _perp_basis(d)
+    rows = [_con_trans(u1, p), _con_trans(u2, p), _con_rot(u1, d),
+            _con_rot(u2, d),
+            _con_rot(d, u1) if jtype == "prismatic" else _con_trans(d, p)]
+    return [form for _row, form in rows]
+
+
+def _closed_poses_near(joints):
+    """Poses a finite step from the saved one at which every loop of
+    ``joints`` is closed again.
+
+    The finite-step probe of the global solve (:func:`~.solver.
+    _lock_probe_run`) does the stepping and the closing: it steps the
+    bodies along each first-order motion the joints leave (and mixes of
+    them), puts the joints back together by Gauss-Newton and keeps only the
+    poses it reached.  A pose it does not reach is left out.
 
     Parameters
     ----------
-    cyc : list of tuple
-        The loop's movable tree edges ``(child, parent)``.
+    joints : list of tuple
+        ``(body_a, body_b, type, axis)`` of every joint, ``axis`` its
+        ``(point, direction)`` in the world frame.
+
+    Returns
+    -------
+    list of dict
+        Per closed pose, ``{body: (rot, shift)}``: a world point ``x`` of the
+        body is at ``rot @ x + shift`` there.
+    """
+    bodies = sorted({b for a, b_, _t, _x in joints for b in (a, b_)})
+    idx = {b: i for i, b in enumerate(bodies)}
+    cons = [(idx[a], idx[b], form) for a, b, jt, ax in joints
+            for form in _joint_forms(jt, ax)]
+    probe = _lock_probe_run(cons, list(range(len(bodies))))
+    centre = probe["centre"]
+    poses = []
+    for rots, trans, *_rest in probe["poses"]:
+        poses.append({b: (rots[i], trans[i] + centre - rots[i] @ centre)
+                      for b, i in idx.items()})
+    return poses
+
+
+def _loops_solved(rings, edge_info, jname, link_of, root_path, body_of):
+    """The joints the loop closures decide, for all loops together.
+
+    The one rule for it.  Every loop says that the relative twists around
+    it add up to nothing; stacked, these are the closure equations of the
+    whole mechanism (velocity level).  Their rank is how many joints they
+    decide, and the joints left are the mechanism's degrees of freedom.
+
+    The rank is that of a general pose of the mechanism, not of the saved
+    one: CAD often saves a linkage folded or stretched (every pin of a
+    four-bar on one line), where the equations lose rank although the
+    mechanism moves as it does everywhere else.  So it is taken at the
+    saved pose and at the closed poses a finite step away
+    (:func:`_closed_poses_near`), and the pose with the largest rank (the
+    saved one when it has it, which keeps a pose no step could close to
+    the saved answer) decides everything below.
+
+    The cut joints are decided first (they are no joint of the model),
+    then tree joints in this order while the rank grows: ``<mimic>``
+    followers of a joint in a loop of theirs (the four-bar pass's fit only
+    approximates the loop; such a follower is always decided, never
+    independent), then the plain joints farthest from the root first (of
+    two alike, the last by name); the joints a mimic follows and the
+    ``<mimic>`` followers of a joint outside their loops (a ``joints.yaml``
+    mimic, a gear mate to another linkage: they drive their loop) come
+    last.
+
+    Parameters
+    ----------
+    rings : list of tuple
+        Per loop ``(steps, cut)``: ``steps`` the loop's movable tree edges
+        ``(child, parent)`` with the sign (+1/-1) they are crossed in, ``cut``
+        the cut joint's ``(type, axis, part_a, part_b)``.
     edge_info : dict
         Each edge's joint data; its ``mimic`` names the joint it follows.
     jname : callable
@@ -1098,26 +1199,100 @@ def _loop_solved(cyc, edge_info, jname, link_of, root_path):
         ``{component: link name}``.
     root_path : callable
         A component and its ancestors up to the root.
+    body_of : callable
+        The part that stands for the rigid body a part is fixed to.
 
     Returns
     -------
     set of str
     """
-    ids = {}
-    for te in cyc:
+    edges = sorted({te for steps, _ in rings for te, _s in steps},
+                   key=jname)
+    def ids(te):
         c, p = te
-        ids[te] = {jname(te), pair_key(link_of[p], link_of[c]),
-                   JointIdentity(link_of[p], link_of[c]).key}
-    in_loop = set().union(*ids.values())
-    followers = [te for te in cyc if edge_info[te].get("mimic")]
-    inner = [te for te in followers
-             if edge_info[te]["mimic"].get("joint") in in_loop]
-    outer = [te for te in followers if te not in inner]
-    if inner:
-        return {jname(te) for te in inner}
-    drivers = outer or [min(cyc, key=lambda te: (len(root_path(te[0])),
-                                                  jname(te)))]
-    return {jname(te) for te in cyc if te not in drivers}
+        return {jname(te), pair_key(link_of[p], link_of[c]),
+                JointIdentity(link_of[p], link_of[c]).key}
+
+    # per tree edge, the ids of every joint that shares a loop with it
+    loop_mates = {te: set() for te in edges}
+    for steps, _ in rings:
+        in_loop = set().union(*(ids(te) for te, _s in steps))
+        for te, _s in steps:
+            loop_mates[te] |= in_loop
+    leaders = {edge_info[te]["mimic"].get("joint") for te in edges
+               if edge_info[te].get("mimic")}
+    pts = [np.asarray(edge_info[te]["axis"][0], float) for te in edges]
+    pts += [np.asarray(cut[1][0], float) for _, cut in rings]
+    centre = np.mean(pts, axis=0)
+    scale = max(max(float(np.linalg.norm(p - centre)) for p in pts), 1e-9)
+    n = len(rings)
+
+    def column(blocks):
+        col = np.zeros(6 * n)
+        for k, tw in blocks:
+            col[6 * k:6 * k + 6] += tw
+        return col
+
+    # every joint as (body, body, type, axis): the cut joints, then the tree
+    joints = [(body_of(a), body_of(b), jt, ax)
+              for _, (jt, ax, a, b) in rings]
+    joints += [(body_of(te[0]), body_of(te[1]), edge_info[te]["type"],
+                edge_info[te]["axis"]) for te in edges]
+
+    def columns(pose):
+        """The cut joints' columns and the tree joints' ones at ``pose``
+        (``{body: (rot, shift)}``; None for the saved pose)."""
+        twists = []
+        for a, _b, jt, (pt, d) in joints:
+            if pose is not None:
+                rot, shift = pose[a]
+                pt = rot @ np.asarray(pt, float) + shift
+                d = rot @ np.asarray(d, float)
+            twists.append(_joint_twist(jt, (pt, d), centre, scale))
+        cut_cols = [column([(k, twists[k])]) for k in range(n)]
+        tree = {te: column([(k, s * twists[n + i])
+                            for k, (steps, _) in enumerate(rings)
+                            for e, s in steps if e == te])
+                for i, te in enumerate(edges)}
+        return cut_cols, tree
+
+    cols, tree_col = columns(None)
+    full = _rank(cols + list(tree_col.values()))
+    if full < len(cols) + len(tree_col):
+        for pose in _closed_poses_near(joints):
+            there = columns(pose)
+            rank = _rank(there[0] + list(there[1].values()))
+            if rank > full:
+                full, (cols, tree_col) = rank, there
+    basis = []
+    for col in cols:
+        if _rank([*basis, col]) > len(basis):
+            basis.append(col)
+
+    def order(te):
+        mimic = (edge_info[te].get("mimic") or {}).get("joint")
+        if mimic in loop_mates[te]:
+            group = 0
+        elif mimic or jname(te) in leaders:
+            group = 2
+        else:
+            group = 1
+        return (group, -len(root_path(te[0])))
+
+    # a tie keeps the joint with the first name (stable sort)
+    solved = set()
+    for te in sorted(sorted(edges, key=jname, reverse=True), key=order):
+        follower = order(te)[0] == 0
+        if len(basis) >= full and not follower:
+            break
+        if _rank([*basis, tree_col[te]]) > len(basis):
+            basis.append(tree_col[te])
+            solved.add(jname(te))
+        elif follower:
+            # its loop holds the joint it follows: the follower moves with
+            # that joint, never on its own
+            solved.add(jname(te))
+    return solved
 
 
 def _collect_loop_closures(comps, adjacency, parent_of, edge_info, base):
@@ -1186,7 +1361,7 @@ def _collect_loop_closures(comps, adjacency, parent_of, edge_info, base):
                 return True
         return False
 
-    closures, loops = [], []
+    closures, loops, rings = [], [], []
     for key, rec in adjacency.items():
         if key in tree_pairs:
             continue
@@ -1208,17 +1383,16 @@ def _collect_loop_closures(comps, adjacency, parent_of, edge_info, base):
         if lca is None:
             continue
         ring = pa[:pa.index(lca) + 1] + list(reversed(pb[:pb.index(lca)]))
-        cyc = []
+        steps = []
         for u, v in zip(ring, ring[1:] + ring[:1]):
-            if (u, v) in movable_tree:
-                cyc.append((u, v))
+            if (u, v) in movable_tree:        # crossed child -> parent
+                steps.append(((u, v), -1.0))
             elif (v, u) in movable_tree:
-                cyc.append((v, u))
-        if not cyc:
+                steps.append(((v, u), 1.0))
+        if not steps:
             continue
-        solved = _loop_solved(cyc, edge_info, jname, link_of, root_path)
-        loops.append({"members": sorted(jname(te) for te in cyc),
-                      "solved": sorted(solved)})
+        rings.append((steps, (jt, ax, a, b)))
+        loops.append({"members": sorted(jname(te) for te, _ in steps)})
         pt, d = ax
         p_b = (wb_inv @ np.append(np.asarray(pt, float), 1.0))[:3]
         d_b = wb_inv[:3, :3] @ np.asarray(d, float)
@@ -1228,6 +1402,10 @@ def _collect_loop_closures(comps, adjacency, parent_of, edge_info, base):
                          "type": jt})
     if not closures:
         return None
+    solved = _loops_solved(rings, edge_info, jname, link_of, root_path,
+                           link_of_comp)
+    for loop in loops:
+        loop["solved"] = sorted(solved.intersection(loop["members"]))
     lc = {"closures": closures,
           "movable": sorted(jname(te) for te in movable_tree),
           "loops": loops}
@@ -1240,9 +1418,8 @@ def split_loop_joints(lc, driven=(), keep_loops=False):
     The one place that decides it.  A loop joint in ``driven`` (a motor
     turns it, see :func:`~.hardware.review_joint_drives`) is driven and never
     solved, so a loop with as many motors as degrees of freedom keeps every
-    command.  On a loop with no motor joint the loop's own choice is solved
-    (the four-bar pass's ``<mimic>`` followers, else all but the joint
-    nearest the root).
+    command.  On a loop with no motor joint the joints
+    :func:`_loops_solved` decides for all loops together are solved.
 
     Parameters
     ----------

@@ -1201,7 +1201,7 @@ def _ros2_control_mimic_joints(urdf_text, names, pkg):
 
 
 def _ros2_control_files(urdf_text, root, pkg, urdf_stem, looped=False,
-                        spawn_z=0.0,
+                        dependent=(), spawn_z=0.0,
                         gz_sensors=(), gz_placements=None):
     """``[(arc, bytes)]``: the xacro and ros2_control half of a ROS 2 package.
 
@@ -1219,7 +1219,9 @@ def _ros2_control_files(urdf_text, root, pkg, urdf_stem, looped=False,
     bridged to ROS.  A fixed joint does not move, so it gets no
     interface; a mimic joint follows its leader, so it gets state
     interfaces and the mimic parameters but no command interface
-    (:func:`_ros2_control_mimic_joints`)."""
+    (:func:`_ros2_control_mimic_joints`).  A joint a loop closure decides
+    (``dependent`` of ``loop_closures.yaml``) is set by the relay, not by a
+    controller: it gets no interface either, as it gets no MJCF actuator."""
     from lxml import etree
     from skrobot.urdf import transform_urdf_to_macro
     from skrobot.urdf.modularize_urdf import find_root_link
@@ -1258,7 +1260,9 @@ def _ros2_control_files(urdf_text, root, pkg, urdf_stem, looped=False,
 
     moving = [j for j in parse_urdf_content(urdf_text)["joints"]
               if is_single_dof(j["type"])]
-    driven = [j for j in moving if not j["is_mimic"]]
+    dependent = set(dependent)
+    driven = [j for j in moving
+              if not j["is_mimic"] and j["name"] not in dependent]
     joints = [j["name"] for j in driven]
     # every name is ${prefix}-ed and the plugin is a xacro parameter, so the
     # macro can be instantiated twice and pointed at real hardware
@@ -3867,6 +3871,8 @@ def _add_ros2_files(files, root, new_urdf, pkg, urdf_stem, email, tf_scale,
                if supports_gz else 0.0)
     files.extend(_ros2_control_files(new_urdf, root, pkg, urdf_stem,
                                      looped=coupled,
+                                     dependent=(loop_closures or {}).get(
+                                         "dependent") or (),
                                      spawn_z=spawn_z, gz_sensors=gz_sensors,
                                      gz_placements=gz_placements))
     if coupled:
