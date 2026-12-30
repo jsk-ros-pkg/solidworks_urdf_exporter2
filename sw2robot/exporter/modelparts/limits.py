@@ -62,21 +62,31 @@ def _attach_limit_joint(adjacency, a, b, jtype, ax_pt, ax_dir, lower, upper):
                                {"types": [], "axis": None, "mates": []})
     if jtype == "revolute":
         # a LimitAngle mate fixes the travel but its plane point is NOT on the
-        # rotation axis -- the hinge is the concentric/cylinder mate on the
-        # same pair.  Pivoting about the angle-plane point swings the part
-        # around an offset centre (the screen hinge was ~5 cm off); use the
-        # concentric axis line so it rotates in place.  Keep the limit's
-        # direction SIGN (lower/upper + ref are relative to it).
-        cax = mate_relation(rec).concentric_axis
-        if cax is not None:
+        # rotation axis -- the hinge is the line the pair's own mates leave
+        # free to turn about (MateRelation.turn_line), whatever mates give
+        # it.  Pivoting about the angle-plane point swings the part around
+        # an offset centre.  Keep the limit's direction SIGN (lower/upper +
+        # ref are relative to it).
+        cax = mate_relation(rec).turn_line
+        if cax is None:
+            _report.note(
+                "cad", f"limit angle mate {a!r} <-> {b!r}: the mates of the "
+                "same two parts leave no single line to turn about, so the "
+                "hinge turns about the limit mate's own axis",
+                subject=f"{a}--{b}", once=True)
+        else:
             cp, cd = cax
             if not _limit_along(ax_dir, cd):
                 print(f"      WARN: limit angle mate {a!r} <-> {b!r}: its "
-                      "axis is not along the pin (concentric mate) of the "
-                      "same two parts -- its faces were parallel at the "
-                      "saved pose, so the sense of its angle is unknown; "
-                      "it turns about the pin, its angle limits are not "
-                      "applied")
+                      "axis is not along the pin of the same two parts -- "
+                      "its faces were parallel at the saved pose, so the "
+                      "sense of its angle is unknown; it turns about the pin, its angle limits "
+                      "are not applied -- for its range write "
+                      f"`lower: {float(lower):.4g}` and "
+                      f"`upper: {float(upper):.4g}` (radians; "
+                      f"`lower: {-float(upper):.4g}`, "
+                      f"`upper: {-float(lower):.4g}` if it opens the other "
+                      "way) on that joint in joints.yaml")
                 lower = upper = None
             ax_pt = cp
             ax_dir = cd if float(cd @ ax_dir) >= 0 else -cd
