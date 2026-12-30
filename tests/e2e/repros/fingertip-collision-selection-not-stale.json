@@ -1,0 +1,38 @@
+{
+ "example": "fingertip",
+ "seed": 9036,
+ "oracle": "stale",
+ "key": "/api/set_collision:panel/b",
+ "detail": "after click link:base_link button.cl-add.cl-btn[type=sphere]#0  \"add a sphere at the link origin\" the page showed panel base_link/b#0 = \"text=sphere\", a fresh load shows null; 20 more:",
+ "original_length": 35,
+ "reproducible": true,
+ "steps": [
+  "click link:base_link button.cl-add.cl-btn[type=sphere]#0  \"add a sphere at the link origin\""
+ ],
+ "actions": [
+  {
+   "kind": "click",
+   "loc": {
+    "ctx": {
+     "type": "link",
+     "name": "base_link"
+    },
+    "sig": "button.cl-add.cl-btn[type=sphere]",
+    "nth": 0
+   },
+   "label": "add a sphere at the link origin",
+   "container": "linkinfo",
+   "group": "tr#11",
+   "overlay": null,
+   "verify": {
+    "undoRedo": false,
+    "persist": true,
+    "stale": true
+   },
+   "dialog": {
+    "prompt": "fzv_89",
+    "confirm": true
+   }
+  }
+ ]
+}
