@@ -1,0 +1,100 @@
+{
+ "example": "boxbot",
+ "seed": 36305,
+ "oracle": "stale",
+ "key": "/api/undo:link/drawn",
+ "detail": "after undo the page showed link fz_j977/drawn = \"ef002f/1\", a fresh load shows \"a6acb4/1\"",
+ "original_length": 16,
+ "reproducible": true,
+ "steps": [
+  "click button#massheat#0  \"colour every link by a number — blue = l\"",
+  "click button[metric=density]#0  \"triangles per cm² of surface: parts tess\"",
+  "rename row:tip span.jname#0 = \"fz_j296\" +Enter  \"joint: j fz_j977 → tip\"",
+  "undo"
+ ],
+ "actions": [
+  {
+   "kind": "click",
+   "loc": {
+    "ctx": {
+     "type": "doc",
+     "name": null
+    },
+    "sig": "button#massheat",
+    "nth": 0
+   },
+   "label": "colour every link by a number — blue = l",
+   "container": "doc",
+   "group": null,
+   "overlay": null,
+   "verify": {
+    "undoRedo": false,
+    "persist": true,
+    "stale": false
+   },
+   "dialog": {
+    "prompt": "fzv_47",
+    "confirm": true
+   }
+  },
+  {
+   "kind": "click",
+   "loc": {
+    "ctx": {
+     "type": "doc",
+     "name": null
+    },
+    "sig": "button[metric=density]",
+    "nth": 0
+   },
+   "label": "triangles per cm² of surface: parts tess",
+   "container": "doc",
+   "group": null,
+   "overlay": null,
+   "verify": {
+    "undoRedo": true,
+    "persist": true,
+    "stale": false
+   },
+   "dialog": {
+    "prompt": "fzv_7",
+    "confirm": true
+   }
+  },
+  {
+   "kind": "rename",
+   "loc": {
+    "ctx": {
+     "type": "row",
+     "name": "tip",
+     "text": "tip"
+    },
+    "sig": "span.jname",
+    "nth": 0
+   },
+   "label": "joint: j fz_j977 → tip",
+   "container": "tree",
+   "group": null,
+   "overlay": null,
+   "verify": {
+    "undoRedo": true,
+    "persist": false,
+    "stale": false
+   },
+   "value": "fz_j296",
+   "commit": "Enter",
+   "dialog": {
+    "prompt": "fzv_43",
+    "confirm": true
+   }
+  },
+  {
+   "kind": "undo",
+   "verify": {
+    "undoRedo": true,
+    "persist": true,
+    "stale": true
+   }
+  }
+ ]
+}
