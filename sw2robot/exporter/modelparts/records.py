@@ -147,6 +147,11 @@ class Component:
     # the per-axis signs that reflect the source's link frame into this
     # generated link's (limb_mirror); None unless mirrored_from is
     mirror_signs: tuple | None = None
+    # a part of an expanded opposite-hand sub-assembly: the per-axis signs
+    # of the plane of its own frame it is the reflection of the recorded
+    # part through (MassModel.own_reflection); its inertial is reflected by
+    # the expansion, its mesh by carry_meshes.  None for every other part
+    own_reflection: tuple | None = None
     # set when a per-link density override (config / web editor) should drive
     # the inertial, overriding the SolidWorks-native values
     density_override: bool = False

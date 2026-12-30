@@ -519,6 +519,52 @@ class MassModel:
         """
         return self._mirror_plane(node) is not None
 
+    def own_reflection(self, node):
+        """The plane of its own frame a child of an opposite-hand
+        configuration is reflected through, as per-axis signs.
+
+        The robot places such a child at ``world`` (a proper rotation),
+        but the part there is the reflection of the one the graph records:
+        ``world @ S`` is its document placement reflected through the
+        instance's plane, ``S = inv(world) @ parent.world @ plane @ local``
+        (see :meth:`opposite_hand`).  The one answer to "what does the
+        child look like in its own frame" for every reader of its
+        geometry: its mass, its mesh, the mates on it.
+
+        Parameters
+        ----------
+        node : InstanceNode
+            A child in the tree.
+
+        Returns
+        -------
+        tuple of float or None
+            ``(sx, sy, sz)`` with one -1 (a plane) or three (the point
+            reflection, a plane and a half turn about its normal), or None
+            when the parent is no opposite-hand configuration.
+
+        Raises
+        ------
+        ValueError
+            The parent is one, but the child is placed by no reflection of
+            its own frame's axes.
+        """
+        parent = node.parent
+        if parent is None:
+            return None
+        plane = self._mirror_plane(parent)
+        if plane is None:
+            return None
+        own = np.linalg.inv(node.world) @ parent.world @ plane @ node.local
+        signs = np.round(np.diag(own[:3, :3]))
+        if (not np.allclose(own, np.diag([*signs, 1.0]), rtol=0.0,
+                            atol=1e-6)
+                or round(float(np.prod(signs))) != -1):
+            raise ValueError(
+                f"'{node.path}' in the opposite-hand configuration "
+                f"'{parent.path}' is no reflection of its own frame's axes")
+        return tuple(float(s) for s in signs)
+
     def document_inertial(self, node):
         """What SolidWorks weighs ``node`` at in its own document: the
         record, or, without one, the parts at their document poses.
