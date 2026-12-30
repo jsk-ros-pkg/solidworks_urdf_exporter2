@@ -378,16 +378,47 @@ def _rename(name, rules, prefix=None):
     return name
 
 
+def mirrored_name(spec, name, shown=None, joint=False):
+    """The name ``mirror_limbs:`` entry ``spec`` gives the copy of link or
+    joint ``name``: the one rule for both.
+
+    A ``rename`` is applied to the key ``name`` when one of its patterns
+    appears there (a config written for the part names keeps its names),
+    else to ``shown``, the name it is shown by (its ``link_names:`` or
+    ``joint_names:`` entry): a link renamed ``front_left_thigh`` mirrors to
+    ``front_right_thigh`` with ``{left: right}``, a joint shown as
+    ``front_left_hip`` to ``front_right_hip``.  A ``prefix`` is put before
+    the key.  When nothing applies, a link keeps ``name`` (the caller
+    refuses it) and a joint gets ``name`` with ``__mirrored``.
+
+    Parameters
+    ----------
+    spec : dict
+        One ``mirror_limbs:`` entry.
+    name : str
+    shown : str, optional
+    joint : bool, optional
+        ``name`` is a joint's.
+
+    Returns
+    -------
+    str
+    """
+    rules = spec.get("rename") or {}
+    prefix = str(spec.get("prefix") or "")
+    if prefix or any(src and src in name for src in rules) or not shown:
+        new = _rename(name, rules, prefix)
+    else:
+        new = _rename(shown, rules)
+        new = name if new == shown else new
+    if joint and (not new or new == name):
+        return f"{name}__mirrored"
+    return new
+
+
 def mirrored_link_name(spec, name, shown=None):
     """The name ``mirror_limbs:`` entry ``spec`` gives the copy of link
-    ``name``.
-
-    A ``rename`` is applied to the link's key ``name`` when one of its
-    patterns appears there (a config written for the part names keeps its
-    names), else to ``shown``, the name the link is shown by (its
-    ``link_names:`` entry): a link renamed ``front_left_thigh`` mirrors to
-    ``front_right_thigh`` with ``{left: right}``.  A ``prefix`` is put
-    before the key.  ``name`` comes back when nothing applies.
+    ``name`` shown as ``shown`` (:func:`mirrored_name`).
 
     Parameters
     ----------
@@ -400,12 +431,7 @@ def mirrored_link_name(spec, name, shown=None):
     -------
     str
     """
-    rules = spec.get("rename") or {}
-    prefix = str(spec.get("prefix") or "")
-    if prefix or any(src and src in name for src in rules) or not shown:
-        return _rename(name, rules, prefix)
-    new = _rename(shown, rules)
-    return name if new == shown else new
+    return mirrored_name(spec, name, shown)
 
 
 def mirror_source_names(spec, name):
@@ -432,22 +458,22 @@ def mirror_source_names(spec, name):
     return [c for c in cands if c and mirrored_link_name(spec, c) == name]
 
 
-def mirrored_joint_name(spec, name):
+def mirrored_joint_name(spec, name, shown=None):
     """The name ``mirror_limbs:`` entry ``spec`` gives the copy of joint
-    ``name``: the link rule (:func:`mirrored_link_name`), or ``name`` with
-    ``__mirrored`` when that rule leaves it as it is.
+    ``name`` shown as ``shown`` (:func:`mirrored_name`).
 
     Parameters
     ----------
     spec : dict
     name : str
+    shown : str, optional
+        The joint's ``joint_names:`` entry.
 
     Returns
     -------
     str
     """
-    new = mirrored_link_name(spec, name) or name
-    return new if new != name else f"{name}__mirrored"
+    return mirrored_name(spec, name, shown, joint=True)
 
 
 def mirror_joint_source_names(spec, name):
@@ -756,7 +782,7 @@ def _mirror_loop_closures(closures, names, joint_ids, M, base_link):
                 independent=with_twins(closures.get("independent") or ()))
 
 
-def _mirror_frames(ports, names, anchors, mirrored_anchors, M, rules, prefix):
+def _mirror_frames(ports, names, anchors, mirrored_anchors, M, spec):
     """The frame links of a limb, reflected onto its copy.
 
     The copy of a frame sits at the reflected point with its x and z axes
@@ -775,8 +801,8 @@ def _mirror_frames(ports, names, anchors, mirrored_anchors, M, rules, prefix):
         the root link's frame.
     M : numpy.ndarray
         The 4x4 reflection in the root link's frame.
-    rules, prefix
-        The spec's renaming, see :func:`_rename`.
+    spec : dict
+        The ``mirror_limbs:`` entry, for the names (:func:`mirrored_name`).
 
     Returns
     -------
@@ -793,14 +819,11 @@ def _mirror_frames(ports, names, anchors, mirrored_anchors, M, rules, prefix):
         pose = M @ anchors[link] @ origin_matrix(port.xyz, port.rpy) @ flip_y
         xyz, rpy = matrix_to_xyz_rpy(
             np.linalg.inv(mirrored_anchors[link]) @ pose)
-        name = _rename(port.name, rules, prefix)
-        joint_name = _rename(port.joint_name, rules, prefix) \
-            if port.joint_name else ""
         out.append(replace(
             port, parent_link=names[link], xyz=list(xyz), rpy=list(rpy),
-            name=name if name != port.name else f"{name}__mirrored",
-            joint_name=joint_name if joint_name != port.joint_name
-            or not joint_name else f"{joint_name}__mirrored",
+            name=mirrored_name(spec, port.name, joint=True),
+            joint_name=mirrored_name(spec, port.joint_name, joint=True)
+            if port.joint_name else "",
             # another frame than the source's, as its component is
             cad_frame=(f"{port.cad_frame[0]}__mirrored", port.cad_frame[1])
             if port.cad_frame else ()))
@@ -864,210 +887,329 @@ def mirror_limbs(model, specs, meshes_dir=None, link_overrides=None,
     graph) skips the entry as every section skips such a reference
     (:meth:`~.linkref.LinkIndex.presence`): its report has ``left_out``.
 
+    An entry's ``root`` or ``attach_to`` may name a link another entry
+    generates: a quadruped modelled with one leg gets its fourth leg as the
+    copy of a copy (a reflection of a reflection is a half turn, which no
+    one entry gives).  Each entry works on the model as the entries done
+    before it left it, and an entry waits for the one that makes the link
+    it names, whatever their order; entries that wait for each other in a
+    circle are refused, saying so.  The copy of a copy is recorded as a
+    copy of the link from CAD (``mirrored_from``), its frame reflected
+    through both planes (``mirror_signs``).
+
+    Links and joints are named by one rule (:func:`mirrored_name`): a
+    ``rename`` applies to the key, else to the ``link_names:`` /
+    ``joint_names:`` name.  A joint whose name changed by that (it was
+    ``<key>__mirrored``) keeps the old name in ``former_names``, and a
+    reference under it still finds the joint.
+
     ``model`` is mutated; the return value is a list of report records for
-    :func:`print_limb_report`.
+    :func:`print_limb_report`, in the order of ``specs``.
     """
     if not specs:
         return []
     from .linkref import model_index
 
+    def index_now():
+        return model_index(model, link_overrides, cad_names=cad_names,
+                           mirror_specs=specs)
+
+    # an entry may name a link another entry generates (the copy of a
+    # copy: a reflection of a reflection is a half turn, which no one
+    # entry gives); it is done once that entry is, whatever their order
+    pending = [i for i, spec in enumerate(specs) if isinstance(spec, dict)]
+    reports = {}
+    while pending:
+        index = index_now()
+        waits = {i: _waits_for(model, specs, i, pending, index)
+                 for i in pending}
+        ready = [i for i in pending if not waits[i]]
+        if not ready:
+            break
+        for i in ready:
+            reports[i] = _mirror_limb(
+                model, specs[i], i, index_now(), meshes_dir, frame,
+                joint_names, config_ports)
+        pending = [i for i in pending if waits[i]]
+    for i in pending:
+        reports[i] = {"root": specs[i].get("root"),
+                      "skip": _waiting_why(specs, i, waits)}
+    return [reports[i] for i in sorted(reports)]
+
+
+def _waits_for(model, specs, i, pending, index):
+    """The other pending ``mirror_limbs:`` entries entry ``i`` waits for:
+    those that may generate the link its ``root`` or ``attach_to`` names
+    when no link of the model has that name yet.
+
+    An entry ``j`` may generate ``ref`` when ``ref`` is the copy's name
+    (:func:`mirror_source_names`) of a link in the limb ``j`` copies, or
+    of any link while ``j``'s own root is not there yet.
+
+    Returns
+    -------
+    list of int
+    """
+    keys = {c.link_name for c in model.components}
+    out = []
+    for ref in (specs[i].get("root"), specs[i].get("attach_to")):
+        if not ref or index.match(ref).key in keys:
+            continue
+        for j in pending:
+            if j == i:
+                continue
+            sources = mirror_source_names(specs[j], ref)
+            if not sources:
+                continue
+            root = index.match(specs[j].get("root")).key \
+                if specs[j].get("root") is not None else None
+            if root not in keys:
+                out.append(j)
+                continue
+            limb = set(subtree_links(model.joints, root))
+            if any(index.match(src).key in limb for src in sources):
+                out.append(j)
+    return list(dict.fromkeys(out))
+
+
+def _waiting_why(specs, i, waits):
+    """Why entry ``i`` was not generated: the entries it waits for wait,
+    in the end, for each other."""
+    chain, j = [i], waits[i][0]
+    while j not in chain and waits.get(j):
+        chain.append(j)
+        j = waits[j][0]
+
+    def name(k):
+        return f"entry {k + 1} (root {specs[k].get('root')!r})"
+    if j == i:
+        return ("it depends on the copies of other entries in a circle: "
+                + " needs ".join(name(k) for k in [*chain, i])
+                + "; no order generates them")
+    return (f"it needs the copy {name(waits[i][0])} makes, which depends "
+            f"on other entries in a circle and is not generated")
+
+
+def _mirror_limb(model, spec, spec_index, index, meshes_dir, frame,
+                 joint_names, config_ports):
+    """Generate the copy one ``mirror_limbs:`` entry asks for
+    (:func:`mirror_limbs`), on the model as the entries before it left it.
+
+    Returns
+    -------
+    dict
+        The entry's report record.
+    """
     by_link = {c.link_name: c for c in model.components}
     parent_of = {j.child: j for j in model.joints}
     root = next((c.link_name for c in model.components
                  if c.link_name not in parent_of), model.base_link)
     anchors = link_anchors(model.joints, root)
-
-    reports = []
-    for spec_index, spec in enumerate(specs):
-        if not isinstance(spec, dict):
-            continue
-        limb_root = spec.get("root")
-        plane = str(spec.get("plane") or DEFAULT_PLANE).lower()
-        rules = spec.get("rename") or {}
-        prefix = str(spec.get("prefix") or "")
-        attach_to = spec.get("attach_to") or None
-        if plane not in PLANES:
-            reports.append({"root": limb_root,
-                            "skip": f"unknown plane {plane!r}; expected one of "
-                                    + ", ".join(sorted(PLANES))})
-            continue
-        # root / attach_to name a link as the other per-link keys do
-        index = model_index(model, link_overrides, cad_names=cad_names,
-                            mirror_specs=specs)
-        found = index.match(limb_root) if limb_root is not None else None
-        gone = (index.presence(limb_root)
-                if found is not None and found.how == "none" else None)
+    limb_root = spec.get("root")
+    plane = str(spec.get("plane") or DEFAULT_PLANE).lower()
+    prefix = str(spec.get("prefix") or "")
+    attach_to = spec.get("attach_to") or None
+    if plane not in PLANES:
+        return {"root": limb_root,
+                "skip": f"unknown plane {plane!r}; expected one of "
+                        + ", ".join(sorted(PLANES))}
+    # root / attach_to name a link as the other per-link keys do
+    found = index.match(limb_root) if limb_root is not None else None
+    gone = (index.presence(limb_root)
+            if found is not None and found.how == "none" else None)
+    if gone is not None and gone.state == "left_out":
+        return {"root": limb_root, "skip": gone.why,
+                "left_out": f"root '{limb_root}'"}
+    if found is None or found.key not in by_link:
+        why = ("no such link in the model"
+               if found is None or found.how == "none" else found.note)
+        return {"root": limb_root, "skip": why}
+    if found.note:
+        print(f"note: mirror_limbs root: {found.note}")
+    limb_root = found.key
+    if limb_root not in parent_of:
+        return {"root": limb_root,
+                "skip": "it is the robot's root, so there is no "
+                        "attachment joint to mirror"}
+    if attach_to is not None:
+        found = index.match(attach_to)
+        gone = (index.presence(attach_to) if found.how == "none"
+                else None)
         if gone is not None and gone.state == "left_out":
-            reports.append({"root": limb_root, "skip": gone.why,
-                            "left_out": f"root '{limb_root}'"})
-            continue
-        if found is None or found.key not in by_link:
-            why = ("no such link in the model"
-                   if found is None or found.how == "none" else found.note)
-            reports.append({"root": limb_root, "skip": why})
-            continue
+            return {"root": limb_root, "skip": gone.why,
+                    "left_out": f"attach_to '{attach_to}'"}
+        if found.key not in by_link:
+            why = (f"attach_to: {attach_to!r} is not a link in the model"
+                   if found.how == "none"
+                   else f"attach_to: {found.note}")
+            return {"root": limb_root, "skip": why}
         if found.note:
-            print(f"note: mirror_limbs root: {found.note}")
-        limb_root = found.key
-        if limb_root not in parent_of:
-            reports.append({"root": limb_root,
-                            "skip": "it is the robot's root, so there is no "
-                                    "attachment joint to mirror"})
-            continue
-        if attach_to is not None:
-            found = index.match(attach_to)
-            gone = (index.presence(attach_to) if found.how == "none"
-                    else None)
-            if gone is not None and gone.state == "left_out":
-                reports.append({"root": limb_root, "skip": gone.why,
-                                "left_out": f"attach_to '{attach_to}'"})
-                continue
-            if found.key not in by_link:
-                why = (f"attach_to: {attach_to!r} is not a link in the model"
-                       if found.how == "none"
-                       else f"attach_to: {found.note}")
-                reports.append({"root": limb_root, "skip": why})
-                continue
-            if found.note:
-                print(f"note: mirror_limbs attach_to: {found.note}")
-            attach_to = found.key
-        signs = PLANES[plane]
-        S = _reflection(signs)
-        M = _reflection(signs)
-        if frame is not None:
-            M = frame @ M @ np.linalg.inv(frame)
+            print(f"note: mirror_limbs attach_to: {found.note}")
+        attach_to = found.key
+    signs = PLANES[plane]
+    S = _reflection(signs)
+    M = _reflection(signs)
+    if frame is not None:
+        M = frame @ M @ np.linalg.inv(frame)
 
-        links = [ln for ln in subtree_links(model.joints, limb_root)
-                 if ln in anchors]
-        # before the copy's joints join model.joints
-        alone = _part_alone(model.joints, limb_root, links)
-        if attach_to in links:
-            # it would hang off a link inside its own copy -- a cycle, or a
-            # parent that does not exist until the copy is made
-            reports.append({"root": limb_root,
-                            "skip": f"attach_to: {attach_to!r} is inside the "
-                                    f"limb being mirrored"})
-            continue
-        # the names the links are shown by: a rename applies to them when
-        # it does not to the key
-        shown = {k: n for n, k in index.outputs().items()}
-        names = {ln: mirrored_link_name(spec, ln, shown.get(ln))
+    links = [ln for ln in subtree_links(model.joints, limb_root)
+             if ln in anchors]
+    # before the copy's joints join model.joints
+    alone = _part_alone(model.joints, limb_root, links)
+    if attach_to in links:
+        # it would hang off a link inside its own copy -- a cycle, or a
+        # parent that does not exist until the copy is made
+        return {"root": limb_root,
+                "skip": f"attach_to: {attach_to!r} is inside the "
+                            f"limb being mirrored"}
+    # the names the links are shown by: a rename applies to them when
+    # it does not to the key
+    shown = {k: n for n, k in index.outputs().items()}
+    names = {ln: mirrored_link_name(spec, ln, shown.get(ln))
+             for ln in links}
+    taken = set(by_link) | set(shown.values())
+    clashes = [ln for ln, new in names.items()
+               if new == ln or new in taken]
+    if clashes:
+        return {
+            "root": limb_root,
+            "skip": f"`{'prefix' if prefix else 'rename'}` leaves "
+                    f"{len(clashes)} name(s) unchanged or colliding (e.g. "
+                    f"{names[clashes[0]]!r}); a mirrored link cannot share "
+                    f"a name with a real one"}
+    # the joints' names by the same rule, from the names they are shown by
+    joint_index = JointIndex.from_joints(
+        model.joints, joint_names if isinstance(joint_names, dict) else None)
+    joint_shown = {}
+    for ref, disp in (joint_names if isinstance(joint_names, dict)
+                      else {}).items():
+        key = joint_index.match(ref).key
+        if key is not None and disp:
+            joint_shown.setdefault(key, str(disp))
+    joint_new = {ln: mirrored_joint_name(spec, parent_of[ln].name,
+                                         joint_shown.get(parent_of[ln].name))
                  for ln in links}
-        taken = set(by_link) | set(shown.values())
-        clashes = [ln for ln, new in names.items()
-                   if new == ln or new in taken]
-        if clashes:
-            reports.append({
-                "root": limb_root,
-                "skip": f"`{'prefix' if prefix else 'rename'}` leaves "
-                        f"{len(clashes)} name(s) unchanged or colliding (e.g. "
-                        f"{names[clashes[0]]!r}); a mirrored link cannot share "
-                        f"a name with a real one"})
-            continue
+    joint_taken = (set(joint_index.ends) | set(joint_shown.values())
+                   | set(joint_index.former))
+    joint_clashes = [new for new in joint_new.values() if new in joint_taken]
+    if joint_clashes or len(set(joint_new.values())) < len(joint_new):
+        return {
+            "root": limb_root,
+            "skip": f"`{'prefix' if prefix else 'rename'}` gives a joint a "
+                    f"name another joint has (e.g. "
+                    f"{(joint_clashes or list(joint_new.values()))[0]!r}); "
+                    f"a rename that matches the joints' names "
+                    f"(joint_names:) or a prefix gives distinct ones"}
 
-        # Without somewhere to write the reflected meshes there is no honest
-        # answer: reusing the source's mesh file would draw the generated limb
-        # with the ORIGINAL hand's geometry, and dropping it would produce links
-        # that silently have no shape.  Refuse the limb and say why.
-        if any(by_link[ln].mesh_file for ln in links) and not meshes_dir:
-            reports.append({
-                "root": limb_root,
-                "skip": "no meshes directory to write the reflected geometry "
-                        "into (build_model needs meshes_dir=)"})
-            continue
+    # Without somewhere to write the reflected meshes there is no honest
+    # answer: reusing the source's mesh file would draw the generated limb
+    # with the ORIGINAL hand's geometry, and dropping it would produce links
+    # that silently have no shape.  Refuse the limb and say why.
+    if any(by_link[ln].mesh_file for ln in links) and not meshes_dir:
+        return {
+            "root": limb_root,
+            "skip": "no meshes directory to write the reflected geometry "
+                    "into (build_model needs meshes_dir=)"}
 
-        mirrored_anchors = {ln: M @ anchors[ln] @ S for ln in links}
-        # collect the distinct meshes FIRST so they can be reflected together;
-        # several links of one limb often share a mesh file
-        mesh_cache = reflected_meshes(
-            meshes_dir, (by_link[link].mesh_file for link in links), signs) \
-            if meshes_dir else {}
+    mirrored_anchors = {ln: M @ anchors[ln] @ S for ln in links}
+    # collect the distinct meshes FIRST so they can be reflected together;
+    # several links of one limb often share a mesh file
+    mesh_cache = reflected_meshes(
+        meshes_dir, (by_link[link].mesh_file for link in links), signs) \
+        if meshes_dir else {}
 
-        added_mass = 0.0
-        for link in links:
-            comp = by_link[link]
-            mesh_file = comp.mesh_file
-            if mesh_file and meshes_dir:
-                mesh_file = mesh_cache.get(mesh_file)
-                if mesh_file is None:
-                    # the reflection failed (mirror_mesh_file printed why, in
-                    # a worker process maybe): the link keeps its mass and
-                    # frame but has no geometry, so the report says so
-                    report.note(
-                        "cad", f"mirrored link '{names[link]}' has no mesh: "
-                        f"cannot mirror {os.path.basename(comp.mesh_file)} "
-                        f"of '{link}'", subject=names[link])
-            new = _mirrored_component(comp, link, names[link], signs, mesh_file)
-            new.mirror_spec = spec_index
-            model.components.append(new)
-            by_link[new.link_name] = new
-            added_mass += float(comp.sw_mass or 0.0)
-            if getattr(comp, "carried_mass", None):
-                added_mass += float(comp.carried_mass["mass"])
+    added_mass = 0.0
+    for link in links:
+        comp = by_link[link]
+        mesh_file = comp.mesh_file
+        if mesh_file and meshes_dir:
+            mesh_file = mesh_cache.get(mesh_file)
+            if mesh_file is None:
+                # the reflection failed (mirror_mesh_file printed why, in
+                # a worker process maybe): the link keeps its mass and
+                # frame but has no geometry, so the report says so
+                report.note(
+                    "cad", f"mirrored link '{names[link]}' has no mesh: "
+                    f"cannot mirror {os.path.basename(comp.mesh_file)} "
+                    f"of '{link}'", subject=names[link])
+        new = _mirrored_component(comp, link, names[link], signs, mesh_file)
+        new.mirror_spec = spec_index
+        if comp.mirrored_from is not None:
+            # the copy of a copy is a copy of the link from CAD, its frame
+            # reflected through both planes: what holds on that link
+            # reaches it as it reaches a first copy (link_settings)
+            new.mirrored_from = comp.mirrored_from
+            new.mirror_signs = tuple(
+                int(a * b) for a, b in zip(comp.mirror_signs, signs))
+        model.components.append(new)
+        by_link[new.link_name] = new
+        added_mass += float(comp.sw_mass or 0.0)
+        if getattr(comp, "carried_mass", None):
+            added_mass += float(comp.carried_mass["mass"])
 
-        # the limb's own joints, source id -> generated id: a coupling inside
-        # the limb (a four-bar's <mimic> followers, its loop closure) couples
-        # the copy to the copy, not to the side it was reflected from
-        joint_ids = {}
-        new_joints = []
-        for link in links:
-            joint = parent_of[link]
-            parent_anchor = mirrored_anchors.get(joint.parent)
-            if parent_anchor is None:            # the attachment joint
-                new_parent = attach_to or joint.parent
-                parent_anchor = anchors[new_parent]
-            else:
-                new_parent = names[joint.parent]
-            rel = np.linalg.inv(parent_anchor) @ mirrored_anchors[link]
-            xyz, rpy = matrix_to_xyz_rpy(rel)
-            import copy as _copy
-            new_joint = _copy.copy(joint)
-            new_joint.name = mirrored_joint_name(spec, joint.name)
-            new_joint.parent = new_parent
-            new_joint.child = names[link]
-            # a generated joint is who its generated name says
-            new_joint.identity = JointIdentity(new_joint.parent,
-                                               new_joint.child,
-                                               new_joint.name)
-            new_joint.xyz, new_joint.rpy = xyz, rpy
-            new_joint.axis = mirror_axis(joint.axis, signs, joint.jtype)
-            # the CAD axis line is a WORLD-frame debug record of a real mate;
-            # this joint has no mate behind it, so leave it empty rather than
-            # reflecting a number that points at nothing
-            new_joint.sw_axis_point = None
-            new_joint.sw_axis_dir = None
-            new_joint.geo_note = f"mirrored from {joint.name}"
-            joint_ids[joint.name] = new_joint.name
-            new_joints.append(new_joint)
-        _mirror_mimics(new_joints, joint_ids,
-                       JointIndex.from_joints(
-                           model.joints, joint_names
-                           if isinstance(joint_names, dict) else None))
-        model.joints.extend(new_joints)
-        model.loop_closures = _mirror_loop_closures(
-            model.loop_closures, names, joint_ids, M, model.base_link)
+    # the limb's own joints, source id -> generated id: a coupling inside
+    # the limb (a four-bar's <mimic> followers, its loop closure) couples
+    # the copy to the copy, not to the side it was reflected from
+    joint_ids = {}
+    new_joints = []
+    for link in links:
+        joint = parent_of[link]
+        parent_anchor = mirrored_anchors.get(joint.parent)
+        if parent_anchor is None:            # the attachment joint
+            new_parent = attach_to or joint.parent
+            parent_anchor = anchors[new_parent]
+        else:
+            new_parent = names[joint.parent]
+        rel = np.linalg.inv(parent_anchor) @ mirrored_anchors[link]
+        xyz, rpy = matrix_to_xyz_rpy(rel)
+        import copy as _copy
+        new_joint = _copy.copy(joint)
+        new_joint.name = joint_new[link]
+        # the name the copy had while the rule looked at the key only
+        former = mirrored_joint_name(spec, joint.name)
+        new_joint.former_names = (former,) if former != new_joint.name \
+            else ()
+        new_joint.parent = new_parent
+        new_joint.child = names[link]
+        # a generated joint is who its generated name says
+        new_joint.identity = JointIdentity(new_joint.parent,
+                                           new_joint.child,
+                                           new_joint.name)
+        new_joint.xyz, new_joint.rpy = xyz, rpy
+        new_joint.axis = mirror_axis(joint.axis, signs, joint.jtype)
+        # the CAD axis line is a WORLD-frame debug record of a real mate;
+        # this joint has no mate behind it, so leave it empty rather than
+        # reflecting a number that points at nothing
+        new_joint.sw_axis_point = None
+        new_joint.sw_axis_dir = None
+        new_joint.geo_note = f"mirrored from {joint.name}"
+        joint_ids[joint.name] = new_joint.name
+        new_joints.append(new_joint)
+    _mirror_mimics(new_joints, joint_ids, joint_index)
+    model.joints.extend(new_joints)
+    model.loop_closures = _mirror_loop_closures(
+        model.loop_closures, names, joint_ids, M, model.base_link)
 
-        # a part folded into its parent's link is folded on the copy too.  A
-        # limb rooted at such a part hangs outside itself: its copy keeps its
-        # own link
-        lumped = set(model.lumped_links)
-        model.lumped_links = [*model.lumped_links, *(
-            names[ln] for ln in links
-            if ln in lumped and parent_of[ln].parent in names)]
+    # a part folded into its parent's link is folded on the copy too.  A
+    # limb rooted at such a part hangs outside itself: its copy keeps its
+    # own link
+    lumped = set(model.lumped_links)
+    model.lumped_links = [*model.lumped_links, *(
+        names[ln] for ln in links
+        if ln in lumped and parent_of[ln].parent in names)]
 
-        model.ports = [*model.ports, *_mirror_frames(
-            model.ports[config_ports:], names, anchors, mirrored_anchors, M,
-            rules, prefix)]
+    model.ports = [*model.ports, *_mirror_frames(
+        model.ports[config_ports:], names, anchors, mirrored_anchors, M,
+        spec)]
 
-        reports.append({"root": limb_root, "plane": plane, "links": len(links),
-                        "mass": added_mass,
-                        "part_alone": alone,
-                        "names": [names[ln] for ln in links],
-                        "attach_to": attach_to,
-                        "shared": _sharing_to_report(
-                            model.joints, _in_frame(anchors, frame),
-                            limb_root, plane, attach_to)})
-    return reports
+    return {"root": limb_root, "plane": plane, "links": len(links),
+        "mass": added_mass,
+            "part_alone": alone,
+            "names": [names[ln] for ln in links],
+            "attach_to": attach_to,
+            "shared": _sharing_to_report(
+                model.joints, _in_frame(anchors, frame),
+                limb_root, plane, attach_to)}
 
 
 def _part_alone(joints, limb_root, links):
