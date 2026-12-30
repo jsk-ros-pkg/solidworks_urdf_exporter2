@@ -17,10 +17,7 @@ from ..instance_tree import (
     subgraph_key_of,
 )
 from ..mass_model import MassModel, in_frame, scale_mass, shifted_mass
-from ..mate_relation import (
-    _COUPLING_MATES,
-    mate_relation,
-)
+from ..mate_relation import _COUPLING_MATES, mate_axis_line, mate_relation
 from ..name_index import NameIndex, below, expanded_link_name, unique_link
 from ..representation import NO_LOADED_PARTS, RepresentationPolicy
 from ..rigid_groups import whole_instance_inertial
@@ -1179,11 +1176,8 @@ weld_fasteners
             for g in gs:
                 rec2["types"].append(g["type"])
                 rec2["mates"].append(g)
-                if rec2["axis"] is None and g["type"] == "CONCENTRIC" \
-                        and g.get("dirs"):
-                    d = np.asarray(g["dirs"][0], float)
-                    if np.linalg.norm(d) > 1e-9:
-                        rec2["axis"] = (np.asarray(g["points"][0], float), d)
+                if rec2["axis"] is None and g["type"] == "CONCENTRIC":
+                    rec2["axis"] = mate_axis_line(g)
 
     # The parts FIXED in the sub-assembly document (`ground` lists only those
     # mated to its origin) are locked together (see _lock_fixed_together).

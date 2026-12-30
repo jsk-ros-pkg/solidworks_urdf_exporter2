@@ -45,6 +45,7 @@ import numpy as np
 
 from .instance_tree import InstanceTree
 from .linalg import svd as _svd
+from .mate_relation import mate_axis_line
 from .model import is_fastener_part
 from .state import package_path
 
@@ -800,10 +801,10 @@ def _concentric_mates(graph, instances):
                 diameters = [None if r is None else round(r * 2 / MM, 2)
                              for r in mate.radii]
                 point = direction = None
-                if mate.points and mate.dirs:
-                    point = world[:3, :3] @ np.asarray(mate.points[0], float) \
-                        + world[:3, 3]
-                    direction = world[:3, :3] @ np.asarray(mate.dirs[0], float)
+                line = mate_axis_line(mate)
+                if line is not None:
+                    point = world[:3, :3] @ line[0] + world[:3, 3]
+                    direction = world[:3, :3] @ line[1]
                 out.append({"owners": owners, "diameters_mm": diameters,
                             "point": point, "dir": direction})
     return out
