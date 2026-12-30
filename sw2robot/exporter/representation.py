@@ -491,6 +491,55 @@ class RepresentationPolicy:
             return Representation(True, MOVES)
         return Representation(False, RIGID)
 
+    def why_whole(self, node):
+        """Why the build keeps the instance at ``node`` whole, in words.
+
+        The words follow :meth:`decide`'s reason; for an instance kept
+        whole because nothing inside it moves while ``lock_rotation`` is
+        on, they say whether that switch is what holds it.
+
+        Parameters
+        ----------
+        node : InstanceNode or str
+            An instance :meth:`decide` keeps whole.
+
+        Returns
+        -------
+        str
+        """
+        if isinstance(node, str):
+            node = self.node(node)
+        reason = self.decide(node).reason
+        if reason == NO_EXPAND:
+            if rule_matches("no_expand", self.no_expand, node.path):
+                return "no_expand: names it"
+            return "the variant's mode for it is no_expand"
+        if reason == SOLVED_RIGID:
+            return ("honor_solve_as_rigid: true, and SolidWorks solves it, "
+                    "or a sub-assembly it sits in, as rigid")
+        if reason == RIGID and self.lock_rotation:
+            free = RepresentationPolicy(
+                self.graph, hold=(), tree=self.tree,
+                min_radius=self.min_radius,
+                use_limit_joints=self.use_limit_joints,
+                fasteners=self.fasteners, solve_as_rigid=self.solve_as_rigid,
+                lock_rotation=False)
+            free._turning = self._turning
+            if free.moves_inside(node):
+                return ("honor_lock_rotation: true, and the Lock rotation of "
+                        "its concentric mates holds every mate inside it")
+        return _WHOLE_WHY.get(reason, reason)
+
+
+# the words of RepresentationPolicy.why_whole for the other reasons
+_WHOLE_WHY = {
+    FRAME_ONLY: "it is hidden in the CAD and kept as a frame",
+    HELD: "an SW2URDF link holds it",
+    NO_INTERNALS: "the graph holds none of its parts",
+    NO_LOADED_PARTS: "every part of it is suppressed or missing",
+    RIGID: "no mate inside it moves",
+}
+
 
 def held_part_ancestors(tree, hold):
     """The instances above each held instance.

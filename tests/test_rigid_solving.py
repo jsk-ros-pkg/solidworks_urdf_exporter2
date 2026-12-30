@@ -265,3 +265,154 @@ def test_root_assembly_mode_of_a_nested_instance_wins():
     assert [j.child for j in model.joints if j.jtype == "revolute"] == [
         "wrapper_1__servo_1__horn_1"]
     assert "wrapper-2" in {c.name for c in model.components}
+
+
+# --- joints: rows on parts a switch keeps whole or welds -------------------
+
+Y = [0.0, 1.0, 0.0]
+X = [1.0, 0.0, 0.0]
+SERVO = "X:/fake/servo_y.SLDASM"
+WRAPPER = "X:/fake/wrapper.SLDASM"
+HINGE_ROWS = [
+    {"parent": "plate-1", "child": "servo-1/case-1", "type": "fixed"},
+    {"parent": "servo-1/case-1", "child": "servo-1/horn-1",
+     "type": "revolute", "lower": -1.0, "upper": 1.0},
+]
+
+
+def _servo_sub(locked=False, solving=None):
+    # the horn turns about +Y on a shaft 12 mm off the case's origin, so
+    # neither the axis nor the origin is the +Z default through the horn
+    mates = [MateGeo(**m) for m in dup(conc([0, 0, 0.012], Y),
+                                       coinc_planes([0, 0.02, 0], Y))]
+    for m in mates:
+        if m.type == "CONCENTRIC":
+            m.lock_rotation = locked
+    hinge = _edge("case-1", "horn-1", [])
+    hinge.types = [m.type for m in mates]
+    hinge.mates = mates
+    hinge.axis_point, hinge.axis_dir = [0, 0, 0.012], Y
+    servo = _comp("servo-1", "servo_1", sub=True, path=SERVO)
+    servo.solving = solving
+    sub = SubGraph(components=[_comp("case-1", "case_1"),
+                               _comp("horn-1", "horn_1", xyz=(0, 0.02, 0))],
+                   edges=[hinge], ground=["case-1"])
+    return servo, sub
+
+
+def _servo_graph(locked=False, solving=None):
+    servo, sub = _servo_sub(locked, solving)
+    servo.world[3] = 0.1
+    mount = _edge("plate-1", "servo-1",
+                  dup(conc([0.11, 0, 0], Z), conc([0.09, 0, 0], Z),
+                      coinc_planes([0.1, 0, 0], Z)),
+                  owners_of={0: "plate-1", 1: "servo-1/case-1"})
+    return GraphState(robot_name="t", source_assembly="t.SLDASM",
+                      components=[_comp("plate-1", "plate_1"), servo],
+                      edges=[mount], ground=["plate-1"],
+                      subassemblies={SERVO: sub})
+
+
+def _moving(model):
+    return {j.child: (j.jtype, [round(a, 6) for a in j.axis],
+                      [round(v, 6) for v in j.xyz], j.lower, j.upper)
+            for j in model.joints if j.jtype != "fixed"}
+
+
+def _kept_whole_notes(notes):
+    return [n.message for n in notes if "keeps whole" in n.message]
+
+
+@pytest.mark.parametrize(("extra", "why"), [
+    ({"honor_lock_rotation": True},
+     "honor_lock_rotation: true, and the Lock rotation"),
+    ({"no_expand": ["servo-1"]}, "no_expand: names it"),
+])
+def test_rows_inside_a_kept_whole_unit_are_reported(extra, why):
+    graph = _servo_graph(locked=True)
+    config = {"base": "servo-1/case-1", "joints": HINGE_ROWS, **extra}
+    with report.collecting() as notes:
+        model = build_model(graph, config=config)
+    assert not _moving(model)
+    rows, base = _kept_whole_notes(notes)
+    # one message for the unit, naming the row as written, the link that
+    # holds its parts, why it is whole and what uses the row
+    assert "'servo-1/case-1->servo-1/horn-1' (revolute)" in rows
+    assert "plate-1->servo-1/case-1" not in rows
+    assert "link 'servo_1'" in rows and why in rows
+    assert "expand: [servo-1] uses them" in rows
+    assert base.startswith("base: 'servo-1/case-1' lies inside "
+                           "sub-assembly 'servo-1'") and why in base
+    # following the advice gives the hinge the row asks for
+    with report.collecting() as notes:
+        model = build_model(graph, config={**config, "expand": ["servo-1"],
+                                           "no_expand": []})
+    assert not _kept_whole_notes(notes)
+    assert _moving(model) == {
+        "servo_1__horn_1": ("revolute", Y, [0.0, 0.02, 0.012], -1.0, 1.0)}
+
+
+def test_a_row_takes_the_mates_of_a_pair_solved_as_rigid():
+    plain = _moving(build_model(_servo_graph(), config={
+        "base": "plate-1", "joints": HINGE_ROWS}))
+    assert plain == {
+        "servo_1__horn_1": ("revolute", Y, [0.0, 0.02, 0.012], -1.0, 1.0)}
+    rigid = _servo_graph(solving="rigid")
+    config = {"base": "plate-1", "joints": HINGE_ROWS,
+              "honor_solve_as_rigid": True, "expand": ["servo-1"]}
+    with report.collecting() as notes:
+        model = build_model(rigid, config=config)
+    assert _moving(model) == plain
+    assert not any("no CAD axis" in n.message for n in notes)
+    # without a row the pair stays welded
+    model = build_model(rigid, config={**config, "joints": HINGE_ROWS[:1]})
+    assert not _moving(model)
+    # a build variant expands it as well
+    variant, _ = build_variant(rigid, {
+        **config, "variants": {"v": {"default": "expand"}}}, "v")
+    assert _moving(variant) == plain
+
+
+def test_a_row_on_a_rigid_pair_without_a_mate_keeps_the_default(capsys):
+    graph = _servo_graph(solving="rigid")
+    graph.subassemblies[SERVO].edges = []
+    graph.subassemblies[SERVO].ground = ["case-1", "horn-1"]
+    build_model(graph, config={"base": "plate-1", "joints": HINGE_ROWS,
+                               "honor_solve_as_rigid": True,
+                               "expand": ["servo-1"]})
+    assert "revolute: no CAD axis, defaulting to world +Z" in \
+        capsys.readouterr().out
+
+
+def test_rows_inside_nested_rigid_units_take_their_mates():
+    # a bracket in a rigid wrapper turns the horn of a rigid servo inside
+    # it about X; the horn turns on the case about Y
+    servo, sub = _servo_sub(solving="rigid")
+    bracket = _comp("bracket-1", "bracket_1", xyz=(0, 0.03, 0))
+    crank = _edge("bracket-1", "servo-1", dup(conc([0, 0.03, 0.0], X)),
+                  owners_of={0: "bracket-1", 1: "servo-1/horn-1"})
+    wrapper = SubGraph(components=[bracket, servo], edges=[crank],
+                       ground=[servo.name])
+    top = _comp("wrapper-1", "wrapper_1", sub=True, path=WRAPPER)
+    top.solving = "rigid"
+    mount = _edge("plate-1", "wrapper-1",
+                  dup(conc([0.01, 0, 0], Z), conc([-0.01, 0, 0], Z),
+                      coinc_planes([0, 0, 0], Z)),
+                  owners_of={0: "plate-1", 1: "wrapper-1/servo-1/case-1"})
+    graph = GraphState(robot_name="t", source_assembly="t.SLDASM",
+                       components=[_comp("plate-1", "plate_1"), top],
+                       edges=[mount], ground=["plate-1"],
+                       subassemblies={SERVO: sub, WRAPPER: wrapper})
+    rows = [{"parent": "plate-1", "child": "wrapper-1/servo-1/case-1"},
+            {"parent": "wrapper-1/servo-1/case-1",
+             "child": "wrapper-1/servo-1/horn-1", "type": "revolute"},
+            {"parent": "wrapper-1/servo-1/horn-1",
+             "child": "wrapper-1/bracket-1", "type": "revolute"}]
+    config = {"base": "plate-1", "joints": rows,
+              "expand": ["wrapper-1", "servo-1"]}
+    plain = _moving(build_model(graph, config=config))
+    assert {k: v[1] for k, v in plain.items()} == {
+        "wrapper_1__servo_1__horn_1": Y, "wrapper_1__bracket_1": X}
+    rigid = build_model(graph, config={**config,
+                                       "honor_solve_as_rigid": True})
+    assert _moving(rigid) == plain

@@ -62,7 +62,7 @@ from .loops import (
     _edge_joint_id,
     _parent_chain,
 )
-from .records import Joint, _cad_lock, _config_error
+from .records import Joint, _cad_lock, _config_error, row_record
 from .solver import _mirror_axis_fallback, _warn_held_hinges
 from .ties import clearly_below, pick_min
 from .tree import (
@@ -730,7 +730,7 @@ def _config_tree(comps, adjacency, base, directed, chain, say=print,
                     "skipped")
             continue
         jtype = d.get("type", "fixed")
-        rec = adjacency.get(frozenset((child, parent)), {})
+        rec = row_record(adjacency, by_name[child], by_name[parent], jtype)
         lj = rec.get("limit_joint")
         ax = None
         if d.get("axis_dir"):
@@ -886,8 +886,9 @@ def _config_tree(comps, adjacency, base, directed, chain, say=print,
     # axis its mates give even when its row keeps none (a floating row), so
     # that its type does not decide whether the others move.
     _mirror_axis_fallback(comps, edge_info, sources={
-        (ch, pa): _lent_axis(adjacency.get(frozenset((ch, pa)), {}), info,
-                             by_name[ch], by_name[pa])
+        (ch, pa): _lent_axis(row_record(adjacency, by_name[ch], by_name[pa],
+                                        info["type"]),
+                             info, by_name[ch], by_name[pa])
         for (ch, pa), info in edge_info.items()})
     # A movable joint the user asked for that STILL has no axis -- no CAD mate
     # (or a fully-constrained DISTANCE-locked one) and no mirror twin -- defaults
@@ -899,7 +900,8 @@ def _config_tree(comps, adjacency, base, directed, chain, say=print,
     axed_by_part = {}
     for (ch, pa), info in edge_info.items():
         if by_name.get(ch) and by_name[ch].part_path and _cad_gave_axis(
-                adjacency.get(frozenset((ch, pa)), {}), info):
+                row_record(adjacency, by_name[ch], by_name[pa],
+                           info["type"]), info):
             axed_by_part.setdefault(by_name[ch].part_path, set()).add(ch)
     for (child, parent), info in edge_info.items():
         if is_single_dof(info["type"]) and info.get("axis") is None:
@@ -1679,7 +1681,8 @@ def _finalize_tree(comps, adjacency, base, parent_of, edge_info, root_rpy=None,
             if (is_rotary(info["type"])
                     and not info.get("axis_point_given")):
                 pt = _contact_point_on_axis(
-                    adjacency.get(frozenset((child, parent)), {}), pt, d)
+                    row_record(adjacency, by_name[child], by_name[parent],
+                               info["type"]), pt, d)
             anchor[child] = rotation_translation2matrix(
                 np.eye(3), np.asarray(pt, float))
         else:
@@ -1698,7 +1701,7 @@ def _finalize_tree(comps, adjacency, base, parent_of, edge_info, root_rpy=None,
         rel = matrix_relative(anchor[parent], anchor[child])
         xyz, rpy = matrix_to_xyz_rpy(rel)
         info = edge_info.get((child, parent), {"type": "fixed", "axis": None})
-        rec = adjacency.get(frozenset((child, parent)), {})
+        rec = row_record(adjacency, ch, pa, info["type"])
         jtype = info["type"]
         axis = lower = upper = origin = sw_pt = sw_dir = None
         axis_for_config = False

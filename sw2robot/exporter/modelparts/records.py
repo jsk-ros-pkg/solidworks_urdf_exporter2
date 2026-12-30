@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 import numpy as np
 from anyascii import anyascii
 
+from ..joint_types import is_movable
 from ..jointcfg import ConfigError as _ConfigError
 from ..jointref import JointIdentity
 from ..mate_relation import mark_limit_mates, mate_records, pair_limits
@@ -209,6 +210,10 @@ class Component:
     # the CAD world frame of each of those instances (path -> 4x4), the
     # frame a build keeping the instance whole gives its link
     frame_anchor_worlds: dict = field(default_factory=dict)
+    # the parts of an expanded sub-assembly solved as rigid this one is mated
+    # to (name -> the pair's own record): the build welds them, and a joints:
+    # row that makes the pair move reads this record (row_record)
+    welded_over: dict = field(default_factory=dict)
     # the expanded instances this part sits in (path -> the link name the
     # instance had while it was kept whole), set by _expand_one: a joints:
     # row naming one of them keeps the id it has when the instance is kept
@@ -645,6 +650,35 @@ def _lock_record():
     return {"types": ["LOCK"], "axis": None, _SYNTHETIC_LOCK: True,
             "mates": [{"type": "LOCK", "etypes": [], "points": [],
                        "dirs": [], "radii": [], "owners": []}]}
+
+
+def row_record(adjacency, child, parent, jtype):
+    """The record a ``joints:`` row of type ``jtype`` reads for its pair.
+
+    The pair's adjacency record, except for a movable row across two parts
+    of a sub-assembly SolidWorks solves as rigid (:attr:`Component.
+    welded_over`): the build welds those whatever their mates say, and the
+    row reads the pair's own mates instead, as it reads the other mates of
+    a pair a CAD LOCK mate holds.
+
+    Parameters
+    ----------
+    adjacency : dict
+        The build's pairs.
+    child, parent : Component
+        The row's ends.
+    jtype : str
+        The row's joint type.
+
+    Returns
+    -------
+    dict
+        Empty when the pair has no record.
+    """
+    rec = adjacency.get(frozenset((child.name, parent.name)), {})
+    if is_movable(jtype) and (not rec or rec.get(_SYNTHETIC_LOCK)):
+        return child.welded_over.get(parent.name, rec)
+    return rec
 
 
 def _cad_lock(rec):
