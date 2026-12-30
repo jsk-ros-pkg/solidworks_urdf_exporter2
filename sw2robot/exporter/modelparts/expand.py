@@ -911,7 +911,7 @@ def _expand_one(inst, view, comps, adjacency, ground, min_radius=None,
                 use_limit_joints=True, limit_specs=None, turning=None,
                 fasteners=None, weld_fasteners=True, mass=None, rigid=False,
                 lock_rotation=False, opposite_hand=False, beyond=False,
-                hidden_links=frozenset()):
+                hidden_links=frozenset(), hidden_out=None):
     """Splice the internals of sub-assembly instance ``inst`` into the build.
 
     Parameters
@@ -944,6 +944,8 @@ weld_fasteners
     beyond : bool
         The instance's Override Mass Properties record says more than its
         parts (see :meth:`~.mass_model.MassModel.holds_beyond`).
+    hidden_out : list, optional
+        Receives the instance path of every hidden child dropped.
 
     Returns
     -------
@@ -977,6 +979,8 @@ weld_fasteners
         gname = f"{inst.name}/{cs.name}"
         if cs.name in view.hidden and cs.name not in supports:
             dropped.append(cs)
+            if hidden_out is not None:
+                hidden_out.append(gname)
             continue
         ln = unique_link(expanded_link_name(inst.link_name, cs.link_name),
                          used_links)
@@ -1443,7 +1447,7 @@ def _expand_subassemblies(graph, comps, adjacency, ground,
                           fasteners=(None, None), weld_fasteners=True,
                           hidden_mass=True, policy=None, exclude=None,
                           left_out=None, whole_out=None,
-                          hidden_links=frozenset()):
+                          hidden_links=frozenset(), hidden_out=None):
     """Expand the instances ``policy`` expands.  The limit mates inside them
     are appended to ``limit_specs`` for :func:`from_graph` to attach.
     ``hidden_mass`` keeps the weight of an expanded instance's hidden parts
@@ -1451,7 +1455,8 @@ def _expand_subassemblies(graph, comps, adjacency, ground,
     :class:`~..name_index.ExcludeList`, takes parts out of the instances
     kept whole: the nodes taken out are appended to ``left_out`` and the
     names of instances left with no part to ``whole_out`` (see
-    :func:`parts_left_out`).
+    :func:`parts_left_out`).  ``hidden_out`` receives the instance path of
+    every hidden child an expansion drops.
 
     ``policy`` is the :class:`~.representation.RepresentationPolicy` that
     keeps each instance whole or expands it.  Without one, it is made from
@@ -1514,4 +1519,5 @@ def _expand_subassemblies(graph, comps, adjacency, ground,
             opposite_hand=mass.opposite_hand(view.node),
             beyond=mass.holds_beyond(view.node),
             rigid=policy.solves_rigid(view.node),
-            lock_rotation=policy.lock_rotation, hidden_links=hidden_links)
+            lock_rotation=policy.lock_rotation, hidden_links=hidden_links,
+            hidden_out=hidden_out)

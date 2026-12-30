@@ -1093,7 +1093,9 @@ def dropped_geometry_exempt(model, graph=None):
     """Component names whose geometry is missing from the URDF ON PURPOSE.
 
     A ``frame_only:`` / ``mass_only:`` link has no shape by request, and a
-    component the build removed with ``exclude:`` is not in the model at all,
+    component the build left out (``exclude:``, hidden in SolidWorks; the
+    model's ``left_out``, filled by the build as it drops them) is not in
+    the model at all,
     so the dropped-geometry check must not report either as an accidentally
     lost part.  Shared with the editor's export path: the two callers have to
     agree on this or one of them starts warning about links the user
@@ -1102,14 +1104,16 @@ def dropped_geometry_exempt(model, graph=None):
     Parameters
     ----------
     model : RobotModel
-        The built model.  Its ``excluded`` lists the instance paths the build
-        removed, matched there by name or by the component's own link name.
+        The built model.  Its ``left_out`` lists the instance paths the build
+        left out on purpose, matched there by name or by the component's own
+        link name.
     graph : dict or GraphState, optional
-        The extract.  Every path of its ``deep_worlds`` at or below an
-        excluded path is exempt too (an excluded sub-assembly takes its
-        parts with it).  A part ``exclude:`` takes out of a sub-assembly
-        kept whole is in ``excluded`` too; one the build keeps (and
-        reports) is not exempt, even when its name holds the pattern.
+        The extract.  Every path of its ``deep_worlds`` at or below one of
+        these is exempt too: a sub-assembly left out, or kept as a link
+        without shape (a hidden one other parts hang on), takes its parts
+        with it.  A part ``exclude:`` takes out of a sub-assembly kept whole
+        is in ``left_out`` too; one the build keeps (and reports) is not
+        exempt, even when its name holds the pattern.
 
     Returns
     -------
@@ -1121,13 +1125,13 @@ def dropped_geometry_exempt(model, graph=None):
     exempt = {c.name for c in model.components
               if getattr(c, "frame_only", False)
               or getattr(c, "mass_only", False)}
-    excluded = list(model.excluded)
-    exempt.update(excluded)
-    if excluded and graph is not None:
+    exempt.update(model.left_out)
+    if exempt and graph is not None:
         worlds = (graph.get("deep_worlds") if isinstance(graph, dict)
                   else getattr(graph, "deep_worlds", None)) or {}
+        paths = tuple(exempt)
         exempt.update(key for key in worlds
-                      if any(within(key, path) for path in excluded))
+                      if any(within(key, path) for path in paths))
     return exempt
 
 

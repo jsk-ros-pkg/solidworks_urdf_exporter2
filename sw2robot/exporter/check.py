@@ -49,7 +49,12 @@ from .joint_types import (
 )
 from .mate_relation import limit_mates, pair_limits
 from .model import build_model, mate_motion_basis
-from .state import GraphState, package_path, written_by_solidworks
+from .state import (
+    GraphState,
+    is_grounded,
+    package_path,
+    written_by_solidworks,
+)
 
 Severity = Literal["error", "warning", "info"]
 
@@ -205,7 +210,7 @@ def _check_components(graph, pkg_dir, constrained):
                     f"{c.name}: CAD mass properties are not physical: "
                     + "; ".join(problems), [c.name],
                     {"mass": c.sw_mass, "inertia": c.sw_inertia}))
-        if c.name not in constrained and c.name not in ground \
+        if c.name not in constrained and not is_grounded(c, ground) \
                 and len(graph.components) > 1:
             out.append(Finding(
                 "component-unconstrained", "info",
@@ -282,8 +287,9 @@ def check_model(model):
 
 def base_findings(model, graph):
     """``ground-missing``: nothing named the base the build rooted the robot
-    at (no ``base:`` in the config, no ``base`` in the graph, no grounded
-    component), so :func:`~.model.choose_base` picked it on its own.
+    at (no ``base:`` in the config, no ``base`` in the graph), and either no
+    component is grounded (:func:`~.state.is_grounded`) or the build rooted
+    the robot at a part not held rigidly to the grounded one.
 
     Parameters
     ----------
@@ -295,13 +301,50 @@ def base_findings(model, graph):
     -------
     list[Finding]
     """
-    if not graph.components or graph.ground or model.base_named:
+    if not graph.components or model.base_named:
         return []
+    ground = set(graph.ground)
+    grounded = [c.name for c in graph.components if is_grounded(c, ground)]
+    if not grounded:
+        return [Finding(
+            "ground-missing", "warning",
+            "no component is grounded and no base is named; the build picked "
+            f"{model.base_link} on its own; set `base:` in the joint config",
+            [model.base_link])]
+    rigid = _links_rigid_to(model, model.base_link)
+    held = [n for n in grounded if _links_of(model, n) & rigid]
+    if held:
+        return []
+    links = sorted({ln for n in grounded for ln in _links_of(model, n)})
     return [Finding(
         "ground-missing", "warning",
-        "no component is grounded and no base is named; the build picked "
-        f"{model.base_link} on its own; set `base:` in the joint config",
-        [model.base_link])]
+        f"{', '.join(grounded)} is grounded in the CAD, but the build rooted "
+        f"the robot at {model.base_link}"
+        + (f" (the grounded part is in {', '.join(links)})" if links else "")
+        + "; set `base:` in the joint config to settle which part is the "
+        "base", [model.base_link, *grounded])]
+
+
+def _links_of(model, name):
+    """The link names of the model holding CAD component ``name`` (itself,
+    or the parts of it an expanded sub-assembly made)."""
+    return {c.link_name for c in model.components
+            if c.name == name or c.name.startswith(name + "/")}
+
+
+def _links_rigid_to(model, link):
+    """``link`` and every link joined to it by fixed joints only."""
+    out, todo = {link}, [link]
+    while todo:
+        cur = todo.pop()
+        for j in model.joints:
+            if j.jtype != "fixed":
+                continue
+            for a, b in ((j.parent, j.child), (j.child, j.parent)):
+                if a == cur and b not in out:
+                    out.add(b)
+                    todo.append(b)
+    return out
 
 
 def _weight_is_stated(c, own_density):

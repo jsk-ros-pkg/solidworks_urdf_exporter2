@@ -2485,8 +2485,8 @@ def apply_reference_axis_overrides(comps, adjacency, reference_axes,
     Returns the number of edges overridden.
     """
     axes = list(reference_axes or [])
-    if not axes:
-        return 0
+    # no early return when the extract holds no axis: every axis_joints entry
+    # must still be answered, or the pair is quietly left fixed
     index = NameIndex(comps)
 
     applied, notes = 0, []
@@ -2509,7 +2509,9 @@ def apply_reference_axis_overrides(comps, adjacency, reference_axes,
                      if str(getattr(ax, "name", "")) == name), None)
         if line is None:
             notes.append(f"axis {name!r} is not a reference axis in this "
-                         "extract (or its direction is degenerate)")
+                         "extract (or its direction is degenerate)"
+                         + ("" if axes else "; this extract holds no "
+                            "reference axis at all"))
             continue
         key = frozenset((pa, ch))
         rec = adjacency.setdefault(key, {"types": [], "axis": None,

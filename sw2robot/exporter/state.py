@@ -256,6 +256,16 @@ class MateGeo(BaseModel):
     lock_rotation: bool | None = None
 
 
+def is_grounded(component, ground):
+    """Whether ``component`` is grounded in the CAD: fixed in SolidWorks
+    (``fixed``) or held to the assembly origin (its name in ``ground``).
+
+    The one rule for "grounded": the build's base pick and the checker's
+    ``ground-missing`` both ask it.
+    """
+    return bool(getattr(component, "fixed", False)) or component.name in ground
+
+
 def edge_ends(key):
     """The two ends of a mate-edge key, in an order set by the names alone.
 

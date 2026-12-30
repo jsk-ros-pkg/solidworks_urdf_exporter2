@@ -114,7 +114,8 @@ def from_graph(graph, exclude=None, expand=None, no_expand=None,
                fasteners=(None, None), weld_fasteners=True, pkg_dir=None,
                hidden_mass=True, policy=None, base_held_out=None,
                check_carried=False, excluded_out=None,
-               excluded_keys_out=None, hidden_links=frozenset()):
+               excluded_keys_out=None, hidden_links=frozenset(),
+               hidden_out=None):
     """GraphState -> (comps, adjacency, ground), applying ``exclude`` and
     expanding sub-assemblies whose internals move (see
     :func:`_expand_subassemblies`).  ``use_limit_joints`` turns the
@@ -139,7 +140,9 @@ def from_graph(graph, exclude=None, expand=None, no_expand=None,
     fits.  ``excluded_out``, a list, receives the instance path of every
     component ``exclude`` removed, ``excluded_keys_out`` its link key.
     ``hidden_links`` are the instance paths the SW2URDF add-in configured as
-    links: a hidden one is kept, at any level (see :func:`_hidden_anchors`)."""
+    links: a hidden one is kept, at any level (see :func:`_hidden_anchors`).
+    ``hidden_out``, a list, receives the instance path of every hidden
+    component the build drops (top level and inside expanded instances)."""
     exclude = ExcludeList.of(exclude, instance_names(graph))
     if excluded_out is None:
         excluded_out = []
@@ -166,6 +169,8 @@ def from_graph(graph, exclude=None, expand=None, no_expand=None,
     comps = []
     for cs in included:
         if cs.name in hidden and cs.name not in anchors:
+            if hidden_out is not None:
+                hidden_out.append(cs.name)
             continue
         comps.append(make_component(
             cs, name=cs.name, link_name=cs.link_name,
@@ -210,7 +215,8 @@ def from_graph(graph, exclude=None, expand=None, no_expand=None,
         use_limit_joints=use_limit_joints, limit_specs=limit_specs,
         fasteners=fasteners, weld_fasteners=weld_fasteners,
         hidden_mass=hidden_mass, policy=policy, exclude=exclude,
-        left_out=left_out, whole_out=emptied, hidden_links=hidden_links)
+        left_out=left_out, whole_out=emptied, hidden_links=hidden_links,
+        hidden_out=hidden_out)
     # the parts taken out of the instances kept whole (see parts_left_out)
     excluded_out.extend(n.path for n in left_out)
     excluded_keys_out.extend(n.link_name or n.link_stem for n in left_out)
@@ -1688,6 +1694,7 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
     automatic_tree = not joints_section(config) and sw2cfg is None
     excluded = []      # instance paths ``exclude`` removed
     excluded_keys = []  # and their link keys
+    hidden_dropped = []  # instance paths of the hidden parts it drops
     comps, adjacency, ground = from_graph(
         graph, exclude=exclude, policy=policy,
         use_limit_joints=policy.use_limit_joints, fasteners=policy.fasteners,
@@ -1696,6 +1703,7 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
         hidden_mass=config is None or config.get("hidden_mass", True),
         base_held_out=base_held, check_carried=automatic_tree,
         excluded_out=excluded, excluded_keys_out=excluded_keys,
+        hidden_out=hidden_dropped,
         hidden_links=frozenset(sw2cfg["links"]) if sw2cfg else frozenset())
     comps, cad_names = settle_parts(graph, comps, adjacency, config, sw2,
                                     weld)
@@ -1782,6 +1790,7 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
                        lumped_links=lumped, up_axis=up_axis,
                        sw2urdf_hold=frozenset(sw2.hold or ()),
                        excluded=excluded, excluded_keys=excluded_keys,
+                       left_out=[*excluded, *hidden_dropped],
                        cad_names=frozenset(cad_names))
     check_link_name_clash(model, config)
     not_generated = build_mirror_limbs(model, config, plane_config, sw2cfg,
