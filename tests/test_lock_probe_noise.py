@@ -85,23 +85,16 @@ def test_folded_four_bar_moves_under_noise(seed):
     assert got["k"] == (True, "")
 
 
-_SLOW_CAREFUL = pytest.mark.xfail(
-    strict=True, reason="a careful try alone at a reduced step closes in on "
-    "the fold only linearly and reads the locked triangle as moving; the "
-    "probe reaches these tries only after the full step failed")
-
-
-@pytest.mark.parametrize("scale, careful", [
-    pytest.param(scale, careful,
-                 marks=[_SLOW_CAREFUL] if careful and scale < 1.0 else [])
-    for scale, careful in solver._LOCK_PROBE_TRIES])
+@pytest.mark.parametrize("scale, careful", solver._LOCK_PROBE_TRIES)
 def test_answer_alike_at_every_step_size(monkeypatch, scale, careful):
     # a pair that moves only at second order still moves, and one locked
-    # only at second order is still locked, whichever try puts it back
+    # only at second order is still locked, whichever try puts it back: a
+    # careful try at a reduced step closes in on the fold only linearly, and
+    # what it has still to go must not read as motion scaled by 1/scale**2
     monkeypatch.setattr(solver, "_LOCK_PROBE_TRIES", ((scale, careful),))
     for make, want in ((_folded, False), (_parallelogram, True)):
         n, cons = make()
-        for seed in (0, 1):
+        for seed in NOISE_SEEDS:
             got = solver._lock_moves_beyond_first_order(
                 n, _noisy(cons, seed), {"k": (0, 1)})
             assert got["k"] == (want, ""), (make.__name__, seed)

@@ -57,15 +57,31 @@ _LOCK_PROBE_ITERS = 30
 # A pose below _LOCK_PROBE_RESIDUAL has arrived when the next Gauss-Newton
 # update is below _LOCK_PROBE_ARRIVED; short of that the iteration goes on
 # for at most _LOCK_PROBE_SETTLE_ITERS updates while each lowers the
-# residual to less than _LOCK_PROBE_SHRINK of what it was.  What the next update still moves a
-# pair, times _LOCK_PROBE_REST, is how far the pair may yet be from the pose
-# (Gauss-Newton closing in at half the distance per update leaves one update
-# to go).  Where an update no longer lowers the residual the pose is as close as the
-# arithmetic gets: about sqrt(eps) for a root the mates hold at second order.
+# residual to less than _LOCK_PROBE_SHRINK of what it was.  What the next
+# update still moves a pair, times _LOCK_PROBE_REST, is how far the pair may
+# yet be from the pose.  Where the mates hold the pose at second order (a
+# closed loop at a stationary pose) the residual goes as the square of the
+# distance, so an update that passes _LOCK_PROBE_SHRINK closes in by
+# rho = sqrt(_LOCK_PROBE_SHRINK) at worst, and the updates still to come add
+# up to the next one times 1 / (1 - rho).  Fewer, and a locked pair still on
+# its way reads as moved by what is left, which a reduced step then scales
+# up as 1 / scale**2.  Where an update no longer lowers the residual the pose
+# is as close as the arithmetic gets: about sqrt(eps) for a root the mates
+# hold at second order, whatever the step (_LOCK_PROBE_RESOLUTION).
 _LOCK_PROBE_ARRIVED = 1e-9
 _LOCK_PROBE_SETTLE_ITERS = 30
 _LOCK_PROBE_SHRINK = 0.5
-_LOCK_PROBE_REST = 1.0
+_LOCK_PROBE_REST = 1.0 / (1.0 - np.sqrt(_LOCK_PROBE_SHRINK))
+# How far (same units as _LOCK_PROBE_STEP) a settled pose may leave a pair
+# the mates lock at second order: residuals at the arithmetic's eps put the
+# parts about sqrt(eps) (1.5e-8) off, measured at 3e-8 on a folded linkage.
+# It does not shrink with the step, so a pair is still when what a step moved
+# it beyond this is under _LOCK_PROBE_STILL times the step**2; otherwise a
+# locked pair would read as "cannot tell" at the reduced steps only, and
+# whether a build needs them hangs on the last bits of the record.  A pair
+# moving at second order by _LOCK_PROBE_MOVES moves 3 times this at the
+# smallest step of _LOCK_PROBE_TRIES.
+_LOCK_PROBE_RESOLUTION = 8.0 * float(np.sqrt(np.finfo(float).eps))
 # A last update that lowered the residual to less than this part of it
 # closed in quadratically, as Gauss-Newton does on an ordinary root only:
 # that pose has arrived and needs no further update.
@@ -434,10 +450,16 @@ def _lock_probe_answer(probe, cons, pairs, own_pts):
     while the probe can afford it.  "Locked" there is the answer; "moves"
     there is none, the rest of the group may still lock the pair.  All
     the smaller runs of a group share :data:`_LOCK_PROBE_SMALLER_COST`.
+
+    A step of the group the mates could not be put back after is asked
+    about the same way: it says nothing about a pair a part of the mates
+    locks, and only such a pair is answered by the smaller runs; any other
+    pair it might have moved stays None.
     """
     out = _lock_probe_measure(probe, pairs, own_pts)
-    too_large = probe["why"] is not None or probe["over_budget"]
-    if not too_large:
+    untold = probe["why"] is not None or probe["over_budget"] \
+        or probe["failed"] or probe["unsolved"]
+    if not untold:
         return out
     # kept with the group's run: later questions on it reuse them
     runs = probe.setdefault("smaller", {})
@@ -854,7 +876,9 @@ def _lock_probe_measure(probe, pairs, own_pts):
                     gap = _LOCK_PROBE_REST * _lock_probe_pair_step(
                         rots, trans, rest[0], rest[1], ja, jb, p, size)
                 lo = (here - gap) / scale ** 2
-                hi = (here + gap) / scale ** 2
+                # what the arithmetic leaves at any step is no motion
+                hi = max(here + gap - _LOCK_PROBE_RESOLUTION, 0.0) \
+                    / scale ** 2
                 # the pose decides nothing new, or tells clearly
                 if hi < max(_LOCK_PROBE_STILL, moved[key]) or \
                         lo > moves_at or gap == 0.0:
