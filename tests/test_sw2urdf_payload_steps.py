@@ -9,6 +9,7 @@ from sw2robot.exporter.sw2urdf_import.bridge import (
     _fixed_link_pids,
     _mirror_flipped_joints,
     _named_by_link,
+    _oriented_joint_axis,
     _shared_components,
     _unique_joint_name,
 )
@@ -76,3 +77,46 @@ def test_fixed_link_leaves_a_claimed_part_to_its_first_link(capsys):
     # nothing of its own left: the link becomes a frame
     assert _fixed_link_pids(paths, named, "cover", ["arm-1"],
                             {"base-1", "arm-1"}) is None
+
+
+def _arm_joint(stored_vector, authored_axis, compat=False):
+    """Axis and flip of an ``arm`` joint on ``base``, child frame rotated."""
+    # Child frame turned 90 deg about z: joint-frame y is document -x.
+    origin = np.eye(4)
+    origin[:3, :3] = [[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]]
+    return _oriented_joint_axis(np.asarray(stored_vector, float), authored_axis,
+                       origin, "arm", compat)
+
+
+def test_flip_follows_the_authored_axis_not_the_reference_vector():
+    # The add-in authored y (document -x).  Whichever way the reference
+    # line's vector points, the written axis is +x, opposite to the
+    # authored one, so the range must be mirrored in both cases.
+    for stored in ([1.0, 0.0, 0.0], [-1.0, 0.0, 0.0]):
+        axis, flipped = _arm_joint(stored, [0.0, 1.0, 0.0])
+        assert list(axis) == [1.0, 0.0, 0.0]
+        assert flipped is True
+    # Authored -y (document +x): written +x agrees, nothing is mirrored.
+    for stored in ([1.0, 0.0, 0.0], [-1.0, 0.0, 0.0]):
+        axis, flipped = _arm_joint(stored, [0.0, -1.0, 0.0])
+        assert list(axis) == [1.0, 0.0, 0.0]
+        assert flipped is False
+
+
+def test_compat_keeps_the_authored_sign_and_never_mirrors():
+    for stored in ([1.0, 0.0, 0.0], [-1.0, 0.0, 0.0]):
+        axis, flipped = _arm_joint(stored, [0.0, 1.0, 0.0], compat=True)
+        assert list(axis) == [-1.0, 0.0, 0.0]
+        assert flipped is False
+
+
+def test_default_range_about_the_authored_axis_is_kept():
+    joints = []
+    for stored in ([1.0, 0.0, 0.0], [-1.0, 0.0, 0.0]):
+        axis, flipped = _arm_joint(stored, [0.0, 1.0, 0.0])
+        joints.append({"name": f"arm{len(joints)}", "flipped": flipped,
+                       "lower": -0.3, "upper": 1.2, "axis": axis})
+    _mirror_flipped_joints(joints)
+    for j in joints:
+        # written +x is authored -: range about +x is the mirror
+        assert (j["lower"], j["upper"]) == (-1.2, 0.3)

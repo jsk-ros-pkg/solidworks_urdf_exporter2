@@ -186,16 +186,16 @@ def _payload_number_dict(data, numeric_keys, text_keys=()):
     return out or None
 
 
-def _orient_axis_to_payload(direction, axis_xyz, child_origin, joint_name):
-    """Give ``direction`` the sign the add-in authored, instead of normalising.
+def _payload_world_axis(direction, axis_xyz, child_origin, joint_name):
+    """The reference axis line with the sign the add-in authored.
 
-    A SolidWorks reference axis is an undirected line, so the route's default
-    is to pick a canonical sign (largest component positive).  The payload,
-    though, records the sign SW2URDF actually exported, in the JOINT frame --
-    which in URDF is the child link frame.  Rotating it into the document
-    frame with the child's authored anchor makes the two comparable, so the
-    RefAxis line keeps its (exact) geometry and only its sign is taken from
-    the payload.
+    A SolidWorks reference axis is an undirected line: its stored vector
+    may point either way.  The payload records the sign SW2URDF actually
+    exported, in the JOINT frame -- which in URDF is the child link frame.
+    Rotating it into the document frame with the child's authored anchor
+    makes the two comparable, so the line keeps its (exact) geometry and
+    only its sign is taken from the payload.  This is the one place that
+    decides which way the add-in's joint coordinate runs.
 
     Parameters
     ----------
@@ -210,13 +210,13 @@ def _orient_axis_to_payload(direction, axis_xyz, child_origin, joint_name):
 
     Returns
     -------
-    (numpy.ndarray, bool)
-        Oriented direction and the ``flipped`` flag (always False here: the
-        sign now MATCHES the payload, so its limits need no mirroring).
+    numpy.ndarray | None
+        Unit direction along the add-in's axis, or None (warned) when the
+        payload gives no usable sign.
     """
     dn = _unit(direction)
     if dn is None:
-        return np.asarray(direction, float), False
+        return None
     payload_axis = None
     if axis_xyz is not None:
         try:
@@ -224,27 +224,50 @@ def _orient_axis_to_payload(direction, axis_xyz, child_origin, joint_name):
         except (TypeError, ValueError):
             payload_axis = None     # warned about just below
     if payload_axis is None:
-        _warn(f"sw2urdf_compat: joint {joint_name!r} has no payload axis to take a "
-              "sign from; falling back to canonical sign normalisation")
-        return _normalize_axis_direction(direction)
+        _warn(f"SW2URDF config: joint {joint_name!r} has no payload axis to "
+              "take a sign from; using the reference axis's stored direction "
+              "with canonical sign normalisation")
+        return None
 
     world_axis = np.asarray(child_origin, float)[:3, :3] @ payload_axis
     world_axis = _unit(world_axis)
     if world_axis is None:
-        _warn(f"sw2urdf_compat: joint {joint_name!r} payload axis degenerates under "
-              "the child anchor rotation; falling back to canonical sign")
-        return _normalize_axis_direction(direction)
+        _warn(f"SW2URDF config: joint {joint_name!r} payload axis degenerates "
+              "under the child anchor rotation; using the reference axis's "
+              "stored direction with canonical sign normalisation")
+        return None
 
     dot = float(np.dot(dn, world_axis))
     if abs(dot) < 0.9998:      # ~1.1 deg -- the two should be the same line
-        _warn(f"sw2urdf_compat: joint {joint_name!r} payload axis and reference axis "
-              f"disagree by {np.degrees(np.arccos(min(1.0, abs(dot)))):.3f} "
+        _warn(f"SW2URDF config: joint {joint_name!r} payload axis and reference "
+              f"axis disagree by {np.degrees(np.arccos(min(1.0, abs(dot)))):.3f} "
               "deg; keeping the reference axis geometry with the payload sign")
     if dot < 0.0:
         dn = -dn
     # Snap float noise (and negative zeros) so the URDF text stays clean.
     dn[np.abs(dn) < 1e-12] = 0.0
-    return dn, False
+    return dn
+
+
+def _oriented_joint_axis(direction, axis_xyz, child_origin, joint_name, compat):
+    """The written axis of a payload joint and whether it is ``flipped``.
+
+    ``flipped`` means the written axis is OPPOSITE to the add-in's authored
+    axis, so the add-in's limits, safety, calibration and mimic values must
+    be mirrored (see :func:`_mirror_flipped_joints`).  Compat mode keeps the
+    add-in's sign; the default mode turns it to sw2robot's canonical sign.
+    Either way the comparison is against the payload axis, never against the
+    reference axis's stored vector, whose sign carries no meaning.
+    """
+    authored = _payload_world_axis(direction, axis_xyz, child_origin,
+                                   joint_name)
+    if authored is None:
+        # No authored sign to compare with: the old route's behaviour,
+        # already warned about above.
+        return _normalize_axis_direction(direction)
+    if compat:
+        return authored, False
+    return _normalize_axis_direction(authored)
 
 
 def _payload_parts(payload):
@@ -1028,11 +1051,8 @@ def _payload_joint(rec, assigned, frames, axis_by_name, links, used_names,
         "child": child_component,
     }
     if axis_direction is not None and axis_point is not None:
-        if compat:
-            axis_direction, flipped = _orient_axis_to_payload(
-                axis_direction, joint.get("axis_xyz"), origin, joint_name)
-        else:
-            axis_direction, flipped = _normalize_axis_direction(axis_direction)
+        axis_direction, flipped = _oriented_joint_axis(
+            axis_direction, joint.get("axis_xyz"), origin, joint_name, compat)
         child_origin = np.asarray(origin[:3, 3], float)
         joint_rec.update({
             "axis_point": np.asarray(axis_point, float).copy(),
@@ -1048,7 +1068,9 @@ def _payload_joint(rec, assigned, frames, axis_by_name, links, used_names,
 def _mirror_flipped_joints(joints):
     """Mirror the payload values of each joint whose axis sign was turned.
 
-    Axis sign normalization NEGATES the joint coordinate, so every payload
+    A joint is ``flipped`` when its written axis is opposite to the add-in's
+    authored axis (decided once, in :func:`_oriented_joint_axis`).  That NEGATES the
+    joint coordinate, so every payload
     quantity expressed in that coordinate must be mirrored (the old add-in
     kept the raw sign and never needed this).  Changes the limits, safety,
     calibration and mimic of ``joints`` in place.
