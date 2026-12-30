@@ -512,6 +512,10 @@ class RobotModel:
     # the link keys of those components: a config entry keyed by one goes
     # with the part, not to a copy sharing its mesh (linkref.LinkIndex)
     excluded_keys: list = field(default_factory=list)
+    # instance paths of everything the build leaves out on purpose, whatever
+    # the reason (``exclude:``, hidden in SolidWorks); everything at or
+    # below them is absent on purpose.  The build fills it as it drops them
+    left_out: list = field(default_factory=list)
     # every name a joint config may use for a part of the CAD
     # (``config_part_names``), built or not: an index of this model tells a
     # part the build leaves out from a misspelt name (linkref.model_index)

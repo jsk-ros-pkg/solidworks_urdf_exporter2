@@ -51,7 +51,7 @@ from ..name_index import (
     shared_instance_depth,
 )
 from ..sectioncfg import port_name
-from ..state import edge_ends
+from ..state import edge_ends, is_grounded
 from .hardware import on_motor_axis
 from .records import (
     Port,
@@ -598,7 +598,7 @@ def choose_base(comps, ground, base_hint=None, adjacency=None,
 
     def score(c):
         p = np.asarray(c.world, float)[:3, 3]
-        return (deg[c.name], bool(c.fixed) or c.name in ground,
+        return (deg[c.name], is_grounded(c, ground),
                 -float(np.sum((p - centroid) ** 2)))
     pool = [c for c in comps if not c.is_fastener] or comps
     return pick_max(pool, score)

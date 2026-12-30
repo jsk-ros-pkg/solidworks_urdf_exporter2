@@ -820,8 +820,42 @@ class LinkIndex:
         # answer; here that is not one
         with contextlib.redirect_stdout(io.StringIO()):
             names = NameIndex(self.components).collapsed_candidates(ref)
+        names = set(names) | self._holders_by_part_name(ref)
         keys = {self.sw_names.get(str(n)) for n in names} - {None}
         return sorted(keys)
+
+    def _holders_by_part_name(self, ref):
+        """The held components a part named by its own name alone (its
+        SolidWorks name or link name, no instance path) lies inside.
+
+        :meth:`~.name_index.NameIndex.collapsed_candidates` reads a path or
+        a ``__``-joined link name from its head; a bare part name has no
+        head, so the instance paths of :attr:`cad_names` ending in it say
+        which held instances keep it whole.
+
+        Parameters
+        ----------
+        ref : str
+
+        Returns
+        -------
+        set of str
+            Component names.
+        """
+        from .name_index import _safe_name, below
+
+        if not self.cad_names:
+            return set()
+        tails = {"/" + str(ref).lower(), "__" + _safe_name(ref).lower()}
+        paths = [n for n in self.cad_names
+                 if any(n.endswith(t) for t in tails)]
+        out = set()
+        for comp in self.components:
+            heads = (str(comp.name).lower(), str(comp.link_name).lower())
+            if any(below(n, heads[0]) or n.startswith(heads[1] + "__")
+                   for n in paths):
+                out.add(comp.name)
+        return out
 
     def resolve_keys(self, refs, section, report=print):
         """A per-link list section (``mass_only:``), as canonical keys.

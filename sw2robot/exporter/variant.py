@@ -2417,6 +2417,7 @@ def variant_model(model, plan, name=None, joint_names=None):
         joint_names=dict(joint_names or {}),
         excluded=list(model.excluded),
         excluded_keys=list(model.excluded_keys),
+        left_out=list(model.left_out),
         base_named=model.base_named)
 
 
