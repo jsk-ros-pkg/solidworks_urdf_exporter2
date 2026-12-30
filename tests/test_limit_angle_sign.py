@@ -78,3 +78,21 @@ def test_faces_stay_inside_the_cad_range(lo, hi, cur):
         ang = np.degrees(_mate_angle(_rot(spec["axis_dir"], q) @ na, nb))
         assert ang == pytest.approx(cur + np.degrees(q))
         assert lo - 1e-6 <= ang <= hi + 1e-6
+
+
+@pytest.mark.parametrize("cur_deg", [0, 180])
+def test_parallel_faces_keep_the_hinge_for_the_build(cur_deg):
+    """Faces parallel at the saved pose (a straight knee, a closed door) do
+    not tell which way the angle opens.  The mate is still kept -- it says
+    the pair is a hinge -- with the face normal for its axis; the build
+    turns it about the pair's pin and leaves the range out
+    (``test_limit_angle_off_pin``)."""
+    nb = np.array([1.0, 0.0, 0.0])
+    na = _rot(Z, np.radians(cur_deg)) @ nb
+    ents = [_Entity("arm-1", (0.0, 0.0, 0.0), na),
+            _Entity("base-1", (0.0, 0.0, 0.0), nb)]
+    feat = _Feature("MateAngleDim", _Mate(SW_MATE_ANGLE, ents),
+                    _AngleData(*np.radians([0, 120, cur_deg])))
+    (spec,) = model.extract_limit_joints(_Doc([feat]), COMPS)
+    assert spec["type"] == "revolute"
+    assert abs(np.asarray(spec["axis_dir"]) @ na) == pytest.approx(1.0)
