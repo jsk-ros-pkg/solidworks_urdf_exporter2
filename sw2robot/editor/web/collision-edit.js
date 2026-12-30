@@ -1,6 +1,7 @@
 import { queueEdit } from './edit-queue.js';
 import { escAttr, markHelper } from './bootstrap.js';
 import { pickHit } from './camera-reroot.js';
+import { shownUrdfUrl, takeBuiltColliders } from './colliders.js';
 import { viewer } from './dom.js';
 import { keepPanelState } from './panel-state.js';
 import { refreshHistory } from './root-frame.js';
@@ -57,6 +58,7 @@ export const collState = {
   groups: {},            // link -> THREE.Group of its primitives (by index)
   sources: {},           // link -> THREE.Group of its hull / CoACD / file mesh
   urdfLinks: {},         // link -> its <link> element in the built URDF
+  urdfUrl: null,         // the URL urdfLinks were read from
   pickArmed: false,      // the next click on the link sets the fit region
   region: null,          // {center: [x, y, z] link frame (m), radius (m)}
   fit: { method: 'spheres', by: 'count', count: DEFAULT_FIT_COUNT,
@@ -153,7 +155,7 @@ function primObject(p, selected) {
 // the configured hull / CoACD / file meshes of a link, as the built URDF has
 // them (marked <collision> elements), loaded into `grp` in the source style
 function addSourceMeshes(link, grp) {
-  const urdfUrl = packageState.currentInfo?.urdf;
+  const urdfUrl = collState.urdfUrl;
   const node = collState.urdfLinks?.[link];
   if (!urdfUrl || !node) { return; }
   const base = new URL(urdfUrl, location.href);
@@ -243,7 +245,8 @@ export function renderCollisionOverlay() {
   if (collState.sel != null && collState.link) { attachGizmo(); }
   viewer.redraw?.();
 }
-export async function refreshCollisionConfig() {
+// `saved`: a collision save just ended, so the URDF was built again
+export async function refreshCollisionConfig(saved = false) {
   // `collision:` lives in a CAD package's joints.yaml; a URDF opened directly
   // has none, and the server refuses the request there (400)
   if (packageState.currentInfo?.mode !== 'cad') { collState.data = null; return; }
@@ -253,19 +256,20 @@ export async function refreshCollisionConfig() {
     if (!r.ok || data.error) { collState.data = null; return; }
     collState.data = data;
   } catch { collState.data = null; return; }
-  // the built URDF's <link> elements: a collision edit rebuilds the URDF
-  // without reloading the robot, so the loaded robot's own nodes are stale
+  // the built URDF: a collision save rebuilds it without reloading the robot,
+  // so it is read again; otherwise it is the one the robot was loaded from
+  // (kept in step by takeBuiltColliders)
+  const robot = viewer.robot;
+  let doc = null;
+  if (robot && saved) {
+    doc = await readShownUrdf();
+  } else if (robot?.urdfRobotNode) {
+    doc = robot.urdfRobotNode.ownerDocument;
+    collState.urdfUrl = viewer.urdf;
+  }
   collState.urdfLinks = {};
-  const urdfUrl = packageState.currentInfo?.urdf;
-  if (urdfUrl && Object.values(collState.data.links).some(
-    l => SOURCE_MODES.includes(l.entry?.mode))) {
-    try {
-      const text = await (await fetch(urdfUrl, { cache: 'no-store' })).text();
-      const doc = new DOMParser().parseFromString(text, 'application/xml');
-      for (const el of doc.documentElement.children) {
-        if (el.tagName === 'link') { collState.urdfLinks[el.getAttribute('name')] = el; }
-      }
-    } catch (e) { log(t('coll.sourceFail', { file: urdfUrl, e: e.message ?? e }), 'wrn'); }
+  for (const el of doc?.documentElement?.children ?? []) {
+    if (el.tagName === 'link') { collState.urdfLinks[el.getAttribute('name')] = el; }
   }
   // an edit made while this was reading is newer than what it read: keep it
   // (the save queue re-reads once it drains)
@@ -273,7 +277,31 @@ export async function refreshCollisionConfig() {
   if (collState.link) { collState.draft = entryOf(collState.link); }
   renderCollisionOverlay();
   if (collState.container?.isConnected) { renderPanel(); }
+  // the scene's collision shapes: those of the links the save changed are
+  // made again from the built URDF (on a load, none differ)
+  if (doc) { await takeBuiltColliders(robot, doc); }
 }
+// the URDF the shown robot is a load of, as the server has it now; null when
+// it cannot be read: the panel still works and the scene keeps the collision
+// shapes it has, which the warning tells the user
+async function readShownUrdf() {
+  const url = shownUrdfUrl();
+  let resp;
+  try {
+    resp = await fetch(url, { cache: 'no-store' });
+  } catch (e) {
+    if (!(e instanceof TypeError)) { throw e; }      // fetch's network failure
+    log(t('coll.sourceFail', { file: url, e: repr(e) }), 'wrn');
+    return null;
+  }
+  if (!resp.ok) {
+    log(t('coll.sourceFail', { file: url, e: `HTTP ${resp.status}` }), 'wrn');
+    return null;
+  }
+  collState.urdfUrl = url;
+  return new DOMParser().parseFromString(await resp.text(), 'application/xml');
+}
+const repr = e => `${e.name}: ${e.message}`;
 
 // ---- gizmo -------------------------------------------------------------------
 function detachGizmo() {
@@ -386,7 +414,7 @@ function save(label) {
     pendingSaves -= 1;
     // re-read the server's state once the queue is drained (sooner, it would
     // put a draft the next queued edit already changed back in the panel)
-    if (pendingSaves === 0 || failed) { await refreshCollisionConfig(); }
+    if (pendingSaves === 0 || failed) { await refreshCollisionConfig(true); }
   });
   return lastSave;
 }

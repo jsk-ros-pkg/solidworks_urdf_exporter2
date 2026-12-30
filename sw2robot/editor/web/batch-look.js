@@ -1,4 +1,5 @@
 import { queueEdit } from './edit-queue.js';
+import { refreshCompMeta } from './capture-progress.js';
 import { markHelper } from './bootstrap.js';
 import { boxSelected, clearBoxSelection } from './box-select.js';
 import { deleteSelectedSubtree } from './bulk-edit.js';
@@ -11,7 +12,7 @@ import { rows } from './joint-rows.js';
 import { flipTargetJointAxis, toggleJointFixed } from './joint-type.js';
 import { selectLink } from './link-info.js';
 import {
-  applyLinkColor, pushRecentColor, resetLinkColor,
+  pushRecentColor, rememberLinkColor, showLinkColor,
 } from './link-look.js';
 import { loadRobot, resetPose, resetView } from './load.js';
 import { applyMimic, cancelMimic, enterMimicMode } from './mimic.js';
@@ -39,17 +40,21 @@ if (bulkMatSel) {
 function bulkSetColor(hex) {             // colour every selected link (no rebuild)
   const links = [...boxSelected];
   if (!links.length) { return; }
-  for (const n of links) { applyLinkColor(n, hex); }   // live
+  const before = Object.fromEntries(links.map(n => [n, packageState.linkColors[n] ?? null]));
+  for (const n of links) { rememberLinkColor(n, hex); showLinkColor(n); }   // live
   return queueEdit(async post => {
     for (const n of links) {
       // one link refused does not stop the others; say which
       try {
         const r = await post('/api/set_color', { link: n, color: hex });
-        packageState.linkColors[n] = r.color; if (packageState.compMeta[n]) { packageState.compMeta[n].color = r.color; }
+        rememberLinkColor(n, r.color);
       } catch (e) {
+        rememberLinkColor(n, before[n]);   // nothing saved: the old colour stays
         log(t('bulk.colorLinkFail', { l: n, e: e.message ?? e }), 'err');
       }
+      showLinkColor(n);
     }
+    await refreshCompMeta();   // the colours as the server resolved them to links
     pushRecentColor(hex);
     for (const n of boxSelected) { _tintLink(n, 'sel'); }   // keep the box tint
     log(t('bulk.colorOk', { n: links.length, hex }), 'ok');
@@ -59,17 +64,21 @@ function bulkSetColor(hex) {             // colour every selected link (no rebui
 function bulkResetColor() {              // clear the colour override on selection
   const links = [...boxSelected];
   if (!links.length) { return; }
-  for (const n of links) { resetLinkColor(n); }
+  const before = Object.fromEntries(links.map(n => [n, packageState.linkColors[n] ?? null]));
+  for (const n of links) { rememberLinkColor(n, null); showLinkColor(n); }
   return queueEdit(async post => {
     for (const n of links) {
       // one link refused does not stop the others; say which
       try {
-        await post('/api/set_color', { link: n, color: null });
-        delete packageState.linkColors[n]; if (packageState.compMeta[n]) { packageState.compMeta[n].color = null; }
+        const r = await post('/api/set_color', { link: n, color: null });
+        rememberLinkColor(n, r.color);
       } catch (e) {
+        rememberLinkColor(n, before[n]);   // nothing saved: the old colour stays
         log(t('bulk.colorLinkFail', { l: n, e: e.message ?? e }), 'err');
       }
+      showLinkColor(n);
     }
+    await refreshCompMeta();   // the colours as the server resolved them to links
     for (const n of boxSelected) { _tintLink(n, 'sel'); }
     log(t('bulk.colorReset', { n: links.length }), 'ok');
   });

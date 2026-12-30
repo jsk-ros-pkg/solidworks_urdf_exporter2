@@ -1,0 +1,38 @@
+{
+ "example": "jefy",
+ "seed": 9020,
+ "oracle": "stale",
+ "key": "/api/set_collision:link/collision shapes",
+ "detail": "after click link:leg_right_krs_1__M3x6_horn_lowhead_1 button.cl-btn.cl-fgo#0  \"fit and add\" the page showed link leg_right_krs_1__M3x6_horn_lowhead_1/collision shapes = \"1\", a fresh load shows \"10\"",
+ "original_length": 2,
+ "reproducible": true,
+ "steps": [
+  "click link:leg_right_krs_1__M3x6_horn_lowhead_1 button.cl-btn.cl-fgo#0  \"fit and add\""
+ ],
+ "actions": [
+  {
+   "kind": "click",
+   "loc": {
+    "ctx": {
+     "type": "link",
+     "name": "leg_right_krs_1__M3x6_horn_lowhead_1"
+    },
+    "sig": "button.cl-btn.cl-fgo",
+    "nth": 0
+   },
+   "label": "fit and add",
+   "container": "linkinfo",
+   "group": "tr#11",
+   "overlay": null,
+   "verify": {
+    "undoRedo": false,
+    "persist": true,
+    "stale": true
+   },
+   "dialog": {
+    "prompt": "fzv_79",
+    "confirm": true
+   }
+  }
+ ]
+}

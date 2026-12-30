@@ -794,6 +794,7 @@ jobs:
           node repros/fingertip-mass-only-on-frame-only.mjs
           node repros/fingertip-acknowledge-all-one-undo.mjs
           node repros/fingertip-exclude-base-refused.mjs
+          node repros/jefy-stale-api-set-collision-link-collision-shapes-s9020.mjs
 
       - name: Upload the fuzzer's failure artifacts (on failure)
         if: failure()

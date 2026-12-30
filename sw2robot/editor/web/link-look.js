@@ -1,4 +1,5 @@
 import { queueEdit } from './edit-queue.js';
+import { refreshCompMeta } from './capture-progress.js';
 import { collPreviewRevealColliding } from './coacd-preview.js';
 import { viewer } from './dom.js';
 import { _tintLink, baseTint, savedMats, tintClones } from './frames.js';
@@ -102,13 +103,27 @@ export function resetLinkColor(linkName) {
   viewer.redraw();
 }
 
-// re-apply every server-persisted override (compMeta.color) to the live robot;
-// safe to call repeatedly (idempotent) once geometry + compMeta are both in
+// The one rule for the colour a link shows: packageState.linkColors (the
+// override the user chose, '#rrggbb'), else the mesh's own colour.  Every
+// path that paints a link's override, clears it or puts new meshes in place
+// shows it through showLinkColor / applyPersistedColors.
+export function showLinkColor(name) {
+  const hex = packageState.linkColors[name];
+  if (hex) { applyLinkColor(name, hex); } else { resetLinkColor(name); }
+}
+
+// show every link's colour (after a load or an edit rebuild, after fresh
+// component data, when the heat view hands the colours back); idempotent
 export function applyPersistedColors() {
   if (!viewer.robot) { return; }
-  for (const [name, hex] of Object.entries(packageState.linkColors)) {
-    if (hex && viewer.robot.links[name]) { applyLinkColor(name, hex); }
-  }
+  for (const name of Object.keys(viewer.robot.links)) { showLinkColor(name); }
+}
+
+// record a link's override (null: none) as the page's choice -- before the
+// save, so a reload that lands while the save waits in the queue shows it too
+export function rememberLinkColor(name, hex) {
+  if (hex) { packageState.linkColors[name] = hex; } else { delete packageState.linkColors[name]; }
+  if (packageState.compMeta[name]) { packageState.compMeta[name].color = hex ?? null; }
 }
 
 // persist a colour (or null to clear) and apply it live; mirrors set_material's
@@ -116,19 +131,23 @@ export function applyPersistedColors() {
 export function setLinkColor(name, hex) {
   op('setColor', { link: name, color: hex });
   selectionState.colorPreviewLink = name;          // keep the true colour visible after applying
-  if (hex) { applyLinkColor(name, hex); } else { resetLinkColor(name); }
+  const before = packageState.linkColors[name] ?? null;
+  rememberLinkColor(name, hex);
+  showLinkColor(name);
   return queueEdit(async post => {
     try {
       const r = await post('/api/set_color', { link: name, color: hex });
-      if (packageState.compMeta[name]) { packageState.compMeta[name].color = r.color; }
-      if (r.color) { packageState.linkColors[name] = r.color; } else { delete packageState.linkColors[name]; }
+      rememberLinkColor(name, r.color);
+      // one component's colour reaches every link made of it: take the
+      // colours the server resolved to links, and show each link's
+      await refreshCompMeta();
       if (r.color) { pushRecentColor(r.color); }   // remember for the palette
       log(t('li.colorOk'), 'ok');
       if (name === selectionState.selectedLink) { selectLink(name); }   // refresh reset-btn state
     } catch (e) {
       // nothing was saved: show the colour the link still has
-      const kept = packageState.linkColors[name];
-      if (kept) { applyLinkColor(name, kept); } else { resetLinkColor(name); }
+      rememberLinkColor(name, before);
+      showLinkColor(name);
       log(t('li.colorFail', { e: e.message ?? e }), 'err');
     }
   });

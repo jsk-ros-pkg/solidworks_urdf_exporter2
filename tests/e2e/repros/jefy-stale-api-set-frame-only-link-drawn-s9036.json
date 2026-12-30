@@ -1,0 +1,73 @@
+{
+ "example": "jefy",
+ "seed": 9036,
+ "oracle": "stale",
+ "key": "/api/set_frame_only:link/drawn",
+ "detail": "after click row:leg_right_krs_1__KRS3300_scale_1 input.geo[type=checkbox]#0  \"export this link's shape and weight. Unc\" the page showed link body_servo_krs_1__body_krs_1/drawn = \"ffffff/1\", a fresh load shows \"ffffff/0.22\"",
+ "original_length": 47,
+ "reproducible": true,
+ "steps": [
+  "click button#tf#0  \"TF view: frame triads at every link + pa\"",
+  "undo",
+  "click row:leg_right_krs_1__KRS3300_scale_1 input.geo[type=checkbox]#0  \"export this link's shape and weight. Unc\""
+ ],
+ "actions": [
+  {
+   "kind": "click",
+   "loc": {
+    "ctx": {
+     "type": "doc",
+     "name": null
+    },
+    "sig": "button#tf",
+    "nth": 0
+   },
+   "label": "TF view: frame triads at every link + pa",
+   "container": "doc",
+   "group": null,
+   "overlay": null,
+   "verify": {
+    "undoRedo": false,
+    "persist": false,
+    "stale": false
+   },
+   "dialog": {
+    "prompt": "fzv_77",
+    "confirm": true
+   }
+  },
+  {
+   "kind": "undo",
+   "verify": {
+    "undoRedo": true,
+    "persist": false,
+    "stale": true
+   }
+  },
+  {
+   "kind": "click",
+   "loc": {
+    "ctx": {
+     "type": "row",
+     "name": "leg_right_krs_1__KRS3300_scale_1",
+     "text": "leg_right_krs_1__KRS3300_scale_1"
+    },
+    "sig": "input.geo[type=checkbox]",
+    "nth": 0
+   },
+   "label": "export this link's shape and weight. Unc",
+   "container": "tree",
+   "group": null,
+   "overlay": null,
+   "verify": {
+    "undoRedo": false,
+    "persist": true,
+    "stale": true
+   },
+   "dialog": {
+    "prompt": "fzv_47",
+    "confirm": true
+   }
+  }
+ ]
+}
