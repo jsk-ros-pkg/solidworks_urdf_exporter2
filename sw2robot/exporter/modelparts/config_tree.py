@@ -1755,6 +1755,8 @@ def _finalize_tree(comps, adjacency, base, parent_of, edge_info, root_rpy=None,
             parent=pa.link_name, child=ch.link_name, jtype=jtype,
             xyz=xyz, rpy=rpy, axis=axis, lower=lower, upper=upper,
             range_origin=origin if has_range(jtype) else None,
+            computed_over=(info.get("computed_over") if has_range(jtype)
+                           else None),
             effort=info.get("effort") if movable else None,
             velocity=info.get("velocity") if movable else None,
             dynamics=info.get("dynamics") if movable else None,

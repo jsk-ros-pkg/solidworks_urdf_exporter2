@@ -1173,17 +1173,26 @@ def _renamed_frames(before, after):
     return out
 
 
-def _mimic_followers(before, after, owned):
-    """The joints whose ``<mimic>`` follows one of the ``owned`` joints
-    (robot keys)."""
-    joints = {k[1] for k in owned if k[0] == "joint" and len(k) == 2}
-    out = set()
+def _mimic_coupled(before, after, owned):
+    """The joints coupled by ``<mimic>`` to one of the ``owned`` joints
+    (robot keys), through chains either way: a follower moves with its
+    leader, and a follower's range limits its leader's
+    (:func:`sw2robot.exporter.modelparts.loops.couple_mimic_ranges`)."""
+    links = []
     for r in (before, after):
         for n, j in r.by_name.items():
             m = j.find("mimic")
-            if m is not None and m.get("joint") in joints:
-                out.add(("joint", n))
-    return out
+            if m is not None and m.get("joint"):
+                links.append((n, m.get("joint")))
+    reached = {k[1] for k in owned if k[0] == "joint" and len(k) == 2}
+    start, grew = set(reached), True
+    while grew:
+        grew = False
+        for a, b in links:
+            if (a in reached) != (b in reached):
+                reached |= {a, b}
+                grew = True
+    return {("joint", n) for n in reached - start}
 
 
 def _owned_below(before, after, owned):
@@ -1211,7 +1220,7 @@ def _retyped(before, after, owned):
     types, so any joint may turn or be named anew -- but the links
     elsewhere stay as they were.  Except their types: a joint that is not
     owned keeps its URDF type (a joint coupled by mimic may still change,
-    through :func:`_mimic_followers`)."""
+    through :func:`_mimic_coupled`)."""
     children = {r.by_name[n].find("child").get("link")
                 for kind, n in (k for k in owned if len(k) == 2)
                 if kind == "joint" for r in (before, after)
@@ -1269,7 +1278,7 @@ EDIT_KINDS = {
     # mimic, and what a change of the joint's type may change
     # (:func:`_retyped`) when the edit changed it -- whichever field asked
     # for it (a range edit can make a joint continuous or revolute)
-    "joint": lambda b, a, owned: _mimic_followers(b, a, owned)
+    "joint": lambda b, a, owned: _mimic_coupled(b, a, owned)
     | _retyped(b, a, owned),
     # a per-link setting (mass, density, inertial, colour, collision,
     # mass-only, frame-only) reaches the one link its key resolves to
@@ -1281,7 +1290,7 @@ EDIT_KINDS = {
     # another part, and then every joint may turn
     "exclude": lambda b, a, owned: (
         _everything(b, a) if _root_part(b) != _root_part(a)
-        else _mimic_followers(b, a, owned)),
+        else _mimic_coupled(b, a, owned)),
     # ports: every port link and joint is owned (they are named by place)
     "port": lambda b, a, owned: set(),
     # the root's frame: the root link and the joints from it (owned); a

@@ -383,6 +383,11 @@ class Joint:
     # {"lower": range_end, "upper": range_end}; None for a joint without a
     # range or one built without the tree (a variant's frozen joint)
     range_origin: dict | None = None
+    # a mimic follower whose range ends the build computed (a rack's, a
+    # four-bar's: RANGE_COMPUTED): its master's (lower, upper) they were
+    # worked out over; couple_mimic_ranges works them out again only when
+    # the master's range is no longer that
+    computed_over: tuple | None = None
     # actuator limits: None -> the URDF writer's defaults (effort 10, velocity 3.14)
     effort: float | None = None
     velocity: float | None = None

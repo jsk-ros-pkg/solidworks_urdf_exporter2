@@ -14,6 +14,7 @@ from .. import sectioncfg
 from ..geometry import matrix_to_xyz_rpy
 from ..inertia import solidworks_solid_volume
 from ..instance_tree import InstanceTree, level_anchors
+from ..joint_types import RANGE_SW2URDF
 from ..linkref import report_left_out
 from ..mass_model import MassModel
 from ..mate_relation import classify_edge
@@ -66,6 +67,7 @@ from .expand import (
 from .hardware import is_fastener_part, keep_actuated_joints, review_joint_drives
 from .limits import _attach_limit_joints, _limit_spec, attach_base_held_limits
 from .loops import (
+    couple_mimic_ranges,
     report_unrepresented_couplings,
     resolve_mimic_masters,
     split_loop_joints,
@@ -1559,11 +1561,14 @@ def place_deferred_ports(model, config, deferred_ports, port_positions,
                    + model.ports[len(port_positions):])
 
 
-def resolve_joint_names(model, config, cad_names):
+def resolve_joint_names(model, config, cad_names, sw2_compat=False):
     """Resolve the config's joint references against the built joints.
 
     Sets ``model.split_joint_refs`` and ``model.joint_names``, the mimic
-    masters, and re-signs reversed followers, in place.
+    masters, and re-signs reversed followers, in place; then makes the
+    mimic chains' ranges agree.  Under ``sw2urdf_compat`` (``sw2_compat``),
+    which reproduces the add-in's own export, a range end the add-in
+    authored stays exactly as authored.
     """
     joint_names = name_map(config, "joint_names")
     from ..jointref import JointIndex
@@ -1575,6 +1580,8 @@ def resolve_joint_names(model, config, cad_names):
                                            keep_unknown=True)
     resolve_mimic_masters(model.joints, joint_names, index=jindex)
     _resign_reversed_followers(model.joints)
+    couple_mimic_ranges(model.joints,
+                        keep=(RANGE_SW2URDF,) if sw2_compat else ())
 
 
 def settle_parts(graph, comps, adjacency, config, sw2, weld):
@@ -1755,7 +1762,7 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
                                        port_positions, cad_names)
     place_deferred_ports(model, config, deferred_ports, port_positions,
                          cad_names)
-    resolve_joint_names(model, config, cad_names)
+    resolve_joint_names(model, config, cad_names, sw2_compat=sw2.compat)
     share_link_settings(model)
     if config:
         from ..linkref import model_index

@@ -7,7 +7,9 @@ import numpy as np
 from .. import report as _report
 from ..joint_types import (
     RANGE_COMPUTED,
+    RANGE_NONE,
     can_mimic,
+    is_placeholder_end,
     is_rotary,
     is_single_dof,
     range_origin,
@@ -87,14 +89,235 @@ def _auto_mimic(comps, adjacency, parent_of, edge_info):
         fi["mimic"] = {"joint": mname, "multiplier": round(mult, 6),
                        "offset": 0.0}
         # the follower must be able to reach multiplier x the master's whole
-        # range, otherwise it clamps mid-stroke and the coupling freezes
+        # range, otherwise it clamps mid-stroke and the coupling freezes; an
+        # end the follower states itself stays, and limits the master
+        # through the multiplier (couple_mimic_ranges)
         mi = edge_info[master]
-        fi["lower"], fi["upper"] = sorted((mult * mi["lower"],
-                                           mult * mi["upper"]))
-        fi["range_origin"] = range_origin(RANGE_COMPUTED)
+        _fill_unstated(fi, sorted((mult * mi["lower"], mult * mi["upper"])),
+                       (mi["lower"], mi["upper"]))
         note = fi.get("note") or "geo:"
         fi["note"] = note + (f"; mimic {mname} x{round(mult, 3)} "
                              f"(dual rack on {link_of.get(common, common)})")
+
+
+def _is_stated(origin, end):
+    """The ``end`` of a range with ``origin`` is stated by the CAD or the
+    joint config: neither the placeholder nor worked out by the build."""
+    src = ((origin or {}).get(end) or {}).get("source")
+    return src not in (None, RANGE_NONE, RANGE_COMPUTED)
+
+
+def _fill_unstated(info, span, over):
+    """Give each end of ``info``'s range that nothing states the computed
+    ``span``'s; a stated end keeps its value and origin.  ``over`` is the
+    master's ``(lower, upper)`` that ``span`` was worked out over; it is
+    kept as ``computed_over`` (:attr:`Joint.computed_over`)."""
+    origin = dict(info.get("range_origin") or {})
+    for end, value in zip(("lower", "upper"), span):
+        if not _is_stated(origin, end):
+            info[end] = value
+            origin[end] = range_origin(RANGE_COMPUTED)[end]
+    info["range_origin"] = origin
+    info["computed_over"] = tuple(float(x) for x in over)
+
+
+def _mimic_map(mimic):
+    """``q_follower = f(q_master)`` of a resolved ``mimic``, and ``(a, b)``
+    when it is the line ``a * q + b`` (else None)."""
+    mult = float(mimic.get("multiplier", 1.0))
+    off = float(mimic.get("offset", 0.0) or 0.0)
+    poly = mimic.get("poly")
+    if poly:
+        coeffs = [float(c) for c in poly]
+        return (lambda q: float(np.polyval(coeffs, q)) + off), None
+    return (lambda q: mult * q + off), (mult, off)
+
+
+def _compose(outer, inner):
+    """``outer`` after ``inner``, both as :func:`_mimic_map` returns."""
+    (fo, lo), (fi, li) = outer, inner
+    line = None
+    if lo is not None and li is not None:
+        line = (lo[0] * li[0], lo[0] * li[1] + lo[1])
+    return (lambda q: fo(fi(q))), line
+
+
+_COUPLE_SAMPLES = 401
+
+def _preimage(fmap, lo, hi, span):
+    """The leader values in ``span`` whose follower value lies in
+    ``[lo, hi]`` (either may be infinite), as ``(a, b)``; None when they
+    leave no motion (none, or one value)."""
+    f, line = fmap
+    if line is not None:
+        a, b = line
+        if abs(a) < 1e-15:
+            return span if lo <= b <= hi else None
+        ends = sorted(((lo - b) / a, (hi - b) / a))
+        out = (max(span[0], ends[0]), min(span[1], ends[1]))
+        return out if out[0] < out[1] else None
+    # a polynomial coupling: sample the leader's span, then bisect each edge
+    qs = np.linspace(span[0], span[1], _COUPLE_SAMPLES)
+
+    def ok(q):
+        return lo - 1e-12 <= f(q) <= hi + 1e-12
+    inside = [i for i, q in enumerate(qs) if ok(q)]
+    if not inside:
+        return None
+
+    def edge(good, bad):
+        for _ in range(60):
+            mid = 0.5 * (good + bad)
+            good, bad = (mid, bad) if ok(mid) else (good, mid)
+        return good
+    i0, i1 = inside[0], inside[-1]
+    a = qs[i0] if i0 == 0 else edge(qs[i0], qs[i0 - 1])
+    b = qs[i1] if i1 == len(qs) - 1 else edge(qs[i1], qs[i1 + 1])
+    a, b = round(float(a), 9), round(float(b), 9)
+    return (a, b) if a < b else None
+
+
+def _image(fmap, span):
+    """``(min, max)`` of the follower over the leader's ``span``."""
+    f, line = fmap
+    if line is not None:
+        return tuple(sorted((f(span[0]), f(span[1]))))
+    vals = [f(q) for q in np.linspace(span[0], span[1], _COUPLE_SAMPLES)]
+    return round(min(vals), 9), round(max(vals), 9)
+
+
+def couple_mimic_ranges(joints, keep=()):
+    """Make every mimic chain's ranges agree: the one place that does.
+
+    A follower's end that the CAD or the joint config states limits its
+    leader through the coupling (any multiplier, a polynomial too, through
+    chains of mimics and several followers), whichever joint leads; an end
+    that is only the placeholder narrows nothing, and a leader's end whose
+    source is in ``keep`` is never narrowed.  When the stated ranges leave
+    no motion in common, it is reported and the ranges are left as they are.
+
+    Then a follower's end the build computed (a rack's, a four-bar's) is
+    worked out again, as what the leader's range drives it over, only when
+    its master's range is no longer the one it was computed over
+    (:attr:`Joint.computed_over`): a four-bar's sampled swing is exact, the
+    image of its fitted polynomial is not.  Stated and placeholder ends
+    stay.
+
+    Parameters
+    ----------
+    joints : list of Joint
+        The model's joints, mimic masters resolved to joint ids
+        (:func:`resolve_mimic_masters`); ranges are changed in place.
+    keep : collection of str
+        Range sources (:data:`~..joint_types.RANGE_SOURCES`) whose ends
+        stay exactly as given: ``RANGE_SW2URDF`` under ``sw2urdf_compat``,
+        which reproduces the add-in's own export.
+    """
+    by_id = {j.name: j for j in joints}
+    master_of = {j.name: str(j.mimic["joint"]) for j in joints
+                 if j.mimic and j.mimic.get("joint")
+                 and str(j.mimic["joint"]) in by_id}
+    followers = {}
+    for f, m in sorted(master_of.items()):
+        followers.setdefault(m, []).append(f)
+    roots = sorted(m for m in followers if m not in master_of)
+    for root in roots:
+        lead = by_id[root]
+        if lead.lower is None or lead.upper is None:
+            continue
+        # every follower below the root with its map from the root's value,
+        # masters before their followers
+        chain, order = {}, []
+        level = [(f, _mimic_map(by_id[f].mimic)) for f in followers[root]]
+        while level:
+            nxt = []
+            for name, fmap in level:
+                if name in chain:
+                    continue
+                chain[name] = fmap
+                order.append(name)
+                nxt += [(sub, _compose(_mimic_map(by_id[sub].mimic), fmap))
+                        for sub in followers.get(name, ())]
+            level = nxt
+        origin = lead.range_origin or {}
+        span = [lead.lower if not is_placeholder_end(origin, "lower")
+                else -np.inf,
+                lead.upper if not is_placeholder_end(origin, "upper")
+                else np.inf]
+        kept = {e for e in ("lower", "upper")
+                if (origin.get(e) or {}).get("source") in keep}
+        new_origin = {e: dict(origin[e]) for e in ("lower", "upper")
+                      if origin.get(e)}
+        empty = None
+        for name in sorted(chain):
+            fj = by_id[name]
+            fo = fj.range_origin or {}
+            flo = (fj.lower if fj.lower is not None
+                   and _is_stated(fo, "lower") else -np.inf)
+            fhi = (fj.upper if fj.upper is not None
+                   and _is_stated(fo, "upper") else np.inf)
+            if flo == -np.inf and fhi == np.inf:
+                continue
+            probe = span
+            if not np.all(np.isfinite(probe)) and chain[name][1] is None:
+                # a polynomial is sampled over a finite span: the leader's
+                # own range, placeholder included, is where it was fitted
+                probe = [lead.lower if span[0] == -np.inf else span[0],
+                         lead.upper if span[1] == np.inf else span[1]]
+            got = _preimage(chain[name], flo, fhi, tuple(probe))
+            if got is None:
+                empty = name
+                break
+            for i, end in ((0, "lower"), (1, "upper")):
+                if end in kept:
+                    continue
+                if (got[i] > span[0]) if i == 0 else (got[i] < span[1]):
+                    span[i] = got[i]
+                    # the end follower whose stated end now bounds the leader
+                    a = chain[name][1][0] if chain[name][1] else (
+                        chain[name][0](got[1]) - chain[name][0](got[0]))
+                    fend = end if a > 0 else ("upper" if end == "lower"
+                                              else "lower")
+                    if _is_stated(fo, fend):
+                        new_origin[end] = dict(fo[fend])
+        if empty is not None:
+            _report.note(
+                "cad",
+                f"joint '{empty}' mimics a chain led by '{root}', but their "
+                f"stated ranges leave no motion in common; the ranges are "
+                f"left as they are -- fix a limit in the CAD or the joint "
+                f"config", subject=empty)
+            continue
+        lo = lead.lower if span[0] == -np.inf else float(span[0])
+        hi = lead.upper if span[1] == np.inf else float(span[1])
+        if (lo, hi) != (lead.lower, lead.upper):
+            lead.lower, lead.upper = round(lo, 9), round(hi, 9)
+            lead.range_origin = new_origin
+        if any(is_placeholder_end(lead.range_origin, e)
+               for e in ("lower", "upper")):
+            continue      # a range nobody stated drives no follower's range
+        for name in order:
+            fj = by_id[name]
+            master = by_id[master_of[name]]
+            if fj.lower is None or fj.upper is None:
+                continue
+            over = (master.lower, master.upper)
+            if fj.computed_over is not None and tuple(fj.computed_over) == over:
+                continue      # what the build computed over this very range
+            fo = dict(fj.range_origin or {})
+            computed = [e for e in ("lower", "upper")
+                        if (fo.get(e) or {}).get("source") == RANGE_COMPUTED]
+            if not computed:
+                # a stated end stays what was stated: the leader now keeps
+                # the follower within it.  A placeholder end stays one, as
+                # a package edited without the build keeps it
+                continue
+            image = dict(zip(("lower", "upper"),
+                             _image(chain[name], (lead.lower, lead.upper))))
+            for end in computed:
+                setattr(fj, end, round(image[end], 9))
+            fj.range_origin = fo
+            fj.computed_over = over
 
 
 def _circle_isect(c0, r0, c1, r1, branch):
@@ -524,10 +747,11 @@ def _auto_loop_mimic(comps, adjacency, parent_of, edge_info, base,
             fi["mimic"] = {"joint": mname, "multiplier": round(mult, 6),
                            "offset": 0.0, "poly": poly}
             # the follower's real limit is the span it actually sweeps over the
-            # driver's reachable arc
-            fi["lower"], fi["upper"] = (round(float(qf.min()), 6),
-                                        round(float(qf.max()), 6))
-            fi["range_origin"] = range_origin(RANGE_COMPUTED)
+            # driver's reachable arc; an end the follower states stays, and
+            # limits the driver (couple_mimic_ranges)
+            _fill_unstated(fi, (round(float(qf.min()), 6),
+                                round(float(qf.max()), 6)),
+                           (di["lower"], di["upper"]))
             note = fi.get("note") or "geo:"
             fi["note"] = note + (f"; mimic {mname} x{round(mult, 3)} "
                                  f"(four-bar loop closure)")
