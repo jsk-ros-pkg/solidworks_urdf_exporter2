@@ -22,6 +22,7 @@ from ..mate_relation import (
     _edge_is_weak,
     _mate_constraints,
     _stated_joint,
+    axis_has_line,
     canonical_basis,
     mate_form_ends,
     mate_relation,
@@ -2108,6 +2109,9 @@ def _demote_coaxial_duplicates(edge, adjacency):
     movable they add phantom DOF and half the unit (servo body included)
     spins.  Keep the largest-radius edge per axis line, fix the others.
 
+    Only an axis that is a line (:func:`axis_has_line`) can be shared: a
+    slide between plane mates has a direction but no line of its own.
+
     An edge is a duplicate only of one with the same kind of motion (a slide
     is no support bearing of a hinge on its line), and a joint a person
     stated (:func:`_person_stated`) is never fixed here.
@@ -2142,6 +2146,8 @@ def _demote_coaxial_duplicates(edge, adjacency):
         kept = []
         for key in keys:
             jt, ax, note = edge[key]
+            if not axis_has_line(ax):
+                continue                  # a slide between planes: no line
             p = np.asarray(ax[0], float)
             d = np.asarray(ax[1], float)
             kind = is_rotary(jt)

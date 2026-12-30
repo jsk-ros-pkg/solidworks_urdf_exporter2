@@ -732,6 +732,30 @@ def mate_motion_basis(mates):
     return None if geo is None else geo.basis.copy()
 
 
+class LinelessAxis(tuple):
+    """``(point, direction)`` of a motion that has a direction but no line.
+
+    A slide between plane mates moves along ``direction`` anywhere: the
+    point is only a reference (where its frame sits), not a line the part
+    rides on.  Readers that compare lines ask :func:`axis_has_line`."""
+
+    __slots__ = ()
+
+    def __new__(cls, point, direction):
+        return super().__new__(cls, (point, direction))
+
+    def __getnewargs__(self):
+        return tuple(self)                    # copy / pickle keep the kind
+
+
+def axis_has_line(axis):
+    """Whether ``axis`` (point, direction) names a line in space.
+
+    False for None and for a :class:`LinelessAxis`: two such axes with the
+    same direction are never "the same line"."""
+    return axis is not None and not isinstance(axis, LinelessAxis)
+
+
 def _classify_geometry(geo, strict=False, min_radius=None):
     """(jtype, axis, note) of one analysed mate set (see classify_edge_geo)."""
     recs, N, axes, flags = geo.recs, geo.basis, geo.axes, geo.flags
@@ -766,7 +790,7 @@ def _classify_geometry(geo, strict=False, min_radius=None):
                 return "fixed", None, \
                     "geo: only axial slide along a fastener axis" + extra
             p0 = recs[0]["points"][0] if recs[0]["points"] else [0, 0, 0]
-            return "prismatic", (np.array(p0, float), vn), \
+            return "prismatic", LinelessAxis(np.array(p0, float), vn), \
                 "geo: 1 DOF pure translation" + extra
         pitch = float(w @ v) / float(w @ w)
         if abs(pitch) < 1e-6:
