@@ -231,10 +231,11 @@ CAD の言葉のままです。
         --config examples/quadruped/quadruped.joints.yaml
     ```
 
-!!! warning "再抽出すると関節設定は上書きされる"
-    `--config` なしで `sw2urdf` をもう一度実行すると、`quadruped.joints.yaml` が
-    新しく書き直されます。編集した後に再抽出するときは
-    `--config examples/quadruped/quadruped.joints.yaml` を付けてください。
+!!! note "再抽出しても関節設定は残る"
+    `--config` なしで `sw2urdf` をもう一度実行すると、パッケージ自身の
+    `quadruped.joints.yaml` を使ってビルドし、そのファイルは変更しません。
+    新しいテンプレートで上書きするのは `--fresh-config` を付けたときだけで、
+    CAD の既定値からやり直します。
 
 ### 関節原点の位置 {#joint-origin}
 

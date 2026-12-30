@@ -704,8 +704,10 @@ python -m sw2robot.exporter.build output/<robot> --config output/<robot>/<robot>
 ```
 
 This writes `urdf/<robot>_modules.urdf` beside the normal URDF, and every
-package option (`--ros-pkg`, `--ros2` with its Gazebo launch, `--isaac`,
-`--mujoco`) makes its package from the variant, named after it. A variant that
+package option (`--ros-pkg`, `--ros2` with its Gazebo launch, `--mujoco`)
+makes its package from the variant, named after it. `--isaac` is an option of
+`sw2urdf` only; `sw2urdf ... --variant modules --isaac` makes the Isaac package
+from the variant the same way. A variant that
 cannot be resolved -- a link entered by two joints with no `parent` or `joint`
 choice, a loop, a rotary joint whose link origin is off its axis, a name that
 is not in the model -- fails with the list of problems instead of guessing.
@@ -951,7 +953,7 @@ sw2robot.
   such as an STL written from code. It reaches the URDF as a `<material>` and
   every export built from it. A joint config `colors:` entry still wins, and
   a part with neither keeps its mesh's own colours.
-- `schema_version` is 3. A file without it loads as version 1. A file newer
+- `schema_version` is 4. A file without it loads as version 1. A file newer
   than the installed sw2robot is refused.
 - A component's `sw_inertia` is `(ixx, ixy, ixz, iyy, iyz, izz)` about its
   centre of mass, with URDF's products of inertia (−∫xy dm). Before version
