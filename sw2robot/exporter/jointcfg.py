@@ -134,6 +134,7 @@ from sw2robot._cached_file import replace_text
 
 from .geometry import fmt_joint_num
 from .joint_types import (
+    RANGE_COMPUTED,
     RANGE_CONFIG,
     RANGE_NONE,
     URDF_JOINT_TYPES,
@@ -296,8 +297,11 @@ def row_range_origin(lower, upper, known=()):
     known : iterable of dict
         The ranges the other sources give the row's pair, each
         ``{"lower": float or None, "upper": float or None, "origin":
-        range_end}``, oriented and turned as the row's values are.  The
-        first that matches an end wins.
+        range_end}``, oriented and turned as the row's values are, and
+        optionally ``"tol"``: a range the build works out again (a
+        computed one, :func:`~.modelparts.loops.couple_mimic_ranges`)
+        matches within that absolute tolerance rather than as written.
+        The first that matches an end wins.
 
     Returns
     -------
@@ -313,8 +317,14 @@ def row_range_origin(lower, upper, known=()):
         if value is None:
             return RANGE_NONE
         text = _yaml_joint_num(value)
-        return next((k["origin"] for k in known if k.get(end) is not None
-                     and _yaml_joint_num(k[end]) == text), RANGE_CONFIG)
+
+        def matches(k):
+            if k.get(end) is None:
+                return False
+            if k.get("tol") is not None:
+                return abs(float(value) - float(k[end])) <= k["tol"]
+            return _yaml_joint_num(k[end]) == text
+        return next((k["origin"] for k in known if matches(k)), RANGE_CONFIG)
 
     return range_origin(end_origin("lower", lower),
                         end_origin("upper", upper))
@@ -513,6 +523,17 @@ def write_template(model, path, settings=None):
             if m.get("poly"):
                 poly = ", ".join(repr(float(x) + 0.0) for x in m["poly"])
                 lines.append(f"      poly: [{poly}]")
+            # the master range the build computed this row's range over:
+            # read back, the range is still the build's, worked out again
+            # when the master's range is edited
+            # (modelparts.loops._restated_computed_ends)
+            over = getattr(j, "computed_over", None)
+            if over is not None and any(
+                    (o or {}).get("source") == RANGE_COMPUTED
+                    for o in (getattr(j, "range_origin", None)
+                              or {}).values()):
+                lines.append(f"      over: [{_yaml_joint_num(over[0])}, "
+                             f"{_yaml_joint_num(over[1])}]")
         elif "mimic" in getattr(j, "source_stated", ()):
             # the source states a mimic this joint does not follow: a row
             # without the key would take it back (over_source)

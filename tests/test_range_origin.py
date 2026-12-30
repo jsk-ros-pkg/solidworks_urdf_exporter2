@@ -304,10 +304,10 @@ def test_a_carried_limit_mate_keeps_its_origin_on_a_rebuild(tmp_path):
                                            "upper": CONFIG}
 
 
-def test_a_computed_range_reads_back_as_config(tmp_path):
-    """The closed-loop analysis does not run on a build from a joints.yaml,
-    so nothing gives the computed values to compare a row with: a row
-    restating them is stated in the config (link_table's docstring)."""
+def test_a_computed_range_reads_back_as_computed(tmp_path):
+    """A row restating the range the build computed over its master's
+    recorded range is the build's, as a restated limit mate's is
+    (link_table's docstring)."""
     from test_loop_mimic import _parallelogram
 
     from sw2robot.exporter.model import build_model
@@ -320,7 +320,7 @@ def test_a_computed_range_reads_back_as_config(tmp_path):
     assert computed
     again = _rebuilt(graph, model, tmp_path)
     for child in computed:
-        assert _origins(again)[child] == range_origin("config"), child
+        assert _origins(again)[child] == range_origin("computed"), child
     ranges = {j.child: (j.lower, j.upper) for j in model.joints}
     assert {j.child: (j.lower, j.upper) for j in again.joints} == ranges
 
