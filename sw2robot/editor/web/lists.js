@@ -3,7 +3,6 @@ import { viewer } from './dom.js';
 import { extractFlow } from './export-box.js';
 import { doRename, resetAllNames } from './joint-rows.js';
 import { loadRobot } from './load.js';
-import { refreshHistory } from './root-frame.js';
 import { op } from './session-log.js';
 import { replacePanel } from './panel-state.js';
 import { packageState } from './state.js';
@@ -153,7 +152,6 @@ function toggleSw2urdfVerbatim() {
       syncSw2urdfButton();
       log(t('sw2urdf.ok', { mode: packageState.currentInfo.sw2urdf.mode }), 'ok');
       await loadRobot(packageState.currentInfo, { keepPose: true, followCamera: true });
-      refreshHistory();
     } catch (e) {
       log(t('sw2urdf.fail', { e: e.message ?? e }), 'err');
     }

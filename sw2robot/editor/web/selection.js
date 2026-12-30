@@ -17,7 +17,7 @@ import {
 } from './joint-type.js';
 import { loadRobot } from './load.js';
 import { clearMimic, updateMimic } from './mimic.js';
-import { refreshHistory } from './root-frame.js';
+import { urdfFrameOf } from './root-frame.js';
 import { packageState, selectionState } from './state.js';
 import { THREE } from './three-setup.js';
 // ---- selection visuals: link frame triad + centre-of-mass marker --------
@@ -81,7 +81,9 @@ export function showSelectionVisuals(name) {
   const box = ownLinkBox(link, new THREE.Box3());
   const diag = box.isEmpty() ? 0.05
     : box.getSize(new THREE.Vector3()).length();
+  // the link's frame as its URDF writes it, which its inertial is written in
   const g = new THREE.Group();
+  g.applyMatrix4(urdfFrameOf(link));
   g.add(makeTriad(Math.max(diag * 0.55, 0.025),
                   Math.max(diag * 0.006, 0.0008)));
   const inert = parseInertial(link);
@@ -90,12 +92,13 @@ export function showSelectionVisuals(name) {
       new THREE.SphereGeometry(Math.max(diag * 0.035, 0.002), 16, 12),
       new THREE.MeshBasicMaterial({ color: 0xff4dd2, depthTest: false,
                                     transparent: true, opacity: 0.9 }));
+    com.name = 'com';
     com.position.set(...inert.com);
     com.renderOrder = 999;
     g.add(com);
   }
   markHelper(g);
-  link.add(g);                        // link frame: follows FK
+  link.add(g);                        // follows FK
   selectionState.selVis = g;
   viewer.redraw();
 }
@@ -223,7 +226,6 @@ function applyPhysics(child, phys) {
       }
       log(t('phys.done'), 'ok');
       await loadRobot(packageState.currentInfo, { keepPose: true });
-      refreshHistory();
     } catch (e) {
       log(t('phys.fail', { e: e.message ?? e }), 'err');
       selectionState.reselectAfterLoad = null;

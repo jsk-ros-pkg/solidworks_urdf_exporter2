@@ -16,7 +16,6 @@ import {
 } from './link-look.js';
 import { loadRobot, resetPose, resetView } from './load.js';
 import { applyMimic, cancelMimic, enterMimicMode } from './mimic.js';
-import { refreshHistory } from './root-frame.js';
 import {
   mimicState, packageState, selectionState, treeState, viewState,
 } from './state.js';
@@ -100,7 +99,6 @@ async function bulkSetDensity(d) {       // set material density on all (rebuild
       log(t('bulk.densityOk', { n: links.length }), 'ok');
       clearBoxSelection();
       await loadRobot(packageState.currentInfo, { keepPose: true });
-      refreshHistory();
     } catch (e) {
       log(t('bulk.densityFail', { e: e.message ?? e }), 'err');
     } finally {

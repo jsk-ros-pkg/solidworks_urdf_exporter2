@@ -13,6 +13,7 @@
 import { markHelper } from './bootstrap.js';
 import { robotBox } from './camera-reroot.js';
 import { viewer } from './dom.js';
+import { urdfFrameOf } from './root-frame.js';
 import { THREE } from './three-setup.js';
 
 // Which axis each plane's normal runs along, and the rotation that takes
@@ -56,8 +57,11 @@ export function showMirrorPlane(plane) {
   const size = box.getSize(new THREE.Vector3());
   const span = Math.max(size.x, size.y, size.z, 0.05) * 1.15;
   // the plane passes through the root origin along its normal; centre it on the
-  // robot in the other two axes so it frames the parts it will reflect
-  const centre = robot.worldToLocal(box.getCenter(new THREE.Vector3()));
+  // robot in the other two axes so it frames the parts it will reflect.  It is
+  // a plane of the current root frame: the root link's URDF frame
+  const rootFrame = urdfFrameOf(robot);
+  const centre = robot.worldToLocal(box.getCenter(new THREE.Vector3()))
+    .applyMatrix4(rootFrame.clone().invert());
   centre.setComponent(spec.normal, 0);
 
   const group = new THREE.Group();
@@ -77,6 +81,7 @@ export function showMirrorPlane(plane) {
   group.add(quad, edge);
   group.rotation.set(...spec.rot);
   group.position.copy(centre);
+  group.applyMatrix4(rootFrame);
   // under the selection triad and the axis glyphs, over the meshes
   quad.renderOrder = 900;
   edge.renderOrder = 901;

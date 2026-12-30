@@ -7,7 +7,6 @@ import { applyTypeChanges } from './joint-type.js';
 import { selectLink } from './link-info.js';
 import { loadRobot } from './load.js';
 import { editRefusal } from './refused-edits.js';
-import { refreshHistory } from './root-frame.js';
 import { _markerRestVisible } from './selection.js';
 import { op } from './session-log.js';
 import {
@@ -25,7 +24,6 @@ export function setExclude(body, what) {
       const r = await post('/api/set_exclude', body);
       log(t('excl.now', { n: r.excluded.length }), 'ok');
       await loadRobot(packageState.currentInfo, { keepPose: true });
-      refreshHistory();
     } catch (e) {
       log(t('excl.fail', { e: e.message ?? e }), 'err');
     }

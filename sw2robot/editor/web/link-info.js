@@ -18,9 +18,11 @@ import {
   DEFAULT_MIRROR_PLANE, guessRename, hideMirrorPlane, showMirrorPlane,
   specThatGenerated,
 } from './mirror-plane.js';
-import { matPickDensity, matSelectHtml } from './mass-editor.js';
+import {
+  applyLinkEdit, matPickDensity, matSelectHtml, postArgs,
+} from './mass-editor.js';
 import { keepPanelState } from './panel-state.js';
-import { refreshHistory } from './root-frame.js';
+import { ROBOT_REPOSED } from './root-frame.js';
 import {
   jointPanelHtml, parseInertial, revealSelectedJointAxis,
   showSelectionVisuals, wireJointPanel,
@@ -310,35 +312,17 @@ export function fillLinkInfo(name) {
   if (j) { wireJointPanel(el, j); }
   // source toggle: check -> pin an explicit target mass at the current mass;
   // uncheck -> clear it, back to material / density
-  const setMass = async (mass) => {
-    await queueEdit(async post => {
-      try {
-        const r = await post('/api/set_masses', { link: name, mass });
-        log(mass != null ? t('mass.setMassOk', { name, m: mass }) : t('mass.setOk'), 'ok');
-        // refresh compMeta FIRST so the reselect below re-renders the popup in the
-        // new state (checkbox / override), not the stale pre-edit one
-        await refreshCompMeta();
-        selectionState.reselectAfterLoad = name;   // reopen this popup when the reload completes
-        await loadRobot(packageState.currentInfo, { keepPose: true });
-        refreshHistory();
-      } catch (err) { log(t('mass.fail', { e: err.message ?? err }), 'err'); }
-    });
-  };
-  // export shape + weight, or emit a bare frame (same switch as the joint row).
-  // Follows setMass' order: refresh the metadata BEFORE the reload so the panel
-  // that reopens shows the new state, not the stale pre-edit one.
-  el.querySelector('#li_geo')?.addEventListener('change', async e => {
+  // (applyLinkEdit: a refused value is put back to the server's)
+  const setMass = mass => applyLinkEdit(
+    postArgs('/api/set_masses', { link: name, mass }),
+    { rebuild: true, reselect: name,
+      okMsg: mass != null ? t('mass.setMassOk', { name, m: mass }) : undefined });
+  // export shape + weight, or emit a bare frame (same switch as the joint row)
+  el.querySelector('#li_geo')?.addEventListener('change', e => {
     const off = !e.target.checked;
-    await queueEdit(async post => {
-      try {
-        const r = await post('/api/set_frame_only', { link: name, on: off });
-        log(t(off ? 'row.frameOnlyOn' : 'row.frameOnlyOff', { name }), 'ok');
-        await refreshCompMeta();
-        selectionState.reselectAfterLoad = name;   // reopen this popup when the reload completes
-        await loadRobot(packageState.currentInfo, { keepPose: true });
-        refreshHistory();
-      } catch (err) { log(t('mass.fail', { e: err.message ?? err }), 'err'); }
-    });
+    applyLinkEdit(postArgs('/api/set_frame_only', { link: name, on: off }),
+                  { rebuild: true, reselect: name,
+                    okMsg: t(off ? 'row.frameOnlyOn' : 'row.frameOnlyOff', { name }) });
   });
   // generate / drop the mirrored limb; the server rebuilds and rolls the config
   // back if the build refuses, so a failure here really means nothing changed
@@ -361,7 +345,6 @@ export function fillLinkInfo(name) {
         await refreshCompMeta();
         selectionState.reselectAfterLoad = name;
         await loadRobot(packageState.currentInfo, { keepPose: true });
-        refreshHistory();
       } catch (err) {
         log(t('li.mirrorFail', { e: err.message ?? err }), 'err');
         // the panel is only rebuilt on success, so hand the button back here
@@ -415,18 +398,9 @@ export function fillLinkInfo(name) {
     if (d === undefined) { sel.selectedIndex = 0; return; }
     op('setMaterial', { link: name, density: d });
     log(t('li.settingDensity', { name, d: d ?? t('li.swValue') }));
-    await queueEdit(async post => {
-      try {
-        const r = await post('/api/set_material', { link: name, density: d });
-        log(t('li.densityOk'), 'ok');
-        await refreshCompMeta();    // fresh meta so the reselect shows the override
-        selectionState.reselectAfterLoad = name;   // reopen this popup when the reload completes
-        await loadRobot(packageState.currentInfo, { keepPose: true });
-        refreshHistory();
-      } catch (e) {
-        log(t('li.densityFail', { e: e.message ?? e }), 'err');
-      }
-    });
+    applyLinkEdit(postArgs('/api/set_material', { link: name, density: d }),
+                  { rebuild: true, reselect: name, okMsg: t('li.densityOk'),
+                    failMsg: e => t('li.densityFail', { e }) });
   });
   el.querySelector('#li_masst')?.addEventListener('change', (e) => {
     const v = e.target.value.trim();
@@ -468,11 +442,11 @@ export function fillLinkInfo(name) {
           await post('/api/set_inertial', body);
           log(t('li.inertialOk'), 'ok');
           await loadRobot(packageState.currentInfo, { keepPose: true });   // re-read the edited URDF
-          refreshHistory();
           const reselect = name;
           setTimeout(() => selectLink(reselect), 1500);  // reopen panel after rebuild
         } catch (e) {
           log(t('li.inertialFail', { e: e.message ?? e }), 'err');
+          await showServerLinkState();   // the fields show the URDF's values again
         }
       });
     });
@@ -481,6 +455,32 @@ export function fillLinkInfo(name) {
   el.style.display = 'block';   // '' would fall back to the stylesheet's
                                 // display:none and never show
 }
+
+// The open link window as the page now knows it: its numbers come from the
+// drawn robot and the component metadata, so whatever changes either without
+// a reload draws it again here (nothing when no window is open).
+export function refillLinkWindow() {
+  const name = selectionState.selectedLink;
+  if (!name || document.getElementById('linkinfo').style.display === 'none') { return; }
+  fillLinkInfo(name);
+}
+
+// After an edit the server refused, or whose request failed: every control
+// that shows a link's settings (link window, mass popup, tree rows) shows the
+// server's value again, not the one that was not kept.
+export async function showServerLinkState() {
+  await refreshCompMeta();       // mass popup and tree rows (capture-progress.js)
+  refillLinkWindow();
+}
+
+// The drawn robot moved without a reload (root-frame.js seatRobot): the
+// window's world box and the selection markers are measured again.
+viewer.addEventListener(ROBOT_REPOSED, () => {
+  const name = selectionState.selectedLink;
+  if (!name || !viewer.robot?.links?.[name]) { return; }
+  showSelectionVisuals(name);
+  refillLinkWindow();
+});
 
 // The side-list row of the selected link wears `selected` until the selection
 // changes (#592).  The rows are the tree's; only the class is ours.
