@@ -858,10 +858,10 @@ def _exporter_settings():
 
 
 def _relations_key(comps, adjacency):
-    """The digest of what :func:`read_group_relations` reads: the names and
-    part files of ``comps``, every mate record as it is, and the exporter's
+    """The digest of what :func:`read_group_relations` reads: the names,
+    part files and grounding of ``comps``, every mate record as it is, and the exporter's
     settings."""
-    parts = sorted((c.name, c.part_path) for c in comps)
+    parts = sorted((c.name, c.part_path, c.grounded) for c in comps)
     records = sorted(((tuple(sorted(k)), rec) for k, rec in adjacency.items()),
                      key=lambda kr: kr[0])
     return hashlib.sha256(pickle.dumps(
@@ -956,7 +956,7 @@ def _read_group_relations(comps, adjacency):
             relation[key] = mate_relation(rec)
             edge[key] = relation[key].joint
     rigid, motions, held, held_hinges = _demote_globally_locked(
-        comps, adjacency, edge)
+        comps, adjacency, edge, {c.name for c in comps if c.grounded})
     # A fixed edge the classifier is CONFIDENT about (a bolted/fastener mount, an
     # explicit weld, a fully-constrained pair) is rigid STRUCTURE even when the
     # global twist solve left it a spurious slide (an unmodelled face contact

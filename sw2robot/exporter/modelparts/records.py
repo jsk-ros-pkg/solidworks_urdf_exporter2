@@ -192,6 +192,12 @@ class Component:
     # moves relative to.  When the unit has no mates outside, the tree hangs it
     # from here -- not from whichever child sits nearest -- see _expand_one
     sub_anchor: bool = False
+    # one of the parts that hold the whole assembly still: in the ``ground``
+    # :func:`~.assemble.from_graph` returns (with the parts held by a
+    # grounded sub-assembly), or one of the top level's
+    # :func:`~sw2robot.exporter.instance_tree.level_anchors` (mated to the
+    # assembly's origin or Fixed in SolidWorks)
+    grounded: bool = False
     # the expanded instances whose frame this child is fixed to: its own
     # sub-assembly, and each enclosing one whose frame-fixed child was the
     # sub-assembly this child came from -- see _lock_mate_less_children

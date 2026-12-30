@@ -186,6 +186,10 @@ def from_graph(graph, exclude=None, expand=None, no_expand=None,
     for pair in locks:
         adjacency.setdefault(pair, _lock_record())
     ground = {g for g in graph.ground if g in names}
+    # the parts that hold the assembly in place, also those Fixed in
+    # SolidWorks that ``ground`` may leave out: the idle-spinner rule must
+    # not take one for a part that only spins (see Component.grounded)
+    anchors = set(level_anchors(graph)) & names
     origin_limits = []
     if getattr(graph, "origin", None) is not None:
         # the assembly's origin as a body of its own (see _join_origin); its
@@ -248,6 +252,8 @@ def from_graph(graph, exclude=None, expand=None, no_expand=None,
                   f"(SolidWorks sliders/hinges)")
     _lock_mate_less_children(comps, adjacency, ground)
     _report_unused_excludes(graph, exclude)
+    for c in comps:
+        c.grounded = c.name in ground or c.name in anchors
     return comps, adjacency, ground
 
 

@@ -934,7 +934,7 @@ _SPIN_AXIS_OFFSET_TOL = 1e-4
 
 
 def _weld_idle_spinners(edge, adjacency, idx, A, N, cons, row_keys, welded,
-                        rigid, fasteners=frozenset()):
+                        rigid, fasteners=frozenset(), still=frozenset()):
     """Fix the hinges of a part that only spins between parts held together.
 
     A round standoff meets the frame and the plate by a pin-like pair each,
@@ -952,7 +952,10 @@ def _weld_idle_spinners(edge, adjacency, idx, A, N, cons, row_keys, welded,
       a spinner's nor a hinge parallel to it left out) both to first order
       and under the finite probe of :func:`_lock_moves_beyond_first_order`;
     - those parts are not already joined by edges that are not movable, so
-      its hinges are the only way the tree can reach one from the other.
+      its hinges are the only way the tree can reach one from the other;
+    - it is not one of the parts that hold the assembly still (``still``),
+      nor joined to one by edges that are not movable: when such a part
+      "spins", it is everything else that turns on it.
 
     A wheel on an axle bolted to the frame is joined to both, but the axle
     and the frame are bolted together, so it keeps its hinge; a hinge pin
@@ -984,6 +987,9 @@ def _weld_idle_spinners(edge, adjacency, idx, A, N, cons, row_keys, welded,
     fasteners : set of str
         The same parts as ``welded``, by name: one may share the number of
         the part it is welded to, or be outside this system.
+    still : set of str
+        The parts that hold the whole assembly still (the build's
+        ``ground``, see :func:`~.assemble.from_graph`).
 
     Returns
     -------
@@ -1009,6 +1015,7 @@ def _weld_idle_spinners(edge, adjacency, idx, A, N, cons, row_keys, welded,
         if not is_single_dof(jt):
             a, b = edge_ends(key)
             root[find(a)] = find(b)
+    grounded = {find(n) for n in still if n in root}
 
     def motion(n):
         return N[6 * idx[n]:6 * idx[n] + 6, :]
@@ -1016,7 +1023,7 @@ def _weld_idle_spinners(edge, adjacency, idx, A, N, cons, row_keys, welded,
     spinners = {}                     # part -> the parts it joins
     pairs = {}                        # (part, i, j) -> pair of part indices
     for x in sorted(idx):
-        if idx[x] in welded or x in fasteners:
+        if idx[x] in welded or x in fasteners or find(x) in grounded:
             continue
         held, line = [], None
         for y in near.get(x, ()):
@@ -1874,7 +1881,8 @@ class AssemblyMotions:
 
 
 def _solve_globally(idx, keys, forms, out_forms, welded, adjacency, edge,
-                    rigid, count, motions=None, promoted=None):
+                    rigid, count, motions=None, promoted=None,
+                    still=frozenset()):
     """Judge the edges of one system by the motions it has as a whole.
 
     Parameters
@@ -1902,6 +1910,9 @@ def _solve_globally(idx, keys, forms, out_forms, welded, adjacency, edge,
     promoted : set of frozenset, optional
         The lone concentric slides this solve proves free and makes
         prismatic; added to.
+    still : set of str, optional
+        The parts that hold the whole assembly still (see
+        :func:`_weld_idle_spinners`).
     """
     n_body = len(set(idx.values()))
     fasteners = welded
@@ -1961,7 +1972,7 @@ def _solve_globally(idx, keys, forms, out_forms, welded, adjacency, edge,
         count["demoted"] += 1
     spun = _weld_idle_spinners(edge, adjacency, idx, A, N, cons, row_keys,
                                {idx[n] for n in welded if n in idx}, rigid,
-                               fasteners)
+                               fasteners, still)
     count["spun"] += spun
     slides, stilled = _slide_turn_blocked_hinges(
         edge, adjacency, idx, A, N, cons, row_keys, held_out,
@@ -2005,7 +2016,7 @@ def _person_stated(rec):
     return bool(rec.get("limit_joint") or rec.get("reference_axis"))
 
 
-def _demote_globally_locked(comps, adjacency, edge):
+def _demote_globally_locked(comps, adjacency, edge, still=frozenset()):
     """Replicate SolidWorks' GLOBAL drag solve.
 
     Pairwise mates can leave a rotation free while other paths through the
@@ -2021,7 +2032,9 @@ def _demote_globally_locked(comps, adjacency, edge):
     later steps ask whether the assembly lets a pair move, and the slides
     and hinges the mates it leaves out hold still
     (:func:`_fix_slides_the_mates_hold`; the slides are fixed, not rigid:
-    see :func:`_welds_keeping_hinges`)."""
+    see :func:`_welds_keeping_hinges`).  ``still`` names the parts that
+    hold the whole assembly still, which no idle spinner can be (see
+    :func:`_weld_idle_spinners`)."""
     names = sorted({n for key in edge for n in key})
     if not names:
         return set(), AssemblyMotions("no part has a mate"), set(), set()
@@ -2133,7 +2146,7 @@ def _demote_globally_locked(comps, adjacency, edge):
     promoted = set()             # the concentric slides proven free
     for part, keys in systems:
         _solve_globally(part, keys, forms, out_forms, welded, adjacency, edge,
-                        rigid, count, motions, promoted)
+                        rigid, count, motions, promoted, still)
     held_still, held_hinges = _fix_slides_the_mates_hold(edge, adjacency,
                                                          motions)
     # a promoted slide the mates of the whole assembly lock is fixed now:

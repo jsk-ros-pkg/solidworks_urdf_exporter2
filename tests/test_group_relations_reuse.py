@@ -246,7 +246,8 @@ def _solve_saying(lines, pause):
 
 
 def _parts(*names):
-    return [SimpleNamespace(name=n, part_path=f"{n}.SLDPRT") for n in names]
+    return [SimpleNamespace(name=n, part_path=f"{n}.SLDPRT", grounded=False)
+            for n in names]
 
 
 def test_overlapping_solves_leave_stdout_as_it_was(monkeypatch):
