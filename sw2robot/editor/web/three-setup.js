@@ -10,7 +10,7 @@
 import { isMultiDof } from './joint-types.js';
 
 export let THREE, GLTFLoader, STLLoader, OBJLoader, MTLLoader, mergeGeometries,
-    TransformControls;
+    TransformControls, URDFLoader;
 let ColladaLoader;
 
 export function loadLinkFrameDae(url, manager, onLoad, onError) {
@@ -139,8 +139,8 @@ try {
       await import('urdf-loader/urdf-manipulator-element.js');
   patchMultiDofJoints(
       (await import('urdf-loader/URDFClasses.js')).URDFJoint);
-  reportUrdfLoadErrors(
-      (await import('urdf-loader/URDFLoader.js')).default, URDFManipulator);
+  ({ default: URDFLoader } = await import('urdf-loader/URDFLoader.js'));
+  reportUrdfLoadErrors(URDFLoader, URDFManipulator);
   log(t('load.ok'), 'ok');
   customElements.define('urdf-manipulator', URDFManipulator);
 } catch (e) {

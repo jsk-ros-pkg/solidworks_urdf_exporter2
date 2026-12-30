@@ -752,8 +752,7 @@ function renderJointRows(robot) {
       `cursor:pointer" title="${t('row.rootLinkTitle')}">${rootName}</span>` +
       `<span class="rootcomp" style="color:#6b7480;font-size:var(--text-tiny);` +
       `overflow:hidden;text-overflow:ellipsis;white-space:nowrap">` +
-      `${packageState.rootBaseName && rootName === 'base_link'
-        ? '= ' + packageState.rootBaseName : ''}</span>` +
+      `${htmlEsc(rootCompLabel(rootName))}</span>` +
       `<span class="jtype" style="background:#2d4a35;color:#8fd99f">root` +
       `</span>` +
       (packageState.compMeta[rootName]?.frame_only
@@ -800,3 +799,19 @@ function renderJointRows(robot) {
   }
 }
 
+// the one rule for the root row's component label: the row of the robot's
+// own root link (whatever it is called) says which component it is
+// (packageState.rootBaseName, the package's `base`); other rows say nothing
+export function rootCompLabel(rootName) {
+  const robot = viewer.robot;
+  const isRoot = !!robot && robot.links?.[rootName] === robot;
+  return isRoot && packageState.rootBaseName
+    ? `= ${packageState.rootBaseName}` : '';
+}
+
+// write rootCompLabel into the drawn root rows (after rootBaseName changed)
+export function refreshRootCompLabels() {
+  for (const rc of jointsEl.querySelectorAll('.joint.root .rootcomp')) {
+    rc.textContent = rootCompLabel(rc.closest('.joint.root').dataset.link);
+  }
+}

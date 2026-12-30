@@ -112,6 +112,7 @@ export function pickPort(ev) {
 // meshes dimmed (rviz-style) so the frame tree is point-at-able ------------
 export function tfOn() { return tfBtn.classList.contains('active'); }
 const dimmedMats = new Map();   // material -> original {transparent,opacity}
+const TF_DIM_OPACITY = 0.22;
 
 function buildTF(robot) {
   viewState.tfNodes.forEach(o => o.removeFromParent());
@@ -174,18 +175,35 @@ export function undimAll() {
   dimmedMats.clear();
 }
 
+// The TF view dims every material a mesh can wear: the one it shows, the base
+// a hover / selection tint keeps aside (savedMats, the element's
+// __origMaterial) and the tint clones made from that base.  Dimming only the
+// shown one left a tinted mesh's base solid, and the mesh solid once the tint
+// went (a rebuild under a hovered row).  A clone made later copies its dimmed
+// base (_tintedClone) and is restored with it.
+function dimMaterial(m) {
+  if (!m || dimmedMats.has(m)) { return; }
+  dimmedMats.set(m, { t: m.transparent, o: m.opacity });
+  m.transparent = true;
+  m.opacity = TF_DIM_OPACITY;
+}
+function meshMaterials(c) {
+  const out = [];
+  for (const m of [c.material, savedMats.get(c), c.__origMaterial]) {
+    for (const x of Array.isArray(m) ? m : [m]) {
+      if (!x) { continue; }
+      out.push(x, ...Object.values(tintClones.get(x) ?? {}));
+    }
+  }
+  return out;
+}
+
 export function setTF(on) {
   if (on && !viewState.tfNodes.length && viewer.robot) { buildTF(viewer.robot); }
   viewState.tfNodes.forEach(o => { o.visible = on; });
   if (on) {
     viewer.robot?.traverse(c => {
-      if (c.isMesh && !c.userData.sw2robotMarker && c.material
-          && !dimmedMats.has(c.material)) {
-        dimmedMats.set(c.material, { t: c.material.transparent,
-                                     o: c.material.opacity });
-        c.material.transparent = true;
-        c.material.opacity = 0.22;
-      }
+      if (c.isMesh && !c.userData.sw2robotMarker) { meshMaterials(c).forEach(dimMaterial); }
     });
   } else {
     undimAll();
@@ -256,6 +274,8 @@ function _tintedClone(orig, kind, mesh) {
   const key = perVertex ? `${kind}:${mesh.geometry.uuid}` : kind;
   if (!entry[key]) {
     const m = orig.clone();
+    // a clone of a TF-dimmed base is dimmed too: undo it with the base
+    if (dimmedMats.has(orig)) { dimmedMats.set(m, dimmedMats.get(orig)); }
     if (kind === 'sel' && m.color) {
       const own = perVertex ? perVertex.multiply(m.color) : m.color.clone();
       if (perVertex) { m.vertexColors = false; m.needsUpdate = true; }

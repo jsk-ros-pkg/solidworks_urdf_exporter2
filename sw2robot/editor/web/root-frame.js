@@ -5,6 +5,7 @@ import { loadGeneration, loadRobot } from './load.js';
 import { op } from './session-log.js';
 import { packageState, treeState } from './state.js';
 import { THREE } from './three-setup.js';
+import { refreshRootCompLabels } from './tree.js';
 // ---- root frame box: +-90 deg buttons + numeric rpy(deg)/xyz(mm) --------
 // Root-frame edits do not reload the robot: the model's internal geometry is
 // unchanged, so we re-pose the robot object so the new root frame sits on
@@ -42,10 +43,7 @@ export async function refreshRootBox({ resetBaseline = false } = {}) {
     if (r.error) { return; }
     setRootFields(r.rpy, r.xyz);
     packageState.rootBaseName = r.base ?? null;
-    const rc = document.querySelector('.joint.root .rootcomp');
-    if (rc) {
-      rc.textContent = packageState.rootBaseName ? `= ${packageState.rootBaseName}` : '';
-    }
+    refreshRootCompLabels();
     if (resetBaseline) {
       rootAtLoad = rootMat(r.rpy, r.xyz);
       rootDelta.identity();

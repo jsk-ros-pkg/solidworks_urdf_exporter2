@@ -1,0 +1,41 @@
+{
+ "example": "fingertip",
+ "seed": null,
+ "oracle": "stale",
+ "key": ":row/span.rootcomp",
+ "detail": "after a rename of the root link the root row lost its component label that a fresh load shows",
+ "original_length": 1,
+ "reproducible": true,
+ "steps": [
+  "rename row:base_link span.jname#0 = \"fz_root\" +Enter  \"root link\""
+ ],
+ "actions": [
+  {
+   "kind": "rename",
+   "loc": {
+    "ctx": {
+     "type": "row",
+     "name": "base_link",
+     "text": "base_link"
+    },
+    "sig": "span.jname",
+    "nth": 0
+   },
+   "label": "root link",
+   "container": "tree",
+   "group": null,
+   "overlay": null,
+   "verify": {
+    "undoRedo": true,
+    "persist": true,
+    "stale": true
+   },
+   "value": "fz_root",
+   "commit": "Enter",
+   "dialog": {
+    "prompt": null,
+    "confirm": true
+   }
+  }
+ ]
+}
