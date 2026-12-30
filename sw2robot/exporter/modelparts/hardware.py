@@ -54,8 +54,19 @@ _FASTENER_MISUMI_CODE = re.compile(
 # https://th.misumi-ec.com/en/vona2/detail/110311296629/ (HBLFSSW6)
 _FIXED_MISUMI_CODE = re.compile(
     r"(?i)(?:^|[/\\])(?:ﾐﾗｰ|ミラー)?(?:cimrs|hblfs(?:n|sw))\d+(?![0-9a-z])")
-# a bare metric thread call-out used as a stand-alone library folder (e.g. "M3")
-_FASTENER_FOLDER_BARE = re.compile(r"(?i)^(?:fs[\s_-]*)?m\d+(?:[\s_-]\w+)*$")
+# One word of a hardware-library folder name that is not a fastener word: a
+# thread size ("M3", "FS-M3", "M3x6"), a standard and its number ("ISO",
+# "4762", "DIN912", "GB/T70") or a bare number.  A folder counts as a library
+# only when EVERY word of its name is a fastener word or one of these
+# (_is_library_folder); any other word ("robot", "sorter") makes it a project
+# folder, which says nothing about the parts in it.
+_LIBRARY_FOLDER_TOKEN = re.compile(
+    r"(?i)(?:fs)?m\d+(?:\.\d+)?(?:[x*" + chr(0xD7) + r"]\d+(?:\.\d+)?)?"
+    r"|(?:iso|din|jis|gb|gbt|ansi|asme|en)?\d+(?:\.\d+)?")
+# a standard's name says "library" by itself; "FS" only prefixes a size
+_LIBRARY_STANDARD = re.compile(r"(?i)iso|din|jis|gb|gbt|ansi|asme")
+_LIBRARY_PREFIX = re.compile(r"(?i)fs")
+_LIBRARY_FOLDER_SPLIT = re.compile(r"[\s_.,/()\[\]-]+")
 # The size pattern above only fires on the "M4x8" form, but purchased-hardware
 # catalogue numbers often carry the thread as a plain delimited field instead
 # ("SSFJW8-31-M4-N4"), which would otherwise spawn a spurious revolute per screw.
@@ -106,6 +117,78 @@ def _library_folder(part_path):
     return segs[-2] if len(segs) >= 2 else ""
 
 
+def _is_library_folder(folder):
+    """Whether a folder's WHOLE name says it is a hardware library: made up
+    of nothing but fastener words, thread sizes and standard numbers
+    ("Bolt", "Screws", "M3", "M3 screws", "ISO 4762", "ボルト").
+
+    A name with any other word in it ("screw_robot", "pin_sorter") is a
+    project folder and says nothing about its parts.
+    """
+    tokens = [t for t in _LIBRARY_FOLDER_SPLIT.split(folder or "") if t]
+    told = False
+    for tok in tokens:
+        if _LIBRARY_STANDARD.fullmatch(tok):
+            told = True
+            continue
+        if _LIBRARY_PREFIX.fullmatch(tok):
+            continue
+        if _LIBRARY_FOLDER_TOKEN.fullmatch(tok):
+            told = told or not tok.isdigit()
+            continue
+        # the word alone, or its plural ("Screws", "Nuts", "Washers"); padded
+        # so the words that ask for a separator before them still match
+        if any(m and m.start() <= 1 and m.end() == len(stem) + 1
+               for stem in (tok, tok[:-1], tok[:-2])
+               if stem
+               for m in [_FASTENER_WORD.search(f" {stem} ")]):
+            told = True
+            continue
+        return False
+    return told
+
+
+def fastener_reason(name, part_path, extra=None, keep=None):
+    """Why ``name``/``part_path`` is taken for standard fastener hardware.
+
+    The one place that decides it; :func:`is_fastener_part` asks it.
+
+    Parameters
+    ----------
+    name, part_path : str or None
+        The component name and its part file.
+    extra, keep : list of str, optional
+        Config ``fastener:`` / ``not_fastener:`` entries.
+
+    Returns
+    -------
+    str or None
+        ``"name"`` (its own name), ``"folder"`` (its file sits in a
+        hardware-library folder), ``"fastener:"`` (a config entry), or None
+        when it is not a fastener.
+    """
+    hay_name = name or ""
+    folder = _library_folder(part_path)
+    low = fastener_hay(name, part_path).lower()
+    if keep and any(fastener_entry_matches(k, low) for k in keep):
+        return None
+    if extra and any(fastener_entry_matches(e, low) for e in extra):
+        return "fastener:"
+    if _MOTION_SCREW.search(hay_name):
+        return None
+    if (_FASTENER_WORD.search(hay_name) or _FASTENER_SIZE.search(hay_name)
+            or _FASTENER_CATALOG_CODE.search(hay_name)
+            or _FASTENER_THREAD_TOKEN.search(hay_name)
+            or _FASTENER_MISUMI_CODE.search(hay_name)
+            or _FIXED_MISUMI_CODE.search(hay_name)):
+        return "name"
+    # a part in a folder whose whole name is a hardware-library category
+    # ("Bolt/", "M3/", "Screws ISO/"); a word of the folder alone is no tell
+    if folder and _is_library_folder(folder):
+        return "folder"
+    return None
+
+
 def fastener_entry_matches(entry, hay):
     """Whether a ``fastener:`` / ``not_fastener:`` entry names ``hay``
     (:func:`fastener_hay`): a substring of it, any case.
@@ -126,28 +209,9 @@ def is_fastener_part(name, part_path, extra=None, keep=None):
 
     ``extra`` -- additional case-insensitive substrings that also mark a
     fastener (config ``fastener:``); ``keep`` -- substrings that VETO the match
-    (config ``not_fastener:``), so a wrongly-caught part stays a real link."""
-    hay_name = name or ""
-    folder = _library_folder(part_path)
-    hay = fastener_hay(name, part_path)
-    low = hay.lower()
-    if keep and any(fastener_entry_matches(k, low) for k in keep):
-        return False
-    if extra and any(fastener_entry_matches(e, low) for e in extra):
-        return True
-    if _MOTION_SCREW.search(hay_name):
-        return False
-    if (_FASTENER_WORD.search(hay) or _FASTENER_SIZE.search(hay)
-            or _FASTENER_CATALOG_CODE.search(hay)
-            or _FASTENER_THREAD_TOKEN.search(hay_name)
-            or _FASTENER_MISUMI_CODE.search(hay_name)
-            or _FIXED_MISUMI_CODE.search(hay_name)):
-        return True
-    # a leaf part sitting directly in a folder whose whole name is a thread
-    # call-out ("Bolt/", "M3/") -- folder is the library category, very reliable
-    if folder and _FASTENER_FOLDER_BARE.match(folder):
-        return True
-    return False
+    (config ``not_fastener:``), so a wrongly-caught part stays a real link.
+    See :func:`fastener_reason`, which decides it."""
+    return fastener_reason(name, part_path, extra, keep) is not None
 
 
 # Motors and servos by catalogue name: Robstride, Dynamixel (XL/XM/XC/XH/XD

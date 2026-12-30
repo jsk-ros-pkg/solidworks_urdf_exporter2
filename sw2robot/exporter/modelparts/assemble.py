@@ -14,7 +14,7 @@ from .. import sectioncfg
 from ..geometry import matrix_to_xyz_rpy
 from ..inertia import solidworks_solid_volume
 from ..instance_tree import InstanceTree, instances_subassembly, level_anchors
-from ..joint_types import RANGE_SW2URDF
+from ..joint_types import RANGE_SW2URDF, is_movable
 from ..linkref import report_left_out
 from ..mass_model import MassModel
 from ..mate_relation import classify_edge
@@ -64,7 +64,12 @@ from .expand import (
     _lock_mate_less_children,
     sw2urdf_hidden_links,
 )
-from .hardware import is_fastener_part, keep_actuated_joints, review_joint_drives
+from .hardware import (
+    _library_folder,
+    fastener_reason,
+    keep_actuated_joints,
+    review_joint_drives,
+)
 from .limits import _attach_limit_joints, _limit_spec, attach_base_held_limits
 from .loops import (
     couple_mimic_ranges,
@@ -1057,17 +1062,34 @@ def tag_fasteners(comps, adjacency, config):
     """
     extra = config.get("fastener") if config else None
     keep = config.get("not_fastener") if config else None
-    fastener_names = set()
+    reasons = {}
     for c in comps:
-        if is_fastener_part(c.name, c.part_path, extra=extra, keep=keep):
+        why = fastener_reason(c.name, c.part_path, extra=extra, keep=keep)
+        if why:
             c.is_fastener = True
-            fastener_names.add(c.name)
-    if fastener_names:
-        for key, rec in adjacency.items():
-            if any(n in fastener_names for n in key):
-                rec["fastener"] = True
-        print(f"      fasteners welded fixed: {len(fastener_names)} "
-              f"parts (screws/nuts/washers/pins)")
+            reasons[c.name] = (why, c.part_path)
+    if not reasons:
+        return
+    welded = set()
+    for key, rec in adjacency.items():
+        if any(n in reasons for n in key):
+            rec["fastener"] = True
+            jt, _ = classify_edge(rec.get("types", []), rec.get("axis"))
+            if is_movable(jt):
+                welded.update(n for n in key if n in reasons)
+    print(f"      fasteners welded fixed: {len(reasons)} "
+          f"parts (screws/nuts/washers/pins)")
+    # a part that is not a screw by its own name, whose weld fixes a joint
+    # the mates leave movable, is named with the reason: a wrong folder or
+    # config entry shows here and not only as a lost joint
+    for name in sorted(welded):
+        why, path = reasons[name]
+        if why == "name":
+            continue
+        reason = (f"its folder {_library_folder(path)!r} is a hardware library"
+                  if why == "folder" else "a config fastener: entry names it")
+        _report.note("inferred", f"{name!r} welded fixed as a fastener "
+                     f"({reason}); its mates leave it movable", subject=name)
 
 
 def apply_config_reference_axes(comps, adjacency, graph, config, sw2cfg):
