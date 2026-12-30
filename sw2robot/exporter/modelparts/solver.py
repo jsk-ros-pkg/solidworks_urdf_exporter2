@@ -33,6 +33,7 @@ from ..sw2urdf_import._common import _axis_line
 from .com_parts import _AXIS_ENTITY_TYPES
 from .limits import _axis_translation_is_free
 from .records import _cad_lock
+from .ties import sort_tied
 
 # A pair the linearised assembly cannot move may still move: at a stationary
 # pose of a closed loop (a slider-crank with its crank square to the slide, a
@@ -2145,7 +2146,7 @@ def _demote_coaxial_duplicates(edge, adjacency):
         groups.setdefault(next(iter(prefs)), []).append(key)
 
     for _pref, keys in groups.items():
-        keys.sort(key=lambda k: (-radius_of(k), sorted(k)))
+        keys[:] = sort_tied(keys, lambda k: (-radius_of(k), *sorted(k)))
         kept = []
         for key in keys:
             jt, ax, note = edge[key]

@@ -10,6 +10,7 @@ import numpy as np
 
 from ..fastener_words import _load_word_patterns
 from ..joint_types import is_single_dof
+from .ties import clearly_below, pick_min
 
 _WORD_PATTERNS = _load_word_patterns()
 _FASTENER_WORD = _WORD_PATTERNS["fastener"]
@@ -217,7 +218,8 @@ def _axes_on_line(axis, line):
     if abs(float(d @ ld)) < _ACTUATED_PARALLEL:
         return False
     v = p - lp
-    return float(np.linalg.norm(v - ld * float(v @ ld))) <= _ACTUATED_AXIS_TOL
+    return not clearly_below(_ACTUATED_AXIS_TOL,
+                             float(np.linalg.norm(v - ld * float(v @ ld))))
 
 
 def _on_line(point, direction, line):
@@ -256,7 +258,7 @@ def _mate_lines(comps, adjacency, names):
         here = np.asarray(p, float)
         for n in key:
             if named.get(n):
-                c = min(named[n], key=lambda c: float(
+                c = pick_min(named[n], lambda c: float(
                     np.linalg.norm(np.asarray(c.world)[:3, 3] - here)))
                 out.append((p, d, c.link_name))
     return out
@@ -321,8 +323,8 @@ def _transmission_lines(comps, adjacency, actuators, lines):
         for m in parts:
             if m in driven or not axes[m]:
                 continue
-            near = (np.linalg.norm(np.asarray(parts[m].world)[:3, 3] - here)
-                    <= _TRANSMISSION_REACH)
+            near = not clearly_below(_TRANSMISSION_REACH, float(
+                np.linalg.norm(np.asarray(parts[m].world)[:3, 3] - here)))
             parallel = any(
                 abs(float(np.asarray(d, float) @ e)) / np.linalg.norm(d)
                 >= _ACTUATED_PARALLEL for _, d in axes[m] for e in dirs)

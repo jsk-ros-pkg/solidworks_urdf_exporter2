@@ -38,6 +38,7 @@ from .records import (
     is_bodiless,
     make_component,
 )
+from .ties import pick_min
 
 
 def _path_to_held(start, allowed, neighbors, held):
@@ -1137,8 +1138,8 @@ weld_fasteners
         return None
 
     def nearest_child(point):
-        return min(children, key=lambda c: float(
-            np.sum((c.world[:3, 3] - np.asarray(point, float)) ** 2))).name
+        return pick_min(children, lambda c: float(np.linalg.norm(
+            c.world[:3, 3] - np.asarray(point, float)))).name
 
     # top-level edges that touched the collapsed instance -> per-child edges
     for key in [k for k in list(adjacency) if inst.name in k]:

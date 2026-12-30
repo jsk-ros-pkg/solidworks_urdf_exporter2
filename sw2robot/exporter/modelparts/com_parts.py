@@ -39,6 +39,7 @@ from .records import (
     safe_name,
     unique_name,
 )
+from .ties import clearly_below
 
 
 def _top_level(full_name):
@@ -1880,7 +1881,8 @@ def _warn_unsolved_mates(comps, adjacency, pkg_dir=None):
         for top, (off, p, d, radius) in per.items():
             if top in flagged:
                 continue
-            if off > max(10 * best, 0.02) and off - best > 0.02:
+            if (clearly_below(max(10 * best, 0.02), off)
+                    and clearly_below(0.02, off - best)):
                 if _axis_meets_own_part(by_name[top], p, d, radius, pkg_dir,
                                         meshes):
                     print(f"      note: '{top}' sits {off*1000:.0f} mm off "
