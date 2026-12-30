@@ -689,6 +689,26 @@ function pageInstrument(DENY_SEL, TRANSIENT_SEL, STACKED_SEL) {
       put(k, parts.join(' | '));
     }
   };
+  // View choices that are no `[data-session] button.toggle[id]`, are not
+  // saved with the package, and change what fz.snapshot reads.  S.snapshot
+  // carries each in its `view` next to the toggles: get() is null while the
+  // choice does not apply; set(v) returns whether it had to change anything.
+  //  * heatmetric: the number the heat view paints the links by (picked in
+  //    its legend; a fresh load starts with mass), only while it is on.
+  fz.viewChoices = {
+    heatmetric: {
+      get: () => (document.getElementById('massheat')?.classList.contains('active')
+        ? document.querySelector('#heatlegend .heatmetric button.active')?.dataset.metric ?? null
+        : null),
+      set: m => {
+        const b = document.querySelector(
+          `#heatlegend .heatmetric button[data-metric="${CSS.escape(m)}"]`);
+        if (!b || b.classList.contains('active')) { return false; }
+        b.click();
+        return true;
+      },
+    },
+  };
   fz.snapshot = () => {
     const out = {};
     const put = (k, v) => { if (v !== undefined && v !== null && v !== '') { out[k] = String(v); } };
@@ -1006,6 +1026,10 @@ export function makeSession({ browser, editor, workDir }) {
   S.snapshot = async (select = null, view = null) => {
     for (const [id, on] of Object.entries(view ?? {})) {
       const differs = await S.eval((i, o) => {
+        // a choice inside a view (VIEW_CHOICES): set after the toggles,
+        // which come first in `view`, so its toggle is on again by then
+        const choice = window.__fz.viewChoices[i];
+        if (choice) { return choice.set(o); }
         const b = document.getElementById(i);
         if (!b || b.disabled || b.classList.contains('active') === o) { return false; }
         b.click();
@@ -1059,9 +1083,16 @@ export function makeSession({ browser, editor, workDir }) {
       })) { await S.settle(); }
       return S.eval(() => window.__fz.snapshot());
     });
-    const views = await S.eval(() => Object.fromEntries(
-      [...document.querySelectorAll('[data-session] button.toggle[id]')]
-        .map(b => [b.id, b.classList.contains('active')])));
+    const views = await S.eval(() => {
+      const out = Object.fromEntries(
+        [...document.querySelectorAll('[data-session] button.toggle[id]')]
+          .map(b => [b.id, b.classList.contains('active')]));
+      for (const [k, c] of Object.entries(window.__fz.viewChoices)) {
+        const v = c.get();
+        if (v !== null) { out[k] = v; }
+      }
+      return out;
+    });
     return { selected: panel.selected, view: views, items: { ...panel.items, ...rest.items } };
   };
 
