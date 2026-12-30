@@ -222,6 +222,46 @@ def _carrying_body(link, urdf_root, bodies):
     return at if at in bodies else link
 
 
+def _has_mass(body):
+    """Whether ``body`` has the mass and diagonal inertia that
+    :func:`_share_inertial` can share out."""
+    inertial = body.find("inertial")
+    return (inertial is not None and inertial.get("diaginertia") is not None
+            and float(inertial.get("mass", 0.0)) > 0.0)
+
+
+def _rigid_mass_body(name, worldbody):
+    """The body with mass nearest to body ``name`` in its rigid group (the
+    bodies joined to it without a joint), or None when none has mass.
+
+    A link that carries no mass itself (a hidden part kept as a frame, a
+    ``frame_only:`` link, a part of mass 0) moves with the bodies it is
+    fixed to: the nearest of them with mass, up the fixed parents first,
+    then the children without a joint (breadth first).
+    """
+    parent = {child: body for body in worldbody.iter("body")
+              for child in body.findall("body")}
+    start = next(b for b in worldbody.iter("body") if b.get("name") == name)
+    rigid = (lambda b: b.find("joint") is None
+             and b.find("freejoint") is None)
+    at = start
+    while True:
+        if _has_mass(at):
+            return at.get("name")
+        if not rigid(at) or at not in parent:
+            break
+        at = parent[at]
+    seen, level = {id(start)}, [start]
+    while level:
+        level = [c for b in level for c in b.findall("body")
+                 if rigid(c) and id(c) not in seen]
+        for c in level:
+            if _has_mass(c):
+                return c.get("name")
+            seen.add(id(c))
+    return None
+
+
 def _loop_joints(worldbody, la, lb):
     """Names of the joints on the body-tree path between ``la`` and ``lb``:
     the joints of the loop that a cut between the two closes."""
@@ -249,8 +289,10 @@ def close_loops(root, urdf_root, closures):
     (:func:`~.ros_export.build_ros_description`'s ``closures_out``): each cut
     joint, its ``point`` and ``axis`` in the frame of the link ``frame``.
     Each is held by its type (a hinge by two ``connect`` points, a slide by
-    a body welded to ``link_a`` that takes a share of that link's inertia:
-    :func:`_share_inertial`), at the pose the body tree is written in
+    a body on ``link_b`` welded to ``link_a``'s rigid group that takes a
+    share of the inertia of that group's nearest body with mass --
+    :func:`_rigid_mass_body`, :func:`_share_inertial` -- or, when that
+    whole group has no mass, the other way round), at the pose the body tree is written in
     (qpos0), where the CAD closes the loop.  The
     loop's ``dependent`` joints are decided by the loop alone, as the ROS 2
     relay decides them: a linear joint equality (``<mimic>``) that drives
@@ -266,8 +308,8 @@ def close_loops(root, urdf_root, closures):
     Raises
     ------
     ValueError
-        When a closure names a link no body has, or cuts a joint type this
-        cannot hold.
+        When a closure names a link no body has, cuts a joint type this
+        cannot hold, or cuts a slide with no mass on either side.
     """
     from .geometry import urdf_link_world_poses
     from .ros_export import urdf_root_link
@@ -283,15 +325,36 @@ def close_loops(root, urdf_root, closures):
     # MuJoCo integrates stably, a time constant of two timesteps (its
     # default, 0.02 s, lets a light linkage open by millimetres as it moves)
     solref = _fmt((LOOP_CONSTRAINT_STEPS * _timestep(root), 1.0))
-    # each slide body takes an equal share of its link_a's inertia, the
-    # link keeping one too (see _share_inertial)
+    # each slide body takes an equal share of the inertia of the body it is
+    # welded to, that body keeping one too (see _share_inertial)
     ends = [tuple(_carrying_body(c[k], urdf_root, bodies)
                   for k in ("link_a", "link_b"))
             for c in closures.get("closures") or []]
+    # a cut slide: (body it slides on, body welded to, body sharing its
+    # inertia); the weld goes to link_a's rigid group, else link_b's
+    holders = {}
+    for i, (c, (la, lb)) in enumerate(zip(closures.get("closures") or [],
+                                          ends)):
+        kind = c.get("type", "revolute")
+        if is_rotary(kind) or not is_single_dof(kind) or not (
+                la in bodies and lb in bodies):
+            continue
+        mass_a = _rigid_mass_body(la, worldbody)
+        mass_b = None if mass_a else _rigid_mass_body(lb, worldbody)
+        if mass_a:
+            holders[i] = (lb, la, mass_a)
+        elif mass_b:
+            holders[i] = (la, lb, mass_b)
+        else:
+            raise ValueError(
+                f"the cut slide of the closed loop between {la!r} and {lb!r} "
+                "has no mass on either side: neither link nor any body fixed "
+                "to it has mass and diagonal inertia in the MJCF, which the "
+                "body that holds the slide takes its share from; give one of "
+                "the two rigid groups a mass")
     slides_on = {}
-    for c, (la, _lb) in zip(closures.get("closures") or [], ends):
-        if not is_rotary(c.get("type", "revolute")):
-            slides_on[la] = slides_on.get(la, 0) + 1
+    for _on, _to, m in holders.values():
+        slides_on[m] = slides_on.get(m, 0) + 1
     # the home pose (closed_home closed every loop in it), before any slide
     # body adds its joint
     home_frames = (_world_frames(worldbody, _home_angles(root))
@@ -326,25 +389,29 @@ def close_loops(root, urdf_root, closures):
             lines.append(f"`{la}` - `{lb}` ({kind}): two `connect` points "
                          "on its axis")
         else:
-            inv_b = np.linalg.inv(np.asarray(poses[lb], float))
+            on, to, carrier = holders[i]
+            inv_on = np.linalg.inv(np.asarray(poses[on], float))
+            inv_to = np.linalg.inv(np.asarray(poses[to], float))
             name = f"{la}__{lb}_loop{i}"
             body = ET.SubElement(
-                bodies[lb], "body", name=name,
-                pos=_fmt((inv_b @ np.append(point, 1.0))[:3]))
-            slide_pose = np.array(poses[lb], float)
+                bodies[on], "body", name=name,
+                pos=_fmt((inv_on @ np.append(point, 1.0))[:3]))
+            slide_pose = np.array(poses[on], float)
             slide_pose[:3, 3] = point
-            share = 1.0 / (slides_on[la] + 1)
-            _share_inertial(bodies[la], np.asarray(poses[la], float), body,
+            share = 1.0 / (slides_on[carrier] + 1)
+            _share_inertial(bodies[carrier],
+                            np.asarray(poses[carrier], float), body,
                             slide_pose, share)
             joint = ET.SubElement(body, "joint", name=name, type="slide",
-                                  axis=_fmt(inv_b[:3, :3] @ axis))
-            # the slide's travel at home: where link_a's point of the cut is
-            # along the axis from link_b's (0 at qpos0, where it closes)
-            (ra, pa), (rb, pb) = home_frames[la], home_frames[lb]
+                                  axis=_fmt(inv_on[:3, :3] @ axis))
+            # the slide's travel at home: where the welded side's point of
+            # the cut is along the axis from the other's (0 at qpos0, where
+            # it closes)
+            (rt, pt), (ro, po) = home_frames[to], home_frames[on]
             travel = float(
-                (ra @ (inv_a @ np.append(point, 1.0))[:3] + pa
-                 - rb @ (inv_b @ np.append(point, 1.0))[:3] - pb)
-                @ (rb @ inv_b[:3, :3] @ axis)) + 0.0
+                (rt @ (inv_to @ np.append(point, 1.0))[:3] + pt
+                 - ro @ (inv_on @ np.append(point, 1.0))[:3] - po)
+                @ (ro @ inv_on[:3, :3] @ axis)) + 0.0
             # every other keyframe gets the new slide at 0, the pose it
             # closes in
             at = _joint_qpos_index(worldbody, joint)
@@ -359,11 +426,11 @@ def close_loops(root, urdf_root, closures):
                                 else "0")
                     key.set("qpos", " ".join(qpos))
             # all-zero quaternion: the relative pose at qpos0
-            ET.SubElement(equality, "weld", body1=name, body2=la,
+            ET.SubElement(equality, "weld", body1=name, body2=carrier,
                           relpose="0 0 0 0 0 0 0", solref=solref)
             lines.append(f"`{la}` - `{lb}` ({kind}): a body sliding on "
-                         f"`{lb}`, welded to `{la}`")
-    # each link_a keeps the share its slide bodies left it
+                         f"`{on}`, welded to `{carrier}`")
+    # each body that shared its inertia keeps what its slide bodies left it
     for la, n in slides_on.items():
         inertial = bodies[la].find("inertial")
         inertial.set("mass", f"{float(inertial.get('mass')) / (n + 1):.9g}")
