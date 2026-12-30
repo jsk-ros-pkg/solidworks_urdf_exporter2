@@ -60,3 +60,37 @@ def svd(A, full_matrices=True, compute_uv=True):
             raise np.linalg.LinAlgError(
                 f"SVD of a {A.shape[0]}x{A.shape[1]} matrix did not converge "
                 f"with gesdd ({first}) nor with gesvd ({second})") from second
+
+
+# A singular value of a matrix of mate rows counts as a constraint when it is
+# above this part of the largest (and above _RANK_FLOOR): two rows that agree
+# to the last bits of the record (the same axis stated by two mates) are one
+# constraint, not two whose difference holds a motion.
+_RANK_RELATIVE = 1e-8
+_RANK_FLOOR = 1e-12
+
+
+def rank_tol(s):
+    """The smallest singular value that counts, for singular values ``s``
+    (largest first) of a matrix of mate rows."""
+    return max(s[0] * _RANK_RELATIVE, _RANK_FLOOR) if len(s) else _RANK_FLOOR
+
+
+def lstsq(A, b, relative=_RANK_RELATIVE):
+    """Least-squares solution of ``A x = b`` of smallest norm, counting the
+    singular values above ``relative`` times the largest (and above
+    ``_RANK_FLOOR``); by default the rank :func:`rank_tol` gives.
+
+    :func:`numpy.linalg.lstsq` counts every singular value above machine
+    precision; a direction held only by the difference of two rows that
+    agree to the last bits then takes an update of its own, whose size
+    follows those bits.
+
+    Raises
+    ------
+    numpy.linalg.LinAlgError
+        As :func:`svd`.
+    """
+    u, s, vt = svd(A, full_matrices=False)
+    keep = s > (max(s[0] * relative, _RANK_FLOOR) if len(s) else _RANK_FLOOR)
+    return vt[keep].T @ ((u[:, keep].T @ np.asarray(b, float)) / s[keep])

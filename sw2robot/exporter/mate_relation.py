@@ -25,6 +25,8 @@ import numpy as np
 
 from . import report as _report
 from .joint_types import is_rotary, is_single_dof
+from .linalg import lstsq as _lstsq
+from .linalg import rank_tol
 from .linalg import svd as _svd
 from .modelparts.ties import clearly_below
 from .state import edge_ends
@@ -1062,7 +1064,7 @@ def _leaves_at_second_order(recs, xi):
     if not jac:
         return False
     jac, drift = np.asarray(jac), np.asarray(drift)
-    taken = jac @ np.linalg.lstsq(jac, -drift, rcond=None)[0]
+    taken = jac @ _lstsq(jac, -drift)
     return float(np.max(np.abs(drift + taken))) > _SECOND_ORDER_TOL
 
 
@@ -1074,7 +1076,7 @@ def _twist_nullspace(rows):
     """
     A = np.asarray(rows, float)
     _, s, vt = _svd(A)
-    tol = max(s[0] * 1e-8, 1e-12) if len(s) else 1e-12
+    tol = rank_tol(s)
     rank = int((s > tol).sum())
     return canonical_basis(vt[rank:].T)
 
@@ -1151,7 +1153,7 @@ def motion_margin(mates):
     if not rows:
         return 0.0
     s = _svd(np.asarray(rows, float), compute_uv=False)
-    tol = max(s[0] * 1e-8, 1e-12)
+    tol = rank_tol(s)
     kept = s[s > tol]
     return float(kept[-1] / s[0]) if len(kept) else 0.0
 

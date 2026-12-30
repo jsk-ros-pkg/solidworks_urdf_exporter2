@@ -15,6 +15,8 @@ from ..joint_types import (
     placeholder_origin,
     placeholder_range,
 )
+from ..linalg import lstsq as _lstsq
+from ..linalg import rank_tol
 from ..linalg import svd as _svd
 from ..mate_relation import (
     _COUPLING_MATES,
@@ -74,6 +76,18 @@ _LOCK_PROBE_QUADRATIC = 1e-3
 # the parts far off; whether it does then hangs on the last bits of the
 # least-squares solution, which differ between machines.
 _LOCK_PROBE_HALVINGS = 20
+# Smallest singular value of the mates' Jacobian, over the largest, that a
+# Gauss-Newton update solves along.  Two mate rows that agree to the last
+# bits of the record (one axis stated by two mates) differ by about 1e-13:
+# an update along their difference follows those bits.  A pose 1e-9
+# (_LOCK_PROBE_ARRIVED) short of a root the mates hold only at second order
+# still has a singular value about that small, which the update must solve
+# along to get there.  The first-order motions are another question, with
+# its own bound (linalg.rank_tol).
+_LOCK_PROBE_UPDATE_RANK = 1e-11
+# A re-solve that moves a part more than this times the step from where the
+# step took it has left for another pose of the mates (_lock_probe_strayed).
+_LOCK_PROBE_STRAY = 2.0
 # How a step is tried, in turn, until the mates are put back together: the
 # fraction of _LOCK_PROBE_STEP, and whether each update must lower the
 # residual.  Plain Gauss-Newton first: it may pass through a larger residual
@@ -532,7 +546,7 @@ def _lock_probe_run(cons, keep):
         probe["why"] = f"the first-order motions could not be found ({e})"
         return probe
     spent = factor_cost
-    tol = max(s[0] * 1e-8, 1e-12) if len(s) else 1e-12
+    tol = rank_tol(s)
     null = vt[int((s > tol).sum()):].T
     # drop the motions of the whole group as one body
     rigid = np.zeros((6 * m, 6))
@@ -610,7 +624,7 @@ def _lock_probe_newton(local, rots, trans, size, g, jac, careful):
     the residual.  Raises :class:`numpy.linalg.LinAlgError` when the
     least-squares solve breaks off.
     """
-    dx = np.linalg.lstsq(jac, -g, rcond=None)[0]
+    dx = _lstsq(jac, -g, _LOCK_PROBE_UPDATE_RANK)
     if not careful:
         rots, trans = rots.copy(), trans.copy()
         _lock_probe_apply(rots, trans, dx)
@@ -665,25 +679,38 @@ def _lock_probe_solve(local, eye, zero, size, step, careful, spent,
     """
     rots, trans = eye.copy(), zero.copy()
     _lock_probe_apply(rots, trans, step)
+    start = (rots, trans)
     g, jac = _lock_probe_residual(local, rots, trans, size)
     solved, before = False, None
-    for _ in range(_LOCK_PROBE_ITERS):
-        if float(np.max(np.abs(g))) < _LOCK_PROBE_RESIDUAL:
-            solved = True
+    best = (rots, trans, g, jac)        # lowest residual a plain try met
+    for pass_careful in ((careful,) if careful else (False, True)):
+        for _ in range(_LOCK_PROBE_ITERS):
+            if float(np.max(np.abs(g))) < _LOCK_PROBE_RESIDUAL:
+                solved = True
+                break
+            before = float(g @ g)
+            if spent + factor_cost > _LOCK_PROBE_MAX_COST:
+                return None, None, True, spent
+            spent += factor_cost
+            try:
+                out = _lock_probe_newton(local, rots, trans, size, g, jac,
+                                         pass_careful)
+            except np.linalg.LinAlgError as e:
+                return None, str(e), False, spent
+            if out is None:
+                break                   # no part of the update lowers it
+            rots, trans, g, jac, _dx = out
+            if np.max(np.abs(g)) < np.max(np.abs(best[2])):
+                best = (rots, trans, g, jac)
+        if solved:
             break
-        before = float(g @ g)
-        if spent + factor_cost > _LOCK_PROBE_MAX_COST:
-            return None, None, True, spent
-        spent += factor_cost
-        try:
-            out = _lock_probe_newton(local, rots, trans, size, g, jac,
-                                     careful)
-        except np.linalg.LinAlgError as e:
-            return None, str(e), False, spent
-        if out is None:
-            return None, None, False, spent
-        rots, trans, g, jac, _dx = out
-    if not solved:
+        if not pass_careful:
+            # plain Gauss-Newton that hovers about the mates without
+            # settling below the bound goes on carefully from the lowest
+            # residual it met
+            rots, trans, g, jac = best
+            before = None
+    if not solved or _lock_probe_strayed(start, rots, trans, size, step):
         return None, None, False, spent
     if before is not None and \
             float(g @ g) < _LOCK_PROBE_QUADRATIC ** 2 * before:
@@ -693,6 +720,35 @@ def _lock_probe_solve(local, eye, zero, size, step, careful, spent,
     rest, spent = _lock_probe_onward(local, size, rots, trans, g, jac,
                                      spent, factor_cost)
     return [rots, trans, rest], None, False, spent
+
+
+def _lock_probe_strayed(start, rots, trans, size, step):
+    """Whether putting the mates back moved a part farther from where
+    ``step`` took it (``start``) than the step itself moves any part.
+
+    Back on the mates after a step along a first-order motion is at most
+    the step away (a pair the mates lock is pulled all the way back, about
+    as far as the step took it).  Gauss-Newton that went past
+    :data:`_LOCK_PROBE_STRAY` times that has reached another pose of the
+    mates (the mechanism flipped to another branch), which says nothing
+    about how a pair moves near the saved one; whether plain Gauss-Newton
+    gets there hangs on the last bits of the record.  Same units as
+    :data:`_LOCK_PROBE_STEP`.
+    """
+    m = len(rots)
+    reach = max(max(float(np.linalg.norm(step[6 * i:6 * i + 3])),
+                    float(np.linalg.norm(step[6 * i + 3:6 * i + 6])) / size)
+                for i in range(m))
+    worst = 0.0
+    for i in range(m):
+        d = start[0][i].T @ rots[i]
+        turn = 0.5 * float(np.linalg.norm(
+            [d[2, 1] - d[1, 2], d[0, 2] - d[2, 0], d[1, 0] - d[0, 1]]))
+        if float(np.trace(d)) < 1.0:
+            turn = 1.0
+        worst = max(worst, turn,
+                    float(np.linalg.norm(trans[i] - start[1][i])) / size)
+    return worst > _LOCK_PROBE_STRAY * reach
 
 
 def _lock_probe_onward(local, size, rots, trans, g, jac, spent, factor_cost):
@@ -829,6 +885,22 @@ def _lock_probe_measure(probe, pairs, own_pts):
                               f"{near[key]:.2e}, too little to call it "
                               f"free and too much to call it locked")
     return out
+
+
+def _probe_locks(key, moves, why):
+    """Whether a pair with no first-order motion is locked, by the verdict
+    ``(moves, why)`` of :func:`_lock_moves_beyond_first_order`.
+
+    The one reading of that verdict wherever it picks a joint type.  The
+    pair is locked to first order, which the probe is asked only to
+    overturn (a closed loop at a stationary pose): "cannot tell" (None)
+    finds no motion, so the pair is locked, and the build says so.
+    """
+    if moves is None:
+        _report.say(f"      global solve: cannot tell whether "
+                    f"{' -- '.join(sorted(key))} is locked or only stops at "
+                    f"the saved pose ({why}); treating it as locked")
+    return not moves
 
 
 # Two hinge axes are one line when their directions agree to this (1 - |cos|)
@@ -991,7 +1063,7 @@ def _weld_idle_spinners(edge, adjacency, idx, A, N, cons, row_keys, welded,
         if not keep:
             continue
         _, s, vt = _svd_rows(A[keep])
-        tol = max(s[0] * 1e-8, 1e-12) if len(s) else 1e-12
+        tol = rank_tol(s)
         n_red = vt[int((s > tol).sum()):].T
         sub = {k: v for k, v in pairs.items() if k[0] in members
                and np.linalg.norm(n_red[6 * v[0]:6 * v[0] + 6, :]
@@ -1001,6 +1073,9 @@ def _weld_idle_spinners(edge, adjacency, idx, A, N, cons, row_keys, welded,
         judged = {i for pair in sub.values() for i in pair}
         verdict = _lock_moves_beyond_first_order(
             len(idx), [cons[i] for i in keep], sub, set(welded) - judged)
+        # not _probe_locks: these are only the mates on the spinner's axis,
+        # a part of the assembly's, and welding takes hinges away, which
+        # "cannot tell" on a part of the mates does not justify
         locked |= {k for k, (moves, _why) in verdict.items()
                    if moves is False}
     count = 0
@@ -1185,7 +1260,7 @@ def _slide_turn_blocked_hinges(edge, adjacency, idx, A, N, cons, row_keys,
     # the same motions with the left-out mates counted
     if held_out:
         _, s, vt = _svd_rows(np.vstack([A] + [r for r, _ in held_out]))
-        tol = max(s[0] * 1e-8, 1e-12)
+        tol = rank_tol(s)
         n_all = vt[int((s > tol).sum()):].T
     else:
         n_all = N
@@ -1213,13 +1288,8 @@ def _slide_turn_blocked_hinges(edge, adjacency, idx, A, N, cons, row_keys,
             set(welded) - judged)
     n_fixed = 0
     for key in sorted(held, key=lambda k: tuple(sorted(k))):
-        moves, why = verdict[key]
-        if moves:
+        if not _probe_locks(key, *verdict[key]):
             continue
-        if moves is None:
-            _report.say(f"      global solve: cannot tell whether "
-                        f"{' -- '.join(sorted(key))} is locked or only stops at "
-                        f"the saved pose ({why}); treating it as locked")
         edge[key] = ("fixed", None,
                      (slides[key][3] or "geo:") + "; the assembly blocks "
                      "the turn about the axis, and the mates the global "
@@ -1459,8 +1529,10 @@ def _held_still(motions, joints):
 
     The one place that decides what such a joint becomes: a slide is to be
     fixed, a hinge stays movable (the designer may want a hinge a mate
-    happens to freeze; :func:`_warn_held_hinges` says so).  "Cannot tell"
-    (:meth:`AssemblyMotions.pairs_locked` answers None) keeps the joint.
+    happens to freeze; :func:`_warn_held_hinges` says so).  A pair the
+    finite-step probe cannot tell is locked (:func:`_probe_locks`), as in
+    the global solve; a pair no solve ran for keeps the joint
+    (:meth:`AssemblyMotions.pairs_locked` answers None).
     One call asks all the joints at once.
 
     Parameters
@@ -1623,7 +1695,7 @@ class AssemblyMotions:
         if poses not in cache:
             rows = [system[1]] + [r for r, _ in self._held(system, poses)]
             _, s, vt = _svd_rows(np.vstack(rows))
-            tol = max(s[0] * 1e-8, 1e-12) if len(s) else 1e-12
+            tol = rank_tol(s)
             cache[poses] = vt[int((s > tol).sum()):].T
         return cache[poses]
 
@@ -1644,10 +1716,10 @@ class AssemblyMotions:
         dict
             ``key -> (locked, why)``: True when no first-order motion moves
             the pair and no finite step does
-            (:func:`_lock_moves_beyond_first_order`); False when one does;
-            None when it cannot be told (the solve did not run or was
-            skipped for the parts, or the probe cannot tell).  ``why`` says
-            why for None.
+            (:func:`_lock_moves_beyond_first_order`, read by
+            :func:`_probe_locks`); False when one does; None when it cannot
+            be told (the solve did not run or was skipped for the parts).
+            ``why`` says why for None.
         """
         out, still = {}, {}
         for key, (a, b) in pairs.items():
@@ -1671,8 +1743,7 @@ class AssemblyMotions:
             probe = self._probe(system, frozenset(set(system[4]) - judged),
                                 held.values())
             for key, (ia, ib) in held.items():
-                moves, why = probe(key, ia, ib)
-                out[key] = (None, why) if moves is None else (not moves, "")
+                out[key] = (_probe_locks(key, *probe(key, ia, ib)), "")
         return out
 
     def _probe(self, system, welded, asked):
@@ -1829,7 +1900,7 @@ def _solve_globally(idx, keys, forms, out_forms, welded, adjacency, edge,
     cons = [con for _, _, con in solved]     # finite forms of the rows
     A = np.asarray([row for _, row, _ in solved]).reshape(-1, 6 * n_body)
     _, s, vt = _svd_rows(A)
-    tol = max(s[0] * 1e-8, 1e-12) if len(s) else 1e-12
+    tol = rank_tol(s)
     rank = int((s > tol).sum())
     N = vt[rank:].T                          # (6n) x k, includes 6 rigid modes
     if motions is not None:
@@ -1858,14 +1929,9 @@ def _solve_globally(idx, keys, forms, out_forms, welded, adjacency, edge,
     verdict = _lock_moves_beyond_first_order(
         n_body, cons, candidates, welded_idx) if candidates else {}
     for key in candidates:
-        moves, why = verdict[key]
-        if moves:
+        if not _probe_locks(key, *verdict[key]):
             count["stationary"] += 1
             continue
-        if moves is None:
-            _report.say(f"      global solve: cannot tell whether "
-                        f"{' -- '.join(sorted(key))} is locked or only stops at "
-                        f"the saved pose ({why}); treating it as locked")
         rigid.add(key)
         edge[key] = _globally_locked(edge[key][2])
         count["demoted"] += 1
