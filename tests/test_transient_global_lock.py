@@ -270,15 +270,15 @@ def test_probe_over_its_cost_bound_says_so_and_locks(monkeypatch, capsys):
 
 
 def test_probe_least_squares_failure_says_so_and_locks(monkeypatch, capsys):
-    lstsq = np.linalg.lstsq
+    lstsq = solver._lstsq
     probe_columns = 6 * 4                   # the four-bar's four parts
 
-    def broken(a, b, rcond=None):
+    def broken(a, b, *rank):
         if np.shape(a)[1] == probe_columns:
             raise np.linalg.LinAlgError(
                 "SVD did not converge in Linear Least Squares")
-        return lstsq(a, b, rcond=rcond)
-    monkeypatch.setattr(np.linalg, "lstsq", broken)
+        return lstsq(a, b, *rank)
+    monkeypatch.setattr(solver, "_lstsq", broken)
     model = build_model(four_bar(0))
     out = capsys.readouterr().out
     assert "least-squares re-solve failed" in out
@@ -292,15 +292,15 @@ def test_probe_outlasts_an_update_that_throws_the_parts_off(monkeypatch,
     # update far from the mates can come out much too large, and on some
     # machines only: here every such update is a hundred times too large.
     # The four-bar must still keep every hinge, as it does without this.
-    lstsq = np.linalg.lstsq
+    lstsq = solver._lstsq
     probe_columns = 6 * 4                   # the four-bar's four parts
 
-    def wild(a, b, rcond=None):
-        x, *rest = lstsq(a, b, rcond=rcond)
+    def wild(a, b, *rank):
+        x = lstsq(a, b, *rank)
         if np.shape(a)[1] == probe_columns and np.max(np.abs(b)) > 1e-6:
             x = 100.0 * x
-        return (x, *rest)
-    monkeypatch.setattr(np.linalg, "lstsq", wild)
+        return x
+    monkeypatch.setattr(solver, "_lstsq", wild)
     model = build_model(four_bar(0))
     assert "cannot tell whether" not in capsys.readouterr().out
     assert set(_types(model).values()) == {"revolute"}
@@ -325,13 +325,13 @@ def test_probe_predicted_over_its_cost_bound_solves_nothing(monkeypatch,
     monkeypatch.setattr(solver, "_LOCK_PROBE_MAX_COST",
                         2.0 * rows * cols ** 2)
     calls = []
-    lstsq = np.linalg.lstsq
+    lstsq = solver._lstsq
 
-    def counting(a, b, rcond=None):
+    def counting(a, b, *rank):
         if np.shape(a) == (rows, cols):
             calls.append(1)
-        return lstsq(a, b, rcond=rcond)
-    monkeypatch.setattr(np.linalg, "lstsq", counting)
+        return lstsq(a, b, *rank)
+    monkeypatch.setattr(solver, "_lstsq", counting)
     capsys.readouterr()
     model = build_model(four_bar(0))
     out = capsys.readouterr().out

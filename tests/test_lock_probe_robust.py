@@ -89,7 +89,7 @@ def test_one_broken_solve_changes_no_answer(monkeypatch):
     cons = _turned(cons, TURNS[1])
     keep = list(range(n))
     plain = solver._lock_probe_run(cons, keep)
-    real = np.linalg.lstsq
+    real = solver._lstsq
     broke = []
 
     def once(*args, **kw):
@@ -97,7 +97,7 @@ def test_one_broken_solve_changes_no_answer(monkeypatch):
             broke.append(True)
             raise np.linalg.LinAlgError("SVD did not converge")
         return real(*args, **kw)
-    monkeypatch.setattr(solver.np.linalg, "lstsq", once)
+    monkeypatch.setattr(solver, "_lstsq", once)
     hit = solver._lock_probe_run(cons, keep)
     assert broke
     assert hit["failed"] == [] and hit["unsolved"] == plain["unsolved"]
