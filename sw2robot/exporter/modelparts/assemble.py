@@ -13,7 +13,7 @@ from .. import report as _report
 from .. import sectioncfg
 from ..geometry import matrix_to_xyz_rpy
 from ..inertia import solidworks_solid_volume
-from ..instance_tree import InstanceTree, level_anchors
+from ..instance_tree import InstanceTree, instances_subassembly, level_anchors
 from ..joint_types import RANGE_SW2URDF
 from ..linkref import report_left_out
 from ..mass_model import MassModel
@@ -939,6 +939,76 @@ def representation_policy(graph, config, variant_modes, hold):
     return policy
 
 
+def say_named_inside_whole(comps, rows, base, policy):
+    """Report the rows and the base that name parts of kept-whole links.
+
+    A ``joints:`` row of a movable type, or ``base:``, that names a part
+    inside a sub-assembly this build keeps whole binds to the link holding
+    the part (:meth:`~..name_index.NameIndex.collapsed_anchor`), so the row
+    makes no joint of its own.  Each such link gets one note in the build
+    report: the rows (parent and child as written), the link, why it is
+    kept whole (:meth:`~..representation.RepresentationPolicy.why_whole`)
+    and that ``expand: [name]`` uses them.  A fixed row changes nothing
+    and is not named.  The base gets one line.
+
+    Parameters
+    ----------
+    comps : list of Component
+        The build's components after expansion.
+    rows : list of dict
+        The ``joints:`` rows as written.
+    base : str or None
+        The ``base:`` the build was asked for.
+    policy : RepresentationPolicy
+        The policy that kept the sub-assemblies whole.
+    """
+    from ..joint_types import is_movable
+
+    index = NameIndex(comps)
+    whole = {c.name: c for c in comps
+             if instances_subassembly(c) and not c.frame_only
+             and policy.tree.find(c.name) is not None}
+    if not whole:
+        return
+
+    def holder(ref):
+        if not isinstance(ref, str) or index.match_part(ref) is not None:
+            return None
+        found = index.collapsed_anchor(ref)
+        return whole.get(found) if found else None
+
+    rows_in = {}
+    for row in rows or ():
+        if not is_movable(row.get("type", "fixed")):
+            continue
+        ends = (row.get("parent"), row.get("child"))
+        if None in ends and len(row.get("between") or ()) == 2:
+            ends = tuple(row["between"])
+        for end in ends:
+            comp = holder(end)
+            if comp is not None:
+                text = f"'{ends[0]}->{ends[1]}' ({row.get('type')})"
+                listed = rows_in.setdefault(comp.name, [])
+                if text not in listed:
+                    listed.append(text)
+    for name, listed in rows_in.items():
+        comp = whole[name]
+        _report.note(
+            "cad",
+            f"joints: {', '.join(listed)} name parts inside sub-assembly "
+            f"'{name}', which this build keeps whole as link "
+            f"'{comp.link_name}' ({policy.why_whole(name)}), so they make "
+            f"no joint; expand: [{name}] uses them", subject=comp.link_name)
+    comp = holder(base)
+    if comp is not None:
+        _report.note(
+            "cad",
+            f"base: '{base}' lies inside sub-assembly '{comp.name}', which "
+            f"this build keeps whole ({policy.why_whole(comp.name)}): the "
+            f"base is its link '{comp.link_name}'; expand: [{comp.name}] "
+            "roots at the part", subject=comp.link_name)
+
+
 def name_sw2urdf_links(comps, sw2):
     """``comps`` with the SW2URDF configuration's frame links and names.
 
@@ -1729,6 +1799,9 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
             problems)
         asked_base = base_hint
         base_hint = sw2_bound.get(sw2cfg["root_link"], sw2cfg["root_link"])
+    say_named_inside_whole(comps, user_rows,
+                           base_hint if sw2cfg is None else asked_base,
+                           policy)
     base_hint = base_hint or getattr(graph, "base", None)
     if not base_hint:
         base_hint = marker_base_hint(graph, comps, sw2) or base_hint

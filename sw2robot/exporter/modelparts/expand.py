@@ -1033,6 +1033,7 @@ weld_fasteners
     if inst.carried_mass:
         _pass_carried_mass(inst, view, child_of, relation)
     child_names = set(name_map.values())
+    child_of_name = {c.name: c for c in children}
 
     # internal edges -> world frame, instance-global names; classified in
     # strict mode (fastener-radius heuristics) at build time.  The mate
@@ -1096,6 +1097,14 @@ weld_fasteners
     # the children holding the unit: Fixed or held by its origin
     held = [name_map[n] for n in view.holders() if n in name_map]
     if rigid:
+        # every child is welded to the one holding the unit; the pairs its
+        # mates join keep their own records beside the weld, for a joints:
+        # row that makes one move (records.row_record)
+        inner, _ = _inner_pairs(sub, name_map, world_of, internal_rec)
+        for key, rec in inner.items():
+            a, b = sorted(key)
+            child_of_name[a].welded_over[b] = rec
+            child_of_name[b].welded_over[a] = rec
         if children:
             anchor = (held or [children[0].name])[0]
             for c in children:
@@ -1173,13 +1182,8 @@ weld_fasteners
         return pick_min(children, lambda c: float(np.linalg.norm(
             c.world[:3, 3] - np.asarray(point, float)))).name
 
-    # top-level edges that touched the collapsed instance -> per-child edges
-    for key in [k for k in list(adjacency) if inst.name in k]:
-        rec = adjacency.pop(key)
-        others = [x for x in key if x != inst.name]
-        if not others:
-            continue
-        other = others[0]
+    def regroup(rec):
+        # a record on the whole unit -> its mates per child they belong to
         groups, leftovers = {}, []
         for g in rec.get("mates", []):
             target = None
@@ -1202,15 +1206,36 @@ weld_fasteners
                 tgt = nearest_child(np.mean(np.asarray(pts, float), axis=0)
                                     if pts else inst.world[:3, 3])
             groups.setdefault(tgt, []).extend(leftovers)
-        for tgt, gs in groups.items():
-            rec2 = adjacency.setdefault(
+        return groups
+
+    def add_mates(rec2, gs):
+        for g in gs:
+            rec2["types"].append(g["type"])
+            rec2["mates"].append(g)
+            if rec2["axis"] is None and g["type"] == "CONCENTRIC":
+                rec2["axis"] = mate_axis_line(g)
+
+    # top-level edges that touched the collapsed instance -> per-child edges
+    for key in [k for k in list(adjacency) if inst.name in k]:
+        rec = adjacency.pop(key)
+        others = [x for x in key if x != inst.name]
+        if not others:
+            continue
+        other = others[0]
+        for tgt, gs in regroup(rec).items():
+            add_mates(adjacency.setdefault(
                 frozenset((tgt, other)),
-                {"types": [], "axis": None, "mates": []})
-            for g in gs:
-                rec2["types"].append(g["type"])
-                rec2["mates"].append(g)
-                if rec2["axis"] is None and g["type"] == "CONCENTRIC":
-                    rec2["axis"] = mate_axis_line(g)
+                {"types": [], "axis": None, "mates": []}), gs)
+    # the welded pairs of a rigid unit the instance sat in, alike
+    for c in comps:
+        rec = c.welded_over.pop(inst.name, None)
+        if rec is None:
+            continue
+        for tgt, gs in regroup(rec).items():
+            rec2 = c.welded_over.setdefault(
+                tgt, {"types": [], "axis": None, "mates": []})
+            child_of_name[tgt].welded_over[c.name] = rec2
+            add_mates(rec2, gs)
 
     # The parts FIXED in the sub-assembly document (`ground` lists only those
     # mated to its origin) are locked together (see _lock_fixed_together).
