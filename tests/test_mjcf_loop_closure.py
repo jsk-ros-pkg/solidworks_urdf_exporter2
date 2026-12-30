@@ -364,3 +364,106 @@ def test_an_end_without_a_body_of_its_own_is_held_by_the_one_that_carries_it(
         return ET.tostring(mjcf)
 
     assert closed("arm_tip", "plate_tip") == closed("arm", "plate")
+
+
+def _split_slide_loop(arm_mass, plate_mass, arm_part_mass=None,
+                      link_a="arm", base_mass=1):
+    """:func:`_slide_loop` with ``arm`` a link of mass ``arm_mass`` and,
+    when ``arm_part_mass`` is given, a fixed child ``arm_part`` carrying
+    that mass (a hidden part kept as a frame, with a part hung on it); the
+    loop is cut between ``link_a`` and ``plate``."""
+    from sw2robot.exporter.mjcf_export import close_loops
+
+    def inertial(mass):
+        return (f'<inertial pos="0.01 0 0" mass="{mass}" '
+                'diaginertia="1e-3 1e-3 1e-3"/>' if mass else "")
+    part = ('' if arm_part_mass is None else
+            '<body name="arm_part" pos="0.02 0 0">'
+            + inertial(arm_part_mass) + '</body>')
+    mjcf = ET.fromstring(
+        '<mujoco><worldbody><body name="base">' + inertial(base_mass)
+        + '<body name="arm" pos="0 0 0">'
+        '<joint name="hinge" type="hinge" axis="0 0 1"/>' + inertial(arm_mass)
+        + part + '</body><body name="plate" pos="0.1 0 0">'
+        '<joint name="slide" type="slide" axis="1 0 0"/>'
+        + inertial(plate_mass) + '</body></body></worldbody>'
+        '<actuator><position name="slide_act" joint="slide" kp="100" '
+        'kv="10"/></actuator>'
+        '<keyframe><key name="home" qpos="0 0" ctrl="0"/></keyframe>'
+        '</mujoco>')
+    urdf = ET.fromstring(
+        '<robot name="r"><link name="base"/><link name="arm"/>'
+        '<link name="arm_part"/><link name="plate"/>'
+        '<joint name="hinge" type="revolute"><parent link="base"/>'
+        '<child link="arm"/><axis xyz="0 0 1"/></joint>'
+        '<joint name="fix" type="fixed"><parent link="arm"/>'
+        '<child link="arm_part"/><origin xyz="0.02 0 0"/></joint>'
+        '<joint name="slide" type="prismatic"><parent link="base"/>'
+        '<child link="plate"/><origin xyz="0.1 0 0"/><axis xyz="1 0 0"/>'
+        '</joint></robot>')
+    close_loops(mjcf, urdf, {"closures": [
+        {"link_a": link_a, "link_b": "plate", "point": [0.1, 0.0, 0.0],
+         "axis": [1.0, 0.0, 0.0], "type": "prismatic"}],
+        "dependent": ["hinge"] if link_a == "arm" else [],
+        "independent": ["slide"], "frame": "base"})
+    return mjcf
+
+
+def _mass_props(mjcf):
+    model = mujoco.MjModel.from_xml_string(ET.tostring(mjcf,
+                                                       encoding="unicode"))
+    data = mujoco.MjData(model)
+    mujoco.mj_forward(model, data)
+    mass = model.body_mass.sum()
+    com = (model.body_mass[:, None] * data.xipos).sum(0) / mass
+    return model, data, mass, com
+
+
+def test_a_cut_slide_on_a_massless_link_is_held_by_its_rigid_group():
+    """``arm`` carries no mass: the slide is held by the body of its rigid
+    group that has (``arm_part``).  No mass is made up."""
+    mjcf = _split_slide_loop(0, 0.1, 0.1)
+    model, data, mass, _ = _mass_props(mjcf)
+    assert mass == pytest.approx(1.2)
+    data.ctrl[0] = 0.05
+    for _ in range(2000):
+        mujoco.mj_step(model, data)
+    hinge = model.jnt_qposadr[model.joint("hinge").id]
+    slide = model.jnt_qposadr[model.joint("slide").id]
+    assert abs(data.qpos[slide] - 0.05) < 5e-3
+    assert abs(data.qpos[hinge]) < 1e-3
+
+
+def test_a_cut_slide_whose_link_a_group_has_no_mass_is_held_the_other_way():
+    """A cut between a massless fixed ``base`` and ``plate``: the slide body
+    sits on ``base`` and is welded to ``plate``, which holds the mass."""
+    mjcf = _split_slide_loop(0.1, 0.1, link_a="base", base_mass=0)
+    weld = next(mjcf.iter("weld"))
+    assert weld.get("body2") == "plate"
+    holder = next(b for b in mjcf.iter("body")
+                  if b.get("name") == weld.get("body1"))
+    assert holder in list(next(b for b in mjcf.iter("body")
+                               if b.get("name") == "base"))
+    model, data, mass, _ = _mass_props(mjcf)
+    assert mass == pytest.approx(0.2)
+    data.ctrl[0] = 0.05
+    for _ in range(2000):
+        mujoco.mj_step(model, data)
+    slide = model.jnt_qposadr[model.joint("slide").id]
+    assert np.isfinite(data.qpos).all()
+    assert abs(data.qpos[slide] - 0.05) < 5e-3
+
+
+def test_a_cut_slide_keeps_the_mass_where_the_cad_has_it():
+    split = _split_slide_loop(0, 0.1, 0.1)
+    assert next(split.iter("weld")).get("body2") == "arm_part"
+    _, _, mass, com = _mass_props(split)
+    assert mass == pytest.approx(1.2)
+    assert com == pytest.approx(
+        (np.array([0.01, 0, 0]) + 0.1 * np.array([0.03, 0, 0])
+         + 0.1 * np.array([0.11, 0, 0])) / 1.2, abs=1e-9)
+
+
+def test_a_cut_slide_with_no_mass_on_either_side_is_refused():
+    with pytest.raises(ValueError, match=r"'arm' and 'plate'.*no mass"):
+        _split_slide_loop(0, 0, 0)
