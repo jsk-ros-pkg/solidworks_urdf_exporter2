@@ -647,9 +647,25 @@ def _holds_rigidly(edge, relation):
     # the pair, or a fastener the build welds, hold one part on the other
     if rel.rec.get("fastener") or rel.rec.get("force_fixed"):
         return True
-    # and they must fix it without the orientation-only mates: PARALLEL
-    # or ANGLE posing a hinge (the links of a drag chain) holds nothing
-    pinning = [m for m in rel.rec.get("mates") or []
+    return _pins_rigidly(rel.rec.get("mates") or [])
+
+
+def _pins_rigidly(mates):
+    """Whether mates hold one part on the other without the orientation-only
+    mates (PARALLEL, PERPENDICULAR, ANGLE): PARALLEL or ANGLE posing a hinge
+    (the links of a drag chain) holds nothing.
+
+    Parameters
+    ----------
+    mates : list of dict
+        Mate records of one pair (see :func:`~.mate_relation.mate_records`).
+
+    Returns
+    -------
+    bool
+        What is left of them fixes the pair (:data:`~.mate_relation.RIGID`).
+    """
+    pinning = [m for m in mates
                if m.get("type") not in _ORIENTATION_ONLY_MATES]
     return mate_relation({
         "types": [m.get("type") for m in pinning],

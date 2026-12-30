@@ -1478,3 +1478,229 @@ def check_poly_home(urdf):
     return [f"poly: {name} is {p[-1]:.3g} rad off its saved pose at driver 0"
             for name, p in sorted(urdf.polys.items())
             if abs(p[-1]) > ANGLE_TOL]
+
+
+# nested units: Servo (case, horn on a hinge) inside Leg (frame, rod on a
+# hinge to the servo's horn), optionally inside Hip (plate, link bolted to
+# the horn two levels down)
+NESTED_DOCS = {"Servo": "C:/cad/NServo.SLDASM", "Leg": "C:/cad/NLeg.SLDASM",
+               "Hip": "C:/cad/NHip.SLDASM"}
+
+
+def add_nested_units(gen, rng, depth=2, held="fixed", hide_horn=False,
+                     swap=False, names=None, case_mate=False):
+    """``gen`` with an instance of a two- or three-level nested unit.
+
+    ``Servo.SLDASM``: ``Case-1`` and ``Horn-1`` on a hinge.  ``Leg.SLDASM``:
+    ``Frame-1``, the flexible instance ``Servo-1`` (its horn posed in the
+    robot at another angle than in its document) and ``Rod-1`` on a hinge
+    to ``Servo-1/Horn-1``, with a limit mate between rod and horn counted
+    from the Leg document.  With ``depth=3``, ``Hip.SLDASM``: ``Plate-1``,
+    ``Leg-1`` and ``Link-1`` bolted to ``Leg-1/Servo-1/Horn-1``.  The
+    mates that reach into a nested unit are filed under its instance, the
+    owner a deeper part, as an extract writes them.
+
+    Parameters
+    ----------
+    depth : int
+        2 or 3 levels of nesting.
+    held : str
+        ``"fixed"``: Case and Frame are Fixed in their documents.
+        ``"origin"``: they are mated to their document's origin instead (the
+        level's ``ground``), the Servo held in Leg by its origin only, and
+        the Servo document's origin on the horn.
+    hide_horn : bool
+        The horn is hidden: it carries the mates of the outer levels.
+    swap : bool
+        Write the mates filed under an instance with the instance on side
+        ``b`` instead of ``a``.
+    names : dict, optional
+        Other names for ``Frame``, ``Rod``, ``Plate`` and ``Link`` (another
+        sort order).
+    case_mate : bool
+        The rod's pin on the horn is parallel to the Servo's hinge, and the
+        rod's edge to ``Servo-1`` has, first, a PARALLEL mate on a face of
+        ``Servo-1/Case-1``: one edge with mates owned by two parts of the
+        nested unit, standing apart in the robot.
+
+    Returns
+    -------
+    tuple
+        ``(Generated, expect)``: ``expect`` has ``hinges`` (name ->
+        ``(world point, world axis)``), ``limit`` (the rod hinge's
+        ``(lower, upper)`` counted from the robot's pose), ``moving`` (part
+        name -> number of hinges between it and the unit's holder) and
+        ``instance`` (the outer instance's name).
+    """
+    import copy
+
+    nm = {"Frame": "Frame", "Rod": "Rod", "Plate": "Plate", "Link": "Link",
+          **(names or {})}
+    graph = copy.deepcopy(gen.graph)
+    types = dict(gen.types)
+    t = {k: random_part_type(rng, f"Nested{k}")
+         for k in ("Case", "Horn", "Frame", "Rod", "Plate", "Link")}
+    for k, v in t.items():
+        types[f"Nested{k}"] = v
+    origin_held = held == "origin"
+    fixed = not origin_held
+
+    def feat(k):
+        return t[k].features[int(rng.integers(0, len(t[k].features)))]
+
+    def edge_into(e, unit):
+        # file the end at the nested owner under the unit's instance
+        if swap:
+            e.a, e.b = e.b, unit
+        else:
+            e.a = unit
+        return e
+
+    deep, docs = {}, {}
+    v_doc, v_rob = (float(x) for x in rng.uniform(-1.0, 1.0, size=2))
+    w_doc, w_rob = (float(x) for x in rng.uniform(-1.0, 1.0, size=2))
+    if abs(v_rob - v_doc) < 0.2:
+        v_rob = v_doc + 0.5
+    # Servo document
+    fc, fh = feat("Case"), feat("Horn")
+    case_l = trans(rng.uniform(-0.02, 0.02, size=3)) @ random_rotation(rng)
+    horn_l, servo_edge, _ = attach(rng, "revolute", "Case-1", case_l, fc,
+                                   "Horn-1", fh, v_doc)
+    if origin_held:
+        # the document's origin on the horn: the nearest child to it is
+        # the horn, not the case that holds the unit
+        shift = trans(-horn_l[:3, 3])
+        case_l, horn_l = shift @ case_l, shift @ horn_l
+        servo_edge = attach(rng, "revolute", "Case-1", case_l, fc,
+                            "Horn-1", fh, v_doc)[1]
+    docs["Servo"] = SubGraph(
+        components=[_component("Case-1", t["Case"], case_l, fixed=fixed),
+                    _component("Horn-1", t["Horn"], horn_l)],
+        edges=[servo_edge], ground=["Case-1"] if origin_held else [])
+    # Leg document
+    frame, rod = f"{nm['Frame']}-1", f"{nm['Rod']}-1"
+    frame_l = trans(rng.uniform(-0.03, 0.03, size=3)) @ random_rotation(rng)
+    case_in_leg, bolt, _ = attach(rng, "fixed", frame, frame_l, feat("Frame"),
+                                  "Servo-1/Case-1", feat("Case"))
+    servo_l = case_in_leg @ np.linalg.inv(case_l)
+    horn_in_leg = servo_l @ horn_l
+    # the rod's hinge on another face of the horn than the horn's own
+    others = [f for f in t["Horn"].features if f is not fh]
+    fr, fh2 = feat("Rod"), others[int(rng.integers(0, len(others)))]
+    if case_mate:
+        # a crank pin beside the Servo's hinge, parallel to it
+        fh2 = fh @ trans([0.015, 0.0, 0.0])
+    rod_l, crank, rod_joint = attach(rng, "revolute", "Servo-1/Horn-1",
+                                     horn_in_leg, fh2, rod, fr, w_doc)
+    if case_mate:
+        axis = (case_in_leg @ fc)[:3, 2]
+        clock = _geo("PARALLEL", PLANE, [case_in_leg[:3, 3], rod_l[:3, 3]],
+                     [axis, axis], ("Servo-1/Case-1", rod))
+        crank = crank.model_copy(update={
+            "types": ["PARALLEL", *crank.types],
+            "mates": [clock, *crank.mates]})
+    margins = rng.uniform(0.1, 0.8, size=2)
+    lower, upper = (-float(margins[0]), float(margins[1]))
+    limit = LimitJoint(
+        a=rod, b="Servo-1", type="revolute",
+        axis_point=[float(x) for x in rod_joint.point],
+        axis_dir=[float(x) for x in rod_joint.axis],
+        lower=lower, upper=upper, a_owner=rod, b_owner="Servo-1/Horn-1")
+    leg_edges = [edge_into(crank, "Servo-1")]
+    if not origin_held:
+        bolt.b = "Servo-1"
+        leg_edges.append(bolt)
+    servo_comp = ComponentState(
+        name="Servo-1", link_name="Servo_1",
+        part_path=NESTED_DOCS["Servo"], is_subassembly=True,
+        world=[float(x) for x in servo_l.flatten()])
+    docs["Leg"] = SubGraph(
+        components=[_component(frame, t["Frame"], frame_l, fixed=fixed),
+                    servo_comp, _component(rod, t["Rod"], rod_l)],
+        edges=leg_edges, limit_joints=[limit],
+        ground=[frame, "Servo-1"] if origin_held else [])
+    # Hip document
+    top_doc, top_parts = "Leg", {frame: frame_l, "Servo-1": servo_l,
+                                 rod: rod_l}
+    if depth == 3:
+        plate, link = f"{nm['Plate']}-1", f"{nm['Link']}-1"
+        plate_l = trans(rng.uniform(-0.03, 0.03, size=3)) @ \
+            random_rotation(rng)
+        frame_in_hip, hb, _ = attach(rng, "fixed", plate, plate_l,
+                                     feat("Plate"), f"Leg-1/{frame}",
+                                     feat("Frame"))
+        hb.b = "Leg-1"
+        leg_l = frame_in_hip @ np.linalg.inv(frame_l)
+        link_l, lb, _ = attach(rng, "fixed", "Leg-1/Servo-1/Horn-1",
+                               leg_l @ horn_in_leg, feat("Horn"), link,
+                               feat("Link"))
+        leg_comp = ComponentState(
+            name="Leg-1", link_name="Leg_1", part_path=NESTED_DOCS["Leg"],
+            is_subassembly=True, world=[float(x) for x in leg_l.flatten()])
+        docs["Hip"] = SubGraph(
+            components=[_component(plate, t["Plate"], plate_l, fixed=True),
+                        leg_comp, _component(link, t["Link"], link_l)],
+            edges=[hb, edge_into(lb, "Leg-1")])
+        top_doc = "Hip"
+        top_parts = {plate: plate_l, "Leg-1": leg_l, link: link_l}
+    for k, sub in docs.items():
+        graph.subassemblies[NESTED_DOCS[k]] = sub
+    # the robot: the outer unit bolted to a part of gen
+    inst = f"{top_doc}-1"
+    holder = plate if depth == 3 else frame
+    parents = [c for c in graph.components if not c.is_subassembly]
+    parent = parents[int(rng.integers(0, len(parents)))]
+    ptype = types[parent.name.rsplit("-", 1)[0]]
+    holder_w, edge, _ = attach(
+        rng, "fixed", parent.name, np.array(parent.world).reshape(4, 4),
+        ptype.features[int(rng.integers(0, len(ptype.features)))],
+        f"{inst}/{holder}", feat("Plate" if depth == 3 else "Frame"))
+    edge.b = inst
+    W = holder_w @ np.linalg.inv(top_parts[holder])
+    graph.components.append(ComponentState(
+        name=inst, link_name=inst.replace("-", "_"),
+        part_path=NESTED_DOCS[top_doc], is_subassembly=True,
+        world=[float(x) for x in W.flatten()]))
+    graph.edges.append(edge)
+    deep[inst] = W
+    for n, local in top_parts.items():
+        deep[f"{inst}/{n}"] = W @ local
+    leg_w = deep[f"{inst}/Leg-1"] if depth == 3 else W
+    leg = f"{inst}/Leg-1" if depth == 3 else inst
+    servo_w = leg_w @ servo_l
+    deep[f"{leg}/{frame}"] = leg_w @ frame_l
+    deep[f"{leg}/Servo-1"] = servo_w
+    case_w = servo_w @ case_l
+    deep[f"{leg}/Servo-1/Case-1"] = case_w
+    horn_w = attach(rng, "revolute", "c", case_w, fc, "h", fh, v_rob)[0]
+    deep[f"{leg}/Servo-1/Horn-1"] = horn_w
+    rod_w, _, rod_hinge = attach(rng, "revolute", "h", horn_w, fh2, "r", fr,
+                                 w_rob)
+    deep[f"{leg}/{rod}"] = rod_w
+    if depth == 3:
+        deep[f"{inst}/{link}"] = horn_w @ np.linalg.inv(
+            leg_l @ horn_in_leg) @ link_l
+    for k, w in deep.items():
+        graph.deep_worlds[k] = [float(x) for x in np.asarray(w).flatten()]
+    if hide_horn:
+        graph.hidden.append(f"{leg}/Servo-1/Horn-1")
+    servo_hinge = (case_w @ fc)
+    # the stops count from the rod's turn in the Leg document; the robot
+    # turned it on by w_rob - w_doc about the limit's axis
+    off = w_rob - w_doc
+    expect = {
+        "instance": inst,
+        "hinges": {"servo": (servo_hinge[:3, 3], servo_hinge[:3, 2]),
+                   "rod": (rod_hinge.point, rod_hinge.axis)},
+        "limit": (lower - off, upper - off),
+        "moving": {"Case-1": 0, "Horn-1": 1, rod: 2, frame: 0,
+                   **({f"{nm['Link']}-1": 1,
+                       f"{nm['Plate']}-1": 0} if depth == 3 else {})},
+    }
+    note = (f"{inst}: depth {depth}, held {held}, case mate {case_mate}, "
+            "horn "
+            f"{'hidden' if hide_horn else 'shown'}, swap {swap}, horn "
+            f"{v_doc:.3g}->{v_rob:.3g} rad, rod {w_doc:.3g}->{w_rob:.3g} "
+            f"rad, stops [{lower:.3g}, {upper:.3g}] in the document")
+    return (Generated(graph, types, list(gen.attachments), gen.seed,
+                      [*gen.notes, note]), expect)

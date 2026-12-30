@@ -280,6 +280,36 @@ def origin_locked(level):
         or _field(record, "fixed", False))
 
 
+def holding_first(level, names):
+    """Parts that hold one assembly level, in the order the build takes
+    them: the Fixed ones first, then the others, each in the level's
+    component order.
+
+    The one order for "which of the parts holding a level comes first"
+    (:meth:`InstanceView.holders`, the host of the origin's mates in
+    ``modelparts.expand._join_origin``).  Neither the names nor where the
+    assembly stands in the world choose.
+
+    Parameters
+    ----------
+    level : GraphState or SubGraph or dict
+        The top-level graph or one sub-assembly's sub-graph.
+    names : iterable of str
+        Component names of the level.
+
+    Returns
+    -------
+    list of str
+        ``names`` in that order; a name the level does not list comes last.
+    """
+    records = list(_field(level, "components", ()) or ())
+    order = {_field(cs, "name", ""): i for i, cs in enumerate(records)}
+    fixed = {_field(cs, "name", "") for cs in records
+             if _field(cs, "fixed", False)}
+    return sorted(names, key=lambda n: (n not in fixed,
+                                        order.get(n, len(order))))
+
+
 def level_anchors(level):
     """The parts that hold one assembly level in place.
 
@@ -677,6 +707,65 @@ class InstanceView:
         if name in self.deep:
             return _matrix(self.deep[name])
         return instance_world @ local
+
+    def mate_end(self, side, owner, local, world):
+        """The part that owns one end of a mate read in this document, and
+        its two poses.
+
+        A mate of this document names, on each side, the child ``side``;
+        the face it holds belongs to ``owner``, which may sit deeper, inside
+        a nested sub-assembly that poses it differently in the robot than in
+        its document.  The one answer every reader of a mate end takes.
+
+        Parameters
+        ----------
+        side : str
+            The child of this document the mate is filed under.
+        owner : str or None
+            The owner's path from this document (``"servo-1/horn-1"``), as
+            the extract recorded it; None or empty when it did not.
+        local, world : numpy.ndarray
+            4x4 poses of ``side`` in this document and in the robot.
+
+        Returns
+        -------
+        path : str
+            The owner's path from this document; ``side`` when ``owner`` is
+            not recorded or is not found below ``side``.
+        saved : numpy.ndarray
+            4x4 pose of the owner in this document.
+        posed : numpy.ndarray
+            4x4 pose of the owner in the robot: the extract's as-posed
+            world where the graph has one, else composed from ``world``.
+        """
+        if not owner or not owner.startswith(side + "/"):
+            return side, local, world
+        node = next((n for n in self.node.children if n.name == side), None)
+        if node is None:
+            return side, local, world
+        saved, posed = local, world
+        for name in owner.split("/")[1:]:
+            node = next((n for n in node.children if n.name == name), None)
+            if node is None:
+                return side, local, world
+            saved = saved @ node.local
+            posed = node.world if node.posed else posed @ node.local
+        return owner, saved, posed
+
+    def holders(self):
+        """The children that hold the unit (:attr:`anchors`), the Fixed
+        ones first, then those its origin holds, each in component order.
+
+        The one answer to "which child holds this unit" for an expanded
+        instance: a lock on the whole unit, its ground and its weld when it
+        is solved rigid all hang on the first of them.
+
+        Returns
+        -------
+        list of str
+            Names within the sub-graph; empty when the CAD states none.
+        """
+        return holding_first(self.subgraph, self.anchors)
 
     def rigid_holder(self, name, keep, rigid):
         """The part that holds child ``name`` rigidly through hidden children.
