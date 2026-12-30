@@ -219,7 +219,7 @@ def origin_held(level):
     from .modelparts.records import _edge_rec
     held = set()
     for e in origin.edges:
-        basis = mate_relation(_edge_rec(e)).basis
+        basis = mate_relation(_edge_rec(e, level=level)).basis
         if basis is not None and basis.shape[1] == 0:
             held.add(e.a)
     limited = {n for lj in origin.limit_joints for n in (lj.a, lj.b)}

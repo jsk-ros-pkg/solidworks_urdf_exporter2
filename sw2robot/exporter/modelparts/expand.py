@@ -107,7 +107,7 @@ lock_rotation
         welded = _hardware_names(graph, fasteners) & names
 
     def relation(edge):
-        rec = _edge_rec(edge, lock_rotation)
+        rec = _edge_rec(edge, lock_rotation, graph)
         if strict:
             rec["strict"] = True
             rec["strict_min_radius"] = min_radius
@@ -840,7 +840,7 @@ def _subgraph_is_movable(sub, subs, _seen=None, min_radius=None,
 
     def rec_of(e, *_frame):
         # the sub-assembly's own frame: no mapping
-        rec = _edge_rec(e, lock_rotation)
+        rec = _edge_rec(e, lock_rotation, sub)
         rec["strict"] = True
         rec["strict_min_radius"] = min_radius
         _bearing_evidence(rec, frozenset((e.a, e.b)), hardware, fasteners,
@@ -1033,7 +1033,7 @@ weld_fasteners
             for side in sides))
 
     def internal_rec(e, *frame):
-        raw = _edge_rec(e, lock_rotation)
+        raw = _edge_rec(e, lock_rotation, sub, say=True)
         # each mate moves with the part that owns its faces: two mates of
         # one edge can belong to different parts of a nested unit (its case
         # and its turned horn), so one frame for the whole edge misplaces
