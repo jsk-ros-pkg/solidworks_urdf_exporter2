@@ -811,7 +811,8 @@ def _pass_carried_mass(inst, view, child_of, relation):
               for piece, owners in items)]
 
 
-def _carry_hidden_mass(inst, view, mass, child_of, dropped, relation):
+def _carry_hidden_mass(inst, view, mass, child_of, dropped, relation,
+                       own=None):
     """Put the weight of an expanded sub-assembly's hidden parts on its parts.
 
     SolidWorks' mass properties of a sub-assembly count its hidden parts, so
@@ -858,11 +859,21 @@ def _carry_hidden_mass(inst, view, mass, child_of, dropped, relation):
     relation : callable
         ``relation(edge)``: the :class:`MateRelation` the build gives one
         of the sub-graph's edges (see :func:`_edge_relation`).
+    own : dict, optional
+        ``{child name: signs}``: the plane of its own frame each child of
+        an opposite-hand instance is reflected through
+        (:meth:`~..mass_model.MassModel.own_reflection`).
     """
+    from ..limb_mirror import _reflection
+
+    own = own or {}
     hidden = [(cs, view.child_world(cs.name, cs.world_matrix(), inst.world))
               for cs in dropped]
     hidden += [(cs, child_of[cs.name].world) for cs in view.components
                if cs.name in child_of and child_of[cs.name].hidden_support]
+    # the part the record weighs sits reflected in its own frame
+    hidden = [(cs, world @ _reflection(own.get(cs.name, (1, 1, 1))))
+              for cs, world in hidden]
     if not hidden:
         return
     carriers, held = _weight_carriers(view, child_of)

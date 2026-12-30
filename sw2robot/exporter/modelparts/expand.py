@@ -16,6 +16,7 @@ from ..instance_tree import (
     origin_unread,
     subgraph_key_of,
 )
+from ..limb_mirror import _reflection, reflect_own_frame
 from ..mass_model import MassModel, in_frame, scale_mass, shifted_mass
 from ..mate_relation import _COUPLING_MATES, mate_axis_line, mate_relation
 from ..name_index import NameIndex, below, expanded_link_name, unique_link
@@ -887,6 +888,25 @@ def _subgraph_is_movable(sub, subs, _seen=None, min_radius=None,
     return False
 
 
+def _own_reflections(inst, view, mass):
+    """``{child name: signs}`` of an expanded opposite-hand instance's
+    children (:meth:`~..mass_model.MassModel.own_reflection`); empty, said
+    in the report, when a child fits no reflection of its own frame's axes,
+    and its children are then placed as recorded."""
+    out = {}
+    for kid in view.node.children:
+        try:
+            signs = mass.own_reflection(kid)
+        except ValueError as e:
+            _report.note("cad", f"sub-assembly '{inst.name}': {e}; its parts "
+                         "are placed turned, not reflected",
+                         subject=inst.link_name)
+            return {}
+        if signs is not None:
+            out[kid.name] = signs
+    return out
+
+
 def _expand_one(inst, view, comps, adjacency, ground, min_radius=None,
                 use_limit_joints=True, limit_specs=None, turning=None,
                 fasteners=None, weld_fasteners=True, mass=None, rigid=False,
@@ -948,6 +968,7 @@ weld_fasteners
           f"({len(sub.components)} children"
           + (", solved as rigid: welded" if rigid else "") + ")")
     used_links = {c.link_name for c in comps}
+    own = _own_reflections(inst, view, mass) if opposite_hand else {}
     children, name_map, local_of, world_of = [], {}, {}, {}
     child_of, dropped = {}, []
     flexible = 0
@@ -982,9 +1003,15 @@ weld_fasteners
                 **(inst.frame_anchor_worlds if inst.sub_anchor else {})}
         if cs.fixed:
             children[-1].fixed_in = (inst.name, *inst.fixed_in)
+        if cs.name in own:
+            # the part there is the opposite-hand copy of the one recorded
+            reflect_own_frame(children[-1], children[-1], own[cs.name])
+            children[-1].own_reflection = own[cs.name]
         name_map[cs.name] = gname
         local_of[cs.name] = local
-        world_of[cs.name] = world
+        # where the part the graph records is in the robot: mates on its
+        # faces move with it
+        world_of[cs.name] = world @ _reflection(own.get(cs.name, (1, 1, 1)))
         child_of[cs.name] = children[-1]
     if flexible:
         print(f"        ({flexible} children re-posed from the live "
@@ -994,7 +1021,8 @@ weld_fasteners
         fasteners=fasteners, turning=turning, weld_fasteners=weld_fasteners,
         lock_rotation=lock_rotation)
     if mass is not None:
-        _carry_hidden_mass(inst, view, mass, child_of, dropped, relation)
+        _carry_hidden_mass(inst, view, mass, child_of, dropped, relation,
+                           own)
     _keep_overridden_mass(
         inst, children, {name_map[n]: pose for n, pose in local_of.items()},
         opposite_hand, beyond)

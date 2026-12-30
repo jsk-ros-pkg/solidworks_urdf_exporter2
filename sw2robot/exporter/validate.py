@@ -18,6 +18,7 @@ import numpy as np
 
 from .inertia import mesh_scale_to_metres
 from .instance_tree import InstanceTree, instances_subassembly
+from .mass_model import MassModel
 from .posed_mesh import file_mesh_stem
 from .state import package_path
 
@@ -430,6 +431,20 @@ def warn_dropped_geometry(pkg_dir, urdf_path, graph, tol_mm=0.1, min_frac=0.15,
                     wp[todo], distance_upper_bound=bound)[0])
         return d
 
+    mass = MassModel(tree)
+
+    def _placed(key, world):
+        """Where the part at ``key`` the graph records is: a part of an
+        opposite-hand configuration is reflected in its own frame
+        (:meth:`~.mass_model.MassModel.own_reflection`)."""
+        world = np.array(world, float).reshape(4, 4)
+        node = tree.find(key)
+        try:
+            signs = mass.own_reflection(node) if node is not None else None
+        except ValueError:
+            signs = None    # the build places such a part turned, too
+        return world if signs is None else world @ np.diag([*signs, 1.0])
+
     rng = np.random.RandomState(0)
     dropped = []
     drawn = 0
@@ -443,7 +458,7 @@ def warn_dropped_geometry(pkg_dir, urdf_path, graph, tol_mm=0.1, min_frac=0.15,
         verts = _verts(package_path(pkg_dir, mf))
         if verts is None:
             continue
-        W = T_align @ np.array(wl, float).reshape(4, 4)
+        W = T_align @ _placed(key, wl)
         sample = verts[rng.choice(len(verts), min(60, len(verts)), replace=False)]
         wp = (W[:3, :3] @ sample.T).T + W[:3, 3]
         d = _nearest(_file_of(mf), wp)

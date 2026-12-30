@@ -380,6 +380,10 @@ def _limit_spec(lj, prefix="", T=None):
     if T is not None:
         pt = T[:3, :3] @ pt + T[:3, 3]
         d = T[:3, :3] @ d
+        if lj.type == "revolute" and np.linalg.det(T[:3, :3]) < 0:
+            # a hinge axis is a pseudo-vector: reflected, it turns the
+            # other way, so the stops keep their sense
+            d = -d
     a_owner = getattr(lj, "a_owner", None)
     b_owner = getattr(lj, "b_owner", None)
     return {"a": prefix + lj.a, "b": prefix + lj.b, "type": lj.type,

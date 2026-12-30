@@ -1470,10 +1470,29 @@ def carry_meshes(comps, graph, policy, meshes_dir, excluded=()):
                     c.mesh_file = cs.mesh_file
                     break
     if meshes_dir:
+        _reflect_own_meshes(comps, meshes_dir)
         from ..posed_mesh import pose_whole_instances
 
         pose_whole_instances(comps, policy.tree, MassModel(policy.tree),
                              meshes_dir, left_out=frozenset(excluded))
+
+
+def _reflect_own_meshes(comps, meshes_dir):
+    """Draw each part of an expanded opposite-hand sub-assembly with the
+    reflection of its recorded mesh (``Component.own_reflection``)."""
+    from ..limb_mirror import reflected_meshes
+
+    by_signs = {}
+    for c in comps:
+        if c.own_reflection is not None and c.mesh_file:
+            by_signs.setdefault(tuple(c.own_reflection), []).append(c)
+    for signs, some in by_signs.items():
+        done = reflected_meshes(meshes_dir, (c.mesh_file for c in some), signs)
+        for c in some:
+            if done.get(c.mesh_file) is None:
+                _report.note("cad", f"part '{c.name}' has no mesh: cannot "
+                             f"mirror {c.mesh_file}", subject=c.link_name)
+            c.mesh_file = done.get(c.mesh_file)
 
 
 def check_link_name_clash(model, config):

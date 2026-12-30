@@ -471,16 +471,70 @@ def mirror_joint_source_names(spec, name):
             if c and mirrored_joint_name(spec, c) == name]
 
 
-def _mirrored_component(comp, source_link, new_name, signs, mesh_file):
-    """A copy of ``comp`` with everything in its own frame reflected."""
-    import copy as _copy
+def reflected_meshes(meshes_dir, mesh_files, signs):
+    """Each of ``mesh_files`` reflected by ``signs`` in its own frame.
 
-    out = _copy.copy(comp)
-    out.name = f"{comp.name}__mirrored"
-    out.link_name = new_name
-    out.mesh_file = mesh_file
-    out.mirrored_from = source_link
-    out.component_key = None
+    The one place a build writes a reflected mesh: a ``mirror_limbs:``
+    copy's links and the parts of an expanded opposite-hand sub-assembly
+    both take theirs from here.  The output is named by the source's
+    content and the plane: every saved configuration builds into the one
+    meshes/ folder, and the reuse check looks only at size and mtime, so a
+    name from the file name alone handed one configuration's (or one
+    plane's) reflection to the other.
+
+    Parameters
+    ----------
+    meshes_dir : str
+        The package's ``meshes`` folder.
+    mesh_files : iterable of str or None
+        Package-relative meshes; None and repeats are skipped.
+    signs : sequence of 3 numbers
+        The per-axis reflection: one plane (a value of :data:`PLANES`) or
+        all three axes (a point reflection, which a part of an
+        opposite-hand sub-assembly may be).
+
+    Returns
+    -------
+    dict
+        ``{mesh_file: package-relative reflected mesh, or None when it
+        could not be reflected (said in the log)}``.
+    """
+    signs = tuple(float(v) for v in signs)
+    # the axes kept: a plane's key of PLANES, "o" for the point reflection
+    plane = "".join(a for a, v in zip("xyz", signs) if v > 0) or "o"
+    jobs, dst_of = {}, {}
+    for mesh_file in mesh_files:
+        if not mesh_file or mesh_file in dst_of:
+            continue
+        src = package_path(os.path.dirname(meshes_dir), mesh_file)
+        try:
+            key = input_key(Source(src), plane)
+        except OSError as e:
+            # going on is right: the link is still built without geometry
+            # and the caller reports it, as for a mesh that cannot be
+            # reflected
+            logger.warning(f"      WARN: cannot mirror mesh {src}: {e!r}")
+            dst_of[mesh_file] = None
+            continue
+        dst = derived_mesh_path(meshes_dir, src, f"__mirrored_{plane}_", key)
+        dst_of[mesh_file] = dst
+        jobs[dst] = (src, dst, signs)
+    written = _mirror_meshes(jobs.values())
+    return {mf: (posixpath.join("meshes", os.path.basename(dst))
+                 if dst and written.get(dst) else None)
+            for mf, dst in dst_of.items()}
+
+
+def reflect_own_frame(out, comp, signs, source_link=None):
+    """Set on ``out`` everything ``comp`` holds in its own frame, reflected
+    through the plane ``signs`` of that frame: its visual origin, its
+    collision, its centre of mass and tensor and the weight it carries.
+
+    The one reflection of a link's contents: a ``mirror_limbs:`` copy
+    (:func:`_mirrored_component`) and a part of an expanded opposite-hand
+    sub-assembly (``modelparts.expand``) both go through here; the mesh
+    file is reflected by :func:`reflected_meshes`.
+    """
     S = _reflection(signs)
     visual = S @ origin_matrix(comp.visual_xyz, comp.visual_rpy) @ S
     out.visual_xyz, out.visual_rpy = matrix_to_xyz_rpy(visual)
@@ -496,6 +550,19 @@ def _mirrored_component(comp, source_link, new_name, signs, mesh_file):
             carried["mass"], carried["com"], carried["inertia"], signs)
         out.carried_mass = {"mass": carried["mass"], "com": com,
                             "inertia": inertia}
+
+
+def _mirrored_component(comp, source_link, new_name, signs, mesh_file):
+    """A copy of ``comp`` with everything in its own frame reflected."""
+    import copy as _copy
+
+    out = _copy.copy(comp)
+    out.name = f"{comp.name}__mirrored"
+    out.link_name = new_name
+    out.mesh_file = mesh_file
+    out.mirrored_from = source_link
+    out.component_key = None
+    reflect_own_frame(out, comp, signs, source_link)
     # the pieces only steer an expansion, which a mirrored copy is past;
     # left in place they would sit on the unmirrored side
     out.carried_pieces = None
@@ -912,37 +979,9 @@ def mirror_limbs(model, specs, meshes_dir=None, link_overrides=None,
         mirrored_anchors = {ln: M @ anchors[ln] @ S for ln in links}
         # collect the distinct meshes FIRST so they can be reflected together;
         # several links of one limb often share a mesh file
-        jobs, dst_of = {}, {}
-        if meshes_dir:
-            for link in links:
-                mesh_file = by_link[link].mesh_file
-                if not mesh_file or mesh_file in dst_of:
-                    continue
-                src = package_path(os.path.dirname(meshes_dir), mesh_file)
-                # named by the source's CONTENT and the plane: every saved
-                # configuration builds into the one meshes/ folder, and the
-                # reuse check looks only at size and mtime, so a name from
-                # the file name alone handed one configuration's (or one
-                # plane's) reflection to the other
-                try:
-                    key = input_key(Source(src), plane)
-                except OSError as e:
-                    # going on is right: the link is still built without
-                    # geometry and the report below names it, as for a
-                    # mesh that cannot be reflected
-                    logger.warning(f"      WARN: cannot mirror mesh {src}: "
-                                   f"{e!r}")
-                    dst_of[mesh_file] = None
-                    continue
-                dst = derived_mesh_path(meshes_dir, src,
-                                        f"__mirrored_{plane}_", key)
-                dst_of[mesh_file] = dst
-                jobs[dst] = (src, dst, signs)
-        written = _mirror_meshes(jobs.values())
-        mesh_cache = {
-            mf: (posixpath.join("meshes", os.path.basename(dst))
-                 if dst and written.get(dst) else None)
-            for mf, dst in dst_of.items()}
+        mesh_cache = reflected_meshes(
+            meshes_dir, (by_link[link].mesh_file for link in links), signs) \
+            if meshes_dir else {}
 
         added_mass = 0.0
         for link in links:
