@@ -1031,6 +1031,17 @@ export function makeSession({ browser, editor, workDir }) {
       await S.ensureCtx({ ctx: { type: 'link', name: select } });
       await S.settle();
     }
+    // session state an edit in the link panel selects and a fresh load does
+    // not: the selected collision primitive (its row `.on`, its edit form and
+    // its highlight in the scene).  Clicking its name again unselects it; the
+    // list and the values of the primitives stay in the comparison.  (The fit
+    // region and the armed pick are in a [data-session] block, left out.)
+    if (await S.eval(() => {
+      const pick = document.querySelector('.cl-item.on .cl-pick');
+      if (!pick) { return false; }
+      pick.click();
+      return true;
+    })) { await S.settle(); }
     const panel = await S.eval(() => window.__fz.panelSnapshot());
     await S.page.mouse.move(1, 1);
     await S.eval(() => document.activeElement?.blur?.());
@@ -2123,7 +2134,9 @@ async function main() {
       for (const ex of pick) { jobs.push({ example: ex, seed: o.seed + k, steps: o.steps }); }
     }
   }
-  const out = path.resolve(o.out ?? path.join(os.tmpdir(), `sw2robot-fuzz-${Date.now()}`));
+  // mkdtemp: two runs started in the same millisecond get folders of their own
+  const out = o.out ? path.resolve(o.out)
+    : fs.mkdtempSync(path.join(os.tmpdir(), 'sw2robot-fuzz-'));
   fs.mkdirSync(out, { recursive: true });
   const workRoot = path.join(out, 'work');
   fs.mkdirSync(workRoot, { recursive: true });
