@@ -20,6 +20,8 @@ from ..mate_relation import (
     _perp_basis,
     canonical_sign,
     mate_relation,
+    parallel_angle_mates,
+    parallel_mate_holds,
     unmodelled_mates,
 )
 from ..state import edge_ends
@@ -1310,7 +1312,13 @@ def report_unrepresented_couplings(comps, adjacency, joints, closures=()):
     When the parts sit on different links and no ``<mimic>`` or loop
     closure of the built robot ties the joints between those links, the
     coupling is not in the robot: one note per mate type says so, with the
-    link pairs.  Nothing here changes a joint.
+    link pairs.  An ANGLE / PERPENDICULAR mate that keeps two directions
+    parallel (:func:`~..mate_relation.parallel_angle_mates`) states no
+    coupling: when it holds every movable joint between its links
+    (:func:`~..mate_relation.parallel_mate_holds`: each a turn about an axis
+    not parallel to those directions), the CAD holds them while the robot
+    builds them movable, and its note says so.  When it holds none, or the
+    build cannot tell, nothing is said.  Nothing here changes a joint.
 
     Parameters
     ----------
@@ -1354,13 +1362,27 @@ def report_unrepresented_couplings(comps, adjacency, joints, closures=()):
             out.append(link)
         return out
 
-    def movable_between(la, lb):
+    def movable_joints_between(la, lb):
         ca, cb = chain(la), chain(lb)
         common = next((x for x in ca if x in set(cb)), None)
         if common is None:
             return None
         path = ca[:ca.index(common)] + cb[:cb.index(common)]
-        return [up[x].name for x in path if up[x].jtype != "fixed"]
+        return [up[x] for x in path if up[x].jtype != "fixed"]
+
+    def movable_between(la, lb):
+        moving = movable_joints_between(la, lb)
+        return None if moving is None else [j.name for j in moving]
+
+    def held_joints(direction, la, lb):
+        """The movable joints between the links when the mate keeping
+        ``direction`` parallel holds every one of them, else None."""
+        moving = movable_joints_between(la, lb)
+        if not moving or not all(
+                parallel_mate_holds(direction, j.jtype, j.sw_axis_dir)
+                for j in moving):
+            return None
+        return [j.name for j in moving]
 
     def represented(la, lb):
         moving = movable_between(la, lb)
@@ -1372,7 +1394,7 @@ def report_unrepresented_couplings(comps, adjacency, joints, closures=()):
         return len(roots) == 1 and sum(
             find(n) == next(iter(roots)) for n in tie) >= 2
 
-    found = {}
+    found, held = {}, {}
     for key, rec in adjacency.items():
         if len(key) != 2:
             continue
@@ -1380,6 +1402,11 @@ def report_unrepresented_couplings(comps, adjacency, joints, closures=()):
         la, lb = link_of.get(a), link_of.get(b)
         if la is None or lb is None or la == lb:
             continue
+        for t, d in parallel_angle_mates(rec.get("mates")):
+            names = held_joints(d, la, lb)
+            if names:
+                held.setdefault(t, set()).add(
+                    (*sorted((la, lb)), tuple(names)))
         types = unmodelled_mates(rec.get("mates"))
         if not types or represented(la, lb):
             continue
@@ -1393,3 +1420,22 @@ def report_unrepresented_couplings(comps, adjacency, joints, closures=()):
             f"the robot (no mimic or loop closure ties these links); "
             f"`mimic:` in joints.yaml can state it",
             subject=t)
+    for t, pairs in sorted(held.items()):
+        listed = ", ".join(
+            f"{x}--{y} (joint{'s' if len(names) > 1 else ''} "
+            f"{', '.join(names)})" for x, y, names in sorted(pairs))
+        what = _HOLDING_MATE[t]
+        _report.note(
+            "cad",
+            f"{t} mate between {listed}: {what}, which holds the turn in the "
+            f"CAD, but the robot builds it movable; `type: fixed` in "
+            f"joints.yaml holds it",
+            subject=t)
+
+
+# What an ANGLE / PERPENDICULAR mate that keeps two directions parallel
+# (mate_relation.parallel_angle_mates) states, in its note
+_HOLDING_MATE = {
+    "ANGLE": "at 0 or 180 degrees it keeps two directions parallel",
+    "PERPENDICULAR": "it holds an edge perpendicular to a face",
+}

@@ -47,6 +47,7 @@ from .joint_types import (
     is_single_dof,
     urdf_axis_xyz,
 )
+from .mate_relation import limit_mates, pair_limits
 from .model import build_model, mate_motion_basis
 from .state import GraphState, package_path, written_by_solidworks
 
@@ -99,25 +100,17 @@ def _declared_twist(dj, child_world):
     return np.concatenate([d, -np.cross(d, p)])
 
 
-# The mate a SolidWorks limit mate shows up as in ``edge.mates``.  It bounds
-# the travel; it does not lock it, which is why the build promotes the pair to
-# a joint (see model.from_graph).
-_LIMIT_MATE_TYPE = {"prismatic": "DISTANCE", "revolute": "ANGLE"}
-
-
-def _blocking_mates(edge, limit_types):
-    """The pair's mates that actually forbid motion: a limit mate's DISTANCE or
-    ANGLE is a range, not a lock, so it is left out for that pair."""
-    drop = {_LIMIT_MATE_TYPE[t] for t in limit_types if t in _LIMIT_MATE_TYPE}
-    return [m for m in edge.mates if m.type not in drop]
+def _blocking_mates(edge, limits):
+    """The pair's mates that actually forbid motion: its limit mates
+    (:func:`~.mate_relation.limit_mates`, as the build reads them) bound
+    the travel and hold nothing, so they are left out."""
+    idx, _unsure = limit_mates(edge.mates, limits)
+    return [m for i, m in enumerate(edge.mates) if i not in idx]
 
 
 def _check_declared_joints(graph, by_name, edges):
     out = []
     seen = {}
-    limit_types = {}
-    for lj in graph.limit_joints:
-        limit_types.setdefault(frozenset((lj.a, lj.b)), set()).add(lj.type)
     for dj in graph.joints:
         label = dj.name or f"{dj.parent}--{dj.child}"
         subjects = [label, dj.parent, dj.child]
@@ -145,7 +138,8 @@ def _check_declared_joints(graph, by_name, edges):
             continue
 
         edge = edges.get(pair)
-        mates = (_blocking_mates(edge, limit_types.get(pair, ()))
+        mates = (_blocking_mates(edge, pair_limits(graph.limit_joints,
+                                                   dj.parent, dj.child))
                  if edge else [])
         basis = mate_motion_basis(mates) if mates else None
         if basis is None:

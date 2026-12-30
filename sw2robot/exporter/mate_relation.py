@@ -24,7 +24,7 @@ from functools import cached_property
 import numpy as np
 
 from . import report as _report
-from .joint_types import is_single_dof
+from .joint_types import is_rotary, is_single_dof
 from .linalg import svd as _svd
 from .modelparts.ties import clearly_below
 from .state import edge_ends
@@ -149,7 +149,7 @@ def _mate_content(m, digits=None):
     Returns
     -------
     tuple
-        ``(type, rotation_locked, entities)``; one entity is its kind,
+        ``(type, rotation_locked, limit_mate, entities)``; one entity is its kind,
         point, direction and radius together, so two different mates whose
         entities only share points and directions stay apart.
     """
@@ -173,7 +173,8 @@ def _mate_content(m, digits=None):
         for i, p in enumerate(m["points"]))
     if digits is not None:
         ents = tuple(sorted(ents, key=repr))
-    return (m["type"], bool(m.get(ROTATION_LOCKED)), ents)
+    return (m["type"], bool(m.get(ROTATION_LOCKED)), bool(m.get(LIMIT_MATE)),
+            ents)
 
 
 def _dedup_geo(mates):
@@ -669,6 +670,10 @@ def _mate_constraints(m, axes_out, flags):
         direction the forms are read off; None when no entity is (a LOCK,
         whose forms hold either way round).
     """
+    if m.get(LIMIT_MATE):
+        # a SolidWorks limit mate bounds the motion; it holds nothing
+        # (see limit_mates)
+        return [], None
     t = m["type"]
     ents = _mate_entities(m)
     if t in _COUPLING_MATES:
@@ -686,6 +691,9 @@ def _mate_constraints(m, axes_out, flags):
             n = np.linalg.norm(w)
             if n > 1e-9:
                 return [_con_dirs(w / n, dirs[0][1], dirs[1][1])], dirs[0][0]
+            # 0 or 180 degrees: it holds a hinge in the CAD, but its
+            # first-order row is empty (see parallel_angle_mates)
+            flags.add(_PARALLEL_ANGLE)
         flags.add("partial")
         return [], None
 
@@ -705,6 +713,114 @@ def _mate_constraints(m, axes_out, flags):
 
 # prefix of a flag naming a mate the constraint table does not model
 _UNMODELLED = "unmodelled: "
+
+
+# The key a build mate record carries when it is a SolidWorks limit mate of
+# its pair (see limit_mates): it bounds the motion and gives no rows.
+LIMIT_MATE = "limit_mate"
+
+# The mate a SolidWorks limit mate shows up as in an edge's mates.
+_LIMIT_MATE_TYPE = {"prismatic": "DISTANCE", "revolute": "ANGLE"}
+
+# |cos| of the angle between two directions read as perpendicular/parallel
+_LIMIT_AXIS_TOL = 1e-3
+
+
+def _fits_limit_axis(m, jtype, axis):
+    """Whether a mate's geometry can be the limit mate of a joint on
+    ``axis``: a LimitAngle measures between directions square to the hinge
+    axis, a LimitDistance across planes normal to the slide.  A mate with no
+    directions recorded cannot be ruled out."""
+    a = np.asarray(axis, float)
+    n = np.linalg.norm(a)
+    if n < 1e-12:
+        return True
+    a = a / n
+    for et, _p, d in _mate_entities(m):
+        if d is None:
+            continue
+        c = abs(float(d @ a))
+        if jtype == "revolute" and c > _LIMIT_AXIS_TOL:
+            return False
+        if jtype == "prismatic" and et == 3 and c < 1.0 - _LIMIT_AXIS_TOL:
+            return False
+    return True
+
+
+def limit_mates(mates, limits):
+    """Which of one pair's mates are its SolidWorks limit mates.
+
+    The one place that says it.  The extraction records a LimitAngle /
+    LimitDistance mate twice: as an ANGLE / DISTANCE mate of the pair's
+    edge, and as a ``limit_joints`` entry of the same pair.  Such a mate
+    bounds the motion and never holds the pair, whether or not its range is
+    applied (``use_limit_joints:``), so the build (:func:`mark_limit_mates`)
+    and ``check`` both leave it out of the constraints.
+
+    A mate of the limit's type whose geometry fits the limit's axis is a
+    candidate.  When the pair has no more distinct candidates than limits
+    of that type, they are its limit mates.  When it has more, the record
+    cannot tell which is the limit one: every candidate is returned (it
+    locks on neither) and the type is named in ``unsure``.
+
+    Parameters
+    ----------
+    mates : list of MateGeo or dict
+        One pair's mates (duplicates of one mate included).
+    limits : iterable of LimitJoint or dict
+        The limit joints of the same pair, in the same frame.
+
+    Returns
+    -------
+    idx : set of int
+        Indices into ``mates`` of its limit mates.
+    unsure : list of str
+        The mate types where the record cannot tell which one is the limit.
+    """
+    mates = [_as_dict(m) for m in mates or ()]
+    idx, unsure = set(), []
+    by_type = {}
+    for lj in limits or ():
+        lj = _as_dict(lj)
+        if lj.get("type") in _LIMIT_MATE_TYPE:
+            by_type.setdefault(lj["type"], []).append(lj)
+    for jtype, ljs in sorted(by_type.items()):
+        mtype = _LIMIT_MATE_TYPE[jtype]
+        cand = [i for i, m in enumerate(mates) if m.get("type") == mtype
+                and any(_fits_limit_axis(m, jtype, lj.get("axis_dir"))
+                        for lj in ljs)]
+        distinct = {_mate_content(mates[i], digits=9) for i in cand}
+        idx.update(cand)
+        if len(distinct) > len(ljs):
+            unsure.append(mtype)
+    return idx, unsure
+
+
+def pair_limits(limits, a, b):
+    """The limit joints among ``limits`` between ``a`` and ``b``."""
+    pair = frozenset((a, b))
+    return [lj for lj in limits or ()
+            if frozenset((_as_dict(lj)["a"], _as_dict(lj)["b"])) == pair]
+
+
+def mark_limit_mates(records, limits, label=None):
+    """Mark the build mate records of one pair that are its limit mates
+    (:func:`limit_mates`) with :data:`LIMIT_MATE`, in place.
+
+    ``label`` names the pair in the note said when the record cannot tell
+    which mate is the limit one; None says nothing (a caller that only
+    asks whether a level moves)."""
+    if not limits:
+        return records
+    idx, unsure = limit_mates(records, limits)
+    for i in idx:
+        records[i][LIMIT_MATE] = True
+    if unsure and label:
+        _report.note(
+            "cad", f"{label}: the record cannot tell which of its "
+            f"{', '.join(unsure)} mates is the limit mate; none of them "
+            "holds the pair", subject=label, once=True)
+    return records
 
 
 def unmodelled_mates(mates):
@@ -728,9 +844,65 @@ def unmodelled_mates(mates):
     for m in _dedup_geo([_as_dict(m) for m in mates or ()]):
         flags = set()
         rows, _ = _mate_constraints(m, [], flags)
-        if not rows and flags & {"coupling", "partial"}:
+        if not rows and flags & {"coupling", "partial"} \
+                and _PARALLEL_ANGLE not in flags:
             out.append(str(m["type"]))
     return sorted(out)
+
+
+# flag of an ANGLE / PERPENDICULAR mate between parallel directions
+_PARALLEL_ANGLE = "parallel angle"
+
+
+def parallel_angle_mates(mates):
+    """The ANGLE / PERPENDICULAR mates that keep two directions parallel:
+    an ANGLE at 0 or 180 degrees, a PERPENDICULAR between an edge and a face
+    normal to it.  One ``(type, direction)`` entry per mate, sorted by type;
+    ``direction`` is the unit direction of its first entity.
+
+    Such a mate gives the twist analysis no row (its first-order row is
+    empty), so the build leaves the joint it may hold movable; whether it
+    holds one is :func:`parallel_mate_holds`.  A limit mate
+    (:data:`LIMIT_MATE`) holds nothing and is not one.
+    """
+    out = []
+    for m in _dedup_geo([_as_dict(m) for m in mates or ()]):
+        flags = set()
+        _mate_constraints(m, [], flags)
+        if _PARALLEL_ANGLE in flags:
+            d = next(d for _, _, d in _mate_entities(m) if d is not None)
+            out.append((str(m["type"]), d))
+    return sorted(out, key=lambda e: e[0])
+
+
+def parallel_mate_holds(direction, jtype, axis):
+    """Whether a mate that keeps ``direction`` of one part parallel to the
+    other's (:func:`parallel_angle_mates`) holds a joint of ``jtype`` on
+    ``axis`` (world frame, as the mate).
+
+    A turn about the axis moves the direction unless the axis is parallel
+    to it (within :data:`_PARALLEL_TOL`); a slide never does.
+
+    Returns
+    -------
+    bool or None
+        None when it cannot tell: a joint with several coordinates, or one
+        without an axis.
+    """
+    jtype = str(jtype)
+    if not is_single_dof(jtype):
+        return None
+    if not is_rotary(jtype):
+        return False
+    if axis is None:
+        return None
+    a = np.asarray(axis, float)
+    n = np.linalg.norm(a)
+    if n < 1e-12:
+        return None
+    d = np.asarray(direction, float)
+    return bool(np.linalg.norm(np.cross(a / n, d / np.linalg.norm(d)))
+                >= _PARALLEL_TOL)
 
 
 def _cluster_axes(axes):
@@ -938,7 +1110,7 @@ _GEOMETRY_CACHE_SIZE = 1 << 16
 # what a mate set's key holds of each mate: everything _mate_constraints and
 # _dedup_geo read
 _GEOMETRY_FIELDS = ("type", "etypes", "points", "dirs", "radii",
-                    ROTATION_LOCKED)
+                    ROTATION_LOCKED, LIMIT_MATE)
 
 
 def _as_dict(m):

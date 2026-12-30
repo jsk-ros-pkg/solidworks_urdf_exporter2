@@ -10,7 +10,7 @@ from anyascii import anyascii
 
 from ..jointcfg import ConfigError as _ConfigError
 from ..jointref import JointIdentity
-from ..mate_relation import mate_records
+from ..mate_relation import mark_limit_mates, mate_records, pair_limits
 from ..state import SW_MATE_TYPES
 
 MATE_TYPES = SW_MATE_TYPES
@@ -583,17 +583,38 @@ def _config_error(message):
     return _ConfigError(message)
 
 
-def _edge_rec(e, lock_rotation=False):
+def level_limits(level):
+    """The limit joints of one assembly level (the top-level graph or a
+    sub-assembly's sub-graph): those between its parts and those to its
+    origin (one side :data:`~..state.ORIGIN`), as its edges name them."""
+    from ..instance_tree import _origin_of
+    if level is None:
+        return []
+    out = list(getattr(level, "limit_joints", None) or [])
+    origin = _origin_of(level)
+    if origin is not None:
+        out += origin.limit_joints
+    return out
+
+
+def _edge_rec(e, lock_rotation=False, level=None, say=False):
     """MateEdge -> internal adjacency record.
 
     ``lock_rotation`` applies the CAD's Lock rotation of its concentric
     mates (joint config ``honor_lock_rotation:``, see
-    :func:`~.mate_relation.mate_records`)."""
+    :func:`~.mate_relation.mate_records`).  ``level`` is the assembly level
+    the edge belongs to: its limit mates of the pair are marked
+    (:func:`~..mate_relation.mark_limit_mates`), so they hold nothing
+    whether or not their range is applied.  ``say`` notes a pair whose
+    record cannot tell which mate is its limit mate."""
     ax = None
     if e.axis_point and e.axis_dir:
         ax = (np.asarray(e.axis_point, float), np.asarray(e.axis_dir, float))
-    return {"types": list(e.types), "axis": ax,
-            "mates": mate_records(e.mates, lock_rotation),
+    mates = mark_limit_mates(
+        mate_records(e.mates, lock_rotation),
+        pair_limits(level_limits(level), e.a, e.b),
+        f"{e.a}--{e.b}" if say else None)
+    return {"types": list(e.types), "axis": ax, "mates": mates,
             "force_fixed": bool(getattr(e, "force_fixed", False))}
 
 

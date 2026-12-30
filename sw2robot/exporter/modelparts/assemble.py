@@ -178,9 +178,11 @@ def from_graph(graph, exclude=None, expand=None, no_expand=None,
     for e in graph.edges:
         if e.a not in names or e.b not in names:
             if exclude:
-                dropped[frozenset((e.a, e.b))] = _edge_rec(e, lock_rotation)
+                dropped[frozenset((e.a, e.b))] = _edge_rec(
+                    e, lock_rotation, graph)
             continue
-        adjacency[frozenset((e.a, e.b))] = _edge_rec(e, lock_rotation)
+        adjacency[frozenset((e.a, e.b))] = _edge_rec(e, lock_rotation,
+                                                     graph, say=True)
     for pair in locks:
         adjacency.setdefault(pair, _lock_record())
     ground = {g for g in graph.ground if g in names}
@@ -193,7 +195,7 @@ def from_graph(graph, exclude=None, expand=None, no_expand=None,
         _host, origin_limits, _unread = _join_origin(
             graph, adjacency, {n: n for n in names},
             {c.name: c.world for c in comps},
-            lambda e, host: _edge_rec(e, lock_rotation))
+            lambda e, host: _edge_rec(e, lock_rotation, graph, say=True))
         ground = set(level_anchors(graph)) & names
     _snap_unsolved_mates(comps, adjacency, pkg_dir=pkg_dir)
     limit_specs = []
