@@ -1877,7 +1877,8 @@ class JointsDoc:
         and negated (``(lo, hi)`` becomes ``(-hi, -lo)``), its own
         ``mimic`` multiplier / offset / poly negated, and every other
         row whose ``mimic: joint:`` is one of ``master_names`` re-signed
-        (multiplier negated; ``poly`` coefficient of x^k times (-1)^k).
+        (multiplier negated; ``poly`` coefficient of x^k times (-1)^k;
+        ``over``, a range of the master's, turned).
         Each number is negated as text, so doing it twice gives back the
         original bytes; block and flow ``mimic`` alike.
 
@@ -1952,6 +1953,16 @@ class JointsDoc:
                 for i in range(n):
                     if not follower or (n - 1 - i) % 2:
                         negate((*mp, "poly", i))
+            # ``over``, the master range a computed range was worked out
+            # over, turns with the master's value
+            over = mimic.get("over")
+            if follower and isinstance(over, list) and len(over) == 2:
+                (ln, lt), (hn, ht) = (num_text((*mp, "over", i))
+                                      for i in (0, 1))
+                edits.append((ln.start_mark.index, self._content_end(ln),
+                              _negate_text(ht)))
+                edits.append((hn.start_mark.index, self._content_end(hn),
+                              _negate_text(lt)))
 
         resign_mimic(p, follower=False)
         names = {str(n) for n in master_names if n}

@@ -67,11 +67,13 @@ range into ``joints.yaml``; read back, an end whose row value is the value
 that source gives for it (compared as the build writes it, oriented and
 turned the same way) keeps that source, and only a value that differs is
 ``"config"`` (:func:`~.jointcfg.row_range_origin`), so a build from the
-``joints.yaml`` the build wrote says the same origins as the first.  A
-computed range does not: the closed-loop analysis does not run on a build
-from a ``joints.yaml`` (its rows carry the mimic and the range it found), so
-nothing gives the values to compare with, and the row's range reads back as
-``"config"``.  A ``joints.yaml`` written by an older build holds its
+``joints.yaml`` the build wrote says the same origins as the first.  So
+does a computed range: the follower's row records under ``mimic: over:``
+the master range it was worked out over, and an end that is what the build
+works out over that range (the master's range in the file, for a row
+without ``over``) is ``"computed"`` again, and follows an edited master
+range (:func:`~.modelparts.loops.couple_mimic_ranges`).  A ``joints.yaml``
+written by an older build holds its
 placeholders as plain numbers, which read back as ``"config"`` too.
 
 A table whose ``"urdf"`` is not the digest of the URDF beside it (the URDF

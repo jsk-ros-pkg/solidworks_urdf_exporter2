@@ -277,7 +277,7 @@ def _negated_mimic(mimic, follower):
     ----------
     mimic : dict or None
         A row's ``mimic:`` (``multiplier`` / ``offset`` / ``poly``, highest
-        power first).
+        power first; ``over``, a range of the master's).
     follower : bool
         Whether the master's value turned (``q_f = f(-q_m)``: the
         multiplier and the odd powers change sign) rather than the joint's
@@ -299,6 +299,11 @@ def _negated_mimic(mimic, follower):
         n = len(poly)
         out["poly"] = [-c if not follower or (n - 1 - i) % 2 else c
                        for i, c in enumerate(poly)]
+    # the master range a computed range was worked out over (jointcfg
+    # write_template) is the master's: it turns with the master's value
+    over = out.get("over")
+    if follower and isinstance(over, list) and len(over) == 2:
+        out["over"] = [-over[1], -over[0]]
     return out
 
 
@@ -1762,6 +1767,7 @@ def _finalize_tree(comps, adjacency, base, parent_of, edge_info, root_rpy=None,
             range_origin=origin if has_range(jtype) else None,
             computed_over=(info.get("computed_over") if has_range(jtype)
                            else None),
+            swings=info.get("swings") if movable else None,
             effort=info.get("effort") if movable else None,
             velocity=info.get("velocity") if movable else None,
             dynamics=info.get("dynamics") if movable else None,
@@ -1802,6 +1808,10 @@ def build_tree(comps, adjacency, base, directed=None, root_rpy=None,
         parent_of, edge_info = _config_parent_map(comps, adjacency, base,
                                                   directed)
         _warn_held_hinges(held_hinges, edge_info)
+        # the rows state the couplings; how the four-bars' followers swing
+        # is still the linkage's (couple_mimic_ranges)
+        _auto_loop_mimic(comps, adjacency, parent_of, edge_info, base,
+                         rebuild=True)
     else:
         drive_axes = motor_axes(comps, adjacency, **(motors or {}))
         parent_of, edge_info = _auto_parent_map(comps, adjacency, base,

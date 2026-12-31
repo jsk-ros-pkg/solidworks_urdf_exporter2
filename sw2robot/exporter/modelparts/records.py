@@ -404,6 +404,10 @@ class Joint:
     # worked out over; couple_mimic_ranges works them out again only when
     # the master's range is no longer that
     computed_over: tuple | None = None
+    # a four-bar follower: {driver joint id: loops._LoopSwing}, what the
+    # linkage makes of a range of that driver's; couple_mimic_ranges works
+    # a computed range out with it rather than with the fitted coupling
+    swings: dict | None = field(default=None, repr=False, compare=False)
     # actuator limits: None -> the URDF writer's defaults (effort 10, velocity 3.14)
     effort: float | None = None
     velocity: float | None = None
