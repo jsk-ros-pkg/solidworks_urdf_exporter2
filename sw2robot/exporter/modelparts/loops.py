@@ -11,6 +11,7 @@ from ..joint_types import (
     RANGE_NONE,
     can_mimic,
     has_range,
+    is_movable,
     is_placeholder_end,
     is_rotary,
     is_single_dof,
@@ -26,6 +27,7 @@ from ..mate_relation import (
     _perp_basis,
     canonical_sign,
     mate_relation,
+    mirror_couplings,
     parallel_angle_mates,
     parallel_mate_holds,
     unmodelled_mates,
@@ -61,6 +63,18 @@ def _auto_mimic(comps, adjacency, parent_of, edge_info):
     def ancestors(name):
         return _parent_chain(parent_of, name)
 
+    def body(name):
+        """The topmost component that no movable joint of the tree
+        separates from ``name``: two components with the same one are one
+        rigid body."""
+        cur = name
+        for par in _parent_chain(parent_of, name):
+            info = edge_info.get((cur, par))
+            if info and is_movable(info["type"]):
+                break
+            cur = par
+        return cur
+
     partners = {}
     for key, rec in adjacency.items():
         if not (set(rec.get("types") or []) & _COUPLING_MATES):
@@ -92,22 +106,113 @@ def _auto_mimic(comps, adjacency, parent_of, edge_info):
             master, follower, mult = j2, j1, -2.0 * dot
         else:
             master, follower, mult = j1, j2, -1.0 * dot
-        fi = edge_info[follower]
-        if fi.get("mimic"):
-            continue
-        mname = pair_key(link_of[master[1]], link_of[master[0]])
-        fi["mimic"] = {"joint": mname, "multiplier": round(mult, 6),
-                       "offset": 0.0}
-        # the follower must be able to reach multiplier x the master's whole
-        # range, otherwise it clamps mid-stroke and the coupling freezes; an
-        # end the follower states itself stays, and limits the master
-        # through the multiplier (couple_mimic_ranges)
-        mi = edge_info[master]
-        _fill_unstated(fi, sorted((mult * mi["lower"], mult * mi["upper"])),
-                       (mi["lower"], mi["upper"]))
-        note = fi.get("note") or "geo:"
-        fi["note"] = note + (f"; mimic {mname} x{round(mult, 3)} "
-                             f"(dual rack on {link_of.get(common, common)})")
+        _set_mimic(edge_info, link_of, master, follower, mult,
+                   f"dual rack on {link_of.get(common, common)}")
+    _mirror_mimic(comps, adjacency, edge_info, movable_anchor, ancestors,
+                  body)
+
+
+def _set_mimic(edge_info, link_of, master, follower, mult, why):
+    """Make the joint ``follower`` a mimic of ``master`` times ``mult``,
+    unless it already is one."""
+    fi = edge_info[follower]
+    if fi.get("mimic"):
+        return
+    mname = pair_key(link_of[master[1]], link_of[master[0]])
+    fi["mimic"] = {"joint": mname, "multiplier": round(mult, 6),
+                   "offset": 0.0}
+    # the follower must be able to reach multiplier x the master's whole
+    # range, otherwise it clamps mid-stroke and the coupling freezes; an
+    # end the follower states itself stays, and limits the master
+    # through the multiplier (couple_mimic_ranges)
+    mi = edge_info[master]
+    _fill_unstated(fi, sorted((mult * mi["lower"], mult * mi["upper"])),
+                   (mi["lower"], mi["upper"]))
+    note = fi.get("note") or "geo:"
+    fi["note"] = note + f"; mimic {mname} x{round(mult, 3)} ({why})"
+
+
+def _owning_comp(names, owner):
+    """The component that owns a mate entity of ``owner`` (its name or a
+    path below it), or None."""
+    hits = [n for n in names
+            if owner and (owner == n or owner.startswith(n + "/"))]
+    return max(hits, key=len) if hits else None
+
+
+def _mirror_mult(i1, i2, centre, normal, nested):
+    """The multiplier that keeps joint 2 the mirror image of joint 1 about a
+    plane of ``normal``, or None when the two joints are not mirrored by it.
+
+    Two slides: joint 2 moves by the reflection of joint 1's motion; when
+    it is joint 1's descendant (``nested``) its value is relative to it.
+    Two hinges: the reflection of a turn about an axis is the opposite turn
+    about the reflected axis, which must be joint 2's line.  ``centre``
+    is a point of the plane.
+    """
+    n = np.asarray(normal, float)
+    p1, a1 = (np.asarray(v, float) for v in i1["axis"])
+    p2, a2 = (np.asarray(v, float) for v in i2["axis"])
+    a1, a2 = a1 / np.linalg.norm(a1), a2 / np.linalg.norm(a2)
+    m1 = a1 - 2.0 * float(a1 @ n) * n
+    dot = float(m1 @ a2)
+    if abs(dot) < 0.999:
+        return None
+    if i1["type"] == "prismatic" and i2["type"] == "prismatic":
+        return float((m1 - a1) @ a2) if nested else dot
+    if is_rotary(i1["type"]) and is_rotary(i2["type"]) and not nested:
+        # the reflected line of hinge 1 must be hinge 2's line
+        r = p1 - 2.0 * float((p1 - np.asarray(centre, float)) @ n) * n
+        off = (r - p2) - float((r - p2) @ a2) * a2
+        if np.linalg.norm(off) > 1e-4 * max(1.0, np.linalg.norm(p1 - p2)):
+            return None
+        return -dot
+    return None
+
+
+def _mirror_mimic(comps, adjacency, edge_info, movable_anchor, ancestors,
+                  body):
+    """Couple two joints a SYMMETRIC or WIDTH mate keeps mirror images of
+    each other about a third part's plane
+    (:func:`~..mate_relation.mirror_couplings`): two slides across the
+    plane, or two hinges the plane mirrors.
+
+    The mimic holds only while the plane stands still in the frame both
+    joints move against: the part that owns the plane, the parent of the
+    outer joint and, for two joints side by side, the parent of the other
+    are one rigid body (``body``: no movable joint of the tree between
+    them).  A plane that moves with a joint of its own, or with one of the
+    two jaws, adds a motion no mimic of one joint on the other states.  Any
+    such pair, or any other, stays as it is, and the build report lists the
+    mate (report_unrepresented_couplings)."""
+    link_of = {c.name: c.link_name for c in comps}
+    names = list(link_of)
+    seen = set()
+    for key in sorted(adjacency, key=lambda k: tuple(sorted(k))):
+        for mc in mirror_couplings(adjacency[key].get("mates")):
+            q1, q2, qp = (_owning_comp(names, o)
+                          for o in (mc.one, mc.other, mc.plane_owner))
+            if q1 is None or q2 is None or qp is None:
+                continue
+            j1, j2 = movable_anchor(q1), movable_anchor(q2)
+            if not j1 or not j2 or j1 == j2 or (j1, j2) in seen:
+                continue
+            i1, i2 = edge_info[j1], edge_info[j2]
+            if i1.get("axis") is None or i2.get("axis") is None:
+                continue
+            if j2[0] in ancestors(j1[0]):
+                j1, j2, i1, i2 = j2, j1, i2, i1
+            nested = j1[0] in ancestors(j2[0])
+            frames = {qp, j1[1]} if nested else {qp, j1[1], j2[1]}
+            if len({body(f) for f in frames}) != 1:
+                continue
+            mult = _mirror_mult(i1, i2, mc.point, mc.normal, nested)
+            if mult is None:
+                continue
+            seen.update({(j1, j2), (j2, j1)})
+            _set_mimic(edge_info, link_of, j1, j2, mult,
+                       f"mirrored about {link_of.get(q1, q1)} and "
+                       f"{link_of.get(q2, q2)}'s symmetry plane")
 
 
 def _is_stated(origin, end):
@@ -1733,7 +1838,12 @@ def report_unrepresented_couplings(comps, adjacency, joints, closures=()):
     When the parts sit on different links and no ``<mimic>`` or loop
     closure of the built robot ties the joints between those links, the
     coupling is not in the robot: one note per mate type says so, with the
-    link pairs.  An ANGLE / PERPENDICULAR mate that keeps two directions
+    link pairs.  A SYMMETRIC / WIDTH mate that keeps two parts mirror
+    images about a third's plane (:func:`~..mate_relation.mirror_couplings`)
+    ties all three, whichever pair it is filed under: it is in the robot
+    when every two of their links are tied so, or when two of them are one
+    body of the robot and the joints between it and the third move only as
+    the mate lets them.  An ANGLE / PERPENDICULAR mate that keeps two directions
     parallel (:func:`~..mate_relation.parallel_angle_mates`) states no
     coupling: when it holds every movable joint between its links
     (:func:`~..mate_relation.parallel_mate_holds`: each a turn about an axis
@@ -1752,6 +1862,7 @@ def report_unrepresented_couplings(comps, adjacency, joints, closures=()):
         The loop-closure data of :func:`_collect_loop_closures`.
     """
     link_of = {c.name: c.link_name for c in comps}
+    comp_names = list(link_of)
     up = {j.child: j for j in joints}
     # joints whose motions the robot ties: a mimic and its master, the
     # members of one closed loop
@@ -1815,10 +1926,45 @@ def report_unrepresented_couplings(comps, adjacency, joints, closures=()):
         return len(roots) == 1 and sum(
             find(n) == next(iter(roots)) for n in tie) >= 2
 
+    def rigid_body(link):
+        """The topmost link no movable joint of the tree separates."""
+        for x in chain(link):
+            link = x
+            if x in up and up[x].jtype != "fixed":
+                break
+        return link
+
+    def held_as_built(mc, links):
+        """The mate is one between two bodies of the robot, and the joints
+        between those move only as it lets them."""
+        body = {o: rigid_body(link) for o, link in
+                zip((mc.one, mc.other, mc.plane_owner), links)}
+        ends = sorted(set(body.values()))
+        if len(ends) != 2:
+            return False
+        moving = movable_joints_between(*ends)
+        return moving is not None and mc.holds(
+            lambda o: body.get(o) or rigid_body(
+                link_of.get(_owning_comp(comp_names, o), o)),
+            [(j.jtype, None if j.sw_axis_dir is None else
+              (j.sw_axis_point, j.sw_axis_dir)) for j in moving])
+
     found, held = {}, {}
     for key, rec in adjacency.items():
         if len(key) != 2:
             continue
+        types = unmodelled_mates(rec.get("mates"))
+        for mc in mirror_couplings(rec.get("mates")):
+            ls = [link_of.get(_owning_comp(comp_names, o))
+                  for o in (mc.one, mc.other, mc.plane_owner)]
+            if None in ls:
+                continue                    # read as filed, below
+            types.remove(mc.type)
+            loose = [(x, y) for x, y in ((ls[0], ls[1]), (ls[0], ls[2]),
+                                         (ls[1], ls[2]))
+                     if not represented(x, y)]
+            if loose and not held_as_built(mc, ls):
+                found.setdefault(mc.type, set()).add(tuple(sorted(loose[0])))
         a, b = edge_ends(key)
         la, lb = link_of.get(a), link_of.get(b)
         if la is None or lb is None or la == lb:
@@ -1828,7 +1974,6 @@ def report_unrepresented_couplings(comps, adjacency, joints, closures=()):
             if names:
                 held.setdefault(t, set()).add(
                     (*sorted((la, lb)), tuple(names)))
-        types = unmodelled_mates(rec.get("mates"))
         if not types or represented(la, lb):
             continue
         for t in types:

@@ -129,6 +129,8 @@ OTHER_READS = {
     "exporter/modelparts/hardware.py": 1,
     "exporter/modelparts/mass.py": 2,
     "exporter/modelparts/sw2urdf.py": 2,
+    # the ``force_fixed`` flag of a mate edge's record, not the section
+    "exporter/modelparts/solver.py": 1,
     "exporter/modelparts/tree.py": 2,
     "exporter/names.py": 1,
     "exporter/pipeline.py": 3,

@@ -17,6 +17,7 @@ from test_classify_geo import O, X, Y, Z, coinc_planes, conc, dup, para_planes
 from test_expand import _comp, _edge
 
 from sw2robot.exporter import report
+from sw2robot.exporter.mate_relation import mate_relation
 from sw2robot.exporter.model import build_model
 from sw2robot.exporter.modelparts.solver import _demote_coaxial_duplicates
 from sw2robot.exporter.state import GraphState, SubGraph
@@ -249,6 +250,47 @@ def test_a_ring_on_a_shaft_of_the_assembly_above_is_no_second_hinge():
         key = frozenset((a, b))
         edge[key] = ("fixed", None, "geo:")
         adj[key] = _bolted()
+    _demote_coaxial_duplicates(edge, adj)
+    assert _movable(edge) == {shaft, ends[0]}
+
+
+def _centred_faces(normal):
+    """A WIDTH that centres two rings of this wheel on two of another one:
+    a face of each, all with ``normal``."""
+    return {"type": "WIDTH", "etypes": [3] * 4, "radii": [None] * 4,
+            "points": [[0, 0, z] for z in (0.03, -0.03, 0.01, -0.01)],
+            "dirs": [list(normal)] * 4,
+            "owners": ["m/ring1", "m/ring2", "n/ring1", "n/ring2"]}
+
+
+@pytest.mark.parametrize("normal, turns", [(Z, True), (X, None)])
+def test_a_mate_between_more_parts_says_whether_it_leaves_a_turn(
+        normal, turns):
+    # faces across the axis stay where they are when a ring turns
+    rel = mate_relation({"mates": [_centred_faces(normal)]})
+    assert rel.geometry is None                 # it holds no pair
+    assert rel.turns_about(LINE) is turns
+    # any other mate that only relates motions is no answer
+    gear = {"type": "GEAR", "etypes": [4, 4], "points": [O, X],
+            "dirs": [Z, Z], "radii": [0.01, 0.01]}
+    both = mate_relation({"mates": [_centred_faces(normal), gear]})
+    assert both.turns_about(LINE) is None
+
+
+def test_a_ring_centred_on_rings_of_another_wheel_is_no_second_hinge():
+    # as above; a WIDTH between the rings of two wheels is filed under ring 2
+    shaft = frozenset(("shaft", "m/ring2"))
+    ends = [frozenset((f"m/ring{i}", "m/wheel")) for i in (1, 2)]
+    edge = {k: ("revolute", _axis(0.005 * i), "geo:")
+            for i, k in enumerate([shaft, *ends])}
+    adj = {k: _rec() for k in edge}
+    for a, b in (("m/wheel", "m/pad"), ("shaft", "plate")):
+        key = frozenset((a, b))
+        edge[key] = ("fixed", None, "geo:")
+        adj[key] = _bolted()
+    width = frozenset(("m/ring2", "n/ring2"))
+    edge[width] = ("fixed", None, "geo:")
+    adj[width] = {"mates": [_centred_faces(Z)]}
     _demote_coaxial_duplicates(edge, adj)
     assert _movable(edge) == {shaft, ends[0]}
 
