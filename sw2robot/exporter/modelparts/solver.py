@@ -20,6 +20,7 @@ from ..linalg import rank_tol
 from ..linalg import svd as _svd
 from ..mate_relation import (
     _COUPLING_MATES,
+    JointAxes,
     _dedup_geo,
     _edge_is_weak,
     _mate_constraints,
@@ -2211,17 +2212,27 @@ def _demote_globally_locked(comps, adjacency, edge, still=frozenset()):
 
 def _demote_coaxial_duplicates(edge, adjacency):
     """Within ONE expanded sub-assembly instance, several mate pairs can ride
-    the same physical axis (output bearing + far-side flange of a servo).
-    Only one of them is the joint; the rest are support bearings -- left
-    movable they add phantom DOF and half the unit (servo body included)
-    spins.  Keep the largest-radius edge per axis line, fix the others.
+    the same physical axis (output bearing + far-side flange of a servo, a
+    bearing ring between a shaft and a pulley).  Those that add no freedom
+    of their own are support bearings -- left movable they add phantom DOF
+    and half the unit (servo body included) spins.
+
+    Riding one line is not enough to be one joint: two jaws on one guide rod
+    each slide by themselves, two fingers on one pin each turn.  Each line
+    of an instance is looked at as a whole (:func:`_coaxial_line_fixes`):
+    its edges stay movable as many times as the parts on it that are not
+    loose bearing parts need to move against each other, and the others are
+    fixed.  Of the edges that could be the joint, the largest-radius one
+    (then the name) is kept, as before.  Where the mates do not tell a
+    hinge's part from a bearing ring, the line keeps one edge, as before,
+    and the report names the fixed ones.
 
     Only an axis that is a line (:func:`axis_has_line`) can be shared: a
     slide between plane mates has a direction but no line of its own.
 
-    An edge is a duplicate only of one with the same kind of motion (a slide
-    is no support bearing of a hinge on its line), and a joint a person
-    stated (:func:`_person_stated`) is never fixed here.
+    An edge shares a line only with edges of the same kind of motion (a
+    slide is no support bearing of a hinge on its line), and a joint a
+    person stated (:func:`_person_stated`) is never fixed here.
 
     Returns {key: (the joint type, the axis) it had} for the edges it
     fixed."""
@@ -2239,6 +2250,13 @@ def _demote_coaxial_duplicates(edge, adjacency):
     def stated(key):
         return _person_stated(adjacency.get(key, {}))
 
+    relations = {}
+
+    def relation(key):
+        if key not in relations:
+            relations[key] = mate_relation(adjacency.get(key, {}))
+        return relations[key]
+
     groups = {}
     for key, (jt, ax, _note) in edge.items():
         if not is_single_dof(jt) or ax is None:
@@ -2248,28 +2266,146 @@ def _demote_coaxial_duplicates(edge, adjacency):
             continue                      # only inside one expanded instance
         groups.setdefault(next(iter(prefs)), []).append(key)
 
+    graph = nx.Graph()
+    graph.add_edges_from((*edge_ends(k), {"key": k}) for k in edge)
+
     for _pref, keys in groups.items():
         keys[:] = sort_tied(keys, lambda k: (-radius_of(k), *sorted(k)))
-        kept = []
+        lines = []                        # (point, direction, rotary, keys)
         for key in keys:
-            jt, ax, note = edge[key]
+            jt, ax, _note = edge[key]
             if not axis_has_line(ax):
                 continue                  # a slide between planes: no line
             p = np.asarray(ax[0], float)
             d = np.asarray(ax[1], float)
             kind = is_rotary(jt)
-            dup = not stated(key) and any(
-                kk == kind and abs(float(d @ kd)) > 1.0 - 1e-6
-                and np.linalg.norm(np.cross(p - kp, kd)) < 1e-4
-                for kp, kd, kk in kept)
-            if dup:
+            on = next((members for lp, ld, lk, members in lines
+                       if lk == kind and abs(float(d @ ld)) > 1.0 - 1e-6
+                       and np.linalg.norm(np.cross(p - lp, ld)) < 1e-4), None)
+            if on is None:
+                lines.append((p, d, kind, [key]))
+            else:
+                on.append(key)
+        for p, d, kind, line_keys in lines:
+            if len(line_keys) < 2:
+                continue
+            fixes = _coaxial_line_fixes(graph, relation, (p, d), line_keys,
+                                        kind, stated)
+            for key in line_keys:
+                if key not in fixes:
+                    continue
+                jt, ax, note = edge[key]
                 edge[key] = ("fixed", None,
                              (note or "geo:") + "; coaxial support bearing "
                              "of an existing joint -> fixed")
                 demoted[key] = (jt, ax)
-            else:
-                kept.append((p, d, kind))
+                if fixes[key] == "unclear":
+                    a, b = edge_ends(key)
+                    _report.note(
+                        "cad", f"{a} -- {b}: a hinge on the line of "
+                        f"{' -- '.join(edge_ends(line_keys[0]))}; its mates "
+                        f"do not tell it from a bearing ring -> fixed; a "
+                        f"joints: row (parent: {a}, child: {b}, type: {jt}) "
+                        f"makes it movable", subject=f"{a} -- {b}")
     return demoted
+
+
+def _coaxial_line_fixes(graph, relation, line, keys, rotary, stated):
+    """The edges of one line of one instance that add no freedom.
+
+    ``keys`` are the movable edges of one kind on ``line`` (point,
+    direction), the one to keep first.
+
+    - The bodies on the line are the parts its edges join, parts joined to
+      each other by any other edge (``graph``) taken as one body.  Two edges
+      between the same two bodies close onto one joint (the far-side flange
+      of a servo).  A ring's bearing on the line in another instance (the
+      shaft of the assembly above) does not make ring and shaft one body: it
+      is the joint itself, and the ring would count as the shaft and give a
+      second hinge in series.
+    - A body is loose when everything that holds it, welded fasteners
+      aside, is a bearing on the line
+      (:meth:`~..mate_relation.MateRelation.is_bearing_of`) or leaves the
+      turn about it free (a face it rests on across the line): a ring,
+      spacer, bush or flange that carries nothing off the line.  What the body
+      across a bearing carries is not carried by it.  On a slide no body is
+      loose: each one's turn is stopped by the mate that makes its edge a
+      slide.
+    - A loose body adds no freedom: it goes with a neighbour.  So of the
+      bodies that are not loose, each set connected through the line's
+      edges keeps one edge fewer than it has bodies; the edges kept are the
+      first in ``keys`` that do it, the others are fixed.
+    - When the line's edges join no two bodies that are not loose, the
+      first edge is kept and the others are fixed, as before.  When every
+      body is loose, the mates do not tell which part is the moving one, and
+      an edge so fixed that joins two bodies no edge before it joins is
+      answered ``"unclear"``.
+
+    ``graph`` holds each edge's key as its ``key``.  ``relation`` gives
+    the :class:`~..mate_relation.MateRelation` of an edge, ``stated``
+    whether a person stated it: such an edge is never fixed.
+    Returns ``{key: "bearing" or "unclear"}`` of the edges fixed.
+    """
+    own = set(keys)
+    axes = JointAxes([line])
+
+    def on_line(key):
+        rel = relation(key)
+        return (key in own or rel.is_bearing_of(axes)
+                or rel.turns_about(line) is True or rel.welded_fastener)
+
+    parts = {n for k in keys for n in k}
+    turning = {key for n in parts for _n, _m, key in graph.edges(n, data="key")
+               if rotary and on_line(key) and not relation(key).welded_fastener}
+    rest = nx.restricted_view(graph, [], [edge_ends(k) for k in own | turning])
+    body_of, loose = {}, []
+    for part in sorted(parts):
+        if part in body_of:
+            continue
+        body = nx.node_connected_component(rest, part)
+        for n in body & parts:
+            body_of[n] = len(loose)
+        held_by = (key for n in body for _n, _m, key
+                   in graph.edges(n, data="key"))
+        loose.append(rotary and all(on_line(key) for key in held_by))
+    moving = loose.count(False)
+
+    def bodies(key):
+        return [body_of[n] for n in edge_ends(key)]
+
+    fixes = {}
+    joined = nx.utils.UnionFind(range(len(loose)))
+    reach = nx.utils.UnionFind(range(len(loose)))
+    for key in keys:
+        reach.union(*bodies(key))
+    if len({reach[b] for b, lo in enumerate(loose) if not lo}) == moving:
+        for key in keys:
+            a, b = (joined[x] for x in bodies(key))
+            joined.union(a, b)
+            if key == keys[0] or stated(key):
+                continue
+            fixes[key] = "unclear" if moving == 0 and a != b else "bearing"
+        return fixes
+    # a body without a moving one is welded to its neighbour, the last edge
+    # first, while it does not weld two moving bodies together ...
+    held = nx.utils.UnionFind(range(len(loose)))
+    has_moving = {b: not lo for b, lo in enumerate(loose)}
+    for key in reversed(keys):
+        if stated(key):
+            continue
+        a, b = (held[x] for x in bodies(key))
+        if a == b or not (has_moving[a] and has_moving[b]):
+            held.union(a, b)
+            has_moving[held[a]] = has_moving[a] or has_moving[b]
+            fixes[key] = "bearing"
+    # ... and of the edges left between two of them, one per pair stays
+    for key in sorted((k for k in keys if k not in fixes),
+                      key=lambda k: not stated(k)):
+        a, b = (joined[held[x]] for x in bodies(key))
+        if a == b and not stated(key):
+            fixes[key] = "bearing"
+        joined.union(a, b)
+    return fixes
 
 
 # Mirror twins whose reflected axes pass farther apart than this (m) turn
