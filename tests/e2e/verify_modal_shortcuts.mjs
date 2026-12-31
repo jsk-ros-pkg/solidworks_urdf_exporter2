@@ -75,7 +75,9 @@ try {
 
   const edits = [];
   page.on('request', request => {
-    if (request.method() === 'POST') edits.push(new URL(request.url()).pathname);
+    // Posing the arm triggers a read-only collision query.
+    const path = new URL(request.url()).pathname;
+    if (request.method() === 'POST' && path !== '/api/collision') edits.push(path);
   });
   const checkKeys = async (selector, selected = 'arm_1') => {
     await page.waitForSelector(selector, { visible: true });
