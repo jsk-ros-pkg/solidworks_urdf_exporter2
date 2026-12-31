@@ -512,6 +512,9 @@ jobs:
           node verify_shortcuts.mjs http://localhost:8090
 
       - name: Check keyboard shortcuts while editor dialogs are open
+        env:
+          CHROME_PATH: ${{ steps.chrome.outputs.chrome-path }}
+          CHROME_ARGS: '--no-sandbox,--disable-setuid-sandbox,--enable-unsafe-swiftshader,--use-gl=angle,--use-angle=swiftshader'
         run: sh tests/e2e/verify_fixture.sh examples/hook_robot 8116 verify_modal_shortcuts.mjs
 
       # switching saved SolidWorks configurations without SolidWorks: a
