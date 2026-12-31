@@ -33,8 +33,7 @@ export const mergeFixedBox = document.getElementById('mergefixed');
 // The editor also uses custom overlays that do not match dialog:modal.
 export function hasVisibleOverlay() {
   const overlays = document.querySelectorAll(
-    '#fsmodal, #cfgmodal, #exclpop, #loadbackdrop, #masslist, #renamelist, ' +
-    'dialog, [role="dialog"]');
+    '#fsmodal, #cfgmodal, #exclpop, #loadbackdrop, dialog:modal, [role="dialog"]');
   return Array.from(overlays).some(el => el.getClientRects().length &&
     getComputedStyle(el).visibility === 'visible');
 }

@@ -124,15 +124,14 @@ bulkMatSel?.addEventListener('change', () => {
   bulkSetDensity(Number(v));
 });
 window.addEventListener('keydown', ev => {
-  if (document.querySelector('dialog:modal')) { return; }
-  // Esc closes the rename / mass-list overlays first -- even when focus is in
+  if (hasVisibleOverlay()) { return; }
+  // Esc closes the docked rename / mass lists first -- even when focus is in
   // one of their fields (which would otherwise swallow the key below)
   if (ev.key === 'Escape') {
     const ov = document.getElementById('masslist')
             || document.getElementById('renamelist');
     if (ov) { ev.preventDefault(); ev.stopPropagation(); ov.remove(); return; }
   }
-  if (hasVisibleOverlay()) { return; }
   const ae = document.activeElement;
   const inField = /INPUT|SELECT|TEXTAREA/.test(ae?.tagName)
       || ae?.isContentEditable;
