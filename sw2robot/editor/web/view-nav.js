@@ -1,5 +1,5 @@
 import { setView, setViewDir, U2T, VIEWS } from './camera-reroot.js';
-import { viewer } from './dom.js';
+import { hasVisibleOverlay, viewer } from './dom.js';
 import { alignOn, faceOverlay, portOn } from './face-pick.js';
 import { TRIAD_COLORS } from './frames.js';
 import { THREE } from './three-setup.js';
@@ -40,13 +40,6 @@ function setupMenu() {
     const restoreFocus = menu.contains(document.activeElement);
     menu.hidden = true;
     if (restoreFocus) { previousFocus?.focus({ preventScroll: true }); }
-  }
-
-  function hasVisibleOverlay() {
-    const overlays = document.querySelectorAll(
-      '#fsmodal, #cfgmodal, #exclpop, #loadbackdrop, dialog, [role="dialog"]');
-    return Array.from(overlays).some(el => el.getClientRects().length &&
-      getComputedStyle(el).visibility === 'visible');
   }
 
   function openMenu({ x, y }) {

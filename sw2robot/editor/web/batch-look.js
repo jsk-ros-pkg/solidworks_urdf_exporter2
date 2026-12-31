@@ -4,7 +4,7 @@ import { markHelper } from './bootstrap.js';
 import { boxSelected, clearBoxSelection } from './box-select.js';
 import { deleteSelectedSubtree } from './bulk-edit.js';
 import { reRoot, robotBox, setView } from './camera-reroot.js';
-import { alignBtn, bulkbarEl, portBtn, viewer } from './dom.js';
+import { alignBtn, bulkbarEl, hasVisibleOverlay, portBtn, viewer } from './dom.js';
 import { cancelEndcoords, ecSetMode, ecTool } from './endcoords-gizmo.js';
 import { clearFaceOverlay } from './face-pick.js';
 import { _tintLink } from './frames.js';
@@ -132,6 +132,7 @@ window.addEventListener('keydown', ev => {
             || document.getElementById('renamelist');
     if (ov) { ev.preventDefault(); ev.stopPropagation(); ov.remove(); return; }
   }
+  if (hasVisibleOverlay()) { return; }
   const ae = document.activeElement;
   const inField = /INPUT|SELECT|TEXTAREA/.test(ae?.tagName)
       || ae?.isContentEditable;

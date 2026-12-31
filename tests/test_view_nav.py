@@ -211,12 +211,15 @@ def test_view_menu_is_ignored_while_an_overlay_is_visible():
     nav = _read("view-nav.js")
     elems = _html()
     keydown = _block(nav, "window.addEventListener('keydown', ev => {")
-    guard = _block(nav, "function hasVisibleOverlay() {")
+    guard = _block(_read("dom.js"), "function hasVisibleOverlay() {")
     for overlay in ("fsmodal", "cfgmodal", "exclpop", "loadbackdrop"):
         _by_id(elems, overlay)
         assert f"#{overlay}" in guard
     assert keydown.index("hasVisibleOverlay()") < keydown.index("openMenu(pointer)")
     assert "el.getClientRects().length" in guard
+    for module in ("batch-look.js", "root-frame.js"):
+        handler = _block(_read(module), "window.addEventListener('keydown', ev => {")
+        assert "hasVisibleOverlay()" in handler
 
 
 def _extra_langs():
