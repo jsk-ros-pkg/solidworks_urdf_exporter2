@@ -334,9 +334,9 @@ def check_sections(cfg):
     """Refuse a config whose list or mapping sections are of the wrong
     shape: ``joints:``, ``colors:``, ``frame_only:``, ``mass_only:``,
     ``exclude:``, ``link_names:`` and ``joint_names:``, each read by its one
-    reader above (or :mod:`.namecfg`).  The build calls this before it
-    reads any of them, and :func:`~.jointcfg.validate` reports what it
-    raises, so the build and the editor refuse the same text alike.
+    reader above (or :mod:`.namecfg`).  :func:`~.configschema.problems`,
+    which the build and :func:`~.jointcfg.validate` ask, calls this before
+    it reads any of them, so the build and the editor refuse the same text alike.
 
     Parameters
     ----------

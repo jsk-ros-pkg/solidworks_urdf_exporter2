@@ -684,8 +684,9 @@ def stated_limit_problem(lower=None, upper=None, effort=None, velocity=None):
     return None
 
 
-def check_row_values(rows):
-    """Refuse a ``joints:`` row whose values the URDF cannot carry.
+def row_value_problems(row):
+    """What is wrong with the values of one ``joints:`` row the URDF
+    cannot carry; ``[]`` when nothing is.
 
     A row's ``type`` must be one of :data:`JOINT_TYPES` (it is written into
     ``<joint type=>`` as given, and urdfdom refuses any other), and its
@@ -693,48 +694,69 @@ def check_row_values(rows):
     finite numbers that keep :func:`limit_problem` -- the checks a
     variant's ``joint:`` (:mod:`sw2robot.exporter.variant`) makes.  An
     ``effort`` or ``velocity`` of 0 passes: it states nothing
-    (:func:`blank_limits`).
+    (:func:`blank_limits`).  Part of :func:`~.configschema.problems`.
+
+    Parameters
+    ----------
+    row : object
+        A ``joints:`` entry (one that is not a mapping has no problem
+        here, as the build skips it).
+
+    Returns
+    -------
+    list of str
+        Each naming the row and the value.
+    """
+    import math
+
+    if not isinstance(row, dict):
+        return []
+    ends = _row_ends(row)
+    where = (f"joints row {ends[0]} -> {ends[1]}" if ends
+             else f"joints row {row!r}")
+    out = []
+    jtype = row.get("type")
+    if jtype is not None and jtype not in JOINT_TYPES:
+        out.append(f"{where}: type must be one of {list(JOINT_TYPES)}, "
+                   f"not {jtype!r}")
+    limits = {}
+    for key in ("lower", "upper", "effort", "velocity"):
+        value = row.get(key)
+        if value is None:
+            continue
+        try:
+            number = float(value)
+        except (TypeError, ValueError):
+            out.append(f"{where}: {key} must be a number, not {value!r}")
+            continue
+        if not math.isfinite(number):
+            out.append(f"{where}: {key} must be a finite number, "
+                       f"not {value!r}")
+            continue
+        limits[key] = number
+    problem = limit_problem(**limits)
+    if problem is not None:
+        out.append(f"{where}: {problem}")
+    return out
+
+
+def check_row_values(rows):
+    """Raise :class:`ConfigError` for the first :func:`row_value_problems`
+    of ``rows`` (the config's ``joints:`` entries).
 
     Parameters
     ----------
     rows : list
-        The config's ``joints:`` entries (entries that are not mappings are
-        skipped, as the build skips them).
 
     Raises
     ------
     ConfigError
         Naming the row and the value.
     """
-    import math
-
     for row in rows or []:
-        if not isinstance(row, dict):
-            continue
-        ends = _row_ends(row)
-        where = (f"joints row {ends[0]} -> {ends[1]}" if ends
-                 else f"joints row {row!r}")
-        jtype = row.get("type")
-        if jtype is not None and jtype not in JOINT_TYPES:
-            raise ConfigError(f"{where}: type must be one of "
-                              f"{list(JOINT_TYPES)}, not {jtype!r}")
-        limits = {}
-        for key in ("lower", "upper", "effort", "velocity"):
-            value = row.get(key)
-            if value is None:
-                continue
-            try:
-                number = float(value)
-            except (TypeError, ValueError):
-                raise ConfigError(f"{where}: {key} must be a number, "
-                                  f"not {value!r}") from None
-            if not math.isfinite(number):
-                raise ConfigError(f"{where}: {key} must be a finite number, "
-                                  f"not {value!r}")
-            limits[key] = number
-        problem = limit_problem(**limits)
-        if problem is not None:
-            raise ConfigError(f"{where}: {problem}")
+        problems = row_value_problems(row)
+        if problems:
+            raise ConfigError(problems[0])
 
 
 # The older form of build variants: one coarse model, read as a variant
@@ -864,20 +886,6 @@ def unknown_key_problems(cfg):
                     "(not of the top level)?")
         out.append(f"unknown top-level key {text!r}{hint}")
     return out
-
-
-def check_keys(cfg):
-    """Raise :class:`ConfigError` naming every unknown top-level key of
-    ``cfg`` (see :func:`unknown_key_problems`); do nothing when there is
-    none.
-
-    Parameters
-    ----------
-    cfg : dict or None
-    """
-    problems = unknown_key_problems(cfg) if cfg else []
-    if problems:
-        raise ConfigError("joints.yaml: " + "; ".join(problems))
 
 
 # YAML's merge key: its value is folded into the mapping, so it may repeat a
@@ -1211,13 +1219,11 @@ def safety_problem(safety):
 def validate(cfg, known_joints=None):
     """Structural problems of a joints.yaml config; empty when there are none.
 
-    Checks only what makes the joint tree or a mimic reference ill-defined:
+    Reports :func:`~.configschema.problems` (the shape of every section,
+    the keys and values of its entries, every top-level key, a child or a
+    joint name in two rows: what the build refuses), and what makes the
+    joint tree or a mimic reference ill-defined besides:
 
-    - the list and mapping sections have their shape
-      (:func:`~.sectioncfg.check_sections`; the only problem then given);
-    - every ``joints:`` row names a parent and a child (``parent``/``child``,
-      or the legacy ``between: [parent, child]``);
-    - a child appears in at most one row;
     - ``base`` is never a child;
     - the joint keys are unique (a row's ``name:`` if it has one, else
       ``parent__child``);
@@ -1232,9 +1238,6 @@ def validate(cfg, known_joints=None):
     - each key of ``joint_names:`` and each item of ``joint_reviewed:``
       names at most one joint, and no two of them in one section name the
       same joint (``a__b`` and ``b__a`` for one row, say).
-    - every top-level key is one of :data:`TOP_LEVEL_KEYS`;
-    - ``honor_solve_as_rigid:`` and ``honor_lock_rotation:`` are true or
-      false.
 
     A ``joint_names:`` key that matches no row is not a problem: fixed joints
     the build adds for unlisted parts, and keys an older editor wrote, have
@@ -1264,31 +1267,22 @@ def validate(cfg, known_joints=None):
         # a section of the wrong shape: the one problem the rest cannot
         # be checked past
         return [str(e)]
+    from .configschema import problems as schema_problems
+
+    # the file as the one description holds it: keys, values, rows
+    problems = schema_problems(cfg)
     rows = joint_rows_as_written(cfg)
     joint_names = name_map(cfg, "joint_names")
-    problems = []
-    children = {}
-    keys = {}
+    children = set()
+    keys = set()
     for row in rows:
         ends = _row_ends(row)
-        if ends is None:
-            problems.append(f"joints row {row!r} names no parent and child "
-                            f"(needs parent: + child:, or between: [a, b])")
-            continue
-        parent, child = (str(e) for e in ends)
-        children[child] = children.get(child, 0) + 1
-        key = row_id(row)
-        keys[key] = keys.get(key, 0) + 1
-    for child, n in children.items():
-        if n > 1:
-            problems.append(f"child {child!r} appears in {n} joints rows "
-                            f"(a link has one parent joint)")
+        if ends is not None:
+            children.add(str(ends[1]))
+            keys.add(row_id(row))
     base = cfg.get("base")
     if base is not None and str(base) in children:
         problems.append(f"base {str(base)!r} is the child of a joints row")
-    for key, n in keys.items():
-        if n > 1:
-            problems.append(f"joint key {key!r} is used by {n} joints rows")
     owners = {}
     for key, display in joint_names.items():
         if display:
@@ -1319,8 +1313,6 @@ def validate(cfg, known_joints=None):
             row_key = (pair_key(*ends) if ends else repr(row))
             problems.append(f"joint {row_key!r}: {message}")
     problems += index.section_problems(joint_names, "joint_names")
-    problems += unknown_key_problems(cfg)
-    problems += cad_setting_problems(cfg)
     reviewed = cfg.get("joint_reviewed")
     if isinstance(reviewed, list):
         problems += index.section_problems(reviewed, "joint_reviewed",
