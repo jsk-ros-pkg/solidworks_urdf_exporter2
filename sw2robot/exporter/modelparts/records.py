@@ -459,6 +459,11 @@ class Joint:
     # joint binds to; ``name`` is its key.  None for a joint built without
     # build_tree
     identity: JointIdentity | None = None
+    # the names a ``mirror_limbs:`` copy was called by before its name
+    # followed the source's ``joint_names:`` entry (``<key>__mirrored``):
+    # a reference written under one still finds the joint
+    # (JointIndex.from_joints)
+    former_names: tuple = ()
 
 
 @dataclass

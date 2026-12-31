@@ -22,7 +22,11 @@ existed -- still has references under the old ``parent__child``.
    the id to use instead;
 3. a ``joint_names:`` display name that exactly one id has (the form an older
    editor wrote a ``mimic: joint:`` in);
-4. only where the caller asks for it (``joint_reviewed:``, which an older
+4. a former name of a joint (:attr:`~.records.Joint.former_names`, the
+   ``<key>__mirrored`` a ``mirror_limbs:`` copy had before its name
+   followed ``joint_names:``), with a note naming the id to use instead
+   (found as ``"pair"``: like a pair, an old id of the joint);
+5. only where the caller asks for it (``joint_reviewed:``, which an older
    editor keyed by the child component): the child of exactly one row,
    with a note.
 
@@ -185,10 +189,13 @@ class JointIndex:
         ``{id: (parent, child)}``, in row / joint order.
     display : Mapping
         ``{display name: (ids)}`` from ``joint_names:``.
+    former : Mapping
+        ``{former name: id}`` of the joints that had another name.
     """
 
     ends: dict = field(default_factory=dict)
     display: dict = field(default_factory=dict)
+    former: dict = field(default_factory=dict)
 
     def __post_init__(self):
         ends = MappingProxyType({str(k): (str(e[0]), str(e[1]))
@@ -209,7 +216,11 @@ class JointIndex:
             kids.setdefault(child, []).append(key)
         owners = {d: tuple(k for k in keys if k in ends)
                   for d, keys in display.items()}
+        former = MappingProxyType({str(k): str(v)
+                                   for k, v in dict(self.former).items()
+                                   if str(v) in ends and str(k) not in ends})
         object.__setattr__(self, "ends", ends)
+        object.__setattr__(self, "former", former)
         object.__setattr__(self, "display", display)
         object.__setattr__(self, "_by_pair",
                            {r: tuple(v) for r, v in pairs.items()})
@@ -218,12 +229,12 @@ class JointIndex:
         object.__setattr__(self, "_owners", owners)
 
     @classmethod
-    def _with_names(cls, ends, joint_names):
+    def _with_names(cls, ends, joint_names, former=None):
         display = {}
         for key, disp in (joint_names or {}).items():
             if disp:
                 display.setdefault(str(disp), []).append(str(key))
-        return cls(ends=ends, display=display)
+        return cls(ends=ends, display=display, former=former or {})
 
     @classmethod
     def from_rows(cls, rows, joint_names=None):
@@ -265,8 +276,11 @@ class JointIndex:
         -------
         JointIndex
         """
+        joints = list(joints)
+        former = {str(old): str(j.name) for j in joints
+                  for old in getattr(j, "former_names", ()) or ()}
         return cls._with_names({str(j.name): (str(j.parent), str(j.child))
-                                for j in joints}, joint_names)
+                                for j in joints}, joint_names, former)
 
     def resolve(self, ref, by_child=False):
         """The id ``ref`` names, and a note on how it was found.
@@ -323,6 +337,10 @@ class JointIndex:
                                     f"{len(pairs)} joints "
                                     f"({', '.join(sorted(pairs))}) -- "
                                     "applied to none", "ambiguous")
+        if ref in self.former:
+            key = self.former[ref]
+            return JointMatch(key, f"'{ref}' is the former name of joint "
+                                   f"'{key}'; use '{key}'", "pair")
         owners = self._owners.get(ref, ())
         if len(owners) == 1:
             return JointMatch(owners[0], None, "display")
