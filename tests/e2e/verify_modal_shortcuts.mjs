@@ -174,6 +174,8 @@ try {
   assert.deepEqual(afterClose, before.filter(link => link !== 'arm_1'));
   console.log(`Modal closed: ${before.length} -> ${afterClose.length} links, 1 exclusion POST`);
   await page.waitForFunction(() => window.viewer.robot && !window.viewer.robot.links.arm_1);
+  // Component metadata refreshes separately from the viewer's URDF reload.
+  await page.waitForSelector('#exclchip', { visible: true });
   await page.evaluate(() => window.sw2robot.select('arm_2'));
   await page.click('#exclchip');
   await checkKeys('#exclpop', 'arm_2');
