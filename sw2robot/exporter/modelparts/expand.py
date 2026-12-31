@@ -17,6 +17,8 @@ from ..instance_tree import (
     subgraph_key_of,
 )
 from ..limb_mirror import _reflection, reflect_own_frame
+from ..linalg import rank_tol
+from ..linalg import svd as _svd
 from ..mass_model import MassModel, in_frame, scale_mass, shifted_mass
 from ..mate_relation import _COUPLING_MATES, mate_axis_line, mate_relation
 from ..name_index import NameIndex, below, expanded_link_name, unique_link
@@ -301,7 +303,220 @@ def _hidden_anchors(graph, names, hidden, use_limit_joints, *, strict=False,
                 anchors |= new
                 changed = True
                 break
+    coupling, unread = _coupling_hidden(
+        names, hidden - anchors, visible | anchors, held, edges, moving,
+        locks, relation)
+    anchors |= coupling
+    for name in sorted(unread):
+        _report.note("cad", f"hidden part '{name}' is left out, but its mates "
+                     "to the shown parts could not be read: if it closes a "
+                     "loop, the shown parts move more freely than in the "
+                     "CAD; show it or exclude it", subject=name)
     return anchors, locks
+
+
+def _pair_rows(relation, pair_edges):
+    """The first-order constraint rows the build's reading of one pair's
+    edges puts on the twist of one end relative to the other.
+
+    Rows are over ``(wx, wy, wz, vx, vy, vz)`` at the level's origin.  A
+    fixed edge holds all six; a hinge or slide with an axis holds all but
+    its one motion.  An edge whose motion has no axis holds nothing here.
+
+    Returns
+    -------
+    rows : list of numpy.ndarray
+        Each a ``(k, 6)`` block.
+    unread : bool
+        Some edge moves but its motion could not be read.
+    """
+    rows, unread = [], False
+    for edge in pair_edges:
+        rel = relation(edge)
+        jtype, axis, _note = rel.joint
+        if jtype == "fixed":
+            rows.append(np.eye(6))
+            continue
+        if not rel.movable or axis is None:
+            unread = True
+            continue
+        point = np.asarray(axis[0], float)
+        d = np.asarray(axis[1], float)
+        d = d / np.linalg.norm(d)
+        twist = (np.concatenate([np.zeros(3), d]) if jtype == "prismatic"
+                 else np.concatenate([d, np.cross(point, d)]))
+        twist /= np.linalg.norm(twist)
+        _, _, vt = _svd(twist[None, :])
+        rows.append(vt[1:])
+    return rows, unread
+
+
+def _shown_mobility(parts, shown, held, pair_rows):
+    """How many independent first-order motions the ``shown`` parts have
+    relative to the held parts (or to one another when none is held), with
+    the mates of ``parts`` only.
+
+    Parts every edge between them holds fixed are taken as one body first,
+    so a robot of many bolted parts solves a small system.
+    """
+    group = {n: n for n in parts}
+
+    def find(n):
+        while group[n] != n:
+            group[n] = group[group[n]]
+            n = group[n]
+        return n
+
+    inside = {k: r for k, r in pair_rows.items()
+              if k[0] in parts and k[1] in parts}
+    for (a, b), rows in inside.items():
+        if any(len(r) == 6 for r in rows):
+            group[find(a)] = find(b)
+    ground = {find(n) for n in held & parts}
+    if not ground:
+        ground = {find(min(shown & parts))}
+    for g in ground:
+        group[g] = find(min(ground))
+    ground = find(min(ground))
+    free = sorted({find(n) for n in parts} - {ground})
+    seen_bodies = sorted({find(n) for n in shown & parts} - {ground})
+    if not seen_bodies:
+        return 0
+    col = {n: 6 * i for i, n in enumerate(free)}
+    width = 6 * len(free)
+    blocks = []
+    for (a, b), rows in inside.items():
+        ga, gb = find(a), find(b)
+        if ga == gb:
+            continue
+        for r in rows:
+            block = np.zeros((len(r), width))
+            if ga in col:
+                block[:, col[ga]:col[ga] + 6] -= r
+            if gb in col:
+                block[:, col[gb]:col[gb] + 6] += r
+            blocks.append(block)
+    if blocks:
+        _, s, vt = _svd(np.vstack(blocks))
+        rank = int((s > rank_tol(s)).sum())
+        null = vt[rank:].T
+    else:
+        null = np.eye(width)
+    if null.shape[1] == 0:
+        return 0
+    seen = null[[col[n] + k for n in seen_bodies for k in range(6)]]
+    s = _svd(seen, compute_uv=False)
+    return int((s > rank_tol(s)).sum()) if s[0] > 1e-9 else 0
+
+
+def _coupling_hidden(names, dropped, shown, held, edges, moving, locks,
+                     relation):
+    """Hidden parts the shown parts' motion needs, though nothing hangs on
+    them: the part that closes a loop.
+
+    A hidden part is still in the assembly.  When the shown parts can move
+    in a way they cannot with it there -- a hidden coupler of a four-bar, a
+    hidden axle two shown bars turn on --, dropping it gives the robot a
+    motion the CAD does not have.  This compares the shown parts' first-order
+    mobility (from the mates, as the build reads each pair) with every part
+    in the assembly and without each hidden one, and keeps those whose
+    removal changes it.  A hidden part that meets one rigid group of shown
+    parts only (a screw, a cover, a part on its own hinge) cannot change it
+    and is not tried.
+
+    Parameters
+    ----------
+    names : set of str
+        Every part of the level taking part in the build.
+    dropped : set of str
+        Hidden parts not kept so far.
+    shown : set of str
+        The shown parts and the hidden ones kept.
+    held : set of str
+        Fixed or grounded parts.
+    edges : dict
+        Pair -> its mate edges (coupling mates left out).
+    moving : set of frozenset
+        Pairs a limit mate makes move.
+    locks : set of frozenset
+        Pairs a rigid hidden chain locks together.
+    relation : callable
+        ``relation(edge)`` as the build classifies it.
+
+    Returns
+    -------
+    keep : set of str
+        Hidden parts to keep as frame-only links.
+    unread : set of str
+        Dropped hidden parts meeting two or more groups of shown parts
+        through a mate whose motion could not be read.
+    """
+    if not dropped or len(shown) < 2:
+        return set(), set()
+    pair_rows, unread_pairs = {}, set()
+    for key in set(edges) | set(locks) | set(moving):
+        a, b = sorted(key)
+        rows, unread = _pair_rows(relation, edges.get(key, ()))
+        if key in locks:
+            rows.append(np.eye(6))
+        if unread or (key in moving and not rows):
+            unread_pairs.add(key)
+        pair_rows[(a, b)] = rows
+
+    # rigid groups: parts every edge between them holds fixed
+    group = {n: n for n in names}
+
+    def find(n):
+        while group[n] != n:
+            group[n] = group[group[n]]
+            n = group[n]
+        return n
+
+    for (a, b), rows in pair_rows.items():
+        if any(len(r) == 6 for r in rows):
+            group[find(a)] = find(b)
+    for h in held & names:
+        group[find(h)] = find(min(held & names))
+
+    neighbors = {}
+    for a, b in pair_rows:
+        neighbors.setdefault(a, set()).add(b)
+        neighbors.setdefault(b, set()).add(a)
+
+    tried, unread = set(), set()
+    seen = set()
+    for start in sorted(dropped):
+        if start in seen:
+            continue
+        # the hidden parts joined to ``start`` through hidden parts, and the
+        # rigid groups of shown parts they meet
+        cluster, todo, meets = {start}, [start], set()
+        for n in todo:
+            for o in neighbors.get(n, ()):
+                if o in dropped and o not in cluster:
+                    cluster.add(o)
+                    todo.append(o)
+                elif o in shown:
+                    meets.add(find(o))
+        seen |= cluster
+        if len(meets) < 2:
+            continue
+        tried |= cluster
+        if any(key in unread_pairs for key in map(frozenset, pair_rows)
+               if key & cluster):
+            unread |= cluster
+
+    if not tried:
+        return set(), unread
+    parts = set(names) - (dropped - tried)
+    target = _shown_mobility(parts, shown, held, pair_rows)
+    keep = set()
+    for h in sorted(tried):
+        if _shown_mobility(parts - {h}, shown, held, pair_rows) > target:
+            keep.add(h)
+        else:
+            parts.discard(h)
+    return keep, unread - keep
 
 
 def _outer_carriers(unit, adjacency, limit_specs=None):
