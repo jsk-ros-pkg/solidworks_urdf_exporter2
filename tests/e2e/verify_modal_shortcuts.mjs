@@ -27,35 +27,100 @@ try {
   assert.equal(before.length, 4);
   await page.evaluate(() => window.sw2robot.select('arm_1'));
   assert.equal(await page.evaluate(() => window.sw2robot.dump().selected), 'arm_1');
-  await page.click('#joint-config-button');
-  await page.waitForSelector('#joint-config-dialog:modal #joint-config-save:enabled');
-  await page.$eval('#joint-config-dialog', dialog => {
-    dialog.querySelector('summary').focus();
-  });
-  assert.equal(await page.evaluate(() => document.activeElement.tagName), 'SUMMARY');
-
   const matchesExclude = r => r.request().method() === 'POST'
     && new URL(r.url()).pathname === '/api/set_exclude';
-  const abort = new AbortController();
-  const unexpected = page.waitForResponse(matchesExclude, { signal: abort.signal })
-    .catch(error => { if (!abort.signal.aborted) throw error; });
-  for (const key of ['Delete', 'Backspace']) {
-    await page.keyboard.press(key);
+  // Keep the host's directories and recent files out of the test and screenshots.
+  await page.setRequestInterception(true);
+  page.on('request', request => {
+    const path = new URL(request.url()).pathname;
+    if (path === '/api/fs') {
+      return request.respond({ contentType: 'application/json', body: JSON.stringify({
+        path: 'examples', dirs: [{ name: 'hook_robot', package: true }], files: [],
+      }) });
+    }
+    return request.continue();
+  });
+  const open = async () => {
+    await page.click('#fsbrowse');
+    await page.waitForSelector('#fsclose', { visible: true });
+    await page.focus('#fsclose');
+    assert.equal(await page.evaluate(() => document.activeElement.id), 'fsclose');
+  };
+  const escape = async selector => {
+    await page.keyboard.press('Escape');
+    await page.waitForSelector(selector, { hidden: true });
+    assert.equal(await page.evaluate(() => window.sw2robot.dump().selected), 'arm_1');
+  };
+  await open();
+  const unexpected = page.waitForResponse(matchesExclude, { timeout: 2000 })
+    .catch(error => { if (error.name !== 'TimeoutError') throw error; });
+  await page.keyboard.press('Delete');
+  const leaked = await unexpected;
+  if (leaked) {
+    assert.equal(leaked.status(), 200);
+    await page.waitForFunction(() => window.viewer.robot && !window.viewer.robot.links.arm_1);
   }
-  if (excludePosts.length) {
-    assert.equal((await unexpected).status(), 200);
-  }
-  abort.abort();
   const after = await links();
   if (screenshot) await page.screenshot({ path: screenshot });
-  console.log(`Modal open: ${before.length} -> ${after.length} links, ${excludePosts.length} exclusion POSTs`);
+  console.log(`Open: ${before.length} -> ${after.length} links, ${excludePosts.length} exclusion POSTs`);
   assert.deepEqual(excludePosts, []);
   assert.deepEqual(after, before);
-  assert.equal(await page.evaluate(() => window.sw2robot.dump().selected), 'arm_1');
 
-  await page.keyboard.press('Escape');
-  await page.waitForSelector('#joint-config-dialog:modal', { hidden: true });
-  assert.equal(await page.evaluate(() => window.sw2robot.dump().selected), 'arm_1');
+  const edits = [];
+  page.on('request', request => {
+    if (request.method() === 'POST') edits.push(new URL(request.url()).pathname);
+  });
+  const checkKeys = async selector => {
+    for (const key of ['Delete', 'Backspace', 't', 'f', 'm', 'r', 'Control+z', 'Control+y']) {
+      if (key.startsWith('Control+')) {
+        await page.keyboard.down('Control');
+        await page.keyboard.press(key.at(-1));
+        await page.keyboard.up('Control');
+      } else {
+        await page.keyboard.press(key);
+      }
+    }
+    await page.waitForSelector(selector, { visible: true });
+    assert.equal(await page.evaluate(() => window.sw2robot.dump().selected), 'arm_1', selector);
+    assert.deepEqual(edits, [], selector);
+    assert.deepEqual(await links(), before, selector);
+  };
+  await checkKeys('#fsmodal');
+  await page.type('#fsfilter', 'abc');
+  await page.keyboard.press('Home');
+  await page.keyboard.press('Delete');
+  assert.equal(await page.$eval('#fsfilter', el => el.value), 'bc');
+  await escape('#fsmodal');
+
+  await page.click('#joint-config-button');
+  await page.waitForSelector('#joint-config-dialog:modal #joint-config-save:enabled');
+  await page.focus('#joint-config-dialog summary');
+  assert.equal(await page.evaluate(() => document.activeElement.tagName), 'SUMMARY');
+  await checkKeys('#joint-config-dialog:modal');
+  await escape('#joint-config-dialog');
+
+  // Exercise the existing overlays without starting a CAD job or deleting a link.
+  for (const selector of ['#cfgmodal', '#exclpop', '#loadbackdrop']) {
+    await page.$eval(selector, el => {
+      el.style.display = 'flex';
+      el.tabIndex = -1;
+      el.focus();
+    });
+    await checkKeys(selector);
+    await page.$eval(selector, el => { el.style.display = 'none'; });
+  }
+  for (const selector of ['#renamelist', '#masslist']) {
+    await page.click(selector + 'btn');
+    await page.waitForSelector(selector + ' .card', { visible: true });
+    await checkKeys(selector);
+    await escape(selector);
+  }
+  for (let i = 0; i < 3; ++i) {
+    await open();
+    await page.keyboard.press('Delete');
+    await escape('#fsmodal');
+  }
+  assert.deepEqual(excludePosts, []);
   const response = page.waitForResponse(matchesExclude);
   await page.keyboard.press('Delete');
   assert.equal((await response).status(), 200);
