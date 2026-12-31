@@ -89,7 +89,7 @@ from .records import (
     make_component,
     safe_name,
 )
-from .solver import apply_reference_axis_overrides
+from .solver import apply_reference_axis_overrides, name_bodies
 from .sw2urdf import (
     _apply_sw2urdf_inertials,
     _excluded,
@@ -211,6 +211,7 @@ def from_graph(graph, exclude=None, expand=None, no_expand=None,
             {c.name: c.world for c in comps},
             lambda e, host: _edge_rec(e, lock_rotation, graph, say=True))
         ground = set(level_anchors(graph)) & names
+    name_bodies(adjacency, [_fixed_parts(graph)])
     _snap_unsolved_mates(comps, adjacency, pkg_dir=pkg_dir)
     limit_specs = []
     left_out, emptied = [], []
@@ -263,9 +264,16 @@ def from_graph(graph, exclude=None, expand=None, no_expand=None,
                   f"(SolidWorks sliders/hinges)")
     _lock_mate_less_children(comps, adjacency, ground)
     _report_unused_excludes(graph, exclude)
+    name_bodies(adjacency, [_fixed_parts(graph)])
     for c in comps:
         c.grounded = c.name in ground or c.name in anchors
     return comps, adjacency, ground
+
+
+def _fixed_parts(graph):
+    """The names of the top-level parts Fixed in SolidWorks: none moves
+    against another."""
+    return [cs.name for cs in graph.components if cs.fixed]
 
 
 def _report_unused_excludes(graph, exclude):
@@ -1735,6 +1743,8 @@ def settle_parts(graph, comps, adjacency, config, sw2, weld):
         tag_fasteners(comps, adjacency, config)
     apply_config_reference_axes(comps, adjacency, graph, config, sw2.cfg)
     apply_force_fixed(comps, adjacency, config, cad_names)
+    # again: a weld or a `force_fixed:` pair can make one body of two walls
+    name_bodies(adjacency, [_fixed_parts(graph)])
     return comps, cad_names
 
 

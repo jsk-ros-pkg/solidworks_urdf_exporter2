@@ -20,7 +20,13 @@ from ..limb_mirror import _reflection, reflect_own_frame
 from ..linalg import rank_tol
 from ..linalg import svd as _svd
 from ..mass_model import MassModel, in_frame, scale_mass, shifted_mass
-from ..mate_relation import _COUPLING_MATES, mate_axis_line, mate_relation
+from ..mate_relation import (
+    _COUPLING_MATES,
+    mate_axis_line,
+    mate_relation,
+    own_mirror_plane,
+    shared_by_three,
+)
 from ..name_index import NameIndex, below, expanded_link_name, unique_link
 from ..representation import NO_LOADED_PARTS, RepresentationPolicy
 from ..rigid_groups import whole_instance_inertial
@@ -41,6 +47,7 @@ from .records import (
     is_bodiless,
     make_component,
 )
+from .solver import name_bodies
 from .ties import pick_min
 
 
@@ -83,6 +90,31 @@ def _path_to_held(start, allowed, neighbors, held):
     return None
 
 
+def _level_records(level, names, lock_rotation):
+    """``record(edge)``: the record of one of a level's mate edges
+    (:func:`~.records._edge_rec`), its mates between three parts read by the
+    rigid bodies of the level (:func:`~.solver.name_bodies`).
+
+    Every question asked of a level's edges before the build has its own
+    pairs -- does a unit move, which hidden parts hold something -- reads
+    them here."""
+    edges = [e for e in level.edges
+             if e.a in names and e.b in names and e.a != e.b]
+    records = {}
+    if any(shared_by_three(m) for e in edges for m in e.mates or ()):
+        records = {frozenset((e.a, e.b)): _edge_rec(e, lock_rotation, level)
+                   for e in edges}
+    name = name_bodies(records,
+                       [[c.name for c in level.components if c.fixed]])
+
+    def record(edge):
+        rec = _edge_rec(edge, lock_rotation, level)
+        name(rec["mates"])
+        return rec
+
+    return record
+
+
 def _edge_relation(graph, names, *, strict=False, min_radius=None,
                    hardware=None, fasteners=None, turning=(),
                    weld_fasteners=False, lock_rotation=False):
@@ -108,9 +140,10 @@ lock_rotation
     welded = set()
     if weld_fasteners and fasteners is not None:
         welded = _hardware_names(graph, fasteners) & names
+    record = _level_records(graph, names, lock_rotation)
 
     def relation(edge):
-        rec = _edge_rec(edge, lock_rotation, graph)
+        rec = record(edge)
         if strict:
             rec["strict"] = True
             rec["strict_min_radius"] = min_radius
@@ -1054,9 +1087,12 @@ def _subgraph_is_movable(sub, subs, _seen=None, min_radius=None,
     seen_turning = turning.get(part_path, ())
     hardware = _hardware_names(sub, fasteners)
 
+    record = _level_records(sub, {cs.name for cs in sub.components},
+                            lock_rotation)
+
     def rec_of(e, *_frame):
         # the sub-assembly's own frame: no mapping
-        rec = _edge_rec(e, lock_rotation, sub)
+        rec = record(e)
         rec["strict"] = True
         rec["strict_min_radius"] = min_radius
         _bearing_evidence(rec, frozenset((e.a, e.b)), hardware, fasteners,
@@ -1451,6 +1487,19 @@ weld_fasteners
                 tgt, {"types": [], "axis": None, "mates": []})
             child_of_name[tgt].welded_over[c.name] = rec2
             add_mates(rec2, gs)
+
+    # a mate between three parts names all of them, on whichever pair it is
+    # filed: the unit's own plane stays with the child that holds the unit,
+    # or no part of the build would own it
+    holder = None
+    for rec in adjacency.values():
+        for g in rec.get("mates") or ():
+            owners = g.get("owners") or ()
+            if len(owners) > 2 and inst.name in owners:
+                holder = holder or (
+                    held or [nearest_child(inst.world[:3, 3])])[0]
+                g["owners"] = own_mirror_plane(
+                    g, lambda o: o == inst.name, holder)
 
     # The parts FIXED in the sub-assembly document (`ground` lists only those
     # mated to its origin) are locked together (see _lock_fixed_together).

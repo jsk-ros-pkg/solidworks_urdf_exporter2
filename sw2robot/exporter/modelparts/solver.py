@@ -4,6 +4,8 @@ the demotions it makes.
 
 from __future__ import annotations
 
+import itertools
+
 import networkx as nx
 import numpy as np
 from skrobot.coordinates.math import rotation_matrix
@@ -20,22 +22,28 @@ from ..linalg import rank_tol
 from ..linalg import svd as _svd
 from ..mate_relation import (
     _COUPLING_MATES,
+    BODIES,
     JointAxes,
     _dedup_geo,
     _edge_is_weak,
     _mate_constraints,
+    _mate_content,
+    _owning_end,
     _stated_joint,
     axis_has_line,
     canonical_basis,
+    holds_no_pair,
     mate_form_ends,
     mate_relation,
+    mirror_constraints,
+    shared_by_three,
 )
 from ..name_index import NameIndex
 from ..state import edge_ends
 from ..sw2urdf_import._common import _axis_line
 from .com_parts import _AXIS_ENTITY_TYPES
 from .limits import _axis_translation_is_free
-from .records import _cad_lock
+from .records import _SYNTHETIC_LOCK, _cad_lock
 from .ties import sort_tied
 
 # A pair the linearised assembly cannot move may still move: at a stationary
@@ -152,7 +160,10 @@ class _ProbeForms:
         t = [(i, ia, ib, form) for i, (ia, ib, form) in enumerate(cons)
              if form[0] == "t"]
         r = [(i, ia, ib, form) for i, (ia, ib, form) in enumerate(cons)
-             if form[0] != "t"]
+             if form[0] == "r"]
+        # the forms that tie more than two parts, one at a time
+        self.mixed = [(i, form[1]) for i, (_, _, form) in enumerate(cons)
+                      if form[0] == "m"]
         self.m = len(cons)
         self.t_rows = np.array([i for i, *_ in t], dtype=int)
         self.ta = np.array([ia for _, ia, _, _ in t], dtype=int)
@@ -185,6 +196,60 @@ def _cross(a, b):
     return np.stack([a[:, 1] * b[:, 2] - a[:, 2] * b[:, 1],
                      a[:, 2] * b[:, 0] - a[:, 0] * b[:, 2],
                      a[:, 0] * b[:, 1] - a[:, 1] * b[:, 0]], axis=1)
+
+
+# A finite form that ties more than two parts (a SYMMETRIC mate between two
+# jaws and the base's plane, mate_relation.mirror_constraints) is
+# ``("m", terms)``, each term ``(sign, ia, ib, pair form)``: it holds the
+# signed sum of its terms.  Its entry ``(ia, ib, form)`` names the first
+# term's two parts; _con_parts names all of them, and _con_remap is the one
+# way an entry is moved onto other part numbers (bodies, holders, rows).
+
+
+def _con_parts(con):
+    """Every part an entry ``(ia, ib, form)`` ties."""
+    ia, ib, form = con
+    if form[0] != "m":
+        return (ia, ib)
+    return tuple(sorted({j for _, a, b, _ in form[1] for j in (a, b)}))
+
+
+def _con_remap(con, to):
+    """Entry ``con`` with each part ``i`` read as ``to(i)``; None when a part
+    has none or the entry then ties no two parts.  A term of an ``"m"``
+    form within one part is constant and dropped; one term left is that
+    pair form."""
+    ia, ib, form = con
+    if form[0] != "m":
+        a, b = to(ia), to(ib)
+        return None if a is None or b is None or a == b else (a, b, form)
+    terms = [(s, to(a), to(b), f) for s, a, b, f in form[1]]
+    if any(a is None or b is None for _, a, b, _ in terms):
+        return None
+    terms = tuple(t for t in terms if t[1] != t[2])
+    if not terms:
+        return None
+    if len(terms) == 1:
+        return terms[0][1], terms[0][2], terms[0][3]
+    return terms[0][1], terms[0][2], ("m", terms)
+
+
+def _form_residual(form, rots, trans, ia, ib, scale):
+    """Residual of one pair form and its two blocks of the Jacobian, as
+    :func:`_lock_probe_residual` gives them for many."""
+    if form[0] == "t":
+        ua = rots[ia] @ form[1]
+        xa = rots[ia] @ form[2] + trans[ia]
+        xb = rots[ib] @ form[2] + trans[ib]
+        c = np.cross(ua, xb)
+        return (float(ua @ (xb - xa)) / scale,
+                np.concatenate([c, -ua]) / scale,
+                np.concatenate([-c, ua]) / scale)
+    ea = rots[ia] @ form[1]
+    fb = rots[ib] @ form[2]
+    c = np.cross(ea, fb)
+    return (float(ea @ fb) - form[3], np.concatenate([c, np.zeros(3)]),
+            np.concatenate([-c, np.zeros(3)]))
 
 
 def _lock_probe_residual(forms, rots, trans, scale):
@@ -236,6 +301,12 @@ def _lock_probe_residual(forms, rots, trans, scale):
         jac[rows, ra, 3:] = 0.0
         jac[rows, rb, :3] = -c
         jac[rows, rb, 3:] = 0.0
+    for row, terms in forms.mixed:
+        for sign, ia, ib, form in terms:
+            gi, ja, jb = _form_residual(form, rots, trans, ia, ib, scale)
+            g[row] += sign * gi
+            jac[row, ia] += sign * ja
+            jac[row, ib] += sign * jb
     return g, jac.reshape(forms.m, 6 * n)
 
 
@@ -276,9 +347,10 @@ def _lock_probe_hold_welded(cons, welded):
     if not welded:
         return list(cons)
     near = {}
-    for ia, ib, _ in cons:
-        near.setdefault(ia, set()).add(ib)
-        near.setdefault(ib, set()).add(ia)
+    for con in cons:
+        parts = _con_parts(con)
+        for i in parts:
+            near.setdefault(i, set()).update(j for j in parts if j != i)
     holder = {i: i for i in sorted(near) if i not in welded}
     frontier = list(holder)
     while frontier:
@@ -289,13 +361,8 @@ def _lock_probe_hold_welded(cons, welded):
                     holder[j] = holder[i]
                     nxt.append(j)
         frontier = nxt
-    out = []
-    for ia, ib, form in cons:
-        ha, hb = holder.get(ia), holder.get(ib)
-        if ha is None or hb is None or ha == hb:
-            continue
-        out.append((ha, hb, form))
-    return out
+    out = [_con_remap(con, holder.get) for con in cons]
+    return [con for con in out if con is not None]
 
 
 # A pair whose own mates hold all six freedoms is one body.  Smallest singular
@@ -324,11 +391,13 @@ def _lock_probe_rigid_bodies(cons):
         Part index -> index of the part standing for its body, for every
         part in ``cons``.
     """
-    body = {i: i for ia, ib, _ in cons for i in (ia, ib)}
+    body = {i: i for con in cons for i in _con_parts(con)}
     loose = {}                          # pair -> how many forms did not hold it
     while True:
         between = {}
         for ia, ib, form in cons:
+            if form[0] == "m":
+                continue                # it holds no pair by itself
             a, b = body[ia], body[ib]
             if a != b:
                 between.setdefault((min(a, b), max(a, b)), []).append(form)
@@ -355,6 +424,69 @@ def _lock_probe_rigid_bodies(cons):
         if not joined:
             return body
         body = {i: joined.get(b, b) for i, b in body.items()}
+
+
+def name_bodies(records, together=()):
+    """Name the rigid bodies in the mates that three or more entities share.
+
+    A SYMMETRIC or WIDTH mate whose entities are on more than two parts is a
+    condition between two bodies as soon as some of those parts are held
+    together by their own mates: a fan between two bolted walls is centred as
+    in one part with both walls.  Each such record gets the bodies of its
+    owners (:data:`~..mate_relation.BODIES`), which
+    :func:`~..mate_relation.mirror_roles` reads.  A mate so read may hold a
+    pair, which may make a further body, so it is asked until nothing changes.
+
+    Parameters
+    ----------
+    records : dict
+        ``frozenset((a, b)) -> mate record``; changed in place.
+    together : iterable of iterable of str
+        Groups of parts held together otherwise (the Fixed ones).
+
+    Returns
+    -------
+    callable
+        ``name(mates)`` gives further records of the same parts' mates their
+        bodies.
+    """
+    shared = [m for rec in records.values() for m in rec.get("mates") or ()
+              if shared_by_three(m)]
+    if not shared:
+        return lambda mates: None
+    names = {n for key in records for n in key}
+    held = nx.utils.UnionFind(names)
+    for group in together:
+        held.union(*(n for n in group if n in names))
+    for key, rec in records.items():
+        if rec.get(_SYNTHETIC_LOCK) or rec.get("force_fixed"):
+            held.union(*key)
+    while True:
+        cons = []
+        for key, rec in records.items():
+            if _person_stated(rec):
+                continue
+            try:
+                mates = _dedup_geo(rec.get("mates") or [])
+            except (KeyError, TypeError, ValueError):
+                continue        # reported where the joints are read
+            axes, flags = [], set()
+            for m in mates:
+                forms, holder = _mate_constraints(m, axes, flags)
+                a, b = mate_form_ends(key, m, holder)
+                cons.extend((a, b, form) for _, form in forms)
+        body = _lock_probe_rigid_bodies(
+            [(held[a], held[b], f) for a, b, f in cons if held[a] != held[b]])
+
+        def name(mates, body=body):
+            for m in filter(shared_by_three, mates):
+                owners = [_owning_end(o, names) for o in m["owners"]]
+                m[BODIES] = [(o and body.get(held[o], held[o])) or ""
+                             for o in owners]
+        before = [m.get(BODIES) for m in shared]
+        name(shared)
+        if before == [m[BODIES] for m in shared]:
+            return name
 
 
 def _lock_moves_beyond_first_order(n, cons, pairs, welded=frozenset()):
@@ -400,7 +532,8 @@ def _lock_moves_beyond_first_order(n, cons, pairs, welded=frozenset()):
     body = _lock_probe_rigid_bodies(cons)
     own_pts = {key: [f[2] for a, b, f in cons if f[0] == "t"
                      and {a, b} == set(pair)] for key, pair in pairs.items()}
-    cons = [(body[a], body[b], f) for a, b, f in cons if body[a] != body[b]]
+    cons = [c for c in (_con_remap(c, body.get) for c in cons)
+            if c is not None]
     pairs = {key: (body.get(a, a), body.get(b, b))
              for key, (a, b) in pairs.items()}
     still = {key: (False, "") for key, (a, b) in pairs.items() if a == b}
@@ -469,7 +602,7 @@ def _lock_probe_answer(probe, cons, pairs, own_pts):
             continue
         near = {a, b}
         while True:
-            sub_cons = [c for c in cons if c[0] in near and c[1] in near]
+            sub_cons = [c for c in cons if near.issuperset(_con_parts(c))]
             # no mates among them (the pair is tied only through others)
             # locks nothing: grow
             if sub_cons:
@@ -489,8 +622,8 @@ def _lock_probe_answer(probe, cons, pairs, own_pts):
                 if moves is False:
                     out[key] = (False, "")
                     break
-            grown = near | {c[1] for c in cons if c[0] in near} \
-                | {c[0] for c in cons if c[1] in near}
+            grown = near.union(*(_con_parts(c) for c in cons
+                                 if near.intersection(_con_parts(c))))
             if grown == near:
                 break
             near = grown
@@ -506,8 +639,10 @@ def _lock_probe_groups(n, cons):
             root[i] = root[root[i]]
             i = root[i]
         return i
-    for ia, ib, _ in cons:
-        root[find(ia)] = find(ib)
+    for con in cons:
+        first, *rest = _con_parts(con)
+        for i in rest:
+            root[find(i)] = find(first)
     return [find(i) for i in range(n)]
 
 
@@ -543,14 +678,20 @@ def _lock_probe_run(cons, keep):
              "why": None, "over_budget": None, "failed": [], "unsolved": 0,
              "n_steps": 0, "spent": 0.0}
     local = []
-    for ia, ib, form in cons:
-        if ia not in sub:
-            continue
+    def at_centre(form):
         if form[0] == "t":
-            local.append((sub[ia], sub[ib], ("t", form[1], form[2] - centre)))
+            return "t", form[1], form[2] - centre
+        return "r", form[1], form[2], float(form[1] @ form[2])
+    for con in cons:
+        if con[0] not in sub:
+            continue
+        ia, ib, form = _con_remap(con, sub.get)
+        if form[0] == "m":
+            form = ("m", tuple((s, a, b, at_centre(f))
+                               for s, a, b, f in form[1]))
         else:
-            local.append((sub[ia], sub[ib],
-                          ("r", form[1], form[2], float(form[1] @ form[2]))))
+            form = at_centre(form)
+        local.append((ia, ib, form))
 
     # one factorisation of the mate Jacobian, in rows * columns**2
     factor_cost = float(len(local)) * (6.0 * m) ** 2
@@ -1356,7 +1497,17 @@ def _svd_rows(A):
     return _svd(A, full_matrices=A.shape[0] < A.shape[1])
 
 
-def _global_solve_bodies(idx, forms):
+def _named_con(first, second, form, idx):
+    """The entry ``(ia, ib, form)`` of a form stored with part names, by
+    ``idx``.  A form tying three parts is None when one of them is not in
+    ``idx`` or it ties no two of their numbers (see :func:`_con_remap`)."""
+    if form[0] != "m":
+        return idx[first], idx[second], form
+    terms = tuple((sign, fa, fb, f) for sign, fa, fb, _, f in form[1])
+    return _con_remap((first, second, ("m", terms)), idx.get)
+
+
+def _global_solve_bodies(idx, forms, ties):
     """Number the parts of a large assembly by the body they belong to.
 
     Parts whose own mates hold them together cannot move against each other,
@@ -1371,15 +1522,18 @@ def _global_solve_bodies(idx, forms):
     forms : dict
         Edge -> ``(row, (first part, second part, finite form))`` of each
         mate in the global system (see :func:`mate_form_ends`).
+    ties : list of tuple
+        ``(edge, the same)`` of the mates between three parts.
 
     Returns
     -------
     dict
         Part name -> the number of its body.
     """
-    cons = [(idx[first], idx[second], form)
-            for own in forms.values() for _, (first, second, form) in own]
-    body = _lock_probe_rigid_bodies(cons)
+    cons = [_named_con(first, second, form, idx)
+            for own in (*forms.values(), [entry for _, entry in ties])
+            for _, (first, second, form) in own]
+    body = _lock_probe_rigid_bodies([c for c in cons if c is not None])
     return {n: body.get(i, i) for n, i in idx.items()}
 
 
@@ -1439,11 +1593,14 @@ def _globally_locked(note):
             "pair -- matches the SolidWorks drag solve)")
 
 
-def _global_solve_systems(body, adjacency, edge):
+def _global_solve_systems(body, adjacency, edge, ties):
     """Cut a large assembly into systems that can be solved one by one.
 
     Two sides that meet in a single body put no condition on each other, so
-    the motions of each side are those it has alone.
+    the motions of each side are those it has alone.  A mate between three
+    parts is a condition on all their bodies at once: it keeps them in one
+    system and goes with that system, not with the edge it is filed under,
+    whose two parts may be one body.
 
     Parameters
     ----------
@@ -1453,11 +1610,13 @@ def _global_solve_systems(body, adjacency, edge):
         ``frozenset((a, b)) -> mate record``.
     edge : dict
         ``frozenset((a, b)) -> (joint_type, axis, note)``.
+    ties : list of tuple
+        The mates between three parts (see :func:`_solve_globally`).
 
     Returns
     -------
     tuple of list
-        ``(part name -> number, edges)`` of the systems to solve, and
+        ``(part name -> number, edges, ties)`` of the systems to solve, and
         ``(number of parts, number of bodies, edges)`` of those with too many
         bodies.
     """
@@ -1467,6 +1626,18 @@ def _global_solve_systems(body, adjacency, edge):
         rec = adjacency.get(key, {})
         if a != b and not _person_stated(rec):
             between.setdefault((min(a, b), max(a, b)), []).append(key)
+    tied = []                                # (bodies it ties, tie)
+    for tie in ties:
+        terms = tie[1][1][2][1]
+        # a part outside the assembly solved: _named_con drops the tie
+        if any(n not in body for t in terms for n in t[1:3]):
+            continue
+        ends = sorted({body[n] for t in terms if body[t[1]] != body[t[2]]
+                       for n in t[1:3]})
+        if ends:
+            tied.append((ends, tie))
+            for pair in itertools.combinations(ends, 2):
+                between.setdefault(pair, [])
     members = {}
     for n in sorted(body):
         members.setdefault(body[n], []).append(n)
@@ -1478,13 +1649,16 @@ def _global_solve_systems(body, adjacency, edge):
     keys_of = [[] for _ in blocks]
     for (a, b), keys in between.items():
         keys_of[min(inside[a] & inside[b])].extend(keys)
+    ties_of = [[] for _ in blocks]
+    for ends, tie in tied:
+        ties_of[min(set.intersection(*(inside[b] for b in ends)))].append(tie)
     systems, skipped = [], []
-    for block, keys in zip(blocks, keys_of):
+    for block, keys, own in zip(blocks, keys_of, ties_of):
         part = {n: i for i, b in enumerate(block) for n in members[b]}
         if len(block) > _GLOBAL_SOLVE_MAX_BODIES:
             skipped.append((len(part), len(block), keys))
         else:
-            systems.append((part, keys))
+            systems.append((part, keys, own))
     return systems, skipped
 
 
@@ -1800,8 +1974,8 @@ class AssemblyMotions:
             for a, b, f in every:
                 if f[0] == "t":
                     pts.setdefault(frozenset((a, b)), []).append(f[2])
-            bcons = [(body[a], body[b], f) for a, b, f in every
-                     if body[a] != body[b]]
+            bcons = [c for c in (_con_remap(c, body.get) for c in every)
+                     if c is not None]
             kept[welded] = (n, body, pts, bcons,
                             _lock_probe_groups(n, bcons), {})
         n, body, pts, bcons, root, runs = kept[welded]
@@ -1881,7 +2055,7 @@ class AssemblyMotions:
                        "solve leaves out included, lock the two parts")
 
 
-def _solve_globally(idx, keys, forms, out_forms, welded, adjacency, edge,
+def _solve_globally(idx, keys, forms, ties, out_forms, welded, adjacency, edge,
                     rigid, count, motions=None, promoted=None,
                     still=frozenset()):
     """Judge the edges of one system by the motions it has as a whole.
@@ -1896,6 +2070,10 @@ def _solve_globally(idx, keys, forms, out_forms, welded, adjacency, edge,
         Edge -> ``(row, (first part, second part, finite form))`` of each of
         its mates (see :func:`mate_form_ends`): the mates of the
         assembly, and those left out of the solve.
+    ties : list of tuple
+        ``(edge, (None, (first part, second part, finite form)))`` of the
+        mates between three parts that tie bodies of this system, whichever
+        edge each is filed under.
     welded : set of str
         Parts the build welds as fasteners on every pair.
     adjacency : dict
@@ -1920,17 +2098,27 @@ def _solve_globally(idx, keys, forms, out_forms, welded, adjacency, edge,
     loose = {idx[n] for n in idx if n not in welded}
     welded = {n for n in welded if n in idx and idx[n] not in loose}
 
-    def system(group):
+    def system(entries):
         """The rows of the whole system, and their finite forms."""
-        for key in keys:
-            a, b = edge_ends(key)
-            for r6, (first, second, form) in group.get(key, ()):
-                row = np.zeros(6 * n_body)
+        for key, (r6, (first, second, form)) in entries:
+            con = _named_con(first, second, form, idx)
+            if con is None:
+                continue
+            row = np.zeros(6 * n_body)
+            if r6 is None:              # a form tying three parts
+                for sign, fa, fb, t6, _ in form[1]:
+                    row[6 * idx[fa]:6 * idx[fa] + 6] -= sign * t6
+                    row[6 * idx[fb]:6 * idx[fb] + 6] += sign * t6
+            else:
+                a, b = edge_ends(key)
                 row[6 * idx[a]:6 * idx[a] + 6] = -r6
                 row[6 * idx[b]:6 * idx[b] + 6] = r6
-                yield key, row, (idx[first], idx[second], form)
-    solved = list(system(forms))
-    held = list(system(out_forms))
+            yield key, row, con
+
+    def of_keys(group):
+        return [(key, entry) for key in keys for entry in group.get(key, ())]
+    solved = list(system(of_keys(forms) + list(ties)))
+    held = list(system(of_keys(out_forms)))
     held_out = [(row, con) for _, row, con in held]
     row_keys = [key for key, _, _ in solved]
     cons = [con for _, _, con in solved]     # finite forms of the rows
@@ -2050,6 +2238,8 @@ def _demote_globally_locked(comps, adjacency, edge, still=frozenset()):
             held |= key
     welded = mated - held
     forms = {}                    # edge -> (its row of 6, finite form)
+    ties = []                     # their rows (see _solve_globally)
+    mirrored = set()              # the mates tying three parts, by content
     # the same of the edges left out below as clocking mates or
     # resting contacts: SolidWorks counts them, so they still judge a slide
     # the rest of the assembly leaves a hinge (_slide_turn_blocked_hinges)
@@ -2111,17 +2301,31 @@ def _demote_globally_locked(comps, adjacency, edge, still=frozenset()):
             for r6, form in constraints:
                 (out_forms if left_out else forms).setdefault(
                     key, []).append((r6, (*ends, form)))
-    if not forms:
+            # a mate that ties three parts holds no pair, whichever it is
+            # filed under: it is solved once, never left out with the pair
+            conds = mirror_constraints(m)
+            content = (_mate_content(m, digits=9),
+                       frozenset(m.get("owners") or ()))
+            if not conds or content in mirrored:
+                continue
+            mirrored.add(content)
+            for cond in conds:
+                terms = tuple((sign, _owning_end(fa, names),
+                               _owning_end(fb, names), r6, form)
+                              for sign, fa, fb, (r6, form) in cond)
+                ties.append(
+                    (key, (None, (terms[0][1], terms[0][2], ("m", terms)))))
+    if not forms and not ties:
         return set(), AssemblyMotions("no mate of the assembly has rows "
                                       "the global solve can read"), \
             set(), set()
     motions = AssemblyMotions(poses=poses)
     # (part -> number, edges to judge) of each system solved by itself
-    systems = [(idx, list(edge))]
+    systems = [(idx, list(edge), ties)]
     rigid = set()
     demoted = 0
     if len(names) > _GLOBAL_SOLVE_MAX_BODIES:
-        body = _global_solve_bodies(idx, forms)
+        body = _global_solve_bodies(idx, forms, ties)
         for key in edge:
             a, b = edge_ends(key)
             arec = adjacency.get(key, {})
@@ -2131,13 +2335,13 @@ def _demote_globally_locked(comps, adjacency, edge, still=frozenset()):
             if is_single_dof(edge[key][0]):
                 edge[key] = _globally_locked(edge[key][2])
                 demoted += 1
-        systems, skipped = _global_solve_systems(body, adjacency, edge)
+        systems, skipped = _global_solve_systems(body, adjacency, edge, ties)
         for parts, n_body, keys in skipped:
             motions.add_skipped(n for k in keys for n in k)
             # nothing is proven here: what the pair's own mates say stands
             rigid.update(k for k in keys if not is_single_dof(edge[k][0])
                          and not _edge_is_weak(
-                             edge[k], adjacency.get(k, {}).get("types")))
+                             edge[k], adjacency.get(k, {})))
             _report.say(f"      WARNING: global solve skipped for {parts} parts: "
                         f"they make {n_body} bodies in one loop, more than the "
                         f"{_GLOBAL_SOLVE_MAX_BODIES} it solves; a joint the rest "
@@ -2145,8 +2349,8 @@ def _demote_globally_locked(comps, adjacency, edge, still=frozenset()):
     count = {"demoted": demoted, "stationary": 0, "spun": 0, "slides": 0,
              "stilled": 0}
     promoted = set()             # the concentric slides proven free
-    for part, keys in systems:
-        _solve_globally(part, keys, forms, out_forms, welded, adjacency, edge,
+    for part, keys, tied in systems:
+        _solve_globally(part, keys, forms, tied, out_forms, welded, adjacency, edge,
                         rigid, count, motions, promoted, still)
     held_still, held_hinges = _fix_slides_the_mates_hold(edge, adjacency,
                                                          motions)
@@ -2201,7 +2405,10 @@ def _demote_globally_locked(comps, adjacency, edge, still=frozenset()):
                 if abs(float(d1 @ d2)) < 0.999:
                     continue                  # not the same rail direction
                 tie = frozenset((c1, c2))
-                if tie in edge and edge[tie][0] == "fixed" and tie not in rigid:
+                # a mate that only relates the two slides ties no carriage
+                if tie in edge and edge[tie][0] == "fixed" \
+                        and tie not in rigid \
+                        and not holds_no_pair(adjacency.get(tie, {})):
                     rigid.add(tie)
                     welded += 1
         if welded:

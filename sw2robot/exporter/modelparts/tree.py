@@ -36,14 +36,18 @@ from ..linkref import (
     unknown_stops,
 )
 from ..mate_relation import (
-    _COUPLING_MATES,
     MERGED_INTO,
     MERGED_JOINT,
     _classify_geometry,
     _edge_is_weak,
     _geometry,
+    _motion_in_basis,
+    _owning_end,
+    holds_no_pair,
+    in_bodies,
     mate_relation,
     motion_margin,
+    shared_by_three,
 )
 from ..name_index import (
     NameIndex,
@@ -639,35 +643,6 @@ def _same_joint(j1, j2):
         <= _SAME_JOINT_OFFSET_TOL
 
 
-def _motion_in_basis(basis, jtype, axis, tol=1e-6):
-    """Whether the free-motion ``basis`` holds the motion of a joint.
-
-    Parameters
-    ----------
-    basis : numpy.ndarray
-        ``(6, k)`` orthonormal free relative twists (wx, wy, wz, vx, vy, vz).
-    jtype : str
-        ``revolute``, ``continuous`` or ``prismatic``.
-    axis : tuple
-        ``(point, direction)``.
-    tol : float
-        Relative residual below which the motion counts as free.
-
-    Returns
-    -------
-    bool
-    """
-    p = np.asarray(axis[0], float)
-    d = np.asarray(axis[1], float)
-    d = d / np.linalg.norm(d)
-    if jtype == "prismatic":
-        xi = np.concatenate([np.zeros(3), d])
-    else:
-        xi = np.concatenate([d, -np.cross(d, p)])
-    r = xi - basis @ (basis.T @ xi)
-    return float(np.linalg.norm(r)) < tol * float(np.linalg.norm(xi))
-
-
 # The smallest constraint of a set of mates over its largest (see
 # motion_margin) above which the set's one motion counts as clear enough to
 # turn edges that each read fixed into one moving joint.
@@ -686,7 +661,9 @@ def _merge_group_edges(edge, adjacency, tied, open_fixed, motions):
     Read alone, the concentric pair is a hinge and the slide's limit mate a
     loop closure.
 
-    For every pair of groups joined by two or more edges, the mates of all of them are analysed as one set (a
+    For every pair of groups joined by two or more edges, or by one and a
+    mate between three parts that is filed elsewhere, the mates of all of
+    them are analysed as one set (a
     limit mate's own rows left out, as the global solve leaves them out:
     they set the range, not the motion).  When that set leaves exactly one
     motion and some movable edge has a different joint, the pair becomes one
@@ -746,6 +723,22 @@ def _merge_group_edges(edge, adjacency, tied, open_fixed, motions):
         if key in edge:
             a, b = edge_ends(key)
             root[find(a)] = find(b)
+
+    def group_of(owner):
+        part = _owning_end(owner, root)
+        return part and find(part)
+    # a mate between three parts is one between two groups when two of the
+    # parts are in one of them, whichever pair it is filed under
+    shared, filed = {}, {}
+    for key in edge:
+        rec = adjacency.get(key, {})
+        if rec.get("limit_joint"):
+            continue
+        for m in filter(shared_by_three, rec.get("mates") or ()):
+            groups = frozenset(group_of(o) for o in m["owners"])
+            if len(groups) == 2 and all(groups):
+                shared.setdefault(groups, []).append(in_bodies(m, group_of))
+                filed.setdefault(groups, set()).add(key)
     between = {}
     for key in edge:
         a, b = edge_ends(key)
@@ -753,14 +746,17 @@ def _merge_group_edges(edge, adjacency, tied, open_fixed, motions):
         if ga != gb:
             between.setdefault(frozenset((ga, gb)), []).append(key)
     merged = 0
-    for keys in between.values():
-        if len(keys) < 2:
+    for groups, keys in between.items():
+        read = sorted({*keys, *filed.get(groups, ())},
+                      key=lambda k: tuple(sorted(k)))
+        if len(read) < 2:
             continue
         keys = sorted(keys, key=lambda k: tuple(sorted(k)))
         recs = {k: adjacency.get(k, {}) for k in keys}
         movable = [k for k in keys if is_single_dof(edge[k][0])]
         limits = [k for k in keys if recs[k].get("limit_joint")]
-        if not (movable or limits) and not open_fixed.issuperset(keys):
+        if not (movable or limits) and not open_fixed.issuperset(
+                k for k in keys if not holds_no_pair(recs[k])):
             continue                  # some edge is fixed by a decision
         if any(rec.get("reference_axis")
                or (rec.get("limit_joint") or {}).get("declared")
@@ -768,14 +764,14 @@ def _merge_group_edges(edge, adjacency, tied, open_fixed, motions):
             continue
         if len(limits) > 1:
             continue
-        mates, readable = [], True
+        mates, readable = list(shared.get(groups, ())), True
         for k in keys:
             rec = recs[k]
-            types = rec.get("types") or []
-            if rec.get("limit_joint") or (
-                    types and all(t in _COUPLING_MATES for t in types)):
+            if rec.get("limit_joint") or holds_no_pair(rec):
                 continue
-            ms = rec.get("mates") or []
+            ms = [m for m in rec.get("mates") or [] if not shared_by_three(m)]
+            if not ms and rec.get("mates"):
+                continue              # only shared ones, read above
             if not ms or _geometry(ms) is None:
                 readable = False
                 break
@@ -812,12 +808,12 @@ def _merge_group_edges(edge, adjacency, tied, open_fixed, motions):
                 _report.note(
                     "inferred",
                     f"{' -- '.join(sorted(carrier))}: the mates of the "
-                    f"{len(keys)} edges between their rigid groups leave one "
+                    f"{len(read)} edges between their rigid groups leave one "
                     f"{joint[0]} motion, but {why}; kept fixed")
                 continue
         if not limits:
             joint = (joint[0], joint[1],
-                     f"{joint[2]}; merged: the mates of the {len(keys)} "
+                     f"{joint[2]}; merged: the mates of the {len(read)} "
                      f"edges between the same two rigid groups")
             recs[carrier][MERGED_JOINT] = joint
             edge[carrier] = joint
@@ -827,12 +823,12 @@ def _merge_group_edges(edge, adjacency, tied, open_fixed, motions):
                 recs[k][MERGED_INTO] = into
                 edge[k] = mate_relation(recs[k]).joint
         merged += 1
-        _report.say(f"      merged mates: the {len(keys)} edges between the rigid "
+        _report.say(f"      merged mates: the {len(read)} edges between the rigid "
                     f"groups of {' -- '.join(into)} leave one motion -> one "
                     f"{joint[0]} on that edge (mates: "
                     + "; ".join(f"{' -- '.join(sorted(k))}: "
-                                f"{', '.join(recs[k].get('types') or []) or '-'}"
-                                for k in keys) + ")")
+                                f"{', '.join(adjacency.get(k, {}).get('types') or []) or '-'}"
+                                for k in read) + ")")
     return merged
 
 
@@ -1027,7 +1023,7 @@ def _auto_parent_map(comps, adjacency, base, drive_axes=()):
         neighbors[b].append(a)
     weak = set()
     for key, rec in adjacency.items():
-        if key in edge and _edge_is_weak(edge[key], rec.get("types")):
+        if key in edge and _edge_is_weak(edge[key], rec):
             weak.add(key)
     # A FIXED edge whose BOTH ends are independently driven (each carries its
     # own movable joint) is a loop closure / alignment tie -- e.g. two motorised

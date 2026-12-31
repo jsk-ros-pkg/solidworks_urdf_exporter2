@@ -20,6 +20,7 @@ from __future__ import annotations
 from collections import OrderedDict
 from dataclasses import dataclass, field
 from functools import cached_property
+from typing import NamedTuple
 
 import numpy as np
 
@@ -151,9 +152,10 @@ def _mate_content(m, digits=None):
     Returns
     -------
     tuple
-        ``(type, rotation_locked, limit_mate, entities)``; one entity is its kind,
-        point, direction and radius together, so two different mates whose
-        entities only share points and directions stay apart.
+        ``(type, rotation_locked, limit_mate, entities, bodies)``; one entity
+        is its kind, point, direction and radius together, so two different
+        mates whose entities only share points and directions stay apart.
+        ``bodies`` is :func:`_owner_pattern`'s, only for the exact value.
     """
     etypes = list(m.get("etypes") or ())
     radii = list(m.get("radii") or ())
@@ -176,7 +178,18 @@ def _mate_content(m, digits=None):
     if digits is not None:
         ents = tuple(sorted(ents, key=repr))
     return (m["type"], bool(m.get(ROTATION_LOCKED)), bool(m.get(LIMIT_MATE)),
-            ents)
+            ents, _owner_pattern(m) if digits is None else None)
+
+
+def _owner_pattern(m):
+    """Which entities of a SYMMETRIC or WIDTH mate of three or more are on
+    one body, whatever its name: what :func:`mirror_roles` reads of the
+    owners.  None for any other mate, whose reading they do not change."""
+    n = len(m.get("points") or ())
+    if m["type"] not in ("SYMMETRIC", "WIDTH") or n < 3:
+        return None
+    bodies = [_body(m, i) for i in range(n)]
+    return tuple(bodies.index(b) if b else None for b in bodies)
 
 
 def _dedup_geo(mates):
@@ -508,26 +521,422 @@ for _k in ("line", "cylinder", "cone"):
 del _t, _k, _k1, _k2
 
 
+# |residual| / size below which an entity reflected in a symmetry plane is
+# read as the other entity: saved poses carry rounding of ~1e-6
+_MIRROR_TOL = 1e-5
+
+
+def _reflect(e, plane):
+    """Entity ``e`` reflected in ``plane`` (an :class:`_Ent` of kind plane)."""
+    n = plane.d
+    p = e.p - 2.0 * float((e.p - plane.p) @ n) * n
+    d = None if e.d is None else e.d - 2.0 * float(e.d @ n) * n
+    return _Ent(e.i, e.kind, p, d)
+
+
+def _mirror_misfit(e1, e2, plane):
+    """How far ``e1`` reflected in ``plane`` is from ``e2``: 0 when the plane
+    maps one onto the other (a plane onto the same plane, a line onto the
+    same line, a point onto the same point)."""
+    r = _reflect(e1, plane)
+    if r.kind != e2.kind:
+        return np.inf
+    off = r.p - e2.p
+    if r.d is None or e2.d is None:
+        return float(np.linalg.norm(off))
+    turn = float(np.linalg.norm(np.cross(r.d, e2.d)))
+    if r.kind == "plane":
+        return turn + abs(float(off @ e2.d))
+    return turn + float(np.linalg.norm(off - (off @ e2.d) * e2.d))
+
+
+def _owner(m, i):
+    owners = list(m.get("owners") or ())
+    return owners[i] if i < len(owners) else None
+
+
+# The key of a SYMMETRIC or WIDTH record that names, for each entity's owner,
+# the part standing for the rigid body the owner is in (:func:`name_bodies`)
+BODIES = "bodies"
+
+
+def shared_by_three(m):
+    """Whether a SYMMETRIC or WIDTH mate (a record or a MateGeo) has its
+    entities on more than two parts."""
+    kind, owners = (m.get("type"), m.get("owners")) if isinstance(m, dict) \
+        else (m.type, m.owners)
+    return kind in ("SYMMETRIC", "WIDTH") and len(set(owners or ())) > 2
+
+
+def _body(m, i):
+    """The rigid body entity ``i`` belongs to: its owner where the record
+    names no bodies."""
+    bodies = list(m.get(BODIES) or ())
+    return bodies[i] if i < len(bodies) else _owner(m, i)
+
+
+def in_bodies(m, body_of):
+    """The record ``m`` with its entities on the bodies ``body_of(owner)``
+    names (:data:`BODIES`); None: on their parts, as the CAD states it."""
+    if body_of is None:
+        return {k: v for k, v in _as_dict(m).items() if k != BODIES}
+    return {**_as_dict(m),
+            BODIES: [body_of(o) or "" for o in m.get("owners") or ()]}
+
+
+def _symmetric_roles(ents):
+    """``(plane, (one, other))`` of a SYMMETRIC mate with three or more
+    entities, or None.
+
+    The one place that says which entity is the symmetry plane.  It is the
+    plane that maps the other two onto each other at the saved pose, read
+    from the geometry so the pick order does not matter; when no plane fits
+    (a pose that does not satisfy the mate), the plane lying between the
+    other two.  Two points kept symmetric are the points.
+    """
+    planes = [e for e in ents if e.kind == "plane"]
+    if not planes:
+        return None
+    best = None
+    for pl in planes:
+        rest = [e for e in ents if e is not pl]
+        if len(rest) != 2:
+            continue
+        a, b = sorted(rest, key=lambda e: e.i)
+        miss = _mirror_misfit(a, b, pl)
+        # between them: the two lie on either side of the plane
+        side = float((a.p - pl.p) @ pl.d) * float((b.p - pl.p) @ pl.d)
+        key = (miss > _MIRROR_TOL * max(1.0, float(np.linalg.norm(a.p - b.p))),
+               side > 0, miss, pl.i)
+        if best is None or key < best[0]:
+            best = (key, pl, (a, b))
+    return None if best is None else best[1:]
+
+
+def _width_roles(m, ents):
+    """``(mid plane, (one, other))`` of a WIDTH mate of four planes: the
+    width's two faces kept centred on the mid plane of the tab's two; None
+    for any other WIDTH.  The tab is the two faces of one part when the
+    owners say so (the width's faces may lie on two parts), else the last
+    two the mate lists."""
+    if len(ents) != 4 or any(e.kind != "plane" for e in ents):
+        return None
+    ents = sorted(ents, key=lambda e: e.i)
+    owners = [_owner(m, e.i) for e in ents]
+    same = [(i, j) for i in range(4) for j in range(i + 1, 4)
+            if owners[i] is not None and owners[i] == owners[j]]
+    i, j = same[0] if len(same) == 1 else (2, 3)
+    t1, t2 = ents[i], ents[j]
+    w1, w2 = (e for k, e in enumerate(ents) if k not in (i, j))
+    mid = _Ent(t1.i, "plane", (t1.p + t2.p) / 2.0, t1.d)
+    return mid, (w1, w2)
+
+
+def _width_about_axis(m, ents):
+    """``(mid plane, axis)`` of a WIDTH mate that centres a pin or a bore
+    between two faces of one body, or None for any other mate: the axis lies
+    in the plane midway between the faces."""
+    if m["type"] != "WIDTH" or len(ents) != 3:
+        return None
+    w1, w2, tab = ents
+    if (w1.kind, w2.kind) != ("plane", "plane") or tab.kind not in _AXIAL \
+            or _body(m, w1.i) != _body(m, w2.i) \
+            or float(np.linalg.norm(np.cross(w1.d, w2.d))) > _PARALLEL_TOL:
+        return None
+    return (_Ent(w1.i, "plane", (w1.p + w2.p) / 2.0, w1.d),
+            _Ent(tab.i, "line", tab.p, tab.d))
+
+
+def mirror_roles(m, ents=None, part_of=_body):
+    """How a SYMMETRIC or WIDTH mate of more than two entities reads.
+
+    The one function that decides it, for the pair's rows
+    (:func:`_table_pair`), for the global solve (:func:`mirror_constraints`),
+    for the build's coupling (:func:`mirror_couplings`) and for the report
+    (:func:`unmodelled_mates`).
+
+    Parameters
+    ----------
+    m : dict
+        A mate record; ``m["owners"][i]`` names the part of entity ``i``.
+    ents : list of _Ent, optional
+        Its entities (:func:`_table_entities`).
+    part_of : callable, optional
+        ``part_of(m, i)``: what entity ``i`` belongs to.  The rigid body of
+        its part (:func:`_body`) by default: two walls bolted together are
+        one part to whatever is centred between them.
+
+    Returns
+    -------
+    tuple or None
+        ``(kind, plane, (one, other), plane owner)``.  ``kind`` is
+        ``"coupling"`` when the entities belong to more than two bodies (two
+        jaws about a base's plane, a width across four parts): the mate holds
+        no pair by itself; ``"pair"`` otherwise: the two mirrored entities on
+        one part centred on the plane of another, or one of them on the
+        plane's part, which makes the other the first one's mirror image.
+        The plane owner is None when no one part owns the plane (a WIDTH tab
+        across two parts).  None when it is no such mate.
+    """
+    m = _as_dict(m)
+    if m.get("type") not in ("SYMMETRIC", "WIDTH"):
+        return None
+    if ents is None:
+        ents = _table_entities(_mate_entities(m), m["type"])
+    if len(ents) <= 2:
+        return None
+    roles = _symmetric_roles(ents) if m["type"] == "SYMMETRIC" \
+        else _width_roles(m, ents)
+    if roles is None:
+        return None
+    plane, (a, b) = roles
+    op = part_of(m, plane.i)
+    if m["type"] == "WIDTH":
+        tab = [part_of(m, e.i) for e in ents if e.i not in (a.i, b.i)]
+        op = tab[0] if len(set(tab)) == 1 else None
+    owners = {part_of(m, e.i) for e in ents}
+    if not all(owners):
+        # an entity on nothing the build knows (an old record, or the
+        # assembly's own plane where no part holds the assembly): the mate
+        # is read on the pair it is filed under
+        return "pair", plane, (a, b), None
+    return ("coupling" if len(owners) > 2 else "pair"), plane, (a, b), op
+
+
+def own_mirror_plane(m, foreign, holder):
+    """The owners of a SYMMETRIC or WIDTH mate, those that are no part of
+    the build replaced.
+
+    The symmetry plane of a SYMMETRIC mate is often a plane of the assembly
+    itself; it stands still with the part that holds the assembly.  Any other
+    entity SolidWorks gives to the assembly may as well be a face of one of
+    the mated parts (``ReferenceComponent`` can resolve to the assembly for
+    those), so its owner is left open and the mate is read on its pair.
+
+    Parameters
+    ----------
+    m : dict
+        A mate record.
+    foreign : callable
+        ``foreign(owner)``: the owner is no part of the build.
+    holder : str
+        The part that holds the assembly; empty where none does.
+
+    Returns
+    -------
+    list of str
+        One owner per entity, empty where it is not known.
+    """
+    owners = list(m.get("owners") or ())
+    if not any(map(foreign, owners)):
+        return owners
+    roles = mirror_roles(m) if m.get("type") == "SYMMETRIC" else None
+    plane = roles[1].i if roles else None
+    return [o if not foreign(o) else holder if i == plane else ""
+            for i, o in enumerate(owners)]
+
+
+def _turn_keeps(e, line):
+    """Whether a turn about ``line`` leaves entity ``e`` where it is: a plane
+    across the line, an axis along it, a point or a sphere's centre on it."""
+    p, d = line
+    if e.kind == "surface":
+        return False
+    if e.d is not None and np.linalg.norm(np.cross(e.d, d)) > _PARALLEL_TOL:
+        return False
+    return e.kind == "plane" or \
+        np.linalg.norm(np.cross(e.p - p, d)) < _MIRROR_TOL
+
+
+def _couplings_leave_turn(rec, line):
+    """Whether every mate of a pair is a mirror coupling (:func:`mirror_roles`)
+    that a turn of any of its parts about ``line`` keeps: two rings centred on
+    two others along their shaft."""
+    mates = [_as_dict(m) for m in rec.get("mates") or ()]
+    return bool(mates) and all(
+        (mirror_roles(m) or ("",))[0] == "coupling"
+        and all(_turn_keeps(e, line)
+                for e in _table_entities(_mate_entities(m), m["type"]))
+        for m in mates)
+
+
+def holds_no_pair(rec):
+    """Whether every mate of a pair only relates motions and none holds the
+    two parts together: a gear or rack, or a mirror mate that couples three
+    parts (:func:`mirror_roles`), which is filed under one of its pairs.
+
+    Parameters
+    ----------
+    rec : dict
+        The pair's adjacency record.
+
+    Returns
+    -------
+    bool
+        False for a pair without mates.
+    """
+    types = rec.get("types") or []
+    mirrors = {}
+    if {"SYMMETRIC", "WIDTH"} & set(types):
+        for m in rec.get("mates") or ():
+            m = _as_dict(m)
+            mirrors.setdefault(m.get("type"), []).append(
+                (mirror_roles(m) or ("",))[0] == "coupling")
+    return bool(types) and all(
+        t in _COUPLING_MATES
+        or (t in ("SYMMETRIC", "WIDTH") and all(mirrors.get(t) or [False]))
+        for t in types)
+
+
 def _table_pair(m, ents):
     """The two entities the table reads of a mate record, or None.
 
     A two-entity mate is its two entities.  WIDTH and SYMMETRIC name more
-    (the width's four faces, the symmetry plane): they are read as the
-    first plane with the first entity of another kind, or with the second
-    plane when all are planes.
+    (:func:`mirror_roles`): two entities centred on a plane read as that
+    plane with the first of them (two points: with their midpoint); one
+    entity on the plane's part makes the other its mirror image, read as
+    COINCIDENT with it.  A WIDTH between two faces and a pin puts the pin's
+    axis on their mid plane (:func:`_width_about_axis`).  A mate coupling three parts has no pair.
     """
     if len(ents) == 2:
         return ents
-    if m["type"] in ("WIDTH", "SYMMETRIC") and len(ents) > 2 \
-            and ents[0].kind == "plane":
-        if m["type"] == "SYMMETRIC" and ents[-1].kind == "point":
-            # two points kept symmetric: their midpoint stays on the plane
-            pts = [e for e in ents if e.kind == "point"]
-            mid = np.mean([e.p for e in pts], axis=0)
-            return ents[0], _Ent(pts[0].i, "point", mid, None)
-        other = next((e for e in ents if e.kind != "plane"), ents[1])
-        return ents[0], other
-    return None
+    about = _width_about_axis(m, ents)
+    if about is not None:
+        return about
+    roles = mirror_roles(m, ents)
+    if roles is None or roles[0] != "pair":
+        return None
+    _, plane, (a, b), owner = roles
+    if owner is not None and _body(m, a.i) != _body(m, b.i):
+        # one of the two is fixed to the plane: the other is its mirror image
+        held, moving = (a, b) if _body(m, a.i) == owner else (b, a)
+        return _reflect(held, plane), moving
+    if a.kind == "point" and b.kind == "point":
+        # two points kept symmetric: their midpoint stays on the plane
+        mid = (a.p + b.p) / 2.0
+        return plane, _Ent(a.i, "point", mid, None)
+    return plane, a
+
+
+class MirrorCoupling(NamedTuple):
+    """A SYMMETRIC / WIDTH mate that keeps two parts mirror images of each
+    other about the plane of a third (:func:`mirror_couplings`)."""
+    type: str            # the mate type
+    one: str             # the owner of one mirrored entity
+    other: str           # the owner of the other
+    plane_owner: str     # the owner of the plane
+    point: np.ndarray    # a point of the plane
+    normal: np.ndarray   # its unit normal
+    mate: dict           # the record it was read from
+
+    def holds(self, body_of, joints):
+        """Whether the joints between two bodies move as the mate lets them.
+
+        Parameters
+        ----------
+        body_of : callable
+            ``body_of(owner)``: the rigid body of the robot a part is in.
+        joints : list of tuple
+            ``(joint type, axis)`` of the movable joints between the bodies.
+
+        Returns
+        -------
+        bool
+            True when the three parts are on two bodies, the mate is one
+            between those (:func:`mirror_roles`), and every joint's motion
+            is one it leaves.
+        """
+        geo = _geometry([in_bodies(self.mate, body_of)])
+        return geo is not None and geo.basis.shape[1] < 6 and all(
+            axis is not None and _motion_in_basis(geo.basis, jtype, axis)
+            for jtype, axis in joints)
+
+
+def mirror_couplings(mates):
+    """The SYMMETRIC / WIDTH mates of ``mates`` that couple three parts.
+
+    Returns
+    -------
+    list of MirrorCoupling
+        One per distinct mate whose plane one part owns (a coupling whose
+        plane spans two parts has none).
+    """
+    out = []
+    for m in _dedup_geo([in_bodies(m, None) for m in mates or ()]):
+        roles = mirror_roles(m)
+        if roles is None or roles[0] != "coupling" or roles[3] is None:
+            continue
+        _, plane, (a, b), plane_owner = roles
+        out.append(MirrorCoupling(str(m["type"]), _owner(m, a.i),
+                                  _owner(m, b.i), plane_owner,
+                                  plane.p, plane.d, m))
+    return out
+
+
+def _mirror_dirs(e):
+    """The directions along which a point of entity ``e`` is held when
+    another entity is laid onto it: a plane's normal, the two across a
+    line's axis, all three for a point; none for a curved face, whose
+    record does not say where it is."""
+    if e.kind == "surface":
+        return []
+    if e.kind == "plane":
+        return [e.d]
+    if e.d is not None and e.kind not in _CENTRED:
+        return list(_perp_basis(e.d))
+    return list(np.eye(3))
+
+
+def mirror_constraints(m):
+    """What a SYMMETRIC / WIDTH mate coupling three parts holds, for the
+    global solve: the one entity reflected in the plane lies on the other.
+
+    The plane's part reads both: the reflection ``S`` of a displacement of
+    entity ``one`` and the displacement of entity ``other``, both relative
+    to the plane's part, must agree along each direction ``w`` the second
+    entity holds (:func:`_mirror_dirs`), and the reflected direction of
+    ``one`` must stay on that of ``other``.  Each such condition is the
+    difference of two pair forms (:func:`_con_trans`, :func:`_con_dirs`)
+    whose first part is the plane's: ``S w`` read at ``one`` and ``w`` read
+    at ``other``.  The two jaws of a gripper slide in opposite directions;
+    either jaw held, the other is held too.
+
+    Parameters
+    ----------
+    m : dict or MateGeo
+        A mate record.
+
+    Returns
+    -------
+    list of tuple
+        One per condition: ``((sign, first owner, second owner, (row,
+        form)), ...)``, the condition the sum of the signed forms.  Empty
+        when the mate is no coupling (:func:`mirror_roles`) or no one part
+        owns its plane.
+    """
+    m = _as_dict(m)
+    # by part, not by body: the solve moves the parts one by one, and the
+    # condition is the same whichever of them are held together
+    roles = mirror_roles(m, part_of=_owner)
+    if roles is None or roles[0] != "coupling" or roles[3] is None:
+        return []
+    _, plane, (a, b), owner = roles
+    n = plane.d
+
+    def reflect(v):
+        return v - 2.0 * float(v @ n) * n
+    one, other = _owner(m, a.i), _owner(m, b.i)
+    out = []
+    if a.d is not None and b.d is not None:
+        for u in _perp_basis(b.d):
+            out.append(((1.0, owner, one, _con_dirs(np.cross(a.d, reflect(u)),
+                                                    reflect(u), a.d)),
+                        (-1.0, owner, other, _con_dirs(np.cross(b.d, u),
+                                                       u, b.d))))
+    for w in _mirror_dirs(b):
+        out.append(((1.0, owner, one, _con_trans(reflect(w), a.p)),
+                    (-1.0, owner, other, _con_trans(w, b.p))))
+    return out
 
 
 def _table_rule(m, ents):
@@ -678,7 +1087,9 @@ def _mate_constraints(m, axes_out, flags):
         return [], None
     t = m["type"]
     ents = _mate_entities(m)
-    if t in _COUPLING_MATES:
+    if t in _COUPLING_MATES or (mirror_roles(m) or ("",))[0] == "coupling":
+        # no rows on the pair; the global solve reads a mirror coupling of
+        # three parts through mirror_constraints
         flags.add("coupling")
         return [], None
     if t == "LOCK":
@@ -860,7 +1271,7 @@ def unmodelled_mates(mates):
         The types, sorted, one entry per such mate.
     """
     out = []
-    for m in _dedup_geo([_as_dict(m) for m in mates or ()]):
+    for m in _dedup_geo([in_bodies(m, None) for m in mates or ()]):
         flags = set()
         rows, _ = _mate_constraints(m, [], flags)
         if not rows and flags & {"coupling", "partial"} \
@@ -1129,7 +1540,7 @@ _GEOMETRY_CACHE_SIZE = 1 << 16
 # what a mate set's key holds of each mate: everything _mate_constraints and
 # _dedup_geo read
 _GEOMETRY_FIELDS = ("type", "etypes", "points", "dirs", "radii",
-                    ROTATION_LOCKED, LIMIT_MATE)
+                    ROTATION_LOCKED, LIMIT_MATE, "owners", BODIES)
 
 
 def _as_dict(m):
@@ -1147,6 +1558,35 @@ def _geometry_rows(recs):
     for m in recs:
         rows.extend(_mate_rows(m, axes, flags))
     return rows, axes, flags
+
+
+def _motion_in_basis(basis, jtype, axis, tol=1e-6):
+    """Whether the free-motion ``basis`` holds the motion of a joint.
+
+    Parameters
+    ----------
+    basis : numpy.ndarray
+        ``(6, k)`` orthonormal free relative twists (wx, wy, wz, vx, vy, vz).
+    jtype : str
+        ``revolute``, ``continuous`` or ``prismatic``.
+    axis : tuple
+        ``(point, direction)``.
+    tol : float
+        Relative residual below which the motion counts as free.
+
+    Returns
+    -------
+    bool
+    """
+    p = np.asarray(axis[0], float)
+    d = np.asarray(axis[1], float)
+    d = d / np.linalg.norm(d)
+    if jtype == "prismatic":
+        xi = np.concatenate([np.zeros(3), d])
+    else:
+        xi = np.concatenate([d, -np.cross(d, p)])
+    r = xi - basis @ (basis.T @ xi)
+    return float(np.linalg.norm(r)) < tol * float(np.linalg.norm(xi))
 
 
 def motion_margin(mates):
@@ -1444,12 +1884,12 @@ def _small_boss_bearing(rec, geo):
     return None
 
 
-def _edge_is_weak(jt_ax_note, types):
+def _edge_is_weak(jt_ax_note, rec):
     """True for edges that should be a LAST RESORT as tree parents.
 
     Inter-part alignment leftovers (under-constrained DISTANCE pairs, the
     axial slide of an unmodelled face contact) and pure coupling mates
-    (RACKPINION/GEAR) describe a relationship, not an attachment -- routing
+    (:func:`holds_no_pair`) describe a relationship, not an attachment -- routing
     the spanning tree through one of them parents a link to the wrong side
     (e.g. vial_pick's right fingertip ended up under the LEFT fingertip via
     their alignment mate instead of under its own bolted finger)."""
@@ -1457,9 +1897,7 @@ def _edge_is_weak(jt_ax_note, types):
     if note and ("under-constrained" in note or "only axial slide" in note
                  or "screw-like" in note):
         return True
-    if types and all(t in _COUPLING_MATES for t in types):
-        return True
-    return False
+    return holds_no_pair(rec)
 
 
 def _concentric_axis_of(rec):
@@ -1732,13 +2170,15 @@ class MateRelation:
         Returns
         -------
         bool or None
-            None when the mates have no geometry the analysis models.
+            None when the mates have no geometry the analysis models and
+            are not all mirror couplings the turn keeps
+            (:func:`_couplings_leave_turn`).
         """
-        if self.geometry is None:
-            return None
         p = np.asarray(line[0], float)
         d = np.asarray(line[1], float)
         d = d / np.linalg.norm(d)
+        if self.geometry is None:
+            return _couplings_leave_turn(self.rec, (p, d)) or None
         xi = np.concatenate([d, -np.cross(d, p)])
         N = self.geometry.basis
         r = xi - N @ (N.T @ xi)

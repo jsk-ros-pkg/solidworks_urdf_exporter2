@@ -11,8 +11,13 @@ from anyascii import anyascii
 from ..joint_types import is_movable
 from ..jointcfg import ConfigError as _ConfigError
 from ..jointref import JointIdentity
-from ..mate_relation import mark_limit_mates, mate_records, pair_limits
-from ..state import SW_MATE_TYPES
+from ..mate_relation import (
+    mark_limit_mates,
+    mate_records,
+    own_mirror_plane,
+    pair_limits,
+)
+from ..state import ORIGIN, SW_MATE_TYPES
 
 MATE_TYPES = SW_MATE_TYPES
 CONCENTRIC = 1
@@ -626,6 +631,29 @@ def level_limits(level):
     return out
 
 
+def _name_assembly_owner(mates, e, level):
+    """Give the assembly's own plane in a three-part mate an owner the build
+    knows (:func:`~..mate_relation.own_mirror_plane`); changes ``mates`` in
+    place.
+
+    The first part holding the level (:func:`~..instance_tree.level_anchors`,
+    :func:`~..instance_tree.holding_first`) owns it, as both stand still in
+    the assembly."""
+    if level is None or ORIGIN in (e.a, e.b):
+        return
+    from ..instance_tree import holding_first, level_anchors
+    names = host = None
+    for m in mates:
+        if m.get("type") not in ("SYMMETRIC", "WIDTH") \
+                or len(m.get("owners") or ()) < 3:
+            continue
+        if names is None:
+            names = {c.name for c in level.components}
+            host = next(iter(holding_first(level, level_anchors(level))), "")
+        m["owners"] = own_mirror_plane(m, lambda o: not any(
+            o == n or o.startswith(n + "/") for n in names), host)
+
+
 def _edge_rec(e, lock_rotation=False, level=None, say=False):
     """MateEdge -> internal adjacency record.
 
@@ -643,6 +671,7 @@ def _edge_rec(e, lock_rotation=False, level=None, say=False):
         mate_records(e.mates, lock_rotation),
         pair_limits(level_limits(level), e.a, e.b),
         f"{e.a}--{e.b}" if say else None)
+    _name_assembly_owner(mates, e, level)
     return {"types": list(e.types), "axis": ax, "mates": mates,
             "force_fixed": bool(getattr(e, "force_fixed", False))}
 
