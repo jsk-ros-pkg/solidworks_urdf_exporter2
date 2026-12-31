@@ -1,0 +1,12 @@
+{
+ "example": "boxbot",
+ "oracle": "persist",
+ "detail": "the link panel's size row of a turned link read the box along the world axes, so it grew with the joint angle",
+ "steps": [
+  "select link tip, read the size row",
+  "joint slider of row tip = 0.255",
+  "link panel: colour of tip = #3366cc",
+  "expect: the size row is the one before the turn",
+  "reload, select tip: the size row is the same"
+ ]
+}

@@ -1,0 +1,11 @@
+{
+ "example": "fingertip",
+ "oracle": "console",
+ "detail": "setting a link's collision source to none logged 'THREE.Object3D.add: object not an instance of THREE.Object3D.'",
+ "steps": [
+  "select the first link that has collision shapes",
+  "link panel: collision source = none",
+  "expect: no console error, no collider left on that link",
+  "undo: the link has its collision shapes again"
+ ]
+}

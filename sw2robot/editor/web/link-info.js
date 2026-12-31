@@ -45,7 +45,10 @@ export function fillLinkInfo(name) {
     el.before(selbar);                           // its place in #ovcol
   }
   const j = link.parent?.isURDFJoint ? link.parent : null;
-  const box = ownLinkBox(link, new THREE.Box3());
+  // the link's size is a property of the link: measured along its own
+  // frame, so joint angles, the up axis and the root do not change it
+  link.updateMatrixWorld(true);
+  const box = ownLinkBox(link, new THREE.Box3(), link);
   const size = box.isEmpty() ? null : box.getSize(new THREE.Vector3());
   let tris = 0, mat = null, meshFile = null;
   (function walk(n) {
