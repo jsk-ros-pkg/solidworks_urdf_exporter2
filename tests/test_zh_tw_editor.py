@@ -129,6 +129,7 @@ JSON.stringify({
   href: location.href, readyState: document.readyState,
   leftPage: !!window.__sw2LeftPage, lang: window.__lang ?? null,
   options: document.querySelectorAll('#langbar option').length,
+  active: document.getElementById('langbar')?.value ?? null,
   i18n: typeof window.t,
   // [file, HTTP status, body bytes] of each classic script the page fetched
   scripts: performance.getEntriesByType('resource')
@@ -190,14 +191,18 @@ async def _session(base, browser):
                         if await cdp.eval(
                                 "!window.__sw2LeftPage"
                                 " && !!document.querySelector('#langbar option')"
-                                " && !!window.__lang"):
+                                " && !!window.__lang"
+                                # boot.js selects the language after the
+                                # options are there: not before it has
+                                " && document.getElementById('langbar').value"
+                                " === window.__lang"):
                             return
                     except RuntimeError:
                         pass            # context replaced mid-navigation
                     await asyncio.sleep(0.1)
                 state = await cdp.eval(_PAGE_STATE_JS)
                 raise AssertionError(
-                    f"{url}: the language bar never filled; page: {state}")
+                    f"{url}: the language bar never showed the page's language; page: {state}")
 
             await load(base + "/?lang=zh-TW")
             out["catalog"] = await cdp.eval(_CATALOG_JS)
