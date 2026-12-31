@@ -14,6 +14,7 @@ from collections import OrderedDict
 
 import numpy as np
 
+from .. import configschema
 from .. import report as _report
 from ..joint_types import (
     RANGE_DECLARED,
@@ -276,10 +277,11 @@ def _subdict(src, keys):
     return d or None
 
 
-# URDF joint-physics sub-elements and their attribute names, in write order.
-_DYNAMICS_KEYS = ("damping", "friction")
-_SAFETY_KEYS = ("soft_lower_limit", "soft_upper_limit", "k_position", "k_velocity")
-_CALIBRATION_KEYS = ("rising", "falling")
+# URDF joint-physics sub-elements and their attribute names, in write order:
+# the keys the one description of a row gives them
+_DYNAMICS_KEYS = configschema.DYNAMICS
+_SAFETY_KEYS = configschema.SAFETY
+_CALIBRATION_KEYS = configschema.CALIBRATION
 
 
 def physics_from_cfg(j):

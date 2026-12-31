@@ -1207,11 +1207,9 @@ def resolve_joint_rows(comps, adjacency, config, sw2cfg, cad_names,
         configuration), the rows as written, and ``id(row)`` -> position.
     """
     directed = None
+    # the rows' values were checked with the whole file
+    # (configschema.check in build_model)
     user_rows = list(joint_rows_as_written(config))
-    if user_rows:
-        from ..jointcfg import check_row_values
-
-        check_row_values(user_rows)
     row_index = {id(r): i for i, r in enumerate(user_rows)}
     if config and sw2cfg is None:
         directed = resolve_directed(comps, user_rows, adjacency,
@@ -1756,18 +1754,17 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
     # `variant_source`: this is the fully expanded model a build variant is
     # collapsed from (variant.expanded_model), which roots in the normal
     # build's root frame
-    from ..jointcfg import check_keys
+    from ..configschema import check as check_config
     from ..linkref import reset_absence_log
 
     if not variant_source:
         # a new build: each skipped reference is said once in it
         reset_absence_log()
-    # a top-level key no reader knows (a typo, a row key out of its row)
-    # would be ignored without a word: refuse it, naming it
-    check_keys(config)
-    # a list or mapping section of the wrong shape, refused as the editor
-    # refuses it (one reader per section)
-    sectioncfg.check_sections(config)
+    # the whole file against its one description (configschema): every
+    # unknown key, value of the wrong kind, section of the wrong shape and
+    # child in two rows, refused together as the editor reports them; a
+    # quoted number is a float from here on
+    check_config(config)
     _check_cad_settings_recorded(graph, config)
     robot_name = robot_name or graph.robot_name
     exclude = list(exclude or [])
