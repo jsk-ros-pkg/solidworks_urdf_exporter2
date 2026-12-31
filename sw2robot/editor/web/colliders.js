@@ -78,7 +78,9 @@ export async function takeBuiltColliders(robot, doc) {
   if (viewer.robot !== robot || gen !== syncGen) { return []; }
   todo.forEach(({ lo, el }, i) => {
     collidersOf(lo).forEach(c => lo.remove(c));
-    lo.add(...built[i]);
+    // a link the URDF has no <collision> for has none to add; add() with
+    // no argument is an error in three.js
+    if (built[i].length) { lo.add(...built[i]); }
     const node = lo.urdfNode;
     if (node) {
       collisionEls(node).forEach(c => c.remove());

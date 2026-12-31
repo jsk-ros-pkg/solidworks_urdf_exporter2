@@ -17,22 +17,28 @@ export const axisGlyphs = new Map();    // joint name -> Group (arrow + rotation
                                  // the rod; tracks its rod's visibility
 
 // bounding box of ONE link's own meshes (stop at nested joints, so a serial
-// chain doesn't inflate the box) -- used to size each axis to its own link
-export function ownLinkBox(link, out) {
+// chain doesn't inflate the box) -- used to size each axis to its own link.
+// The box is along the world axes, or, given `frame` (an Object3D), along
+// that object's axes: each mesh's box goes straight into that frame, so it
+// is not the larger box around an already turned world box.
+export function ownLinkBox(link, out, frame = null) {
   if (!link) { return out; }
+  const toFrame = frame ? frame.matrixWorld.clone().invert() : null;
+  walkOwnMeshes(link, out, toFrame);
+  return out;
+}
+function walkOwnMeshes(link, out, toFrame) {
   for (const c of link.children) {
     if (c.isURDFJoint || c.type === 'URDFJoint') { continue; }
     // collision shapes and editor overlays are not the link's own geometry
     if (c.isURDFCollider || c.userData?.sw2robotMarker) { continue; }
     if (c.isMesh && c.geometry) {
       if (!c.geometry.boundingBox) { c.geometry.computeBoundingBox(); }
-      const b = c.geometry.boundingBox.clone()
-        .applyMatrix4(c.matrixWorld);
-      out.union(b);
+      const m = toFrame ? toFrame.clone().multiply(c.matrixWorld) : c.matrixWorld;
+      out.union(c.geometry.boundingBox.clone().applyMatrix4(m));
     }
-    ownLinkBox(c, out);
+    walkOwnMeshes(c, out, toFrame);
   }
-  return out;
 }
 
 // remembered axis directions per joint name, surviving rebuilds: lets us
