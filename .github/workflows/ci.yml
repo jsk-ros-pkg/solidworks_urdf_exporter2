@@ -569,6 +569,12 @@ jobs:
           NODE_OPTIONS: --import ./diag.mjs
         run: node verify_broken_package.mjs http://localhost:8096
 
+      - name: Check instance colours on a rebuilt hook_robot
+        env:
+          CHROME_PATH: ${{ steps.chrome.outputs.chrome-path }}
+          CHROME_ARGS: '--no-sandbox,--disable-setuid-sandbox,--enable-unsafe-swiftshader,--use-gl=angle,--use-angle=swiftshader'
+        run: node tests/e2e/verify_instance_color.mjs
+
       # the translated option labels include the sub-assembly menus, which
       # need a package with CAD sub-assemblies: a copy of jefy, its own port
       - name: Build and serve the jefy example (sub-assemblies)
