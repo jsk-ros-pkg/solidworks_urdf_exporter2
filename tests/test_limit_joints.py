@@ -67,15 +67,22 @@ def test_limit_joint_builds_prismatic_with_limits():
 
 
 def test_template_round_trips_joint_limits(tmp_path):
-    # write_template must emit lower/upper -- a joint without a SolidWorks limit
-    # mate (a promoted slide) has its travel range ONLY in the config, so a
-    # template that drops it silently resets the joint on the next build
+    # a limit mate's range is read from the CAD on each build, so the template
+    # names it in a comment; a range with no other home than the config (a
+    # promoted slide) is written, or the next build would reset the joint
     from sw2robot.exporter import jointcfg
     lj = LimitJoint(a="slider", b="base", type="prismatic",
                     axis_point=[0, 0, 0], axis_dir=[0, 1, 0],
                     lower=-0.05, upper=0.15)
     model = build_model(_graph(lj))
     out = tmp_path / "j.joints.yaml"
+    jointcfg.write_template(model, str(out))
+    entry = jointcfg.load(out)["joints"][0]
+    assert "lower" not in entry and "upper" not in entry
+    again = build_model(_graph(lj), config=jointcfg.load(out)).joints[0]
+    assert (again.lower, again.upper) == (-0.05, 0.15)
+
+    model.joints[0].range_origin = None
     jointcfg.write_template(model, str(out))
     entry = jointcfg.load(out)["joints"][0]
     assert entry["lower"] == -0.05

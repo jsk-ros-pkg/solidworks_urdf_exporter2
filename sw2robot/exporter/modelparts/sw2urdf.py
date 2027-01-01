@@ -274,13 +274,14 @@ def _sw2urdf_directed_joints(swcfg):
             # the payload route carries the full joint spec; the name and
             # geometric routes only ever produce bare revolute entries
             "type": j.get("type", "revolute"),
-            "lower": j.get("lower"),
-            "upper": j.get("upper"),
-            # the add-in's own range: a joints.yaml row restating it keeps
-            # this origin (jointcfg.row_range_origin)
+            # the add-in's own range is a source of the joint, as a limit
+            # mate is: an end a joints.yaml row leaves out is the add-in's,
+            # one it restates keeps this origin
+            # (config_tree._row_range, jointcfg.row_range_origin)
             "known_ranges": [{"lower": j.get("lower"),
                               "upper": j.get("upper"),
-                              "origin": range_end(RANGE_SW2URDF)}],
+                              "origin": range_end(RANGE_SW2URDF),
+                              "source": "SW2URDF config"}],
             "axis_point": [float(x) for x in child_origin],
             "axis_dir": axis_dir,
             # what the add-in states; a joints.yaml row over it decides
@@ -884,7 +885,12 @@ def _sw2urdf_merge_directed(sw2_directed, user_directed):
                 s[k] = v
         else:
             replaced.append(s["name"])
-            by_child[u["child"]] = dict(u, **{k: s[k] for k in skip})
+            # a restated range is left to the add-in's, as above
+            by_child[u["child"]] = dict(
+                {k: v for k, v in u.items() if k not in skip},
+                **{k: s[k] for k in skip if k in s},
+                **({"known_ranges": s["known_ranges"]}
+                   if "lower" in skip else {}))
     if restating:
         # an older template and a hand-typed value look the same here; the
         # log names each joint so a turn someone typed is not lost unseen

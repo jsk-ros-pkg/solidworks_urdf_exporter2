@@ -104,6 +104,7 @@ TOP_LEVEL = {
     "root_link_name": NAME_OR_FALSE,    # falsy keeps the part's name
     "up_axis": NAME,
     "density": NUMBER,
+    "cad_ranges_in_rows": BOOL,
     # the shape of these is sectioncfg.check_sections'; their entries are
     # link or part names the build resolves
     "link_names": OWN_READER, "joint_names": OWN_READER,

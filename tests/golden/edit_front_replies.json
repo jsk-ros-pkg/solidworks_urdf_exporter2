@@ -2,7 +2,7 @@
  "cad add_port": {
   "bad_joint_name": {
    "joints_yaml": {
-    "levers.joints.yaml": "0e67d0a4b417225f"
+    "levers.joints.yaml": "c40b1200e9ac07d1"
    },
    "reply": {
     "error": "invalid joint_name 'a b' -- letters / digits / underscore, not starting with a digit"
@@ -13,7 +13,7 @@
   },
   "bad_name": {
    "joints_yaml": {
-    "levers.joints.yaml": "0e67d0a4b417225f"
+    "levers.joints.yaml": "c40b1200e9ac07d1"
    },
    "reply": {
     "error": "invalid name '1tip' -- letters / digits / underscore, not starting with a digit"
@@ -24,7 +24,7 @@
   },
   "bad_rpy": {
    "joints_yaml": {
-    "levers.joints.yaml": "0e67d0a4b417225f"
+    "levers.joints.yaml": "c40b1200e9ac07d1"
    },
    "reply": {
     "error": "'rpy' must be a list of 3 finite numbers, not [0, 0]"
@@ -35,7 +35,7 @@
   },
   "bad_xyz": {
    "joints_yaml": {
-    "levers.joints.yaml": "0e67d0a4b417225f"
+    "levers.joints.yaml": "c40b1200e9ac07d1"
    },
    "reply": {
     "error": "'xyz' must be a list of 3 finite numbers, not [0, \"a\", 0]"
@@ -46,7 +46,7 @@
   },
   "bad_zdir": {
    "joints_yaml": {
-    "levers.joints.yaml": "0e67d0a4b417225f"
+    "levers.joints.yaml": "c40b1200e9ac07d1"
    },
    "reply": {
     "error": "'zdir' must be a list of 3 finite numbers, not [0, 0, \"inf\"]"
@@ -57,7 +57,7 @@
   },
   "good": {
    "joints_yaml": {
-    "levers.joints.yaml": "6e2c1fca97f971ab"
+    "levers.joints.yaml": "6d2d4b033e3caddc"
    },
    "reply": {
     "name": "tip",
@@ -80,7 +80,7 @@
   },
   "malformed": {
    "joints_yaml": {
-    "levers.joints.yaml": "0e67d0a4b417225f"
+    "levers.joints.yaml": "c40b1200e9ac07d1"
    },
    "reply": {
     "error": "Expecting property name enclosed in double quotes: line 1 column 2 (char 1)"
@@ -91,7 +91,7 @@
   },
   "no_package": {
    "joints_yaml": {
-    "levers.joints.yaml": "0e67d0a4b417225f"
+    "levers.joints.yaml": "c40b1200e9ac07d1"
    },
    "reply": {
     "error": "no package/link"
@@ -111,7 +111,7 @@
   },
   "refused": {
    "joints_yaml": {
-    "levers.joints.yaml": "0e67d0a4b417225f"
+    "levers.joints.yaml": "c40b1200e9ac07d1"
    },
    "reply": {
     "error": "rebuild failed, joints.yaml not changed: the build refuses this joints.yaml"
@@ -122,7 +122,7 @@
   },
   "rpy": {
    "joints_yaml": {
-    "levers.joints.yaml": "c7f4b9301460b6f7"
+    "levers.joints.yaml": "5e73c69f6c400be6"
    },
    "reply": {
     "name": "",
@@ -145,7 +145,7 @@
   },
   "unknown": {
    "joints_yaml": {
-    "levers.joints.yaml": "0e67d0a4b417225f"
+    "levers.joints.yaml": "c40b1200e9ac07d1"
    },
    "reply": {
     "error": "the edit would leave joints.yaml broken, so it was not saved: the settings that refer to what the edit changed cannot follow it: ports: parent 'nothing': names no link of the model -- fix the port's parent in the joint config",
@@ -161,7 +161,7 @@
  "cad redetect_couplings": {
   "good": {
    "joints_yaml": {
-    "levers.joints.yaml": "0e67d0a4b417225f"
+    "levers.joints.yaml": "c40b1200e9ac07d1"
    },
    "reply": {
     "applied": [],
@@ -174,7 +174,7 @@
   },
   "malformed": {
    "joints_yaml": {
-    "levers.joints.yaml": "0e67d0a4b417225f"
+    "levers.joints.yaml": "c40b1200e9ac07d1"
    },
    "reply": {
     "applied": [],
@@ -187,7 +187,7 @@
   },
   "no_package": {
    "joints_yaml": {
-    "levers.joints.yaml": "0e67d0a4b417225f"
+    "levers.joints.yaml": "c40b1200e9ac07d1"
    },
    "reply": {
     "error": "no package open"
@@ -207,7 +207,7 @@
   },
   "refused": {
    "joints_yaml": {
-    "levers.joints.yaml": "0e67d0a4b417225f"
+    "levers.joints.yaml": "c40b1200e9ac07d1"
    },
    "reply": {
     "applied": [],
@@ -220,7 +220,7 @@
   },
   "unknown": {
    "joints_yaml": {
-    "levers.joints.yaml": "0e67d0a4b417225f"
+    "levers.joints.yaml": "c40b1200e9ac07d1"
    },
    "reply": {
     "applied": [],
@@ -235,7 +235,7 @@
  "cad remove_port": {
   "absent": {
    "joints_yaml": {
-    "levers.joints.yaml": "6e2c1fca97f971ab"
+    "levers.joints.yaml": "6d2d4b033e3caddc"
    },
    "reply": {
     "error": "no port 'nope'"
@@ -246,7 +246,7 @@
   },
   "good": {
    "joints_yaml": {
-    "levers.joints.yaml": "0e67d0a4b417225f"
+    "levers.joints.yaml": "c40b1200e9ac07d1"
    },
    "reply": {
     "name": "tip",
@@ -258,7 +258,7 @@
   },
   "malformed": {
    "joints_yaml": {
-    "levers.joints.yaml": "6e2c1fca97f971ab"
+    "levers.joints.yaml": "6d2d4b033e3caddc"
    },
    "reply": {
     "error": "Expecting property name enclosed in double quotes: line 1 column 2 (char 1)"
@@ -269,7 +269,7 @@
   },
   "no_package": {
    "joints_yaml": {
-    "levers.joints.yaml": "6e2c1fca97f971ab"
+    "levers.joints.yaml": "6d2d4b033e3caddc"
    },
    "reply": {
     "error": "no package/name"
@@ -289,7 +289,7 @@
   },
   "refused": {
    "joints_yaml": {
-    "levers.joints.yaml": "6e2c1fca97f971ab"
+    "levers.joints.yaml": "6d2d4b033e3caddc"
    },
    "reply": {
     "error": "rebuild failed, joints.yaml not changed: the build refuses this joints.yaml"
@@ -300,7 +300,7 @@
   },
   "unknown": {
    "joints_yaml": {
-    "levers.joints.yaml": "0e67d0a4b417225f"
+    "levers.joints.yaml": "c40b1200e9ac07d1"
    },
    "reply": {
     "name": "tip",
@@ -314,7 +314,7 @@
  "cad rename": {
   "bad_kind": {
    "joints_yaml": {
-    "levers.joints.yaml": "0e67d0a4b417225f"
+    "levers.joints.yaml": "c40b1200e9ac07d1"
    },
    "reply": {
     "error": "kind ('link'|'joint') and old required"
@@ -325,7 +325,7 @@
   },
   "good": {
    "joints_yaml": {
-    "levers.joints.yaml": "0c4fae013c7551b7"
+    "levers.joints.yaml": "dc72dab49cd2b603"
    },
    "reply": {
     "kind": "link",
@@ -339,7 +339,7 @@
   },
   "invalid_name": {
    "joints_yaml": {
-    "levers.joints.yaml": "0e67d0a4b417225f"
+    "levers.joints.yaml": "c40b1200e9ac07d1"
    },
    "reply": {
     "error": "invalid name '1bad' -- letters / digits / underscore, not starting with a digit"
@@ -350,7 +350,7 @@
   },
   "joint": {
    "joints_yaml": {
-    "levers.joints.yaml": "b45f16cb35161f5e"
+    "levers.joints.yaml": "e68764faeb293871"
    },
    "reply": {
     "kind": "joint",
@@ -364,7 +364,7 @@
   },
   "malformed": {
    "joints_yaml": {
-    "levers.joints.yaml": "0e67d0a4b417225f"
+    "levers.joints.yaml": "c40b1200e9ac07d1"
    },
    "reply": {
     "error": "Expecting property name enclosed in double quotes: line 1 column 2 (char 1)"
@@ -375,7 +375,7 @@
   },
   "no_old": {
    "joints_yaml": {
-    "levers.joints.yaml": "0e67d0a4b417225f"
+    "levers.joints.yaml": "c40b1200e9ac07d1"
    },
    "reply": {
     "error": "kind ('link'|'joint') and old required"
@@ -386,7 +386,7 @@
   },
   "no_package": {
    "joints_yaml": {
-    "levers.joints.yaml": "0e67d0a4b417225f"
+    "levers.joints.yaml": "c40b1200e9ac07d1"
    },
    "reply": {
     "error": "no package open"
@@ -406,7 +406,7 @@
   },
   "refused": {
    "joints_yaml": {
-    "levers.joints.yaml": "0e67d0a4b417225f"
+    "levers.joints.yaml": "c40b1200e9ac07d1"
    },
    "reply": {
     "error": "rebuild failed, joints.yaml not changed: the build refuses this joints.yaml"
@@ -417,7 +417,7 @@
   },
   "reset": {
    "joints_yaml": {
-    "levers.joints.yaml": "0e67d0a4b417225f"
+    "levers.joints.yaml": "c40b1200e9ac07d1"
    },
    "reply": {
     "kind": "link",
@@ -431,7 +431,7 @@
   },
   "same_name": {
    "joints_yaml": {
-    "levers.joints.yaml": "0e67d0a4b417225f"
+    "levers.joints.yaml": "c40b1200e9ac07d1"
    },
    "reply": {
     "kind": "link",
@@ -445,7 +445,7 @@
   },
   "taken_name": {
    "joints_yaml": {
-    "levers.joints.yaml": "0e67d0a4b417225f"
+    "levers.joints.yaml": "c40b1200e9ac07d1"
    },
    "reply": {
     "error": "'Lever_2' already names another link"
@@ -456,7 +456,7 @@
   },
   "unknown": {
    "joints_yaml": {
-    "levers.joints.yaml": "0e67d0a4b417225f"
+    "levers.joints.yaml": "c40b1200e9ac07d1"
    },
    "reply": {
     "error": "no link 'nothing'"
@@ -469,7 +469,7 @@
  "cad reset_names": {
   "good": {
    "joints_yaml": {
-    "levers.joints.yaml": "0e67d0a4b417225f"
+    "levers.joints.yaml": "c40b1200e9ac07d1"
    },
    "reply": {
     "ok": true,
@@ -481,7 +481,7 @@
   },
   "malformed": {
    "joints_yaml": {
-    "levers.joints.yaml": "0e67d0a4b417225f"
+    "levers.joints.yaml": "c40b1200e9ac07d1"
    },
    "reply": {
     "ok": true,
@@ -493,7 +493,7 @@
   },
   "no_package": {
    "joints_yaml": {
-    "levers.joints.yaml": "b45f16cb35161f5e"
+    "levers.joints.yaml": "e68764faeb293871"
    },
    "reply": {
     "error": "no package open"
@@ -513,7 +513,7 @@
   },
   "nothing_to_reset": {
    "joints_yaml": {
-    "levers.joints.yaml": "0e67d0a4b417225f"
+    "levers.joints.yaml": "c40b1200e9ac07d1"
    },
    "reply": {
     "ok": true,
@@ -525,7 +525,7 @@
   },
   "refused": {
    "joints_yaml": {
-    "levers.joints.yaml": "b45f16cb35161f5e"
+    "levers.joints.yaml": "e68764faeb293871"
    },
    "reply": {
     "error": "rebuild failed, joints.yaml not changed: the build refuses this joints.yaml"
@@ -536,7 +536,7 @@
   },
   "unknown": {
    "joints_yaml": {
-    "levers.joints.yaml": "0e67d0a4b417225f"
+    "levers.joints.yaml": "c40b1200e9ac07d1"
    },
    "reply": {
     "ok": true,
@@ -550,7 +550,7 @@
  "cad set_axis": {
   "good": {
    "joints_yaml": {
-    "levers.joints.yaml": "6bf7a9716eda59c6"
+    "levers.joints.yaml": "a087ff066abb208b"
    },
    "reply": {
     "applied": [
@@ -566,7 +566,7 @@
   },
   "malformed": {
    "joints_yaml": {
-    "levers.joints.yaml": "0e67d0a4b417225f"
+    "levers.joints.yaml": "c40b1200e9ac07d1"
    },
    "reply": {
     "error": "Expecting property name enclosed in double quotes: line 1 column 2 (char 1)"
@@ -577,7 +577,7 @@
   },
   "no_package": {
    "joints_yaml": {
-    "levers.joints.yaml": "0e67d0a4b417225f"
+    "levers.joints.yaml": "c40b1200e9ac07d1"
    },
    "reply": {
     "error": "no package open"
@@ -597,7 +597,7 @@
   },
   "refused": {
    "joints_yaml": {
-    "levers.joints.yaml": "0e67d0a4b417225f"
+    "levers.joints.yaml": "c40b1200e9ac07d1"
    },
    "reply": {
     "error": "rebuild failed, joints.yaml not changed: the build refuses this joints.yaml"
@@ -608,7 +608,7 @@
   },
   "unknown": {
    "joints_yaml": {
-    "levers.joints.yaml": "0e67d0a4b417225f"
+    "levers.joints.yaml": "c40b1200e9ac07d1"
    },
    "reply": {
     "applied": [],
@@ -628,7 +628,7 @@
  "cad set_base": {
   "good": {
    "joints_yaml": {
-    "levers.joints.yaml": "4c32ebdde7f30185"
+    "levers.joints.yaml": "1850f247cbe34da1"
    },
    "reply": {
     "base": "Lever_1",
@@ -644,7 +644,7 @@
   },
   "malformed": {
    "joints_yaml": {
-    "levers.joints.yaml": "0e67d0a4b417225f"
+    "levers.joints.yaml": "c40b1200e9ac07d1"
    },
    "reply": {
     "error": "Expecting property name enclosed in double quotes: line 1 column 2 (char 1)"
@@ -655,7 +655,7 @@
   },
   "no_link": {
    "joints_yaml": {
-    "levers.joints.yaml": "0e67d0a4b417225f"
+    "levers.joints.yaml": "c40b1200e9ac07d1"
    },
    "reply": {
     "error": "no package/link"
@@ -666,7 +666,7 @@
   },
   "no_package": {
    "joints_yaml": {
-    "levers.joints.yaml": "0e67d0a4b417225f"
+    "levers.joints.yaml": "c40b1200e9ac07d1"
    },
    "reply": {
     "error": "no package/link"
@@ -686,7 +686,7 @@
   },
   "refused": {
    "joints_yaml": {
-    "levers.joints.yaml": "0e67d0a4b417225f"
+    "levers.joints.yaml": "c40b1200e9ac07d1"
    },
    "reply": {
     "error": "rebuild failed, joints.yaml not changed: the build refuses this joints.yaml"
@@ -697,7 +697,7 @@
   },
   "unknown": {
    "joints_yaml": {
-    "levers.joints.yaml": "0e67d0a4b417225f"
+    "levers.joints.yaml": "c40b1200e9ac07d1"
    },
    "reply": {
     "error": "'nothing' is not a part of the assembly (a generated link, a port or a frame), so it cannot be the root"
@@ -710,7 +710,7 @@
  "cad set_collision": {
   "bad_entry": {
    "joints_yaml": {
-    "levers.joints.yaml": "0e67d0a4b417225f"
+    "levers.joints.yaml": "c40b1200e9ac07d1"
    },
    "reply": {
     "error": "collision.Lever_1.mode must be one of ['mesh', 'hull', 'coacd', 'file', 'none'], got 'bogus'"
@@ -721,7 +721,7 @@
   },
   "good": {
    "joints_yaml": {
-    "levers.joints.yaml": "169875c1bc7a8fe5"
+    "levers.joints.yaml": "ca3a8cb28a4e528b"
    },
    "reply": {
     "changed": true,
@@ -737,7 +737,7 @@
   },
   "labelled": {
    "joints_yaml": {
-    "levers.joints.yaml": "169875c1bc7a8fe5"
+    "levers.joints.yaml": "ca3a8cb28a4e528b"
    },
    "reply": {
     "changed": true,
@@ -753,7 +753,7 @@
   },
   "malformed": {
    "joints_yaml": {
-    "levers.joints.yaml": "0e67d0a4b417225f"
+    "levers.joints.yaml": "c40b1200e9ac07d1"
    },
    "reply": {
     "error": "Expecting property name enclosed in double quotes: line 1 column 2 (char 1)"
@@ -764,7 +764,7 @@
   },
   "no_package": {
    "joints_yaml": {
-    "levers.joints.yaml": "0e67d0a4b417225f"
+    "levers.joints.yaml": "c40b1200e9ac07d1"
    },
    "reply": {
     "error": "no package/link"
@@ -784,7 +784,7 @@
   },
   "refused": {
    "joints_yaml": {
-    "levers.joints.yaml": "0e67d0a4b417225f"
+    "levers.joints.yaml": "c40b1200e9ac07d1"
    },
    "reply": {
     "error": "rebuild failed, collision of Lever_1 not changed: the build refuses this joints.yaml"
@@ -795,7 +795,7 @@
   },
   "unchanged": {
    "joints_yaml": {
-    "levers.joints.yaml": "0e67d0a4b417225f"
+    "levers.joints.yaml": "c40b1200e9ac07d1"
    },
    "reply": {
     "changed": false,
@@ -809,7 +809,7 @@
   },
   "unknown": {
    "joints_yaml": {
-    "levers.joints.yaml": "0e67d0a4b417225f"
+    "levers.joints.yaml": "c40b1200e9ac07d1"
    },
    "reply": {
     "error": "the edit would leave joints.yaml broken, so it was not saved: the settings that refer to what the edit changed cannot follow it: collision: 'nothing' names no link and no part of the assembly -- fix or remove the entry",
@@ -825,7 +825,7 @@
  "cad set_color": {
   "good": {
    "joints_yaml": {
-    "levers.joints.yaml": "e56bb18e7b311af4"
+    "levers.joints.yaml": "ece3121fce6376a4"
    },
    "reply": {
     "color": "#ff0000",
@@ -837,7 +837,7 @@
   },
   "malformed": {
    "joints_yaml": {
-    "levers.joints.yaml": "0e67d0a4b417225f"
+    "levers.joints.yaml": "c40b1200e9ac07d1"
    },
    "reply": {
     "error": "Expecting property name enclosed in double quotes: line 1 column 2 (char 1)"
@@ -848,7 +848,7 @@
   },
   "no_package": {
    "joints_yaml": {
-    "levers.joints.yaml": "0e67d0a4b417225f"
+    "levers.joints.yaml": "c40b1200e9ac07d1"
    },
    "reply": {
     "error": "no package/link"
@@ -868,7 +868,7 @@
   },
   "refused": {
    "joints_yaml": {
-    "levers.joints.yaml": "0e67d0a4b417225f"
+    "levers.joints.yaml": "c40b1200e9ac07d1"
    },
    "reply": {
     "error": "rebuild failed, joints.yaml not changed: the build refuses this joints.yaml"
@@ -879,7 +879,7 @@
   },
   "unknown": {
    "joints_yaml": {
-    "levers.joints.yaml": "0e67d0a4b417225f"
+    "levers.joints.yaml": "c40b1200e9ac07d1"
    },
    "reply": {
     "error": "the edit would leave joints.yaml broken, so it was not saved: colors: 'nothing' names no link and no part of the assembly -- fix or remove the entry",
@@ -895,7 +895,7 @@
  "cad set_exclude": {
   "good": {
    "joints_yaml": {
-    "levers.joints.yaml": "fe637113c1bb8e73"
+    "levers.joints.yaml": "84aba507e9e4be45"
    },
    "reply": {
     "excluded": [
@@ -909,7 +909,7 @@
   },
   "malformed": {
    "joints_yaml": {
-    "levers.joints.yaml": "0e67d0a4b417225f"
+    "levers.joints.yaml": "c40b1200e9ac07d1"
    },
    "reply": {
     "error": "Expecting property name enclosed in double quotes: line 1 column 2 (char 1)"
@@ -920,7 +920,7 @@
   },
   "no_package": {
    "joints_yaml": {
-    "levers.joints.yaml": "0e67d0a4b417225f"
+    "levers.joints.yaml": "c40b1200e9ac07d1"
    },
    "reply": {
     "error": "no package/name"
@@ -940,7 +940,7 @@
   },
   "refused": {
    "joints_yaml": {
-    "levers.joints.yaml": "0e67d0a4b417225f"
+    "levers.joints.yaml": "c40b1200e9ac07d1"
    },
    "reply": {
     "error": "rebuild failed, joints.yaml not changed: the build refuses this joints.yaml"
@@ -951,7 +951,7 @@
   },
   "unknown": {
    "joints_yaml": {
-    "levers.joints.yaml": "0e67d0a4b417225f"
+    "levers.joints.yaml": "c40b1200e9ac07d1"
    },
    "reply": {
     "error": "not a part of the assembly (a generated link, a port or a frame), so it cannot be excluded: nothing"
@@ -964,7 +964,7 @@
  "cad set_frame_only": {
   "good": {
    "joints_yaml": {
-    "levers.joints.yaml": "854b11bd4f11704b"
+    "levers.joints.yaml": "2bc4787184fa47d3"
    },
    "reply": {
     "link": "Lever_1",
@@ -976,7 +976,7 @@
   },
   "malformed": {
    "joints_yaml": {
-    "levers.joints.yaml": "0e67d0a4b417225f"
+    "levers.joints.yaml": "c40b1200e9ac07d1"
    },
    "reply": {
     "error": "Expecting property name enclosed in double quotes: line 1 column 2 (char 1)"
@@ -987,7 +987,7 @@
   },
   "no_package": {
    "joints_yaml": {
-    "levers.joints.yaml": "0e67d0a4b417225f"
+    "levers.joints.yaml": "c40b1200e9ac07d1"
    },
    "reply": {
     "error": "no package/link"
@@ -1007,7 +1007,7 @@
   },
   "refused": {
    "joints_yaml": {
-    "levers.joints.yaml": "0e67d0a4b417225f"
+    "levers.joints.yaml": "c40b1200e9ac07d1"
    },
    "reply": {
     "error": "rebuild failed, joints.yaml not changed: the build refuses this joints.yaml"
@@ -1018,7 +1018,7 @@
   },
   "unknown": {
    "joints_yaml": {
-    "levers.joints.yaml": "0e67d0a4b417225f"
+    "levers.joints.yaml": "c40b1200e9ac07d1"
    },
    "reply": {
     "error": "the edit would leave joints.yaml broken, so it was not saved: frame_only: 'nothing' names no link and no part of the assembly -- fix or remove the entry",
@@ -1034,7 +1034,7 @@
  "cad set_inertial": {
   "good": {
    "joints_yaml": {
-    "levers.joints.yaml": "0e67d0a4b417225f"
+    "levers.joints.yaml": "c40b1200e9ac07d1"
    },
    "reply": {
     "error": "inertial editing is only available in URDF-input mode"
@@ -1045,7 +1045,7 @@
   },
   "malformed": {
    "joints_yaml": {
-    "levers.joints.yaml": "0e67d0a4b417225f"
+    "levers.joints.yaml": "c40b1200e9ac07d1"
    },
    "reply": {
     "error": "Expecting property name enclosed in double quotes: line 1 column 2 (char 1)"
@@ -1056,7 +1056,7 @@
   },
   "no_package": {
    "joints_yaml": {
-    "levers.joints.yaml": "0e67d0a4b417225f"
+    "levers.joints.yaml": "c40b1200e9ac07d1"
    },
    "reply": {
     "error": "no package open"
@@ -1076,7 +1076,7 @@
   },
   "refused": {
    "joints_yaml": {
-    "levers.joints.yaml": "0e67d0a4b417225f"
+    "levers.joints.yaml": "c40b1200e9ac07d1"
    },
    "reply": {
     "error": "inertial editing is only available in URDF-input mode"
@@ -1087,7 +1087,7 @@
   },
   "unknown": {
    "joints_yaml": {
-    "levers.joints.yaml": "0e67d0a4b417225f"
+    "levers.joints.yaml": "c40b1200e9ac07d1"
    },
    "reply": {
     "error": "inertial editing is only available in URDF-input mode"
@@ -1100,7 +1100,7 @@
  "cad set_joint_reviewed": {
   "good": {
    "joints_yaml": {
-    "levers.joints.yaml": "04a1e2610770dfd8"
+    "levers.joints.yaml": "7065eaa79d18c15b"
    },
    "reply": {
     "joint": "Plate_1__Lever_1",
@@ -1116,7 +1116,7 @@
   },
   "malformed": {
    "joints_yaml": {
-    "levers.joints.yaml": "0e67d0a4b417225f"
+    "levers.joints.yaml": "c40b1200e9ac07d1"
    },
    "reply": {
     "error": "Expecting property name enclosed in double quotes: line 1 column 2 (char 1)"
@@ -1127,7 +1127,7 @@
   },
   "no_package": {
    "joints_yaml": {
-    "levers.joints.yaml": "0e67d0a4b417225f"
+    "levers.joints.yaml": "c40b1200e9ac07d1"
    },
    "reply": {
     "error": "no package/link"
@@ -1147,7 +1147,7 @@
   },
   "refused": {
    "joints_yaml": {
-    "levers.joints.yaml": "04a1e2610770dfd8"
+    "levers.joints.yaml": "7065eaa79d18c15b"
    },
    "reply": {
     "joint": "Plate_1__Lever_1",
@@ -1163,7 +1163,7 @@
   },
   "unknown": {
    "joints_yaml": {
-    "levers.joints.yaml": "0e67d0a4b417225f"
+    "levers.joints.yaml": "c40b1200e9ac07d1"
    },
    "reply": {
     "error": "'nothing' has no parent joint"
@@ -1176,7 +1176,7 @@
  "cad set_limits": {
   "good": {
    "joints_yaml": {
-    "levers.joints.yaml": "555c168cae22fcbc"
+    "levers.joints.yaml": "bef33012199057b9"
    },
    "reply": {
     "applied": [
@@ -1192,7 +1192,7 @@
   },
   "malformed": {
    "joints_yaml": {
-    "levers.joints.yaml": "0e67d0a4b417225f"
+    "levers.joints.yaml": "c40b1200e9ac07d1"
    },
    "reply": {
     "error": "Expecting property name enclosed in double quotes: line 1 column 2 (char 1)"
@@ -1203,7 +1203,7 @@
   },
   "no_package": {
    "joints_yaml": {
-    "levers.joints.yaml": "0e67d0a4b417225f"
+    "levers.joints.yaml": "c40b1200e9ac07d1"
    },
    "reply": {
     "error": "no package open"
@@ -1223,7 +1223,7 @@
   },
   "refused": {
    "joints_yaml": {
-    "levers.joints.yaml": "0e67d0a4b417225f"
+    "levers.joints.yaml": "c40b1200e9ac07d1"
    },
    "reply": {
     "error": "rebuild failed, joints.yaml not changed: the build refuses this joints.yaml"
@@ -1234,7 +1234,7 @@
   },
   "unknown": {
    "joints_yaml": {
-    "levers.joints.yaml": "0e67d0a4b417225f"
+    "levers.joints.yaml": "c40b1200e9ac07d1"
    },
    "reply": {
     "applied": [],
@@ -1252,7 +1252,7 @@
  "cad set_link_inertial": {
   "good": {
    "joints_yaml": {
-    "levers.joints.yaml": "3532132da2f75ce5"
+    "levers.joints.yaml": "110f2765a9e5cb3d"
    },
    "reply": {
     "inertial": {
@@ -1266,7 +1266,7 @@
   },
   "malformed": {
    "joints_yaml": {
-    "levers.joints.yaml": "0e67d0a4b417225f"
+    "levers.joints.yaml": "c40b1200e9ac07d1"
    },
    "reply": {
     "error": "Expecting property name enclosed in double quotes: line 1 column 2 (char 1)"
@@ -1277,7 +1277,7 @@
   },
   "no_package": {
    "joints_yaml": {
-    "levers.joints.yaml": "0e67d0a4b417225f"
+    "levers.joints.yaml": "c40b1200e9ac07d1"
    },
    "reply": {
     "error": "no package/link"
@@ -1297,7 +1297,7 @@
   },
   "refused": {
    "joints_yaml": {
-    "levers.joints.yaml": "0e67d0a4b417225f"
+    "levers.joints.yaml": "c40b1200e9ac07d1"
    },
    "reply": {
     "error": "rebuild failed, joints.yaml not changed: the build refuses this joints.yaml"
@@ -1308,7 +1308,7 @@
   },
   "unknown": {
    "joints_yaml": {
-    "levers.joints.yaml": "0e67d0a4b417225f"
+    "levers.joints.yaml": "c40b1200e9ac07d1"
    },
    "reply": {
     "error": "the edit would leave joints.yaml broken, so it was not saved: the settings that refer to what the edit changed cannot follow it: inertial: 'nothing' names no link and no part of the assembly -- fix or remove the entry",
@@ -1324,7 +1324,7 @@
  "cad set_mass_only": {
   "good": {
    "joints_yaml": {
-    "levers.joints.yaml": "f101acdd560b12e6"
+    "levers.joints.yaml": "8c39e17017d8069f"
    },
    "reply": {
     "applied": false,
@@ -1337,7 +1337,7 @@
   },
   "malformed": {
    "joints_yaml": {
-    "levers.joints.yaml": "0e67d0a4b417225f"
+    "levers.joints.yaml": "c40b1200e9ac07d1"
    },
    "reply": {
     "error": "Expecting property name enclosed in double quotes: line 1 column 2 (char 1)"
@@ -1348,7 +1348,7 @@
   },
   "no_package": {
    "joints_yaml": {
-    "levers.joints.yaml": "0e67d0a4b417225f"
+    "levers.joints.yaml": "c40b1200e9ac07d1"
    },
    "reply": {
     "error": "no package/link"
@@ -1368,7 +1368,7 @@
   },
   "refused": {
    "joints_yaml": {
-    "levers.joints.yaml": "0e67d0a4b417225f"
+    "levers.joints.yaml": "c40b1200e9ac07d1"
    },
    "reply": {
     "error": "rebuild failed, joints.yaml not changed: the build refuses this joints.yaml"
@@ -1379,7 +1379,7 @@
   },
   "unknown": {
    "joints_yaml": {
-    "levers.joints.yaml": "0e67d0a4b417225f"
+    "levers.joints.yaml": "c40b1200e9ac07d1"
    },
    "reply": {
     "error": "the edit would leave joints.yaml broken, so it was not saved: mass_only: 'nothing' names no link and no part of the assembly -- fix or remove the entry",
@@ -1395,7 +1395,7 @@
  "cad set_mass_reviewed": {
   "good": {
    "joints_yaml": {
-    "levers.joints.yaml": "6f6a9bd3d01a54c1"
+    "levers.joints.yaml": "3e411ece957addad"
    },
    "reply": {
     "link": "Lever_1",
@@ -1413,7 +1413,7 @@
   },
   "malformed": {
    "joints_yaml": {
-    "levers.joints.yaml": "0e67d0a4b417225f"
+    "levers.joints.yaml": "c40b1200e9ac07d1"
    },
    "reply": {
     "error": "Expecting property name enclosed in double quotes: line 1 column 2 (char 1)"
@@ -1424,7 +1424,7 @@
   },
   "no_package": {
    "joints_yaml": {
-    "levers.joints.yaml": "0e67d0a4b417225f"
+    "levers.joints.yaml": "c40b1200e9ac07d1"
    },
    "reply": {
     "error": "no package/link"
@@ -1444,7 +1444,7 @@
   },
   "refused": {
    "joints_yaml": {
-    "levers.joints.yaml": "6f6a9bd3d01a54c1"
+    "levers.joints.yaml": "3e411ece957addad"
    },
    "reply": {
     "link": "Lever_1",
@@ -1462,7 +1462,7 @@
   },
   "unknown": {
    "joints_yaml": {
-    "levers.joints.yaml": "0e67d0a4b417225f"
+    "levers.joints.yaml": "c40b1200e9ac07d1"
    },
    "reply": {
     "error": "not a part of the assembly (a generated link, a port or a frame), so no SolidWorks mass to review: 'nothing'"
@@ -1475,7 +1475,7 @@
  "cad set_masses": {
   "good": {
    "joints_yaml": {
-    "levers.joints.yaml": "53557fb06bf428c3"
+    "levers.joints.yaml": "5f10370f2bc0553b"
    },
    "reply": {
     "link": "Lever_1",
@@ -1487,7 +1487,7 @@
   },
   "malformed": {
    "joints_yaml": {
-    "levers.joints.yaml": "0e67d0a4b417225f"
+    "levers.joints.yaml": "c40b1200e9ac07d1"
    },
    "reply": {
     "error": "Expecting property name enclosed in double quotes: line 1 column 2 (char 1)"
@@ -1498,7 +1498,7 @@
   },
   "no_package": {
    "joints_yaml": {
-    "levers.joints.yaml": "0e67d0a4b417225f"
+    "levers.joints.yaml": "c40b1200e9ac07d1"
    },
    "reply": {
     "error": "no package/link"
@@ -1518,7 +1518,7 @@
   },
   "refused": {
    "joints_yaml": {
-    "levers.joints.yaml": "0e67d0a4b417225f"
+    "levers.joints.yaml": "c40b1200e9ac07d1"
    },
    "reply": {
     "error": "rebuild failed, joints.yaml not changed: the build refuses this joints.yaml"
@@ -1529,7 +1529,7 @@
   },
   "unknown": {
    "joints_yaml": {
-    "levers.joints.yaml": "0e67d0a4b417225f"
+    "levers.joints.yaml": "c40b1200e9ac07d1"
    },
    "reply": {
     "error": "the edit would leave joints.yaml broken, so it was not saved: masses: 'nothing' names no link and no part of the assembly -- fix or remove the entry",
@@ -1545,7 +1545,7 @@
  "cad set_material": {
   "good": {
    "joints_yaml": {
-    "levers.joints.yaml": "acefe2ed6a4e912f"
+    "levers.joints.yaml": "70cf360b4880c419"
    },
    "reply": {
     "density": 2000,
@@ -1557,7 +1557,7 @@
   },
   "malformed": {
    "joints_yaml": {
-    "levers.joints.yaml": "0e67d0a4b417225f"
+    "levers.joints.yaml": "c40b1200e9ac07d1"
    },
    "reply": {
     "error": "Expecting property name enclosed in double quotes: line 1 column 2 (char 1)"
@@ -1568,7 +1568,7 @@
   },
   "no_package": {
    "joints_yaml": {
-    "levers.joints.yaml": "0e67d0a4b417225f"
+    "levers.joints.yaml": "c40b1200e9ac07d1"
    },
    "reply": {
     "error": "no package/link"
@@ -1588,7 +1588,7 @@
   },
   "refused": {
    "joints_yaml": {
-    "levers.joints.yaml": "0e67d0a4b417225f"
+    "levers.joints.yaml": "c40b1200e9ac07d1"
    },
    "reply": {
     "error": "rebuild failed, joints.yaml not changed: the build refuses this joints.yaml"
@@ -1599,7 +1599,7 @@
   },
   "unknown": {
    "joints_yaml": {
-    "levers.joints.yaml": "0e67d0a4b417225f"
+    "levers.joints.yaml": "c40b1200e9ac07d1"
    },
    "reply": {
     "error": "the edit would leave joints.yaml broken, so it was not saved: densities: 'nothing' names no link and no part of the assembly -- fix or remove the entry",
@@ -1615,7 +1615,7 @@
  "cad set_mimic": {
   "good": {
    "joints_yaml": {
-    "levers.joints.yaml": "005843b6befc3356"
+    "levers.joints.yaml": "2b6a48d976a36f7c"
    },
    "reply": {
     "applied": [
@@ -1631,7 +1631,7 @@
   },
   "malformed": {
    "joints_yaml": {
-    "levers.joints.yaml": "0e67d0a4b417225f"
+    "levers.joints.yaml": "c40b1200e9ac07d1"
    },
    "reply": {
     "error": "Expecting property name enclosed in double quotes: line 1 column 2 (char 1)"
@@ -1642,7 +1642,7 @@
   },
   "no_package": {
    "joints_yaml": {
-    "levers.joints.yaml": "0e67d0a4b417225f"
+    "levers.joints.yaml": "c40b1200e9ac07d1"
    },
    "reply": {
     "error": "no package open"
@@ -1662,7 +1662,7 @@
   },
   "refused": {
    "joints_yaml": {
-    "levers.joints.yaml": "0e67d0a4b417225f"
+    "levers.joints.yaml": "c40b1200e9ac07d1"
    },
    "reply": {
     "error": "rebuild failed, joints.yaml not changed: the build refuses this joints.yaml"
@@ -1673,7 +1673,7 @@
   },
   "unknown": {
    "joints_yaml": {
-    "levers.joints.yaml": "0e67d0a4b417225f"
+    "levers.joints.yaml": "c40b1200e9ac07d1"
    },
    "reply": {
     "applied": [],
@@ -1691,7 +1691,7 @@
  "cad set_mirror_limb": {
   "good": {
    "joints_yaml": {
-    "levers.joints.yaml": "65344bede1f3c6b9"
+    "levers.joints.yaml": "a90ed4dfb4603234"
    },
    "reply": {
     "attach_to": null,
@@ -1710,7 +1710,7 @@
   },
   "malformed": {
    "joints_yaml": {
-    "levers.joints.yaml": "0e67d0a4b417225f"
+    "levers.joints.yaml": "c40b1200e9ac07d1"
    },
    "reply": {
     "error": "Expecting property name enclosed in double quotes: line 1 column 2 (char 1)"
@@ -1721,7 +1721,7 @@
   },
   "no_package": {
    "joints_yaml": {
-    "levers.joints.yaml": "0e67d0a4b417225f"
+    "levers.joints.yaml": "c40b1200e9ac07d1"
    },
    "reply": {
     "error": "no package/link"
@@ -1741,7 +1741,7 @@
   },
   "refused": {
    "joints_yaml": {
-    "levers.joints.yaml": "65344bede1f3c6b9"
+    "levers.joints.yaml": "a90ed4dfb4603234"
    },
    "reply": {
     "attach_to": null,
@@ -1760,7 +1760,7 @@
   },
   "unknown": {
    "joints_yaml": {
-    "levers.joints.yaml": "0e67d0a4b417225f"
+    "levers.joints.yaml": "c40b1200e9ac07d1"
    },
    "reply": {
     "error": "no such link in the model"
@@ -1773,7 +1773,7 @@
  "cad set_physics": {
   "good": {
    "joints_yaml": {
-    "levers.joints.yaml": "6aa7bf76ff6b9520"
+    "levers.joints.yaml": "68ae0b22aa0ee90f"
    },
    "reply": {
     "applied": [
@@ -1789,7 +1789,7 @@
   },
   "malformed": {
    "joints_yaml": {
-    "levers.joints.yaml": "0e67d0a4b417225f"
+    "levers.joints.yaml": "c40b1200e9ac07d1"
    },
    "reply": {
     "error": "Expecting property name enclosed in double quotes: line 1 column 2 (char 1)"
@@ -1800,7 +1800,7 @@
   },
   "no_package": {
    "joints_yaml": {
-    "levers.joints.yaml": "0e67d0a4b417225f"
+    "levers.joints.yaml": "c40b1200e9ac07d1"
    },
    "reply": {
     "error": "no package open"
@@ -1820,7 +1820,7 @@
   },
   "refused": {
    "joints_yaml": {
-    "levers.joints.yaml": "0e67d0a4b417225f"
+    "levers.joints.yaml": "c40b1200e9ac07d1"
    },
    "reply": {
     "error": "rebuild failed, joints.yaml not changed: the build refuses this joints.yaml"
@@ -1831,7 +1831,7 @@
   },
   "unknown": {
    "joints_yaml": {
-    "levers.joints.yaml": "0e67d0a4b417225f"
+    "levers.joints.yaml": "c40b1200e9ac07d1"
    },
    "reply": {
     "applied": [],
@@ -1849,7 +1849,7 @@
  "cad set_root_pose": {
   "absolute": {
    "joints_yaml": {
-    "levers.joints.yaml": "22b8389ccb160c3b"
+    "levers.joints.yaml": "82639ec84af0e112"
    },
    "reply": {
     "mirror_planes_renamed": [],
@@ -1870,7 +1870,7 @@
   },
   "good": {
    "joints_yaml": {
-    "levers.joints.yaml": "608f2f4b64162a21"
+    "levers.joints.yaml": "fac6c556cfd596ec"
    },
    "reply": {
     "mirror_planes_renamed": [],
@@ -1891,7 +1891,7 @@
   },
   "malformed": {
    "joints_yaml": {
-    "levers.joints.yaml": "0e67d0a4b417225f"
+    "levers.joints.yaml": "c40b1200e9ac07d1"
    },
    "reply": {
     "error": "Expecting property name enclosed in double quotes: line 1 column 2 (char 1)"
@@ -1902,7 +1902,7 @@
   },
   "no_package": {
    "joints_yaml": {
-    "levers.joints.yaml": "0e67d0a4b417225f"
+    "levers.joints.yaml": "c40b1200e9ac07d1"
    },
    "reply": {
     "error": "no package open"
@@ -1922,7 +1922,7 @@
   },
   "refused": {
    "joints_yaml": {
-    "levers.joints.yaml": "0e67d0a4b417225f"
+    "levers.joints.yaml": "c40b1200e9ac07d1"
    },
    "reply": {
     "error": "rebuild failed, joints.yaml not changed: the build refuses this joints.yaml"
@@ -1933,7 +1933,7 @@
   },
   "rpy": {
    "joints_yaml": {
-    "levers.joints.yaml": "73d7600d999242d0"
+    "levers.joints.yaml": "71c1a35eba1b0675"
    },
    "reply": {
     "mirror_planes_renamed": [],
@@ -1954,7 +1954,7 @@
   },
   "unknown": {
    "joints_yaml": {
-    "levers.joints.yaml": "608f2f4b64162a21"
+    "levers.joints.yaml": "fac6c556cfd596ec"
    },
    "reply": {
     "mirror_planes_renamed": [],
@@ -1977,7 +1977,7 @@
  "cad set_sw2urdf_mode": {
   "bad_mode": {
    "joints_yaml": {
-    "levers.joints.yaml": "0e67d0a4b417225f"
+    "levers.joints.yaml": "c40b1200e9ac07d1"
    },
    "reply": {
     "error": "unknown mode 'bogus'; use one of auto, off, require, sw2urdf_compat"
@@ -1988,7 +1988,7 @@
   },
   "compat_without_payload": {
    "joints_yaml": {
-    "levers.joints.yaml": "0e67d0a4b417225f"
+    "levers.joints.yaml": "c40b1200e9ac07d1"
    },
    "reply": {
     "error": "this package carries no embedded SW2URDF payload to migrate",
@@ -2004,7 +2004,7 @@
   },
   "good": {
    "joints_yaml": {
-    "levers.joints.yaml": "3d2933ba1d7b0ab4"
+    "levers.joints.yaml": "6ef0439153d49595"
    },
    "reply": {
     "mirror_planes_renamed": [],
@@ -2020,7 +2020,7 @@
   },
   "malformed": {
    "joints_yaml": {
-    "levers.joints.yaml": "0e67d0a4b417225f"
+    "levers.joints.yaml": "c40b1200e9ac07d1"
    },
    "reply": {
     "error": "Expecting property name enclosed in double quotes: line 1 column 2 (char 1)"
@@ -2031,7 +2031,7 @@
   },
   "no_package": {
    "joints_yaml": {
-    "levers.joints.yaml": "0e67d0a4b417225f"
+    "levers.joints.yaml": "c40b1200e9ac07d1"
    },
    "reply": {
     "error": "no package open"
@@ -2051,7 +2051,7 @@
   },
   "refused": {
    "joints_yaml": {
-    "levers.joints.yaml": "0e67d0a4b417225f"
+    "levers.joints.yaml": "c40b1200e9ac07d1"
    },
    "reply": {
     "error": "rebuild failed, joints.yaml not changed: the build refuses this joints.yaml"
@@ -2062,7 +2062,7 @@
   },
   "unknown": {
    "joints_yaml": {
-    "levers.joints.yaml": "3d2933ba1d7b0ab4"
+    "levers.joints.yaml": "6ef0439153d49595"
    },
    "reply": {
     "mirror_planes_renamed": [],
@@ -2080,7 +2080,7 @@
  "cad set_types": {
   "good": {
    "joints_yaml": {
-    "levers.joints.yaml": "01f65645364c10d1"
+    "levers.joints.yaml": "95beaf28a9493919"
    },
    "reply": {
     "applied": [
@@ -2113,7 +2113,7 @@
   },
   "malformed": {
    "joints_yaml": {
-    "levers.joints.yaml": "0e67d0a4b417225f"
+    "levers.joints.yaml": "c40b1200e9ac07d1"
    },
    "reply": {
     "error": "Expecting property name enclosed in double quotes: line 1 column 2 (char 1)"
@@ -2124,7 +2124,7 @@
   },
   "no_package": {
    "joints_yaml": {
-    "levers.joints.yaml": "0e67d0a4b417225f"
+    "levers.joints.yaml": "c40b1200e9ac07d1"
    },
    "reply": {
     "error": "no package open"
@@ -2144,7 +2144,7 @@
   },
   "refused": {
    "joints_yaml": {
-    "levers.joints.yaml": "0e67d0a4b417225f"
+    "levers.joints.yaml": "c40b1200e9ac07d1"
    },
    "reply": {
     "error": "rebuild failed, joints.yaml not changed: the build refuses this joints.yaml"
@@ -2155,7 +2155,7 @@
   },
   "unknown": {
    "joints_yaml": {
-    "levers.joints.yaml": "0e67d0a4b417225f"
+    "levers.joints.yaml": "c40b1200e9ac07d1"
    },
    "reply": {
     "applied": [],
@@ -2189,7 +2189,7 @@
  },
  "cad steps: axis good": {
   "joints_yaml": {
-   "levers.joints.yaml": "6bf7a9716eda59c6"
+   "levers.joints.yaml": "a087ff066abb208b"
   },
   "replies": [
    [
@@ -2209,7 +2209,7 @@
  },
  "cad steps: axis of a follower and its master": {
   "joints_yaml": {
-   "levers.joints.yaml": "7f7dd15a0f5fec84"
+   "levers.joints.yaml": "0c657fb9f9381fcb"
   },
   "replies": [
    [
@@ -2252,7 +2252,7 @@
  },
  "cad steps: axis of fixed": {
   "joints_yaml": {
-   "levers.joints.yaml": "01f65645364c10d1"
+   "levers.joints.yaml": "95beaf28a9493919"
   },
   "replies": [
    [
@@ -2302,7 +2302,7 @@
  },
  "cad steps: axis of planar": {
   "joints_yaml": {
-   "levers.joints.yaml": "80eff4bf9557920c"
+   "levers.joints.yaml": "eb700bb374e152b3"
   },
   "replies": [
    [
@@ -2350,7 +2350,7 @@
  },
  "cad steps: axis one unknown": {
   "joints_yaml": {
-   "levers.joints.yaml": "6bf7a9716eda59c6"
+   "levers.joints.yaml": "a087ff066abb208b"
   },
   "replies": [
    [
@@ -2374,7 +2374,7 @@
  },
  "cad steps: axis twice": {
   "joints_yaml": {
-   "levers.joints.yaml": "0e67d0a4b417225f"
+   "levers.joints.yaml": "c40b1200e9ac07d1"
   },
   "replies": [
    [
@@ -2405,7 +2405,7 @@
  },
  "cad steps: limits continuous and back": {
   "joints_yaml": {
-   "levers.joints.yaml": "5baeeba591d64c84"
+   "levers.joints.yaml": "5b791cd284d57945"
   },
   "replies": [
    [
@@ -2431,7 +2431,7 @@
  },
  "cad steps: limits good": {
   "joints_yaml": {
-   "levers.joints.yaml": "62577b5ba829ec8a"
+   "levers.joints.yaml": "e6f4d943a420de2d"
   },
   "replies": [
    [
@@ -2451,7 +2451,7 @@
  },
  "cad steps: limits lower not sent": {
   "joints_yaml": {
-   "levers.joints.yaml": "ee372848c1c2f5a9"
+   "levers.joints.yaml": "b6f5072ca28281ea"
   },
   "replies": [
    [
@@ -2471,7 +2471,7 @@
  },
  "cad steps: limits on fixed": {
   "joints_yaml": {
-   "levers.joints.yaml": "01f65645364c10d1"
+   "levers.joints.yaml": "95beaf28a9493919"
   },
   "replies": [
    [
@@ -2514,7 +2514,7 @@
  },
  "cad steps: limits one unknown": {
   "joints_yaml": {
-   "levers.joints.yaml": "555c168cae22fcbc"
+   "levers.joints.yaml": "bef33012199057b9"
   },
   "replies": [
    [
@@ -2536,7 +2536,7 @@
  },
  "cad steps: limits sweep on continuous": {
   "joints_yaml": {
-   "levers.joints.yaml": "182c3d754c36b5a4"
+   "levers.joints.yaml": "7b1352a807addd82"
   },
   "replies": [
    [
@@ -2567,7 +2567,7 @@
  },
  "cad steps: mimic cleared": {
   "joints_yaml": {
-   "levers.joints.yaml": "0e67d0a4b417225f"
+   "levers.joints.yaml": "c40b1200e9ac07d1"
   },
   "replies": [
    [
@@ -2598,7 +2598,7 @@
  },
  "cad steps: mimic good": {
   "joints_yaml": {
-   "levers.joints.yaml": "97fea777f41d5fce"
+   "levers.joints.yaml": "a56dbf9a99d64675"
   },
   "replies": [
    [
@@ -2618,7 +2618,7 @@
  },
  "cad steps: mimic multiplier not sent": {
   "joints_yaml": {
-   "levers.joints.yaml": "005843b6befc3356"
+   "levers.joints.yaml": "2b6a48d976a36f7c"
   },
   "replies": [
    [
@@ -2638,7 +2638,7 @@
  },
  "cad steps: mimic of a fixed master": {
   "joints_yaml": {
-   "levers.joints.yaml": "01f65645364c10d1"
+   "levers.joints.yaml": "95beaf28a9493919"
   },
   "replies": [
    [
@@ -2686,7 +2686,7 @@
  },
  "cad steps: mimic of a floating master": {
   "joints_yaml": {
-   "levers.joints.yaml": "949ab75edfea21ea"
+   "levers.joints.yaml": "54395e86c61c7611"
   },
   "replies": [
    [
@@ -2734,7 +2734,7 @@
  },
  "cad steps: mimic on a fixed follower": {
   "joints_yaml": {
-   "levers.joints.yaml": "01f65645364c10d1"
+   "levers.joints.yaml": "95beaf28a9493919"
   },
   "replies": [
    [
@@ -2782,7 +2782,7 @@
  },
  "cad steps: mimic one unknown": {
   "joints_yaml": {
-   "levers.joints.yaml": "005843b6befc3356"
+   "levers.joints.yaml": "2b6a48d976a36f7c"
   },
   "replies": [
    [
@@ -2804,7 +2804,7 @@
  },
  "cad steps: mimic ring": {
   "joints_yaml": {
-   "levers.joints.yaml": "005843b6befc3356"
+   "levers.joints.yaml": "2b6a48d976a36f7c"
   },
   "replies": [
    [
@@ -2838,7 +2838,7 @@
  },
  "cad steps: physics field not sent and cleared": {
   "joints_yaml": {
-   "levers.joints.yaml": "b31a491d7f2d702b"
+   "levers.joints.yaml": "b3d3410086a010b9"
   },
   "replies": [
    [
@@ -2869,7 +2869,7 @@
  },
  "cad steps: physics good": {
   "joints_yaml": {
-   "levers.joints.yaml": "1cac02e139ea37c5"
+   "levers.joints.yaml": "e88a8a9a1c36d68f"
   },
   "replies": [
    [
@@ -2889,7 +2889,7 @@
  },
  "cad steps: physics on fixed": {
   "joints_yaml": {
-   "levers.joints.yaml": "01f65645364c10d1"
+   "levers.joints.yaml": "95beaf28a9493919"
   },
   "replies": [
    [
@@ -2932,7 +2932,7 @@
  },
  "cad steps: physics one unknown": {
   "joints_yaml": {
-   "levers.joints.yaml": "a4a61a86ccd45d55"
+   "levers.joints.yaml": "2f3ea9df775c967b"
   },
   "replies": [
    [
@@ -2954,7 +2954,7 @@
  },
  "cad steps: types back to revolute": {
   "joints_yaml": {
-   "levers.joints.yaml": "0e67d0a4b417225f"
+   "levers.joints.yaml": "c40b1200e9ac07d1"
   },
   "replies": [
    [
@@ -3019,7 +3019,7 @@
  },
  "cad steps: types continuous": {
   "joints_yaml": {
-   "levers.joints.yaml": "5baeeba591d64c84"
+   "levers.joints.yaml": "5b791cd284d57945"
   },
   "replies": [
    [
@@ -3056,7 +3056,7 @@
  },
  "cad steps: types fixed": {
   "joints_yaml": {
-   "levers.joints.yaml": "01f65645364c10d1"
+   "levers.joints.yaml": "95beaf28a9493919"
   },
   "replies": [
    [
@@ -3093,7 +3093,7 @@
  },
  "cad steps: types floating": {
   "joints_yaml": {
-   "levers.joints.yaml": "949ab75edfea21ea"
+   "levers.joints.yaml": "54395e86c61c7611"
   },
   "replies": [
    [
@@ -3130,7 +3130,7 @@
  },
  "cad steps: types mass_only": {
   "joints_yaml": {
-   "levers.joints.yaml": "e3867abb590fc166"
+   "levers.joints.yaml": "f939b2838752c2de"
   },
   "replies": [
    [
@@ -3167,7 +3167,7 @@
  },
  "cad steps: types not an editor type": {
   "joints_yaml": {
-   "levers.joints.yaml": "0e67d0a4b417225f"
+   "levers.joints.yaml": "c40b1200e9ac07d1"
   },
   "replies": [
    [
@@ -3204,7 +3204,7 @@
  },
  "cad steps: types one unknown": {
   "joints_yaml": {
-   "levers.joints.yaml": "f85e632340541e8a"
+   "levers.joints.yaml": "ff97b81f73d1be1e"
   },
   "replies": [
    [
@@ -3246,7 +3246,7 @@
  },
  "cad steps: types planar": {
   "joints_yaml": {
-   "levers.joints.yaml": "c7b256e57c7a325a"
+   "levers.joints.yaml": "a2a025f87c6a426f"
   },
   "replies": [
    [
@@ -3283,7 +3283,7 @@
  },
  "cad steps: types prismatic": {
   "joints_yaml": {
-   "levers.joints.yaml": "f85e632340541e8a"
+   "levers.joints.yaml": "ff97b81f73d1be1e"
   },
   "replies": [
    [
@@ -3320,7 +3320,7 @@
  },
  "cad steps: types revolute": {
   "joints_yaml": {
-   "levers.joints.yaml": "0e67d0a4b417225f"
+   "levers.joints.yaml": "c40b1200e9ac07d1"
   },
   "replies": [
    [

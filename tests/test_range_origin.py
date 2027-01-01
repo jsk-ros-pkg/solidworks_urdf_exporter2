@@ -90,6 +90,14 @@ def _states_range(row):
     return bool(re.search(r"^\s+(lower|upper):", row, re.M))
 
 
+def _state_end(row, end, value):
+    """``row`` with the template's comment of a CAD range end replaced by a
+    value, as a person who overrides it writes it."""
+    out, n = re.subn(rf"(?m)^    # {end}: .*$", f"    {end}: {value}", row)
+    assert n == 1, row
+    return out
+
+
 def _limit(urdf, child):
     import xml.etree.ElementTree as ET
 
@@ -120,18 +128,21 @@ def test_origins_rows_and_urdf_of_a_first_build_and_a_rebuild(pkg):
     assert _limit(urdf, "plate") == ("prismatic", -0.05, 0.05)
     assert _limit(urdf, "arm")[1:] == placeholder_range("revolute")
 
-    # a limit mate's range is its own, and stays in the row
+    # a limit mate's range is the CAD's: a comment in the row
     lever = _by_child(table, "lever")["range"]
     assert {e["source"] for e in lever.values()} == {"limit_mate"}
-    assert _states_range(_row(text, "lever"))
+    assert not _states_range(_row(text, "lever"))
+    assert "# lower: -0.5   # from limit mate" in _row(text, "lever")
 
-    # a declared joint's range is the graph's, and stays in the row
+    # a declared joint's range is the graph's: a comment too
     assert _by_child(table, "flap")["range"] == range_origin("declared")
-    assert _states_range(_row(text, "flap"))
+    assert not _states_range(_row(text, "flap"))
+    assert "# upper: 0.4   # from the joint the CAD declares" in _row(
+        text, "flap")
 
     # built again from the joints.yaml it wrote: the same URDF, the same
     # origins (the placeholder did not become a stated range, and the
-    # rows restating the limit mate and the declared joint keep theirs)
+    # limit mate's and the declared joint's are read from the CAD again)
     urdf2, table2 = _build(pkg, yml)
     assert urdf2 == urdf
     assert yml.read_text("utf-8") == text
@@ -146,13 +157,12 @@ def test_a_row_value_a_person_changed_is_config_on_that_end_only(pkg):
     _urdf, table = _build(pkg)
     yml = pkg / f"{ROBOT}.joints.yaml"
     mate = _by_child(table, "lever")["range"]["upper"]
-    for child, old, new in (("lever", "lower: -0.5", "lower: -0.25"),
-                            ("flap", "upper: 0.4", "upper: 0.35")):
+    for child, end, value in (("lever", "lower", -0.25),
+                              ("flap", "upper", 0.35)):
         text = yml.read_text("utf-8")
         row = _row(text, child)
-        assert old in row, row
         with open(yml, "w", encoding="utf-8", newline="\n") as f:
-            f.write(text.replace(row, row.replace(old, new), 1))
+            f.write(text.replace(row, _state_end(row, end, value), 1))
     urdf, table = _build(pkg, yml)
     assert _by_child(table, "lever")["range"] == {"lower": CONFIG,
                                                   "upper": mate}
@@ -188,9 +198,7 @@ def test_one_end_stated_in_the_config(pkg):
     # one end in the config, the other from the limit mate
     text = yml.read_text("utf-8")
     row = _row(text, "lever")
-    kept = re.sub(r"\n    upper:[^\n]*", "", row).replace(
-        "lower: -0.5", "lower: -0.2")
-    assert "lower: -0.2" in kept, kept
+    kept = _state_end(row, "lower", -0.2)
     with open(yml, "w", encoding="utf-8", newline="\n") as f:
         f.write(text.replace(row, kept, 1))
     _urdf, table = _build(pkg, yml)
@@ -281,7 +289,7 @@ def _rebuilt(graph, model, tmp_path, edit=None, **config):
 
 def test_a_carried_limit_mate_keeps_its_origin_on_a_rebuild(tmp_path):
     """A limit mate between parts on either side of a slide reaches it
-    (``_carry_limits``); the row the build wrote restates it."""
+    (``_carry_limits``); the row the build wrote leaves it to the CAD."""
     from test_carry_mate_limits import TRAVEL, _config
     from test_carry_mate_limits import _graph as _guided
 
@@ -296,8 +304,7 @@ def test_a_carried_limit_mate_keeps_its_origin_on_a_rebuild(tmp_path):
     assert _origins(again)["slider"] == first
     # a value a person changed is theirs, on that end only
     changed = _rebuilt(graph, model, tmp_path, exclude=["guide"],
-                       edit=lambda t: re.sub(r"upper: \S+", "upper: 0.01",
-                                             t, count=1))
+                       edit=lambda t: _state_end(t, "upper", 0.01))
     slider = next(j for j in changed.joints if j.child == "slider")
     assert slider.upper == 0.01 != TRAVEL
     assert _origins(changed)["slider"] == {"lower": first["lower"],

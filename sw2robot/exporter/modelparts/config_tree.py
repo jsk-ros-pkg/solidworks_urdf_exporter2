@@ -19,6 +19,7 @@ from ..joint_types import (
     RANGE_CONFIG,
     RANGE_LIMIT_MATE,
     has_range,
+    is_placeholder_end,
     is_rotary,
     is_single_dof,
     placeholder_range,
@@ -321,6 +322,95 @@ def _resign_reversed_followers(joints):
     for j in joints:
         if j.mimic and str(j.mimic.get("joint")) in turned:
             j.mimic = _negated_mimic(j.mimic, follower=True)
+
+
+def _row_range(lo, up, known, flip):
+    """A joints.yaml row's range, the ends it leaves out the CAD's.
+
+    The one place a row's range meets what the CAD gives its pair (a limit
+    mate, a declared joint, an SW2URDF configuration): an end the row
+    states is the row's (its origin the source's when it restates that
+    source's value, :func:`~..jointcfg.row_range_origin`); an end it leaves
+    out is the first source's that gives one, so a range the template
+    wrote as a comment (:func:`~..jointcfg.template_range_ends`) follows
+    the CAD.
+
+    Parameters
+    ----------
+    lo, up : float or None
+        The row's ends, in the joint's sense (None: left out).
+    known : list of dict
+        What the sources give, in the joint's sense and unflipped:
+        ``lower``, ``upper``, ``origin`` (a range_end) and optionally
+        ``source`` (its log text).
+    flip : bool
+        The row has ``flip_axis``: its values are in the flipped sense.
+
+    Returns
+    -------
+    lower, upper : float or None
+    origin : dict
+        The :func:`~..joint_types.range_origin`.
+    filled : list of str
+        The ``source`` texts of the sources an end was taken from.
+
+    A row with ``flip_axis`` that states an end takes the others in the
+    flipped sense as well, so its range is all in one sense and the flip
+    leaves it (``limits_given``); one that states none takes the
+    sources' range as it is, and the flip turns it.
+    """
+    row_sense = ([turned_range(k, ("lower", "upper")) for k in known]
+                 if flip else list(known))
+    origin = row_range_origin(lo, up, row_sense)
+    own = lo is not None or up is not None
+    fill_from = row_sense if (flip and own) else known
+    values, filled = {"lower": lo, "upper": up}, []
+    for end in ("lower", "upper"):
+        if values[end] is not None:
+            continue
+        k = next((k for k in fill_from if k.get(end) is not None), None)
+        if k is None:
+            continue
+        values[end], origin[end] = k[end], dict(k["origin"])
+        if k.get("source") and k["source"] not in filled:
+            filled.append(k["source"])
+    return values["lower"], values["upper"], origin, filled
+
+
+def _say_older_range(name, row_ends, flip, known, say):
+    """Warn of a row of an older joints.yaml whose range is not the CAD's.
+
+    Such a file restated every range the CAD gave (it has no
+    :data:`~..jointcfg.CAD_RANGES_KEY`), so a value that differs from the
+    CAD's may be an edit or a range since changed in the CAD; the row's
+    value is kept, and the line names the joint, both ranges and how to
+    take the CAD's.
+    """
+    lo, up = row_ends
+    if lo is None and up is None:
+        return
+    if flip:
+        known = [turned_range(k, ("lower", "upper")) for k in known]
+    for k in known:
+        differs = [end for end, own in (("lower", lo), ("upper", up))
+                   if own is not None and k.get(end) is not None
+                   and row_range_origin(
+                       own if end == "lower" else None,
+                       own if end == "upper" else None,
+                       [k])[end]["source"] == RANGE_CONFIG]
+        if not differs:
+            continue
+
+        def show(a, b):
+            return "[" + ", ".join("-" if x is None else f"{float(x):g}"
+                                   for x in (a, b)) + "]"
+        say(f"      warning: joint '{name}': joints.yaml gives the range "
+            f"{show(lo, up)}, {k.get('source') or 'the CAD'} gives "
+            f"{show(k.get('lower'), k.get('upper'))}; the file's is kept "
+            "(it was written before ranges the CAD gives were left to "
+            "the CAD) -- to take the CAD's, delete the row's lower:/upper: "
+            "or rebuild with --fresh-config")
+        return
 
 
 def _config_parent_map(comps, adjacency, base, directed):
@@ -794,35 +884,28 @@ def _config_tree(comps, adjacency, base, directed, chain, say=print,
                                              follower=False)
             safety = turned_range(safety, SAFETY_RANGE)
             calibration = turned_range(calibration, CALIBRATION_RANGE)
-        limit_source = ("joint config" if lo is not None or up is not None
-                        else None)
+        own_range = lo is not None or up is not None
+        limit_source = "joint config" if own_range else None
         declared = {}
         # a limit carried here from an excluded part is checked against this
         # joint's axis by _carry_limits, like one from a folded part
         pair_limit = bool(lj and jtype == lj["type"] and not lj.get("carried"))
         if pair_limit:
             _, olo, ohi = _oriented_limit(lj, by_name[child], by_name[parent])
-            stated = limit_joint_end(lj)
-            # a row with flip_axis holds its values flipped (the editor turns
-            # them with the flag); the mate's are turned below
-            mate = {"lower": olo, "upper": ohi, "origin": stated}
-            known.append(turned_range(mate, ("lower", "upper"))
-                         if d.get("flip_axis") else mate)
-        # where each end comes from, turned with the values above
-        origin = row_range_origin(lo, up, known)
-        if pair_limit:
-            if lo is None or up is None:
-                limit_source = (("joint config + " if limit_source else "")
-                                + f"limit mate {lj.get('mate') or ''}".strip())
-            for end, own, mate_value in (("lower", lo, olo),
-                                         ("upper", up, ohi)):
-                if own is None and mate_value is not None:
-                    origin[end] = dict(stated)
-            lo = olo if lo is None else lo
-            up = ohi if up is None else up
+            known.append({"lower": olo, "upper": ohi,
+                          "origin": limit_joint_end(lj),
+                          "source": f"limit mate {lj.get('mate') or ''}"
+                          .strip()})
             # a declared joint's actuator limits and mimic fill what the row
             # leaves out, as its range does
             declared = _declared_physics(lj)
+        row_ends = (lo, up)
+        lo, up, origin, filled = _row_range(
+            lo, up, known, bool(d.get("flip_axis")))
+        if filled:
+            limit_source = " + ".join(
+                (["joint config"] if own_range else []) + filled)
+
         # the row's effort / velocity / mimic, else the source's
         stated_values, source_stated = over_source(
             {"effort": d.get("effort"), "velocity": d.get("velocity"),
@@ -857,6 +940,9 @@ def _config_tree(comps, adjacency, base, directed, chain, say=print,
         # joint_names:, a mimic of it and the URDF name stay with it
         identity = _directed_identity(d, by_name)
         name = d.get("name") or identity.key
+        if d.get("older_ranges") and say is not _quiet:
+            _say_older_range(name, row_ends, bool(d.get("flip_axis")),
+                             known, say)
         blank.extend((name, zeros, where) for where, zeros in
                      (("row", row_zeros), ("source", source_zeros)) if zeros)
         edge_info[(child, parent)] = {
@@ -1180,6 +1266,14 @@ def _carry_limits(adjacency, parent_of, edge_info, by_name, say=print):
             for end in ("lower", "upper"):
                 if info["range_origin"][end]["source"] == RANGE_CONFIG:
                     info["range_origin"][end] = stated[end]
+                elif is_placeholder_end(info["range_origin"], end):
+                    # an end the row leaves to the CAD (the template
+                    # writes a carried mate's end as a comment): where
+                    # every carried mate allows, as _meet_limits meets them
+                    pick = max if end == "lower" else min
+                    f = pick(found, key=lambda f: f[end])
+                    info[end] = float(f[end])
+                    info["range_origin"][end] = dict(f["origin"])
             continue
         _meet_limits(parent, child, info, found, own_mate, say)
 

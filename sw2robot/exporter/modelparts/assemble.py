@@ -1856,6 +1856,12 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
                                      base_hint, variant_source)
     up_axis = up_axis_of(config)
     anchors = {}
+    from ..jointcfg import restates_cad_ranges
+    if directed and restates_cad_ranges(config):
+        # an older joints.yaml: its row values may restate a CAD range
+        # since changed, which the build warns of (config_tree)
+        for d in directed:
+            d["older_ranges"] = True
     joints = build_tree(comps, adjacency, base, directed=directed,
                         root_rpy=root.rpy, root_z_offset=root.z_offset,
                         root_xyz=root.xyz, closures_out=closures_out,
