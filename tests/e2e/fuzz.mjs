@@ -1066,6 +1066,20 @@ export function makeSession({ browser, editor, workDir }) {
       pick.click();
       return true;
     })) { await S.settle(); }
+    // two more things the page keeps on purpose and a fresh load cannot have:
+    // the links picked together (their highlight; the bulk bar's x clears
+    // them), and a number typed in the joint panel and not applied yet, which
+    // outlives the panel's redraw (joint-type.js typedPanelFields: a field
+    // that differs from the value it was built with).
+    if (await S.eval(() => {
+      const bar = document.getElementById('bulkbar');
+      const picked = !!bar && getComputedStyle(bar).display !== 'none';
+      if (picked) { document.getElementById('bulkclose').click(); }
+      for (const inp of document.querySelectorAll('.jpanel input[type="number"]')) {
+        inp.value = inp.defaultValue;
+      }
+      return picked;
+    })) { await S.settle(); }
     const panel = await S.eval(() => window.__fz.panelSnapshot());
     await S.page.mouse.move(1, 1);
     await S.eval(() => document.activeElement?.blur?.());

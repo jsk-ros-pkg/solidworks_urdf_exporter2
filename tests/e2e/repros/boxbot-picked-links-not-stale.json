@@ -1,0 +1,92 @@
+{
+ "example": "boxbot",
+ "seed": 106,
+ "oracle": "stale",
+ "key": "/api/redo:link/drawn",
+ "detail": "after redo the page showed link base_link/drawn = \"99d1ff/1\", a fresh load shows \"ffffff/1\"",
+ "original_length": 18,
+ "reproducible": true,
+ "steps": [
+  "click button#autolimits#0  \"sweep each rotary joint over ±2π(±360°) \"",
+  "click button#boxselect#0  \"box-select mode: drag a rectangle to sel\"",
+  "click 3D base_link",
+  "key Control+z",
+  "redo"
+ ],
+ "actions": [
+  {
+   "kind": "click",
+   "loc": {
+    "ctx": {
+     "type": "doc",
+     "name": null
+    },
+    "sig": "button#autolimits",
+    "nth": 0
+   },
+   "label": "sweep each rotary joint over ±2π(±360°) ",
+   "container": "doc",
+   "group": null,
+   "overlay": null,
+   "verify": {
+    "undoRedo": true,
+    "persist": true,
+    "stale": false
+   },
+   "dialog": {
+    "prompt": "fzv_1",
+    "confirm": true
+   }
+  },
+  {
+   "kind": "click",
+   "loc": {
+    "ctx": {
+     "type": "doc",
+     "name": null
+    },
+    "sig": "button#boxselect",
+    "nth": 0
+   },
+   "label": "box-select mode: drag a rectangle to sel",
+   "container": "doc",
+   "group": null,
+   "overlay": null,
+   "verify": {
+    "undoRedo": false,
+    "persist": true,
+    "stale": false
+   },
+   "dialog": {
+    "prompt": "fzv_63",
+    "confirm": true
+   }
+  },
+  {
+   "kind": "viewerClick",
+   "link": "base_link",
+   "verify": {
+    "undoRedo": true,
+    "persist": false,
+    "stale": false
+   }
+  },
+  {
+   "kind": "key",
+   "key": "Control+z",
+   "verify": {
+    "undoRedo": true,
+    "persist": true,
+    "stale": false
+   }
+  },
+  {
+   "kind": "redo",
+   "verify": {
+    "undoRedo": false,
+    "persist": false,
+    "stale": true
+   }
+  }
+ ]
+}
