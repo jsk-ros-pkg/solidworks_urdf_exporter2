@@ -183,7 +183,8 @@ def place_sensor_frames(model, entries, link_overrides=None,
                 model.components, outputs,
                 excluded=list(getattr(model, "excluded", ()))
                 + list(getattr(model, "excluded_keys", ())),
-                cad_names=cad_names)
+                cad_names=cad_names,
+                cad_instances=getattr(model, "cad_instances", None))
             found = index.match(ref)
             gone = (index.presence(ref_key) if found.how == "none"
                     else None)

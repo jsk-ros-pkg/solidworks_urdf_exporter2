@@ -539,6 +539,10 @@ class RobotModel:
     # (``config_part_names``), built or not: an index of this model tells a
     # part the build leaves out from a misspelt name (linkref.model_index)
     cad_names: frozenset | None = None
+    # the full name of every instance of the CAD, built or not
+    # (``name_index.cad_instance_names``): such a name means that instance,
+    # never a part of the same short name inside a sub-assembly
+    cad_instances: frozenset | None = None
     # the instances an embedded SW2URDF configuration holds as links of
     # their own (RepresentationPolicy's ``hold``): a build variant keeps
     # them whole as the normal build does

@@ -27,7 +27,7 @@ from ..joint_types import (
     range_origin,
 )
 from ..jointcfg import ConfigError
-from ..jointref import JointIdentity
+from ..jointref import JointIdentity, row_id
 from ..linkref import (
     LEFT_OUT_WHY,
     left_out_stops,
@@ -317,7 +317,7 @@ def physics_from_cfg(j):
 
 
 def resolve_directed(comps, joints_cfg, adjacency=None, row_index=None,
-                     cad_names=None, problems=None):
+                     cad_names=None, problems=None, cad_instances=None):
     """Config 'joints' -> ordered list of directed edges.
 
     Each entry uses ``parent``/``child`` (preferred, defines the kinematic
@@ -339,6 +339,10 @@ def resolve_directed(comps, joints_cfg, adjacency=None, row_index=None,
     dropped by a variant) is skipped either way: that part's joints are
     what removing it removes.
 
+    ``cad_instances`` (:func:`~.name_index.cad_instance_names`): an end
+    that is the full name of an instance of the CAD is no part moved into
+    a sub-assembly (:meth:`~.name_index.NameIndex.moved_parts`).
+
     Each edge carries the row's joint identity (``"id"``, a
     :class:`~.jointref.JointIdentity`): the row's ``name:``, else its ends
     as the links they resolve to, in the row's direction.  An end naming
@@ -353,7 +357,8 @@ def resolve_directed(comps, joints_cfg, adjacency=None, row_index=None,
     passes it; a build stops on the first."""
     out = []
     index = NameIndex(comps,
-                      legacy_link_aliases(comps) if joints_cfg else {})
+                      legacy_link_aliases(comps) if joints_cfg else {},
+                      cad_instances=cad_instances)
     by_name = {c.name: c for c in comps}
     for j in joints_cfg or []:
         try:
@@ -434,7 +439,8 @@ def _resolve_row(j, comps, index, by_name, adjacency, row_index, cad_names):
     return {"name": j.get("name"),
             "id": JointIdentity(p_link or by_name[np_].link_name,
                                 c_link or by_name[nc].link_name,
-                                j.get("name") or None),
+                                j.get("name") or None,
+                                written=row_id(j)),
             "row": (row_index or {}).get(id(j)),
             "parent": np_, "child": nc,
             "type": j.get("type", "fixed"),

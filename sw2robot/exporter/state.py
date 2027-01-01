@@ -710,9 +710,10 @@ class GraphState(LaterKeysModel):
         "mates", "component_patterns", "unrecorded_features")
 
     # the graph.json this graph was loaded from (None: built in memory), and
-    # the part names of the package's saved configurations once read
+    # the part and instance names of the package's saved configurations
+    # once read (name_index._saved_names)
     _path: str | None = PrivateAttr(None)
-    _saved_part_names: frozenset | None = PrivateAttr(None)
+    _saved_names: tuple | None = PrivateAttr(None)
 
     def __eq__(self, other):
         # where a graph was read from is not part of what it holds

@@ -30,8 +30,9 @@ Each config key matches by its own rule, listed in :data:`RULES`:
   the full instance path, exactly, in any case;
 - ``exclude:``: :data:`INSTANCE_OR_SUBSTRING` (:class:`ExcludeList`): an
   entry that is the full name of an instance of the assembly names that
-  instance and what lies inside it; any other entry a substring, in any
-  case, of the component name or link name;
+  instance and what lies inside it; any other entry part, in any case, of
+  the component name or link name (:func:`contains_name`: never inside a
+  longer number);
 - ``joints:`` row ends: :data:`ROW_END`; ``base:``: :data:`BASE`;
 - ``force_fixed:`` and ``axis_joints:``: :data:`PAIR_END`;
 - the per-link sections and their references (``colors:``, ports, ...): a
@@ -50,6 +51,7 @@ Nothing here changes a name; it only reads the components and the graph.
 from __future__ import annotations
 
 import os
+import re
 from dataclasses import dataclass
 
 import numpy as np
@@ -61,28 +63,35 @@ EXACT = "exact"
 EXACT_NOCASE = "exact, any case"
 SUBSTRING_NOCASE = "substring, any case"
 # a joint row's end: the component's name or link name exactly, an old
-# ASCII-only key, a substring of a name or link name (first component in
-# build order), else the kept-whole instance the name sits in; with the
-# mates at hand, a sub-assembly the build expands names its parts
+# ASCII-only key, a part whose own name in its sub-assembly it is (a name
+# that is no full name of an instance of the CAD: moved_parts), a
+# substring of a name or link name (contains_name), the first component in
+# build order (NameIndex.part_candidates), else the kept-whole instance the
+# name sits in; with the mates at hand, a sub-assembly the build expands
+# names its parts
 ROW_END = "row end"
 # the base: name or link name exactly in any case, an old key, the part an
 # expanded sub-assembly is fixed by, a substring in any case (first
 # component in build order), else the kept-whole instance the name sits in
 BASE = "base"
 # an end of a force_fixed: pair or an axis_joints: entry: the component's
-# name or link name exactly, an old ASCII-only key, else the kept-whole
+# name or link name exactly, an old ASCII-only key, the one part whose own
+# name in its sub-assembly it is (as for a row end), else the kept-whole
 # instance the name sits in (a row end's rule without the substring)
 PAIR_END = "pair end"
 # the per-link reference of linkref.LinkIndex: key, SolidWorks name, old
-# key, emitted URDF name, the mesh only one link uses; no substring
+# key, emitted URDF name, the one part moved into a sub-assembly (as for a
+# row end), the mesh only one link uses; no substring
 LINK_KEY = "link key"
 # LINK_KEY, else a substring of a link or SolidWorks name, with a note
 LINK_KEY_OR_SUBSTRING = "link key, else substring"
 # an entry that is the full name of an instance of the assembly (its
 # instance path at any depth, or that path's link-name form, in any case)
 # names that instance and what lies inside it, never another instance whose
-# name merely contains it ("Foo-1" is not "Foo-10"); any other entry a
-# substring, in any case (ExcludeList)
+# name merely contains it ("Foo-1" is not "Foo-10"); any other entry part
+# of a name, in any case (contains_name: one written as an instance name
+# never inside a longer number, whether the instance exists or not)
+# (ExcludeList)
 INSTANCE_OR_SUBSTRING = "instance, else substring"
 
 
@@ -179,6 +188,71 @@ def rule_matches(key, patterns, name):
     bool
     """
     return matches(RULES[key].how, patterns, name)
+
+
+#: the end of a name written as an instance name (``Foo-1``, ``foo_1``)
+_INSTANCE_NUMBER = re.compile(r"[-_][0-9]+$")
+
+
+def contains_name(entry, name):
+    """Whether ``entry`` is part of ``name``, as a part-of-a-name reference
+    (an ``exclude:`` entry, a ``joints:`` row end) reads it.
+
+    An entry written as an instance name (ending in ``-<number>`` or
+    ``_<number>``) is never part of a longer number: ``Foo-1`` is in
+    ``leg-1/Foo-1`` but not in ``Foo-10``, whether ``Foo-1`` still exists
+    or not.  Any other entry is a plain substring (``screw``, ``M2x4``,
+    ``/Foo-1``).
+
+    Parameters
+    ----------
+    entry, name : str
+        Compared as given (the caller lower-cases both for a rule in any
+        case).
+
+    Returns
+    -------
+    bool
+    """
+    entry, name = str(entry), str(name)
+    # no instance name begins with "/": "/Foo-1" is the documented way to
+    # write part of a path
+    if entry.startswith("/") or not _INSTANCE_NUMBER.search(entry):
+        return entry in name
+    i = name.find(entry)
+    while i >= 0:
+        end = i + len(entry)
+        if end == len(name) or not name[end].isdigit():
+            return True
+        i = name.find(entry, i + 1)
+    return False
+
+
+def last_segment_names(comp):
+    """The names ``comp`` had as a part of its own sub-assembly: the last
+    segment of its instance path, and the last ``__`` segment of its link
+    name when it sits below the top level.
+
+    A part that the CAD moved into a sub-assembly (``thigh-1`` become
+    ``leg-1/thigh-1``) still answers to the name it had before.
+
+    Parameters
+    ----------
+    comp : Component
+
+    Returns
+    -------
+    set of str
+    """
+    name = str(comp.name)
+    if "/" not in name:
+        return set()
+    last = name.rsplit("/", 1)[1]
+    out = {last, _safe_name(last)}
+    link = str(getattr(comp, "link_name", "") or "")
+    if "__" in link:
+        out.add(link.rsplit("__", 1)[1])
+    return out
 
 
 def within(name, path):
@@ -293,11 +367,38 @@ def cad_part_names(graph):
     build that expanded the sub-assembly uses those names, and a build that
     keeps it whole must still know them as parts of the assembly.
     """
-    return _graph_part_names(graph) | _saved_part_names(graph)
+    return _graph_part_names(graph) | _saved_names(graph)[0]
 
 
-def _saved_part_names(graph):
-    """:func:`_graph_part_names` of every saved configuration of the package
+def cad_instance_names(graph):
+    """Every full name of an instance the CAD has (:func:`instance_names`),
+    in ``graph`` or in another saved configuration of its package: held,
+    hidden, excluded or suppressed in the configuration being built.
+
+    A reference that is one of them means that instance and no other; only
+    a name the CAD has no instance of is looked for as a part moved into a
+    sub-assembly (:meth:`NameIndex.moved_parts`).
+
+    Parameters
+    ----------
+    graph : GraphState
+
+    Returns
+    -------
+    frozenset of str
+        Lower-cased.
+
+    Raises
+    ------
+    ValueError
+        As :func:`cad_part_names`.
+    """
+    return frozenset(instance_names(graph)) | _saved_names(graph)[1]
+
+
+def _saved_names(graph):
+    """``(part names, instance names)``: :func:`_graph_part_names` and
+    :func:`instance_names` of every saved configuration of the package
     ``graph`` was loaded from (empty for a graph not read from a file),
     read once per graph.
 
@@ -309,24 +410,26 @@ def _saved_part_names(graph):
     """
     path = getattr(graph, "_path", None)
     if not path:
-        return frozenset()
-    if graph._saved_part_names is None:
+        return frozenset(), frozenset()
+    if graph._saved_names is None:
         from . import snapshots
         from .state import GraphState
-        names = set()
+        parts, instances = set(), set()
         for name, folder in snapshots.saved_graphs(path):
             other = os.path.abspath(folder / snapshots.GRAPH_FILE)
             if other == path:
-                names |= _graph_part_names(graph)
-                continue
-            snapshots.load_graph(folder, name)
-            try:
-                saved = GraphState.load(other)
-            except (OSError, ValueError) as e:
-                raise ValueError(f"Cannot read graph.json for {name!r}: {e}") from e
-            names |= _graph_part_names(saved)
-        graph._saved_part_names = frozenset(names)
-    return graph._saved_part_names
+                saved = graph
+            else:
+                snapshots.load_graph(folder, name)
+                try:
+                    saved = GraphState.load(other)
+                except (OSError, ValueError) as e:
+                    raise ValueError(
+                        f"Cannot read graph.json for {name!r}: {e}") from e
+            parts |= _graph_part_names(saved)
+            instances |= instance_names(saved)
+        graph._saved_names = (frozenset(parts), frozenset(instances))
+    return graph._saved_names
 
 
 def _graph_part_names(graph):
@@ -378,6 +481,34 @@ def _nested_instance_names(tree):
     return out
 
 
+@dataclass(frozen=True)
+class InnerPart:
+    """An instance below the top level, by the names an expanded build gives
+    it."""
+
+    name: str
+    link_name: str
+
+
+def inner_parts(graph):
+    """Every instance of ``graph`` below the top level, as
+    :meth:`NameIndex.moved_parts` reads a component.
+
+    For a step that has the graph and a URDF but no model: the components
+    of ``graph.json`` are the top level only.
+
+    Parameters
+    ----------
+    graph : GraphState
+
+    Returns
+    -------
+    list of InnerPart
+    """
+    return [InnerPart(path, link) for path, link in _nested_instance_names(
+        InstanceTree(graph, descend_unflagged=True))]
+
+
 def instance_names(graph):
     """Every full name of an instance of ``graph``, lower-cased: the
     instance path of each part and sub-assembly instance at every depth, and
@@ -399,7 +530,13 @@ def instance_names(graph):
     for pair in _nested_instance_names(
             InstanceTree(graph, descend_unflagged=True)):
         names.update(pair)
-    names.update(getattr(graph, "hidden", None) or [])
+    # a hidden instance may have no component record: its link name is made
+    # from its path, as the build would
+    for path in getattr(graph, "hidden", None) or []:
+        link, *below = (_safe_name(s) for s in str(path).split("/"))
+        for segment in below:
+            link = expanded_link_name(link, segment)
+        names.update((path, link))
     return {str(n).lower() for n in names if n}
 
 
@@ -413,7 +550,9 @@ class ExcludeList:
     name is that link name or an expanded part's link name under it.  The
     editor's Delete writes such names, and ``Foo-1`` must not take
     ``Foo-10`` with it.  Any other entry keeps the documented part-of-a-name
-    rule: a substring, in any case, of the component name or link name.
+    rule: part, in any case, of the component name or link name
+    (:func:`contains_name`), so an entry written as an instance name of a
+    part the CAD no longer has still never takes ``Foo-10``.
 
     Attributes
     ----------
@@ -470,7 +609,8 @@ class ExcludeList:
                 return True
             if link and (link == e or link.startswith(e + "__")):
                 return True
-        return any(e in low or (link and e in link) for e in self.partial)
+        return any(contains_name(e, low) or (link and contains_name(e, link))
+                   for e in self.partial)
 
 
 def names_cad_part(ref, cad_names):
@@ -491,6 +631,25 @@ def names_cad_part(ref, cad_names):
     r = str(ref).lower()
     rs = _safe_name(ref).lower()
     return any(r in n or rs in n for n in cad_names)
+
+
+def names_instance(ref, full_names):
+    """Whether ``ref`` is the full name of an instance in ``full_names``
+    (:func:`cad_instance_names`), as written or in its link-name form, in
+    any case.
+
+    Parameters
+    ----------
+    ref : str
+    full_names : set of str
+        Lower-cased full names.
+
+    Returns
+    -------
+    bool
+    """
+    return any(name in full_names
+               for name in (str(ref).lower(), _safe_name(ref).lower()))
 
 
 def names_expanded(ref, keys):
@@ -759,6 +918,11 @@ class NameIndex:
     aliases : dict, optional
         ``{old key: Component}`` (:func:`~.model.legacy_link_aliases`),
         when the caller already has it; read on first use otherwise.
+    cad_instances : set of str, optional
+        :func:`cad_instance_names` of the graph: a name that is the full
+        name of an instance the CAD has, held or not, is no part moved into
+        a sub-assembly (:meth:`moved_parts`).  Without it only the
+        components' own names are known.
 
     The lookups answer from tables of the components' names, link names,
     instance paths and instance links, made once on first use, so one
@@ -768,9 +932,10 @@ class NameIndex:
     are named (a caller that renames one makes a new index).
     """
 
-    def __init__(self, comps, aliases=None):
+    def __init__(self, comps, aliases=None, cad_instances=None):
         self.components = tuple(comps)
         self._aliases = aliases
+        self.cad_instances = frozenset(cad_instances or ())
         self._pair_ends = None
         self._tables = None
         self._legacy = None
@@ -848,28 +1013,84 @@ class NameIndex:
         if ref in self.aliases:
             _note_legacy_link(self.aliases[ref], ref)
             return self.aliases[ref].name
+        moved = self.moved_parts(ref)
+        if len(moved) == 1:
+            return moved[0].name
         return self.collapsed_anchor(ref)
 
-    def match_part(self, ref):
-        """Resolve a joint row end to a component name: exact, an old key,
-        then a substring of a link name or name (the first component).
+    def moved_parts(self, ref):
+        """The components below the top level whose own name in their
+        sub-assembly is ``ref`` (:func:`last_segment_names`): the part a
+        name written before the CAD moved it into a sub-assembly means.
+
+        Only a name the CAD has no instance of (:attr:`cad_instances`) is
+        read so: the full name of an instance the CAD still has -- held,
+        hidden, excluded, suppressed in the configuration being built --
+        means that instance and no other, even where a sub-assembly holds a
+        part of the same short name.
 
         Returns
         -------
-        str or None
+        list of Component
+            In build order; more than one when several sub-assemblies hold
+            a part of that name; empty for a full name of an instance.
+        """
+        ref = str(ref)
+        if names_instance(ref, self.cad_instances):
+            return []
+        return [c for c in self.components if ref in last_segment_names(c)]
+
+    def part_candidates(self, ref):
+        """Every component a reference to one part may mean, by the rule of
+        a ``joints:`` row end (:data:`ROW_END`).  Its first rules -- the
+        name itself, an old key, the part moved into a sub-assembly
+        (:meth:`moved_parts`) -- are the answer to "which part does this
+        name mean" that the rows, the pair ends (:meth:`pair_end`) and the
+        per-link sections (:meth:`~.linkref.LinkIndex.match`) share.
+
+        In order, the first rule that finds any: the component whose link
+        name or name is ``ref``; the one an old ASCII-only key names; the
+        parts whose own name in their sub-assembly is ``ref``
+        (:meth:`moved_parts`); the components ``ref`` is part of the link
+        name or name of (:func:`contains_name`).
+
+        Returns
+        -------
+        list of Component
+            One component when ``ref`` names one; several, in build order,
+            when more fit; empty when none fits.
         """
         from .model import _note_legacy_link
 
         c = self.exact(ref)
         if c is not None:
-            return c.name
+            return [c]
+        if not isinstance(ref, str):
+            return []
         if ref in self.aliases:
             _note_legacy_link(self.aliases[ref], ref)
-            return self.aliases[ref].name
-        for c in self.components:
-            if ref in c.link_name or ref in c.name:
-                return c.name
-        return None
+            return [self.aliases[ref]]
+        moved = self.moved_parts(ref)
+        if moved:
+            return moved
+        return [c for c in self.components
+                if contains_name(ref, c.link_name)
+                or contains_name(ref, c.name)]
+
+    def match_part(self, ref):
+        """Resolve a joint row end to a component name: the first of
+        :meth:`part_candidates` in build order.
+
+        A row end keeps taking the first where several fit (the row rule
+        robots are built with); the per-link sections do not guess
+        (:meth:`~.linkref.LinkIndex.match`).
+
+        Returns
+        -------
+        str or None
+        """
+        cands = self.part_candidates(ref)
+        return cands[0].name if cands else None
 
     def substring_links(self, ref):
         """The link names of the components whose link name or SolidWorks

@@ -1052,7 +1052,7 @@ def _loop_closures_cfg(model, joint_overrides, link_overrides=None):
     urdf_links = component_output_names(
         model.components, model.base_link,
         getattr(model, "root_link_name", "") or model.base_link,
-        link_overrides)
+        link_overrides, getattr(model, "cad_instances", None))
 
     # the URDF writer folds each lumped link into its fixed parent; a closure
     # end on one is on the link that now holds that part.  ``point`` and

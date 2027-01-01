@@ -53,7 +53,7 @@ from .geometry import (
     urdf_origin_matrix,
 )
 from .joint_types import is_multi_dof, is_single_dof
-from .linkref import LinkIndex, graph_components, link_key
+from .linkref import link_key, urdf_index
 from .package_file import PackageFileError
 from .ros_collision import (  # noqa: F401
     _COACD_CACHE_VERSION,
@@ -1654,8 +1654,7 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
     # `colors:` / `materials:` name a link by its canonical key, or by
     # another name of it (see exporter.linkref); resolve them once, against
     # the links as built, before any fold moves blocks between them
-    index = LinkIndex.from_urdf(
-        root, graph_components(os.path.join(pkg_dir, "graph.json")))
+    index = urdf_index(root, os.path.join(pkg_dir, "graph.json"))
     colors = index.resolve_map(color_entries(colors), "colors")
     materials = index.resolve_map(materials, "materials")
     loop_closures, gazebo_sensors, gz_sensors, gz_placements = _fold_tree(
