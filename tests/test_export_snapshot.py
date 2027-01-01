@@ -215,7 +215,7 @@ def test_urdf_sync_export_packages_the_overlay(urdf_pkg):
 
 
 def test_collision_preview_reads_the_state_of_its_start(urdf_pkg, monkeypatch):
-    from sw2robot.exporter import ros_export
+    from sw2robot.exporter import ros_collision
     hold = SimpleNamespace(started=threading.Event(),
                            release=threading.Event(), urdf=None)
 
@@ -225,7 +225,7 @@ def test_collision_preview_reads_the_state_of_its_start(urdf_pkg, monkeypatch):
         hold.release.wait()
         return {}
 
-    monkeypatch.setattr(ros_export, "collision_preview_glbs", held_preview)
+    monkeypatch.setattr(ros_collision, "collision_preview_glbs", held_preview)
     disk = urdf_pkg / "urdf" / "unit.urdf"
     original = disk.read_bytes()
     try:

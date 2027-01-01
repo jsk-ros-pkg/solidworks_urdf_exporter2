@@ -33,7 +33,7 @@ from .model import RobotModel, build_model
 from .name_index import cad_part_names
 from .namecfg import name_map, names_section
 from .output_gate import file_exists_resolver, require_valid
-from .ros_export import gz_sensors_from_config, place_sensor_frames
+from .ros_sensors import gz_sensors_from_config, place_sensor_frames
 from .urdf_writer import render_urdf
 from .variant import (
     VariantPlan,

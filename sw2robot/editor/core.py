@@ -265,7 +265,7 @@ def package_inputs(package_dir, config_path=None, base_hint=None,
     from sw2robot.exporter.export import package_config
     from sw2robot.exporter.pipeline import normal_output, variant_output
     from sw2robot.exporter.report import ignoring
-    from sw2robot.exporter.ros_export import _own_pkg_names
+    from sw2robot.exporter.ros_source import _own_pkg_names
     from sw2robot.exporter.state import GraphState
     from sw2robot.exporter.variant import variant_robot_name
 
@@ -1284,7 +1284,7 @@ def build_urdf(state: RobotCompilerState, sanitize: bool = True,
     # fold the mass-only links into their fixed parent so the weight reaches it
     # (export only; the editor keeps the stripped link so it stays selectable)
     if mass_only and fold_mass_only:
-        from sw2robot.exporter.ros_export import fold_fixed_links
+        from sw2robot.exporter.ros_fold import fold_fixed_links
         fold_fixed_links(root, only=mass_only)
 
     # the overlay is keyed by the base URDF's names: the renames go last
@@ -1471,10 +1471,8 @@ def _carried_files(name, urdf, joints, carried, options):
     to add, so the ZIP carries the loop closures and Gazebo sensors of
     ``carried`` (:func:`_portable_urdf`), each where the ROS 2 package of
     ``build`` has it.  What it cannot carry is named in a printed line."""
-    from sw2robot.exporter.ros_export import (
-        _gz_sensor_elements,
-        _loop_closures_yaml,
-    )
+    from sw2robot.exporter.ros_export import _loop_closures_yaml
+    from sw2robot.exporter.ros_sensors import _gz_sensor_elements
 
     replaced, added = {}, []
     if not carried:

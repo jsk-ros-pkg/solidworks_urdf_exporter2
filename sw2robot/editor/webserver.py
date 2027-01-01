@@ -263,8 +263,13 @@ _PRELOAD_MODULES = (
     "sw2robot.exporter.model",
     "sw2robot.exporter.package_options",
     "sw2robot.exporter.pipeline",
+    "sw2robot.exporter.ros_collision",
     "sw2robot.exporter.ros_export",
+    "sw2robot.exporter.ros_fold",
     "sw2robot.exporter.ros_mesh",
+    "sw2robot.exporter.ros_progress",
+    "sw2robot.exporter.ros_sensors",
+    "sw2robot.exporter.ros_source",
     "sw2robot.exporter.snapshots",
     "sw2robot.exporter.state",
     "sw2robot.exporter.swcom",
@@ -998,10 +1003,8 @@ class _Handler(JointRoutes, LinkRoutes, RobotRoutes, CollisionRoutes, ExportRout
                 return txt
             import xml.etree.ElementTree as _ET
 
-            from sw2robot.exporter.ros_export import (
-                _read_mass_only,
-                fold_fixed_links,
-            )
+            from sw2robot.exporter.ros_export import _read_mass_only
+            from sw2robot.exporter.ros_fold import fold_fixed_links
             # fold the mass-only links too, so the "merge fixed" preview
             # matches what the export produces (build_ros_description folds
             # them via the same sidecar; a variant's export folds the

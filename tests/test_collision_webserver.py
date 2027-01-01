@@ -158,7 +158,7 @@ def _set_state(monkeypatch, state, **new):
 def test_frame_edit_rejects_late_preview_parts(server, monkeypatch):
     """An already running decomposition may finish after the edit."""
     from sw2robot.editor import webserver as web
-    from sw2robot.exporter import ros_export
+    from sw2robot.exporter import ros_collision
 
     base, pkg = server
 
@@ -167,7 +167,7 @@ def test_frame_edit_rejects_late_preview_parts(server, monkeypatch):
         assert _post(base, "/api/set_root_pose", {"xyz": [0.01, 0, 0]})[0] == 200
         progress(2, 2, "base_link", "late.glb")
 
-    monkeypatch.setattr(ros_export, "collision_preview_glbs", generate)
+    monkeypatch.setattr(ros_collision, "collision_preview_glbs", generate)
     _set_state(monkeypatch, web._coll_preview_job,
                running=True, parts={}, inflight=[])
     web._run_coll_preview_job(str(pkg), "fingertip", "urdf/fingertip.urdf", "balanced")

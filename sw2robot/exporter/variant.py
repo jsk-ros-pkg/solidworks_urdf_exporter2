@@ -2523,7 +2523,7 @@ def variant_gz_sensors(entries, normal, expanded, plan, model,
     """
     from .linkref import model_index
     from .names import emitted_link_names
-    from .ros_export import move_gz_sensor
+    from .ros_sensors import move_gz_sensor
 
     if not entries:
         return []

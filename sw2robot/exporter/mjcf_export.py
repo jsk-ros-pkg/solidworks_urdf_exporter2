@@ -41,7 +41,8 @@ import numpy as np
 from sw2robot._text_io import open_lf
 
 from .joint_types import is_multi_dof, is_rotary, is_single_dof
-from .ros_export import urdf_base_link, write_ros_description_package
+from .ros_export import write_ros_description_package
+from .ros_fold import urdf_base_link
 
 # MuJoCo geom groups the converter emits: 2 = visual (no contact), 3 =
 # collision.  The extras below follow the same convention, and put sites on 4 so
@@ -312,7 +313,7 @@ def close_loops(root, urdf_root, closures):
         cannot hold, or cuts a slide with no mass on either side.
     """
     from .geometry import urdf_link_world_poses
-    from .ros_export import urdf_root_link
+    from .ros_fold import urdf_root_link
 
     worldbody = root.find("worldbody")
     bodies = {b.get("name"): b for b in worldbody.iter("body")}
@@ -547,7 +548,7 @@ def closed_home(urdf_path, urdf_root, closures, home=None):
     from skrobot.utils.mjcf_converter import _expand_home, _home_angles
     from skrobot.utils.urdf import URDF
 
-    from .ros_export import urdf_root_link
+    from .ros_fold import urdf_root_link
 
     urdf = URDF.load(urdf_path)
     angles = dict(_home_angles(_expand_home(dict(home or {}), urdf), urdf))

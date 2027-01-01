@@ -52,7 +52,7 @@ def _build_files(pkg_dir, robot_name, urdf_stem):
     :func:`~.export.build`) for the URDF ``urdf/<urdf_stem>.urdf``."""
     from . import report
     from .link_table import table_path
-    from .ros_export import GZ_SENSORS_SIDECAR
+    from .ros_sensors import GZ_SENSORS_SIDECAR
 
     urdf = os.path.join(pkg_dir, "urdf", urdf_stem + ".urdf")
     # the meshes already there, which the build reads (their names were cut

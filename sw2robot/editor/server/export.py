@@ -261,10 +261,10 @@ def _export_zip(pkg_dir, robot_name, options=None, colors=None,
 
     from sw2robot.exporter.package_options import RosOptions
     from sw2robot.exporter.ros_export import (
-        ExportCancelled,
         build_ros_description,
         ros_pkg_name,
     )
+    from sw2robot.exporter.ros_progress import ExportCancelled
     ros = options.ros or RosOptions()
     pkg = ros_pkg_name(robot_name, ros.pkg_name)
     files = build_ros_description(
@@ -618,10 +618,10 @@ def _um_export_params(pkg_dir, params):
         read (:class:`~sw2robot.exporter.package_file.PackageFileError`).
     """
     from sw2robot.exporter.ros_export import (
-        _read_gz_sensors,
         _read_loop_closures,
         _read_mass_only,
     )
+    from sw2robot.exporter.ros_sensors import _read_gz_sensors
     state = _um["state"]
     if state is None:
         raise ValueError(f"no URDF overlay is loaded for {pkg_dir}")
@@ -665,7 +665,7 @@ def _normal_export_params(pkg_dir, urdf_rel, params):
     from sw2robot.exporter import jointcfg
     from sw2robot.exporter.pipeline import normal_output
     from sw2robot.exporter.report import ignoring
-    from sw2robot.exporter.ros_export import _own_pkg_names
+    from sw2robot.exporter.ros_source import _own_pkg_names
     from sw2robot.exporter.state import GraphState
 
     graph = GraphState.load(os.path.join(pkg_dir, "graph.json"))
@@ -693,7 +693,7 @@ def _run_export(pkg_dir, robot_name, colors, params, gen):
     /api/export/zip/download.
     ``gen`` is this job's progress generation: cancelling abandons in-flight
     CoACD parts, so their late progress reports must not touch a newer job."""
-    from sw2robot.exporter.ros_export import ExportCancelled
+    from sw2robot.exporter.ros_progress import ExportCancelled
     _stage_map = {"collision": "collision", "meshes": "convert meshes",
                   "mjcf": "build MJCF", "zip": "package + zip"}
 

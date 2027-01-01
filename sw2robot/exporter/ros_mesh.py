@@ -537,6 +537,20 @@ URL_STYLES = ("package", "relative")
 _MESH_CACHE_VERSION = 7
 
 
+# ----------------------------------------------------------- mesh cache + reuse
+# The slow part of an export is per-source mesh work: trimesh's load (a 3DXML is
+# a zipped XML the loader parses) plus the format conversion.  Two things speed
+# it up, both here: (1) load each source ONCE and reuse it (a 'copy()' costs ~ms
+# vs the ~100-200ms load -- the same source feeds the size measurement, the
+# visual .dae and the collision .stl); (2) disk-cache the converted bytes + the
+# geometry measurements keyed by source CONTENT, so a re-export (ros.zip then
+# ros2.zip, or the same model again) skips trimesh entirely.
+#
+# NB the mesh path is deliberately SERIAL: trimesh's 3DXML loader and the
+# COLLADA exporter are pure-Python (GIL-bound), so a thread pool over them only
+# oversubscribes and runs ~2x SLOWER (measured).  CoACD is different (a
+# compiled lib that releases the GIL) and IS parallelised (ros_collision).
+
 class _MeshCache:
     """Per-export mesh cache: load each source's trimesh ONCE (the dominant
     cost), hand out cheap mutable copies for conversion, and disk-cache both the

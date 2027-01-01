@@ -10,7 +10,7 @@ import pytest
 import trimesh
 import yaml
 
-from sw2robot.exporter import ros_export
+from sw2robot.exporter import ros_collision, ros_export
 from sw2robot.exporter.collision import (
     CONFIG_MARKER,
     CollisionConfigError,
@@ -236,7 +236,7 @@ def test_coacd_mode_uses_the_link_parameters(pkg, monkeypatch):
             halves.append(box)
         return halves
 
-    monkeypatch.setattr(ros_export, "convex_decomposition", fake_decomposition)
+    monkeypatch.setattr(ros_collision, "convex_decomposition", fake_decomposition)
     monkeypatch.setattr(_coacd_module(), "is_coacd_available", lambda: True)
     root = _build(pkg, {BACK: {"mode": "coacd", "coacd": {
         "quality": "fine", "threshold": 0.04, "max_convex_hull": 9}}})

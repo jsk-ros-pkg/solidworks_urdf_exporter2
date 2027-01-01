@@ -48,7 +48,7 @@ def writer_inputs(out) -> dict:
 
 def collision_modes():
     """The ``collision`` choices (:data:`~.ros_export.COLLISION_MODES`)."""
-    from .ros_export import COLLISION_MODES
+    from .ros_collision import COLLISION_MODES
     return COLLISION_MODES
 
 

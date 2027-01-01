@@ -174,7 +174,7 @@ def _preview_urdf_text(pkg_dir, urdf_rel):
 def _run_coll_preview_job(pkg_dir, robot_name, urdf_text, quality, mode="coacd"):
     """Background collision preview of ``urdf_text`` (see
     :func:`_preview_urdf_text`)."""
-    from sw2robot.exporter.ros_export import collision_preview_glbs
+    from sw2robot.exporter.ros_collision import collision_preview_glbs
 
     def _on_start(link):                  # a link's decomposition began
         with _coll_preview_lock:

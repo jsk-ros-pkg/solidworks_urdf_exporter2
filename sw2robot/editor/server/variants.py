@@ -295,7 +295,7 @@ def _variant_preview(graph, yml_txt, variant="", pkg_dir=None, urdf_rel=None):
     from sw2robot.exporter.joint_types import is_movable
     from sw2robot.exporter.model import safe_name
     from sw2robot.exporter.pipeline import variant_output
-    from sw2robot.exporter.ros_export import _own_pkg_names
+    from sw2robot.exporter.ros_source import _own_pkg_names
     from sw2robot.exporter.variant import (
         JOINT_TYPES,
         variant_inputs,
