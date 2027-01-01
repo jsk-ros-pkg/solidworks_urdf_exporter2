@@ -396,7 +396,9 @@ touching coplanar faces COINCIDENT, a cylinder resting on a plane TANGENT.
 Expect to correct some joints in the joint config or the editor. The STEP
 hierarchy is flattened (one link candidate per solid), the largest solid is
 marked grounded (STEP has no fixed flag), and there are no materials or mass
-properties (inertia comes from the mesh).
+properties (inertia comes from the mesh). A part placed through a mirror or a
+scale keeps it in its own mesh, so its link pose stays a rotation and a shift;
+a part without a solid body is left out, with a warning that names it.
 
 ### Remove personal metadata before sharing CAD files (no SolidWorks)
 

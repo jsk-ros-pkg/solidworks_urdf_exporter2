@@ -728,6 +728,20 @@ class GraphState(LaterKeysModel):
         check_declared_mimics(self.joints)
         return self
 
+    @model_validator(mode="after")
+    def _rigid_worlds(self):
+        # a link's place is a rotation and a shift; a mirror or scale belongs
+        # in the mesh (see geometry.rigid_placement_error)
+        from .geometry import require_rigid_placement
+        for component in self.components:
+            require_rigid_placement(component.name, component.world)
+        for path, sub in self.subassemblies.items():
+            document = path.replace("\\", "/").rsplit("/", 1)[-1]
+            for component in sub.components:
+                require_rigid_placement(f"{document}: {component.name}",
+                                        component.world)
+        return self
+
     def save(self, path):
         exclude = {} if self.read_failures else {"read_failures": True}
         if self.origin is None:

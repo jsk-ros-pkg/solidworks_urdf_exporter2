@@ -30,6 +30,7 @@ import tempfile
 import numpy as np
 
 from .. import __version__
+from .geometry import require_rigid_placement
 from .inertia import MM_TO_M
 from .model import safe_name
 from .state import (
@@ -122,7 +123,9 @@ class GraphBuilder:
         geometry : trimesh.Trimesh | str | build123d.Shape
             The part in its own frame.
         pose : array_like (4, 4) | None
-            Part frame -> robot frame (identity when None).
+            Part frame -> robot frame (identity when None).  A rotation and
+            a shift only: a mirror or scale belongs in ``geometry``, and any
+            other pose raises ValueError naming the part.
         fixed : bool
             Grounded.  A single fixed part is the robot's base.
         mass : float | None
@@ -149,6 +152,7 @@ class GraphBuilder:
         world = np.eye(4) if pose is None else np.array(pose, float)
         if world.shape != (4, 4):
             raise ValueError(f"part {name!r}: pose must be 4x4")
+        require_rigid_placement(name, world)
         world[:3, 3] *= self.scale
         rgba = None if color is None else _parse_color(color)
         self._parts[name] = {
