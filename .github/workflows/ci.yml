@@ -498,6 +498,7 @@ jobs:
           node verify_obj_export.mjs http://localhost:8090
           node verify_obj_materials.mjs http://localhost:8090
           node verify_editor_font.mjs http://localhost:8090
+          node verify_editor_locale.mjs http://localhost:8090
           node verify_update_bar.mjs http://localhost:8090
           node verify_combine_link_meshes.mjs http://localhost:8090
           node verify_overlay_column.mjs http://localhost:8090

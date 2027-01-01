@@ -1344,13 +1344,14 @@ ${a.n} 個のリンク: 名前をクリックで全選択、矢印で折りた�
   const isLang = code => LANGS.some(l => l.code === code);
 
   function detectLang() {
-    // ?lang=<code> wins (deep-linking / deterministic tests) and is
-    // remembered; otherwise a saved choice, otherwise the first of the
+    // ?lang=<locale> wins (deep-linking / deterministic tests) and its
+    // supported language is remembered; otherwise a saved choice, then the first of the
     // browser's preferred languages we have.
     const q = new URLSearchParams(location.search).get('lang');
-    if (isLang(q)) {
-      localStorage.setItem('sw2robot.lang', q);
-      return q;
+    const requested = q && LANGS.find(l => l.match.test(q));
+    if (requested) {
+      localStorage.setItem('sw2robot.lang', requested.code);
+      return requested.code;
     }
     const saved = localStorage.getItem('sw2robot.lang');
     if (isLang(saved)) { return saved; }
