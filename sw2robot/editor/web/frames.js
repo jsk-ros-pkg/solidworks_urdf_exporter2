@@ -171,6 +171,7 @@ export function undimAll() {
   dimmedMats.forEach((orig, m) => {
     m.transparent = orig.t;
     m.opacity = orig.o;
+    m.needsUpdate = true;
   });
   dimmedMats.clear();
 }
@@ -186,6 +187,8 @@ function dimMaterial(m) {
   dimmedMats.set(m, { t: m.transparent, o: m.opacity });
   m.transparent = true;
   m.opacity = TF_DIM_OPACITY;
+  // recompile the opaque shader variant so it honours the fade's alpha
+  m.needsUpdate = true;
 }
 function meshMaterials(c) {
   const out = [];

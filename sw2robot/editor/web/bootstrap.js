@@ -32,6 +32,9 @@ new MutationObserver(neutralHemisphere).observe(viewer, {
 viewer.ambientLight.intensity = 0.3 * Math.PI;
 viewer.directionalLight.intensity = 0.7 * Math.PI;
 viewer.directionalLight.castShadow = false;
+// The unused shadow receiver is invisible but still writes depth. From below
+// it blocks the transparent overlays drawn over the robot.
+viewer.plane.visible = false;
 function headlight() {
   const dl = viewer.directionalLight;
   dl.position.copy(viewer.camera.position);
