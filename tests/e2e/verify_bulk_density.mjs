@@ -20,6 +20,8 @@ try {
     !document.querySelector('#status').textContent.includes('failed'),
   { timeout: 60000 });
   await waitForModel();
+  await page.waitForSelector('#treemode option[value="subassembly"]:enabled');
+  await page.select('#treemode', 'subassembly');
   await page.waitForFunction(() => [...document.querySelectorAll('span.gname')]
     .some(el => el.textContent.trim() === 'leg_right_krs-2'));
   await page.evaluate(() => [...document.querySelectorAll('span.gname')]
