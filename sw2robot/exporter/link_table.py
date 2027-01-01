@@ -43,6 +43,7 @@ The table (a dict, stored as JSON)::
                                           # the CAD coordinate systems'
                                           # frame links (Port.cad_frame)
      "config": digest of the joint config text the build read,
+     "inputs": the package files the build read (:func:`build_inputs`),
      "urdf": digest of the URDF text it was written with}
 
 ``"range"`` says, for a joint with a travel range (revolute, prismatic;
@@ -89,6 +90,8 @@ import json
 import os
 
 from sw2robot._cached_file import replace_text
+
+from .state import package_path
 
 TABLE_SUFFIX = ".links.json"
 
@@ -322,7 +325,67 @@ def urdf_digest(urdf_text):
     return hashlib.sha256(urdf_text.encode("utf-8")).hexdigest()
 
 
-def write_link_table(urdf_path, model, urdf_text, yml_txt=None):
+def build_inputs(pkg_dir):
+    """What a build reads from ``pkg_dir`` besides its joint config and
+    ``configurations.yaml``, as a table records it (``"inputs"``).
+
+    ``{"graph": SHA-256 of graph.json's bytes, "meshes": SHA-256 of the
+    name and size of each mesh file graph.json names, those of its
+    sub-assemblies too}``.  graph.json counts
+    by its content, so a copied or unzipped package is the same; the meshes
+    by their size only, so that asking is cheap on a package with hundreds
+    of meshes (an extraction that writes new meshes writes graph.json too).
+    A mesh that is missing counts as size -1.
+
+    Raises
+    ------
+    OSError
+        graph.json cannot be read.
+    ValueError
+        graph.json is not JSON.
+    """
+    gj = os.path.join(pkg_dir, "graph.json")
+    with open(gj, "rb") as f:
+        raw = f.read()
+    data = json.loads(raw)
+    data = data if isinstance(data, dict) else {}
+    documents = data.get("subassemblies")
+    documents = documents.values() if isinstance(documents, dict) else ()
+    names = {data.get("assembly_mesh")}
+    for state in (data, *documents):
+        parts = state.get("components") if isinstance(state, dict) else None
+        names.update(c.get("mesh_file") for c in
+                     (parts if isinstance(parts, list) else ())
+                     if isinstance(c, dict))
+    meshes = hashlib.sha256()
+    for name in sorted(n for n in names if isinstance(n, str) and n):
+        try:
+            size = os.path.getsize(package_path(pkg_dir, name))
+        except FileNotFoundError:
+            size = -1
+        meshes.update(f"{name}\0{size}\n".encode("utf-8", "surrogatepass"))
+    return {"graph": hashlib.sha256(raw).hexdigest(),
+            "meshes": meshes.hexdigest()}
+
+
+def inputs_current(table, pkg_dir):
+    """Whether the package files the build of ``table`` read are those on
+    disk (:func:`build_inputs`).  A table of an older build records none:
+    it counts as current (it is rebuilt at the next edit, which records
+    them), so such a package is not rebuilt on every load.
+
+    Raises
+    ------
+    OSError, ValueError
+        As :func:`build_inputs`.
+    """
+    recorded = table.get("inputs")
+    if recorded is None:
+        return True
+    return recorded == build_inputs(pkg_dir)
+
+
+def write_link_table(urdf_path, model, urdf_text, yml_txt=None, inputs=None):
     """Write the table of ``model`` beside ``urdf_path``, with the digest
     (``"config"``, :func:`config_digest`) of the joint config text
     ``yml_txt`` it was built from: its rows are those of that text; and the
@@ -335,10 +398,15 @@ def write_link_table(urdf_path, model, urdf_text, yml_txt=None):
     model : sw2robot.exporter.model.Model
     urdf_text : str
     yml_txt : str, optional
+    inputs : dict, optional
+        :func:`build_inputs` of the package as the build read it; a table
+        without it counts as current (:func:`inputs_current`).
     """
     table = {**link_table(model, urdf_text),
              "config": config_digest(yml_txt),
              "urdf": urdf_digest(urdf_text)}
+    if inputs is not None:
+        table["inputs"] = inputs
     replace_text(table_path(urdf_path),
                  json.dumps(table, indent=1, ensure_ascii=False) + "\n")
 

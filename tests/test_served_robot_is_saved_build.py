@@ -225,3 +225,121 @@ def test_edit_after_a_hand_edited_active_configuration_is_kept(server):
     assert _upper(_served(base)) == 0.7
     origin = _served(base).find("joint[@name='base__plate']/origin")
     assert float(origin.get("xyz").split()[2]) == pytest.approx(0.2)
+
+
+# -- graph.json: a re-extraction changes what the build reads ---------------
+
+def _add_part(pkg, name="tool-1"):
+    """Add a part to graph.json, as a re-extraction does."""
+    graph = json.loads((pkg / "graph.json").read_bytes())
+    part = dict(next(c for c in graph["components"]
+                     if c["name"] == "plate-1"), name=name,
+                link_name=name.split("-")[0])
+    graph["components"].append(part)
+    _write(pkg / "graph.json", json.dumps(graph))
+
+
+def _counting_rebuild(monkeypatch):
+    from sw2robot.editor.server import commit
+
+    calls, real = [], commit._rebuild
+
+    def rebuild(pkg_dir, yml):
+        calls.append(pkg_dir)
+        real(pkg_dir, yml)
+
+    monkeypatch.setattr(commit, "_rebuild", rebuild)
+    return calls
+
+
+def _links(pkg):
+    root = ET.parse(pkg / URDF_REL).getroot()
+    return {e.get("name") for e in root.findall("link")}
+
+
+def test_page_load_shows_a_changed_graph_json(server):
+    base, pkg, cfg = server
+    assert "tool" not in {e.get("name") for e in _served(base).findall("link")}
+    _add_part(pkg)
+    info = _get(base, "/api/info")
+    assert info["build_warning"] is None
+    assert "tool" in {e.get("name") for e in _served(base).findall("link")}
+
+
+def test_a_graph_json_that_does_not_build_keeps_the_last_robot(server):
+    base, pkg, cfg = server
+    before = (pkg / URDF_REL).read_bytes()
+    graph = json.loads((pkg / "graph.json").read_bytes())
+    graph["components"] = "not a list"
+    _write(pkg / "graph.json", json.dumps(graph))
+    info = _get(base, "/api/info")
+    assert info["build_warning"] and "do not build" in info["build_warning"]
+    assert (pkg / URDF_REL).read_bytes() == before
+
+
+def test_unchanged_graph_json_is_not_rebuilt(tmp_path, monkeypatch):
+    from sw2robot.editor.server.commit import bring_up_to_date
+
+    pkg = tmp_path / ROBOT
+    _package(pkg)
+    calls = _counting_rebuild(monkeypatch)
+    assert bring_up_to_date(str(pkg), URDF_REL) is None
+    assert calls == []
+    _add_part(pkg)
+    assert bring_up_to_date(str(pkg), URDF_REL) is None
+    assert len(calls) == 1 and "tool" in _links(pkg)
+    assert bring_up_to_date(str(pkg), URDF_REL) is None
+    assert len(calls) == 1
+
+
+def test_a_table_of_an_older_build_is_not_rebuilt_on_each_load(
+        tmp_path, monkeypatch):
+    from sw2robot.editor.server.commit import bring_up_to_date
+    from sw2robot.exporter.link_table import table_path
+
+    pkg = tmp_path / ROBOT
+    _package(pkg)
+    path = table_path(str(pkg / URDF_REL))
+    with open(path, encoding="utf-8") as f:
+        table = json.load(f)
+    assert "inputs" in table
+    del table["inputs"]
+    _write(path, json.dumps(table))
+    calls = _counting_rebuild(monkeypatch)
+    for _ in range(2):
+        assert bring_up_to_date(str(pkg), URDF_REL) is None
+    assert calls == []
+
+
+def test_a_copied_package_is_not_rebuilt(tmp_path, monkeypatch):
+    from sw2robot.editor.server.commit import bring_up_to_date
+
+    pkg = tmp_path / ROBOT
+    _package(pkg)
+    copy = tmp_path / "copy" / ROBOT
+    shutil.copytree(pkg, copy, copy_function=shutil.copyfile)  # new times
+    for f in copy.rglob("*"):
+        os.utime(f, (1_000_000_000, 1_000_000_000))
+    calls = _counting_rebuild(monkeypatch)
+    assert bring_up_to_date(str(copy), URDF_REL) is None
+    assert calls == []
+
+
+@pytest.mark.parametrize("name", ["meshes/arm.stl", "meshes\\arm.stl"])
+def test_a_mesh_inside_a_subassembly_counts(tmp_path, name):
+    """Also as a package written on Windows names it."""
+    from sw2robot.exporter.link_table import build_inputs
+
+    (tmp_path / "meshes").mkdir()
+    mesh = tmp_path / "meshes" / "arm.stl"
+    mesh.write_bytes(b"x" * 10)
+    _write(tmp_path / "graph.json", json.dumps({
+        "components": [],
+        "subassemblies": {"C:/cad/leg.SLDASM": {
+            "components": [{"name": "arm-1", "mesh_file": name}]}}}))
+    before = build_inputs(str(tmp_path))
+    assert build_inputs(str(tmp_path)) == before
+    mesh.write_bytes(b"x" * 11)
+    after = build_inputs(str(tmp_path))
+    assert after["graph"] == before["graph"]
+    assert after["meshes"] != before["meshes"]
