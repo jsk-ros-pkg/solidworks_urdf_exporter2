@@ -463,8 +463,8 @@ def _verify_parallel(paths):
     except OSError:
         ordered = list(paths)
     try:
-        from concurrent.futures import ProcessPoolExecutor
-        with ProcessPoolExecutor(max_workers=workers) as pool:
+        from sw2robot._process_pool import process_pool
+        with process_pool(workers) as pool:
             return dict(pool.map(_verify_one, ordered))
     except Exception as e:
         print(f"      note: mesh verification fell back to one core ({e!r})")

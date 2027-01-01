@@ -352,8 +352,8 @@ def _mirror_meshes(jobs):
         # at 10 s or at 10 s plus everything else
         ordered = sorted(jobs, key=lambda j: -sizes.get(j[0], 0))
         try:
-            from concurrent.futures import ProcessPoolExecutor
-            with ProcessPoolExecutor(max_workers=workers) as pool:
+            from sw2robot._process_pool import process_pool
+            with process_pool(workers) as pool:
                 return dict(pool.map(_mirror_one, ordered))
         except Exception as e:
             logger.warning(f"      note: mirroring meshes fell back to one core ({e!r})")

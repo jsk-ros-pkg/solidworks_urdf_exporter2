@@ -35,10 +35,10 @@ The steps of `sw2robot.exporter.modelparts.assemble.build_model`, in order: chec
 
 ## 4. Layers
 
-The shared helpers (`sw2robot._log`, `sw2robot._text_io`, `sw2robot._cached_file`) are at the bottom, then the exporter, then the editor and the MCP server (`sw2robot.mcp_server`) side by side. Inside the editor, only the web server puts the server parts together.
+The shared helpers (`sw2robot._log`, `sw2robot._text_io`, `sw2robot._cached_file`, `sw2robot._process_pool`) are at the bottom, then the exporter, then the editor and the MCP server (`sw2robot.mcp_server`) side by side. Inside the editor, only the web server puts the server parts together.
 
 ```layers
-sw2robot._log, sw2robot._text_io, sw2robot._cached_file must not import sw2robot/exporter/, sw2robot/editor/, sw2robot.mcp_server
+sw2robot._log, sw2robot._text_io, sw2robot._cached_file, sw2robot._process_pool must not import sw2robot/exporter/, sw2robot/editor/, sw2robot.mcp_server
 sw2robot/exporter/ must not import sw2robot/editor/, sw2robot.mcp_server
 sw2robot/exporter/modelparts/ must not import sw2robot.exporter.pipeline, sw2robot.exporter.export, sw2robot.exporter.variant, sw2robot.exporter.ros_export, sw2robot.exporter.mjcf_export
 sw2robot/editor/ must not import sw2robot.mcp_server
@@ -66,6 +66,7 @@ Each line is `A must not import B`, with the modules allowed anyway in `(except 
 | Reuse of a generated file (inputs, never times) | `sw2robot._cached_file` | `tests/test_generated_file_keys.py` |
 | Putting a cached or shared file in place | `sw2robot._cached_file` | `tests/test_cached_file_sites.py` |
 | How many constraints a set of mate rows is | `sw2robot.exporter.mate_rank` | `tests/test_mate_rank_frame.py` |
+| Every process pool (its workers end with the build) | `sw2robot._process_pool` | `tests/test_process_pool.py` |
 | Every SVD | `sw2robot.exporter.linalg.svd` | `tests/test_exporter_svd.py` |
 | No silent broad `except` | (allow-list in the test) | `tests/test_silent_handlers.py` |
 | The options of a package export | `sw2robot.exporter.package_options` | `tests/test_package_options.py` |
