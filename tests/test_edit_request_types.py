@@ -68,7 +68,7 @@ FIELDS = {
     "set_joint_reviewed": {"link": "text", "reviewed": "flag"},
     "set_exclude": {"name": "text", "names": "texts", "on": "flag",
                     "clear": "flag"},
-    "set_material": {"link": "text", "density": "number"},
+    "set_material": {"link": "text", "links": "texts", "density": "number"},
     "set_masses": {"link": "text", "mass": "number"},
     "set_link_inertial": {"link": "text", "inertial": "object"},
     "set_mass_reviewed": {"link": "text", "links": "texts",

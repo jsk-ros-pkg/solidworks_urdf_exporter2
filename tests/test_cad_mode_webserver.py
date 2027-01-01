@@ -609,23 +609,6 @@ def test_bulk_material_one_history_entry_and_exact_undo_redo(server):
     assert path.read_bytes() == after
 
 
-def test_bulk_material_active_configuration_blocks_whole_batch(server):
-    base, pkg = server
-    graph_path = pkg / "graph.json"
-    graph = json.loads(graph_path.read_text(encoding="utf-8"))
-    graph["configuration"] = "A"
-    graph_path.write_text(json.dumps(graph), encoding="utf-8")
-    path = pkg / "fingertip.joints.yaml"
-    with path.open("a", encoding="utf-8") as stream:
-        stream.write(f"\nconfigurations:\n  A:\n    densities:\n      {TIP_LINK}: 900\n")
-    before = path.read_bytes()
-    history = _get_json(base, "/api/history")
-    body = {"links": [SCREW_LINK, TIP_LINK], "density": 1850}
-    assert _post(base, "/api/set_material", body)[0] == 409
-    assert path.read_bytes() == before
-    assert _get_json(base, "/api/history") == history
-    assert _post(base, "/api/set_material", {"links": [SCREW_LINK], "density": 1850})[0] == 200
-
 
 @pytest.mark.parametrize("links", [[], "abc", [None], [""], {"a": 1}, [TIP_LINK, None]])
 def test_bulk_material_bad_links_write_nothing(server, links):

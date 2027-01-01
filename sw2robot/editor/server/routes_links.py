@@ -478,17 +478,20 @@ def _set_exclude(ctx, body):
 
 
 def _set_material(ctx, body):
-    link = body.get("link")
+    # {link} or {links: [...]}: a list is one edit, one rebuild and one undo
+    bulk = body.get("links") is not None
     density = body.get("density")     # None = remove override
-    link = ctx.names.link_keys.get(link, link)
+    keys = ctx.names.link_keys
+    links = list(dict.fromkeys(keys.get(x, x) for x in _links_asked(body)))
     doc = ctx.doc
-    _set_number_override(doc, "densities", link, density)
-    if density:
-        # a density and a target mass are two ways to define the same
-        # weight -- keep them mutually exclusive per link
-        _set_number_override(doc, "masses", link, None)
+    for link in links:
+        _set_number_override(doc, "densities", link, density)
+        if density:
+            # a density and a target mass are two ways to define the same
+            # weight -- keep them mutually exclusive per link
+            _set_number_override(doc, "masses", link, None)
 
-    def weighed(_b, a):
+    def weighed(link, a):
         # the build weighs the link with the density asked: it says so in
         # the link's stamp (what mass that gives is the build's business --
         # a mesh's volume, or SolidWorks' mass scaled)
@@ -498,13 +501,18 @@ def _set_material(ctx, body):
         return got is not None and _close(float(got), float(density))
 
     def reply(_res):
-        print(f"[sw2robot.web] set_material: {link} -> {density}")
-        return {"link": link, "density": density}
-    return Save(f"material of {link[:30]}", "link", [want_setting(
-        link, link, "densities",
-        None if density is None else float(density), weighed,
-        f"the rebuilt link '{link}' does not weigh what density "
-        f"{density} gives")], reply)
+        print(f"[sw2robot.web] set_material: {', '.join(links)} -> {density}")
+        return {"density": density,
+                **({"links": links} if bulk else {"link": links[0]})}
+    return Save(f"material of {links[0][:30]}"
+                + (f" +{len(links) - 1}" if len(links) > 1 else ""), "link", [
+        want_setting(
+            link, link, "densities",
+            None if density is None else float(density),
+            lambda _b, a, link=link: weighed(link, a),
+            f"the rebuilt link '{link}' does not weigh what density "
+            f"{density} gives")
+        for link in links], reply)
 
 
 def _masses_before(ctx, body):
@@ -584,8 +592,8 @@ def _set_link_inertial(ctx, body):
         reply)
 
 
-def _reviewed_links(body):
-    """The links a set_mass_reviewed request sends: {link} or {links: []}."""
+def _links_asked(body):
+    """The links a request about one or more sends: {link} or {links: []}."""
     links = body.get("links")
     if links is None:
         links = [body.get("link")]
@@ -600,7 +608,7 @@ def _set_mass_reviewed(ctx, body):
     # undo takes it back.
     on = bool(body.get("reviewed", True))
     keys = ctx.names.link_keys
-    links = list(dict.fromkeys(keys.get(x, x) for x in _reviewed_links(body)))
+    links = list(dict.fromkeys(keys.get(x, x) for x in _links_asked(body)))
     if on:
         from sw2robot.exporter.state import GraphState
 
@@ -906,7 +914,7 @@ LINK_EDITS = with_requests({
         needs_message="no package/name"),
     "set_material": Edit(
         cad=_set_material, urdf=SAME_AS_CAD,
-        needs=_link, needs_message="no package/link"),
+        needs=_links_asked, needs_message="no package/link"),
     "set_masses": Edit(
         cad=_set_masses, before=_masses_before,
         urdf="target mass is only editable in CAD mode; use set_inertial "
@@ -919,7 +927,7 @@ LINK_EDITS = with_requests({
         needs=_link, needs_message="no package/link"),
     "set_mass_reviewed": Edit(
         cad=_set_mass_reviewed, urdf="mass review is a CAD-mode concept",
-        needs=_reviewed_links, needs_message="no package/link"),
+        needs=_links_asked, needs_message="no package/link"),
     "set_mass_only": Edit(
         cad=_set_mass_only,
         urdf="mass-only is edited via set_types in URDF-input mode",
