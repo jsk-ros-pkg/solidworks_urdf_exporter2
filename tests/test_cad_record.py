@@ -816,6 +816,16 @@ def test_the_record_changes_no_built_file(tmp_path):
                    for r, _, fs in os.walk(plain) for f in fs)
     assert files == sorted(os.path.relpath(os.path.join(r, f), recorded)
                            for r, _, fs in os.walk(recorded) for f in fs)
+    # a link table records the graph.json its build read ("inputs"):
+    # compared without it, it is the same too
     differ = [f for f in files if f != "graph.json"
+              and not f.endswith(".links.json")
               and not filecmp.cmp(plain / f, recorded / f, shallow=False)]
     assert differ == []
+    tables = [f for f in files if f.endswith(".links.json")]
+    assert tables
+    for f in tables:
+        a, b = (json.loads((d / f).read_text(encoding="utf-8"))
+                for d in (plain, recorded))
+        assert a.pop("inputs")["graph"] != b.pop("inputs")["graph"]
+        assert a == b

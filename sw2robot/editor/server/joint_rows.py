@@ -198,6 +198,7 @@ def _live_rows(pkg_dir, yml_txt):
     same function (with no URDF built yet too)."""
     from sw2robot.exporter.link_table import (
         config_digest,
+        inputs_current,
         package_table,
         rebuilt_table,
     )
@@ -207,8 +208,10 @@ def _live_rows(pkg_dir, yml_txt):
         return None
     urdf = built_urdf_path(pkg_dir)
     table = package_table(pkg_dir, urdf) if urdf else None
-    if not table or table.get("config") != config_digest(yml_txt):
-        # the build read another joints.yaml (or wrote a template after)
+    if not table or table.get("config") != config_digest(yml_txt) \
+            or not inputs_current(table, pkg_dir):
+        # the build read another joints.yaml (or wrote a template after),
+        # or another graph.json
         table = rebuilt_table(pkg_dir, urdf, yml_txt) or {}
     mirrored = {e.get("key") for e in (table.get("links") or {}).values()
                 if e.get("mirrored_from")}

@@ -1671,9 +1671,11 @@ def _table_digest(pkg_dir, urdf_rel):
 
 def _built_from(pkg_dir, urdf_rel, yml_txt):
     """Whether the served URDF is the build of the joints.yaml ``yml_txt``:
-    its link table (:mod:`sw2robot.exporter.link_table`) records that text,
-    or one that differs from it only in sections the build does not read
-    (:data:`UNBUILT_SECTIONS`) and that an edit without a rebuild replaced.
+    its link table (:mod:`sw2robot.exporter.link_table`) records the
+    graph.json and meshes on disk (:func:`~sw2robot.exporter.link_table.
+    inputs_current`) and that text, or one that differs from it only in
+    sections the build does not read (:data:`UNBUILT_SECTIONS`) and that an
+    edit without a rebuild replaced.
     A URDF with no table to tell (an older build) counts as built from it;
     one whose table cannot be made from the files on disk does not.
 
@@ -1683,7 +1685,11 @@ def _built_from(pkg_dir, urdf_rel, yml_txt):
     one first, and one whose ``configurations.yaml`` cannot be read is
     not known to be either (the build refuses it and says why)."""
     from sw2robot.exporter import snapshots
-    from sw2robot.exporter.link_table import config_digest, package_table
+    from sw2robot.exporter.link_table import (
+        config_digest,
+        inputs_current,
+        package_table,
+    )
 
     from .package import _graph_origin
 
@@ -1704,6 +1710,14 @@ def _built_from(pkg_dir, urdf_rel, yml_txt):
         return False
     if not table:
         return True
+    try:
+        if not inputs_current(table, pkg_dir):
+            # graph.json or its meshes changed since (a re-extraction)
+            return False
+    except (OSError, ValueError) as e:
+        logger.warning(f"[sw2robot.web] {urdf_rel} is not known to be the "
+                       f"build of graph.json: it cannot be read ({e!r})")
+        return False
     # a table of a build that read no joints.yaml records none
     digest = table.get("config")
     if digest == config_digest(yml_txt):

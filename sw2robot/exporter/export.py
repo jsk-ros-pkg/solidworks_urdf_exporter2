@@ -1323,6 +1323,9 @@ def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
             snapshots.activate(pkg_dir, index)
         print(f"[build] configuration {active!r} from its saved snapshot")
         graph = GraphState.load(os.path.join(pkg_dir, GRAPH_FILE))
+    # the package files this build reads, recorded in its link table
+    from .link_table import build_inputs
+    inputs = build_inputs(pkg_dir)
     # what the extraction could not read, in this build's report too
     read_failures.report_in_build(graph)
     robot_name = graph.robot_name
@@ -1372,7 +1375,7 @@ def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
     # editor reads it back (never part of an exported package)
     write_link_table(urdf_path, model, out.urdf,
                      None if config_bytes is None
-                     else config_bytes.decode("utf-8"))
+                     else config_bytes.decode("utf-8"), inputs=inputs)
     # (an SW2URDF config's member components, lumped into their configured
     # link, are folded by write_urdf itself)
     # Surface parts that resolved + got a mesh but whose geometry never makes it
