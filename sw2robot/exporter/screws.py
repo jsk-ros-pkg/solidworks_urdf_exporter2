@@ -814,7 +814,7 @@ def _load_mesh(pkg_dir, mesh_file, cache):
     """World-independent mesh of a ``mesh_file``, metres, loaded once."""
     if mesh_file in cache:
         return cache[mesh_file]
-    from .ros_export import _load_mesh_metres
+    from .ros_mesh import _load_mesh_metres
     root = os.path.realpath(pkg_dir)
     path = os.path.realpath(package_path(root, mesh_file))
     mesh = None

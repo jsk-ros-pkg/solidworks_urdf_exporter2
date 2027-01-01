@@ -264,6 +264,7 @@ _PRELOAD_MODULES = (
     "sw2robot.exporter.package_options",
     "sw2robot.exporter.pipeline",
     "sw2robot.exporter.ros_export",
+    "sw2robot.exporter.ros_mesh",
     "sw2robot.exporter.snapshots",
     "sw2robot.exporter.state",
     "sw2robot.exporter.swcom",

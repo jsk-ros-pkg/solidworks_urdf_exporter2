@@ -11,7 +11,7 @@ import numpy as np
 import pytest
 import trimesh
 
-from sw2robot.exporter import ros_export, validate
+from sw2robot.exporter import ros_mesh, validate
 from sw2robot.exporter.ros_export import (
     _gz_spawn_z,
     _MeshCache,
@@ -28,7 +28,7 @@ def _counting_decoder(monkeypatch, plain=True):
         calls.append(str(src))
         return trimesh.creation.box(extents=(0.1, 0.2, 0.3)), plain
 
-    monkeypatch.setattr(ros_export, "_decode_mesh_metres", decode)
+    monkeypatch.setattr(ros_mesh, "_decode_mesh_metres", decode)
     return calls
 
 

@@ -1208,13 +1208,13 @@ def _reporting(fn):
 
 def _sharing_meshes(fn):
     """Run the build ``fn`` decoding each mesh file once
-    (:func:`~.ros_export.shared_meshes`): the dropped-geometry check and the
+    (:func:`~.ros_mesh.shared_meshes`): the dropped-geometry check and the
     packages it writes read the same meshes."""
     import functools
 
     @functools.wraps(fn)
     def wrapper(*args, **kwargs):
-        from .ros_export import shared_meshes
+        from .ros_mesh import shared_meshes
         with shared_meshes():
             return fn(*args, **kwargs)
     return wrapper
