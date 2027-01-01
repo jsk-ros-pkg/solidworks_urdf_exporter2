@@ -52,6 +52,8 @@ closed.
 
 ## Pull requests
 
+Before changing the code, read [ARCHITECTURE.md](ARCHITECTURE.md): the flow, the layers, and which module decides which rule.
+
 ### Issue-first
 
 Implementation PRs must reference an **accepted** issue — an issue a maintainer
