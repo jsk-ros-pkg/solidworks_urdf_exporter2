@@ -71,6 +71,46 @@ def _hist_put(pkg_dir, history):
     h["redo"][:] = history["redo"]
 
 
+class JointsYamlNotWritten(OSError):
+    """joints.yaml could not be written; file and history are unchanged."""
+
+    def __init__(self, yml, error):
+        super().__init__(
+            f"{os.path.basename(yml)} could not be written ({error!r}); it "
+            f"and the undo history are as they were")
+        self.yml, self.error = yml, error
+
+
+class RestoreFailed(Exception):
+    """A rebuild failed and joints.yaml could not be put back either.
+
+    joints.yaml and the undo/redo history are left as the step or edit
+    made them (they agree: the history holds the step that wrote the file),
+    while the served robot is whatever the failed rebuild left.
+    """
+
+    def __init__(self, yml, build_error, write_error):
+        super().__init__(
+            f"the rebuild failed ({build_error!r}) and "
+            f"{os.path.basename(yml)} could not be put back "
+            f"({write_error!r}): the file and the undo history keep the "
+            f"change, the robot shown may not be its build")
+        self.yml = yml
+        self.build_error, self.write_error = build_error, write_error
+
+
+def _save(pkg_dir, yml, text, history):
+    """The one way the editor writes joints.yaml and moves its history:
+    write ``text``, then make ``history`` the history of ``pkg_dir``.  When
+    the write fails nothing has changed (:class:`JointsYamlNotWritten`), so
+    file and history move together or not at all."""
+    try:
+        replace_text(yml, text)
+    except OSError as e:
+        raise JointsYamlNotWritten(yml, e) from e
+    _hist_put(pkg_dir, history)
+
+
 class HistoryConflict(Exception):
     """An undo or redo that cannot take back only its own edit, because
     joints.yaml was changed outside the editor where that edit changed it.
@@ -118,12 +158,13 @@ def _take_back(source, target, current):
 
 
 def _snapshot(pkg_dir, label, before, after):
-    """Note the edit ``label`` from ``before`` to ``after`` in the history;
-    it clears the redo stack."""
-    h = _hist(pkg_dir)
+    """The history of ``pkg_dir`` with the edit ``label`` from ``before`` to
+    ``after`` noted in it (the redo stack cleared), for :func:`_save`."""
+    h = _hist_copy(pkg_dir)
     h["undo"].append(_Step(label, before, after))
     del h["undo"][:-50]
     h["redo"].clear()
+    return h
 
 
 class JointsYamlRefused(Exception):
@@ -203,8 +244,8 @@ def _commit_yaml(pkg_dir, yml, new_text, label, urdf_rel=None):
     _check_room(pkg_dir)
     with open(yml, encoding="utf-8") as f:
         old_text = f.read()
-    replace_text(yml, new_text)
-    _snapshot(pkg_dir, label, old_text, new_text)
+    _save(pkg_dir, yml, new_text, _snapshot(pkg_dir, label, old_text,
+                                            new_text))
 
 
 def _rebuild(pkg_dir, yml):
@@ -233,9 +274,14 @@ def _restore_yaml(pkg_dir, yml, text, history, build=None):
     -------
     bool
         Whether the restored joints.yaml built.
+
+    Raises
+    ------
+    JointsYamlNotWritten
+        ``text`` could not be written: joints.yaml and the history are left
+        as they are (the callers raise :class:`RestoreFailed`).
     """
-    replace_text(yml, text)
-    _hist_put(pkg_dir, history)
+    _save(pkg_dir, yml, text, history)
     try:
         if build is None:
             _rebuild(pkg_dir, yml)
@@ -356,14 +402,26 @@ def _commit_and_build(pkg_dir, yml, new_text, label, urdf_rel=None,
             _rebuild(pkg_dir, yml)
         else:
             build()
-    except ConfigError as e:
-        if _restore_yaml(pkg_dir, yml, old_text, history, build):
+    except Exception as e:
+        if _put_back(pkg_dir, yml, old_text, history, build, e) \
+                and isinstance(e, ConfigError):
             raise JointsYamlRefused([str(e)]) from e
         return e
-    except Exception as e:
-        _restore_yaml(pkg_dir, yml, old_text, history, build)
-        return e
     return None
+
+
+def _put_back(pkg_dir, yml, text, history, build, error):
+    """:func:`_restore_yaml` after the rebuild failed with ``error``.
+
+    Raises
+    ------
+    RestoreFailed
+        joints.yaml could not be written back.
+    """
+    try:
+        return _restore_yaml(pkg_dir, yml, text, history, build)
+    except JointsYamlNotWritten as w:
+        raise RestoreFailed(yml, error, w.error) from w
 
 
 def _check_yaml(pkg_dir, yml, new_text, urdf_rel=None):
@@ -1801,6 +1859,11 @@ def step_history(pkg_dir, yml, src):
     HistoryConflict
         The file was changed outside the editor where the step would change
         it.  File and history are left as they are.
+    JointsYamlNotWritten
+        The step's text could not be written: file and history unchanged.
+    RestoreFailed
+        The rebuild failed and the file could not be put back: file and
+        history both keep the step.
     """
     dst = "redo" if src == "undo" else "undo"
     h = _hist(pkg_dir)
@@ -1828,12 +1891,13 @@ def step_history(pkg_dir, yml, src):
     if text is None:
         raise HistoryConflict(src, step.label, yml)
     history = _hist_copy(pkg_dir)
-    h[src].pop()
-    h[dst].append(back)
-    replace_text(yml, text)
+    moved = _hist_copy(pkg_dir)
+    moved[src].pop()
+    moved[dst].append(back)
+    _save(pkg_dir, yml, text, moved)
     try:
         _rebuild(pkg_dir, yml)
     except Exception as e:
-        _restore_yaml(pkg_dir, yml, current, history)
+        _put_back(pkg_dir, yml, current, history, None, e)
         return step.label, e, None
     return step.label, None, note
