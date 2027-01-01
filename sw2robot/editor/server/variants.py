@@ -294,32 +294,30 @@ def _variant_preview(graph, yml_txt, variant="", pkg_dir=None, urdf_rel=None):
     """
     from sw2robot.exporter.joint_types import is_movable
     from sw2robot.exporter.model import safe_name
-    from sw2robot.exporter.pipeline import variant_output
+    from sw2robot.exporter.pipeline import package_output
     from sw2robot.exporter.ros_source import _own_pkg_names
-    from sw2robot.exporter.variant import (
-        JOINT_TYPES,
-        variant_inputs,
-    )
+    from sw2robot.exporter.variant import JOINT_TYPES
 
     cfg = _yaml_config(yml_txt)
     name = _variant_name(cfg, variant)
     # as `build --variant` does: the variant's saved configuration and its
     # settings, and `mirror_limbs:` writes its reflected meshes into the
-    # package (reused while fresh, as the normal build does)
-    shared = cfg
-    graph, cfg, meshes_dir = variant_inputs(graph, cfg, name, pkg_dir)
-    # the sequence `build --variant` runs (exporter.pipeline), the expanded
-    # model included, its problems collected as the plan's issues for the
-    # panels
+    # package (reused while fresh, as the normal build does), resolved and
+    # made where every way out makes it (exporter.pipeline.package_output),
+    # the expanded model included, its problems collected as the plan's
+    # issues for the panels; the spec is read from what it resolved
     render = bool(pkg_dir and urdf_rel)
-    out = variant_output(
-        graph, cfg, name, plane_config=shared,
-        spec=lambda known: _editor_variant_spec(
-            cfg, graph, name, known or (), source=known is None),
-        meshes_dir=meshes_dir, collect=True,
+
+    def spec_of(resolved_graph, merged):
+        return lambda known: _editor_variant_spec(
+            merged, resolved_graph, name, known or (), source=known is None)
+
+    made = package_output(
+        graph, cfg, name, pkg_dir=pkg_dir, spec_of=spec_of, collect=True,
         urdf_path=(os.path.join(pkg_dir, *str(urdf_rel).split("/"))
                    if render else None),
         own_pkgs=_own_pkg_names(pkg_dir) if render else ())
+    graph, cfg, out = made.graph, made.config, made.out
     plan, expanded, model = out.plan, out.expanded, out.model
     known = [c.link_name for c in expanded.components]
     # settings under a kept sub-assembly's own link name, keyed as planned
@@ -585,7 +583,7 @@ def _variant_preview(graph, yml_txt, variant="", pkg_dir=None, urdf_rel=None):
             "sensors": sensors, "graph": graph,
             "expanded": expanded, "model": model, "urdf": urdf,
             "mass_only": mass_only, "closures": out.closures,
-            "known_links": known, "config": cfg}
+            "known_links": known, "config": cfg, "out": out}
 
 
 def _file_signature(path):
