@@ -42,10 +42,20 @@ function jointAxisArray(j) {
 // mutate the live urdf-loader joint so the 3D model + drag behave as the new
 // type, WITHOUT reloading the URDF (topology is identical across a type flip).
 function patchJointTypeLive(j, type) {
+  if (j.jointType !== 'fixed' && j.jointType !== type) {
+    // The type setter zeroes jointValue without resetting the transform.
+    // Restore the old type's zero pose while its motion is still available.
+    const ignoreLimits = j.ignoreLimits;
+    j.ignoreLimits = true;
+    try {
+      withJointOpSuppressed(() => j.setJointValue(0));
+    } finally {
+      j.ignoreLimits = ignoreLimits;
+    }
+  }
   if (type === 'fixed') {
     if (j.jointType !== 'fixed') {
       axisMemory.set(j.name, j.axis.toArray());  // remember for un-fixing later
-      withJointOpSuppressed(() => j.setJointValue(0));   // rest before locking
     }
     j.jointType = 'fixed';
     return;
@@ -58,7 +68,15 @@ function patchJointTypeLive(j, type) {
   // the range and physics are the build's to decide: until the rebuild
   // answers (takeRebuiltJoint), the panel offers none of them
   j.awaitingFile = true;
-  withJointOpSuppressed(() => j.setJointValue(0));
+  // A follower's pose is driven by its leader even when only its type changed.
+  const leader = j.mimicJoint && viewer.robot.joints[j.mimicJoint];
+  withJointOpSuppressed(() => {
+    if (leader) {
+      j.updateFromMimickedJoint(...leader.jointValue);
+    } else {
+      j.setJointValue(0);
+    }
+  });
 }
 
 // the joint elements the build writes for a joint's type: after a type flip

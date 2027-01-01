@@ -1,0 +1,87 @@
+{
+ "example": "quadruped",
+ "seed": 34701,
+ "oracle": "kinematics",
+ "key": "moved:/api/set_frame_only",
+ "detail": "/api/set_frame_only must not move links, but link rear_left_shin moved (max element diff 1.71e+0)",
+ "original_length": 37,
+ "reproducible": true,
+ "steps": [
+  "range row:rear_left_shin input[type=range]#0 = \"-2.3511869413778186\"",
+  "select row:rear_left_shin select.jtypesel#0 = \"prismatic\"  \"revolutecontinuousprismaticplanarfloatin\"",
+  "click row:rear_left_thigh input.geo[type=checkbox]#0  \"export this link's shape and weight. Unc\""
+ ],
+ "actions": [
+  {
+   "kind": "range",
+   "loc": {
+    "ctx": {
+     "type": "row",
+     "name": "rear_left_shin"
+    },
+    "sig": "input[type=range]",
+    "nth": 0
+   },
+   "label": "",
+   "container": "tree",
+   "group": null,
+   "overlay": null,
+   "verify": {
+    "undoRedo": false,
+    "persist": true
+   },
+   "value": "-2.3511869413778186",
+   "dialog": {
+    "prompt": "fzv_27",
+    "confirm": true
+   }
+  },
+  {
+   "kind": "select",
+   "loc": {
+    "ctx": {
+     "type": "row",
+     "name": "rear_left_shin"
+    },
+    "sig": "select.jtypesel",
+    "nth": 0
+   },
+   "label": "revolutecontinuousprismaticplanarfloatin",
+   "container": "tree",
+   "group": null,
+   "overlay": null,
+   "verify": {
+    "undoRedo": false,
+    "persist": false
+   },
+   "value": "prismatic",
+   "dialog": {
+    "prompt": "fzv_16",
+    "confirm": false
+   }
+  },
+  {
+   "kind": "click",
+   "loc": {
+    "ctx": {
+     "type": "row",
+     "name": "rear_left_thigh"
+    },
+    "sig": "input.geo[type=checkbox]",
+    "nth": 0
+   },
+   "label": "export this link's shape and weight. Unc",
+   "container": "tree",
+   "group": null,
+   "overlay": null,
+   "verify": {
+    "undoRedo": false,
+    "persist": false
+   },
+   "dialog": {
+    "prompt": "fzv_97",
+    "confirm": true
+   }
+  }
+ ]
+}
