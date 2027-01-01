@@ -103,11 +103,17 @@ class JointIdentity:
         ``name:`` and no ends.
     name : str or None
         The row's ``name:``; it wins over the ends.
+    written : str or None
+        The row's id as written (:func:`row_id`), when the identity is a
+        row's: a ``joint_names:`` key written before the CAD changed what
+        the ends resolve to (a part moved into a sub-assembly) still names
+        the joint (``Joint.former_names``).  Not part of who the joint is.
     """
 
     parent: str | None
     child: str | None
     name: str | None = None
+    written: str | None = field(default=None, compare=False)
 
     @property
     def key(self):

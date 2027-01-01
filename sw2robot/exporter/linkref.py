@@ -40,8 +40,8 @@ from dataclasses import dataclass, field
 
 from .posed_mesh import file_mesh_stem
 
-MATCH_KINDS = ("key", "sw_name", "alias", "output", "mesh", "ambiguous",
-               "none")
+MATCH_KINDS = ("key", "sw_name", "alias", "output", "mesh", "part",
+               "ambiguous", "none")
 
 #: What :meth:`LinkIndex.presence` answers for a reference.
 #: ``"generated"`` is a link ``mirror_limbs:`` will make, which an index of
@@ -416,6 +416,14 @@ class LinkIndex:
     cad_names : set or None
         :func:`~.name_index.cad_part_names` of the graph: every part the
         CAD has, built or not.  None knows no part beyond the links.
+    cad_instances : set or None
+        :func:`~.name_index.cad_instance_names` of the graph: the full
+        name of every instance the CAD has, built or not.  None knows only
+        the links and :attr:`excluded`.
+    graph : GraphState or None
+        The graph beside a URDF (:func:`urdf_index`).  Its parts inside
+        sub-assemblies and its instance names are read when a name is
+        looked for as a moved part (:meth:`_moved_part`).
     mirror_specs : list or None
         The config's ``mirror_limbs:``, for a link this build splits
         (:meth:`presence`).
@@ -432,6 +440,8 @@ class LinkIndex:
     components: list = field(default_factory=list)
     excluded: set = field(default_factory=set)
     cad_names: set | None = None
+    cad_instances: set | None = None
+    graph: object | None = None
     mirror_specs: list | None = None
     copies_pending: bool = False
 
@@ -500,7 +510,7 @@ class LinkIndex:
         import xml.etree.ElementTree as ET
         parser = ET.XMLParser(target=ET.TreeBuilder(insert_comments=True))
         root = ET.parse(path, parser=parser).getroot()
-        return cls.from_urdf(root, graph_components(graph_path))
+        return urdf_index(root, graph_path)
 
     def outputs(self):
         """``{emitted URDF name: key}``.
@@ -559,6 +569,9 @@ class LinkIndex:
             key = outputs[ref]
             return LinkMatch(key, f"'{ref}' is the URDF name of link "
                                   f"'{key}'; use '{key}'", "output")
+        moved = self._moved_part(ref)
+        if moved is not None:
+            return moved
         if self._names_unheld_part(ref):
             # a part this build leaves out (excluded, hidden, not in the
             # configuration or variant being built) names no link, not even
@@ -584,6 +597,49 @@ class LinkIndex:
                                    "entry by the link -- applied to none",
                              "ambiguous")
         return LinkMatch(None, f"'{ref}' matched no link", "none")
+
+    def _moved_part(self, ref):
+        """The link of the part ``ref`` named before the CAD moved it into
+        a sub-assembly (:meth:`~.name_index.NameIndex.moved_parts`, the
+        rule a ``joints:`` row end finds it by too), so that a per-link
+        section finds the part its row finds; None when no held part fits.
+
+        A name that is the full name of an instance the CAD still has
+        (:attr:`cad_instances`, :attr:`excluded`), built or not, means that
+        instance and no other; the rule itself says so, for the rows and
+        pair ends as for this.  Where several held parts fit, none is
+        guessed.
+
+        Parameters
+        ----------
+        ref : str
+
+        Returns
+        -------
+        LinkMatch or None
+        """
+        from .name_index import NameIndex, cad_instance_names, inner_parts
+
+        known = set(self.cad_instances or ())
+        known.update(str(n).lower() for n in self.excluded)
+        comps = list(self.components)
+        if self.graph is not None:
+            known |= cad_instance_names(self.graph)
+            comps += inner_parts(self.graph)
+        cands = NameIndex([c for c in comps if c.link_name in self.entries],
+                          cad_instances=known).moved_parts(ref)
+        keys = list(dict.fromkeys(c.link_name for c in cands))
+        if len(keys) == 1:
+            return LinkMatch(keys[0], f"'{ref}' is part '{cands[0].name}' "
+                                      f"of link '{keys[0]}'; use "
+                                      f"'{keys[0]}'", "part")
+        if keys:
+            return LinkMatch(None, f"'{ref}' fits {len(keys)} parts "
+                                   f"({', '.join(str(c.name) for c in cands)}"
+                                   "); key the entry by one of their links ("
+                                   f"{', '.join(keys)}) -- applied to none",
+                             "ambiguous")
+        return None
 
     def presence(self, ref, keys=None, mirror_specs=None):
         """Whether ``ref`` is in this build, left out of it, or unknown.
@@ -924,7 +980,7 @@ class LinkIndex:
 
 
 def component_index(comps, outputs=None, excluded=(), cad_names=None,
-                    mirror_specs=None):
+                    mirror_specs=None, cad_instances=None):
     """The index of a model's components, before or without a URDF.
 
     Parameters
@@ -940,6 +996,8 @@ def component_index(comps, outputs=None, excluded=(), cad_names=None,
         :func:`~.name_index.cad_part_names` of the graph.
     mirror_specs : list of dict, optional
         The config's ``mirror_limbs:``.
+    cad_instances : set of str, optional
+        :func:`~.name_index.cad_instance_names` of the graph.
 
     Returns
     -------
@@ -949,7 +1007,8 @@ def component_index(comps, outputs=None, excluded=(), cad_names=None,
 
     outputs = outputs or {}
     index = LinkIndex(components=list(comps), excluded=set(excluded),
-                      cad_names=cad_names, mirror_specs=mirror_specs)
+                      cad_names=cad_names, cad_instances=cad_instances,
+                      mirror_specs=mirror_specs)
     for comp in comps:
         key = comp.link_name
         entry = index.entries.setdefault(key, LinkEntry(key))
@@ -973,7 +1032,8 @@ def model_index(model, link_overrides=None, cad_names=None,
         The joint config's ``link_names:``.
     cad_names, mirror_specs : optional
         As :func:`component_index`; ``cad_names`` defaults to the model's
-        own (``RobotModel.cad_names``).
+        own (``RobotModel.cad_names``), as the CAD's instance names do
+        (``RobotModel.cad_instances``).
 
     Returns
     -------
@@ -986,12 +1046,34 @@ def model_index(model, link_overrides=None, cad_names=None,
     outputs = component_output_names(
         model.components, model.base_link,
         getattr(model, "root_link_name", "") or model.base_link,
-        link_overrides or {})
+        link_overrides or {}, getattr(model, "cad_instances", None))
     return component_index(
         model.components, outputs,
         excluded=list(getattr(model, "excluded", ()))
         + list(getattr(model, "excluded_keys", ())),
-        cad_names=cad_names, mirror_specs=mirror_specs)
+        cad_names=cad_names, mirror_specs=mirror_specs,
+        cad_instances=getattr(model, "cad_instances", None))
+
+
+def urdf_index(root, graph_path):
+    """The index of a URDF's links with the package's graph beside it: the
+    one a step that has no model (an export, the editor) resolves names with.
+
+    Parameters
+    ----------
+    root : xml.etree.ElementTree.Element
+        The ``<robot>`` element, parsed with comments kept.
+    graph_path : str or None
+        The package's ``graph.json``; none read when missing.
+
+    Returns
+    -------
+    LinkIndex
+    """
+    graph = _graph_beside(graph_path)
+    index = LinkIndex.from_urdf(root, graph.components if graph else [])
+    index.graph = graph
+    return index
 
 
 def graph_components(graph_path):
@@ -1005,10 +1087,16 @@ def graph_components(graph_path):
     -------
     list of Component
     """
+    graph = _graph_beside(graph_path)
+    return list(graph.components) if graph else []
+
+
+def _graph_beside(graph_path):
+    """The graph at ``graph_path``, or None when there is none to read."""
     if not graph_path or not os.path.isfile(graph_path):
-        return []
+        return None
     from .state import GraphState
     try:
-        return list(GraphState.load(graph_path).components)
+        return GraphState.load(graph_path)
     except (OSError, ValueError):
-        return []
+        return None

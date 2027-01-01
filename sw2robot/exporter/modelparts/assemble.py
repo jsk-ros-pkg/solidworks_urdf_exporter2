@@ -21,6 +21,7 @@ from ..mate_relation import classify_edge
 from ..name_index import (
     ExcludeList,
     NameIndex,
+    cad_instance_names,
     cad_part_names,
     instance_names,
     names_cad_part,
@@ -508,7 +509,7 @@ def share_link_settings(model):
 
 
 def _config_link_index(comps, config, base_link, root_link_name,
-                       excluded=(), cad_names=None):
+                       excluded=(), cad_names=None, cad_instances=None):
     """The :class:`~.linkref.LinkIndex` of ``comps`` with their URDF names.
 
     Parameters
@@ -525,6 +526,8 @@ def _config_link_index(comps, config, base_link, root_link_name,
     cad_names : set of str, optional
         :func:`~.name_index.cad_part_names` of the graph, so that a key
         naming a part this build leaves out is told from a misspelt one.
+    cad_instances : set of str, optional
+        :func:`~.name_index.cad_instance_names` of the graph.
 
     Returns
     -------
@@ -535,9 +538,10 @@ def _config_link_index(comps, config, base_link, root_link_name,
 
     outputs = component_output_names(
         comps, base_link, root_link_name or base_link,
-        name_map(config, "link_names"))
+        name_map(config, "link_names"), cad_instances)
     index = component_index(comps, outputs, excluded=excluded,
                             cad_names=cad_names,
+                            cad_instances=cad_instances,
                             mirror_specs=(config or {}).get("mirror_limbs"))
     # the copies mirror_limbs: makes are not built yet: a row naming one
     # is applied once they are (build_mirror_limbs), not absent
@@ -952,7 +956,7 @@ def representation_policy(graph, config, variant_modes, hold):
     return policy
 
 
-def say_named_inside_whole(comps, rows, base, policy):
+def say_named_inside_whole(comps, rows, base, policy, cad_instances=None):
     """Report the rows and the base that name parts of kept-whole links.
 
     A ``joints:`` row of a movable type, or ``base:``, that names a part
@@ -974,10 +978,12 @@ def say_named_inside_whole(comps, rows, base, policy):
         The ``base:`` the build was asked for.
     policy : RepresentationPolicy
         The policy that kept the sub-assemblies whole.
+    cad_instances : set of str, optional
+        :func:`~..name_index.cad_instance_names`, as the rows read it.
     """
     from ..joint_types import is_movable
 
-    index = NameIndex(comps)
+    index = NameIndex(comps, cad_instances=cad_instances)
     whole = {c.name: c for c in comps
              if instances_subassembly(c) and not c.frame_only
              and policy.tree.find(c.name) is not None}
@@ -1100,13 +1106,18 @@ def tag_fasteners(comps, adjacency, config):
                      f"({reason}); its mates leave it movable", subject=name)
 
 
-def apply_config_reference_axes(comps, adjacency, graph, config, sw2cfg):
+def apply_config_reference_axes(comps, adjacency, graph, config, sw2cfg,
+                                cad_instances=None):
     """CAD reference axes as a PER-JOINT override (`reference_axes:`).
 
     `axis_joints:` says which pair each axis belongs to.  Skipped when an
     SW2URDF route already supplied the tree (its axes come from the same
     features, via the author's own mapping).  Changes ``comps`` and
     ``adjacency`` in place.
+
+    ``cad_instances`` (:func:`~..name_index.cad_instance_names`) is how
+    an entry's ends tell an instance of the CAD from a part moved into a
+    sub-assembly (:meth:`~..name_index.NameIndex.pair_end`).
 
     Raises
     ------
@@ -1122,7 +1133,7 @@ def apply_config_reference_axes(comps, adjacency, graph, config, sw2cfg):
     if ra_mode != "off" and sw2cfg is None:
         apply_reference_axis_overrides(
             comps, adjacency, graph.reference_axes,
-            (config or {}).get("axis_joints"))
+            (config or {}).get("axis_joints"), cad_instances=cad_instances)
 
 
 def _move_mate_less_lock(adjacency, pair):
@@ -1145,7 +1156,8 @@ def _move_mate_less_lock(adjacency, pair):
             return
 
 
-def apply_force_fixed(comps, adjacency, config, cad_names):
+def apply_force_fixed(comps, adjacency, config, cad_names,
+                      cad_instances=None):
     """Weld the `force_fixed:` pairs, so the auto tree is rebuilt around them.
 
     Editing a type in the joints list keeps the old tree shape; this
@@ -1161,7 +1173,7 @@ def apply_force_fixed(comps, adjacency, config, cad_names):
     """
     if not (config and config.get("force_fixed")):
         return
-    index = NameIndex(comps)
+    index = NameIndex(comps, cad_instances=cad_instances)
     for pair in config["force_fixed"]:
         a, b = index.pair_end(str(pair[0])), index.pair_end(str(pair[1]))
         if a is not None and a == b and any(
@@ -1202,7 +1214,7 @@ def apply_force_fixed(comps, adjacency, config, cad_names):
 
 
 def resolve_joint_rows(comps, adjacency, config, sw2cfg, cad_names,
-                       problems):
+                       problems, cad_instances=None):
     """The config's `joints:` rows, checked, and the tree they direct.
 
     The rows are resolved here only without an SW2URDF configuration (with
@@ -1223,7 +1235,8 @@ def resolve_joint_rows(comps, adjacency, config, sw2cfg, cad_names,
         directed = resolve_directed(comps, user_rows, adjacency,
                                     row_index=row_index,
                                     cad_names=cad_names,
-                                    problems=problems)
+                                    problems=problems,
+                                    cad_instances=cad_instances)
     return directed, user_rows, row_index
 
 
@@ -1272,7 +1285,7 @@ def sw2urdf_frame_ports(sw2cfg, sw2_bound, comps, anchors):
 
 
 def sw2urdf_joint_tree(comps, adjacency, sw2, config, user_rows, row_index,
-                       cad_names, problems):
+                       cad_names, problems, cad_instances=None):
     """The directed tree of the SW2URDF configuration, with the user's rows.
 
     A SW2URDF link that names a component this build expanded (a variant,
@@ -1327,7 +1340,8 @@ def sw2urdf_joint_tree(comps, adjacency, sw2, config, user_rows, row_index,
     if config:
         directed = claimed + resolve_directed(
             comps, user_rows, adjacency, row_index=row_index,
-            cad_names=cad_names, problems=problems)
+            cad_names=cad_names, problems=problems,
+            cad_instances=cad_instances)
     directed, _replaced = _sw2urdf_merge_directed(
         sw2_directed, directed or [])
     print("      SW2URDF config: using directed revolute tree "
@@ -1715,13 +1729,16 @@ def resolve_joint_names(model, config, cad_names, sw2_compat=False):
                         keep=(RANGE_SW2URDF,) if sw2_compat else ())
 
 
-def settle_parts(graph, comps, adjacency, config, sw2, weld):
+def settle_parts(graph, comps, adjacency, config, sw2, weld,
+                 cad_instances=None):
     """Name, weld and fix the parts ``from_graph`` made, before any tree.
 
     In order: the SW2URDF link names and frame links, the add-in's
     inertials (``sw2urdf_compat``), the joints the source declared, the
     fastener welds, the reference-axis overrides and `force_fixed:`.
-    Changes the components and ``adjacency`` in place.
+    Changes the components and ``adjacency`` in place.  ``cad_instances``
+    (:func:`~.name_index.cad_instance_names`) goes to the pair ends of
+    `axis_joints:` and `force_fixed:`.
 
     Returns
     -------
@@ -1741,8 +1758,9 @@ def settle_parts(graph, comps, adjacency, config, sw2, weld):
     # `weld_fasteners: false` keeps the old behaviour
     if weld:
         tag_fasteners(comps, adjacency, config)
-    apply_config_reference_axes(comps, adjacency, graph, config, sw2.cfg)
-    apply_force_fixed(comps, adjacency, config, cad_names)
+    apply_config_reference_axes(comps, adjacency, graph, config, sw2.cfg,
+                                cad_instances)
+    apply_force_fixed(comps, adjacency, config, cad_names, cad_instances)
     # again: a weld or a `force_fixed:` pair can make one body of two walls
     name_bodies(adjacency, [_fixed_parts(graph)])
     return comps, cad_names
@@ -1790,7 +1808,7 @@ def settled_mate_graph(graph, config, sw2, policy, exclude, **from_graph_args):
                       else frozenset()),
         **from_graph_args)
     comps, cad_names = settle_parts(graph, comps, adjacency, config, sw2,
-                                    weld)
+                                    weld, cad_instance_names(graph))
     return comps, adjacency, ground, cad_names, base_held
 
 
@@ -1842,6 +1860,9 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
         check_carried=automatic_tree,
         excluded_out=excluded, excluded_keys_out=excluded_keys,
         hidden_out=hidden_dropped)
+    # the one answer to "is this name an instance of the CAD" for every
+    # section that finds a part moved into a sub-assembly
+    cad_instances = cad_instance_names(graph)
     if config:
         check_pattern_refs(config, comps, excluded + excluded_keys,
                            cad_names, expand=variant_modes is None)
@@ -1851,7 +1872,7 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
     addin = sectioncfg.addin_parts(sw2.addin_names)
     directed, user_rows, row_index = resolve_joint_rows(
         comps, adjacency, sectioncfg.rows_by_part(config, addin), sw2cfg,
-        cad_names, problems)
+        cad_names, problems, cad_instances)
     if config:
         written = config.get("base")
         base_hint = base_hint or (addin.get(written, written)
@@ -1861,12 +1882,12 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
     if sw2cfg is not None:
         directed, sw2_bound = sw2urdf_joint_tree(
             comps, adjacency, sw2, config, user_rows, row_index, cad_names,
-            problems)
+            problems, cad_instances)
         asked_base = base_hint
         base_hint = sw2_bound.get(sw2cfg["root_link"], sw2cfg["root_link"])
     say_named_inside_whole(comps, user_rows,
                            base_hint if sw2cfg is None else asked_base,
-                           policy)
+                           policy, cad_instances)
     base_hint = base_hint or getattr(graph, "base", None)
     if not base_hint:
         base_hint = marker_base_hint(graph, comps, sw2) or base_hint
@@ -1882,7 +1903,8 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
     link_index = _config_link_index(comps, config, base.link_name,
                                     root.link_name,
                                     excluded=excluded + excluded_keys,
-                                    cad_names=cad_names)
+                                    cad_names=cad_names,
+                                    cad_instances=cad_instances)
     apply_link_overrides(comps, config, index=link_index)
     # the config's ports come before the SW2URDF frame links
     ports, deferred_ports, port_positions = config_ports(
@@ -1935,7 +1957,8 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
                        sw2urdf_hold=frozenset(sw2.hold or ()),
                        excluded=excluded, excluded_keys=excluded_keys,
                        left_out=[*excluded, *hidden_dropped],
-                       cad_names=frozenset(cad_names))
+                       cad_names=frozenset(cad_names),
+                       cad_instances=cad_instances)
     check_link_name_clash(model, config)
     not_generated = build_mirror_limbs(model, config, plane_config, sw2cfg,
                                        base_hint, anchors, base, meshes_dir,

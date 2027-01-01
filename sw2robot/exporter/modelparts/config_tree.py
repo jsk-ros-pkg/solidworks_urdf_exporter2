@@ -2019,6 +2019,9 @@ def _finalize_tree(comps, adjacency, base, parent_of, edge_info, root_rpy=None,
         # the config pinned to fixed drops them (URDF ignores them there anyway)
         movable = is_single_dof(jtype)
         joint_name = _edge_joint_id(info, pa.link_name, ch.link_name)
+        identity = (info.get("identity")
+                    or JointIdentity(pa.link_name, ch.link_name,
+                                     info.get("name") or None))
         joints.append(Joint(
             name=joint_name,
             parent=pa.link_name, child=ch.link_name, jtype=jtype,
@@ -2041,15 +2044,23 @@ def _finalize_tree(comps, adjacency, base, parent_of, edge_info, root_rpy=None,
             axis_follows_child=bool(info.get("axis_follows_child")),
             sense_reversed=bool(info.get("sense_reversed")),
             row=info.get("row"),
-            identity=(info.get("identity")
-                      or JointIdentity(pa.link_name, ch.link_name,
-                                       info.get("name") or None)),
+            identity=identity,
+            former_names=_written_id(identity, joint_name),
             axis_for_config=axis_for_config,
             config_axis_point=([round(float(x), 9)
                                 for x in anchor[child][:3, 3]]
                                if axis_for_config else None),
             geo_note=info.get("note")))
     return joints
+
+
+def _written_id(identity, joint_name):
+    """``Joint.former_names`` of a joint a row made: the row's id as
+    written, when its ends now resolve to other links
+    (:attr:`~..jointref.JointIdentity.written`), so a ``joint_names:`` key
+    written under it still names the joint."""
+    written = getattr(identity, "written", None)
+    return (written,) if written and written != joint_name else ()
 
 
 def build_tree(comps, adjacency, base, directed=None, root_rpy=None,

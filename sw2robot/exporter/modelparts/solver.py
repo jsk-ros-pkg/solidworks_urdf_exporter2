@@ -2797,7 +2797,7 @@ def _mirror_axis_fallback(comps, edge_info, inherit_type=False,
 
 
 def apply_reference_axis_overrides(comps, adjacency, reference_axes,
-                                   assignments):
+                                   assignments, cad_instances=None):
     """Let a CAD reference axis define ONE joint.
 
     Designers draw a reference axis exactly where the mates say least -- a
@@ -2821,12 +2821,16 @@ def apply_reference_axis_overrides(comps, adjacency, reference_axes,
     geometry does not identify the joint.  That is also why the official
     add-in has the user assign each axis to a joint in a dialog.
 
+    An entry's ends are read by :meth:`~..name_index.NameIndex.pair_end`;
+    ``cad_instances`` (:func:`~..name_index.cad_instance_names`) tells it
+    an instance of the CAD from a part moved into a sub-assembly.
+
     Returns the number of edges overridden.
     """
     axes = list(reference_axes or [])
     # no early return when the extract holds no axis: every axis_joints entry
     # must still be answered, or the pair is quietly left fixed
-    index = NameIndex(comps)
+    index = NameIndex(comps, cad_instances=cad_instances)
 
     applied, notes = 0, []
     for entry in (assignments or []):
