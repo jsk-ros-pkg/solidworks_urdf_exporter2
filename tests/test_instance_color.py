@@ -11,7 +11,7 @@ MODULE = Path(__file__).resolve().parents[1] / "sw2robot/editor/web/capture-prog
 # Model Three's linear working space and the small DOM surface used by a visual.
 PROBE = r"""
 const source = require('fs').readFileSync(process.argv[1], 'utf8');
-const code = source.match(/export (function apply3dxmlVisualColors\b[^]*?\n})/)[1];
+const code = source.match(/export (function applyGroupVisualColors\b[^]*?\n})/)[1];
 const THREE = {
   Color: class {
     setRGB(...rgb) { this.rgb = rgb; return this; }
@@ -22,14 +22,14 @@ const THREE = {
   },
   MeshLambertMaterial: class { constructor(opts) { Object.assign(this, opts); } },
 };
-const apply = require('vm').runInNewContext('(' + code + ')', { THREE });
+const apply = require('vm').runInNewContext('(' + code + ')', { THREE, groupVisualMaterials: [] });
 const rgba = process.argv[2];
-const node = {
-  querySelector: selector => selector.endsWith('material') && !rgba ? null : node,
-  getAttribute: key => ({filename: 'arm.3dxml', rgba})[key],
-};
+const color = {getAttribute: () => rgba};
+const local = {getAttribute: () => null, querySelector: () => color};
+const node = {querySelector: () => rgba ? local : null};
 const mesh = {isMesh: true, material: {embedded: true}};
-const visual = {isURDFVisual: true, urdfNode: node, traverse: fn => fn(mesh)};
+const loaded = {traverse: fn => fn(mesh)};
+const visual = {isURDFVisual: true, urdfNode: node, children: [loaded]};
 apply({traverse: fn => fn(visual)});
 console.log(JSON.stringify(mesh.material));
 """

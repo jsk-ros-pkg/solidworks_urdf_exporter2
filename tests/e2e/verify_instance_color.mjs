@@ -48,7 +48,9 @@ try {
   console.log('arm_1, arm_2 sRGB', colors);
   const [override, embedded] = colors;
   assert.ok(override.length && embedded.length);
-  assert.deepEqual([...new Set(embedded)], ['f28b25']);
+  // the other arm keeps the colours of its own mesh (per vertex, so its
+  // material is white)
+  assert.deepEqual([...new Set(embedded)], ['ffffff']);
   for (const hex of override) {
     const rgb = hex.match(/../g).map(v => parseInt(v, 16));
     assert.ok(expected.every((v, i) => Math.abs(rgb[i] - v) <= 1), 'sRGB ' + rgb);
