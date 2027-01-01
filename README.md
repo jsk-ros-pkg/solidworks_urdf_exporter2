@@ -918,6 +918,18 @@ shared: a `joints:` row naming a part the configuration lacks is skipped, and a
 part no row names is fixed to its parent, so a configuration that needs its
 own rows, names or limits gets them in a build variant (below).
 
+That parent is the part the CAD hangs it on: the one it rides through its
+mates across a configured joint, else its parent in the tree a build without
+a config makes, when the CAD lets the part move against that parent. A
+part pinned to an arm, both added after joints.yaml was written, thus hangs
+on the arm (and moves with it once the arm gets a row) instead of on the
+base; a part rigid in the CAD that no configured joint carries, or with no
+connection in the CAD, stays on the base.
+The build prints one line naming the parts no row names, and a warning for
+each one the CAD gives a motion (its type and between which parts). In the
+editor, an edit of such a joint (type, range, physics, mimic, flip) adds its
+row to joints.yaml, and undo removes it again.
+
 A build variant can be built from one of these configurations and carry joint
 settings of its own, so one package writes the robot of every configuration
 side by side:

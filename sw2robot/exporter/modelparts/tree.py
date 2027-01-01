@@ -995,7 +995,7 @@ def _read_group_relations(comps, adjacency):
     return edge, rigid, forced, locked, support, motions, held, held_hinges
 
 
-def _auto_parent_map(comps, adjacency, base, drive_axes=()):
+def _auto_parent_map(comps, adjacency, base, drive_axes=(), quiet=False):
     """Spanning forest rooted at base -> (parent_of, edge_info).
 
     Three-tier BFS.  Tier 0: edges the GLOBAL solve proves rigid (zero
@@ -1013,7 +1013,12 @@ def _auto_parent_map(comps, adjacency, base, drive_axes=()):
     hinge a motor turns stays in the tree and a closed loop is cut at a free
     hinge instead.
 
-    edge_info[(child,parent)] = {type, axis:(pt,dir)|None, lower, upper}."""
+    edge_info[(child,parent)] = {type, axis:(pt,dir)|None, lower, upper}.
+
+    ``quiet``: say nothing -- the configured tree asks this tree where
+    the parts no row names hang (``config_tree._unlisted_parents``), and
+    its notes are about a tree that is not built."""
+    say = (lambda *_a, **_k: None) if quiet else print
     edge, rigid, forced, locked, support, motions, held, held_hinges = \
         read_group_relations(comps, adjacency)
     neighbors = {c.name: [] for c in comps}
@@ -1241,14 +1246,14 @@ def _auto_parent_map(comps, adjacency, base, drive_axes=()):
         mirrorable = [(r, h) for r, h in mirrorable if h is not None]
         if held:
             root, host = pick_min(held, lambda rh: (dist(rh[0]), rh[0]))
-            print(f"      note: '{root}' has no usable mates; it is fixed in "
-                  f"its sub-assembly, so attaching it to '{host}', fixed "
-                  "there too")
+            say(f"      note: '{root}' has no usable mates; it is fixed in "
+                f"its sub-assembly, so attaching it to '{host}', fixed "
+                "there too")
         elif mirrorable:
             root, host = pick_min(mirrorable,
                                   lambda rh: (dist(rh[0]), rh[0]))
-            print(f"      note: '{root}' has no mates; mirroring its mated "
-                  f"twin's connection -> '{host}'")
+            say(f"      note: '{root}' has no mates; mirroring its mated "
+                f"twin's connection -> '{host}'")
         else:
             # Nothing can mirror yet -> a whole mirrored limb is waiting on its
             # own anchor (the part whose twin sits highest in the original tree,
@@ -1264,16 +1269,16 @@ def _auto_parent_map(comps, adjacency, base, drive_axes=()):
                                             dist(r), r))
             if _twin_depth(root) < (1 << 30):
                 host = pick_min(visited, lambda name: host_key(name, root))
-                print(f"      note: '{root}' has no usable mates; anchoring "
-                      f"its mirrored limb on the nearest component '{host}'")
+                say(f"      note: '{root}' has no usable mates; anchoring "
+                    f"its mirrored limb on the nearest component '{host}'")
             else:
                 # A true island: no mates and no mated twin, so nothing says it
                 # moves with anything.  Weld it to the BASE -- never to whatever
                 # sits closest, which may be a moving link (a slider, an arm)
                 # the part would then ride along with.
                 host = base.name
-                print(f"      note: '{root}' has no usable mates; attaching it "
-                      f"FIXED to the base '{host}'")
+                say(f"      note: '{root}' has no usable mates; attaching it "
+                    f"FIXED to the base '{host}'")
         parent_of[root] = host
         visited.add(root)
         mate_less.add(root)
@@ -1330,7 +1335,8 @@ def _auto_parent_map(comps, adjacency, base, drive_axes=()):
                           motions=motions, roles={
                               pair: held[frozenset(pair)] for pair in edge_info
                               if frozenset(pair) in held})
-    _warn_held_hinges(held_hinges, edge_info)
+    if not quiet:
+        _warn_held_hinges(held_hinges, edge_info)
     return parent_of, edge_info
 
 

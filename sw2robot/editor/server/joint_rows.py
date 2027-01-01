@@ -124,6 +124,13 @@ def _row_by_child(doc, child, live=None):
     links"), so an edit saved in it would answer as applied and change
     nothing.
 
+    With ``live``, a child whose joint the build made without a row (a
+    part no row names, fixed to its parent) gets one: the row
+    ``parent -> child``, fixed, is added to ``doc`` (the parent the build
+    hung it on, the axis the CAD gives), so every row edit -- type, range,
+    physics, mimic, flip -- keeps its value in it.  Undo takes the file
+    back without it.
+
     A row into a sub-assembly ``expand:`` opens names the sub-assembly's
     link while the build binds its joint to a part inside
     (``model._bind_expanded``); with ``live``, ``child`` naming that part
@@ -143,6 +150,12 @@ def _row_by_child(doc, child, live=None):
         if _row_reversed(row, live):
             # turned, its child: is the parent of the joint it made
             return None
+    if row is None and live is not None and child:
+        # a joint the build made for a part no row names (fixed to its
+        # parent, model._unlisted_parents): the edit adds its row
+        parent = getattr(live, "unlisted", {}).get(str(child))
+        if parent is not None:
+            return doc.add_row(parent, child)
     if row is None or live is None:
         return row
     return row if row.index in live else None
@@ -165,11 +178,14 @@ class _LiveRows(set):
     names of the joints built from them; ``source_rows``: ``{position:
     keys}`` of the joint values (effort, velocity, mimic) a source besides
     joints.yaml states for the joint each row made, as the build decided
-    them (``Joint.source_stated``)."""
+    them (``Joint.source_stated``); ``unlisted``: ``{child link: parent
+    link}`` of the joints the build made for a part no row names, between
+    two parts' links (no frame, no mirrored copy)."""
 
     def __init__(self, rows, child_rows, reversed_rows=(),
-                 reversed_joints=(), source_rows=None):
+                 reversed_joints=(), source_rows=None, unlisted=None):
         super().__init__(rows)
+        self.unlisted = dict(unlisted or {})
         self.child_rows = child_rows
         self.reversed_rows = set(reversed_rows)
         self.reversed_joints = set(reversed_joints)
@@ -218,6 +234,7 @@ def _live_rows(pkg_dir, yml_txt):
     turned = {n for n, j in (table.get("joints") or {}).items()
               if j.get("row") is not None and j.get("reversed")}
     joints = (table.get("joints") or {}).values()
+    keys = {e.get("key") for e in (table.get("links") or {}).values()}
     return _LiveRows(
         {j["row"] for j in joints if j.get("row") is not None},
         {j["child"]: j["row"] for j in joints
@@ -225,7 +242,11 @@ def _live_rows(pkg_dir, yml_txt):
         {j["row"] for j in joints
          if j.get("row") is not None and j.get("reversed")}, turned,
         {j["row"]: frozenset(j.get("source") or ()) for j in joints
-         if j.get("row") is not None})
+         if j.get("row") is not None},
+        {j["child"]: j["parent"] for j in joints
+         if j.get("row") is None and j.get("parent") in keys
+         and j["child"] in keys and j["child"] not in mirrored
+         and j["parent"] not in mirrored})
 
 
 def _flip_joint_in_yaml(doc, child, joint_names, live=None):

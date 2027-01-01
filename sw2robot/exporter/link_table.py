@@ -27,6 +27,7 @@ The table (a dict, stored as JSON)::
                                 "addin": bool}},    # named by an SW2URDF
                                                     # add-in configuration
      "joints": {URDF joint name: {"child": child link key,
+                                  "parent": parent link key,
                                   "row": position in joints: or None,
                                   "reversed": bool,  # the row read the
                                                      # other way round
@@ -149,7 +150,7 @@ def link_table(model, urdf_text):
         entry = by_key.get(holders.get(c.link_name))
         if entry is not None:
             entry["components"].append(str(c.name))
-    joints = {j.name: {"child": j.child, "row": j.row,
+    joints = {j.name: {"child": j.child, "parent": j.parent, "row": j.row,
                        "reversed": bool(j.sense_reversed),
                        "range": _range_of(j),
                        "source": list(getattr(j, "source_stated", ()))}
@@ -470,11 +471,12 @@ def _written_table(urdf_path):
 
 
 def _joints_complete(table):
-    """Every joint of ``table`` records its ``"range"`` and ``"source"``
-    (an older build's table does not)."""
+    """Every joint of ``table`` records its ``"parent"``, ``"range"`` and
+    ``"source"`` (an older build's table does not)."""
     joints = table.get("joints")
     return isinstance(joints, dict) and all(
         isinstance(j, dict) and "range" in j and "source" in j
+        and "parent" in j
         for j in joints.values())
 
 

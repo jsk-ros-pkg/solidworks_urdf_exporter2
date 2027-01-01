@@ -418,8 +418,9 @@ def _config_parent_map(comps, adjacency, base, directed):
 
     The config defines the kinematic chain.  Axis geometry for a revolute edge
     comes from the config (axis_point/axis_dir) or, failing that, the concentric
-    mate between the two components.  Components not mentioned are attached to
-    the base with a fixed joint so the URDF stays a connected tree.
+    mate between the two components.  Components not mentioned are fixed to
+    their parent (:func:`_unlisted_parents`) so the URDF stays a connected
+    tree.
 
     A base no row names (``base:`` edited by hand, or the editor's make-root
     on such a part) is held where its mates hold it: on the first part a row
@@ -1021,18 +1022,12 @@ def _config_tree(comps, adjacency, base, directed, chain, say=print,
     if not riders:
         _say_defaulted_axes(edge_info, say)
         return parent_of, edge_info
-    # anything unlisted rides the configured joint its rigid mates hang it
-    # on; the rest is fixed to base
-    riders = _unlisted_riders(comps, adjacency, base, parent_of, edge_info)
-    if riders:
-        say(f"      config: {len(riders)} unlisted part(s) ride a configured "
-              "joint through their mates (not fixed to the base)")
-    for c in comps:
-        if c.name != base.name and c.name not in parent_of:
-            parent = riders.get(c.name, base.name)
-            parent_of[c.name] = parent
-            edge_info[(c.name, parent)] = {"type": "fixed", "axis": None,
-                                           "lower": None, "upper": None}
+    # a part no row names is fixed to its parent (_unlisted_parents)
+    for name, parent in _unlisted_parents(comps, adjacency, base, parent_of,
+                                          edge_info, say).items():
+        parent_of[name] = parent
+        edge_info[(name, parent)] = {"type": "fixed", "axis": None,
+                                     "lower": None, "upper": None}
     _carry_limits(adjacency, parent_of, edge_info, by_name, say=say)
     _say_defaulted_axes(edge_info, say)
     return parent_of, edge_info
@@ -1547,6 +1542,176 @@ def _unlisted_riders(comps, adjacency, base, parent_of, edge_info):
         if rides.get(parent):
             found[n] = parent
     return found
+
+
+def _unlisted_parents(comps, adjacency, base, parent_of, edge_info,
+                      say=print):
+    """The parent each part no ``joints:`` row names is fixed to.
+
+    joints.yaml is the kinematic tree, so such a part does not move; it is
+    fixed to its parent, the part the CAD hangs it on.  That is the part
+    :func:`_unlisted_riders` reaches it from across a configured movable
+    joint (a bolted bracket rides the horn it is screwed to), else its
+    parent in the tree the build makes without a config
+    (:func:`~.tree._auto_parent_map`) when the CAD lets the part move
+    against it, so that a part added to the CAD after joints.yaml was
+    written hangs where the CAD puts it and not on the base.  A part rigid
+    in the CAD that the walk does not carry is fixed to the base.  A part
+    the CAD connects to nothing stays on the base, and so
+    does one whose automatic joint moves and whose automatic parent moves
+    in the configured tree: nothing rigid carries it (bearings are never
+    walked, as in :func:`_unlisted_riders`).
+
+    A parent is taken only once it hangs in the tree itself (the base, a
+    row's child, or a part already placed here), so a parent never ends
+    below its child; a part whose automatic parent does not hang yet takes
+    the nearest automatic ancestor that does, and the base when none does.
+
+    The build says how many parts no row names and, for each one the CAD
+    lets move against its automatic parent, that motion and how to keep it.
+
+    Parameters
+    ----------
+    comps : list of Component
+    adjacency : dict
+        ``frozenset((a, b))`` -> adjacency record.
+    base : Component
+        The root.
+    parent_of : dict
+        child -> parent of the configured joints.
+    edge_info : dict
+        ``(child, parent)`` -> joint info of the configured joints.
+    say : callable
+        Prints a line.
+
+    Returns
+    -------
+    dict
+        unlisted component name -> its parent.
+    """
+    unlisted = [c.name for c in comps
+                if c.name != base.name and c.name not in parent_of]
+    if not unlisted:
+        return {}
+    riders = _unlisted_riders(comps, adjacency, base, parent_of, edge_info)
+    # the automatic tree is rooted at the base; a part list without it (a
+    # partial tree a caller probes) has none, and its parts keep the base
+    auto_parent, auto_info = (
+        _auto_parent_map(comps, adjacency, base, quiet=True)
+        if any(c.name == base.name for c in comps) else ({}, {}))
+    placed = {}
+
+    def hangs(name):
+        seen = set()
+        while name != base.name:
+            if name in seen:
+                return False
+            seen.add(name)
+            name = parent_of.get(name) or placed.get(name)
+            if name is None:
+                return False
+        return True
+
+    def settle(pick):
+        changed = True
+        while changed:
+            changed = False
+            for n in unlisted:
+                if n in placed:
+                    continue
+                p = pick(n)
+                if p is not None and hangs(p):
+                    placed[n] = p
+                    changed = True
+
+    def ancestor(n):
+        seen = {n}
+        p = auto_parent.get(n)
+        while p is not None and p not in seen:
+            if hangs(p):
+                return p
+            seen.add(p)
+            p = auto_parent.get(p)
+        return None
+
+    def moves(name):
+        """Whether ``name`` turns or slides against the base in the tree
+        so far (a configured movable joint on its way down)."""
+        seen = set()
+        while name != base.name and name not in seen:
+            seen.add(name)
+            p = parent_of.get(name)
+            if p is not None and (edge_info.get((name, p)) or {}).get(
+                    "type", "fixed") != "fixed":
+                return True
+            name = p or placed.get(name)
+            if name is None:
+                return False
+        return False
+
+    def cad_parent(n):
+        p = auto_parent.get(n, base.name)
+        if not hangs(p):
+            return None                       # asked again once it hangs
+        jointed = (auto_info.get((n, p)) or {}).get("type",
+                                                    "fixed") != "fixed"
+        if jointed and moves(p):
+            # joined to a moving link only by a joint no row keeps (a tube
+            # a driven shaft turns in): nothing carries it, as the walk
+            # that never crosses a bearing says too
+            return base.name
+        # a part rigid in the CAD keeps what the walk gave it (the base);
+        # one the CAD lets move hangs where its joint is, so that a row (or
+        # the editor's edit) for it joins the CAD's parts
+        return p if jointed else base.name
+
+    settle(lambda n: riders.get(n) or cad_parent(n))
+    settle(ancestor)
+    for n in unlisted:
+        placed.setdefault(n, base.name)
+    _say_unlisted(unlisted, riders, placed, auto_parent, auto_info, say)
+    # in the parts' order, not the order they were placed in: the joints are
+    # written in it
+    return {n: placed[n] for n in unlisted}
+
+
+def _say_unlisted(unlisted, riders, placed, auto_parent, auto_info, say):
+    """Tell which parts no row names and which of them the CAD moves.
+
+    One line for them all (screws and brackets rigid in the CAD need no
+    line each), then one warning per part whose joint in the automatic
+    tree moves: its type, between which parts, and what to do.
+
+    Parameters
+    ----------
+    unlisted : list of str
+        The parts no row names.
+    riders : dict
+        Those :func:`_unlisted_riders` hung on a moving part.
+    placed : dict
+        part -> the parent it is fixed to.
+    auto_parent, auto_info : dict
+        The automatic tree (:func:`~.tree._auto_parent_map`).
+    say : callable
+        Prints a line.
+    """
+    if say is _quiet:
+        return
+    shown = ", ".join(sorted(unlisted)[:5])
+    more = f", ... ({len(unlisted) - 5} more)" if len(unlisted) > 5 else ""
+    say(f"      config: {len(unlisted)} part(s) no joints.yaml row names "
+        f"do not move ({shown}{more}); "
+        f"{len(riders)} of them ride a configured joint through their mates")
+    for n in sorted(unlisted):
+        p = auto_parent.get(n)
+        jtype = (auto_info.get((n, p)) or {}).get("type")
+        if p is None or jtype in (None, "fixed"):
+            continue
+        _report.note(
+            "cad", f"'{n}' has no joints.yaml row, but the CAD makes it a "
+            f"{jtype} joint {p}->{n}; it is built fixed to '{placed[n]}' -- "
+            f"add a row (parent: {p}, child: {n}, type: {jtype}) or set its "
+            "type in the editor to let it move", subject=n)
 
 
 def _supports_ride_their_parts(comps, adjacency, supports, seen, rides,
