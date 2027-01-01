@@ -1495,7 +1495,7 @@ def write_mjcf_package(pkg_dir, robot_name, dest_dir, *, pkg_name=None,
                        backemf_damping=True, foot_contacts=None,
                        foot_links=None, imu_sensors=None, home=None,
                        progress=None, mass_only=None, urdf_text=None,
-                       warn=None):
+                       warn=None, options=None):
     """Write a MuJoCo package under ``dest_dir`` and return its directory.
 
     Parameters
@@ -1559,40 +1559,86 @@ def write_mjcf_package(pkg_dir, robot_name, dest_dir, *, pkg_name=None,
         Called with the one line saying the package was not checked with
         MuJoCo, when MuJoCo is not installed; printed by default.
 
+    options : PackageOptions or None
+        A :class:`~.package_options.PackageOptions` whose ``mujoco`` gives
+        ``pkg_name``, ``mjcf_name``, ``collision``, ``coacd_quality``,
+        ``merge_fixed``, ``floating_base``, ``actuator``, ``actuator_kp``,
+        ``actuator_kv``, ``armature``, ``self_collision`` and
+        ``backemf_damping`` instead of those keywords.
+
     Returns
     -------
     str
         Path to the written package directory.
+
+    Raises
+    ------
+    TypeError
+        When ``options`` and one of the keywords it stands for are given.
     """
-    pkg = mjcf_pkg_name(robot_name, pkg_name)
+    opts = _mujoco_options(options, pkg_name=pkg_name, mjcf_name=mjcf_name,
+                           collision=collision, coacd_quality=coacd_quality,
+                           merge_fixed=merge_fixed,
+                           floating_base=floating_base, actuator=actuator,
+                           actuator_kp=actuator_kp, actuator_kv=actuator_kv,
+                           armature=armature, self_collision=self_collision,
+                           backemf_damping=backemf_damping)
+    pkg = mjcf_pkg_name(robot_name, opts.pkg_name)
     out_root = os.path.join(os.path.abspath(dest_dir), pkg)
     _produce_mjcf_package(
-        pkg_dir, robot_name, out_root, pkg=pkg, mjcf_name=mjcf_name,
-        collision=collision, coacd_quality=coacd_quality,
-        merge_fixed=merge_fixed, colors=colors, loop_closures=loop_closures,
-        floating_base=floating_base, actuator=actuator,
-        actuator_kp=actuator_kp, actuator_kv=actuator_kv, armature=armature,
-        self_collision=self_collision, add_ground=add_ground,
-        backemf_damping=backemf_damping, foot_contacts=foot_contacts,
-        foot_links=foot_links, imu_sensors=imu_sensors, home=home,
-        progress=progress, mass_only=mass_only, urdf_text=urdf_text,
-        warn=warn)
+        pkg_dir, robot_name, out_root, opts, pkg=pkg, colors=colors,
+        loop_closures=loop_closures, add_ground=add_ground,
+        foot_contacts=foot_contacts, foot_links=foot_links,
+        imu_sensors=imu_sensors, home=home, progress=progress,
+        mass_only=mass_only, urdf_text=urdf_text, warn=warn)
     return out_root
 
 
-def build_mjcf_package(pkg_dir, robot_name, *, pkg_name=None, **kwargs):
+def _mujoco_options(options, **kwargs):
+    """The :class:`~.package_options.MujocoOptions` of a MuJoCo writer:
+    ``options.mujoco``, else what its keywords ``kwargs`` mean.
+
+    Raises
+    ------
+    TypeError
+        When both are given: one of them would be ignored."""
+    from .package_options import MujocoOptions, mujoco_options_from_kwargs
+    given = mujoco_options_from_kwargs(**kwargs)
+    if options is None:
+        return given
+    if given != MujocoOptions():
+        raise TypeError("pass the package options either as options= or as "
+                        "keywords, not both")
+    return options.mujoco or MujocoOptions()
+
+
+#: the keywords of :func:`write_mjcf_package` that
+#: :class:`~.package_options.MujocoOptions` stands for
+_OPTION_KEYWORDS = ("pkg_name", "mjcf_name", "collision", "coacd_quality",
+                    "merge_fixed", "floating_base", "actuator", "actuator_kp",
+                    "actuator_kv", "armature", "self_collision",
+                    "backemf_damping")
+
+
+def build_mjcf_package(pkg_dir, robot_name, *, options=None, **kwargs):
     """The same package as :func:`write_mjcf_package`, as in-memory files.
 
-    Returns ``(pkg, [(arcname, bytes), ...])`` so a caller that ships a download
-    -- the web editor -- does not have to invent a directory to write into
-    first.  ``arcname`` is package-relative-with-prefix, matching what
+    Takes the keywords of :func:`write_mjcf_package` (``options`` among
+    them) but ``dest_dir``.  Returns ``(pkg, [(arcname, bytes), ...])`` so
+    a caller that ships a download -- the web editor -- does not have to
+    invent a directory to write into first.  ``arcname`` is
+    package-relative-with-prefix, matching what
     :func:`sw2robot.exporter.ros_export.build_ros_description` returns.
     """
-    pkg = mjcf_pkg_name(robot_name, pkg_name)
+    opts = _mujoco_options(options, **{k: kwargs.pop(k)
+                                       for k in _OPTION_KEYWORDS
+                                       if k in kwargs})
+    pkg = mjcf_pkg_name(robot_name, opts.pkg_name)
     out_dir = tempfile.mkdtemp(prefix="sw2robot-mjcf-out-")
     try:
         out_root = os.path.join(out_dir, pkg)
-        _produce_mjcf_package(pkg_dir, robot_name, out_root, pkg=pkg, **kwargs)
+        _produce_mjcf_package(pkg_dir, robot_name, out_root, opts, pkg=pkg,
+                              **kwargs)
         files = []
         for dirpath, _dirs, names in os.walk(out_root):
             for name in sorted(names):
@@ -1605,17 +1651,14 @@ def build_mjcf_package(pkg_dir, robot_name, *, pkg_name=None, **kwargs):
         shutil.rmtree(out_dir, ignore_errors=True)
 
 
-def _produce_mjcf_package(pkg_dir, robot_name, out_root, *, pkg,
-                          mjcf_name=None, collision="copy",
-                          coacd_quality="balanced", merge_fixed=True,
-                          colors=None, loop_closures=None, floating_base=True,
-                          actuator="position", actuator_kp=50.0,
-                          actuator_kv=None, armature=0.0, self_collision=False,
-                          add_ground=True, backemf_damping=True,
+def _produce_mjcf_package(pkg_dir, robot_name, out_root, opts, *, pkg,
+                          colors=None, loop_closures=None, add_ground=True,
                           foot_contacts=None, foot_links=None,
                           imu_sensors=None, home=None, progress=None,
                           mass_only=None, urdf_text=None, warn=None):
-    """Fill ``out_root`` with the MuJoCo package; return the extras report.
+    """Fill ``out_root`` with the MuJoCo package of the
+    :class:`~.package_options.MujocoOptions` ``opts``; return the extras
+    report.
 
     ``warn`` gets the line :func:`~.output_gate.mujoco_unchecked_line` once
     when MuJoCo is not installed (default: printed): the MuJoCo steps are
@@ -1624,6 +1667,13 @@ def _produce_mjcf_package(pkg_dir, robot_name, out_root, *, pkg,
     from skrobot.urdf import urdf_to_mjcf
 
     from .output_gate import mujoco_module, mujoco_unchecked_line
+
+    mjcf_name, collision, coacd_quality, merge_fixed = (
+        opts.mjcf_name, opts.collision, opts.coacd_quality, opts.merge_fixed)
+    floating_base, actuator, actuator_kp, actuator_kv = (
+        opts.floating_base, opts.actuator, opts.kp, opts.kv)
+    armature, self_collision, backemf_damping = (
+        opts.armature, opts.self_collision, opts.backemf_damping)
 
     if foot_contacts is None:
         foot_contacts = floating_base

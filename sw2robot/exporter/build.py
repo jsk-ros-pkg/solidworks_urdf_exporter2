@@ -110,24 +110,12 @@ def parser():
 
 
 def _build_from_args(args, visual_format, collision_format, exclude):
+    from .package_options import PackageOptions
     build(args.pkg_dir, config_path=args.config, base_hint=args.base,
-          fresh_config=args.fresh_config,
-          exclude=exclude, ros_pkg=args.ros_pkg or args.ros2,
-          ros_version=2 if args.ros2 else 1, ros_pkg_name=args.ros_pkg_name,
-          ros_urdf_name=args.ros_urdf_name, ros_robot_name=args.ros_robot_name,
-          ros_mesh_dir=args.ros_mesh_dir,
-          visual_format=visual_format, collision_format=collision_format,
-          collision=args.collision, coacd_quality=args.coacd_quality,
-          mujoco=args.mujoco, mujoco_pkg_name=args.mujoco_pkg_name,
-          mujoco_name=args.mujoco_name,
-          mujoco_fixed_base=args.mujoco_fixed_base,
-          mujoco_actuator=args.mujoco_actuator, mujoco_kp=args.mujoco_kp,
-          mujoco_kv=args.mujoco_kv,
-          mujoco_armature=args.mujoco_armature,
-          mujoco_self_collision=args.mujoco_self_collision,
-          mujoco_backemf_damping=not args.mujoco_no_backemf_damping,
-          variant=args.variant, combine_link_meshes=args.combine_link_meshes,
-          share_part_meshes=args.share_part_meshes)
+          fresh_config=args.fresh_config, exclude=exclude,
+          variant=args.variant,
+          **PackageOptions.from_cli_args(
+              args, visual_format, collision_format).to_build_kwargs())
 
 
 if __name__ == "__main__":
