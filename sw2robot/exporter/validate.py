@@ -170,10 +170,10 @@ def warn_dropped_geometry(pkg_dir, urdf_path, graph, tol_mm=0.1, min_frac=0.15,
             want.sort(key=lambda p: -os.path.getsize(p)
                       if os.path.exists(p) else 0)
             import multiprocessing
-            from concurrent.futures import ProcessPoolExecutor
+
+            from sw2robot._process_pool import process_pool
             ctx = multiprocessing.get_context("spawn")
-            with ProcessPoolExecutor(max_workers=workers,
-                                     mp_context=ctx) as pool:
+            with process_pool(workers, mp_context=ctx) as pool:
                 for path, got in zip(want, pool.map(_decode, want)):
                     # pickling drops the read-only flag _load_glb_verts set
                     _seen[path] = _verts_of(path, *got)
