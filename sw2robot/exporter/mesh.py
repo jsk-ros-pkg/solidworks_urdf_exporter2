@@ -32,6 +32,7 @@ from .swcom import (
     SW_OPEN_SILENT,
     SW_SAVEAS_COPY,
     SW_SAVEAS_SILENT,
+    _win_path_key,
     as_iface,
     component_identity,
     doc_type_for,
@@ -845,6 +846,45 @@ def _cache_textures_unchanged(meshes_dir, cand):
     return _mtimes(rec["textures"]) == rec["textures"]
 
 
+def _cache_holds_source(meshes_dir, cand, source_path):
+    """Whether the manifest records the cached ``cand`` as made from the file
+    ``source_path``.
+
+    The cache is keyed on the link name, and a part swapped for ANOTHER file of
+    the same name (``vendor_b/servo.SLDPRT`` for ``vendor_a/servo.SLDPRT``)
+    keeps the link name; if that other file is older than the mesh the mtime
+    gate passes too.  So the recorded source must name the same file.  Paths
+    are compared as Windows compares them (:func:`~.swcom._win_path_key`:
+    case and either slash); a CAD folder moved or copied elsewhere therefore
+    no longer matches and its meshes are exported again -- slower, never
+    wrong.
+
+    A record without ``source`` is refused.  Every sw2robot that writes
+    ``textures`` also writes ``source``, and a record without ``textures`` is
+    already refused by :func:`_cache_textures_unchanged`, so this throws away
+    no mesh that was reused before; only a record written by hand loses it."""
+    if not meshes_dir:
+        return False
+    rec = _manifest_load(meshes_dir).get(os.path.basename(cand))
+    if not isinstance(rec, dict) or not rec.get("source") or not source_path:
+        return False
+    return _win_path_key(str(rec["source"])) == _win_path_key(str(source_path))
+
+
+def _cache_reusable(meshes_dir, cand, source_path, config, sources=None):
+    """THE rule for reusing a cached mesh of a part file in an extraction:
+    ``cand`` may stand for ``source_path`` @ ``config`` when it is real
+    geometry as new as its CAD (:func:`_cache_is_fresh`), made from that very
+    file (:func:`_cache_holds_source`), on that configuration
+    (:func:`_cache_holds_config`), with the same texture images
+    (:func:`_cache_textures_unchanged`).  Every exporter of part meshes asks
+    this, and nothing else."""
+    return (_cache_is_fresh(cand, source_path, sources)
+            and _cache_holds_source(meshes_dir, cand, source_path)
+            and _cache_holds_config(meshes_dir, cand, config)
+            and _cache_textures_unchanged(meshes_dir, cand))
+
+
 def _refresh_mass_with_config(app, comp):
     """Re-read material/density/mass properties on the instance's OWN
     configuration.  The values captured during the graph walk came from the
@@ -931,9 +971,7 @@ def export_meshes(app, doc, comps, meshes_dir, progress=None, by_path=None,
         # a cached file cannot say WHICH configuration it holds -- the
         # manifest can, so reuse only a mesh recorded as THIS config's
         for cand in (out, mesh_out_path(meshes_dir, comp.link_name, ".glb")):
-            if _cache_is_fresh(cand, path, sources) \
-                    and _cache_holds_config(meshes_dir, cand, cfg) \
-                    and _cache_textures_unchanged(meshes_dir, cand):
+            if _cache_reusable(meshes_dir, cand, path, cfg, sources):
                 rel = posixpath.join("meshes", os.path.basename(cand))
                 by_path[key] = rel
                 comp.mesh_file = rel
@@ -1010,9 +1048,7 @@ def export_part_mesh(md, comp, meshes_dir):
     # the part may have been re-saved on another configuration since; the
     # manifest is what tells the cached mesh's config apart (see _CACHE_MANIFEST)
     cfg = getattr(comp, "configuration", None) or active_config(md)
-    if _cache_is_fresh(out, comp.part_path) \
-            and _cache_holds_config(meshes_dir, out, cfg) \
-            and _cache_textures_unchanged(meshes_dir, out):
+    if _cache_reusable(meshes_dir, out, comp.part_path, cfg):
         comp.mesh_file = posixpath.join("meshes", os.path.basename(out))
         return 1
     ok = False
@@ -1070,7 +1106,6 @@ def export_subgraph_meshes(app, subgraphs, meshes_dir, by_path=None,
     n = 0
     if used is None:
         used = set()
-    manifest = _manifest_load(meshes_dir)
 
     def order(key):
         # a file's other configurations last, so that they never change the
@@ -1108,15 +1143,9 @@ def export_subgraph_meshes(app, subgraphs, meshes_dir, by_path=None,
             why = []
             # only a mesh the manifest records as THIS config may be reused
             for cand in (out, mesh_out_path(meshes_dir, base, ".glb")):
-                record = manifest.get(os.path.basename(cand))
-                if not isinstance(record, dict) or not record.get("source"):
-                    continue
-                # Collision suffixes can shift when the set of sub-assemblies changes.
-                if _texture_key(record["source"]) != _texture_key(p):
-                    continue
-                if _cache_is_fresh(cand, p, sources) \
-                        and _cache_holds_config(meshes_dir, cand, cfg) \
-                        and _cache_textures_unchanged(meshes_dir, cand):
+                # the source check matters here too: collision suffixes can
+                # shift when the set of sub-assemblies changes
+                if _cache_reusable(meshes_dir, cand, p, cfg, sources):
                     out, ok, reused = cand, True, True
                     break
             if not ok:
