@@ -79,6 +79,8 @@ def _package_files(pkg_dir, urdf_stem, *, ros_pkg=False, ros_pkg_name=None,
     mesh cache they fill.  The rest of a ROS or Isaac package (names that
     come from the links) is checked by ``ros_export._write_files`` before
     the first file of that package is written."""
+    from sw2robot._cached_file import whole_path
+
     from . import ros_export, ros_mesh
     from .mjcf_export import mjcf_model_stem, mjcf_pkg_name
 
@@ -89,6 +91,8 @@ def _package_files(pkg_dir, urdf_stem, *, ros_pkg=False, ros_pkg_name=None,
     files = [os.path.join(cache, _HASH16 + ext) for ext in _CACHE_EXTS]
     files.append(os.path.join(
         cache, f"{_SHA1}.measure{ros_mesh._MESH_CACHE_VERSION}.json"))
+    # each kept file's record of what is whole (see _cached_file.make_whole)
+    files += [whole_path(f) for f in files]
     if ros_pkg:
         pkg = ros_export.ros_pkg_name(urdf_stem, ros_pkg_name)
         stem = ros_export.ros_urdf_stem(pkg, ros_urdf_name)

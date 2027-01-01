@@ -1487,6 +1487,45 @@ What the exporter derived from the CAD, rather than guessed:
 """
 
 
+class MeshUnreadableError(ValueError):
+    """A mesh the URDF names cannot be read: MuJoCo's converter would leave
+    it out of the model without failing."""
+
+
+def _check_meshes_readable(urdf_path, urdf_root):
+    """Raise :class:`MeshUnreadableError` naming the link when a mesh file
+    its ``<visual>`` or ``<collision>`` names cannot be read as a mesh with
+    faces, as a damaged source mesh fails the ROS export."""
+    import trimesh
+
+    urdf_dir = os.path.dirname(urdf_path)
+    # package://<pkg>/<rel>: the URDF is <pkg>/urdf/<name>.urdf
+    packages = os.path.dirname(os.path.dirname(urdf_dir))
+    done = set()
+    for link in urdf_root.findall("link"):
+        for mesh in link.findall("./*/geometry/mesh"):
+            ref = mesh.get("filename") or ""
+            if ref.startswith("package://"):
+                path = os.path.join(packages, ref[len("package://"):])
+            else:
+                path = os.path.join(urdf_dir, ref)
+            path = os.path.normpath(path)
+            if path in done:
+                continue
+            try:
+                loaded = trimesh.load(path, force="mesh")
+                faces = len(loaded.faces)
+            except Exception as e:
+                # trimesh raises many kinds for a damaged file
+                raise MeshUnreadableError(
+                    f"link {link.get('name')!r}: mesh {ref!r} cannot be "
+                    f"read ({e!r})") from e
+            if not faces:
+                raise MeshUnreadableError(
+                    f"link {link.get('name')!r}: mesh {ref!r} has no faces")
+            done.add(path)
+
+
 def write_mjcf_package(pkg_dir, robot_name, dest_dir, *, pkg_name=None,
                        mjcf_name=None, collision="copy",
                        coacd_quality="balanced", merge_fixed=True, colors=None,
@@ -1584,15 +1623,18 @@ def write_mjcf_package(pkg_dir, robot_name, dest_dir, *, pkg_name=None,
                            actuator_kp=actuator_kp, actuator_kv=actuator_kv,
                            armature=armature, self_collision=self_collision,
                            backemf_damping=backemf_damping)
-    pkg = mjcf_pkg_name(robot_name, opts.pkg_name)
-    out_root = os.path.join(os.path.abspath(dest_dir), pkg)
-    _produce_mjcf_package(
-        pkg_dir, robot_name, out_root, opts, pkg=pkg, colors=colors,
+    from .ros_export import _write_files
+
+    # made in a folder of its own, then put in place as the ROS package is:
+    # a conversion that fails leaves the earlier package as it was
+    pkg, files = _built_mjcf_files(
+        pkg_dir, robot_name, opts, colors=colors,
         loop_closures=loop_closures, add_ground=add_ground,
         foot_contacts=foot_contacts, foot_links=foot_links,
         imu_sensors=imu_sensors, home=home, progress=progress,
         mass_only=mass_only, urdf_text=urdf_text, warn=warn)
-    return out_root
+    _write_files(dest_dir, files)
+    return os.path.join(os.path.abspath(dest_dir), pkg)
 
 
 def _mujoco_options(options, **kwargs):
@@ -1634,6 +1676,12 @@ def build_mjcf_package(pkg_dir, robot_name, *, options=None, **kwargs):
     opts = _mujoco_options(options, **{k: kwargs.pop(k)
                                        for k in _OPTION_KEYWORDS
                                        if k in kwargs})
+    return _built_mjcf_files(pkg_dir, robot_name, opts, **kwargs)
+
+
+def _built_mjcf_files(pkg_dir, robot_name, opts, **kwargs):
+    """``(pkg, files)`` of :func:`build_mjcf_package` for the
+    :class:`~.package_options.MujocoOptions` ``opts``."""
     pkg = mjcf_pkg_name(robot_name, opts.pkg_name)
     out_dir = tempfile.mkdtemp(prefix="sw2robot-mjcf-out-")
     try:
@@ -1731,6 +1779,7 @@ def _produce_mjcf_package(pkg_dir, robot_name, out_root, opts, *, pkg,
         #    integrated implicitly only under ``implicitfast`` (or
         #    ``implicit``); MuJoCo's default Euler takes the actuator ``kv``
         #    explicitly, and on a light link that diverges within a few steps.
+        _check_meshes_readable(urdf_path, urdf_root)
         _report("mjcf", "converting to MJCF")
         os.makedirs(asset_dir, exist_ok=True)
         urdf_to_mjcf(

@@ -95,6 +95,7 @@ import io
 import json
 import os
 import re
+import shutil
 import struct
 import sys
 import zipfile
@@ -1235,6 +1236,37 @@ def _clean_targets(files, args) -> dict:
     return targets
 
 
+def _put_cleaned(path, target, data, changed, in_place):
+    """Put the cleaned ``data`` of ``path`` in place at ``target``; return
+    whether that worked, after printing why not.
+
+    The file is written beside ``target`` and replaces it only when whole
+    (:func:`~sw2robot._cached_file.replace_file`), so a write that fails
+    (a full disk) leaves the user's original as it was.  In place, the new
+    file keeps the original's mode, and a file in which nothing is masked
+    and whose name stays is not written at all."""
+    from sw2robot._cached_file import replace_file, write_bytes
+
+    if in_place and not changed and os.path.abspath(target) == \
+            os.path.abspath(path):
+        return True
+
+    def write(tmp):
+        write_bytes(tmp, data)
+        if in_place:
+            shutil.copymode(path, tmp)
+
+    try:
+        replace_file(os.path.abspath(target), write)
+    except OSError as exc:
+        print(f"{path}: NOT CLEANED: could not write {target} ({exc!r}); "
+              f"{path} is unchanged")
+        return False
+    if target != path and in_place:
+        os.remove(path)
+    return True
+
+
 def _clean_command(args) -> int:
     files = collect(args.paths)
     if not files:
@@ -1256,11 +1288,10 @@ def _clean_command(args) -> int:
                 print(f"{path}: NOT CLEANED: {exc}")
                 status = 1
                 continue
-            os.makedirs(os.path.dirname(os.path.abspath(target)), exist_ok=True)
-            with open(target, "w", encoding="utf-8", newline="") as f:
-                f.write(text)
-            if target != path and args.in_place:
-                os.remove(path)
+            if not _put_cleaned(path, target, text.encode("utf-8"),
+                                changed, args.in_place):
+                status = 1
+                continue
             left = [x for x in scan_graph(target, args.term) if x.personal]
             print(f"{path} -> {target}: {changed} string(s) masked"
                   + (f", {len(left)} finding(s) left" if left else ""))
@@ -1278,11 +1309,9 @@ def _clean_command(args) -> int:
             print(f"{path}: NOT CLEANED: {exc}")
             status = 1
             continue
-        os.makedirs(os.path.dirname(os.path.abspath(target)), exist_ok=True)
-        with open(target, "wb") as f:
-            f.write(cleaned)
-        if target != path and args.in_place:
-            os.remove(path)
+        if not _put_cleaned(path, target, cleaned, changed, args.in_place):
+            status = 1
+            continue
         found = (scan_archive(cleaned, args.term) if _is_archive(path)
                  else scan_entries(read_entries(cleaned), args.term))
         left = [f for f in found if f.personal

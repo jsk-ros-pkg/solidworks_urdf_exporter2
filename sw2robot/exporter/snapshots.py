@@ -23,7 +23,7 @@ from pathlib import Path
 
 import yaml
 
-from sw2robot._cached_file import replace_bytes
+from sw2robot._cached_file import replace_bytes, replace_files
 from sw2robot.exporter.write_failure import temporary_folder
 
 INDEX = "configurations.yaml"
@@ -149,10 +149,12 @@ def publication(pkg, source):
             committed = True
         finally:
             if not committed:
+                kept = [rel for rel in touched if (backup / rel).is_file()]
+                replace_files([(pkg / rel,
+                                lambda t, s=backup / rel: shutil.copy2(s, t))
+                               for rel in kept])
                 for rel in touched:
-                    if (backup / rel).is_file():
-                        shutil.copy2(backup / rel, pkg / rel)
-                    else:
+                    if rel not in kept:
                         (pkg / rel).unlink(missing_ok=True)
 
 
@@ -255,7 +257,10 @@ def activate(pkg, index):
         if path.name == "meshes":
             for mesh in path.rglob("*.3dxml"):
                 (pkg / mesh.relative_to(source)).with_suffix(".3dxml.glb").unlink(missing_ok=True)
-            shutil.copytree(path, pkg / "meshes", dirs_exist_ok=True)
+            replace_files([(pkg / "meshes" / mesh.relative_to(path),
+                            lambda t, s=mesh: shutil.copy2(s, t))
+                           for mesh in sorted(path.rglob("*"))
+                           if mesh.is_file()])
         elif path.name in _SIDE_FILES or path.name == graph["robot_name"] + "_assembly.3dxml":
             replace_bytes(pkg / path.name, path.read_bytes())
     replace_bytes(pkg / GRAPH_FILE, (source / GRAPH_FILE).read_bytes())

@@ -14,6 +14,7 @@ import dataclasses
 import hashlib
 import io
 import json
+import logging
 import os
 import re
 import threading
@@ -21,10 +22,12 @@ import xml.etree.ElementTree as ET
 
 import numpy as np
 
-from sw2robot._cached_file import make_once, write_bytes
+from sw2robot._cached_file import make_whole, read_whole, write_bytes
 
 from . import pbr as _pbr
 from .inertia import mesh_to_metres
+
+_log = logging.getLogger(__name__)
 
 # fallback <material> colour for an STL <visual> with no per-link override (STL
 # carries no colour, so without this RViz would show the link in its default grey)
@@ -600,12 +603,11 @@ class _MeshCache:
             f".measure{_MESH_CACHE_VERSION}.json")
 
         def read(p):
-            try:
-                with open(p) as f:
-                    d = json.load(f)
-                return float(d[0]), np.asarray(d[1:4], float)
-            except (OSError, ValueError, IndexError, TypeError):
+            data = read_whole(p)
+            if data is None:
                 return None
+            d = json.loads(data.decode("utf-8"))
+            return float(d[0]), np.asarray(d[1:4], float)
 
         made = []
 
@@ -620,10 +622,13 @@ class _MeshCache:
                         .encode("utf-8"))
 
         try:
-            make_once(path, write, fresh=lambda p: read(p) is not None)
-        except OSError:
+            make_whole(path, write)
+        except OSError as e:
             if not made:
                 return None
+            # going on is right: the measurement is made, only keeping it
+            # for the next export failed
+            _log.warning(f"could not keep {path} in the mesh cache ({e!r})")
         except Exception:
             # the mesh won't load (trimesh raises many kinds): it is measured
             # as absent here, and its conversion reports the failure
@@ -651,14 +656,10 @@ class _MeshCache:
         exts = (".obj", ".mtl") if fmt == "obj" else (f".{fmt}",)
 
         def read():
-            try:
-                parts = []
-                for ext in exts:
-                    with open(base + ext, "rb") as f:
-                        parts.append(f.read())
-                return tuple(parts) if fmt == "obj" else parts[0]
-            except OSError:
+            parts = [read_whole(base + ext) for ext in exts]
+            if any(part is None for part in parts):
                 return None
+            return tuple(parts) if fmt == "obj" else parts[0]
 
         cached = read()
         if cached is not None:
@@ -677,10 +678,13 @@ class _MeshCache:
         # waits for the first and reads its files
         try:
             for i, ext in enumerate(exts):
-                make_once(base + ext, lambda tmp, i=i: write_bytes(
+                make_whole(base + ext, lambda tmp, i=i: write_bytes(
                     tmp, converted()[i] if fmt == "obj" else converted()))
-        except OSError:
-            pass
+        except OSError as e:
+            # going on is right: the conversion is made (below, when keeping
+            # it failed before it ran), only keeping it for the next export
+            # failed
+            _log.warning(f"could not keep {base} in the mesh cache ({e!r})")
         if made:
             return made[0]
         cached = read()

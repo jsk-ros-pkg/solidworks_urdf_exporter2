@@ -56,8 +56,6 @@ import re
 import shutil
 import sys
 
-from sw2robot._text_io import open_lf
-
 from .sw_user_prefs import SEARCH_REFERENCED_DOCUMENTS, SearchPrefs
 from .swcom import (
     PACK_MARKER,
@@ -1189,9 +1187,9 @@ def write_marker(out_dir, source, report, checked):
     if checked:
         summary["components"] = report["components"]
     path = os.path.join(out_dir, PACK_MARKER)
-    with open_lf(path) as f:
-        json.dump(summary, f, ensure_ascii=False, indent=2)
-        f.write("\n")
+    from sw2robot._cached_file import replace_text
+    replace_text(path, json.dumps(summary, ensure_ascii=False, indent=2)
+                 + "\n")
     return path
 
 
