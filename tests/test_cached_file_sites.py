@@ -18,7 +18,14 @@ from concurrent.futures import ThreadPoolExecutor
 import pytest
 
 from sw2robot import _cached_file
-from sw2robot.exporter import collision, mesh, ros_export, ros_mesh, write_failure
+from sw2robot.exporter import (
+    collision,
+    mesh,
+    ros_collision,
+    ros_export,
+    ros_mesh,
+    write_failure,
+)
 
 PKG = pathlib.Path(__file__).resolve().parents[1] / "sw2robot"
 
@@ -81,7 +88,7 @@ def test_two_threads_asking_for_one_hull_make_it_once(tmp_path, monkeypatch):
         time.sleep(0.2)
         return [payload]
 
-    monkeypatch.setattr(ros_export, "_hull_part_stls", slow_hull)
+    monkeypatch.setattr(ros_collision, "_hull_part_stls", slow_hull)
     with ThreadPoolExecutor(2) as ex:
         got = list(ex.map(
             lambda _: collision._hull_parts(str(src), str(tmp_path / "c")),
@@ -127,7 +134,7 @@ def test_two_threads_asking_for_one_decomposition_run_it_once(tmp_path,
         return [trimesh.creation.box(), trimesh.creation.icosphere()]
 
     monkeypatch.setattr(ros_mesh, "_load_mesh_metres", lambda _src: None)
-    monkeypatch.setattr(ros_export, "convex_decomposition", slow_decomposition)
+    monkeypatch.setattr(ros_collision, "convex_decomposition", slow_decomposition)
     quality = next(iter(ros_export.COACD_PRESETS))
     with ThreadPoolExecutor(2) as ex:
         got = list(ex.map(lambda _: ros_export._coacd_part_stls(

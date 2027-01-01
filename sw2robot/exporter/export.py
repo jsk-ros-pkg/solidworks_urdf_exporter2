@@ -1347,7 +1347,8 @@ def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
                               density=density_arg, world_link=world_link)
     print("[build] model from graph ...")
     from .pipeline import normal_output
-    from .ros_export import GZ_SENSORS_SIDECAR, _own_pkg_names
+    from .ros_sensors import GZ_SENSORS_SIDECAR
+    from .ros_source import _own_pkg_names
     # the model, its Gazebo sensors (a rotated one on a frame link of its
     # own), its loop closures and the checked URDF text, made as the variant
     # build makes them (exporter.pipeline); nothing is written before it
@@ -1631,7 +1632,7 @@ def _build_variant(pkg_dir, graph, config, name, options,
     The variant is made by :func:`~.pipeline.variant_output`, the sequence the
     editor's variant preview and export run as well."""
     from .pipeline import variant_output
-    from .ros_export import _own_pkg_names
+    from .ros_source import _own_pkg_names
     from .variant import variant_inputs, variant_robot_name
 
     stem = variant_robot_name(graph.robot_name, name, config)

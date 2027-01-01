@@ -1020,7 +1020,7 @@ def test_coacd_preview_endpoints(server, monkeypatch):
     import os
     import time
 
-    from sw2robot.exporter import ros_export
+    from sw2robot.exporter import ros_collision
 
     links = [TIP_LINK, FIXED_JOINT.split("__")[1] if "__" in FIXED_JOINT
              else SCREW_LINK]
@@ -1040,7 +1040,7 @@ def test_coacd_preview_endpoints(server, monkeypatch):
                 progress(i, len(links), link, rel)
         return out
 
-    monkeypatch.setattr(ros_export, "collision_preview_glbs", fake_preview)
+    monkeypatch.setattr(ros_collision, "collision_preview_glbs", fake_preview)
 
     # bad quality -> 400, no job started
     code, _ = _get_status(server, "/api/collision/preview/init?quality=ultra")
@@ -1072,7 +1072,7 @@ def test_collision_preview_hull_mode(server, monkeypatch):
     import os
     import time
 
-    from sw2robot.exporter import ros_export
+    from sw2robot.exporter import ros_collision
 
     seen = {}
 
@@ -1089,7 +1089,7 @@ def test_collision_preview_hull_mode(server, monkeypatch):
             progress(1, 1, link, f"meshes/.coacd_cache/preview/{link}.glb")
         return {link: f"meshes/.coacd_cache/preview/{link}.glb"}
 
-    monkeypatch.setattr(ros_export, "collision_preview_glbs", fake_preview)
+    monkeypatch.setattr(ros_collision, "collision_preview_glbs", fake_preview)
 
     # bad mode -> 400, no job started
     code, _ = _get_status(server, "/api/collision/preview/init?mode=bogus")
@@ -1115,7 +1115,7 @@ def test_coacd_cancel_stops_at_link_boundary(server, monkeypatch):
     import os
     import time
 
-    from sw2robot.exporter import ros_export
+    from sw2robot.exporter import ros_collision
 
     total = 8
 
@@ -1140,7 +1140,7 @@ def test_coacd_cancel_stops_at_link_boundary(server, monkeypatch):
                 progress(i + 1, total, link, rel)
         return out
 
-    monkeypatch.setattr(ros_export, "collision_preview_glbs", slow_preview)
+    monkeypatch.setattr(ros_collision, "collision_preview_glbs", slow_preview)
 
     assert _get_json(
         server, "/api/collision/preview/init?quality=balanced")["running"] is True

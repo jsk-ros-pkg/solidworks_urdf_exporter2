@@ -274,4 +274,4 @@ def test_every_fold_goes_through_fold_fixed_links():
         visitor = Calls(path.relative_to(pkg).as_posix())
         visitor.visit(ast.parse(path.read_text(encoding="utf-8")))
         found += visitor.found
-    assert found == [("exporter/ros_export.py", "fold_fixed_links")], found
+    assert found == [("exporter/ros_fold.py", "fold_fixed_links")], found

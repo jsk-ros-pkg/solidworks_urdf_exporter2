@@ -102,7 +102,7 @@ class CollisionRoutes:
         cls = type(self)
         if not cls.pkg_dir:
             return self._send_json({"error": "no package open"}, 400)
-        from sw2robot.exporter.ros_export import PREVIEW_COLLISION_MODES
+        from sw2robot.exporter.ros_collision import PREVIEW_COLLISION_MODES
         mode = (query.get("mode") or ["coacd"])[0]
         if mode not in PREVIEW_COLLISION_MODES:
             return self._send_json(

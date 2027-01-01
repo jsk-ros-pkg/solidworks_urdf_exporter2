@@ -163,10 +163,10 @@ def test_merge_fixed_plus_coacd_compose(tmp_path, monkeypatch):
     FIRST, then CoACD decomposes every (now parent-owned) collision block."""
     import xml.etree.ElementTree as ET
 
-    from sw2robot.exporter import ros_export
+    from sw2robot.exporter import ros_collision, ros_export
 
     monkeypatch.setattr(ros_export, "is_coacd_available", lambda: True)
-    monkeypatch.setattr(ros_export, "convex_decomposition",
+    monkeypatch.setattr(ros_collision, "convex_decomposition",
                         lambda mesh, quality: _two_unit_boxes())
 
     pkg_dir = _make_fixed_pkg_with_collision(tmp_path, robot="rc")
@@ -1120,11 +1120,11 @@ def test_coacd_collision_expands_into_convex_parts(tmp_path, monkeypatch):
     convex part, each pointing at its own part STL; <visual> is untouched."""
     import xml.etree.ElementTree as ET
 
-    from sw2robot.exporter import ros_export
+    from sw2robot.exporter import ros_collision, ros_export
 
     # stub CoACD itself so the test is fast and needs no compiled wheel
     monkeypatch.setattr(ros_export, "is_coacd_available", lambda: True)
-    monkeypatch.setattr(ros_export, "convex_decomposition",
+    monkeypatch.setattr(ros_collision, "convex_decomposition",
                         lambda mesh, quality: _two_unit_boxes())
 
     pkg_dir = _make_pkg(tmp_path, robot="c")
@@ -1152,7 +1152,7 @@ def test_coacd_collision_expands_into_convex_parts(tmp_path, monkeypatch):
 def test_coacd_decomposition_is_cached(tmp_path, monkeypatch):
     """The slow CoACD run is cached on disk: a second export of the same mesh
     reuses ``meshes/.coacd_cache`` instead of re-running the decomposition."""
-    from sw2robot.exporter import ros_export
+    from sw2robot.exporter import ros_collision, ros_export
 
     calls = {"n": 0}
 
@@ -1161,7 +1161,7 @@ def test_coacd_decomposition_is_cached(tmp_path, monkeypatch):
         return _two_unit_boxes()
 
     monkeypatch.setattr(ros_export, "is_coacd_available", lambda: True)
-    monkeypatch.setattr(ros_export, "convex_decomposition", _counting_coacd)
+    monkeypatch.setattr(ros_collision, "convex_decomposition", _counting_coacd)
 
     pkg_dir = _make_pkg(tmp_path, robot="c")
     ros_export.build_ros_description(pkg_dir, "c", collision="coacd")
@@ -1201,7 +1201,7 @@ def test_preview_warms_export_cache(tmp_path, monkeypatch):
     those same convex parts as <collision>."""
     import xml.etree.ElementTree as ET
 
-    from sw2robot.exporter import ros_export
+    from sw2robot.exporter import ros_collision, ros_export
 
     calls = {"n": 0}
 
@@ -1210,7 +1210,8 @@ def test_preview_warms_export_cache(tmp_path, monkeypatch):
         return _two_unit_boxes()
 
     monkeypatch.setattr(ros_export, "is_coacd_available", lambda: True)
-    monkeypatch.setattr(ros_export, "convex_decomposition", _counting)
+    monkeypatch.setattr(ros_collision, "is_coacd_available", lambda: True)
+    monkeypatch.setattr(ros_collision, "convex_decomposition", _counting)
 
     pkg_dir = _make_pkg(tmp_path, robot="c")
     # 1) generate the preview (decomposes the one mesh -> 1 CoACD run)
@@ -1234,10 +1235,10 @@ def test_collision_preview_glbs_per_link(tmp_path, monkeypatch):
     mesh, reports progress per link, and shares the export's part cache."""
     import trimesh
 
-    from sw2robot.exporter import ros_export
+    from sw2robot.exporter import ros_collision, ros_export
 
-    monkeypatch.setattr(ros_export, "is_coacd_available", lambda: True)
-    monkeypatch.setattr(ros_export, "convex_decomposition",
+    monkeypatch.setattr(ros_collision, "is_coacd_available", lambda: True)
+    monkeypatch.setattr(ros_collision, "convex_decomposition",
                         lambda mesh, quality: _two_unit_boxes())
 
     pkg_dir = _make_pkg(tmp_path, robot="c")

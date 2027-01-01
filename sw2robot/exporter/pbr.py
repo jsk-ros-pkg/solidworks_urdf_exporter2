@@ -321,7 +321,7 @@ def fold_keeping_parts(root, part_names=None, link_of=None, **merge_kwargs):
     int
         How many links were folded away.
     """
-    from .ros_export import fold_fixed_links
+    from .ros_fold import fold_fixed_links
     stamp_parts(root, part_names, link_of)
     merged = fold_fixed_links(root, **merge_kwargs)
     unstamp_unfolded(root)

@@ -584,7 +584,7 @@ def _write_if_changed(path, data):
 
 def _hull_parts(src, cache_dir):
     """``[stl bytes]``: the convex hull of ``src``, cached by its content."""
-    from .ros_export import _hull_part_stls
+    from .ros_collision import _hull_part_stls
 
     key = input_key(Source(src), json.dumps([MODE_HULL]))
     path = os.path.join(cache_dir, "hull", key.hexdigest()[:16] + ".stl")
@@ -620,7 +620,7 @@ def generated_parts(src, spec, cache_dir):
         raise ValueError(f"mode {spec.mode!r} generates no mesh parts")
     from skrobot.utils.convex_decomposition import is_coacd_available
 
-    from .ros_export import _coacd_part_stls
+    from .ros_collision import _coacd_part_stls
     if not is_coacd_available():
         raise RuntimeError(
             "collision mode 'coacd' needs the optional 'coacd' package -- "

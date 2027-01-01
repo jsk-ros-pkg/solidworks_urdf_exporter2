@@ -207,7 +207,7 @@ def _move_link_frame_settings(doc, graph, before, meshes_dir=None,
     from sw2robot.exporter.jointsdoc import Flow, format_number
     from sw2robot.exporter.linkref import model_index
     from sw2robot.exporter.model import resolve_ports
-    from sw2robot.exporter.ros_export import move_gz_sensor
+    from sw2robot.exporter.ros_sensors import move_gz_sensor
     from sw2robot.exporter.variant import _pose_matrix, link_frames
 
     after = doc.data or {}
