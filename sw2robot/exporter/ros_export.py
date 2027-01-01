@@ -940,9 +940,11 @@ def _read_gz_sensors(pkg_dir):
         return yaml.safe_load(f) or []
 
 
-def _gz_sensor_elements(urdf_text, sensors, placements=None):
+def _gz_sensor_elements(urdf_text, sensors, placements=None,
+                        prefix="${prefix}"):
     """``<gazebo>`` sensor blocks (and their system plugins) for the ros2_control
-    xacro macro, every link name ``${prefix}``-ed as the robot macro writes it.
+    xacro macro, every link name ``prefix``-ed as the robot macro writes it
+    (``""`` for a ros2_control xacro that is no macro).
 
     Gazebo's collision names follow the link and joint names, and the macro
     hangs the robot from a ``world`` link, so they are worked out on a copy
@@ -961,7 +963,7 @@ def _gz_sensor_elements(urdf_text, sensors, placements=None):
                 f"gazebo_sensors: {sensor.name!r} is on link {sensor.link!r}, "
                 f"which the exported URDF does not have; its links are "
                 f"{sorted(links)}")
-    pre = "${prefix}"
+    pre = prefix
     renamed = ET.Element("robot", attrib={"name": src.get("name", "robot")})
     ET.SubElement(renamed, "link", attrib={"name": "world"})
     children = {j.find("child").get("link") for j in src.findall("joint")}
@@ -1011,12 +1013,13 @@ def _gz_collision_name(target, name):
 
     The link's name is only known once the macro's ``prefix`` is, so a name
     that starts with the unprefixed link name becomes a xacro expression
-    making the same test.
+    making the same test.  Without the prefix (a xacro that is no macro)
+    the test is made here.
 
     Parameters
     ----------
     target : str
-        The merged link, ``${prefix}<link>``.
+        The merged link, ``${prefix}<link>`` or ``<link>``.
     name : str
         ``gz_collision_names``' name of one of its collisions.
 
@@ -1029,8 +1032,10 @@ def _gz_collision_name(target, name):
     if not name.startswith(lump):
         return name
     base = name[len(lump):]
-    bare = target[len(_XACRO_PREFIX):] if target.startswith(_XACRO_PREFIX) \
-        else target
+    if not target.startswith(_XACRO_PREFIX):
+        # no macro, so no ``prefix`` to evaluate: the link's name is known
+        return base if base.startswith(target) else name
+    bare = target[len(_XACRO_PREFIX):]
     if not base.startswith(bare):
         return name
     lumped = bare + _GZ_LUMP + base
@@ -3893,7 +3898,7 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
                           materials=None, url_style="package", glb_up="z",
                           gazebo_sensors=None, mass_only=None, urdf_text=None, combine_link_meshes=False,
                           share_part_meshes=False, free_root=False,
-                          closures_out=None):
+                          closures_out=None, sensors_out=None):
     """``pkg_dir`` (a built package) -> ``[(arcname, bytes), ...]`` for a portable
     ROS package, all behind ``package://`` URLs.  The package is named
     ``pkg_name`` if given (validated, see :func:`ros_pkg_name`), else
@@ -4003,6 +4008,11 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
     ``closures_out`` -- if given, a list -- gets the loop-closure config as
     this URDF has it (each ``point``/``axis`` in its root link's frame, each
     end on a link it keeps), whatever ``ros_version``; nothing without one.
+    ``sensors_out`` -- if given, a list -- gets ``(gz_sensors,
+    gz_placements)``: the Gazebo sensors as this URDF has them (on the
+    links they fold into, placed in the re-centred frames), whatever
+    ``ros_version``, for a caller that writes them elsewhere
+    (:func:`_gz_sensor_elements`).
 
     ``should_cancel`` -- if given -- is a zero-arg predicate checked between
     links/meshes; once it returns true the build raises :class:`ExportCancelled`
@@ -4012,7 +4022,8 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
     if gazebo_sensors is None:
         gazebo_sensors = _read_gz_sensors(pkg_dir)
     # malformed entries fail here, before any mesh work
-    gz_sensors = gz_sensors_from_config(gazebo_sensors) if ros_version == 2 else []
+    gz_sensors = (gz_sensors_from_config(gazebo_sensors)
+                  if ros_version == 2 or sensors_out is not None else [])
     gz_placements = gz_sensor_placements(gazebo_sensors)
     _check_collision_options(collision, coacd_quality)
     collision_settings = _CollisionSettings(
@@ -4088,6 +4099,8 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
         # the closures as this package's URDF has them (root frame, folded
         # ends), for a caller that converts this URDF further (MuJoCo)
         closures_out.append(loop_closures)
+    if sensors_out is not None:
+        sensors_out.append((gz_sensors, gz_placements))
     new_urdf = _urdf_text(root)
     files.append((f"{pkg}/urdf/{urdf_stem}.urdf", new_urdf.encode("utf-8")))
     if ros_version == 2:

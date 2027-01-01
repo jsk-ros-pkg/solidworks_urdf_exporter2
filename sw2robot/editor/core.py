@@ -221,6 +221,16 @@ def import_module(package_dir, config_path=None, base_hint=None,
     return load_module(urdf_path, package_dir=package_dir)
 
 
+# The fields of a :class:`~sw2robot.exporter.pipeline.RobotOutput` that a
+# package writer takes, and the keyword it takes each as: what
+# :func:`package_inputs` passes on, and what :func:`export_ros_package` and
+# :func:`export_mjcf_package` accept.
+PACKAGE_INPUTS = {"urdf": "urdf_text", "mass_only": "mass_only",
+                  "closures": "loop_closures", "sensors": "gazebo_sensors"}
+# the fields that say how the robot was made: no package ships them
+BUILD_ONLY_OUTPUTS = ("model", "settings", "emitted")
+
+
 def package_inputs(package_dir, config_path=None, base_hint=None,
                    exclude=None, variant=None) -> dict:
     """What a package writer takes from the build of a CAD package.
@@ -244,8 +254,9 @@ def package_inputs(package_dir, config_path=None, base_hint=None,
     Returns
     -------
     dict
-        ``urdf_text``, ``mass_only``, ``loop_closures`` and the config's
-        ``colors`` (None without any).
+        The :data:`PACKAGE_INPUTS` (``urdf_text``, ``mass_only``,
+        ``loop_closures``, ``gazebo_sensors``) and the config's ``colors``
+        (None without any).
 
     Raises
     ------
@@ -276,9 +287,10 @@ def package_inputs(package_dir, config_path=None, base_hint=None,
     with ignoring():
         out = (variant_output(graph, config, variant, **kwargs) if variant
                else normal_output(graph, config, **kwargs))
-    colors = colors_section(config)
-    return {"urdf_text": out.urdf, "mass_only": set(out.mass_only),
-            "loop_closures": out.closures, "colors": colors or None}
+    inputs = {kw: getattr(out, f) for f, kw in PACKAGE_INPUTS.items()}
+    inputs["mass_only"] = set(out.mass_only)
+    inputs["colors"] = colors_section(config) or None
+    return inputs
 
 
 def extract_and_import(assembly_path, out_dir=None, robot_name=None,
@@ -476,6 +488,11 @@ def export_mjcf_package(state: RobotCompilerState, dest_dir, **options) -> Path:
     colors = dict(options.get("colors") or {})
     colors.update(state.link_colors())
     options["colors"] = colors or None
+    if options.pop("gazebo_sensors", None):
+        # Gazebo sensors are Gazebo's; the MuJoCo package has its own IMU
+        # sensors (``imu_sensors``), so these are named, not written
+        print("note: gazebo_sensors: not written to the MuJoCo package "
+              "(Gazebo only)")
     return Path(write_mjcf_package(state.package_dir, state.robot_name,
                                    dest_dir, **options))
 
@@ -1131,11 +1148,13 @@ def rename_in_urdf(root, joints=None, links=None) -> list[str]:
     return notes
 
 
-def _base_urdf_root(state: RobotCompilerState):
-    """The base URDF of ``state`` parsed with its comments kept."""
+def _base_urdf_root(state: RobotCompilerState, base_text=None):
+    """The base URDF of ``state`` (``base_text`` when given, else its file)
+    parsed with its comments kept."""
     parser = ET.XMLParser(target=ET.TreeBuilder(insert_comments=True))
-    return ET.fromstring(Path(state.urdf_path).read_text(encoding="utf-8"),
-                         parser=parser)
+    if base_text is None:
+        base_text = Path(state.urdf_path).read_text(encoding="utf-8")
+    return ET.fromstring(base_text, parser=parser)
 
 
 def rename_leftovers(state: RobotCompilerState) -> list[str]:
@@ -1145,7 +1164,8 @@ def rename_leftovers(state: RobotCompilerState) -> list[str]:
 
 
 def build_urdf(state: RobotCompilerState, sanitize: bool = True,
-               fold_mass_only: bool = True) -> str:
+               fold_mass_only: bool = True, base_text: str | None = None
+               ) -> str:
     """The CAD URDF with the interactive overlay baked in -- per-joint (rename,
     limits, mimic, axis flip, joint type) AND per-link (colour, inertial) -- so
     the exported package and configs stay consistent.
@@ -1161,14 +1181,17 @@ def build_urdf(state: RobotCompilerState, sanitize: bool = True,
     -- the export representation.  Pass ``False`` for the editor's served URDF so
     a mass-only link is kept (geometry stripped, link + fixed joint preserved) and
     stays selectable in the joint tree; otherwise it folds away and the user has
-    no row left to toggle it back off (mirrors how CAD mode keeps the link)."""
+    no row left to toggle it back off (mirrors how CAD mode keeps the link).
+
+    ``base_text`` is the URDF the overlay is applied to, when it is not the
+    state's file (the build's robot held in memory, :func:`package_inputs`)."""
     # Preserve XML comments on the round trip: a CAD-exported URDF carries
     # per-link ``<!-- sw2robot material=... density=... inertia=... -->``
     # provenance, and the user may open / edit / re-export it here.  The default
     # parser silently drops comments, so use a comment-keeping TreeBuilder; the
     # comment nodes have a non-string tag, so findall("link")/("joint") below
     # still ignore them.
-    root = _base_urdf_root(state)
+    root = _base_urdf_root(state, base_text)
     for je in root.findall("joint"):
         e = state.edits.get(je.get("name"))
         if e is None or e.is_empty():
@@ -1300,17 +1323,67 @@ def _servo_mappings(state: RobotCompilerState, parsed_joints: list) -> list:
     return out
 
 
-def _portable_urdf(state: RobotCompilerState):
+def _renamed_inputs(state: RobotCompilerState, *, urdf_text=None,
+                    mass_only=None, loop_closures=None, gazebo_sensors=None,
+                    colors=None) -> dict:
+    """The :func:`build_ros_description` keywords for the inputs of
+    :func:`package_inputs`, naming the links and joints as the state exports
+    them (its renames), with the state's edits over the build's URDF and its
+    colours over the config's."""
+    joints, links = state.renames()
+
+    def link(name):
+        return links.get(name, name)
+
+    if mass_only is not None:
+        mass_only = {link(n) for n in mass_only}
+    sensors = [dict(e, link=link(e["link"])) if "link" in e else e
+               for e in gazebo_sensors or []]
+    if loop_closures:
+        loop_closures = dict(
+            loop_closures,
+            closures=[dict(c, link_a=link(c["link_a"]),
+                           link_b=link(c["link_b"]))
+                      for c in loop_closures.get("closures") or []],
+            **{k: [joints.get(n, n) for n in loop_closures[k]]
+               for k in ("dependent", "independent") if k in loop_closures},
+            **({"frame": link(loop_closures["frame"])}
+               if loop_closures.get("frame") else {}))
+    painted = {link(k): v for k, v in (colors or {}).items()}
+    painted.update(state.link_colors())
+    return {"urdf_text": build_urdf(state, base_text=urdf_text),
+            "mass_only": mass_only, "loop_closures": loop_closures or {},
+            "gazebo_sensors": sensors, "colors": painted or None}
+
+
+def _portable_urdf(state: RobotCompilerState, inputs: dict | None = None):
     """The state's URDF with every mesh converted to what ROS loaders read
     (colour ``.dae`` visuals, ``.stl`` collisions) and referenced relative to
     the URDF as ``../meshes/<file>``, plus ``[("meshes/<file>", bytes), ...]``
-    -- the same conversion the editor's ROS ZIP export does."""
+    -- the same conversion the editor's ROS ZIP export does.
+
+    With ``inputs`` (:func:`package_inputs`) the robot is the build's
+    (its URDF, mass-only links, loop closures, Gazebo sensors and
+    colours) with the state's edits over it, and the third item is
+    ``{"loop_closures": ..., "gz_sensors": (sensors, placements)}`` as
+    this URDF has them.  Without, the package's sidecar files are read as
+    before and the third item is None."""
     from sw2robot.exporter.ros_export import build_ros_description
 
-    colors = state.link_colors() or None
-    files = build_ros_description(state.package_dir, state.robot_name,
-                                  colors=colors, urdf_text=build_urdf(state),
-                                  url_style="relative")
+    if inputs is None:
+        files = build_ros_description(state.package_dir, state.robot_name,
+                                      colors=state.link_colors() or None,
+                                      urdf_text=build_urdf(state),
+                                      url_style="relative")
+        carried = None
+    else:
+        closures, sensors = [], []
+        files = build_ros_description(
+            state.package_dir, state.robot_name, url_style="relative",
+            closures_out=closures, sensors_out=sensors,
+            **_renamed_inputs(state, **inputs))
+        carried = {"loop_closures": closures[0] if closures else None,
+                   "gz_sensors": sensors[0]}
     urdfs = [blob for arc, blob in files if arc.endswith(".urdf")]
     if len(urdfs) != 1:
         raise RuntimeError(f"expected one URDF from the ROS conversion, "
@@ -1320,19 +1393,30 @@ def _portable_urdf(state: RobotCompilerState):
         _, _, rel = arc.partition("/")
         if rel.startswith("meshes/"):
             meshes.append((rel, blob))
-    return urdfs[0].decode("utf-8"), meshes
+    return urdfs[0].decode("utf-8"), meshes, carried
 
 
 def export_ros_package(state: RobotCompilerState, out_path,
                        export_options: dict | None = None,
-                       strict: bool = False) -> Path:
+                       strict: bool = False, *, urdf_text=None,
+                       mass_only=None, loop_closures=None,
+                       gazebo_sensors=None, colors=None) -> Path:
     """Produce the final ROS/MoveIt/Gazebo/IL config ZIP via skrobot's
     ``export_all_configs``, with the servo mapping and imitation-learning
     configs -- sw2robot's own -- added as extra files.  ``export_options``
     takes skrobot's ``include_urdf`` / ``include_moveit`` / ``include_gazebo``
     plus ``include_servo_mapping`` / ``include_imitation_learning`` (all on by
     default).  With ``strict=True`` a non-empty ``validate(state)`` raises
-    instead of writing a broken package."""
+    instead of writing a broken package.
+
+    ``urdf_text``, ``mass_only``, ``loop_closures``, ``gazebo_sensors``
+    and ``colors`` are the robot as the build made it
+    (:func:`package_inputs`), the state's edits applied over it.  The
+    Gazebo sensors go into ``urdf/ros2_control.xacro`` and the loop
+    closures into ``config/loop_closures.yaml``, as in the ROS 2 package
+    of ``build``; what this ZIP cannot carry is named in a printed line.
+    Given none of them, the robot is the state's URDF file and the
+    package's sidecar files."""
     from skrobot.urdf.ros_config import export_all_configs, parse_urdf_content
 
     from .imitation_generator import generate_il_config
@@ -1353,7 +1437,12 @@ def export_ros_package(state: RobotCompilerState, out_path,
         raise ValueError(f"unknown export_options: {sorted(unknown)}")
 
     name = state.robot_name
-    urdf, meshes = _portable_urdf(state)
+    given = {"urdf_text": urdf_text, "mass_only": mass_only,
+             "loop_closures": loop_closures,
+             "gazebo_sensors": gazebo_sensors, "colors": colors}
+    inputs = (given if any(v is not None for v in given.values())
+              else None)
+    urdf, meshes, carried = _portable_urdf(state, inputs)
     parsed = parse_urdf_content(urdf)
     extra = {}
     if options.get("include_servo_mapping", True):
@@ -1369,14 +1458,85 @@ def export_ros_package(state: RobotCompilerState, out_path,
         export_options={k: v for k, v in options.items()
                         if k in skrobot_keys} or None,
         extra_files=extra)
+    replaced, added = _carried_files(name, urdf, parsed["joints"], carried,
+                                     options)
     if options.get("include_urdf", True):
         # the URDF refers to ../meshes/<file> next to it: ship those files
-        buf = io.BytesIO(data)
-        with zipfile.ZipFile(buf, "a", zipfile.ZIP_DEFLATED) as zf:
-            for rel, blob in meshes:
-                zf.writestr(f"{name}/{rel}", blob)
-        data = buf.getvalue()
+        added += [(f"{name}/{rel}", blob) for rel, blob in meshes]
+    data = _rezip(data, replaced, added)
     out_path = Path(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_bytes(data)
     return out_path
+
+
+def _carried_files(name, urdf, joints, carried, options):
+    """``(replaced, added)`` for the ZIP of :func:`export_ros_package`:
+    ``{arc: text}`` of skrobot's files to write over and ``[(arc, text)]``
+    to add, so the ZIP carries the loop closures and Gazebo sensors of
+    ``carried`` (:func:`_portable_urdf`), each where the ROS 2 package of
+    ``build`` has it.  What it cannot carry is named in a printed line."""
+    from sw2robot.exporter.ros_export import (
+        _gz_sensor_elements,
+        _loop_closures_yaml,
+    )
+
+    replaced, added = {}, []
+    if not carried:
+        return replaced, added
+    closures = carried["loop_closures"]
+    if closures and closures.get("closures"):
+        added.append((f"{name}/config/loop_closures.yaml",
+                      _loop_closures_yaml(closures)))
+        print("note: loop_closures: config/loop_closures.yaml holds the "
+              "closed loops; this ZIP has no package.xml, so the relay "
+              "node (loop_closure_relay.py) is not in it -- `python -m "
+              "sw2robot.exporter.build PKG --ros-pkg --ros2` writes a "
+              "package that runs it")
+    sensors, placements = carried["gz_sensors"]
+    if sensors and not options.get("include_gazebo", True):
+        print(f"note: gazebo_sensors: {', '.join(s.name for s in sensors)} "
+              "not written: include_gazebo is off")
+    elif sensors:
+        from skrobot.urdf.ros_config.gazebo_generator import (
+            generate_ros2_control_xacro,
+        )
+
+        # export_all_configs writes this file with these arguments; the
+        # sensors go beside its <gazebo> block, as in the ROS 2 package
+        root = ET.fromstring(generate_ros2_control_xacro(
+            joints, package_name=name))
+        root.extend(_gz_sensor_elements(urdf, sensors, placements,
+                                        prefix=""))
+        root.set("xmlns:xacro", "http://www.ros.org/wiki/xacro")
+        ET.indent(root, space="  ")
+        replaced[f"{name}/urdf/ros2_control.xacro"] = (
+            '<?xml version="1.0"?>\n'
+            + ET.tostring(root, encoding="unicode") + "\n")
+        print(f"note: gazebo_sensors: {', '.join(s.name for s in sensors)} "
+              "in urdf/ros2_control.xacro; this ZIP has no ros_gz_bridge "
+              "config, so their topics are not bridged to ROS")
+    return replaced, added
+
+
+def _rezip(data, replaced, added):
+    """The ZIP ``data`` with the entries named in ``replaced`` (``{arc:
+    content}``) written over in place and ``added`` (``[(arc, content)]``)
+    appended."""
+    if not replaced and not added:
+        return data
+    if not replaced:
+        buf = io.BytesIO(data)
+        with zipfile.ZipFile(buf, "a", zipfile.ZIP_DEFLATED) as zf:
+            for arc, blob in added:
+                zf.writestr(arc, blob)
+        return buf.getvalue()
+    out = io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(data)) as src, \
+            zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as zf:
+        for info in src.infolist():
+            zf.writestr(info, replaced.get(info.filename)
+                        or src.read(info.filename))
+        for arc, blob in added:
+            zf.writestr(arc, blob)
+    return out.getvalue()
