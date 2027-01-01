@@ -181,6 +181,7 @@ from .ros_source import (  # noqa: F401
     _resolve_mesh,
     _resolve_package_file,
 )
+from .sectioncfg import color_entries
 from .urdf_writer import (
     CMAKELISTS,
     CMAKELISTS_ROS2,
@@ -1655,7 +1656,7 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
     # the links as built, before any fold moves blocks between them
     index = LinkIndex.from_urdf(
         root, graph_components(os.path.join(pkg_dir, "graph.json")))
-    colors = index.resolve_map(colors, "colors")
+    colors = index.resolve_map(color_entries(colors), "colors")
     materials = index.resolve_map(materials, "materials")
     loop_closures, gazebo_sensors, gz_sensors, gz_placements = _fold_tree(
         root, merge_fixed, mass_only, free_root,

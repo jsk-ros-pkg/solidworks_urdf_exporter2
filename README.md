@@ -598,6 +598,13 @@ only names it in a comment, so it follows a limit mate changed later. A
 In a joints.yaml from an older version, whose rows restate every range, the
 row's value is kept and the build warns when the CAD's is different.
 
+**Link colours.** `colors:` repaints a link's visual in every export:
+`colors: {arm: '#ff0000', plate: [0, 0, 1]}`. A colour is `'#RRGGBB'` or
+`'#RRGGBBAA'` (quoted: a bare `#` starts a YAML comment) or 3 or 4 numbers in
+0..1, the forms `GraphBuilder.add_part(color=)` takes. Any other value (`red`,
+`'#0f0'`, `[0, 0, 2]`) stops the build with the entry's link, its value and
+the accepted forms; a variant's `settings: {colors: ...}` is read the same way.
+
 **Naming a link in the joint config.** Every per-link entry names its link
 the same way: `colors:`, `materials:`, `densities:`, `masses:`, `inertial:`,
 `mass_only:`,

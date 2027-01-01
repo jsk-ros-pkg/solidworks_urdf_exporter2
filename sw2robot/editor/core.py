@@ -914,8 +914,9 @@ def _set_xyz(elem, vec):
 
 def _hex_to_rgba(hex_color: str) -> str:
     """``#RRGGBB`` -> a URDF ``rgba`` string with opaque alpha."""
-    h = hex_color.lstrip("#")
-    r, g, b = (int(h[i:i + 2], 16) / 255.0 for i in (0, 2, 4))
+    from sw2robot.exporter.colorspec import color_rgba
+
+    r, g, b, _a = color_rgba(hex_color)
     return f"{r:.6g} {g:.6g} {b:.6g} 1"
 
 
