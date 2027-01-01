@@ -64,7 +64,7 @@ _VEC3 = vector(3)
 LINK_REQUESTS = {
     "set_exclude": {"name": TEXT, "names": TEXTS, "on": FLAG,
                     "clear": FLAG},
-    "set_material": {**_LINK, "density": NUMBER},
+    "set_material": {**_LINK, "links": TEXTS, "density": NUMBER},
     "set_masses": {**_LINK, "mass": NUMBER},
     "set_link_inertial": {**_LINK, "inertial": obj()},
     "set_mass_reviewed": {**_LINK, "links": TEXTS, "reviewed": FLAG},

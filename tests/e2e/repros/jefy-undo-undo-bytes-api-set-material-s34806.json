@@ -1,0 +1,62 @@
+{
+ "example": "jefy",
+ "seed": 34806,
+ "oracle": "undo",
+ "key": "undo-bytes:/api/set_material",
+ "detail": "undo after select select#bulk_mat#0 = \"1850\"  \"set material (density) on every selected\" does not restore joints.yaml",
+ "original_length": 11,
+ "reproducible": true,
+ "steps": [
+  "click span.gname#4  \"leg_right_krs-2 8 links: click the name \"",
+  "select select#bulk_mat#0 = \"1850\"  \"set material (density) on every selected\""
+ ],
+ "actions": [
+  {
+   "kind": "click",
+   "loc": {
+    "ctx": {
+     "type": "doc",
+     "name": null
+    },
+    "sig": "span.gname",
+    "nth": 4
+   },
+   "label": "leg_right_krs-2 8 links: click the name ",
+   "container": "tree",
+   "group": null,
+   "overlay": null,
+   "verify": {
+    "undoRedo": true,
+    "persist": false
+   },
+   "dialog": {
+    "prompt": "fzv_26",
+    "confirm": true
+   }
+  },
+  {
+   "kind": "select",
+   "loc": {
+    "ctx": {
+     "type": "doc",
+     "name": null
+    },
+    "sig": "select#bulk_mat",
+    "nth": 0
+   },
+   "label": "set material (density) on every selected",
+   "container": "doc",
+   "group": null,
+   "overlay": null,
+   "verify": {
+    "undoRedo": true,
+    "persist": true
+   },
+   "value": "1850",
+   "dialog": {
+    "prompt": "fzv_76",
+    "confirm": true
+   }
+  }
+ ]
+}

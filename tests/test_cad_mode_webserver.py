@@ -623,3 +623,38 @@ def test_live_collision_moves_multi_dof_after_type_edit(server, kind, dof):
         "angles": {REV_JOINT: pose}, "link_poses": [TIP_LINK]})
     assert code == 200 and result["ready"] is True, result
     assert TIP_LINK in result["link_poses"]
+
+
+def test_bulk_material_one_history_entry_and_exact_undo_redo(server):
+    import yaml
+
+    base, pkg = server
+    path = pkg / "fingertip.joints.yaml"
+    links = [TIP_LINK, SCREW_LINK]
+    # Include a pre-existing mass override that changing density must undo.
+    assert _post(base, "/api/set_masses", {"link": TIP_LINK, "mass": 0.42})[0] == 200
+    before = path.read_bytes()
+    depth = len(_get_json(base, "/api/history")["undo"])
+    code, result = _post(base, "/api/set_material", {"links": links, "density": 1850})
+    assert code == 200, result
+    assert set(result["links"]) == set(links)
+    after = path.read_bytes()
+    densities = yaml.safe_load(after)["densities"]
+    assert all(densities[link] == 1850 for link in links)
+    assert len(_get_json(base, "/api/history")["undo"]) == depth + 1
+    assert _post(base, "/api/undo", {})[0] == 200
+    assert path.read_bytes() == before
+    assert _post(base, "/api/redo", {})[0] == 200
+    assert path.read_bytes() == after
+
+
+
+@pytest.mark.parametrize("links", [[], "abc", [None], [""], {"a": 1}, [TIP_LINK, None]])
+def test_bulk_material_bad_links_write_nothing(server, links):
+    base, pkg = server
+    path = pkg / "fingertip.joints.yaml"
+    before = path.read_bytes()
+    history = _get_json(base, "/api/history")
+    assert _post(base, "/api/set_material", {"links": links, "density": 1850})[0] == 400
+    assert path.read_bytes() == before
+    assert _get_json(base, "/api/history") == history
