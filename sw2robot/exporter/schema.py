@@ -15,6 +15,8 @@ import json
 import os
 import sys
 
+from sw2robot._cached_file import replace_text
+
 from .state import GraphState, graph_json_schema
 
 SCHEMA_PATH = os.path.join(os.path.dirname(__file__), "graph.schema.json")
@@ -59,8 +61,7 @@ def main(argv=None):
         print(f"{SCHEMA_PATH} is up to date")
         return 0
 
-    with open(SCHEMA_PATH, "w", encoding="utf-8", newline="\n") as f:
-        f.write(text)
+    replace_text(SCHEMA_PATH, text)
     print(f"wrote {SCHEMA_PATH}")
     return 0
 

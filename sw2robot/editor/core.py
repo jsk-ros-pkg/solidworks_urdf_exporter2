@@ -27,6 +27,7 @@ import xml.etree.ElementTree as ET
 import zipfile
 from pathlib import Path
 
+from sw2robot._cached_file import replace_bytes, replace_file, replace_text
 from sw2robot.exporter.geometry import fmt_joint_num
 from sw2robot.exporter.joint_types import (
     URDF_JOINT_TYPES,
@@ -144,7 +145,7 @@ def save_state(state: RobotCompilerState, path=None) -> Path:
     interactive session survives a restart."""
     p = state_path(state, path)
     p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(state.model_dump_json(indent=2), encoding="utf-8", newline="\n")
+    replace_text(p, state.model_dump_json(indent=2))
     return p
 
 
@@ -462,9 +463,10 @@ def register_module(state: RobotCompilerState, registry_dir) -> Path:
     if src_meshes.is_dir():
         for f in src_meshes.iterdir():
             if f.is_file():
-                shutil.copy2(f, meshes_dir / f.name)
+                replace_file(meshes_dir / f.name,
+                             lambda tmp, f=f: shutil.copy2(f, tmp))
     dst_urdf = urdf_dir / f"{state.robot_name}.urdf"
-    shutil.copy2(state.urdf_path, dst_urdf)
+    replace_file(dst_urdf, lambda tmp: shutil.copy2(state.urdf_path, tmp))
     return dst_urdf
 
 
@@ -1461,7 +1463,7 @@ def export_ros_package(state: RobotCompilerState, out_path,
     data = _rezip(data, replaced, added)
     out_path = Path(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    out_path.write_bytes(data)
+    replace_bytes(out_path, data)
     return out_path
 
 

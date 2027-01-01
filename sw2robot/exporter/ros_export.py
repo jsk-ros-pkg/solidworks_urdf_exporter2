@@ -1796,19 +1796,26 @@ def _write_files(dest_dir, files):
     too long for its folder is not written at all."""
     from .write_failure import check_room
     root = os.path.abspath(dest_dir)
-    check_room(root, [os.path.join(root, *arc.split("/"))
-                      for arc, _data in files], "package export")
-    for arc, data in files:
-        dst = os.path.join(root, *arc.split("/"))
-        os.makedirs(os.path.dirname(dst), exist_ok=True)
-        with open(dst, "wb") as f:
-            f.write(data)
-        # a node under scripts/ must be executable: ament's install(PROGRAMS)
-        # copies 0755, but `colcon build --symlink-install` SYMLINKS back to
-        # this source file, so a 0644 source leaves a non-executable libexec
-        # entry that `ros2 launch` cannot find
-        if "/scripts/" in arc and arc.endswith(".py"):
-            os.chmod(dst, 0o755)
+    from sw2robot._cached_file import replace_files, write_bytes
+    targets = [(arc, os.path.join(root, *arc.split("/")), data)
+               for arc, data in files]
+    check_room(root, [dst for _arc, dst, _data in targets], "package export")
+
+    def writer(arc, data):
+        def write(tmp):
+            write_bytes(tmp, data)
+            # a node under scripts/ must be executable: ament's
+            # install(PROGRAMS) copies 0755, but `colcon build
+            # --symlink-install` SYMLINKS back to this source file, so a
+            # 0644 source leaves a non-executable libexec entry that
+            # `ros2 launch` cannot find
+            if "/scripts/" in arc and arc.endswith(".py"):
+                os.chmod(tmp, 0o755)
+        return write
+
+    # all files are written first and put in place only when every one is
+    # whole: a build that fails leaves the earlier package as it was
+    replace_files([(dst, writer(arc, data)) for arc, dst, data in targets])
 
 
 ISAAC_README = """# {pkg}

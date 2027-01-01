@@ -1,6 +1,7 @@
 """Make a file once, keep it as a cache, and never show a half-written one."""
 import contextlib
 import hashlib
+import itertools
 import logging
 import os
 import shutil
@@ -37,7 +38,7 @@ def _lock_for(path):
         return lock
 
 
-def temp_path(path):
+def temp_path(path, taken=()):
     """A temporary name for writing ``path``: in the same folder (so
     ``os.replace`` stays atomic), unique per process and thread, starting with
     ``.`` and ending in ``.tmp`` so nothing that looks for the real files picks
@@ -46,11 +47,20 @@ def temp_path(path):
     The name is a short hash of the target's name, the process and the thread,
     13 characters whatever the target's length: a mesh name shortened so its
     path is exactly Windows' MAX_PATH (see ``mesh.mesh_out_path``, at least 14
-    characters) gets a temporary path no longer than itself."""
+    characters) gets a temporary path no longer than itself.
+
+    ``taken`` holds the temporary paths this thread has in use already.  Eight
+    digits are enough for one file at a time, but among the thousands of
+    meshes of one package two targets do get the same ones; the result is
+    never in ``taken``."""
     directory, name = os.path.split(path)
     key = f"{name}\0{os.getpid()}\0{threading.get_ident()}"
-    digest = hashlib.md5(key.encode("utf-8", "surrogatepass")).hexdigest()
-    return os.path.join(directory, f".{digest[:8]}.tmp")
+    for again in itertools.count():
+        digest = hashlib.md5((key + "\0" * again).encode(
+            "utf-8", "surrogatepass")).hexdigest()
+        tmp = os.path.join(directory, f".{digest[:8]}.tmp")
+        if tmp not in taken:
+            return tmp
 
 
 def _remove(tmp):
@@ -177,6 +187,63 @@ def replace_file(path, write, attempts=None, wait=None, tmp_name=None):
     with _lock_for(path):
         _write_and_replace(path, write, tmp_name, attempts, wait,
                            lambda: False)
+
+
+def replace_files(items, attempts=None, wait=None):
+    """Replace several files together: every new file is written first, and
+    only when all of them are complete are they put in place, one
+    ``os.replace`` each.
+
+    A write that fails (a full disk, a mesh that cannot be converted) leaves
+    every target as it was and removes every temporary file, so a package
+    that was there before a failed build is still that package.  Each file
+    is replaced on its own, not the folder: a folder other programs link to
+    (a colcon ``--symlink-install`` workspace links file by file) stays, and
+    files a user added next to the written ones are kept.  The temporary
+    files sit next to their targets (see :func:`temp_path`), so the space
+    taken while writing is at most that of the new files.
+
+    Parameters
+    ----------
+    items : iterable of (str, callable)
+        ``(path, write)``: ``write(tmp)`` writes the whole new content of
+        ``path`` to the file ``tmp`` (it may also set ``tmp``'s mode).  Each
+        path appears once; missing folders are made.
+    attempts, wait
+        See :func:`replace_file`.
+
+    Raises
+    ------
+    ValueError
+        When a path is given twice.
+    Exception
+        Whatever a ``write`` raised (no target changed); or the
+        ``PermissionError`` of a replace Windows still refused, when the
+        files before it in ``items`` are already replaced.
+    """
+    items = list(items)
+    keys = [os.path.normcase(os.path.abspath(path)) for path, _ in items]
+    if len(set(keys)) != len(keys):
+        raise ValueError("replace_files: a file is given twice")
+    tmps = {}                   # an ordered set of the files being written
+    with contextlib.ExitStack() as held:
+        # one order for every caller, so two callers never wait on each other
+        for path in sorted(keys):
+            held.enter_context(_lock_for(path))
+        try:
+            for path, write in items:
+                directory = os.path.dirname(path)
+                if directory:
+                    os.makedirs(directory, exist_ok=True)
+                tmp = temp_path(path, tmps)
+                tmps[tmp] = None
+                write(tmp)
+            for (path, _), tmp in zip(items, tmps):
+                _retry_refused(lambda t=tmp, p=path: os.replace(t, p),
+                               attempts, wait)
+        finally:
+            for tmp in tmps:
+                _remove(tmp)
 
 
 def write_bytes(tmp, data):
@@ -385,5 +452,61 @@ def make_keyed(path, write, sources=(), values=()):
         _remove(key_path(path))
         _write_and_replace(path, write, None, None, None, lambda: False)
         replace_file(key_path(path),
+                     lambda t: write_text(t, record + "\n"))
+    return path
+
+
+# -------------------------------------------- a kept file is a complete file
+# THE rule for reading a kept file back: it is used only when it is the whole
+# file its maker wrote.  The maker records the size and SHA-256 next to it
+# (:func:`whole_path`); a file emptied, cut in the middle or changed since
+# does not match and is made again.  Checking costs one read of bytes the
+# caller reads anyway.
+
+def whole_path(path):
+    """The hidden file next to ``path`` that :func:`make_whole` records its
+    size and digest in."""
+    directory, name = os.path.split(path)
+    # not hidden: it is kept for as long as the file, not a leftover
+    return os.path.join(directory, f"{name}.sum")
+
+
+def _whole_record(data):
+    return f"{len(data)} {hashlib.sha256(data).hexdigest()}"
+
+
+def read_whole(path):
+    """The bytes of ``path`` when they are the complete file
+    :func:`make_whole` wrote, else ``None`` (missing, no record, or not what
+    was recorded: emptied, cut, changed)."""
+    try:
+        with open(whole_path(path), encoding="utf-8") as f:
+            record = f.read().strip()
+        with open(path, "rb") as f:
+            data = f.read()
+    except (OSError, ValueError):
+        return None                 # not made yet, or its record is gone
+    return data if _whole_record(data) == record else None
+
+
+def make_whole(path, write):
+    """:func:`make_once` for a kept file that is read back with
+    :func:`read_whole`: ``path`` is used as it is only when it is the whole
+    file written before, and is otherwise made again by ``write``.  Returns
+    ``path``; raises what ``write`` raises."""
+    def fresh(p):
+        return read_whole(p) is not None
+
+    if fresh(path):
+        return path
+    with _lock_for(path):
+        if fresh(path):
+            return path
+        # the old record no longer tells what the file holds
+        _remove(whole_path(path))
+        _write_and_replace(path, write, None, None, None, lambda: False)
+        with open(path, "rb") as f:
+            record = _whole_record(f.read())
+        replace_file(whole_path(path),
                      lambda t: write_text(t, record + "\n"))
     return path

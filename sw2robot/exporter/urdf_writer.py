@@ -32,7 +32,6 @@ from sw2robot._cached_file import (
     replace_file,  # noqa: F401
     replace_text,
 )
-from sw2robot._text_io import open_lf
 
 from . import names as _names
 from . import report
@@ -1307,10 +1306,9 @@ if __name__ == "__main__":
 
 
 def write_ros_package(model, pkg_dir, email="auto@example.com"):
-    with open_lf(os.path.join(pkg_dir, "package.xml")) as f:
-        f.write(PACKAGE_XML.format(name=model.name, email=email))
-    with open_lf(os.path.join(pkg_dir, "CMakeLists.txt")) as f:
-        # the source package holds its URDF in urdf/ and meshes in meshes/
-        f.write(CMAKELISTS.format(
-            name=model.name,
-            install_dirs=cmake_install_dirs(["urdf/", "meshes/"])))
+    replace_text(os.path.join(pkg_dir, "package.xml"),
+                 PACKAGE_XML.format(name=model.name, email=email))
+    # the source package holds its URDF in urdf/ and meshes in meshes/
+    replace_text(os.path.join(pkg_dir, "CMakeLists.txt"), CMAKELISTS.format(
+        name=model.name,
+        install_dirs=cmake_install_dirs(["urdf/", "meshes/"])))

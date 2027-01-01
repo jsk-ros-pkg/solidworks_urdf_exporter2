@@ -12,7 +12,8 @@ just a thin caller of the same ``sw2robot.editor.core`` functions.
 from __future__ import annotations
 
 import argparse
-from pathlib import Path
+
+from sw2robot._cached_file import replace_text
 
 from . import core
 
@@ -102,8 +103,7 @@ def run(argv=None):
             progress=lambda stage, detail: print(f"[sw2robot] mujoco: {detail}"))
         print(f"[sw2robot] mujoco    -> {out}")
     if args.state_out:
-        Path(args.state_out).write_text(state.model_dump_json(indent=2),
-                                        encoding="utf-8", newline="\n")
+        replace_text(args.state_out, state.model_dump_json(indent=2))
         print(f"[sw2robot] state     -> {args.state_out}")
     return state
 
