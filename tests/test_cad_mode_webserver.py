@@ -207,6 +207,45 @@ def _link(root, name):
     return next(l for l in root.findall("link") if l.get("name") == name)
 
 
+def test_redetect_couplings_respects_export_fastener_rule(tmp_path):
+    from test_loop_mimic import _parallelogram
+
+    from sw2robot.editor import webserver
+    from sw2robot.exporter.jointcfg import write_template
+    from sw2robot.exporter.model import build_model
+    from sw2robot.exporter.urdf_writer import write_urdf
+
+    graph = _parallelogram()
+    graph.save(str(tmp_path / "graph.json"))
+    config = {"fastener": ["inlink"]}
+    assert sum(bool(j.mimic) for j in build_model(graph).joints) == 2
+    exported = build_model(graph, config=config)
+    assert all(j.mimic is None for j in exported.joints)
+    (tmp_path / "urdf").mkdir()
+    write_urdf(exported, str(tmp_path / "urdf" / "t.urdf"))
+    path = tmp_path / "t.joints.yaml"
+    write_template(exported, str(path))
+    with path.open("a", encoding="utf-8") as stream:
+        stream.write("\nfastener: [inlink]\n")
+    before = path.read_bytes()
+
+    httpd, port = webserver._bind_free_port(webserver._Handler, _free_port())
+    httpd.daemon_threads = True
+    threading.Thread(target=httpd.serve_forever,
+                     kwargs={"poll_interval": 0.01}, daemon=True).start()
+    try:
+        base = f"http://127.0.0.1:{port}"
+        assert _get_json(base, f"/api/open?path={tmp_path}")["mode"] == "cad"
+        code, result = _post(base, "/api/redetect_couplings", {})
+        assert code == 200, result
+        assert result == {"detected": 0, "applied": [], "missed": []}
+        assert path.read_bytes() == before
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+        webserver._um["state"] = None
+
+
 # --------------------------------------------------------------- set_mass_only
 def test_set_mass_only_drops_geometry_in_working_urdf(server):
     """Toggling mass-only on a fixed child strips its visual/collision from the

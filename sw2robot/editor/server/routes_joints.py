@@ -510,16 +510,26 @@ def _redetect_couplings(ctx, body):
     # on a package built before the feature existed.
     from sw2robot.exporter import jointcfg as _jointcfg
     from sw2robot.exporter import model as _M
+    from sw2robot.exporter.modelparts.assemble import (
+        representation_policy,
+        settled_mate_graph,
+        sw2urdf_source,
+    )
+    from sw2robot.exporter.modelparts.limits import attach_base_held_limits
     from sw2robot.exporter.state import GraphState
     cfg = _jointcfg.loads(ctx.txt) or {}
-    # detect on the AUTO tree, but rooted at the user's chosen base so the
-    # joint names line up with their config
+    # detect on the AUTO tree of the parts and mates the build uses, but
+    # rooted at the user's chosen base so the joint names line up with
+    # their config
     graph = GraphState.load(os.path.join(ctx.pkg_dir, "graph.json"))
-    comps, adjacency, _gnd = _M.from_graph(
-        graph, exclude=sectioncfg.exclude_entries(cfg),
-        expand=cfg.get("expand"), no_expand=cfg.get("no_expand"),
-        pkg_dir=ctx.pkg_dir)
-    base = _M.choose_base(comps, _gnd, cfg.get("base"), adjacency)
+    sw2 = sw2urdf_source(graph, cfg)
+    policy = representation_policy(graph, cfg, None, sw2.hold)
+    comps, adjacency, ground, _names, base_held = settled_mate_graph(
+        graph, cfg, sw2, policy, sectioncfg.exclude_entries(cfg),
+        pkg_dir=ctx.pkg_dir, check_carried=True)
+    base = _M.choose_base(comps, ground, cfg.get("base"), adjacency)
+    if base_held:
+        attach_base_held_limits(adjacency, base, base_held, check=True)
     joints = _M.build_tree(comps, adjacency, base,
                            motors=_M.actuator_names(cfg))
     by_name = {j.name: j for j in joints}

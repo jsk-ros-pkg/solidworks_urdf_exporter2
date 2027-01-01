@@ -112,7 +112,7 @@ OTHER_READS = {
     "editor/server/joint_rows.py": 1,
     "editor/server/mirror.py": 2,
     "editor/server/package.py": 3,
-    "editor/server/routes_joints.py": 3,
+    "editor/server/routes_joints.py": 1,
     "editor/server/routes_links.py": 3,
     "editor/server/routes_robot.py": 3,
     "editor/server/urdf_mode.py": 3,
