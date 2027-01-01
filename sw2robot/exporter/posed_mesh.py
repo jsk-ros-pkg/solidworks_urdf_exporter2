@@ -147,7 +147,7 @@ class _PartMeshes:
 
     def _read(self, mesh_file, what):
         """The mesh (metres) of the file, read once."""
-        from .ros_export import _load_mesh_metres
+        from .ros_mesh import _load_mesh_metres
 
         if mesh_file not in self._meshes:
             try:

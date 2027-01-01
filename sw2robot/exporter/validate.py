@@ -65,7 +65,7 @@ def _load_glb_verts(path):
 
 def _decode(path):
     """``(decoded, verts)`` for ``path``: ``decoded`` the rest of the build's
-    decode of a ``.3dxml`` (:func:`ros_export.shared_mesh_metres`, so that it
+    decode of a ``.3dxml`` (:func:`ros_mesh.shared_mesh_metres`, so that it
     is decoded once per build), else None; ``verts`` what
     :func:`_load_glb_verts` returns, None when ``decoded`` gives the same.
 
@@ -75,7 +75,7 @@ def _decode(path):
     decoded = None
     if path.lower().endswith(".3dxml") and os.path.isfile(path):
         try:
-            from .ros_export import shared_mesh_metres
+            from .ros_mesh import shared_mesh_metres
             decoded = shared_mesh_metres(path)
         except Exception:
             pass    # the file is loaded directly below; a failure shows there
@@ -92,7 +92,7 @@ def _verts_of(path, decoded, verts):
     """The read-only vertices of what :func:`_decode` returned for ``path``,
     the decoded mesh kept for the rest of the build."""
     if decoded is not None:
-        from .ros_export import share_mesh
+        from .ros_mesh import share_mesh
         share_mesh(path, decoded)
     if verts is None and _same_verts(decoded):
         verts = np.array(decoded[0].vertices, float)

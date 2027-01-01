@@ -27,7 +27,7 @@ ALLOWED = {
     ("exporter/limb_mirror.py", "mirror_mesh_file"): (1, "an open mesh has no volume to orient; nothing to fix"),
     ("exporter/names.py", "_load_cfg"): (1, NOT_YET),
     ("exporter/names.py", "joint_ids_by_child"): (1, NOT_YET),
-    ("exporter/ros_export.py", "_MeshCache.measure"): (1, "a mesh that will not load is measured as absent; its conversion reports it"),
+    ("exporter/ros_mesh.py", "_MeshCache.measure"): (1, "a mesh that will not load is measured as absent; its conversion reports it"),
     ("exporter/ros_export.py", "_report_progress"): (1, "a broken progress display must not stop the export"),
     ("exporter/ros_export.py", "_warm_coacd"): (1, "cache warm-up; the real error resurfaces in _CollisionExpander._emit"),
     ("exporter/ros_export.py", "_warm_primitive"): (1, "cache warm-up; the real error resurfaces in the expansion"),

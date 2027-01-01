@@ -98,7 +98,7 @@ def _declared_units(mesh_path, mtime):
     """Unit the file declares to trimesh (e.g. ``"mm"``), or None.
 
     ``mtime`` only keys the cache, so a rewritten mesh is read again."""
-    from .ros_export import shared_trimesh_load
+    from .ros_mesh import shared_trimesh_load
 
     try:
         return shared_trimesh_load(mesh_path).units
@@ -200,7 +200,7 @@ def _merged_solid_props(mesh_path, mtime, density, scale):
     ``mtime`` only keys the cache.  The unit handling matches scikit-robot's
     ``mesh_mass_properties``: a declared unit is converted to metres first,
     then ``scale`` is applied."""
-    from .ros_export import shared_trimesh_load
+    from .ros_mesh import shared_trimesh_load
 
     try:
         mesh = shared_trimesh_load(mesh_path)

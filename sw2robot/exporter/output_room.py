@@ -21,8 +21,8 @@ import os
 from .write_failure import check_room
 
 # The longest names the caches beside the meshes give their files: a 16-digit
-# hash with the format (ros_export._MeshCache.convert), and a 40-digit sha1
-# with the measure suffix (ros_export._MeshCache.measure).
+# hash with the format (ros_mesh._MeshCache.convert), and a 40-digit sha1
+# with the measure suffix (ros_mesh._MeshCache.measure).
 _HASH16 = "0" * 16
 _SHA1 = "0" * 40
 # The mesh formats the extraction writes into meshes/ (mesh.mesh_out_path).
@@ -79,7 +79,7 @@ def _package_files(pkg_dir, urdf_stem, *, ros_pkg=False, ros_pkg_name=None,
     mesh cache they fill.  The rest of a ROS or Isaac package (names that
     come from the links) is checked by ``ros_export._write_files`` before
     the first file of that package is written."""
-    from . import ros_export
+    from . import ros_export, ros_mesh
     from .mjcf_export import mjcf_model_stem, mjcf_pkg_name
 
     if not (ros_pkg or isaac or mujoco):
@@ -88,7 +88,7 @@ def _package_files(pkg_dir, urdf_stem, *, ros_pkg=False, ros_pkg_name=None,
     cache = os.path.join(pkg_dir, "meshes", ".mesh_cache")
     files = [os.path.join(cache, _HASH16 + ext) for ext in _CACHE_EXTS]
     files.append(os.path.join(
-        cache, f"{_SHA1}.measure{ros_export._MESH_CACHE_VERSION}.json"))
+        cache, f"{_SHA1}.measure{ros_mesh._MESH_CACHE_VERSION}.json"))
     if ros_pkg:
         pkg = ros_export.ros_pkg_name(urdf_stem, ros_pkg_name)
         stem = ros_export.ros_urdf_stem(pkg, ros_urdf_name)

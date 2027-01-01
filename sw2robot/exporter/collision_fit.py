@@ -116,13 +116,8 @@ def link_mesh(urdf_root, pkg_dir, link_name):
     import trimesh
 
     from .geometry import urdf_origin_matrix
-    from .ros_export import (
-        MeshScaleError,
-        _own_pkg_names,
-        _resolve_mesh,
-        mesh_scale,
-        scaled_mesh_metres,
-    )
+    from .ros_export import _own_pkg_names, _resolve_mesh
+    from .ros_mesh import MeshScaleError, mesh_scale, scaled_mesh_metres
 
     link = next((el for el in urdf_root.findall("link")
                  if el.get("name") == link_name), None)

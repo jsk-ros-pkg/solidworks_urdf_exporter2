@@ -18,7 +18,7 @@ from concurrent.futures import ThreadPoolExecutor
 import pytest
 
 from sw2robot import _cached_file
-from sw2robot.exporter import collision, mesh, ros_export, write_failure
+from sw2robot.exporter import collision, mesh, ros_export, ros_mesh, write_failure
 
 PKG = pathlib.Path(__file__).resolve().parents[1] / "sw2robot"
 
@@ -126,7 +126,7 @@ def test_two_threads_asking_for_one_decomposition_run_it_once(tmp_path,
         time.sleep(0.2)
         return [trimesh.creation.box(), trimesh.creation.icosphere()]
 
-    monkeypatch.setattr(ros_export, "_load_mesh_metres", lambda _src: None)
+    monkeypatch.setattr(ros_mesh, "_load_mesh_metres", lambda _src: None)
     monkeypatch.setattr(ros_export, "convex_decomposition", slow_decomposition)
     quality = next(iter(ros_export.COACD_PRESETS))
     with ThreadPoolExecutor(2) as ex:
