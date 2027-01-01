@@ -39,6 +39,11 @@ from sw2robot.exporter.joint_types import (
     takes_axis,
     urdf_axis_xyz,
 )
+from sw2robot.exporter.package_options import (  # noqa: F401 (BUILD_ONLY_OUTPUTS: re-exported)
+    BUILD_ONLY_OUTPUTS,
+    PACKAGE_INPUTS,
+    writer_inputs,
+)
 from sw2robot.exporter.sectioncfg import colors_section
 from sw2robot.exporter.urdf_writer import DEFAULT_EFFORT, DEFAULT_VELOCITY
 
@@ -221,16 +226,6 @@ def import_module(package_dir, config_path=None, base_hint=None,
     return load_module(urdf_path, package_dir=package_dir)
 
 
-# The fields of a :class:`~sw2robot.exporter.pipeline.RobotOutput` that a
-# package writer takes, and the keyword it takes each as: what
-# :func:`package_inputs` passes on, and what :func:`export_ros_package` and
-# :func:`export_mjcf_package` accept.
-PACKAGE_INPUTS = {"urdf": "urdf_text", "mass_only": "mass_only",
-                  "closures": "loop_closures", "sensors": "gazebo_sensors"}
-# the fields that say how the robot was made: no package ships them
-BUILD_ONLY_OUTPUTS = ("model", "settings", "emitted")
-
-
 def package_inputs(package_dir, config_path=None, base_hint=None,
                    exclude=None, variant=None) -> dict:
     """What a package writer takes from the build of a CAD package.
@@ -287,7 +282,7 @@ def package_inputs(package_dir, config_path=None, base_hint=None,
     with ignoring():
         out = (variant_output(graph, config, variant, **kwargs) if variant
                else normal_output(graph, config, **kwargs))
-    inputs = {kw: getattr(out, f) for f, kw in PACKAGE_INPUTS.items()}
+    inputs = writer_inputs(out)
     inputs["mass_only"] = set(out.mass_only)
     inputs["colors"] = colors_section(config) or None
     return inputs

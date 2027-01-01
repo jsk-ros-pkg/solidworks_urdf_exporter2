@@ -3898,7 +3898,7 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
                           materials=None, url_style="package", glb_up="z",
                           gazebo_sensors=None, mass_only=None, urdf_text=None, combine_link_meshes=False,
                           share_part_meshes=False, free_root=False,
-                          closures_out=None, sensors_out=None):
+                          closures_out=None, sensors_out=None, options=None):
     """``pkg_dir`` (a built package) -> ``[(arcname, bytes), ...]`` for a portable
     ROS package, all behind ``package://`` URLs.  The package is named
     ``pkg_name`` if given (validated, see :func:`ros_pkg_name`), else
@@ -4017,7 +4017,29 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
     ``should_cancel`` -- if given -- is a zero-arg predicate checked between
     links/meshes; once it returns true the build raises :class:`ExportCancelled`
     (CoACD is not interruptible mid-link, so a cancel lands at the next
-    boundary)."""
+    boundary).
+
+    ``options`` -- a :class:`~.package_options.PackageOptions` -- gives the
+    package's options (its ``mesh`` and ``ros``) instead of their keywords
+    (``ros_version``, ``pkg_name``, ``urdf_name``, ``robot_tag``,
+    ``collision``, ``coacd_quality``, ``merge_fixed``, ``mesh_dir``,
+    ``ctx_fmt``, ``glb_up``, ``combine_link_meshes``,
+    ``share_part_meshes``)."""
+    mesh, ros = _ros_options(options, ros_version=ros_version,
+                             pkg_name=pkg_name, urdf_name=urdf_name,
+                             robot_tag=robot_tag, collision=collision,
+                             coacd_quality=coacd_quality,
+                             merge_fixed=merge_fixed, mesh_dir=mesh_dir,
+                             ctx_fmt=ctx_fmt, glb_up=glb_up,
+                             combine_link_meshes=combine_link_meshes,
+                             share_part_meshes=share_part_meshes)
+    ros_version, pkg_name, urdf_name, robot_tag = (
+        ros.version, ros.pkg_name, mesh.urdf_name, mesh.robot_tag)
+    collision, coacd_quality, merge_fixed, mesh_dir = (
+        mesh.collision, mesh.coacd_quality, mesh.merge_fixed, mesh.mesh_dir)
+    ctx_fmt, glb_up = mesh.ctx_fmt, mesh.glb_up
+    combine_link_meshes, share_part_meshes = (
+        mesh.combine_link_meshes, mesh.share_part_meshes)
     _check_output_options(ros_version, url_style, glb_up)
     if gazebo_sensors is None:
         gazebo_sensors = _read_gz_sensors(pkg_dir)
@@ -4131,7 +4153,7 @@ def write_ros_description_package(pkg_dir, robot_name, dest_dir,
                                   gazebo_sensors=None, mass_only=None,
                                   urdf_text=None, combine_link_meshes=False,
                                   share_part_meshes=False, free_root=False,
-                                  closures_out=None):
+                                  closures_out=None, options=None):
     """Write the ROS package under ``dest_dir`` and return its directory path.
     The package is named ``pkg_name`` if given, else ``<robot_name>_description``;
     the URDF inside is named ``urdf_name`` if given, else the package name, and
@@ -4147,27 +4169,49 @@ def write_ros_description_package(pkg_dir, robot_name, dest_dir,
     ``mass_only``, ``urdf_text`` and ``free_root`` (the base is free, so
     the body that gets the free joint moves: see
     :func:`_weigh_moving_frames`) and ``closures_out`` are passed through
-    to :func:`build_ros_description`."""
-    pkg = ros_pkg_name(robot_name, pkg_name)
-    files = build_ros_description(pkg_dir, robot_name, email=email,
-                                  ros_version=ros_version, pkg_name=pkg,
-                                  urdf_name=urdf_name, robot_tag=robot_tag,
-                                  colors=colors,
-                                  collision=collision,
-                                  coacd_quality=coacd_quality,
-                                  merge_fixed=merge_fixed, mesh_dir=mesh_dir,
-                                  loop_closures=loop_closures,
-                                  zero_origins=zero_origins,
-                                  ctx_fmt=ctx_fmt or _CTX_FMT,
-                                  materials=materials, glb_up=glb_up,
-                                  gazebo_sensors=gazebo_sensors,
-                                  mass_only=mass_only, urdf_text=urdf_text,
-                                  combine_link_meshes=combine_link_meshes,
-                                  share_part_meshes=share_part_meshes,
-                                  free_root=free_root,
-                                  closures_out=closures_out)
+    to :func:`build_ros_description`.  ``options`` (a
+    :class:`~.package_options.PackageOptions`) stands for the option
+    keywords, as there."""
+    mesh, ros = _ros_options(options, ros_version=ros_version,
+                             pkg_name=pkg_name, urdf_name=urdf_name,
+                             robot_tag=robot_tag, collision=collision,
+                             coacd_quality=coacd_quality,
+                             merge_fixed=merge_fixed, mesh_dir=mesh_dir,
+                             ctx_fmt=ctx_fmt, glb_up=glb_up,
+                             combine_link_meshes=combine_link_meshes,
+                             share_part_meshes=share_part_meshes)
+    from dataclasses import replace
+
+    from .package_options import PackageOptions
+    pkg = ros_pkg_name(robot_name, ros.pkg_name)
+    files = build_ros_description(
+        pkg_dir, robot_name, email=email, colors=colors,
+        loop_closures=loop_closures, zero_origins=zero_origins,
+        materials=materials, gazebo_sensors=gazebo_sensors,
+        mass_only=mass_only, urdf_text=urdf_text, free_root=free_root,
+        closures_out=closures_out,
+        options=PackageOptions(mesh=mesh, ros=replace(ros, pkg_name=pkg)))
     _write_files(dest_dir, files)
     return os.path.join(os.path.abspath(dest_dir), pkg)
+
+
+def _ros_options(options, **kwargs):
+    """``(MeshOptions, RosOptions)`` of a ROS writer: those of ``options``
+    (a :class:`~.package_options.PackageOptions`), else those its option
+    keywords ``kwargs`` mean.
+
+    Raises
+    ------
+    TypeError
+        When both are given: one of them would be ignored."""
+    from .package_options import RosOptions, ros_options_from_kwargs
+    given = ros_options_from_kwargs(**kwargs)
+    if options is None:
+        return given
+    if given != ros_options_from_kwargs():
+        raise TypeError("pass the package options either as options= or as "
+                        "keywords, not both")
+    return options.mesh, options.ros or RosOptions()
 
 
 def _write_files(dest_dir, files):
@@ -4226,7 +4270,8 @@ def write_isaac_package(pkg_dir, robot_name, dest_dir, pkg_name=None,
                         urdf_name=None, robot_tag=None, colors=None,
                         materials=None, collision="copy",
                         coacd_quality="balanced", merge_fixed=False,
-                        mesh_dir=None, zero_origins=True, mass_only=None):
+                        mesh_dir=None, zero_origins=True, mass_only=None,
+                        options=None, urdf_text=None):
     """Write an Isaac Sim package under ``dest_dir``; return its directory.
 
     The layout is the ROS description package's (``urdf/`` + ``meshes/``)
@@ -4236,22 +4281,48 @@ def write_isaac_package(pkg_dir, robot_name, dest_dir, pkg_name=None,
     ``.stl`` collision.  The package is named ``pkg_name`` if given, else
     ``<robot_name>_isaac``; ``urdf_name`` / ``robot_tag`` / ``colors`` /
     ``materials`` / ``collision`` / ``merge_fixed`` / ``mesh_dir`` /
-    ``mass_only`` are as for :func:`write_ros_description_package`."""
-    pkg = isaac_pkg_name(robot_name, pkg_name)
-    urdf_stem = ros_urdf_stem(pkg, urdf_name)
-    files = build_ros_description(pkg_dir, robot_name, ros_version=1,
-                                  pkg_name=pkg, urdf_name=urdf_name,
-                                  robot_tag=robot_tag, colors=colors,
-                                  collision=collision,
-                                  coacd_quality=coacd_quality,
-                                  merge_fixed=merge_fixed, mesh_dir=mesh_dir,
-                                  zero_origins=zero_origins,
-                                  ctx_fmt=ISAAC_CTX_FMT, materials=materials,
-                                  url_style="relative", mass_only=mass_only)
+    ``mass_only`` / ``urdf_text`` are as for
+    :func:`write_ros_description_package`.
+
+    ``options`` (a :class:`~.package_options.PackageOptions`) gives
+    ``pkg_name`` (its ``isaac``) and the others (its ``mesh``: the mesh
+    formats, ``glb_up`` and the ROS-only mesh options are not used)
+    instead of the keywords."""
+    from .package_options import (
+        IsaacOptions,
+        MeshOptions,
+        PackageOptions,
+        RosOptions,
+        ctx_formats,
+    )
+    given = (MeshOptions(collision=collision, coacd_quality=coacd_quality,
+                         merge_fixed=merge_fixed, mesh_dir=mesh_dir,
+                         urdf_name=urdf_name, robot_tag=robot_tag),
+             IsaacOptions(pkg_name=pkg_name))
+    if options is None:
+        mesh, isaac = given
+    elif given != (MeshOptions(), IsaacOptions()):
+        raise TypeError("pass the package options either as options= or as "
+                        "keywords, not both")
+    else:
+        mesh, isaac = options.mesh, options.isaac or IsaacOptions()
+    pkg = isaac_pkg_name(robot_name, isaac.pkg_name)
+    urdf_stem = ros_urdf_stem(pkg, mesh.urdf_name)
+    isaac_formats = ctx_formats(ISAAC_CTX_FMT)
+    isaac_mesh = MeshOptions(
+        collision=mesh.collision, coacd_quality=mesh.coacd_quality,
+        merge_fixed=mesh.merge_fixed, mesh_dir=mesh.mesh_dir,
+        visual_format=isaac_formats[0], collision_format=isaac_formats[1],
+        urdf_name=mesh.urdf_name, robot_tag=mesh.robot_tag)
+    files = build_ros_description(
+        pkg_dir, robot_name, colors=colors, zero_origins=zero_origins,
+        materials=materials, url_style="relative", mass_only=mass_only,
+        urdf_text=urdf_text, options=PackageOptions(mesh=isaac_mesh,
+                               ros=RosOptions(version=1, pkg_name=pkg)))
     files = [(arc, data) for arc, data in files
              if not arc.endswith(("/package.xml", "/CMakeLists.txt"))]
     files.append((f"{pkg}/README.md",
                   ISAAC_README.format(pkg=pkg, urdf=urdf_stem,
-                                      mesh=ros_mesh_dir(mesh_dir)).encode("utf-8")))
+                                      mesh=ros_mesh_dir(mesh.mesh_dir)).encode("utf-8")))
     _write_files(dest_dir, files)
     return os.path.join(os.path.abspath(dest_dir), pkg)

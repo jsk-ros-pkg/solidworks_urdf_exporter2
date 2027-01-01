@@ -89,11 +89,16 @@ def run(argv=None):
         out = core.export_ros_package(state, args.export, **inputs)
         print(f"[sw2robot] exported  -> {out}")
     if args.export_mujoco:
-        out = core.export_mjcf_package(
-            state, args.export_mujoco, **inputs,
+        from sw2robot.exporter.package_options import (
+            MujocoOptions,
+            PackageOptions,
+        )
+        options = PackageOptions(mujoco=MujocoOptions(
             collision=args.mujoco_collision,
             floating_base=not args.mujoco_fixed_base,
-            armature=args.mujoco_armature,
+            armature=args.mujoco_armature))
+        out = core.export_mjcf_package(
+            state, args.export_mujoco, **inputs, options=options,
             progress=lambda stage, detail: print(f"[sw2robot] mujoco: {detail}"))
         print(f"[sw2robot] mujoco    -> {out}")
     if args.state_out:

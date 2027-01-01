@@ -1256,7 +1256,7 @@ def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
           mujoco_backemf_damping=True, visual_format="dae", isaac=False,
           isaac_pkg_name=None, world_link=None, glb_up="z", variant=None,
           collision_format="stl", combine_link_meshes=False,
-          share_part_meshes=False, fresh_config=False):
+          share_part_meshes=False, fresh_config=False, options=None):
     """Build the URDF (and the requested packages) from ``pkg_dir``.
 
     The joint config is the one :func:`package_config` names: without
@@ -1273,7 +1273,30 @@ def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
     A package holding saved configurations (:mod:`~.snapshots`) builds the
     one its index marks active, copying its graph and meshes into the
     package first when another one is there.
+
+    The packages' options are ``options`` (a
+    :class:`~.package_options.PackageOptions`), or, without it, what the
+    package keywords (``ros_pkg`` ... ``share_part_meshes``) mean
+    (:meth:`~.package_options.PackageOptions.from_build_kwargs`); giving
+    both is a TypeError.
     """
+    options = _package_options(
+        options, ros_pkg=ros_pkg, ros_version=ros_version,
+        ros_pkg_name=ros_pkg_name, ros_urdf_name=ros_urdf_name,
+        ros_robot_name=ros_robot_name, collision=collision,
+        coacd_quality=coacd_quality, merge_fixed=merge_fixed,
+        ros_mesh_dir=ros_mesh_dir, mujoco=mujoco,
+        mujoco_pkg_name=mujoco_pkg_name, mujoco_name=mujoco_name,
+        mujoco_fixed_base=mujoco_fixed_base, mujoco_actuator=mujoco_actuator,
+        mujoco_kp=mujoco_kp, mujoco_kv=mujoco_kv,
+        mujoco_armature=mujoco_armature,
+        mujoco_self_collision=mujoco_self_collision,
+        mujoco_backemf_damping=mujoco_backemf_damping,
+        visual_format=visual_format, isaac=isaac,
+        isaac_pkg_name=isaac_pkg_name, glb_up=glb_up,
+        collision_format=collision_format,
+        combine_link_meshes=combine_link_meshes,
+        share_part_meshes=share_part_meshes)
     _tolerant_console()
     from . import snapshots
 
@@ -1292,10 +1315,7 @@ def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
         pkg_dir, graph.robot_name, "build",
         urdf_stem=None if variant is None
         else variant_robot_name(graph.robot_name, variant, config),
-        ros_pkg=ros_pkg, ros_pkg_name=ros_pkg_name,
-        ros_urdf_name=ros_urdf_name, isaac=isaac,
-        isaac_pkg_name=isaac_pkg_name, mujoco=mujoco,
-        mujoco_pkg_name=mujoco_pkg_name, mujoco_name=mujoco_name)
+        **_run_fits_kwargs(options))
     active = snapshots.pending(index, graph.configuration)
     if active:
         source = snapshots.snapshot_dir(pkg_dir, index, active)
@@ -1321,36 +1341,8 @@ def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
     if root:
         print(f"[build] root link {root!r} at the assembly coordinate "
               "system of that name")
-    package_opts = {
-        "ros_pkg": ros_pkg,
-        "ros_version": ros_version,
-        "ros_pkg_name": ros_pkg_name,
-        "ros_urdf_name": ros_urdf_name,
-        "ros_robot_name": ros_robot_name,
-        "collision": collision,
-        "coacd_quality": coacd_quality,
-        "merge_fixed": merge_fixed,
-        "ros_mesh_dir": ros_mesh_dir,
-        "mujoco": mujoco,
-        "mujoco_pkg_name": mujoco_pkg_name,
-        "mujoco_name": mujoco_name,
-        "mujoco_fixed_base": mujoco_fixed_base,
-        "mujoco_actuator": mujoco_actuator,
-        "mujoco_kp": mujoco_kp,
-        "mujoco_kv": mujoco_kv,
-        "mujoco_armature": mujoco_armature,
-        "mujoco_self_collision": mujoco_self_collision,
-        "mujoco_backemf_damping": mujoco_backemf_damping,
-        "visual_format": visual_format,
-        "collision_format": collision_format,
-        "combine_link_meshes": combine_link_meshes,
-        "share_part_meshes": share_part_meshes,
-        "isaac": isaac,
-        "isaac_pkg_name": isaac_pkg_name,
-        "glb_up": glb_up,
-    }
     if variant is not None:
-        return _build_variant(pkg_dir, graph, config, variant, package_opts,
+        return _build_variant(pkg_dir, graph, config, variant, options,
                               base_hint=base_hint, exclude=exclude,
                               density=density_arg, world_link=world_link)
     print("[build] model from graph ...")
@@ -1480,14 +1472,13 @@ def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
     # the packages are made from this build's result, not from the sidecar
     # files just written (those are for a later, detached export)
     desc_dir, isaac_dir, mjcf_dir = _write_packages(
-        pkg_dir, robot_name, config, closures, mass_only=out.mass_only,
-        gazebo_sensors=out.sensors, **package_opts)
+        pkg_dir, robot_name, config, out, options)
 
     print(f"\nDONE. Package: {pkg_dir}")
     print(f"  URDF:   {urdf_path}")
     if desc_dir:
-        print(f"  ROS pkg: {desc_dir}  (ROS {ros_version}, package:// + "
-              f".{visual_format})")
+        print(f"  ROS pkg: {desc_dir}  (ROS {options.ros.version}, "
+              f"package:// + .{options.mesh.visual_format})")
     if isaac_dir:
         print(f"  Isaac Sim: {isaac_dir}  (relative refs, PBR .glb + .stl)")
     if mjcf_dir:
@@ -1499,21 +1490,49 @@ def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
     return urdf_path
 
 
-def _write_packages(pkg_dir, stem, config, closures, *, ros_pkg, ros_version,
-                    ros_pkg_name, ros_urdf_name, ros_robot_name, collision,
-                    coacd_quality, merge_fixed, ros_mesh_dir, mujoco,
-                    mujoco_pkg_name, mujoco_name, mujoco_fixed_base,
-                    mujoco_actuator, mujoco_kp, mujoco_kv, mujoco_armature,
-                    mujoco_self_collision, mujoco_backemf_damping,
-                    visual_format, isaac, isaac_pkg_name, glb_up,
-                    mass_only=None, gazebo_sensors=None, collision_format="stl", combine_link_meshes=False,
-                    share_part_meshes=False):
-    """Write the requested ROS / Isaac Sim / MuJoCo packages for the URDF
-    ``urdf/<stem>.urdf`` of ``pkg_dir``; return their directories (None for
-    the ones not asked for).  ``mass_only`` / ``gazebo_sensors`` of None read
-    the sidecar files build() leaves beside the package."""
+def _package_options(options, **kwargs):
+    """The :class:`~.package_options.PackageOptions` of :func:`build` /
+    :func:`export`: ``options``, else what their package keywords
+    ``kwargs`` mean.
+
+    Raises
+    ------
+    TypeError
+        When both are given: one of them would be ignored."""
+    from .package_options import PackageOptions
+    given = PackageOptions.from_build_kwargs(**kwargs)
+    if options is None:
+        return given
+    if given != PackageOptions.from_build_kwargs():
+        raise TypeError("pass the package options either as options= or as "
+                        "keywords, not both")
+    return options
+
+
+def _run_fits_kwargs(options):
+    """The package names :func:`check_run_fits` checks, from ``options``."""
+    return {"ros_pkg": options.ros is not None,
+            "ros_pkg_name": options.ros and options.ros.pkg_name,
+            "ros_urdf_name": options.mesh.urdf_name,
+            "isaac": options.isaac is not None,
+            "isaac_pkg_name": options.isaac and options.isaac.pkg_name,
+            "mujoco": options.mujoco is not None,
+            "mujoco_pkg_name": options.mujoco and options.mujoco.pkg_name,
+            "mujoco_name": options.mujoco and options.mujoco.mjcf_name}
+
+
+def _write_packages(pkg_dir, stem, config, out, options):
+    """Write the packages ``options`` (a
+    :class:`~.package_options.PackageOptions`) asks for, of the robot
+    ``out`` (the build's :class:`~.pipeline.RobotOutput`, written as
+    ``urdf/<stem>.urdf`` of ``pkg_dir``); return their directories (None
+    for the ones not asked for).  The robot reaches each writer under the
+    keywords of :data:`~.package_options.PACKAGE_INPUTS`."""
+    from .package_options import writer_inputs
+    robot = writer_inputs(out)
+    dest = os.path.dirname(os.path.abspath(pkg_dir))
     desc_dir = None
-    if ros_pkg:
+    if options.ros is not None:
         # a standalone package next to pkg_dir (default <robot_name>_description,
         # or --ros-pkg-name): package:// URLs + COLLADA .dae meshes
         # (RViz/Gazebo-ready).  ros_version 2 also bundles launch/ + rviz/.
@@ -1521,57 +1540,46 @@ def _write_packages(pkg_dir, stem, config, closures, *, ros_pkg, ros_version,
         # per-link colour overrides (joints.yaml `colors:`) repaint <visual>
         # meshes in the exported package; `materials:` sets the PBR finish of
         # glb visuals (see exporter.pbr)
-        colors = colors_section(config)
-        materials = materials_section(config)
         desc_dir = write_ros_description_package(
-            pkg_dir, stem, os.path.dirname(os.path.abspath(pkg_dir)),
-            ros_version=ros_version, pkg_name=ros_pkg_name,
-            urdf_name=ros_urdf_name, robot_tag=ros_robot_name, colors=colors,
-            collision=collision, coacd_quality=coacd_quality,
-            merge_fixed=merge_fixed, mesh_dir=ros_mesh_dir,
-            loop_closures=closures,
-            ctx_fmt=(("visual", visual_format), ("collision", collision_format)),
-            materials=materials, glb_up=glb_up, gazebo_sensors=gazebo_sensors,
-            mass_only=mass_only, combine_link_meshes=combine_link_meshes,
-            share_part_meshes=share_part_meshes)
+            pkg_dir, stem, dest, colors=colors_section(config),
+            materials=materials_section(config), options=options, **robot)
 
     isaac_dir = None
-    if isaac:
+    if options.isaac is not None:
         # a standalone Isaac Sim package next to pkg_dir (default
         # <robot>_isaac): URDF-relative mesh refs, PBR .glb visuals, .stl
         # collision, no ROS build files
         from .ros_export import write_isaac_package
-        colors = colors_section(config)
-        materials = materials_section(config)
         isaac_dir = write_isaac_package(
-            pkg_dir, stem, os.path.dirname(os.path.abspath(pkg_dir)),
-            pkg_name=isaac_pkg_name, urdf_name=ros_urdf_name,
-            robot_tag=ros_robot_name, colors=colors, materials=materials,
-            collision=collision, coacd_quality=coacd_quality,
-            merge_fixed=merge_fixed, mesh_dir=ros_mesh_dir,
-            mass_only=mass_only)
+            pkg_dir, stem, dest, colors=colors_section(config),
+            materials=materials_section(config), options=options,
+            **_isaac_inputs(robot))
 
     mjcf_dir = None
-    if mujoco:
+    if options.mujoco is not None:
         # a standalone MuJoCo package next to pkg_dir (default <robot>_mjcf):
         # MJCF + binary-STL assets, with fixed links merged whatever
         # --merge-fixed says, since MuJoCo has no use for one body per screw.
         from .mjcf_export import write_mjcf_package
-        colors = colors_section(config)
         mjcf_dir = write_mjcf_package(
-            pkg_dir, stem, os.path.dirname(os.path.abspath(pkg_dir)),
-            pkg_name=mujoco_pkg_name, mjcf_name=mujoco_name, colors=colors,
-            collision=collision, coacd_quality=coacd_quality,
-            loop_closures=closures,
-            floating_base=not mujoco_fixed_base, actuator=mujoco_actuator,
-            actuator_kp=mujoco_kp, actuator_kv=mujoco_kv,
-            armature=mujoco_armature,
-            self_collision=mujoco_self_collision,
-            backemf_damping=mujoco_backemf_damping,
+            pkg_dir, stem, dest, colors=colors_section(config),
             progress=lambda stage, detail: print(f"[mujoco] {detail}"),
-            mass_only=mass_only)
+            options=options, **_mujoco_inputs(robot))
 
     return desc_dir, isaac_dir, mjcf_dir
+
+
+def _isaac_inputs(robot):
+    """What the Isaac Sim package takes of the robot: not the Gazebo sensors
+    and loop closures, which only a ROS 2 package ships."""
+    return {k: v for k, v in robot.items()
+            if k not in ("gazebo_sensors", "loop_closures")}
+
+
+def _mujoco_inputs(robot):
+    """What the MuJoCo package takes of the robot: not the Gazebo sensors
+    (Gazebo's; MuJoCo has its own IMU sensors)."""
+    return {k: v for k, v in robot.items() if k != "gazebo_sensors"}
 
 
 def _check_contact_sensors(urdf, sensors):
@@ -1615,7 +1623,7 @@ def _check_contact_sensors(urdf, sensors):
                 "link with a collision")
 
 
-def _build_variant(pkg_dir, graph, config, name, package_opts,
+def _build_variant(pkg_dir, graph, config, name, options,
                    base_hint=None, exclude=None, density=None,
                    world_link=None):
     """Write variant ``name`` as ``urdf/<robot>_<name>.urdf`` (+ packages).
@@ -1652,8 +1660,7 @@ def _build_variant(pkg_dir, graph, config, name, package_opts,
     replace_text(urdf_path, out.urdf)
     write_link_table(urdf_path, model, out.urdf)
     desc_dir, isaac_dir, mjcf_dir = _write_packages(
-        pkg_dir, stem, config, out.closures, mass_only=out.mass_only,
-        gazebo_sensors=out.sensors, **package_opts)
+        pkg_dir, stem, config, out, options)
     print(f"\nDONE. Variant {name!r} of {pkg_dir}")
     print(f"  URDF:   {urdf_path}")
     for label, path in (("ROS pkg", desc_dir), ("Isaac Sim", isaac_dir),
@@ -1679,37 +1686,40 @@ def export(assembly_path, out_dir=None, robot_name=None, visible=False,
            world_link=None, glb_up="z", variant=None,
            collision_format="stl", combine_link_meshes=False,
            all_configurations=False, share_part_meshes=False,
-           fresh_config=False):
+           fresh_config=False, options=None):
+    """Extract ``assembly_path`` into a package, then :func:`build` it.
+
+    The packages' options are ``options`` or what the package keywords
+    mean, as for :func:`build`."""
+    options = _package_options(
+        options, ros_pkg=ros_pkg, ros_version=ros_version,
+        ros_pkg_name=ros_pkg_name, ros_urdf_name=ros_urdf_name,
+        ros_robot_name=ros_robot_name, collision=collision,
+        coacd_quality=coacd_quality, merge_fixed=merge_fixed,
+        ros_mesh_dir=ros_mesh_dir, mujoco=mujoco,
+        mujoco_pkg_name=mujoco_pkg_name, mujoco_name=mujoco_name,
+        mujoco_fixed_base=mujoco_fixed_base, mujoco_actuator=mujoco_actuator,
+        mujoco_kp=mujoco_kp, mujoco_kv=mujoco_kv,
+        mujoco_armature=mujoco_armature,
+        mujoco_self_collision=mujoco_self_collision,
+        mujoco_backemf_damping=mujoco_backemf_damping,
+        visual_format=visual_format, isaac=isaac,
+        isaac_pkg_name=isaac_pkg_name, glb_up=glb_up,
+        collision_format=collision_format,
+        combine_link_meshes=combine_link_meshes,
+        share_part_meshes=share_part_meshes)
     # the whole run (the build's packages too) before the extraction starts
     _name, pkg = _pkg_paths(os.path.abspath(assembly_path), out_dir,
                             robot_name)
-    check_run_fits(pkg, _name, "export", extract=True, ros_pkg=ros_pkg,
-                   ros_pkg_name=ros_pkg_name, ros_urdf_name=ros_urdf_name,
-                   isaac=isaac, isaac_pkg_name=isaac_pkg_name, mujoco=mujoco,
-                   mujoco_pkg_name=mujoco_pkg_name, mujoco_name=mujoco_name)
+    check_run_fits(pkg, _name, "export", extract=True,
+                   **_run_fits_kwargs(options))
     pkg_dir = extract(assembly_path, out_dir, robot_name, visible,
                       configuration=configuration, attach=attach,
                       scan_part_frames=scan_part_frames,
                       all_configurations=all_configurations)
     return build(pkg_dir, config_path=config_path, base_hint=base_hint,
-                 fresh_config=fresh_config, exclude=exclude, ros_pkg=ros_pkg, ros_version=ros_version,
-                 ros_pkg_name=ros_pkg_name, ros_urdf_name=ros_urdf_name,
-                 ros_robot_name=ros_robot_name,
-                 collision=collision, coacd_quality=coacd_quality,
-                 merge_fixed=merge_fixed, ros_mesh_dir=ros_mesh_dir,
-                 mujoco=mujoco, mujoco_pkg_name=mujoco_pkg_name,
-                 mujoco_name=mujoco_name,
-                 mujoco_fixed_base=mujoco_fixed_base,
-                 mujoco_actuator=mujoco_actuator, mujoco_kp=mujoco_kp,
-                 mujoco_kv=mujoco_kv,
-                 mujoco_armature=mujoco_armature,
-                 mujoco_self_collision=mujoco_self_collision,
-                 mujoco_backemf_damping=mujoco_backemf_damping,
-                 visual_format=visual_format, collision_format=collision_format,
-                 isaac=isaac,
-                 isaac_pkg_name=isaac_pkg_name, world_link=world_link,
-                 glb_up=glb_up, variant=variant, combine_link_meshes=combine_link_meshes,
-                 share_part_meshes=share_part_meshes)
+                 fresh_config=fresh_config, exclude=exclude,
+                 world_link=world_link, variant=variant, options=options)
 
 
 # Every option of the `build` and `export` command lines, by argparse dest:
@@ -1994,32 +2004,16 @@ def parser():
 
 
 def _export_from_args(args, visual_format, collision_format):
+    from .package_options import PackageOptions
     export(args.assembly, args.out, args.name, args.visible,
            configuration=args.configuration, attach=args.attach,
            all_configurations=args.all_configurations,
            config_path=args.config, fresh_config=args.fresh_config,
            base_hint=args.base, exclude=_exclude_list(args.exclude),
-           ros_pkg=args.ros_pkg or args.ros2,
-           ros_version=2 if args.ros2 else 1,
-           ros_pkg_name=args.ros_pkg_name, ros_urdf_name=args.ros_urdf_name,
-           ros_robot_name=args.ros_robot_name,
-           collision=args.collision, coacd_quality=args.coacd_quality,
-           merge_fixed=args.merge_fixed, ros_mesh_dir=args.ros_mesh_dir,
-           scan_part_frames=args.part_frames,
-           mujoco=args.mujoco, mujoco_pkg_name=args.mujoco_pkg_name,
-           mujoco_name=args.mujoco_name,
-           mujoco_fixed_base=args.mujoco_fixed_base,
-           mujoco_actuator=args.mujoco_actuator, mujoco_kp=args.mujoco_kp,
-           mujoco_kv=args.mujoco_kv,
-           mujoco_armature=args.mujoco_armature,
-           mujoco_self_collision=args.mujoco_self_collision,
-           mujoco_backemf_damping=not args.mujoco_no_backemf_damping,
-           visual_format=visual_format, collision_format=collision_format,
-           isaac=args.isaac,
-           isaac_pkg_name=args.isaac_pkg_name, world_link=args.world_link,
-           glb_up=args.glb_up, variant=args.variant,
-           combine_link_meshes=args.combine_link_meshes,
-           share_part_meshes=args.share_part_meshes)
+           scan_part_frames=args.part_frames, world_link=args.world_link,
+           variant=args.variant,
+           **PackageOptions.from_cli_args(
+               args, visual_format, collision_format).to_build_kwargs())
 
 
 if __name__ == "__main__":

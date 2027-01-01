@@ -172,14 +172,14 @@ def _warn_dropped_geometry_on_export(pkg_dir):
         logger.warning(f"      (dropped-geometry check skipped on export: {e!r})")
 
 
-def _export_mjcf_zip(pkg_dir, robot_name, pkg_name=None, mjcf_name=None,
-                     colors=None, collision="copy", coacd_quality="balanced",
-                     floating_base=True, armature=0.0, actuator_kp=50.0,
+def _export_mjcf_zip(pkg_dir, robot_name, options=None, colors=None,
                      progress=None, urdf_text=None, mass_only=None,
                      loop_closures=None):
     """ZIP a MuJoCo package (MJCF + STL assets).
 
-    Returns ``(pkg, bytes)`` like :func:`_export_zip`, so the same start /
+    ``options`` is the :class:`~sw2robot.exporter.package_options.
+    PackageOptions` of the export (None: the defaults).  Returns
+    ``(pkg, bytes)`` like :func:`_export_zip`, so the same start /
     progress / download plumbing carries either target.  The MuJoCo builder runs
     to completion in one call rather than reporting per mesh, so progress here is
     per stage, not per file.  ``urdf_text`` / ``mass_only`` /
@@ -201,12 +201,9 @@ def _export_mjcf_zip(pkg_dir, robot_name, pkg_name=None, mjcf_name=None,
             progress("mjcf", stages.get(stage, 0), len(stages), detail)
 
     pkg, files = build_mjcf_package(
-        pkg_dir, robot_name, pkg_name=pkg_name, mjcf_name=mjcf_name,
-        colors=colors, collision=collision, coacd_quality=coacd_quality,
-        floating_base=floating_base, armature=armature,
-        actuator_kp=actuator_kp, progress=_stage, urdf_text=urdf_text,
-        mass_only=mass_only, loop_closures=loop_closures,
-        warn=_prog_log)
+        pkg_dir, robot_name, options=options, colors=colors, progress=_stage,
+        urdf_text=urdf_text, mass_only=mass_only,
+        loop_closures=loop_closures, warn=_prog_log)
 
     buf = _io.BytesIO()
     n = len(files)
@@ -220,28 +217,26 @@ def _export_mjcf_zip(pkg_dir, robot_name, pkg_name=None, mjcf_name=None,
     return pkg, buf.getvalue()
 
 
-def _export_zip(pkg_dir, robot_name, visual_fmt="dae", collision_fmt="stl",
-                ros_version=1, pkg_name=None, urdf_name=None, robot_tag=None,
-                colors=None,
-                collision="copy", coacd_quality="balanced",
-                merge_fixed=False, mesh_dir=None, progress=None,
-                should_cancel=None, urdf_text=None, mass_only=None,
-                loop_closures=None, gazebo_sensors=None, materials=None,
-                combine_link_meshes=False):
-    """ZIP a portable ROS package (package:// URLs), named ``pkg_name`` if given
-    else ``<robot_name>_description``; the URDF inside is named ``urdf_name`` if
-    given, else the package name, and its ``<robot name>`` is ``robot_tag`` if
-    given, else the URDF stem.
+def _export_zip(pkg_dir, robot_name, options=None, colors=None,
+                progress=None, should_cancel=None, urdf_text=None,
+                mass_only=None, loop_closures=None, gazebo_sensors=None,
+                materials=None):
+    """ZIP a portable ROS package (package:// URLs) of the
+    :class:`~sw2robot.exporter.package_options.PackageOptions` ``options``
+    (None: the defaults): named its ``ros.pkg_name`` if given else
+    ``<robot_name>_description``; the URDF inside is named
+    ``mesh.urdf_name`` if given, else the package name, and its
+    ``<robot name>`` is ``mesh.robot_tag`` if given, else the URDF stem.
 
-    ``visual_fmt`` (``dae`` default / ``stl`` / ``glb`` / ``obj``) and
-    ``collision_fmt`` (``stl`` default / ``glb`` / ``obj``) pick the mesh format
-    per context, independently.
+    ``mesh.visual_format`` (``dae`` default / ``stl`` / ``glb`` / ``obj``)
+    and ``mesh.collision_format`` (``stl`` default / ``glb`` / ``obj``)
+    pick the mesh format per context, independently.
     ``dae`` visual keeps colour as COLLADA; ``stl`` visual is colourless, so the
     per-link colour is emitted as a URDF ``<material>`` instead (RViz-friendly);
     ``glb`` keeps colour in the mesh (three.js / native-mesh consumers; not
     RViz-loadable).
 
-    ``ros_version`` (1 = catkin, 2 = ament_cmake) selects the build files.
+    ``ros.version`` (1 = catkin, 2 = ament_cmake) selects the build files.
     ``urdf_text`` / ``mass_only`` / ``loop_closures`` / ``gazebo_sensors``
     package a URDF rendered in memory (the build's result,
     :func:`_export_params`) instead of the on-disk one and its sidecars;
@@ -249,10 +244,9 @@ def _export_zip(pkg_dir, robot_name, visual_fmt="dae", collision_fmt="stl",
     visuals), as the CLI's ``--ros-pkg`` passes it.
     Returns ``(pkg, bytes)`` so the caller can name the download after the
     actual package."""
-    if visual_fmt not in ("dae", "stl", "glb", "obj"):
-        raise ValueError(f"unsupported visual mesh format: {visual_fmt}")
-    if collision_fmt not in ("stl", "glb", "obj"):
-        raise ValueError(f"unsupported collision mesh format: {collision_fmt}")
+    from sw2robot.exporter.package_options import PackageOptions, RosOptions
+    options = options or PackageOptions(ros=RosOptions())
+    options.mesh.check()
 
     # The per-edit rebuilds skip the dropped-geometry check (it re-decodes every
     # mesh -- 46.7 s of a 48.1 s rebuild on one humanoid -- to answer a question
@@ -263,32 +257,22 @@ def _export_zip(pkg_dir, robot_name, visual_fmt="dae", collision_fmt="stl",
 
     import io as _io
     import zipfile
+    from dataclasses import replace
 
+    from sw2robot.exporter.package_options import RosOptions
     from sw2robot.exporter.ros_export import (
         ExportCancelled,
         build_ros_description,
         ros_pkg_name,
     )
-    pkg = ros_pkg_name(robot_name, pkg_name)
-    ctx_fmt = (("visual", visual_fmt), ("collision", collision_fmt))
-    files = build_ros_description(pkg_dir, robot_name,
-                                  ros_version=ros_version,
-                                  pkg_name=pkg,
-                                  urdf_name=urdf_name,
-                                  robot_tag=robot_tag,
-                                  colors=colors,
-                                  collision=collision,
-                                  coacd_quality=coacd_quality,
-                                  merge_fixed=merge_fixed,
-                                  mesh_dir=mesh_dir,
-                                  ctx_fmt=ctx_fmt,
-                                  progress=progress,
-                                  should_cancel=should_cancel,
-                                  urdf_text=urdf_text, mass_only=mass_only,
-                                  loop_closures=loop_closures,
-                                  gazebo_sensors=gazebo_sensors,
-                                  materials=materials,
-                                  combine_link_meshes=combine_link_meshes)
+    ros = options.ros or RosOptions()
+    pkg = ros_pkg_name(robot_name, ros.pkg_name)
+    files = build_ros_description(
+        pkg_dir, robot_name, colors=colors, progress=progress,
+        should_cancel=should_cancel, urdf_text=urdf_text,
+        mass_only=mass_only, loop_closures=loop_closures,
+        gazebo_sensors=gazebo_sensors, materials=materials,
+        options=replace(options, ros=replace(ros, pkg_name=pkg)))
     buf = _io.BytesIO()
     n = len(files)
     if progress:
@@ -353,21 +337,19 @@ def _parse_export_query(cls, query):
     if target not in ("ros", "mujoco"):
         return None, (f"unsupported export target: {target}", 400)
     visual_fmt = (query.get("meshes") or ["dae"])[0]
-    if visual_fmt not in ("dae", "stl", "glb", "obj"):
-        return None, (f"unsupported visual mesh format: {visual_fmt}", 400)
     collision_fmt = (query.get("colfmt") or ["stl"])[0]
-    if collision_fmt not in ("stl", "glb", "obj"):
-        return None, (f"unsupported collision mesh format: {collision_fmt}", 400)
     ros = (query.get("ros") or ["1"])[0]
     if ros not in ("1", "2"):
         return None, (f"unsupported ros version: {ros}", 400)
-    from sw2robot.exporter.ros_export import COLLISION_MODES
     collision = (query.get("collision") or ["copy"])[0]
-    if collision not in COLLISION_MODES:
-        return None, (f"unsupported collision mode: {collision}", 400)
     cquality = (query.get("cquality") or ["balanced"])[0]
-    if cquality not in ("balanced", "fine"):
-        return None, (f"unsupported collision quality: {cquality}", 400)
+    # the values each option takes are the options' (package_options)
+    from sw2robot.exporter.package_options import MeshOptions
+    try:
+        MeshOptions(visual_format=visual_fmt, collision_format=collision_fmt,
+                    collision=collision, coacd_quality=cquality).check()
+    except ValueError as e:
+        return None, (str(e), 400)
     variant = (query.get("variant") or [""])[0].strip()
     if variant and not _cad_mode(cls.pkg_dir):
         return None, ("build variants need the CAD graph.json", 400)
@@ -390,26 +372,30 @@ def _parse_export_query(cls, query):
             kp = float((query.get("kp") or ["50"])[0])
         except ValueError:
             return None, ("armature and kp must be numbers", 400)
-        return {
-            "target": "mujoco", "variant": variant,
-            "collision": collision, "coacd_quality": cquality,
+        params = {
+            "target": "mujoco", "collision": collision,
+            "coacd_quality": cquality,
             "pkg_name": (query.get("name") or [""])[0].strip() or None,
             "mjcf_name": (query.get("urdf") or [""])[0].strip() or None,
             "floating_base": (query.get("fixedbase") or ["0"])[0] != "1",
             "armature": armature, "actuator_kp": kp,
-        }, None
-    return {
-        "target": "ros", "variant": variant,
-        "visual_fmt": visual_fmt, "collision_fmt": collision_fmt,
-        "ros_version": int(ros), "collision": collision,
-        "coacd_quality": cquality,
-        "merge_fixed": (query.get("mergefixed") or ["0"])[0] == "1",
-        "combine_link_meshes": (query.get("combine_link_meshes") or ["0"])[0] == "1",
-        "pkg_name": (query.get("name") or [""])[0].strip() or None,
-        "urdf_name": (query.get("urdf") or [""])[0].strip() or None,
-        "robot_tag": (query.get("robotname") or [""])[0].strip() or None,
-        "mesh_dir": (query.get("meshdir") or [""])[0].strip() or None,
-    }, None
+        }
+    else:
+        params = {
+            "target": "ros",
+            "visual_fmt": visual_fmt, "collision_fmt": collision_fmt,
+            "ros_version": int(ros), "collision": collision,
+            "coacd_quality": cquality,
+            "merge_fixed": (query.get("mergefixed") or ["0"])[0] == "1",
+            "combine_link_meshes":
+                (query.get("combine_link_meshes") or ["0"])[0] == "1",
+            "pkg_name": (query.get("name") or [""])[0].strip() or None,
+            "urdf_name": (query.get("urdf") or [""])[0].strip() or None,
+            "robot_tag": (query.get("robotname") or [""])[0].strip() or None,
+            "mesh_dir": (query.get("meshdir") or [""])[0].strip() or None,
+        }
+    return {"target": target, "variant": variant,
+            "options": _params_options(params)}, None
 
 
 def _export_gate(cls, query):
@@ -434,9 +420,10 @@ def _export_gate(cls, query):
 
 
 def _export_fname(robot_name, pkg, params):
+    mesh = _params_options(params).mesh
     return (f"{robot_name}_glb.zip"
-            if params.get("visual_fmt") == "glb"
-            and params.get("collision_fmt") == "glb"
+            if params.get("target", "ros") != "mujoco"
+            and mesh.visual_format == "glb" and mesh.collision_format == "glb"
             else f"{pkg}.zip")
 
 
@@ -447,16 +434,87 @@ def _export_target(pkg_dir, robot_name, colors, params, progress=None,
     Keeps the target choice in one place, so the sync endpoint, the async job
     and the filename all agree on it.
     """
-    params = dict(params)
-    target = params.pop("target", "ros")
-    params.pop("variant", None)
-    if target == "mujoco":
+    options = _params_options(params)
+    robot = {k: params[k] for k in _ROBOT_PARAMS if k in params}
+    if params.get("target", "ros") == "mujoco":
         # no should_cancel: the MuJoCo builder is a single call, with nothing to
         # interrupt between -- claiming otherwise would just ignore the request
-        return _export_mjcf_zip(pkg_dir, robot_name, colors=colors,
-                                progress=progress, **params)
-    return _export_zip(pkg_dir, robot_name, colors=colors, progress=progress,
-                       should_cancel=should_cancel, **params)
+        return _export_mjcf_zip(pkg_dir, robot_name, options=options,
+                                colors=colors, progress=progress, **robot)
+    return _export_zip(pkg_dir, robot_name, options=options, colors=colors,
+                       progress=progress, should_cancel=should_cancel,
+                       **robot)
+
+
+#: what :func:`_export_params` adds to the params: the robot
+#: (``package_options.PACKAGE_INPUTS``) and the joint config's ``materials:``
+def _robot_params():
+    from sw2robot.exporter.package_options import PACKAGE_INPUTS
+    return (*PACKAGE_INPUTS.values(), "materials")
+
+
+_ROBOT_PARAMS = _robot_params()
+
+
+#: the export params (the editor's query, by the names
+#: :func:`_parse_export_query` read it into) of each option field
+_ROS_PARAMS = {"visual_fmt": "visual_format",
+               "collision_fmt": "collision_format"}
+_SHARED_PARAMS = ("collision", "coacd_quality")
+_ROS_ONLY_PARAMS = ("visual_fmt", "collision_fmt", "ros_version",
+                    "merge_fixed", "combine_link_meshes", "pkg_name",
+                    "urdf_name", "robot_tag", "mesh_dir")
+_MUJOCO_PARAMS = ("pkg_name", "mjcf_name", "floating_base", "armature",
+                  "actuator_kp")
+
+
+def _params_options(params):
+    """The :class:`~sw2robot.exporter.package_options.PackageOptions` of the
+    export ``params``: its ``options``, as :func:`_parse_export_query`
+    makes it, else the one its flat keys name (``target``, ``collision``,
+    ``coacd_quality``, and for ``ros`` ``visual_fmt``, ``collision_fmt``,
+    ``ros_version``, ``merge_fixed``, ``combine_link_meshes``,
+    ``pkg_name``, ``urdf_name``, ``robot_tag``, ``mesh_dir``; for
+    ``mujoco`` ``pkg_name``, ``mjcf_name``, ``floating_base``,
+    ``armature``, ``actuator_kp``), each missing one at the editor's
+    default.
+
+    Raises
+    ------
+    ValueError
+        For a value the export does not take (the editor's message).
+    TypeError
+        For a param the target has no option for: it would be ignored."""
+    mujoco_target = params.get("target", "ros") == "mujoco"
+    known = {"target", "variant", "options", *_ROBOT_PARAMS,
+             *(() if "options" in params else _SHARED_PARAMS),
+             *(() if "options" in params else
+               _MUJOCO_PARAMS if mujoco_target else _ROS_ONLY_PARAMS)}
+    unknown = sorted(set(params) - known)
+    if unknown:
+        raise TypeError(f"unknown export params: {unknown}")
+    if "options" in params:
+        return params["options"]
+    from sw2robot.exporter.package_options import (
+        MeshOptions,
+        PackageOptions,
+        RosOptions,
+        mujoco_options_from_kwargs,
+    )
+    shared = {k: params[k] for k in _SHARED_PARAMS if k in params}
+    if mujoco_target:
+        mujoco = mujoco_options_from_kwargs(
+            **shared, **{k: params[k] for k in _MUJOCO_PARAMS if k in params})
+        mujoco.check()
+        return PackageOptions(mesh=MeshOptions(**shared), mujoco=mujoco)
+    mesh = MeshOptions(**shared, **{
+        _ROS_PARAMS.get(k, k): params[k] for k in _ROS_ONLY_PARAMS
+        if k in params and k not in ("ros_version", "pkg_name")})
+    ros = RosOptions(**{k: params[k] for k in ("pkg_name",) if k in params},
+                     version=params.get("ros_version", 1))
+    mesh.check()
+    ros.check()
+    return PackageOptions(mesh=mesh, ros=ros)
 
 
 class _VariantExportError(ValueError):
