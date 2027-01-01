@@ -45,7 +45,6 @@ from sw2robot.exporter.package_options import (  # noqa: F401 (BUILD_ONLY_OUTPUT
     PACKAGE_INPUTS,
     writer_inputs,
 )
-from sw2robot.exporter.sectioncfg import colors_section
 from sw2robot.exporter.urdf_writer import DEFAULT_EFFORT, DEFAULT_VELOCITY
 
 from .state import PHYSICS_FIELDS as _PHYSICS_FIELDS
@@ -251,8 +250,9 @@ def package_inputs(package_dir, config_path=None, base_hint=None,
     -------
     dict
         The :data:`PACKAGE_INPUTS` (``urdf_text``, ``mass_only``,
-        ``loop_closures``, ``gazebo_sensors``) and the config's ``colors``
-        (None without any).
+        ``loop_closures``, ``gazebo_sensors``, and the ``colors`` and
+        ``materials`` of the config, a variant's settings merged in; None
+        without any).
 
     Raises
     ------
@@ -264,7 +264,7 @@ def package_inputs(package_dir, config_path=None, base_hint=None,
 
     from sw2robot.exporter import jointcfg
     from sw2robot.exporter.export import package_config
-    from sw2robot.exporter.pipeline import normal_output, variant_output
+    from sw2robot.exporter.pipeline import package_output
     from sw2robot.exporter.report import ignoring
     from sw2robot.exporter.ros_source import _own_pkg_names
     from sw2robot.exporter.state import GraphState
@@ -275,17 +275,15 @@ def package_inputs(package_dir, config_path=None, base_hint=None,
     config = jointcfg.load(config_path) if config_path else None
     stem = (variant_robot_name(graph.robot_name, variant, config)
             if variant else graph.robot_name)
-    kwargs = {"urdf_path": os.path.join(package_dir, "urdf", stem + ".urdf"),
-              "meshes_dir": os.path.join(package_dir, "meshes"),
-              "base_hint": base_hint, "exclude": exclude,
-              "own_pkgs": _own_pkg_names(package_dir)}
     # import_module's build has already reported this robot
     with ignoring():
-        out = (variant_output(graph, config, variant, **kwargs) if variant
-               else normal_output(graph, config, **kwargs))
+        out = package_output(
+            graph, config, variant, pkg_dir=package_dir,
+            urdf_path=os.path.join(package_dir, "urdf", stem + ".urdf"),
+            base_hint=base_hint, exclude=exclude,
+            own_pkgs=_own_pkg_names(package_dir)).out
     inputs = writer_inputs(out)
     inputs["mass_only"] = set(out.mass_only)
-    inputs["colors"] = colors_section(config) or None
     return inputs
 
 
@@ -485,6 +483,11 @@ def export_mjcf_package(state: RobotCompilerState, dest_dir, **options) -> Path:
     colors = dict(options.get("colors") or {})
     colors.update(state.link_colors())
     options["colors"] = colors or None
+    if options.pop("materials", None):
+        # the PBR finish of glb visuals; MuJoCo's meshes are coloured by
+        # `colors:`, so these are named, not written
+        print("note: materials: not written to the MuJoCo package "
+              "(glb visuals only)")
     if options.pop("gazebo_sensors", None):
         # Gazebo sensors are Gazebo's; the MuJoCo package has its own IMU
         # sensors (``imu_sensors``), so these are named, not written
@@ -1397,7 +1400,8 @@ def export_ros_package(state: RobotCompilerState, out_path,
                        export_options: dict | None = None,
                        strict: bool = False, *, urdf_text=None,
                        mass_only=None, loop_closures=None,
-                       gazebo_sensors=None, colors=None) -> Path:
+                       gazebo_sensors=None, colors=None,
+                       materials=None) -> Path:
     """Produce the final ROS/MoveIt/Gazebo/IL config ZIP via skrobot's
     ``export_all_configs``, with the servo mapping and imitation-learning
     configs -- sw2robot's own -- added as extra files.  ``export_options``
@@ -1406,9 +1410,10 @@ def export_ros_package(state: RobotCompilerState, out_path,
     default).  With ``strict=True`` a non-empty ``validate(state)`` raises
     instead of writing a broken package.
 
-    ``urdf_text``, ``mass_only``, ``loop_closures``, ``gazebo_sensors``
-    and ``colors`` are the robot as the build made it
-    (:func:`package_inputs`), the state's edits applied over it.  The
+    ``urdf_text``, ``mass_only``, ``loop_closures``, ``gazebo_sensors``,
+    ``colors`` and ``materials`` are the robot as the build made it
+    (:func:`package_inputs`), the state's edits applied over it; the
+    ``materials`` are named, not written (this ZIP has no glb visuals).  The
     Gazebo sensors go into ``urdf/ros2_control.xacro`` and the loop
     closures into ``config/loop_closures.yaml``, as in the ROS 2 package
     of ``build``; what this ZIP cannot carry is named in a printed line.
@@ -1433,6 +1438,10 @@ def export_ros_package(state: RobotCompilerState, out_path,
         # to leave out (the camelCase spellings, e.g. includeMoveIt, are gone)
         raise ValueError(f"unknown export_options: {sorted(unknown)}")
 
+    if materials:
+        # skrobot's ZIP has no glb visuals for a PBR finish to go on
+        print("note: materials: not written to this ZIP (the glb visuals "
+              "of `build --ros-pkg` carry them)")
     name = state.robot_name
     given = {"urdf_text": urdf_text, "mass_only": mass_only,
              "loop_closures": loop_closures,

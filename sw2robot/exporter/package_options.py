@@ -23,7 +23,8 @@ from dataclasses import dataclass, field
 #: The fields of a :class:`~sw2robot.exporter.pipeline.RobotOutput` that a
 #: package writer takes, and the keyword it takes each as.
 PACKAGE_INPUTS = {"urdf": "urdf_text", "mass_only": "mass_only",
-                  "closures": "loop_closures", "sensors": "gazebo_sensors"}
+                  "closures": "loop_closures", "sensors": "gazebo_sensors",
+                  "colors": "colors", "materials": "materials"}
 #: the fields that say how the robot was made: no package ships them
 BUILD_ONLY_OUTPUTS = ("model", "settings", "emitted")
 

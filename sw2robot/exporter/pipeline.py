@@ -34,6 +34,7 @@ from .name_index import cad_part_names
 from .namecfg import name_map, names_section
 from .output_gate import file_exists_resolver, require_valid
 from .ros_sensors import gz_sensors_from_config, place_sensor_frames
+from .sectioncfg import colors_section, materials_section
 from .urdf_writer import render_urdf
 from .variant import (
     VariantPlan,
@@ -72,6 +73,12 @@ class RobotOutput:
     emitted : dict
         ``{"links": {...}, "joints": {...}}``: the URDF name of each model
         link and joint (:func:`~.urdf_writer.render_urdf`).
+    colors : dict or None
+        The config's ``colors:`` (None without any), which repaint the
+        package's visual meshes.
+    materials : dict or None
+        The config's ``materials:`` (None without any), the PBR finish of
+        the package's glb visuals.
     """
 
     model: RobotModel | None = None
@@ -81,6 +88,8 @@ class RobotOutput:
     sensors: list = field(default_factory=list)
     closures: dict = field(default_factory=dict)
     emitted: dict = field(default_factory=lambda: {"links": {}, "joints": {}})
+    colors: dict | None = None
+    materials: dict | None = None
 
 
 @dataclass(kw_only=True)
@@ -169,6 +178,91 @@ def render_output(out, urdf_path, settings, own_pkgs=()):
     out.urdf, out.mass_only = urdf, set(mass_only)
 
 
+def _looks(cfg):
+    """The ``colors`` and ``materials`` of a :class:`RobotOutput`, read
+    from the joint config it is made from (a variant's: its settings merged
+    in)."""
+    return {"colors": colors_section(cfg) or None,
+            "materials": materials_section(cfg) or None}
+
+
+@dataclass(frozen=True)
+class PackageInputs:
+    """What :func:`package_output` resolved and made.
+
+    Attributes
+    ----------
+    graph : GraphState
+        The graph the robot is made from (a variant's saved configuration's,
+        when it names one).
+    config : dict or None
+        The joint config, a variant's ``settings:`` merged in.
+    meshes_dir : str or None
+        The package's meshes folder (None without a package).
+    out : RobotOutput
+        The robot; a package writer takes it through
+        :func:`~.package_options.writer_inputs`.
+    """
+
+    graph: object
+    config: dict | None
+    meshes_dir: str | None
+    out: RobotOutput
+
+
+def package_output(graph, config, variant=None, *, pkg_dir=None,
+                   spec_of=None, **kwargs):
+    """Resolve variant ``variant`` (None or empty: the normal robot) of a
+    package and make its robot: the one place every way out (``build``,
+    ``build --variant``, the editor's export and variant preview,
+    ``sw2robot --export``) gets the robot and what its packages take from
+    the joint config.
+
+    Parameters
+    ----------
+    graph : GraphState
+        The package's graph.
+    config : dict or None
+        The joint config as saved (the shared settings).
+    variant : str, optional
+        A variant of ``config``; its configuration and ``settings:`` are
+        resolved here (:func:`~.variant.variant_inputs`).
+    pkg_dir : str, optional
+        The package; its ``meshes/`` is the meshes folder.
+    spec_of : callable, optional
+        For a variant: ``spec_of(graph, config)`` with the graph and the
+        merged config resolved here returns the ``spec`` of
+        :func:`variant_output` (the editor reads it its own way).
+    **kwargs
+        Passed to :func:`normal_output` or :func:`variant_output`.
+
+    Returns
+    -------
+    PackageInputs
+
+    Raises
+    ------
+    VariantError, ValueError
+        As :func:`~.variant.variant_inputs`, :func:`normal_output` and
+        :func:`variant_output`.
+    """
+    import os
+
+    from .variant import variant_inputs
+
+    if not variant:
+        meshes_dir = os.path.join(pkg_dir, "meshes") if pkg_dir else None
+        out = normal_output(graph, config, meshes_dir=meshes_dir, **kwargs)
+        return PackageInputs(graph, config, meshes_dir, out)
+    source, merged, meshes_dir = variant_inputs(graph, config, variant,
+                                                pkg_dir)
+    if spec_of is not None:
+        kwargs["spec"] = spec_of(source, merged)
+    out = variant_output(source, merged, variant, meshes_dir=meshes_dir,
+                         plane_config=config, **kwargs)
+    return PackageInputs(source, merged, meshes_dir, out)
+
+
 def normal_output(graph, config, *, urdf_path=None, meshes_dir=None,
                   base_hint=None, exclude=None, density=None,
                   world_link=None, own_pkgs=()):
@@ -217,7 +311,7 @@ def normal_output(graph, config, *, urdf_path=None, meshes_dir=None,
     out = RobotOutput(model=model, settings=settings, sensors=sensors,
                       closures=_loop_closures_cfg(model, model.joint_names,
                                                   names_section(cfg, "link_names"))
-                      or {})
+                      or {}, **_looks(cfg))
     if urdf_path is not None:
         render_output(out, urdf_path, settings, own_pkgs)
     return out
@@ -315,7 +409,8 @@ def variant_output(graph, config, name, *, urdf_path=None, meshes_dir=None,
         return built[0]
 
     plan = plan_variant(expanded, graph, spec, config, normal_model=normal)
-    out = VariantOutput(spec=spec, plan=plan, expanded=expanded)
+    out = VariantOutput(spec=spec, plan=plan, expanded=expanded,
+                        **_looks(cfg))
 
     def failed(code, error):
         # the one place a problem of the settings becomes a plan issue

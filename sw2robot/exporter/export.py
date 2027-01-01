@@ -66,7 +66,6 @@ from .model import (
 )
 from .modelparts import cad_record
 from .output_room import check_run_fits
-from .sectioncfg import colors_section, materials_section
 from .state import CoordinateSystemState, GraphState
 from .swcom import (
     SW_DOC_PART,
@@ -1349,18 +1348,17 @@ def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
                               base_hint=base_hint, exclude=exclude,
                               density=density_arg, world_link=world_link)
     print("[build] model from graph ...")
-    from .pipeline import normal_output
+    from .pipeline import package_output
     from .ros_sensors import GZ_SENSORS_SIDECAR
     from .ros_source import _own_pkg_names
     # the model, its Gazebo sensors (a rotated one on a frame link of its
     # own), its loop closures and the checked URDF text, made as the variant
     # build makes them (exporter.pipeline); nothing is written before it
     # passed the output check
-    out = normal_output(graph, config, urdf_path=urdf_path,
-                        meshes_dir=os.path.join(pkg_dir, "meshes"),
-                        base_hint=base_hint, exclude=exclude, density=density,
-                        world_link=world_link,
-                        own_pkgs=_own_pkg_names(pkg_dir))
+    out = package_output(graph, config, pkg_dir=pkg_dir, urdf_path=urdf_path,
+                         base_hint=base_hint, exclude=exclude, density=density,
+                         world_link=world_link,
+                         own_pkgs=_own_pkg_names(pkg_dir)).out
     model = out.model
     print(f"      {len(model.components)} links, {len(model.joints)} joints")
     read_failures.report_geometry_in_build(
@@ -1476,7 +1474,7 @@ def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
     # the packages are made from this build's result, not from the sidecar
     # files just written (those are for a later, detached export)
     desc_dir, isaac_dir, mjcf_dir = _write_packages(
-        pkg_dir, robot_name, config, out, options)
+        pkg_dir, robot_name, out, options)
 
     print(f"\nDONE. Package: {pkg_dir}")
     print(f"  URDF:   {urdf_path}")
@@ -1525,7 +1523,7 @@ def _run_fits_kwargs(options):
             "mujoco_name": options.mujoco and options.mujoco.mjcf_name}
 
 
-def _write_packages(pkg_dir, stem, config, out, options):
+def _write_packages(pkg_dir, stem, out, options):
     """Write the packages ``options`` (a
     :class:`~.package_options.PackageOptions`) asks for, of the robot
     ``out`` (the build's :class:`~.pipeline.RobotOutput`, written as
@@ -1545,8 +1543,7 @@ def _write_packages(pkg_dir, stem, config, out, options):
         # meshes in the exported package; `materials:` sets the PBR finish of
         # glb visuals (see exporter.pbr)
         desc_dir = write_ros_description_package(
-            pkg_dir, stem, dest, colors=colors_section(config),
-            materials=materials_section(config), options=options, **robot)
+            pkg_dir, stem, dest, options=options, **robot)
 
     isaac_dir = None
     if options.isaac is not None:
@@ -1555,9 +1552,7 @@ def _write_packages(pkg_dir, stem, config, out, options):
         # collision, no ROS build files
         from .ros_export import write_isaac_package
         isaac_dir = write_isaac_package(
-            pkg_dir, stem, dest, colors=colors_section(config),
-            materials=materials_section(config), options=options,
-            **_isaac_inputs(robot))
+            pkg_dir, stem, dest, options=options, **_isaac_inputs(robot))
 
     mjcf_dir = None
     if options.mujoco is not None:
@@ -1566,7 +1561,7 @@ def _write_packages(pkg_dir, stem, config, out, options):
         # --merge-fixed says, since MuJoCo has no use for one body per screw.
         from .mjcf_export import write_mjcf_package
         mjcf_dir = write_mjcf_package(
-            pkg_dir, stem, dest, colors=colors_section(config),
+            pkg_dir, stem, dest,
             progress=lambda stage, detail: print(f"[mujoco] {detail}"),
             options=options, **_mujoco_inputs(robot))
 
@@ -1582,8 +1577,10 @@ def _isaac_inputs(robot):
 
 def _mujoco_inputs(robot):
     """What the MuJoCo package takes of the robot: not the Gazebo sensors
-    (Gazebo's; MuJoCo has its own IMU sensors)."""
-    return {k: v for k, v in robot.items() if k != "gazebo_sensors"}
+    (Gazebo's; MuJoCo has its own IMU sensors) and not the ``materials:``
+    (the PBR finish of glb visuals; MuJoCo's are coloured by ``colors:``)."""
+    return {k: v for k, v in robot.items()
+            if k not in ("gazebo_sensors", "materials")}
 
 
 def _check_contact_sensors(urdf, sensors):
@@ -1634,25 +1631,22 @@ def _build_variant(pkg_dir, graph, config, name, options,
 
     The variant is made by :func:`~.pipeline.variant_output`, the sequence the
     editor's variant preview and export run as well."""
-    from .pipeline import variant_output
+    from .pipeline import package_output
     from .ros_source import _own_pkg_names
-    from .variant import variant_inputs, variant_robot_name
+    from .variant import variant_robot_name
 
     stem = variant_robot_name(graph.robot_name, name, config)
-    shared = config
-    source, config, meshes_dir = variant_inputs(graph, config, name, pkg_dir)
-    if source is not graph:
-        print(f"[build] variant {name!r} from saved configuration "
-              f"{source.configuration!r}")
-        graph = source
     print(f"[build] variant {name!r} from the expanded model ...")
     urdf_path = os.path.join(pkg_dir, "urdf", stem + ".urdf")
-    out = variant_output(graph, config, name, urdf_path=urdf_path,
-                         meshes_dir=meshes_dir,
-                         base_hint=base_hint, exclude=exclude,
-                         density=density, world_link=world_link,
-                         own_pkgs=_own_pkg_names(pkg_dir),
-                         plane_config=shared)
+    made = package_output(graph, config, name, pkg_dir=pkg_dir,
+                          urdf_path=urdf_path,
+                          base_hint=base_hint, exclude=exclude,
+                          density=density, world_link=world_link,
+                          own_pkgs=_own_pkg_names(pkg_dir))
+    if made.graph is not graph:
+        print(f"[build] variant {name!r} from saved configuration "
+              f"{made.graph.configuration!r}")
+    graph, out = made.graph, made.out
     model, plan = out.model, out.plan
     read_failures.report_geometry_in_build(
         graph, dropped_geometry_exempt(model, graph))
@@ -1664,7 +1658,7 @@ def _build_variant(pkg_dir, graph, config, name, options,
     replace_text(urdf_path, out.urdf)
     write_link_table(urdf_path, model, out.urdf)
     desc_dir, isaac_dir, mjcf_dir = _write_packages(
-        pkg_dir, stem, config, out, options)
+        pkg_dir, stem, out, options)
     print(f"\nDONE. Variant {name!r} of {pkg_dir}")
     print(f"  URDF:   {urdf_path}")
     for label, path in (("ROS pkg", desc_dir), ("Isaac Sim", isaac_dir),

@@ -117,10 +117,9 @@ def test_the_editor_export_applies_the_materials_the_cli_applies(tmp_path):
          for p in desc.rglob("*.glb")], "arm_1")
     assert cli and all(f == [(1.0, 0.05)] for f in cli.values()), cli
     rel = "urdf/hook_robot.urdf"
-    name, params = webserver._export_params(
+    name, params, colors = webserver._export_snapshot(
         str(pkg), rel, "hook_robot", {"target": "ros", "visual_fmt": "glb"})
-    _, data = webserver._export_target(
-        str(pkg), name, webserver._read_colors(str(pkg), rel), params)
+    _, data = webserver._export_target(str(pkg), name, colors, params)
     z = zipfile.ZipFile(io.BytesIO(data))
     assert _glb_finish([(n, z.read(n)) for n in z.namelist()],
                        "arm_1") == cli

@@ -3,8 +3,6 @@ import logging
 import os
 import threading
 
-from sw2robot.exporter import sectioncfg
-
 from .jobs import (
     _prog_finish,
     _prog_gen,
@@ -16,7 +14,6 @@ from .package import (
     _cad_mode,
     _default_mass_links,
     _default_mass_names,
-    _read_colors,
 )
 from .package_lock import (
     package_lock,
@@ -446,11 +443,12 @@ def _export_target(pkg_dir, robot_name, colors, params, progress=None,
                        **robot)
 
 
-#: what :func:`_export_params` adds to the params: the robot
-#: (``package_options.PACKAGE_INPUTS``) and the joint config's ``materials:``
+#: what :func:`_export_params` adds to the params and stays there: the robot
+#: (``package_options.PACKAGE_INPUTS``) but its ``colors``, which
+#: :func:`_export_snapshot` passes on by themselves
 def _robot_params():
     from sw2robot.exporter.package_options import PACKAGE_INPUTS
-    return (*PACKAGE_INPUTS.values(), "materials")
+    return tuple(k for k in PACKAGE_INPUTS.values() if k != "colors")
 
 
 _ROBOT_PARAMS = _robot_params()
@@ -596,13 +594,7 @@ def _export_params(pkg_dir, urdf_rel, robot_name, params):
         raise _VariantExportError(
             f"variant {preview['name']!r} cannot be exported: "
             + "; ".join(errors), preview["payload"]["validation"])
-    out = dict(params, urdf_text=preview["urdf"],
-               mass_only=set(preview["mass_only"]),
-               loop_closures=preview["closures"])
-    if out.get("target") != "mujoco":
-        out["gazebo_sensors"] = preview["sensors"]
-        out["materials"] = sectioncfg.materials_section(_yaml_config(txt))
-    return variant_robot, out
+    return variant_robot, _robot_export_params(params, preview["out"])
 
 
 def _um_export_params(pkg_dir, params):
@@ -633,11 +625,14 @@ def _um_export_params(pkg_dir, params):
     return out
 
 
-def _export_colors(pkg_dir, urdf_rel):
-    """``{link -> '#RRGGBB'}`` the export repaints meshes with: the joint
-    config's ``colors:`` of a CAD package, the overlay's of a URDF."""
-    return (_read_colors(pkg_dir, urdf_rel) if _cad_mode(pkg_dir)
-            else _um_colors(_um["state"]))
+def _export_colors(pkg_dir, out):
+    """``{link -> '#RRGGBB'}`` the export repaints meshes with: a CAD
+    package's are the robot's (:func:`_export_params` put them in ``out``,
+    its variant's settings merged in) and are taken out of it here; a URDF's
+    are the overlay's."""
+    if _cad_mode(pkg_dir):
+        return out.pop("colors", None) or {}
+    return _um_colors(_um["state"])
 
 
 def _export_snapshot(pkg_dir, urdf_rel, robot_name, params):
@@ -656,14 +651,14 @@ def _export_snapshot(pkg_dir, urdf_rel, robot_name, params):
     """
     with package_lock(pkg_dir):
         robot, out = _export_params(pkg_dir, urdf_rel, robot_name, params)
-        return robot, out, _export_colors(pkg_dir, urdf_rel)
+        return robot, out, _export_colors(pkg_dir, out)
 
 
 def _normal_export_params(pkg_dir, urdf_rel, params):
     """:func:`_export_params` for the normal robot of a CAD package: the
     joints.yaml built as the editor's rebuild builds it (:func:`_rebuild`)."""
     from sw2robot.exporter import jointcfg
-    from sw2robot.exporter.pipeline import normal_output
+    from sw2robot.exporter.pipeline import package_output
     from sw2robot.exporter.report import ignoring
     from sw2robot.exporter.ros_source import _own_pkg_names
     from sw2robot.exporter.state import GraphState
@@ -674,17 +669,27 @@ def _normal_export_params(pkg_dir, urdf_rel, params):
     config = jointcfg.load(yml) if os.path.exists(yml) else None
     # the rebuild that made the served URDF already reported this build
     with ignoring():
-        out = normal_output(graph, config,
-                            urdf_path=os.path.join(pkg_dir, urdf_rel),
-                            meshes_dir=os.path.join(pkg_dir, "meshes"),
-                            own_pkgs=_own_pkg_names(pkg_dir))
-    result = dict(params, urdf_text=out.urdf, mass_only=out.mass_only,
-                  loop_closures=out.closures)
-    if result.get("target") != "mujoco":
-        result["gazebo_sensors"] = out.sensors
-        if isinstance(config, dict):
-            result["materials"] = sectioncfg.materials_section(config)
-    return result
+        out = package_output(graph, config, pkg_dir=pkg_dir,
+                             urdf_path=os.path.join(pkg_dir, urdf_rel),
+                             own_pkgs=_own_pkg_names(pkg_dir)).out
+    return _robot_export_params(params, out)
+
+
+def _robot_export_params(params, out):
+    """``params`` with the robot ``out`` (a
+    :class:`~sw2robot.exporter.pipeline.RobotOutput` of
+    :func:`~sw2robot.exporter.pipeline.package_output`) by the keywords the
+    writers take it as (its ``colors`` among them, which
+    :func:`_export_snapshot` takes out); the MuJoCo target takes neither the
+    Gazebo sensors nor the ``materials:``."""
+    from sw2robot.exporter.package_options import writer_inputs
+
+    robot = writer_inputs(out)
+    robot["mass_only"] = set(robot["mass_only"])
+    if params.get("target") == "mujoco":
+        robot.pop("gazebo_sensors")
+        robot.pop("materials")
+    return dict(params, **robot)
 
 
 def _run_export(pkg_dir, robot_name, colors, params, gen):
