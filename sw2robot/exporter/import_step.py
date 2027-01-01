@@ -36,6 +36,7 @@ contact test).
 from __future__ import annotations
 
 import argparse
+import logging
 import os
 import re
 import tempfile
@@ -43,11 +44,14 @@ import tempfile
 import numpy as np
 
 from .. import __version__
+from .geometry import orthonormalize_rotation_matrix, rigid_placement_error
 from .inertia import MM_TO_M
 from .model import safe_name, unique_name
 from .state import ComponentState, GraphState, MateEdge, MateGeo, SourceInfo
 
 GRAPH_FILE = "graph.json"
+
+log = logging.getLogger(__name__)
 
 #: Linear / angular tessellation tolerance for the written meshes (mm, rad).
 MESH_TOLERANCE_MM = 0.05
@@ -127,9 +131,33 @@ def _matrix_location(matrix):
 
 def _is_rigid(matrix):
     """True for a rotation + translation (no mirror, no scale)."""
-    rotation = matrix[:3, :3]
-    return (np.allclose(rotation.T @ rotation, np.eye(3), atol=1e-9)
-            and np.linalg.det(rotation) > 0)
+    return rigid_placement_error(matrix) is None
+
+
+def rigid_part(matrix):
+    """The rigid placement a component gets for a STEP placement (mm).
+
+    ``graph.json`` only holds rigid placements; a mirror, scale or shear in
+    the STEP placement stays in the instance's mesh, which is written in the
+    frame returned here (``inverse(rigid) @ matrix`` is what is left).
+
+    Parameters
+    ----------
+    matrix : numpy.ndarray
+        4x4 STEP instance placement (mm).
+
+    Returns
+    -------
+    numpy.ndarray
+        ``matrix`` itself when rigid, else the nearest rotation with the same
+        translation.
+    """
+    if _is_rigid(matrix):
+        return matrix
+    rigid = np.eye(4)
+    rigid[:3, :3] = orthonormalize_rotation_matrix(matrix[:3, :3])
+    rigid[:3, 3] = matrix[:3, 3]
+    return rigid
 
 
 def same_shape(solid_a, world_a, solid_b, world_b):
@@ -201,7 +229,7 @@ def shape_signature(solid):
     return (round(float(solid.volume), 1), round(float(solid.area), 1))
 
 
-def leaf_solids(shape, prefix=""):
+def leaf_solids(shape, prefix="", skipped=None):
     """Every part of an imported STEP tree.
 
     Parameters
@@ -210,6 +238,9 @@ def leaf_solids(shape, prefix=""):
         The root returned by ``build123d.import_step``.
     prefix : str
         Assembly path of ``shape``'s parent (recursion).
+    skipped : list | None
+        When given, the assembly path of every part left out because it
+        holds no solid (no geometry, or surface bodies only) is appended.
 
     Returns
     -------
@@ -224,16 +255,20 @@ def leaf_solids(shape, prefix=""):
         path = f"{prefix}{label}/" if label else prefix
         out = []
         for child in children:
-            out.extend(leaf_solids(child, path))
+            out.extend(leaf_solids(child, path, skipped))
         return out
+    # Open shells (surface bodies, zero volume) are not parts, and neither is
+    # a product without geometry (an empty Compound has no location to ask).
+    bodies = shape.solids()
+    if len(bodies) == 0:
+        if skipped is not None:
+            skipped.append(prefix + label)
+        return []
     # A leaf's geometry is in its parents' frame: apply every parent placement
     # (the global location without the leaf's own, which the shape carries).
     parents = shape.global_location * shape.location.inverse()
     world = _location_matrix(shape.global_location)
-    # Open shells (surface bodies, zero volume) are not parts.
-    solids = [solid.moved(parents) for solid in shape.solids()]
-    if len(solids) == 0:
-        return []
+    solids = [solid.moved(parents) for solid in bodies]
     if len(solids) == 1:
         return [(prefix + label, label, solids[0], world)]
     if not prefix:
@@ -293,8 +328,12 @@ def face_records(solid):
                 "dir": _vec(axis.direction),
                 "radius": float(face.radius)})
         elif kind == "PLANE":
-            records.append({"kind": kind, "face": face,
-                            "normal": _vec(face.normal_at()),
+            normal = _vec(face.normal_at())
+            # The normal is the cross product of the surface's tangents,
+            # which a reflection in the face's placement turns inward.
+            if np.linalg.det(_location_matrix(face.location)[:3, :3]) < 0:
+                normal = -normal
+            records.append({"kind": kind, "face": face, "normal": normal,
                             "point": _vec(face.center())})
     return records
 
@@ -625,7 +664,13 @@ def import_step(step_path, out_dir=None, robot_name=None, verbose=False):
     pkg_dir = os.path.join(os.path.abspath(out_dir), robot_name)
 
     root = read_step(step_path)
-    leaves = leaf_solids(root)
+    skipped = []
+    leaves = leaf_solids(root, skipped=skipped)
+    if leaves and skipped:
+        # The other parts are a complete package without them: a part with
+        # no solid has no mesh, mass or faces to infer relations from.
+        log.warning("%s: left out %d part(s) without a solid body: %s",
+                    step_path, len(skipped), ", ".join(skipped))
     if len(leaves) == 0:
         shells = len(root.shells())
         raise ValueError(
@@ -672,12 +717,16 @@ def import_step(step_path, out_dir=None, robot_name=None, verbose=False):
         if shared is None:
             mesh_mm = _tessellate(solid)
             # The mesh is written in metres in the component's own frame
-            # (its STEP instance placement), like a SolidWorks extract.
-            world = world_mm.copy()
+            # (the rigid part of its STEP instance placement), like a
+            # SolidWorks extract; a mirror or scale stays in the mesh.
+            world = rigid_part(world_mm).copy()
             world[:3, 3] *= MM_TO_M
             mesh = mesh_mm.copy()
             mesh.apply_scale(MM_TO_M)
             mesh.apply_transform(np.linalg.inv(world))
+            if mesh.volume < 0:
+                # a reflected B-rep tessellates inside out
+                mesh.invert()
             mesh.units = "meter"
             mesh_file = f"meshes/{link}.stl"
             mesh.export(os.path.join(pkg_dir, mesh_file))
@@ -687,7 +736,7 @@ def import_step(step_path, out_dir=None, robot_name=None, verbose=False):
             features[name] = place_features(records)
             shapes.setdefault(part, []).append({
                 "solid": solid, "world_mm": world_mm, "records": records,
-                "mesh_file": mesh_file, "volume": float(solid.volume),
+                "mesh_file": mesh_file, "volume": abs(float(solid.volume)),
                 "bvh": bvh})
             shared = shapes[part][-1]
         else:
@@ -696,7 +745,7 @@ def import_step(step_path, out_dir=None, robot_name=None, verbose=False):
             mesh_file = shared["mesh_file"]
             contact[name] = _fcl_object(shared["bvh"], motion)
             features[name] = place_features(shared["records"], motion)
-        world = world_mm.copy()
+        world = rigid_part(world_mm).copy()
         world[:3, 3] *= MM_TO_M
         # The loose box only prefilters pairs (never smaller than the exact).
         box = solid.bounding_box(optimal=False)

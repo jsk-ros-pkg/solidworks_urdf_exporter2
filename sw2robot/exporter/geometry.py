@@ -35,6 +35,8 @@ from skrobot.coordinates.math import (
     rpy2homogeneous,
 )
 
+from .linalg import svd
+
 
 def transform_to_matrix(array_data):
     """SolidWorks ArrayData (len>=12) -> 4x4 numpy (local->global, metres)."""
@@ -52,6 +54,57 @@ def transform_to_matrix(array_data):
     M[:3, :3] = orthonormalize_rotation_matrix(R)
     M[:3, 3] = t
     return M
+
+
+#: Largest deviation a placement may have from a rigid motion: ``R^T R`` from
+#: the identity and the last row from ``[0, 0, 0, 1]``.  Placements of real
+#: extractions sit at ~1e-15 (every SolidWorks transform is projected onto
+#: SO(3) in :func:`transform_to_matrix`); a mirror or scale is of order 1.
+RIGID_TOL = 1e-6
+
+
+def rigid_placement_error(matrix):
+    """What keeps a 4x4 placement from being a rigid motion, or None.
+
+    A link's place in a URDF is a rotation and a shift, so every placement in
+    ``graph.json`` (and every pose handed to the graph builder) must be one:
+    the one rule the STEP importer, :class:`~.graph_builder.GraphBuilder` and
+    :class:`~.state.ComponentState` all ask.
+
+    Parameters
+    ----------
+    matrix : array_like
+        4x4 homogeneous matrix (or 16 row-major values).
+
+    Returns
+    -------
+    str | None
+        ``'reflection'``, ``'scale or shear'`` or ``'last row ...'``, with the
+        numbers; None when rigid within :data:`RIGID_TOL`.
+    """
+    m = np.asarray(matrix, dtype=float).reshape(4, 4)
+    if not np.all(np.isfinite(m)):
+        return "not finite"
+    if np.abs(m[3] - (0.0, 0.0, 0.0, 1.0)).max() > RIGID_TOL:
+        return f"last row is {m[3].tolist()}, not [0, 0, 0, 1]"
+    rotation = m[:3, :3]
+    if np.linalg.det(rotation) < 0:
+        return "reflection (determinant of the rotation part < 0)"
+    drift = float(np.abs(rotation.T @ rotation - np.eye(3)).max())
+    if drift > RIGID_TOL:
+        scales = svd(rotation, compute_uv=False)
+        return ("scale or shear (singular values "
+                f"{[round(float(v), 9) for v in scales]})")
+    return None
+
+
+def require_rigid_placement(name, matrix):
+    """Raise ValueError naming part ``name`` when ``matrix`` is not rigid
+    (see :func:`rigid_placement_error`)."""
+    problem = rigid_placement_error(matrix)
+    if problem is not None:
+        raise ValueError(f"part {name!r}: placement is not a rigid motion: "
+                         f"{problem}")
 
 
 def matrix_to_xyz_rpy(M):
