@@ -78,16 +78,17 @@ def run(argv=None):
     if args.register:
         dst = core.register_module(state, args.register)
         print(f"[sw2robot] registered -> {dst}")
-    if args.export:
-        out = core.export_ros_package(state, args.export)
-        print(f"[sw2robot] exported  -> {out}")
-    if args.export_mujoco:
-        # the robot as `build --mujoco` packages it: the build's URDF,
-        # mass-only links and loop closures, and the config's `colors:`
+    if args.export or args.export_mujoco:
+        # the robot as `build` packages it: the build's URDF, mass-only
+        # links, loop closures and Gazebo sensors, and the config's `colors:`
         inputs = core.package_inputs(args.package_dir,
                                      config_path=args.config,
                                      base_hint=args.base,
                                      variant=args.variant)
+    if args.export:
+        out = core.export_ros_package(state, args.export, **inputs)
+        print(f"[sw2robot] exported  -> {out}")
+    if args.export_mujoco:
         out = core.export_mjcf_package(
             state, args.export_mujoco, **inputs,
             collision=args.mujoco_collision,
