@@ -163,6 +163,7 @@ include = [
     "/examples",
     "/README.md",
     "/CONTRIBUTING.md",
+    "/ARCHITECTURE.md",
     "/LICENSE",
     "/hatch_build.py",
 ]
