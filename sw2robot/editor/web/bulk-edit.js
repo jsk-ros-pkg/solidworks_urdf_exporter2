@@ -79,6 +79,14 @@ _exclChip.addEventListener('click', e => {
   if (_exclPop.style.display === 'block') { _exclPop.style.display = 'none'; }
   else { showExclPopover(); }
 });
+// Consume Escape before the window shortcut can clear the selection.
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape' && _exclPop.style.display === 'block') {
+    e.preventDefault();
+    e.stopPropagation();
+    _exclPop.style.display = 'none';
+  }
+});
 document.addEventListener('click', e => {
   if (_exclPop.style.display === 'block'
       && !_exclPop.contains(e.target) && e.target !== _exclChip) {

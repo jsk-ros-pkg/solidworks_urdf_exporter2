@@ -1,0 +1,72 @@
+{
+ "example": "hook_robot",
+ "seed": 34607,
+ "oracle": "undo",
+ "key": "redo-disabled:/api/set_exclude",
+ "detail": "redo is disabled right after undoing type link:arm_1 input.jp-num.jp-phys[key=k_position][type=number]#0 = \"125.848\" +Tab",
+ "original_length": 15,
+ "reproducible": true,
+ "steps": [
+  "click 3D arm_1",
+  "click button#joint-config-button#0  \"Joint configuration · Default\"",
+  "type link:arm_1 input.jp-num.jp-phys[key=k_position][type=number]#0 = \"125.848\" +Tab"
+ ],
+ "actions": [
+  {
+   "kind": "viewerClick",
+   "link": "arm_1",
+   "verify": {
+    "undoRedo": true,
+    "persist": true
+   }
+  },
+  {
+   "kind": "click",
+   "loc": {
+    "ctx": {
+     "type": "doc",
+     "name": null
+    },
+    "sig": "button#joint-config-button",
+    "nth": 0
+   },
+   "label": "Joint configuration · Default",
+   "container": "doc",
+   "group": null,
+   "overlay": null,
+   "verify": {
+    "undoRedo": true,
+    "persist": false
+   },
+   "dialog": {
+    "prompt": "fzv_24",
+    "confirm": true
+   }
+  },
+  {
+   "kind": "type",
+   "loc": {
+    "ctx": {
+     "type": "link",
+     "name": "arm_1"
+    },
+    "sig": "input.jp-num.jp-phys[key=k_position][type=number]",
+    "nth": 0
+   },
+   "label": "",
+   "container": "jpanel",
+   "group": "details.jp-physics#0",
+   "overlay": null,
+   "verify": {
+    "undoRedo": true,
+    "persist": false
+   },
+   "value": "125.848",
+   "commit": "Tab",
+   "dialog": {
+    "prompt": "fzv_44",
+    "confirm": true
+   }
+  }
+ ]
+}

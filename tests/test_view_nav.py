@@ -207,16 +207,18 @@ def test_heat_legend_has_its_own_corner():
     assert "pointer-events: auto;" in _block(css, "#heatlegend {")
 
 
-def test_view_menu_is_ignored_while_an_overlay_is_visible():
-    nav = _read("view-nav.js")
+def test_shortcuts_are_ignored_while_an_overlay_is_visible():
     elems = _html()
-    keydown = _block(nav, "window.addEventListener('keydown', ev => {")
-    guard = _block(nav, "function hasVisibleOverlay() {")
+    guard = _block(_read("dom.js"), "export function hasVisibleOverlay() {")
     for overlay in ("fsmodal", "cfgmodal", "exclpop", "loadbackdrop"):
         _by_id(elems, overlay)
         assert f"#{overlay}" in guard
-    assert keydown.index("hasVisibleOverlay()") < keydown.index("openMenu(pointer)")
     assert "el.getClientRects().length" in guard
+    # every window handler of bare keys that edit the robot or move the view
+    # asks it; verify_modal_shortcuts.mjs presses the keys in a browser
+    for name in ("batch-look.js", "root-frame.js", "view-nav.js"):
+        keydown = _block(_read(name), "window.addEventListener('keydown', ev => {")
+        assert "hasVisibleOverlay()" in keydown, name
 
 
 def _extra_langs():

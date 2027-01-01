@@ -4,7 +4,7 @@ import { markHelper } from './bootstrap.js';
 import { boxSelected, clearBoxSelection } from './box-select.js';
 import { deleteSelectedSubtree } from './bulk-edit.js';
 import { reRoot, robotBox, setView } from './camera-reroot.js';
-import { alignBtn, bulkbarEl, portBtn, viewer } from './dom.js';
+import { alignBtn, bulkbarEl, hasVisibleOverlay, portBtn, viewer } from './dom.js';
 import { cancelEndcoords, ecSetMode, ecTool } from './endcoords-gizmo.js';
 import { clearFaceOverlay } from './face-pick.js';
 import { _tintLink } from './frames.js';
@@ -124,7 +124,8 @@ bulkMatSel?.addEventListener('change', () => {
   bulkSetDensity(Number(v));
 });
 window.addEventListener('keydown', ev => {
-  // Esc closes the rename / mass-list overlays first -- even when focus is in
+  if (hasVisibleOverlay()) { return; }
+  // Esc closes the docked rename / mass lists first -- even when focus is in
   // one of their fields (which would otherwise swallow the key below)
   if (ev.key === 'Escape') {
     const ov = document.getElementById('masslist')
