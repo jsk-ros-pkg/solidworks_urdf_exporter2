@@ -404,7 +404,7 @@ export function applyTypeChanges(changes) {
     // reopen after the reload.  A joint panel that turned a joint planar or
     // floating reopens, now with its coordinate fields.
     if (massOnly) { selectionState.reselectAfterLoad = null; }
-    log(t('types.applied', { n: changes.length }));
+    log(t('types.saving', { n: changes.length }));
     queueTypeSave(changes, { reload: true });
     return true;
   }
@@ -419,7 +419,7 @@ export function applyTypeChanges(changes) {
   selectionState.reselectAfterLoad = null;            // no reload -> nothing to reselect
   if (!patched.length) { return false; }
   refreshAfterTypeChange();
-  log(t('types.applied', { n: patched.length }));
+  log(t('types.saving', { n: patched.length }));
   // 2. persist + rebuild URDF in the background (serialized)
   queueTypeSave(changes);
   return true;                         // the panel/rows were rebuilt in place

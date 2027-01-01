@@ -1621,6 +1621,21 @@ class JointsDoc:
             hit = r
         return None if hit is None else self.row_at(hit.index)
 
+    @_atomic
+    def add_row(self, parent, child, jtype="fixed"):
+        """Append the row ``parent -> child`` of type ``jtype`` to
+        ``joints:`` and return it.  No axis is written: the build takes the
+        one the CAD gives the pair, as for any row without ``axis_dir``.
+
+        Returns
+        -------
+        Row
+        """
+        self.append_list_item(JOINTS_KEY, {"parent": str(parent),
+                                           "child": str(child),
+                                           "type": str(jtype)})
+        return self.row_at(len(self._get((JOINTS_KEY,))) - 1)
+
     def row_at(self, index):
         """Row ``index`` of ``joints:`` (its data a copy), or None.
 
