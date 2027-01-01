@@ -1,0 +1,67 @@
+{
+ "example": "joint_endpoints",
+ "seed": 102,
+ "oracle": "stale",
+ "key": "/api/set_types:panel/input.jp-num.jp-phys[key=velocity][type=number]",
+ "detail": "after select row:offset_slide select.jtypesel#0 = \"continuous\"  \"revolute\" the page showed panel slide/input.jp-num.jp-phys[key=velocity][type=number]#0 = \"value=114.527 | class=jp-num.jp-phys\", a fresh load shows \"value= | class=jp-num.jp-phys\"",
+ "original_length": 19,
+ "reproducible": true,
+ "steps": [
+  "type link:slide input.jp-num.jp-phys[key=velocity][type=number]#0 = \"114.527\" +Enter",
+  "select row:offset_slide select.jtypesel#0 = \"continuous\"  \"revolute\""
+ ],
+ "actions": [
+  {
+   "kind": "type",
+   "loc": {
+    "ctx": {
+     "type": "link",
+     "name": "slide"
+    },
+    "sig": "input.jp-num.jp-phys[key=velocity][type=number]",
+    "nth": 0
+   },
+   "label": "",
+   "container": "jpanel",
+   "group": "details.jp-physics#0",
+   "overlay": null,
+   "verify": {
+    "undoRedo": false,
+    "persist": false,
+    "stale": false
+   },
+   "value": "114.527",
+   "commit": "Enter",
+   "dialog": {
+    "prompt": "fzv_87",
+    "confirm": true
+   }
+  },
+  {
+   "kind": "select",
+   "loc": {
+    "ctx": {
+     "type": "row",
+     "name": "offset_slide",
+     "text": "offset_slide"
+    },
+    "sig": "select.jtypesel",
+    "nth": 0
+   },
+   "label": "revolute",
+   "container": "tree",
+   "group": null,
+   "overlay": null,
+   "verify": {
+    "undoRedo": false,
+    "persist": true,
+    "stale": true
+   },
+   "value": "continuous",
+   "dialog": {
+    "prompt": "fzv_12",
+    "confirm": true
+   }
+  }
+ ]
+}
