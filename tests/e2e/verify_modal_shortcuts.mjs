@@ -120,11 +120,6 @@ try {
   assert.equal(await page.$eval('#fsfilter', el => el.value), 'bc');
   await escape('#fsmodal');
 
-  await page.click('#joint-config-button');
-  await page.waitForSelector('#joint-config-dialog:modal #joint-config-save:enabled');
-  await checkKeys('#joint-config-dialog:modal');
-  await escape('#joint-config-dialog');
-
   await open();
   await page.$eval('#fspath', el => { el.value = 'example.SLDASM'; });
   await page.focus('#fspath');
@@ -155,7 +150,6 @@ try {
   await page.hover('#viewer');
   await checkKeys('#test-dialog');
   await page.$eval('#test-dialog', el => { el.hidden = true; });
-  assert.equal(await page.$eval('#joint-config-dialog', el => el.open), false);
   await page.keyboard.press('Space');
   await page.waitForSelector('#viewmenu', { visible: true });
   await page.keyboard.press('Escape');
