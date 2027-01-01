@@ -1096,9 +1096,10 @@ def test_a_template_switched_to_compat_gives_the_authored_sign(tmp_path,
     graph = _mated_against_the_canonical_sign()
     cfg = _template(graph, tmp_path / "robot.joints.yaml")
     (row,) = [r for r in cfg["joints"] if r.get("name") == "hip_y"]
-    # the template states the sign and range of the mode it was built in
+    # the template states the sign of the mode it was built in, and leaves
+    # the range to the add-in's
     assert row["axis_dir"] == [1, 0, 0]
-    assert (row["lower"], row["upper"]) == pytest.approx((-0.5, 1.0))
+    assert "lower" not in row and "upper" not in row
     capsys.readouterr()
     hip = {j.name: j for j in build_model(
         graph, config=dict(cfg, sw2urdf_config="sw2urdf_compat")).joints}[
@@ -1107,7 +1108,7 @@ def test_a_template_switched_to_compat_gives_the_authored_sign(tmp_path,
     assert (hip.lower, hip.upper) == pytest.approx((-1.0, 0.5))
     # the normal case after adding the line: information, not a warning
     (line,) = [ln for ln in capsys.readouterr().out.splitlines()
-               if "hip_y (axis_dir, lower, upper)" in ln]
+               if "hip_y (axis_dir)" in ln]
     assert "WARN" not in line and "!!!" not in line
     assert "flip_axis: true" in line
 

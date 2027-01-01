@@ -1,7 +1,7 @@
 {
  "cad color clear without one": {
   "joints_yaml": {
-   "levers.joints.yaml": "0e67d0a4b417225f"
+   "levers.joints.yaml": "c40b1200e9ac07d1"
   },
   "replies": [
    [
@@ -20,7 +20,7 @@
  },
  "cad color empty clears": {
   "joints_yaml": {
-   "levers.joints.yaml": "0e67d0a4b417225f"
+   "levers.joints.yaml": "c40b1200e9ac07d1"
   },
   "replies": [
    [
@@ -46,7 +46,7 @@
  },
  "cad color empty link": {
   "joints_yaml": {
-   "levers.joints.yaml": "0e67d0a4b417225f"
+   "levers.joints.yaml": "c40b1200e9ac07d1"
   },
   "replies": [
    [
@@ -64,7 +64,7 @@
  },
  "cad color good": {
   "joints_yaml": {
-   "levers.joints.yaml": "e56bb18e7b311af4"
+   "levers.joints.yaml": "ece3121fce6376a4"
   },
   "replies": [
    [
@@ -83,7 +83,7 @@
  },
  "cad color list body": {
   "joints_yaml": {
-   "levers.joints.yaml": "0e67d0a4b417225f"
+   "levers.joints.yaml": "c40b1200e9ac07d1"
   },
   "replies": [
    [
@@ -101,7 +101,7 @@
  },
  "cad color list link": {
   "joints_yaml": {
-   "levers.joints.yaml": "0e67d0a4b417225f"
+   "levers.joints.yaml": "c40b1200e9ac07d1"
   },
   "replies": [
    [
@@ -119,7 +119,7 @@
  },
  "cad color malformed": {
   "joints_yaml": {
-   "levers.joints.yaml": "0e67d0a4b417225f"
+   "levers.joints.yaml": "c40b1200e9ac07d1"
   },
   "replies": [
    [
@@ -137,7 +137,7 @@
  },
  "cad color malformed body": {
   "joints_yaml": {
-   "levers.joints.yaml": "0e67d0a4b417225f"
+   "levers.joints.yaml": "c40b1200e9ac07d1"
   },
   "replies": [
    [
@@ -155,7 +155,7 @@
  },
  "cad color no hash upper": {
   "joints_yaml": {
-   "levers.joints.yaml": "3109f0a4101b3bc5"
+   "levers.joints.yaml": "6b42ddbc5f337db7"
   },
   "replies": [
    [
@@ -174,7 +174,7 @@
  },
  "cad color not sent": {
   "joints_yaml": {
-   "levers.joints.yaml": "0e67d0a4b417225f"
+   "levers.joints.yaml": "c40b1200e9ac07d1"
   },
   "replies": [
    [
@@ -193,7 +193,7 @@
  },
  "cad color null clears": {
   "joints_yaml": {
-   "levers.joints.yaml": "0e67d0a4b417225f"
+   "levers.joints.yaml": "c40b1200e9ac07d1"
   },
   "replies": [
    [
@@ -219,7 +219,7 @@
  },
  "cad color null link": {
   "joints_yaml": {
-   "levers.joints.yaml": "0e67d0a4b417225f"
+   "levers.joints.yaml": "c40b1200e9ac07d1"
   },
   "replies": [
    [
@@ -237,7 +237,7 @@
  },
  "cad color number": {
   "joints_yaml": {
-   "levers.joints.yaml": "0e67d0a4b417225f"
+   "levers.joints.yaml": "c40b1200e9ac07d1"
   },
   "replies": [
    [
@@ -255,7 +255,7 @@
  },
  "cad color number link": {
   "joints_yaml": {
-   "levers.joints.yaml": "0e67d0a4b417225f"
+   "levers.joints.yaml": "c40b1200e9ac07d1"
   },
   "replies": [
    [
@@ -273,7 +273,7 @@
  },
  "cad color padded": {
   "joints_yaml": {
-   "levers.joints.yaml": "3ae59b003873c804"
+   "levers.joints.yaml": "b3e4a28b8d4b29de"
   },
   "replies": [
    [
@@ -292,7 +292,7 @@
  },
  "cad color same twice": {
   "joints_yaml": {
-   "levers.joints.yaml": "e56bb18e7b311af4"
+   "levers.joints.yaml": "ece3121fce6376a4"
   },
   "replies": [
    [
@@ -318,7 +318,7 @@
  },
  "cad color short": {
   "joints_yaml": {
-   "levers.joints.yaml": "0e67d0a4b417225f"
+   "levers.joints.yaml": "c40b1200e9ac07d1"
   },
   "replies": [
    [
@@ -336,7 +336,7 @@
  },
  "cad color unknown link": {
   "joints_yaml": {
-   "levers.joints.yaml": "0e67d0a4b417225f"
+   "levers.joints.yaml": "c40b1200e9ac07d1"
   },
   "replies": [
    [
@@ -357,7 +357,7 @@
  },
  "cad inertial all": {
   "joints_yaml": {
-   "levers.joints.yaml": "0e67d0a4b417225f"
+   "levers.joints.yaml": "c40b1200e9ac07d1"
   },
   "replies": [
    [
@@ -375,7 +375,7 @@
  },
  "cad inertial bad tensor": {
   "joints_yaml": {
-   "levers.joints.yaml": "0e67d0a4b417225f"
+   "levers.joints.yaml": "c40b1200e9ac07d1"
   },
   "replies": [
    [
@@ -393,7 +393,7 @@
  },
  "cad inertial bad tensor keeps mass": {
   "joints_yaml": {
-   "levers.joints.yaml": "0e67d0a4b417225f"
+   "levers.joints.yaml": "c40b1200e9ac07d1"
   },
   "replies": [
    [
@@ -411,7 +411,7 @@
  },
  "cad inertial com only": {
   "joints_yaml": {
-   "levers.joints.yaml": "0e67d0a4b417225f"
+   "levers.joints.yaml": "c40b1200e9ac07d1"
   },
   "replies": [
    [
@@ -429,7 +429,7 @@
  },
  "cad inertial empty link": {
   "joints_yaml": {
-   "levers.joints.yaml": "0e67d0a4b417225f"
+   "levers.joints.yaml": "c40b1200e9ac07d1"
   },
   "replies": [
    [
@@ -447,7 +447,7 @@
  },
  "cad inertial malformed body": {
   "joints_yaml": {
-   "levers.joints.yaml": "0e67d0a4b417225f"
+   "levers.joints.yaml": "c40b1200e9ac07d1"
   },
   "replies": [
    [
@@ -465,7 +465,7 @@
  },
  "cad inertial mass": {
   "joints_yaml": {
-   "levers.joints.yaml": "0e67d0a4b417225f"
+   "levers.joints.yaml": "c40b1200e9ac07d1"
   },
   "replies": [
    [
@@ -483,7 +483,7 @@
  },
  "cad inertial nan mass": {
   "joints_yaml": {
-   "levers.joints.yaml": "0e67d0a4b417225f"
+   "levers.joints.yaml": "c40b1200e9ac07d1"
   },
   "replies": [
    [
@@ -501,7 +501,7 @@
  },
  "cad inertial negative mass": {
   "joints_yaml": {
-   "levers.joints.yaml": "0e67d0a4b417225f"
+   "levers.joints.yaml": "c40b1200e9ac07d1"
   },
   "replies": [
    [
@@ -519,7 +519,7 @@
  },
  "cad inertial no link": {
   "joints_yaml": {
-   "levers.joints.yaml": "0e67d0a4b417225f"
+   "levers.joints.yaml": "c40b1200e9ac07d1"
   },
   "replies": [
    [
@@ -537,7 +537,7 @@
  },
  "cad inertial nothing sent": {
   "joints_yaml": {
-   "levers.joints.yaml": "0e67d0a4b417225f"
+   "levers.joints.yaml": "c40b1200e9ac07d1"
   },
   "replies": [
    [
@@ -555,7 +555,7 @@
  },
  "cad inertial null in com": {
   "joints_yaml": {
-   "levers.joints.yaml": "0e67d0a4b417225f"
+   "levers.joints.yaml": "c40b1200e9ac07d1"
   },
   "replies": [
    [
@@ -573,7 +573,7 @@
  },
  "cad inertial null link": {
   "joints_yaml": {
-   "levers.joints.yaml": "0e67d0a4b417225f"
+   "levers.joints.yaml": "c40b1200e9ac07d1"
   },
   "replies": [
    [
@@ -591,7 +591,7 @@
  },
  "cad inertial nulls": {
   "joints_yaml": {
-   "levers.joints.yaml": "0e67d0a4b417225f"
+   "levers.joints.yaml": "c40b1200e9ac07d1"
   },
   "replies": [
    [
@@ -609,7 +609,7 @@
  },
  "cad inertial short com": {
   "joints_yaml": {
-   "levers.joints.yaml": "0e67d0a4b417225f"
+   "levers.joints.yaml": "c40b1200e9ac07d1"
   },
   "replies": [
    [
@@ -627,7 +627,7 @@
  },
  "cad inertial short tensor": {
   "joints_yaml": {
-   "levers.joints.yaml": "0e67d0a4b417225f"
+   "levers.joints.yaml": "c40b1200e9ac07d1"
   },
   "replies": [
    [
@@ -645,7 +645,7 @@
  },
  "cad inertial text mass": {
   "joints_yaml": {
-   "levers.joints.yaml": "0e67d0a4b417225f"
+   "levers.joints.yaml": "c40b1200e9ac07d1"
   },
   "replies": [
    [
@@ -663,7 +663,7 @@
  },
  "cad inertial unknown link": {
   "joints_yaml": {
-   "levers.joints.yaml": "0e67d0a4b417225f"
+   "levers.joints.yaml": "c40b1200e9ac07d1"
   },
   "replies": [
    [
@@ -681,7 +681,7 @@
  },
  "cad mass only empty link": {
   "joints_yaml": {
-   "levers.joints.yaml": "0e67d0a4b417225f"
+   "levers.joints.yaml": "c40b1200e9ac07d1"
   },
   "replies": [
    [
@@ -699,7 +699,7 @@
  },
  "cad mass only malformed body": {
   "joints_yaml": {
-   "levers.joints.yaml": "0e67d0a4b417225f"
+   "levers.joints.yaml": "c40b1200e9ac07d1"
   },
   "replies": [
    [
@@ -717,7 +717,7 @@
  },
  "cad mass only null link": {
   "joints_yaml": {
-   "levers.joints.yaml": "0e67d0a4b417225f"
+   "levers.joints.yaml": "c40b1200e9ac07d1"
   },
   "replies": [
    [
@@ -735,7 +735,7 @@
  },
  "cad mass only null on": {
   "joints_yaml": {
-   "levers.joints.yaml": "0e67d0a4b417225f"
+   "levers.joints.yaml": "c40b1200e9ac07d1"
   },
   "replies": [
    [
@@ -755,7 +755,7 @@
  },
  "cad mass only number link": {
   "joints_yaml": {
-   "levers.joints.yaml": "0e67d0a4b417225f"
+   "levers.joints.yaml": "c40b1200e9ac07d1"
   },
   "replies": [
    [
@@ -773,7 +773,7 @@
  },
  "cad mass only off": {
   "joints_yaml": {
-   "levers.joints.yaml": "0e67d0a4b417225f"
+   "levers.joints.yaml": "c40b1200e9ac07d1"
   },
   "replies": [
    [
@@ -793,7 +793,7 @@
  },
  "cad mass only on": {
   "joints_yaml": {
-   "levers.joints.yaml": "f101acdd560b12e6"
+   "levers.joints.yaml": "8c39e17017d8069f"
   },
   "replies": [
    [
@@ -813,7 +813,7 @@
  },
  "cad mass only on and off": {
   "joints_yaml": {
-   "levers.joints.yaml": "0e67d0a4b417225f"
+   "levers.joints.yaml": "c40b1200e9ac07d1"
   },
   "replies": [
    [
@@ -841,7 +841,7 @@
  },
  "cad mass only text on": {
   "joints_yaml": {
-   "levers.joints.yaml": "0e67d0a4b417225f"
+   "levers.joints.yaml": "c40b1200e9ac07d1"
   },
   "replies": [
    [
@@ -859,7 +859,7 @@
  },
  "cad mass only unknown": {
   "joints_yaml": {
-   "levers.joints.yaml": "0e67d0a4b417225f"
+   "levers.joints.yaml": "c40b1200e9ac07d1"
   },
   "replies": [
    [
@@ -880,7 +880,7 @@
  },
  "cad rename empty old": {
   "joints_yaml": {
-   "levers.joints.yaml": "0e67d0a4b417225f"
+   "levers.joints.yaml": "c40b1200e9ac07d1"
   },
   "replies": [
    [
@@ -898,7 +898,7 @@
  },
  "cad rename joint": {
   "joints_yaml": {
-   "levers.joints.yaml": "eedab89af018347e"
+   "levers.joints.yaml": "c7ec224c6d57f2ad"
   },
   "replies": [
    [
@@ -919,7 +919,7 @@
  },
  "cad rename joint digit": {
   "joints_yaml": {
-   "levers.joints.yaml": "0e67d0a4b417225f"
+   "levers.joints.yaml": "c40b1200e9ac07d1"
   },
   "replies": [
    [
@@ -937,7 +937,7 @@
  },
  "cad rename joint invalid": {
   "joints_yaml": {
-   "levers.joints.yaml": "0e67d0a4b417225f"
+   "levers.joints.yaml": "c40b1200e9ac07d1"
   },
   "replies": [
    [
@@ -955,7 +955,7 @@
  },
  "cad rename joint no new": {
   "joints_yaml": {
-   "levers.joints.yaml": "0e67d0a4b417225f"
+   "levers.joints.yaml": "c40b1200e9ac07d1"
   },
   "replies": [
    [
@@ -976,7 +976,7 @@
  },
  "cad rename joint null new": {
   "joints_yaml": {
-   "levers.joints.yaml": "0e67d0a4b417225f"
+   "levers.joints.yaml": "c40b1200e9ac07d1"
   },
   "replies": [
    [
@@ -997,7 +997,7 @@
  },
  "cad rename joint old name after": {
   "joints_yaml": {
-   "levers.joints.yaml": "eedab89af018347e"
+   "levers.joints.yaml": "c7ec224c6d57f2ad"
   },
   "replies": [
    [
@@ -1024,7 +1024,7 @@
  },
  "cad rename joint padded": {
   "joints_yaml": {
-   "levers.joints.yaml": "0e67d0a4b417225f"
+   "levers.joints.yaml": "c40b1200e9ac07d1"
   },
   "replies": [
    [
@@ -1042,7 +1042,7 @@
  },
  "cad rename joint reset": {
   "joints_yaml": {
-   "levers.joints.yaml": "0e67d0a4b417225f"
+   "levers.joints.yaml": "c40b1200e9ac07d1"
   },
   "replies": [
    [
@@ -1072,7 +1072,7 @@
  },
  "cad rename joint reset unrenamed": {
   "joints_yaml": {
-   "levers.joints.yaml": "0e67d0a4b417225f"
+   "levers.joints.yaml": "c40b1200e9ac07d1"
   },
   "replies": [
    [
@@ -1093,7 +1093,7 @@
  },
  "cad rename joint swap": {
   "joints_yaml": {
-   "levers.joints.yaml": "fd600768f64fc151"
+   "levers.joints.yaml": "8a321edc5369c6a8"
   },
   "replies": [
    [
@@ -1123,7 +1123,7 @@
  },
  "cad rename joint taken": {
   "joints_yaml": {
-   "levers.joints.yaml": "0e67d0a4b417225f"
+   "levers.joints.yaml": "c40b1200e9ac07d1"
   },
   "replies": [
    [
@@ -1141,7 +1141,7 @@
  },
  "cad rename joint to a link's name": {
   "joints_yaml": {
-   "levers.joints.yaml": "b3c21fdf72a9689f"
+   "levers.joints.yaml": "8a7c0cd2ceb235a5"
   },
   "replies": [
    [
@@ -1162,7 +1162,7 @@
  },
  "cad rename joint twice": {
   "joints_yaml": {
-   "levers.joints.yaml": "470584ef27ce4f55"
+   "levers.joints.yaml": "d4bb3ce7f9c91a37"
   },
   "replies": [
    [
@@ -1192,7 +1192,7 @@
  },
  "cad rename joint unchanged": {
   "joints_yaml": {
-   "levers.joints.yaml": "0e67d0a4b417225f"
+   "levers.joints.yaml": "c40b1200e9ac07d1"
   },
   "replies": [
    [
@@ -1213,7 +1213,7 @@
  },
  "cad rename joint unknown": {
   "joints_yaml": {
-   "levers.joints.yaml": "0e67d0a4b417225f"
+   "levers.joints.yaml": "c40b1200e9ac07d1"
   },
   "replies": [
    [
@@ -1231,7 +1231,7 @@
  },
  "cad rename link": {
   "joints_yaml": {
-   "levers.joints.yaml": "dbda16346c7916f8"
+   "levers.joints.yaml": "bc08c9514ce73909"
   },
   "replies": [
    [
@@ -1252,7 +1252,7 @@
  },
  "cad rename link reset": {
   "joints_yaml": {
-   "levers.joints.yaml": "0e67d0a4b417225f"
+   "levers.joints.yaml": "c40b1200e9ac07d1"
   },
   "replies": [
    [
@@ -1282,7 +1282,7 @@
  },
  "cad rename link taken": {
   "joints_yaml": {
-   "levers.joints.yaml": "0e67d0a4b417225f"
+   "levers.joints.yaml": "c40b1200e9ac07d1"
   },
   "replies": [
    [
@@ -1300,7 +1300,7 @@
  },
  "cad rename link unknown": {
   "joints_yaml": {
-   "levers.joints.yaml": "0e67d0a4b417225f"
+   "levers.joints.yaml": "c40b1200e9ac07d1"
   },
   "replies": [
    [
@@ -1318,7 +1318,7 @@
  },
  "cad rename list body": {
   "joints_yaml": {
-   "levers.joints.yaml": "0e67d0a4b417225f"
+   "levers.joints.yaml": "c40b1200e9ac07d1"
   },
   "replies": [
    [
@@ -1336,7 +1336,7 @@
  },
  "cad rename malformed body": {
   "joints_yaml": {
-   "levers.joints.yaml": "0e67d0a4b417225f"
+   "levers.joints.yaml": "c40b1200e9ac07d1"
   },
   "replies": [
    [
@@ -1354,7 +1354,7 @@
  },
  "cad rename no kind": {
   "joints_yaml": {
-   "levers.joints.yaml": "0e67d0a4b417225f"
+   "levers.joints.yaml": "c40b1200e9ac07d1"
   },
   "replies": [
    [
@@ -1372,7 +1372,7 @@
  },
  "cad rename null kind": {
   "joints_yaml": {
-   "levers.joints.yaml": "0e67d0a4b417225f"
+   "levers.joints.yaml": "c40b1200e9ac07d1"
   },
   "replies": [
    [
@@ -1390,7 +1390,7 @@
  },
  "cad rename null old": {
   "joints_yaml": {
-   "levers.joints.yaml": "0e67d0a4b417225f"
+   "levers.joints.yaml": "c40b1200e9ac07d1"
   },
   "replies": [
    [
@@ -1408,7 +1408,7 @@
  },
  "cad rename number new": {
   "joints_yaml": {
-   "levers.joints.yaml": "0e67d0a4b417225f"
+   "levers.joints.yaml": "c40b1200e9ac07d1"
   },
   "replies": [
    [
@@ -1426,7 +1426,7 @@
  },
  "cad reset names after joint": {
   "joints_yaml": {
-   "levers.joints.yaml": "0e67d0a4b417225f"
+   "levers.joints.yaml": "c40b1200e9ac07d1"
   },
   "replies": [
    [
@@ -1454,7 +1454,7 @@
  },
  "cad reset names after link": {
   "joints_yaml": {
-   "levers.joints.yaml": "0e67d0a4b417225f"
+   "levers.joints.yaml": "c40b1200e9ac07d1"
   },
   "replies": [
    [
@@ -1482,7 +1482,7 @@
  },
  "cad reset names after two": {
   "joints_yaml": {
-   "levers.joints.yaml": "0e67d0a4b417225f"
+   "levers.joints.yaml": "c40b1200e9ac07d1"
   },
   "replies": [
    [
@@ -1519,7 +1519,7 @@
  },
  "cad reset names malformed body": {
   "joints_yaml": {
-   "levers.joints.yaml": "0e67d0a4b417225f"
+   "levers.joints.yaml": "c40b1200e9ac07d1"
   },
   "replies": [
    [
@@ -1538,7 +1538,7 @@
  },
  "cad reset names nothing": {
   "joints_yaml": {
-   "levers.joints.yaml": "0e67d0a4b417225f"
+   "levers.joints.yaml": "c40b1200e9ac07d1"
   },
   "replies": [
    [
@@ -1557,7 +1557,7 @@
  },
  "cad reset names twice": {
   "joints_yaml": {
-   "levers.joints.yaml": "0e67d0a4b417225f"
+   "levers.joints.yaml": "c40b1200e9ac07d1"
   },
   "replies": [
    [
@@ -1592,7 +1592,7 @@
  },
  "cad types empty": {
   "joints_yaml": {
-   "levers.joints.yaml": "0e67d0a4b417225f"
+   "levers.joints.yaml": "c40b1200e9ac07d1"
   },
   "replies": [
    [
@@ -1627,7 +1627,7 @@
  },
  "cad types mass only": {
   "joints_yaml": {
-   "levers.joints.yaml": "e3867abb590fc166"
+   "levers.joints.yaml": "f939b2838752c2de"
   },
   "replies": [
    [
@@ -1667,7 +1667,7 @@
  },
  "cad types mass only and back": {
   "joints_yaml": {
-   "levers.joints.yaml": "0e67d0a4b417225f"
+   "levers.joints.yaml": "c40b1200e9ac07d1"
   },
   "replies": [
    [
@@ -1735,7 +1735,7 @@
  },
  "cad types mass only duplicate": {
   "joints_yaml": {
-   "levers.joints.yaml": "e3867abb590fc166"
+   "levers.joints.yaml": "f939b2838752c2de"
   },
   "replies": [
    [
@@ -1779,7 +1779,7 @@
  },
  "cad types mass only null child": {
   "joints_yaml": {
-   "levers.joints.yaml": "0e67d0a4b417225f"
+   "levers.joints.yaml": "c40b1200e9ac07d1"
   },
   "replies": [
    [
@@ -1818,7 +1818,7 @@
  },
  "cad types mass only then fixed": {
   "joints_yaml": {
-   "levers.joints.yaml": "e3867abb590fc166"
+   "levers.joints.yaml": "f939b2838752c2de"
   },
   "replies": [
    [
@@ -1862,7 +1862,7 @@
  },
  "cad types mass only unknown": {
   "joints_yaml": {
-   "levers.joints.yaml": "63a3157f283a8b92"
+   "levers.joints.yaml": "fd22ff924b1aa0f3"
   },
   "replies": [
    [
@@ -1906,7 +1906,7 @@
  },
  "cad types null type": {
   "joints_yaml": {
-   "levers.joints.yaml": "0e67d0a4b417225f"
+   "levers.joints.yaml": "c40b1200e9ac07d1"
   },
   "replies": [
    [

@@ -136,7 +136,10 @@ from .geometry import fmt_joint_num
 from .joint_types import (
     RANGE_COMPUTED,
     RANGE_CONFIG,
+    RANGE_DECLARED,
+    RANGE_LIMIT_MATE,
     RANGE_NONE,
+    RANGE_SW2URDF,
     URDF_JOINT_TYPES,
     has_range,
     is_placeholder_end,
@@ -330,6 +333,85 @@ def row_range_origin(lower, upper, known=()):
                         end_origin("upper", upper))
 
 
+#: The range sources every build reads from the CAD again: a limit mate, a
+#: declared joint, an SW2URDF add-in configuration.  An end one of them
+#: gives is the CAD's; the joints.yaml template names it in a comment, not
+#: as a ``lower:``/``upper:`` of the row, so it follows a change in the CAD
+#: (:func:`template_range_ends`).
+CAD_RANGE_SOURCES = (RANGE_LIMIT_MATE, RANGE_DECLARED, RANGE_SW2URDF)
+
+#: The top-level key the template writes (as ``false``): its rows restate no
+#: range end a :data:`CAD_RANGE_SOURCES` source gives, so a row's
+#: ``lower``/``upper`` is always its own.  A file without it is an older
+#: template's, whose rows wrote every end (:func:`restates_cad_ranges`).
+CAD_RANGES_KEY = "cad_ranges_in_rows"
+
+
+def restates_cad_ranges(cfg):
+    """Whether the rows of joints.yaml ``cfg`` may restate a CAD range.
+
+    An older template wrote every end of a joint's range into its row,
+    the CAD's too; a row's value that is not the CAD's present one is then
+    either an edit or a CAD range since changed, and nothing says which.
+    A template that writes :data:`CAD_RANGES_KEY` ``false`` restates none.
+
+    Parameters
+    ----------
+    cfg : dict or None
+        The loaded config.
+
+    Returns
+    -------
+    bool
+    """
+    return isinstance(cfg, dict) and cfg.get(CAD_RANGES_KEY) is not False
+
+
+def template_range_ends(origin):
+    """How the joints.yaml template writes each end of a joint's range.
+
+    The one place that decides it.  An end a CAD source gives
+    (:data:`CAD_RANGE_SOURCES`) is read from the CAD on the next build, and
+    an end nothing gives is the placeholder: both are comments, so the row
+    holds no value that would win over the CAD after the CAD changes.  Any
+    other end (a person's, a range computed over the row's own values, a
+    slide whose range has no other home) is the row's value.
+
+    Parameters
+    ----------
+    origin : dict or None
+        The joint's :func:`~.joint_types.range_origin` (None: not known,
+        every end is the row's).
+
+    Returns
+    -------
+    dict
+        ``{"lower": kind, "upper": kind}``, ``kind`` one of ``"value"``,
+        ``"cad"``, ``"placeholder"``.
+    """
+    out = {}
+    for end in ("lower", "upper"):
+        if is_placeholder_end(origin, end):
+            out[end] = "placeholder"
+        elif ((origin or {}).get(end) or {}).get("source") \
+                in CAD_RANGE_SOURCES:
+            out[end] = "cad"
+        else:
+            out[end] = "value"
+    return out
+
+
+def _cad_end_text(end_origin):
+    """The CAD source of a range end, as the template's comment names it."""
+    source = (end_origin or {}).get("source")
+    if source == RANGE_LIMIT_MATE:
+        mate = end_origin.get("mate")
+        return f"limit mate {mate}" if mate else "a limit mate"
+    if source == RANGE_DECLARED:
+        return "the joint the CAD declares"
+    return "the SW2URDF configuration"
+
+
 def _yaml_vec_num(value):
     """One axis point or direction entry: ``%.9g``, with negative zero as 0.
 
@@ -466,6 +548,9 @@ def write_template(model, path, settings=None):
         " k_position: 100, k_velocity: 10}   calibration: {rising: 0.0}",
         f"base: {model.base_link}",
         *head,
+        "# a range the CAD gives is a comment in its row, read from the CAD",
+        "# on each build; a lower:/upper: written in a row overrides it",
+        f"{CAD_RANGES_KEY}: false",
         "joints:",
     ]
     for j in model.joints:
@@ -488,18 +573,27 @@ def write_template(model, path, settings=None):
         # An end nothing gives (no limit mate, no row value) is only the
         # placeholder the URDF needs: it is left out, so the next build
         # still knows it is none and a limit mate added later can fill it.
+        # An end a CAD source gives is a comment too: the next build reads
+        # it from the CAD again, so a changed limit mate is followed; only a
+        # value in the row wins over the CAD (template_range_ends).
         if has_range(j.jtype) \
                 and j.lower is not None and j.upper is not None:
             origin = getattr(j, "range_origin", None)
+            kinds = template_range_ends(origin)
             open_ends = [end for end in ("lower", "upper")
-                         if is_placeholder_end(origin, end)]
+                         if kinds[end] == "placeholder"]
             if open_ends:
                 lines.append(f"    # {' and '.join(open_ends)}: the CAD "
                              "gives no range (the URDF has a placeholder)")
             for end in ("lower", "upper"):
-                if end not in open_ends:
+                value = _yaml_joint_num(getattr(j, end))
+                if kinds[end] == "cad":
                     lines.append(
-                        f"    {end}: {_yaml_joint_num(getattr(j, end))}")
+                        f"    # {end}: {value}   # from "
+                        f"{_cad_end_text(origin[end])}, read from the CAD "
+                        "on each build; a value here overrides it")
+                elif kinds[end] == "value":
+                    lines.append(f"    {end}: {value}")
         # round-trip an axis the pair's mates do not give back (a slide found
         # by the closed-loop analysis, say): without it the joint reads back
         # with no axis and silently becomes fixed.  Assembly frame, metres.
@@ -833,6 +927,7 @@ TOP_LEVEL_KEYS = {
     "not_actuator": "joints never actuated",
     "actuated_joints_only": "keep only actuated joints movable",
     "sw2urdf_config": "an embedded SW2URDF configuration",
+    CAD_RANGES_KEY: "whether rows restate the CAD's ranges (older files)",
 }
 
 # How alike (difflib ratio) a known key must be to be offered for an unknown

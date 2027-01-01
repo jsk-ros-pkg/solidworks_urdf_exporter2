@@ -316,7 +316,7 @@ NO_LIMB_SETTING_SECTIONS = (
     "strict_min_radius", "use_limit_joints", "weld_fasteners", "hidden_mass",
     *CAD_SETTING_KEYS, "fastener", "not_fastener", "use_declared_joints",
     "force_fixed", "exclude", "reference_axes", "axis_joints",
-    "actuated_joints_only", "sw2urdf_config",
+    "actuated_joints_only", "sw2urdf_config", "cad_ranges_in_rows",
 )
 
 

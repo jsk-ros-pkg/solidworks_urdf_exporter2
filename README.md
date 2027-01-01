@@ -591,6 +591,13 @@ convert the package with scikit-robot's `urdf_to_usd` instead (it binds a
 as expected); add a dome light with an HDRI before judging the metals.
 three.js and trimesh read the glb materials directly.
 
+**Joint ranges.** A range the CAD gives (a limit mate, a declared joint, the
+SW2URDF add-in) is read from the CAD on each build. The joints.yaml template
+only names it in a comment, so it follows a limit mate changed later. A
+`lower:` / `upper:` written in a row overrides the CAD's, each end by itself.
+In a joints.yaml from an older version, whose rows restate every range, the
+row's value is kept and the build warns when the CAD's is different.
+
 **Naming a link in the joint config.** Every per-link entry names its link
 the same way: `colors:`, `materials:`, `densities:`, `masses:`, `inertial:`,
 `mass_only:`,

@@ -129,6 +129,7 @@ ABSENT_POLICY = {
     "hidden_mass": _NONE,
     "honor_solve_as_rigid": _NONE,
     "honor_lock_rotation": _NONE,
+    "cad_ranges_in_rows": _NONE,
     "fastener": AbsentPolicy("part"),
     "not_fastener": AbsentPolicy("part"),
     "use_declared_joints": _NONE,

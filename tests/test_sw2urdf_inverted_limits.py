@@ -91,10 +91,11 @@ def test_inverted_addin_limits_are_ordered_once(tmp_path):
     assert note["kind"] == "corrected"
     assert note["subject"] == joint.get("name")
 
-    yml = pkg / "arm.joints.yaml"
-    doc = yaml.safe_load(yml.read_text(encoding="utf-8"))
-    rows = [r for r in doc["joints"] if r.get("lower") is not None]
-    assert [(r["lower"], r["upper"]) for r in rows] == [(lo, up)]
+    # the template leaves the range to the add-in's, in order
+    text = (pkg / "arm.joints.yaml").read_text(encoding="utf-8")
+    assert not [r for r in yaml.safe_load(text)["joints"] if "lower" in r]
+    assert f"# lower: {lo:g}   # from the SW2URDF configuration" in text
+    assert f"# upper: {up:g}   # from the SW2URDF configuration" in text
 
     # a second build with the joints.yaml the first one wrote
     _build(pkg)
@@ -123,9 +124,8 @@ def test_a_hand_written_inverted_row_is_still_refused(tmp_path):
     _build(pkg, config=False)
     yml = pkg / "arm.joints.yaml"
     doc = yaml.safe_load(yml.read_text(encoding="utf-8"))
-    for row in doc["joints"]:
-        if row.get("lower") is not None:
-            row["lower"], row["upper"] = 1.0, -1.0
+    (row,) = [r for r in doc["joints"] if r["type"] == "revolute"]
+    row["lower"], row["upper"] = 1.0, -1.0
     write_lf(yml, yaml.safe_dump(doc, sort_keys=False))
     with pytest.raises(ConfigError, match="lower 1 is above upper -1"):
         _build(pkg)
