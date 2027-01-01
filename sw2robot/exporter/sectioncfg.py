@@ -23,10 +23,12 @@ config not a mapping        as if every section were absent
 ``joints:`` not a list      ``ConfigError`` "'joints' must be a list, got
                             dict" from all three
 a row that is not a mapping handed on as written by every reader
-``colors:``                 :func:`colors_section` the value as written
-                            (None when absent); :func:`colors_map` the
-                            mapping, ``{}`` when null or empty; both
-                            ``ConfigError`` for anything else
+``colors:``                 :func:`colors_section` the mapping with each
+                            colour read by :func:`color_entries` (None
+                            when absent); :func:`colors_map` the same,
+                            ``{}`` when null or empty; both
+                            ``ConfigError`` for anything else, or for an
+                            entry that is no colour
 ``frame_only:``,            :func:`link_list_strict`: ``[]`` when absent,
 ``mass_only:``              null or empty, the list as written,
                             ``ConfigError`` "expected a list of links"
@@ -179,7 +181,46 @@ def colors_section(cfg):
     -------
     object
     """
-    return _strict(cfg, COLORS, dict, COLORS_EXPECTED)
+    raw = _strict(cfg, COLORS, dict, COLORS_EXPECTED)
+    return color_entries(raw) if raw else raw
+
+
+def color_entries(entries, key=COLORS):
+    """A ``{link -> colour}`` mapping with every colour read by
+    :func:`~.colorspec.color_hex`: hex strings as written, numbers as hex.
+
+    The one check of a colour entry: the config check (through
+    :func:`colors_section`) and the writers' entry ask it.
+
+    Parameters
+    ----------
+    entries : dict or None
+    key : str
+        The section, for the message.
+
+    Returns
+    -------
+    dict or None
+        None / empty as given.
+
+    Raises
+    ------
+    ConfigError
+        An entry that is no colour, naming the section, the link, the value
+        and what is accepted.
+    """
+    if not entries:
+        return entries
+    from .colorspec import COLOR_FORMS, color_hex
+    from .jointcfg import ConfigError
+    out = {}
+    for link, value in entries.items():
+        try:
+            out[link] = color_hex(value)
+        except ValueError:
+            raise ConfigError(f"{key}: {link}: {value!r}: expected "
+                              f"{COLOR_FORMS}") from None
+    return out
 
 
 def colors_map(cfg):

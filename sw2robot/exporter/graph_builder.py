@@ -30,6 +30,7 @@ import tempfile
 import numpy as np
 
 from .. import __version__
+from .colorspec import color_rgba
 from .geometry import require_rigid_placement
 from .inertia import MM_TO_M
 from .model import safe_name
@@ -43,27 +44,6 @@ from .state import (
 
 GRAPH_FILE = "graph.json"
 UNIT_SCALE = {"m": 1.0, "mm": MM_TO_M}
-
-
-def _parse_color(color):
-    """``'#RRGGBB'`` / ``'#RRGGBBAA'`` or 3/4 floats in 0..1 -> RGBA floats."""
-    if isinstance(color, str):
-        h = color.strip().lstrip("#")
-        if len(h) not in (6, 8):
-            raise ValueError(f"colour {color!r}: expected '#RRGGBB' or "
-                             "'#RRGGBBAA'")
-        try:
-            vals = [int(h[i:i + 2], 16) / 255.0 for i in range(0, len(h), 2)]
-        except ValueError:
-            raise ValueError(f"colour {color!r} is not hexadecimal") from None
-    else:
-        vals = [float(c) for c in color]
-        if len(vals) not in (3, 4) or not all(0.0 <= v <= 1.0 for v in vals):
-            raise ValueError(f"colour {color!r}: expected 3 or 4 values in "
-                             "0..1")
-    if len(vals) == 3:
-        vals.append(1.0)
-    return vals
 
 
 def _load_geometry(geometry, scale):
@@ -154,7 +134,7 @@ class GraphBuilder:
             raise ValueError(f"part {name!r}: pose must be 4x4")
         require_rigid_placement(name, world)
         world[:3, 3] *= self.scale
-        rgba = None if color is None else _parse_color(color)
+        rgba = None if color is None else color_rgba(color)
         self._parts[name] = {
             "link": link, "mesh": _load_geometry(geometry, self.scale),
             "world": world, "fixed": fixed, "mass": mass, "density": density,

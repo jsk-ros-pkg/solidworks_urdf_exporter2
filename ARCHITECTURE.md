@@ -57,6 +57,7 @@ Each line is `A must not import B`, with the modules allowed anyway in `(except 
 | The line a concentric mate puts its parts on | `sw2robot.exporter.mate_relation.mate_axis_line` | `tests/test_mate_axis_one_place.py` |
 | The shape and keys of joints.yaml | `sw2robot.exporter.configschema` | `tests/test_config_schema.py` |
 | Who reads which joints.yaml section | `sw2robot.exporter.namecfg`, `sw2robot.exporter.sectioncfg` | `tests/test_config_section_readers.py` |
+| What a colour value may be | `sw2robot.exporter.colorspec` | `tests/test_color_values.py` |
 | Reading YAML text | `sw2robot.exporter.jointcfg.read_yaml` | `tests/test_yaml_loaders.py` |
 | Which link a per-link key means | `sw2robot.exporter.linkref.LinkIndex` | `tests/test_link_key_consumers.py` |
 | What a joint edit request means | `sw2robot.editor.server.joint_edits` | `tests/test_joint_edits_decided_once.py` |
@@ -86,7 +87,7 @@ Each line is `A must not import B`, with the modules allowed anyway in `(except 
 
 - Entry points: `sw2robot.exporter.extract`, `sw2robot.exporter.build`, `sw2robot.exporter.check`, `sw2robot.exporter.sim_check`, `sw2robot.exporter.schema`, `sw2robot.exporter.pack`, `sw2robot.exporter.swinstance`, `sw2robot.exporter.sw_metadata`, `sw2robot.editor.cli`, `sw2robot.editor.webserver`, `sw2robot.editor.__main__`, `sw2robot.mcp_server`.
 - Reading the CAD: `sw2robot.exporter.dropped`, `sw2robot.exporter.geometry`, `sw2robot.exporter.textures`, `sw2robot.exporter.fastener_words`, `sw2robot/exporter/sw2urdf_import/` (the classic SW2URDF add-in's data).
-- joints.yaml: `sw2robot.exporter.jointcfg`, `sw2robot.exporter.jointsdoc`, `sw2robot.exporter.jointref`, `sw2robot.exporter.configschema`, `sw2robot.exporter.namecfg`, `sw2robot.exporter.sectioncfg`.
+- joints.yaml: `sw2robot.exporter.jointcfg`, `sw2robot.exporter.jointsdoc`, `sw2robot.exporter.jointref`, `sw2robot.exporter.configschema`, `sw2robot.exporter.namecfg`, `sw2robot.exporter.sectioncfg`, `sw2robot.exporter.colorspec`.
 - The build steps: `sw2robot/exporter/modelparts/`, re-exported by `sw2robot.exporter.model`; `sw2robot.exporter.joint_types`, `sw2robot.exporter.linalg`, `sw2robot.exporter.mate_rank`, `sw2robot.exporter.link_table`, `sw2robot.exporter.report`, `sw2robot.exporter.validate`.
 - Writing: `sw2robot.exporter.urdf_writer`, `sw2robot.exporter.output_gate`, `sw2robot.exporter.output_room`, `sw2robot.exporter.write_failure`, `sw2robot.exporter.package_file`, `sw2robot.exporter.collision_fit`, `sw2robot.exporter._coacd`, `sw2robot.exporter.ros_progress`.
 - The editor: `sw2robot.editor.core` (the bridge without a UI), `sw2robot.editor.state`, `sw2robot.editor.autoinit` and `sw2robot.editor._autolimits_cli` (limits from collisions), `sw2robot.editor.servo_mapping`, `sw2robot.editor.imitation_generator`, `sw2robot.editor.package_uri`, `sw2robot.editor.update`, `sw2robot.editor.vendor_fetch`, and the request handlers in `sw2robot/editor/server/`.

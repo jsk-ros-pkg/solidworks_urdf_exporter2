@@ -210,23 +210,24 @@ def _decode_mesh_metres(src):
     return mesh_to_metres(mesh, src), loaded_plain
 
 
-def _hex_to_rgba(hex_color):
-    """``'#RRGGBB'`` / ``'#RRGGBBAA'`` (the leading ``#`` optional) -> a uint8
-    ``[R, G, B, A]`` numpy array, or ``None`` for a missing/malformed value."""
-    if not hex_color:
+def _hex_to_rgba(color):
+    """A colour (read by :func:`~.colorspec.color_rgba`) as a uint8
+    ``[R, G, B, A]`` numpy array, or ``None`` for none or a malformed one.
+
+    Only values that were already read reach this: a ``colors:`` entry is
+    refused by :func:`~.sectioncfg.color_entries` (the config check and the
+    writers' entry), and a ``<material>`` colour is written by the build.
+    """
+    if color is None or (isinstance(color, str) and not color):
         return None
     import numpy as np
 
-    h = str(hex_color).strip().lstrip("#")
-    if len(h) == 6:
-        h += "ff"
-    if len(h) != 8:
-        return None
+    from .colorspec import color_rgba
     try:
-        return np.array([int(h[i:i + 2], 16) for i in (0, 2, 4, 6)],
-                        dtype=np.uint8)
+        vals = color_rgba(color)
     except ValueError:
         return None
+    return np.array([round(v * 255) for v in vals], dtype=np.uint8)
 
 
 def _first_entry(entries, keys):
