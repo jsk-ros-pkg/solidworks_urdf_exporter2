@@ -18,8 +18,8 @@ from ..joint_types import (
     placeholder_range,
 )
 from ..linalg import lstsq as _lstsq
-from ..linalg import rank_tol
 from ..linalg import svd as _svd
+from ..mate_rank import MateFrame, frame_of_forms
 from ..mate_relation import (
     _COUPLING_MATES,
     BODIES,
@@ -108,7 +108,7 @@ _LOCK_PROBE_HALVINGS = 20
 # (_LOCK_PROBE_ARRIVED) short of a root the mates hold only at second order
 # still has a singular value about that small, which the update must solve
 # along to get there.  The first-order motions are another question, with
-# its own bound (linalg.rank_tol).
+# its own bound (mate_rank.MateFrame.nullspace).
 _LOCK_PROBE_UPDATE_RANK = 1e-11
 # A re-solve that moves a part more than this times the step from where the
 # step took it has left for another pose of the mates (_lock_probe_strayed).
@@ -670,10 +670,8 @@ def _lock_probe_run(cons, keep):
     """
     sub = {i: j for j, i in enumerate(keep)}
     m = len(keep)
-    pts = [form[2] for ia, _, form in cons if form[0] == "t" and ia in sub]
-    centre = np.mean(pts, axis=0) if pts else np.zeros(3)
-    size = max((float(np.linalg.norm(p - centre)) for p in pts), default=0.0)
-    size = size if size > 1e-9 else 1.0
+    frame = frame_of_forms(form for ia, _, form in cons if ia in sub)
+    centre, size = frame.centre, frame.length
     probe = {"sub": sub, "centre": centre, "size": size, "poses": [],
              "why": None, "over_budget": None, "failed": [], "unsolved": 0,
              "n_steps": 0, "spent": 0.0}
@@ -703,15 +701,14 @@ def _lock_probe_run(cons, keep):
     probe["solve"] = (local, size, factor_cost)
     eye = np.tile(np.eye(3), (m, 1, 1))
     zero = np.zeros((m, 3))
-    _, jac0 = _lock_probe_residual(local, eye, zero, size)
+    # the rows in metres about the centre, counted in the frame's units
+    _, jac0 = _lock_probe_residual(local, eye, zero, 1.0)
     try:
-        _, s, vt = _svd(jac0, full_matrices=True)
+        _, null, _s = MateFrame(np.zeros(3), size).nullspace(jac0)
     except np.linalg.LinAlgError as e:
         probe["why"] = f"the first-order motions could not be found ({e})"
         return probe
     spent = factor_cost
-    tol = rank_tol(s)
-    null = vt[int((s > tol).sum()):].T
     # drop the motions of the whole group as one body
     rigid = np.zeros((6 * m, 6))
     for i in range(m):
@@ -1235,9 +1232,7 @@ def _weld_idle_spinners(edge, adjacency, idx, A, N, cons, row_keys, welded,
             keep.append(i)
         if not keep:
             continue
-        _, s, vt = _svd_rows(A[keep])
-        tol = rank_tol(s)
-        n_red = vt[int((s > tol).sum()):].T
+        n_red = _system_frame(cons).nullspace(A[keep])[1]
         sub = {k: v for k, v in pairs.items() if k[0] in members
                and np.linalg.norm(n_red[6 * v[0]:6 * v[0] + 6, :]
                                   - n_red[6 * v[1]:6 * v[1] + 6, :]) < 1e-6}
@@ -1432,9 +1427,8 @@ def _slide_turn_blocked_hinges(edge, adjacency, idx, A, N, cons, row_keys,
         return 0, 0
     # the same motions with the left-out mates counted
     if held_out:
-        _, s, vt = _svd_rows(np.vstack([A] + [r for r, _ in held_out]))
-        tol = rank_tol(s)
-        n_all = vt[int((s > tol).sum()):].T
+        n_all = _system_frame(cons).nullspace(
+            np.vstack([A] + [r for r, _ in held_out]))[1]
     else:
         n_all = N
     held = {}
@@ -1475,6 +1469,12 @@ def _slide_turn_blocked_hinges(edge, adjacency, idx, A, N, cons, row_keys,
 # The global solve factors a matrix of six columns a body: the most bodies it
 # takes on, to keep builds bounded.
 _GLOBAL_SOLVE_MAX_BODIES = 400
+
+
+def _system_frame(cons):
+    """The :class:`MateFrame` the rows of a system of finite forms ``cons``
+    (``(ia, ib, form)``) are counted in."""
+    return frame_of_forms(form for _ia, _ib, form in cons)
 
 
 def _svd_rows(A):
@@ -1900,9 +1900,8 @@ class AssemblyMotions:
         cache = system[5]
         if poses not in cache:
             rows = [system[1]] + [r for r, _ in self._held(system, poses)]
-            _, s, vt = _svd_rows(np.vstack(rows))
-            tol = rank_tol(s)
-            cache[poses] = vt[int((s > tol).sum()):].T
+            cache[poses] = _system_frame(system[3]).nullspace(
+                np.vstack(rows))[1]
         return cache[poses]
 
     def pairs_locked(self, pairs):
@@ -2123,10 +2122,7 @@ def _solve_globally(idx, keys, forms, ties, out_forms, welded, adjacency, edge,
     row_keys = [key for key, _, _ in solved]
     cons = [con for _, _, con in solved]     # finite forms of the rows
     A = np.asarray([row for _, row, _ in solved]).reshape(-1, 6 * n_body)
-    _, s, vt = _svd_rows(A)
-    tol = rank_tol(s)
-    rank = int((s > tol).sum())
-    N = vt[rank:].T                          # (6n) x k, includes 6 rigid modes
+    rank, N, _s = _system_frame(cons).nullspace(A)  # (6n) x k, with rigid modes
     if motions is not None:
         motions.add_system(idx, A, held_out, cons,
                            {idx[n] for n in welded if n in idx},

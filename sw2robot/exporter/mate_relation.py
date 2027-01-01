@@ -29,6 +29,7 @@ from .joint_types import is_rotary, is_single_dof
 from .linalg import lstsq as _lstsq
 from .linalg import rank_tol
 from .linalg import svd as _svd
+from .mate_rank import MateFrame, frame_of_forms
 from .modelparts.ties import clearly_below
 from .state import edge_ends
 
@@ -1496,17 +1497,14 @@ def _leaves_at_second_order(recs, xi):
     return float(np.max(np.abs(drift + taken))) > _SECOND_ORDER_TOL
 
 
-def _twist_nullspace(rows):
-    """Orthonormal 6 x k basis of the relative twists constraint ``rows`` allow.
+def _twist_nullspace(rows, frame):
+    """Orthonormal 6 x k basis of the relative twists constraint ``rows`` allow,
+    counted in ``frame`` (:meth:`mate_rank.MateFrame.nullspace`).
 
     The basis is :func:`canonical_basis`: a joint axis is read off it, so it
     must not depend on the machine's SVD.
     """
-    A = np.asarray(rows, float)
-    _, s, vt = _svd(A)
-    tol = rank_tol(s)
-    rank = int((s > tol).sum())
-    return canonical_basis(vt[rank:].T)
+    return canonical_basis(frame.nullspace(rows)[1])
 
 
 @dataclass(frozen=True, eq=False)
@@ -1523,12 +1521,16 @@ class _Geometry:
         ``(point, unit direction)`` of every axis entity the mates name.
     flags : frozenset of str
         ``coupling`` and / or ``partial`` (see :func:`_mate_constraints`).
+    frame : MateFrame
+        Where and at what size the mates were counted
+        (:func:`mate_rank.frame_of_forms`).
     """
 
     recs: list
     basis: np.ndarray
     axes: list
     flags: frozenset
+    frame: MateFrame
 
 
 # Mate sets already analysed, by their content (see _geometry_key).  A pair's
@@ -1553,11 +1555,14 @@ def _geometry_key(mates):
 
 
 def _geometry_rows(recs):
-    """(rows, axes, flags) of the deduped mate records ``recs``."""
-    rows, axes, flags = [], [], set()
+    """(rows, axes, flags, frame) of the deduped mate records ``recs``;
+    ``frame`` is the :class:`MateFrame` their rows are counted in."""
+    rows, forms, axes, flags = [], [], [], set()
     for m in recs:
-        rows.extend(_mate_rows(m, axes, flags))
-    return rows, axes, flags
+        for row, form in _mate_constraints(m, axes, flags)[0]:
+            rows.append(row)
+            forms.append(form)
+    return rows, axes, flags, frame_of_forms(forms)
 
 
 def _motion_in_basis(basis, jtype, axis, tol=1e-6):
@@ -1605,8 +1610,12 @@ def motion_margin(mates):
         is held only nearly (a near-singular set), 0.0 when no row
         constrains.
     """
-    rows, _axes, _flags = _geometry_rows(_dedup_geo([_as_dict(m)
-                                                      for m in mates]))
+    # Left on the world-origin rows and linalg.rank_tol: the bound the tree
+    # builder reads it against (tree._MERGE_FIXED_MARGIN) was set on this
+    # ratio, and reading it in the mechanism's frame changes joints that no
+    # record noise decides.
+    rows, _axes, _flags, _frame = _geometry_rows(
+        _dedup_geo([_as_dict(m) for m in mates]))
     if not rows:
         return 0.0
     s = _svd(np.asarray(rows, float), compute_uv=False)
@@ -1634,13 +1643,13 @@ def _geometry(mates):
         _GEOMETRY_CACHE.move_to_end(key)
         return _GEOMETRY_CACHE[key]
     recs = _dedup_geo(mates)
-    rows, axes, flags = _geometry_rows(recs)
+    rows, axes, flags, frame = _geometry_rows(recs)
     geo = None
     if rows:
-        basis = _twist_nullspace(rows)
+        basis = _twist_nullspace(rows, frame)
         if basis.shape[1] == 1 and _leaves_at_second_order(recs, basis[:, 0]):
             basis = basis[:, :0]
-        geo = _Geometry(recs, basis, axes, frozenset(flags))
+        geo = _Geometry(recs, basis, axes, frozenset(flags), frame)
     _GEOMETRY_CACHE[key] = geo
     if len(_GEOMETRY_CACHE) > _GEOMETRY_CACHE_SIZE:
         _GEOMETRY_CACHE.popitem(last=False)
@@ -1724,7 +1733,7 @@ def _classify_geometry(geo, strict=False, min_radius=None):
             return "revolute", (p.copy(), d.copy()), note
     if k == 1:
         w, v = N[:3, 0], N[3:, 0]
-        if np.linalg.norm(w) < 1e-9:
+        if geo.frame.slides_only(N[:, 0]):
             vn = v / np.linalg.norm(v)
             # axial slide along a bolt/boss (concentric) axis is just an
             # unmodelled face contact, not an intended prismatic joint

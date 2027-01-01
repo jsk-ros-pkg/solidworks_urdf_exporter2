@@ -65,6 +65,7 @@ Each line is `A must not import B`, with the modules allowed anyway in `(except 
 | Which edits a plain URDF refuses | `sw2robot.editor.server.edit_front.plain_urdf_refusal` | `tests/test_urdf_mode_refused_edits.py` |
 | Reuse of a generated file (inputs, never times) | `sw2robot._cached_file` | `tests/test_generated_file_keys.py` |
 | Putting a cached or shared file in place | `sw2robot._cached_file` | `tests/test_cached_file_sites.py` |
+| How many constraints a set of mate rows is | `sw2robot.exporter.mate_rank` | `tests/test_mate_rank_frame.py` |
 | Every SVD | `sw2robot.exporter.linalg.svd` | `tests/test_exporter_svd.py` |
 | No silent broad `except` | (allow-list in the test) | `tests/test_silent_handlers.py` |
 | The options of a package export | `sw2robot.exporter.package_options` | `tests/test_package_options.py` |
@@ -85,7 +86,7 @@ Each line is `A must not import B`, with the modules allowed anyway in `(except 
 - Entry points: `sw2robot.exporter.extract`, `sw2robot.exporter.build`, `sw2robot.exporter.check`, `sw2robot.exporter.sim_check`, `sw2robot.exporter.schema`, `sw2robot.exporter.pack`, `sw2robot.exporter.swinstance`, `sw2robot.exporter.sw_metadata`, `sw2robot.editor.cli`, `sw2robot.editor.webserver`, `sw2robot.editor.__main__`, `sw2robot.mcp_server`.
 - Reading the CAD: `sw2robot.exporter.dropped`, `sw2robot.exporter.geometry`, `sw2robot.exporter.textures`, `sw2robot.exporter.fastener_words`, `sw2robot/exporter/sw2urdf_import/` (the classic SW2URDF add-in's data).
 - joints.yaml: `sw2robot.exporter.jointcfg`, `sw2robot.exporter.jointsdoc`, `sw2robot.exporter.jointref`, `sw2robot.exporter.configschema`, `sw2robot.exporter.namecfg`, `sw2robot.exporter.sectioncfg`.
-- The build steps: `sw2robot/exporter/modelparts/`, re-exported by `sw2robot.exporter.model`; `sw2robot.exporter.joint_types`, `sw2robot.exporter.linalg`, `sw2robot.exporter.link_table`, `sw2robot.exporter.report`, `sw2robot.exporter.validate`.
+- The build steps: `sw2robot/exporter/modelparts/`, re-exported by `sw2robot.exporter.model`; `sw2robot.exporter.joint_types`, `sw2robot.exporter.linalg`, `sw2robot.exporter.mate_rank`, `sw2robot.exporter.link_table`, `sw2robot.exporter.report`, `sw2robot.exporter.validate`.
 - Writing: `sw2robot.exporter.urdf_writer`, `sw2robot.exporter.output_gate`, `sw2robot.exporter.output_room`, `sw2robot.exporter.write_failure`, `sw2robot.exporter.package_file`, `sw2robot.exporter.collision_fit`, `sw2robot.exporter._coacd`, `sw2robot.exporter.ros_progress`.
 - The editor: `sw2robot.editor.core` (the bridge without a UI), `sw2robot.editor.state`, `sw2robot.editor.autoinit` and `sw2robot.editor._autolimits_cli` (limits from collisions), `sw2robot.editor.servo_mapping`, `sw2robot.editor.imitation_generator`, `sw2robot.editor.package_uri`, `sw2robot.editor.update`, `sw2robot.editor.vendor_fetch`, and the request handlers in `sw2robot/editor/server/`.
 - Every other module is in a cycle group below, with its subject in its docstring.
