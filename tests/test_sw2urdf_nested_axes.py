@@ -12,7 +12,9 @@ import base64
 from xml.sax.saxutils import escape
 
 import numpy as np
+import pytest
 
+from sw2robot.exporter.instance_tree import subgraph_key
 from sw2robot.exporter.model import build_model
 from sw2robot.exporter.state import (
     ComponentState,
@@ -209,3 +211,103 @@ def test_a_top_level_axis_is_still_found_first():
             ground=["carriage-1"])})
 
     _assert_along_world_axis(_build(graph))
+
+
+MODULE = r"C:\cad\module.SLDASM"
+
+
+def _nested_graph(axis_name, subassemblies, configuration=None, **fields):
+    """module-1, unmoved, holds slide-1, turned and moved as _SUB_WORLD."""
+    return GraphState(
+        robot_name="robot", source_assembly="robot.SLDASM",
+        components=[
+            ComponentState(name="base-1", link_name="base_1",
+                           world=_m4([0, 0, 0])),
+            ComponentState(name="module-1", link_name="module_1",
+                           world=_m4([0, 0, 0]), part_path=MODULE,
+                           is_subassembly=True)],
+        ground=["base-1"],
+        coordinate_systems=[CoordinateSystemState(
+            name="Origin_global", document_from_frame=_m4([0, 0, 0]))],
+        sw2urdf_config_xml=_payload("module-1@robot", axis_name),
+        subassemblies={
+            MODULE: SubGraph(
+                components=[ComponentState(
+                    name="slide-1", link_name="slide_1",
+                    world=_flat(_SUB_WORLD), part_path=SUB,
+                    is_subassembly=True, configuration=configuration)],
+                ground=["slide-1"]),
+            **subassemblies}, **fields)
+
+
+def _other_axis(name):
+    return ReferenceAxisState(name=name, document_point=[0.0, 0.0, 0.0],
+                              document_direction=[0.0, 0.0, 1.0])
+
+
+def test_axis_of_a_sub_assembly_inside_a_sub_assembly():
+    _assert_along_world_axis(_build(_nested_graph(
+        "prismatic_axis <module-1/slide-1>",
+        {SUB: SubGraph(reference_axes=[_axis("prismatic_axis")])})))
+
+
+def test_a_nested_instance_is_read_where_the_assembly_poses_it():
+    # a flexible module-1 holds slide-1 elsewhere than its own file does
+    graph = _nested_graph(
+        "prismatic_axis <module-1/slide-1>",
+        {SUB: SubGraph(reference_axes=[_axis("prismatic_axis")])},
+        deep_worlds={"module-1/slide-1": _flat(_SUB_WORLD)})
+    graph.subassemblies[MODULE].components[0].world = _m4([0, 0, 3])
+    _assert_along_world_axis(_build(graph))
+
+
+def test_a_nested_instance_is_read_in_its_own_configuration():
+    _assert_along_world_axis(_build(_nested_graph(
+        "prismatic_axis <module-1/slide-1>",
+        {SUB: SubGraph(configuration="short",
+                       reference_axes=[_other_axis("prismatic_axis")]),
+         subgraph_key(SUB, "long"): SubGraph(
+             configuration="long",
+             reference_axes=[_axis("prismatic_axis")])},
+        configuration="long")))
+
+
+@pytest.mark.parametrize("axis_name", [
+    "prismatic_axis <slide-1>",             # no such instance at top level
+    "prismatic_axis <module-2/slide-1>",    # nor in this module
+    "prismatic_axis <module-1>",            # the module draws none
+    "another_axis <module-1/slide-1>",      # nor an axis of this name
+])
+def test_an_axis_that_is_not_there_is_not_replaced_by_another(
+        axis_name, capsys):
+    # a top-level axis of the bare name is another axis
+    graph = _nested_graph(
+        axis_name, {SUB: SubGraph(reference_axes=[_axis("prismatic_axis")])},
+        reference_axes=[_other_axis("prismatic_axis"),
+                        _other_axis("another_axis")])
+    with pytest.raises(RuntimeError):
+        _build(graph)
+    out = capsys.readouterr().out
+    assert f"reference axis {axis_name!r} is missing" in out
+    assert "has no usable axis data" in out
+
+
+def test_two_axes_of_one_name_are_not_chosen_between(capsys):
+    graph = _nested_graph(
+        "prismatic_axis <module-1/slide-1>",
+        {SUB: SubGraph(reference_axes=[_axis("prismatic_axis"),
+                                       _other_axis("prismatic_axis")])})
+    with pytest.raises(RuntimeError):
+        _build(graph)
+    assert "names 2 different axes" in capsys.readouterr().out
+
+
+def test_a_graph_without_nested_axes_saves_without_their_keys(tmp_path):
+    path = tmp_path / "graph.json"
+    graph = _nested_graph("", {})
+    graph.save(path)
+    assert "part_reference_axes" not in path.read_text(encoding="utf-8")
+    assert path.read_text(encoding="utf-8").count('"reference_axes"') == 1
+    loaded = GraphState.load(path)
+    assert loaded.part_reference_axes is None
+    assert loaded.subassemblies[MODULE].reference_axes is None

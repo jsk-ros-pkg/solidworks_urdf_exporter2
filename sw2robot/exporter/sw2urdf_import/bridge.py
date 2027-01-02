@@ -537,6 +537,8 @@ class _CoordFrames:
         Top-level reference axes by name.
     part_reference_axes : mapping or None
         Reference axes of each part document, by part path.
+    tree : InstanceTree or None
+        The graph's instance tree; needed to resolve a scoped axis.
     """
 
     coord_by_name: dict
@@ -545,9 +547,11 @@ class _CoordFrames:
     part_coordinate_systems: object = None
     axis_by_name: dict = field(default_factory=dict)
     part_reference_axes: object = None
+    tree: InstanceTree | None = None
 
 
-def _scoped_features(frames, scoped_name, sub_field, by_part):
+def _scoped_features(frames, scoped_name, sub_field, by_part,
+                     own_configuration=False):
     """The features a scoped ``"<name> <component path>"`` reference names.
 
     Parameters
@@ -561,6 +565,10 @@ def _scoped_features(frames, scoped_name, sub_field, by_part):
         document.
     by_part : mapping or None
         Such features of each part document, by part path.
+    own_configuration : bool, optional
+        Read a NESTED sub-assembly in the configuration its instance
+        references.  False, for coordinate systems, reads its file's first
+        one, as every export so far has.
 
     Returns
     -------
@@ -574,7 +582,10 @@ def _scoped_features(frames, scoped_name, sub_field, by_part):
                  if m else None)
     if component is None:
         return None, []
-    sub = find_subgraph(frames.subassemblies or {}, component)
+    # a nested instance's entry carries no configuration; its record does
+    record = (frames.tree.find(m.group(2).strip()).record
+              if own_configuration else component)
+    sub = find_subgraph(frames.subassemblies or {}, record)
     local = (_field(sub, sub_field, None)
              or (by_part or {}).get(_field(component, "part_path")))
     world = np.asarray(_field(component, "world"), float).reshape(4, 4)
@@ -634,7 +645,8 @@ def _resolve_reference_axis(frames, axis_name):
     if axis is not None:
         return axis, None
     world, found = _scoped_features(frames, axis_name, "reference_axes",
-                                    frames.part_reference_axes)
+                                    frames.part_reference_axes,
+                                    own_configuration=True)
     if any(axis != found[0] for axis in found[1:]):
         _warn(f"payload step 3 warning: reference axis {axis_name!r} names "
               f"{len(found)} different axes of that component; none is used")
@@ -1336,7 +1348,8 @@ def reconstruct_sw2urdf_config_from_payload(payload, components,
         part_coordinate_systems=part_coordinate_systems,
         axis_by_name={str(_field(axis, "name")): axis
                       for axis in (reference_axes or [])},
-        part_reference_axes=part_reference_axes)
+        part_reference_axes=part_reference_axes,
+        tree=tree)
     # what each payload link names, resolved: a stale entry must not bind to
     # an ancestor that holds, or lies inside, another link's component
     named_by_link = _named_by_link([root_payload, *link_payloads], paths)
