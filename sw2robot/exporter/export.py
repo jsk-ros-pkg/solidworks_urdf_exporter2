@@ -149,7 +149,7 @@ def _stamp_headers(pkg_dir, _say):
 # ---------------------------------------------------------------- extract
 def read_other_configurations(sw, others, comps, subgraphs, configurations,
                               meshes_dir, by_path, mesh_prefixes, sources=None,
-                              **read):
+                              mesh_progress=None, **read):
     """Read and export the sub-assemblies' further configurations, one after
     the other, once the rest of the extract is done with the documents.
 
@@ -170,6 +170,9 @@ def read_other_configurations(sw, others, comps, subgraphs, configurations,
     sources : CadSources, optional
         The extraction's :class:`~.mesh.CadSources`; made from ``subgraphs``
         when not given.
+    mesh_progress : callable, optional
+        ``(done, total, name)`` before each part's mesh; see
+        :func:`~.mesh.export_subgraph_meshes`.
     **read
         Passed to :func:`~.model.extract_other_configurations`.
 
@@ -189,7 +192,8 @@ def read_other_configurations(sw, others, comps, subgraphs, configurations,
             sw.app, [], {key: (fresh, *subgraphs[key][1:])}))
         counts.append(export_subgraph_meshes(
             sw.app, {key: subgraphs[key]}, meshes_dir, by_path=by_path, used=mesh_prefixes,
-            settled=frozenset(by_path), sources=sources))
+            settled=frozenset(by_path), sources=sources,
+            progress=mesh_progress))
 
     extract_other_configurations(others, subgraphs, configurations, finish,
                                  sw=sw, comps=comps, **read)
@@ -555,16 +559,17 @@ def _capture_assembly(sw, assembly_path, pkg_dir, meshes_dir, robot_name,
     mesh_prefixes = set()
     # which files each cached mesh must be as new as: the tree read above
     sources = CadSources(subgraphs)
+    def mesh_progress(i, total, name):
+        _say(f"exporting mesh {i}/{total}: {name}")
+
     n = export_meshes(
-        sw.app, doc, comps, meshes_dir,
-        progress=lambda i, total, name: _say(
-            f"exporting mesh {i}/{total}: {name}"),
+        sw.app, doc, comps, meshes_dir, progress=mesh_progress,
         by_path=by_path, sources=sources)
     if subgraphs:
         _say("exporting sub-assembly internal meshes ...")
         n += export_subgraph_meshes(sw.app, subgraphs, meshes_dir,
                                     by_path=by_path, used=mesh_prefixes,
-                                    sources=sources)
+                                    sources=sources, progress=mesh_progress)
     ensure_alive(sw, "mesh export")
     _say("exporting full assembly mesh ...")
     # absolute: SolidWorks resolves a relative SaveAs path against its OWN cwd,
@@ -578,7 +583,7 @@ def _capture_assembly(sw, assembly_path, pkg_dir, meshes_dir, robot_name,
         n += read_other_configurations(
             sw, other_configurations, comps, subgraphs,
             subassembly_configurations, meshes_dir, by_path, mesh_prefixes,
-            sources=sources, progress=_part,
+            sources=sources, mesh_progress=mesh_progress, progress=_part,
             coordinate_systems_out=subassembly_coordinate_systems,
             limit_joints_out=subassembly_limit_joints,
             origin_out=subassembly_origin,
