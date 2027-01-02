@@ -33,6 +33,7 @@ from sw2robot._cached_file import file_digest, make_once, write_bytes
 
 from . import report
 from .instance_tree import instances_subassembly
+from .pbr import mesh_to_glb
 from .state import package_path
 from .write_failure import raise_if_not_written
 
@@ -195,7 +196,7 @@ def _posed_mesh(mesh_file, parts, meshes, meshes_dir):
         whole = trimesh.util.concatenate(
             [meshes.placed(p) for p in parts])
         whole.units = "meter"
-        write_bytes(tmp, whole.export(file_type="glb"))
+        write_bytes(tmp, mesh_to_glb(whole))
 
     make_once(out, write)
     return posixpath.join("meshes", os.path.basename(out))
@@ -342,7 +343,7 @@ def _file_mesh_without(c, gone, meshes, meshes_dir):
         kept.update_faces(~removed)
         kept.remove_unreferenced_vertices()
         kept.units = "meter"
-        write_bytes(tmp, kept.export(file_type="glb"))
+        write_bytes(tmp, mesh_to_glb(kept))
 
     make_once(out, write)
     return posixpath.join("meshes", os.path.basename(out))

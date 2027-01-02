@@ -33,7 +33,7 @@ def _to_single_mesh(mesh):
 
 # what the conversion below writes: raise it when it changes the result, so
 # a ``.glb`` of an earlier conversion is made again
-_GLB_VERSION = 1
+_GLB_VERSION = 2
 _GLB_INPUTS = ("3dxml->glb", _GLB_VERSION)
 
 
@@ -49,10 +49,12 @@ def _convert_3dxml_to_glb(src, made=None):
     def write(tmp):
         print(f"[sw2robot.web] converting {os.path.basename(src)} -> glb ...")
         import trimesh
+
+        from sw2robot.exporter.pbr import mesh_to_glb
         mesh = _to_single_mesh(trimesh.load(src))
         mesh.apply_scale(0.001)
         mesh.units = "meter"
-        mesh.export(tmp, file_type="glb")
+        mesh_to_glb(mesh, tmp)
         if made is not None:
             made.append(src)
 

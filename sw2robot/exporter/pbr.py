@@ -365,6 +365,90 @@ def part_keys(block, link_key, folded):
 
 
 # ------------------------------------------------------------------ GLB write
+def _vertices_of_one_colour(mesh):
+    """``mesh``, with every vertex used by faces of one colour only.
+
+    Returns ``mesh`` itself when that is so already; otherwise a copy in which
+    each vertex between faces of different colours is there once per colour.
+    Faces keep their order, shape and colour."""
+    import numpy as np
+    import trimesh
+
+    colours = np.asarray(mesh.visual.face_colors)
+    _, colour = np.unique(colours, axis=0, return_inverse=True)
+    colour = np.repeat(np.asarray(colour).reshape(-1), 3)
+    corners = np.asarray(mesh.faces).reshape(-1)
+    pairs, inverse = np.unique(np.column_stack((corners, colour)), axis=0,
+                               return_inverse=True)
+    if len(pairs) == len(np.unique(corners)):
+        return mesh
+    out = trimesh.Trimesh(vertices=np.asarray(mesh.vertices)[pairs[:, 0]],
+                          faces=np.asarray(inverse).reshape(-1, 3),
+                          process=False)
+    out.visual = trimesh.visual.ColorVisuals(mesh=out, face_colors=colours)
+    out.units = mesh.units
+    return out
+
+
+def mesh_to_glb(mesh, path=None):
+    """``mesh`` as a GLB that keeps its face colours exactly: its bytes, or
+    written to the file ``path``.
+
+    glTF has colours per vertex only, and trimesh gives a vertex the mean of
+    its faces' colours, so a vertex between a red and a grey face would smear
+    both.  Such a vertex is written once per colour
+    (:func:`_vertices_of_one_colour`); any other mesh is written as it is."""
+    if mesh.visual.kind == "face" and len(mesh.faces):
+        mesh = _vertices_of_one_colour(mesh)
+    return mesh.export(path, file_type="glb")
+
+
+def restore_glb_face_colors(scene):
+    """Turn the plain-colour materials of ``scene`` (a loaded GLB) into face
+    colours, in place, when it has no image.
+
+    A GLB with one material per colour, which :func:`glb_with_materials`
+    writes, loads as one piece per material.  trimesh joins such pieces by
+    packing their colours into one image, and the joined mesh then has one
+    wrong colour (a grey) for every face; pieces with face colours are joined
+    exactly.  A scene with an image is left whole: trimesh packs images and
+    colours together, and turning only some of its pieces into face colours
+    would change that.
+
+    Parameters
+    ----------
+    scene : trimesh.Scene
+        The loaded file.
+    """
+    import numpy as np
+    import trimesh
+    from trimesh.visual.color import to_rgba
+    from trimesh.visual.material import PBRMaterial, SimpleMaterial
+
+    found = []
+    for mesh in scene.geometry.values():
+        if not isinstance(mesh, trimesh.Trimesh) or mesh.visual.kind != "texture":
+            continue
+        material = mesh.visual.material
+        if isinstance(material, PBRMaterial):
+            if any(getattr(material, name, None) is not None for name in (
+                    "baseColorTexture", "metallicRoughnessTexture",
+                    "normalTexture", "occlusionTexture", "emissiveTexture")):
+                return
+            color = material.baseColorFactor
+        elif isinstance(material, SimpleMaterial):
+            if material.image is not None:
+                return
+            color = material.main_color
+        else:
+            return
+        if color is not None:
+            found.append((mesh, to_rgba(color)))
+    for mesh, color in found:
+        mesh.visual = trimesh.visual.ColorVisuals(
+            mesh=mesh, face_colors=np.tile(color, (len(mesh.faces), 1)))
+
+
 def _merge_by_image(textured):
     """``textured`` pieces (UVs + image) joined into one piece per distinct
     image, compared by its pixels; first-seen order kept.  New meshes: the
