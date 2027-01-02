@@ -1041,18 +1041,38 @@ def model_index(model, link_overrides=None, cad_names=None,
     """
     from .names import component_output_names
 
-    if cad_names is None:
-        cad_names = getattr(model, "cad_names", None)
+    known = model_known_parts(model, cad_names)
     outputs = component_output_names(
         model.components, model.base_link,
         getattr(model, "root_link_name", "") or model.base_link,
-        link_overrides or {}, getattr(model, "cad_instances", None))
-    return component_index(
-        model.components, outputs,
-        excluded=list(getattr(model, "excluded", ()))
-        + list(getattr(model, "excluded_keys", ())),
-        cad_names=cad_names, mirror_specs=mirror_specs,
-        cad_instances=getattr(model, "cad_instances", None))
+        link_overrides or {}, **known)
+    return component_index(model.components, outputs,
+                           mirror_specs=mirror_specs, **known)
+
+
+def model_known_parts(model, cad_names=None):
+    """What a built model knows of the parts it holds no link of, as the
+    keyword arguments of :func:`component_index` (and of
+    :func:`~.names.component_output_names`) take it.
+
+    Parameters
+    ----------
+    model : RobotModel
+    cad_names : set of str, optional
+        Defaults to the model's own (``RobotModel.cad_names``).
+
+    Returns
+    -------
+    dict
+        ``excluded`` (the names and keys of the excluded parts),
+        ``cad_names`` and ``cad_instances``.
+    """
+    if cad_names is None:
+        cad_names = getattr(model, "cad_names", None)
+    return {"excluded": list(getattr(model, "excluded", ()))
+            + list(getattr(model, "excluded_keys", ())),
+            "cad_names": cad_names,
+            "cad_instances": getattr(model, "cad_instances", None)}
 
 
 def urdf_index(root, graph_path):

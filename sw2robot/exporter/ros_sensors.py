@@ -156,6 +156,7 @@ def place_sensor_frames(model, entries, link_overrides=None,
     from .geometry import matrix_to_xyz_rpy
     from .linkref import (
         component_index,
+        model_known_parts,
         report_left_out,
         unknown_line,
         unknown_stops,
@@ -181,10 +182,7 @@ def place_sensor_frames(model, entries, link_overrides=None,
                                      "link_names").get(str(ref), ref)
             index = component_index(
                 model.components, outputs,
-                excluded=list(getattr(model, "excluded", ()))
-                + list(getattr(model, "excluded_keys", ())),
-                cad_names=cad_names,
-                cad_instances=getattr(model, "cad_instances", None))
+                **model_known_parts(model, cad_names))
             found = index.match(ref)
             gone = (index.presence(ref_key) if found.how == "none"
                     else None)

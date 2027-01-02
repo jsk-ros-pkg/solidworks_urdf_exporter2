@@ -538,7 +538,7 @@ def _config_link_index(comps, config, base_link, root_link_name,
 
     outputs = component_output_names(
         comps, base_link, root_link_name or base_link,
-        name_map(config, "link_names"), cad_instances)
+        name_map(config, "link_names"), cad_instances, excluded, cad_names)
     index = component_index(comps, outputs, excluded=excluded,
                             cad_names=cad_names,
                             cad_instances=cad_instances,

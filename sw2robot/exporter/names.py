@@ -593,7 +593,8 @@ def served_urdf_path(pkg_dir, urdf_rel=None):
     return built_urdf_path(str(pkg_dir) if pkg_dir else None)
 
 
-def canonical_link_overrides(comps, overrides, cad_instances=None):
+def canonical_link_overrides(comps, overrides, cad_instances=None,
+                             excluded=(), cad_names=None):
     """The config's ``link_names:`` keyed by current keys.
 
     An old ASCII-only key of a non-ASCII part (see
@@ -609,6 +610,12 @@ def canonical_link_overrides(comps, overrides, cad_instances=None):
         :func:`~.name_index.cad_instance_names` of the graph
         (``RobotModel.cad_instances``): a key that is the full name of an
         instance the CAD has, built or not, renames no other part.
+    excluded : iterable of str, optional
+        The names and keys of the parts the build leaves out
+        (:func:`~.linkref.model_known_parts`): a key naming one renames no
+        other link, not even a copy that shares its mesh.
+    cad_names : set of str, optional
+        :func:`~.name_index.cad_part_names` of the graph.
 
     Returns
     -------
@@ -620,7 +627,8 @@ def canonical_link_overrides(comps, overrides, cad_instances=None):
     aliases = legacy_link_aliases(comps) if overrides else {}
     # every other key finds its link as the per-link sections find it
     # (LinkIndex.match: a part moved into a sub-assembly is still its part)
-    index = (component_index(comps, cad_instances=cad_instances)
+    index = (component_index(comps, excluded=excluded, cad_names=cad_names,
+                             cad_instances=cad_instances)
              if overrides else None)
     resolved = {}
     for key, value in overrides.items():
@@ -663,7 +671,7 @@ def _unique_safe(items, first=()):
 
 
 def _component_name_items(components, base_link, root_name, link_overrides,
-                          cad_instances=None):
+                          cad_instances=None, excluded=(), cad_names=None):
     """``[(("comp", link name), raw URDF name)]``, the root link first.
 
     Parameters
@@ -675,7 +683,7 @@ def _component_name_items(components, base_link, root_name, link_overrides,
         The name the root link is emitted under.
     link_overrides : dict
         The joint config's ``link_names:``.
-    cad_instances : set of str, optional
+    cad_instances, excluded, cad_names : optional
         As :func:`canonical_link_overrides`.
 
     Returns
@@ -683,7 +691,8 @@ def _component_name_items(components, base_link, root_name, link_overrides,
     list of tuple
     """
     link_overrides = canonical_link_overrides(components, link_overrides,
-                                              cad_instances)
+                                              cad_instances, excluded,
+                                              cad_names)
     items = [
         (("comp", c.link_name),
          root_name if c.link_name == base_link
@@ -694,7 +703,8 @@ def _component_name_items(components, base_link, root_name, link_overrides,
 
 
 def component_output_names(components, base_link, root_name,
-                           link_overrides=None, cad_instances=None):
+                           link_overrides=None, cad_instances=None,
+                           excluded=(), cad_names=None):
     """``{key: URDF link name}`` as the URDF writer names the components
     (sanitised, de-duplicated, the root renamed).
 
@@ -710,7 +720,7 @@ def component_output_names(components, base_link, root_name,
         The name the root link is emitted under.
     link_overrides : dict, optional
         The joint config's ``link_names:``.
-    cad_instances : set of str, optional
+    cad_instances, excluded, cad_names : optional
         As :func:`canonical_link_overrides`.
 
     Returns
@@ -720,20 +730,21 @@ def component_output_names(components, base_link, root_name,
     link_overrides = link_overrides or {}
     names = _unique_safe(
         _component_name_items(components, base_link, root_name,
-                              link_overrides, cad_instances),
+                              link_overrides, cad_instances, excluded,
+                              cad_names),
         _asked_link_keys(components, base_link, link_overrides,
-                         cad_instances))
+                         cad_instances, excluded, cad_names))
     return {key[1]: name for key, name in names.items()}
 
 
 def _asked_link_keys(components, base_link, link_overrides,
-                     cad_instances=None):
+                     cad_instances=None, excluded=(), cad_names=None):
     """The component keys whose names are asked for: those ``link_names:``
     renames, and the root's (``base_link`` by the module convention, or
     ``root_link_name:``).  They keep their names, and another link whose own
     name is alike gets the ``_2`` (:func:`_unique_safe`'s ``first``)."""
     return ({("comp", k) for k in canonical_link_overrides(
-        components, link_overrides, cad_instances)}
+        components, link_overrides, cad_instances, excluded, cad_names)}
             | {("comp", base_link)})
 
 
@@ -755,11 +766,13 @@ def emitted_names(model, ports, link_overrides, joint_overrides):
         ``(links, joints)``, keyed ``("comp", link name)``,
         ``("joint", joint name)`` and ``("port", index)``.
     """
+    from .linkref import model_known_parts
+
     root_name = getattr(model, "root_link_name", "") or model.base_link
-    cad_instances = getattr(model, "cad_instances", None)
+    known = model_known_parts(model)
     comp_name_items = _component_name_items(
         model.components, model.base_link, root_name, link_overrides,
-        cad_instances)
+        **known)
     link_items = (comp_name_items
                   + [(("port", i), p.name) for i, p in enumerate(ports)])
     joint_items = (
@@ -768,7 +781,7 @@ def emitted_names(model, ports, link_overrides, joint_overrides):
         + [(("port", i), port_joint_name(p.name, p.joint_name))
            for i, p in enumerate(ports)])
     asked_links = _asked_link_keys(model.components, model.base_link,
-                                   link_overrides, cad_instances)
+                                   link_overrides, **known)
     asked_joints = {("joint", k) for k in joint_overrides}
     _refuse_asked_twice(link_items, asked_links, "link", "link_names:")
     _refuse_asked_twice(joint_items, asked_joints, "joint", "joint_names:")
