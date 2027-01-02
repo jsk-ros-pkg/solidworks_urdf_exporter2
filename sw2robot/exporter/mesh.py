@@ -1075,7 +1075,7 @@ def export_part_mesh(md, comp, meshes_dir):
 
 
 def export_subgraph_meshes(app, subgraphs, meshes_dir, by_path=None,
-                           used=None, settled=(), sources=None):
+                           used=None, settled=(), sources=None, progress=None):
     """Meshes for every sub-assembly-internal component, so a build-time
     expansion has per-child visuals.  ``subgraphs`` is
     ``{key: (comps, adjacency, ground)}``, a key being the file's path, or
@@ -1088,7 +1088,12 @@ def export_subgraph_meshes(app, subgraphs, meshes_dir, by_path=None,
     For a call per configuration, ``used`` carries the mesh name prefixes
     taken so far, and ``settled`` holds the :func:`_mkey` of the files whose
     record is not to be read again.  ``sources``: as for
-    :func:`export_meshes`; made from ``subgraphs`` when not given."""
+    :func:`export_meshes`; made from ``subgraphs`` when not given.
+
+    ``progress(done, total, name)`` -- as for :func:`export_meshes` -- is
+    called before each child with a part file, shared or cached ones
+    included, so the count ends at ``total``.  An exception it raises (a
+    cancel) ends the export before the next part is opened."""
     os.makedirs(meshes_dir, exist_ok=True)
     if by_path is None:
         by_path = {}
@@ -1107,6 +1112,9 @@ def export_subgraph_meshes(app, subgraphs, meshes_dir, by_path=None,
     n = 0
     if used is None:
         used = set()
+    total = sum(1 for scs, _a, _g in (subgraphs or {}).values()
+                for sc in scs if sc.part_path)
+    done = 0
 
     def order(key):
         # a file's other configurations last, so that they never change the
@@ -1130,6 +1138,9 @@ def export_subgraph_meshes(app, subgraphs, meshes_dir, by_path=None,
             key = _mkey(p, cfg)
             if not p:
                 continue
+            done += 1
+            if progress:
+                progress(done, total, sc.link_name)
             if key in by_path:
                 sc.mesh_file = by_path[key]
                 if (p in divergent and key not in settled

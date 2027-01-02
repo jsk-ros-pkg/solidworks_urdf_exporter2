@@ -340,3 +340,32 @@ def test_a_build_draws_and_expands_each_hand_as_its_own(tmp_path):
     assert parts["hand-1/finger-1"].configuration == "left"
     assert parts["hand-2/finger-1"].configuration == "right"
     assert "hand-1/pin-1" in parts and "hand-2/pin-1" not in parts
+
+
+def test_other_configurations_report_each_part_and_can_be_cancelled(
+        tmp_path, session):
+    """The other configurations' meshes go through the same progress."""
+    class Cancelled(Exception):
+        pass
+
+    doc = _assembly()
+    others, configurations, by_path, used = [], {}, {}, set()
+    seen = []
+
+    def progress(done, total, name):
+        seen.append((done, total, name))
+        raise Cancelled
+
+    with contextlib.redirect_stdout(io.StringIO()):
+        comps = extract_components(doc)
+        subs = extract_subgraphs(doc, comps, others_out=others,
+                                 configurations_out=configurations)
+        meshes = str(tmp_path / "meshes")
+        export_subgraph_meshes(session.app, subs, meshes, by_path=by_path,
+                               used=used)
+        assert others
+        with pytest.raises(Cancelled):
+            read_other_configurations(session, others, comps, subs,
+                                      configurations, meshes, by_path, used,
+                                      mesh_progress=progress)
+    assert len(seen) == 1 and seen[0][0] == 1
