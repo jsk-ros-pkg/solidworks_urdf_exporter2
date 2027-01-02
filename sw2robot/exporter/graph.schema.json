@@ -1457,6 +1457,21 @@
           ],
           "default": null
         },
+        "reference_axes": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/ReferenceAxisState"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reference Axes"
+        },
         "unrecorded_features": {
           "anyOf": [
             {
@@ -1684,6 +1699,24 @@
       "default": {},
       "title": "Part Coordinate Systems",
       "type": "object"
+    },
+    "part_reference_axes": {
+      "anyOf": [
+        {
+          "additionalProperties": {
+            "items": {
+              "$ref": "#/$defs/ReferenceAxisState"
+            },
+            "type": "array"
+          },
+          "type": "object"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Part Reference Axes"
     },
     "read_failures": {
       "default": [],

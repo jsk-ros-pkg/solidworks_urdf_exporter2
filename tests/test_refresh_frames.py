@@ -148,6 +148,9 @@ def test_refresh_updates_frames_only(tmp_path, monkeypatch):
     assert [c.name for c in subs["sub.sldasm"].coordinate_systems] == ["fresh"]
     assert [c.name for c in subs["unloaded.sldasm"].coordinate_systems] == \
         ["keep_me"]
+    # a loaded sub-assembly's reference axes are re-read with its frames (#89)
+    assert [a.name for a in subs["sub.sldasm"].reference_axes] == \
+        ["fresh_axis"]
 
 
 def test_refresh_reads_only_the_configuration_a_document_shows(
@@ -217,3 +220,35 @@ def test_refresh_closes_doc_on_reader_failure(tmp_path, monkeypatch):
     # the half-refreshed graph was NOT saved
     graph = GraphState.load(str(pkg / "graph.json"))
     assert [c.name for c in graph.coordinate_systems] == ["stale"]
+
+
+def test_refresh_reads_the_axes_of_loaded_parts(tmp_path, monkeypatch):
+    # a part's axes are re-read with its frames: an axis deleted in the CAD
+    # goes, a part that is not loaded keeps its own (#89)
+    from types import SimpleNamespace
+
+    def axis(name):
+        return ReferenceAxisState(name=name, document_point=[0.0, 0.0, 0.0],
+                                  document_direction=[0.0, 0.0, 1.0])
+
+    pkg, _ = _make_package(tmp_path)
+    graph = GraphState.load(pkg / "graph.json")
+    new, emptied, unloaded = (rf"C:\cad\{n}.sldprt"
+                              for n in ("new", "emptied", "unloaded"))
+    graph.part_reference_axes = {emptied: [axis("gone")],
+                                 unloaded: [axis("keep_me")]}
+    graph.save(pkg / "graph.json")
+    _patch_readers(monkeypatch)
+    found = {"NEW": ([], [axis("slide")]), "EMPTIED": ([], [])}
+    monkeypatch.setattr(export_mod, "extract_frames_and_axes", found.get)
+    monkeypatch.setattr(export_mod, "as_iface", lambda obj, _name: obj)
+    doc = SimpleNamespace(GetComponents=lambda _top: [
+        SimpleNamespace(GetPathName=path, GetModelDoc2=lambda md=md: md)
+        for path, md in ((new, "NEW"), (emptied, "EMPTIED"),
+                         (unloaded, None))])
+    sw = FakeSW()
+    sw.open_copy = lambda _path: doc
+    export_mod.refresh_frames(str(pkg), sw=sw)
+    axes = GraphState.load(pkg / "graph.json").part_reference_axes
+    assert {path: [a.name for a in found] for path, found in axes.items()} \
+        == {new: ["slide"], unloaded: ["keep_me"]}

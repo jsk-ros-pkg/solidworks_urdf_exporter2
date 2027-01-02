@@ -50,7 +50,8 @@ MATERIAL = ("reading the material", "its name or density is missing")
 APPEARANCE = ("reading the appearance", "the part is drawn without its finish")
 PLACEMENT = ("reading the placement", "the part may sit in the wrong place")
 MIRROR = ("mirror check", "a mirrored part may keep a wrong mass")
-FRAMES = ("reading coordinate systems", "its frames are missing")
+FRAMES = ("reading coordinate systems and reference axes",
+          "its frames and axes are missing")
 RESOLVE = ("resolving a component", "it may be missing or hollow")
 #: a component SolidWorks returned as suppressed because its file is
 #: missing or broken (:mod:`.dropped`); the robot is written without it

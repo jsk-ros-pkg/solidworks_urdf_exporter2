@@ -146,7 +146,7 @@ def test_solidworks_dying_just_after_the_open_is_told_as_such(
 
 def _capture_with_no_components(monkeypatch, tmp_path, app):
     monkeypatch.setattr(export, "_part_frames_cache_load",
-                        lambda pkg: ({}, set()))
+                        lambda pkg: ({}, {}, {}))
     monkeypatch.setattr(export, "extract_graph", lambda *a, **k: ([], [], None))
     monkeypatch.setattr(export, "extract_reference_geometry",
                         lambda doc: ([], [], None, None))
