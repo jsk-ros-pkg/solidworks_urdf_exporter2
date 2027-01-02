@@ -46,3 +46,27 @@ def test_cache_without_axes_is_rescanned(tmp_path):
     }), encoding="utf-8")
 
     assert export_mod._part_frames_cache_load(str(tmp_path)) == ({}, {}, {})
+
+
+def test_frames_of_a_cache_without_axes_survive_an_extraction_without_a_scan(
+        tmp_path):
+    # the default extraction does not open part files: the frames an older
+    # version cached must stay, and the part must still be scanned later
+    part = tmp_path / "carriage.sldprt"
+    part.write_bytes(b"cad")
+    src = str(part)
+    st = part.stat()
+    frame = CoordinateSystemState(name="mount", document_from_frame=_EYE)
+    (tmp_path / export_mod.PART_FRAMES_CACHE).write_text(json.dumps({
+        "version": 1,
+        "parts": {src.lower(): {
+            "path": src, "mtime": st.st_mtime, "size": st.st_size,
+            "frames": [frame.model_dump()]}},
+    }), encoding="utf-8")
+
+    for _extraction in range(2):
+        frames, axes, scanned = export_mod._part_frames_cache_load(
+            str(tmp_path))
+        assert (frames, axes, scanned) == ({src: [frame]}, {}, {})
+        export_mod._part_frames_cache_save(str(tmp_path), frames, scanned,
+                                           axes)

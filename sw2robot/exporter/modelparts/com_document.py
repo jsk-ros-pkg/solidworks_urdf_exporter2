@@ -14,13 +14,11 @@ from ..instance_tree import instanced_file, split_subgraph_key, subgraph_key
 from ..state import (
     ORIGIN,
     ComponentState,
-    CoordinateSystemState,
     GraphState,
     LimitJoint,
     MateEdge,
     MateGeo,
     OriginMates,
-    ReferenceAxisState,
     SourceInfo,
     SubGraph,
     edge_ends,
@@ -35,7 +33,6 @@ from ..swcom import (
 from . import cad_record
 from .com_parts import (
     _component_solving,
-    _coordsys_owner_component,
     _document_features,
     _props_key,
     _props_of,
@@ -44,7 +41,7 @@ from .com_parts import (
     build_mate_graph,
     component_appearance_color,
     extract_components,
-    extract_coordinate_systems,
+    extract_frames_and_axes,
     extract_limit_joints,
 )
 from .mass import _read_part_props
@@ -232,77 +229,10 @@ def extract_reference_geometry(doc):
         ``(coordinate_systems, reference_axes, sw2urdf_marker,
         sw2urdf_config_xml)``.
     """
-    coordinate_systems = []
-    reference_axes = []
     features = _document_features(doc)
     sw2urdf_marker, sw2urdf_config_xml = _find_sw2urdf_attribute(features)
-
-    extension = as_iface(
-        safe_prop(doc, "Extension"), "IModelDocExtension")
-    for fi in features:
-        name = str(safe_prop(fi, "Name") or "")
-        kind = safe_call(fi, "GetTypeName2")
-        if kind == "CoordSys":
-            data = None
-            accessed = False
-            try:
-                transform = safe_call(
-                    extension, "GetCoordinateSystemTransformByName", name)
-                data = as_iface(safe_call(fi, "GetDefinition"),
-                                "ICoordinateSystemFeatureData")
-                if data is not None:
-                    # SolidWorks' examples access the feature selections before
-                    # reading Transform (and OriginEntity needs them too).  Some
-                    # releases return the transform without this call, but use
-                    # the documented path here.
-                    accessed = bool(safe_call(
-                        data, "AccessSelections", doc, None))
-                if transform is None and data is not None:
-                    transform = safe_prop(data, "Transform")
-                if transform is None:
-                    raise ValueError("coordinate system has no Transform")
-                document_from_frame = transform_to_matrix(transform.ArrayData)
-                coordinate_systems.append(CoordinateSystemState(
-                    name=name,
-                    document_from_frame=[
-                        float(x) for x in document_from_frame.flatten()
-                    ],
-                    owner_component=(_coordsys_owner_component(data, doc)
-                                     if accessed else None)))
-            except Exception as e:
-                print(f"      WARN: coordinate system {name!r} could not be "
-                      f"read: {e!r}")
-            finally:
-                if accessed:
-                    safe_call(data, "ReleaseSelectionAccess")
-        elif kind == "RefAxis":
-            try:
-                axis = as_iface(safe_call(fi, "GetSpecificFeature2"), "IRefAxis")
-                params = np.asarray(
-                    list(safe_call(axis, "GetRefAxisParams") or []), float)
-                if params.size < 6:
-                    raise ValueError("reference axis has no start/end points")
-                start = params[:3]
-                end = params[3:6]
-                direction = start - end
-                norm = float(np.linalg.norm(direction))
-                if norm <= 1e-12:
-                    raise ValueError("reference axis direction is degenerate")
-                reference_axes.append(ReferenceAxisState(
-                    name=name,
-                    document_point=[float(x) for x in start],
-                    document_direction=[float(x) for x in direction / norm],
-                ))
-            except Exception as e:
-                print(f"      WARN: reference axis {name!r} could not be "
-                      f"read: {e!r}")
-
-    if coordinate_systems:
-        print("      coordinate systems: " +
-              ", ".join(repr(c.name) for c in coordinate_systems))
-    if reference_axes:
-        print("      reference axes: " +
-              ", ".join(repr(axis.name) for axis in reference_axes))
+    coordinate_systems, reference_axes = extract_frames_and_axes(
+        doc, owners=True, features=features)
     if sw2urdf_marker is not None:
         print(f"      SW2URDF marker: {sw2urdf_marker!r}")
     return (coordinate_systems, reference_axes,
@@ -491,9 +421,8 @@ def to_graph_state(comps, adjacency, ground, robot_name, source_assembly,
                               coordinate_systems=list(
                                   (subassembly_coordinate_systems or {})
                                   .get(path, [])),
-                              reference_axes=list(
-                                  (subassembly_reference_axes or {})
-                                  .get(path, [])),
+                              reference_axes=(
+                                  subassembly_reference_axes or {}).get(path),
                               limit_joints=[
                                   LimitJoint(**j) for j in
                                   (subassembly_limit_joints or {})
@@ -510,7 +439,7 @@ def to_graph_state(comps, adjacency, ground, robot_name, source_assembly,
                       reference_axes=list(reference_axes or []),
                       part_reference_axes={
                           k: list(v) for k, v in
-                          (part_reference_axes or {}).items() if v},
+                          (part_reference_axes or {}).items() if v} or None,
                       sw2urdf_marker=sw2urdf_marker,
                       sw2urdf_config_xml=sw2urdf_config_xml,
                       subassemblies=subs,
@@ -638,11 +567,12 @@ def _read_subgraph(md, key, out, progress=None, coordinate_systems_out=None,
     unresolved = set()
     subadj, subground = build_mate_graph(md, subcomps, origin, unresolved)
     out[key] = (subcomps, subadj, subground)
-    if coordinate_systems_out is not None:
-        coordinate_systems_out[key] = extract_coordinate_systems(
-            md, owners=True)
-    if reference_axes_out is not None:
-        reference_axes_out[key] = extract_reference_axes(md)
+    if coordinate_systems_out is not None or reference_axes_out is not None:
+        frames, axes = extract_frames_and_axes(md, owners=True)
+        if coordinate_systems_out is not None:
+            coordinate_systems_out[key] = frames
+        if reference_axes_out is not None:
+            reference_axes_out[key] = axes
     origin_limits = [] if origin_out is not None else None
     if limit_joints_out is not None:
         limit_joints_out[key] = extract_limit_joints(md, subcomps,

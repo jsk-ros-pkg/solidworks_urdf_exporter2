@@ -165,13 +165,14 @@ def test_part_frames_of_a_virtual_part_are_kept_across_sessions(
     again = swcom.component_identity(
         _file(tmp_path, "Temp\\swx2222\\VC~~\\plate^top.SLDPRT"), top)
     assert again == identity
-    frames, scanned = export._part_frames_cache_load(str(pkg))
+    frames, axes, scanned = export._part_frames_cache_load(str(pkg))
     assert scanned == {identity.lower(): identity}
     assert frames == {identity: [frame]}
+    assert axes == {}
     # the parent edited since: walked again
     st = os.stat(top)
     os.utime(top, (st.st_atime, st.st_mtime + 10))
-    assert export._part_frames_cache_load(str(pkg)) == ({}, {})
+    assert export._part_frames_cache_load(str(pkg)) == ({}, {}, {})
 
 
 # ------------------------------------------------------ 5. one key per run

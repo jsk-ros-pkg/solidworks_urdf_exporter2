@@ -473,7 +473,7 @@ def extract_components(doc, exclude=None, progress=None,
                 if part_frames_scanned is not None:
                     part_frames_scanned[scan_key] = path
                 try:
-                    frames, axes = extract_part_reference_geometry(md)
+                    frames, axes = extract_frames_and_axes(md)
                 except Exception as e:
                     read_failures.record(read_failures.FRAMES, path, e)
                     frames, axes = [], []
@@ -1850,21 +1850,23 @@ def _reference_axis_state(fi):
         return None
 
 
-def extract_part_reference_geometry(doc):
-    """``(coordinate_systems, reference_axes)`` of a PART document.
+def extract_frames_and_axes(doc, owners=False, features=None):
+    """``(coordinate_systems, reference_axes)`` of one document, in its frame.
 
     Both come from ONE feature walk: walking a part's feature tree is the
     most expensive step of an extraction (see :func:`extract_components`),
     so reading the axes must not add a second walk.  Same conventions as
-    :func:`extract_coordinate_systems` and :func:`extract_reference_axes`.
+    :func:`extract_coordinate_systems` (``owners`` included) and
+    :func:`extract_reference_axes`.  ``features`` are the document's, when
+    the caller has walked them already.
     """
     frames, axes = [], []
     extension = as_iface(
         safe_prop(doc, "Extension"), "IModelDocExtension")
-    for fi in _document_features(doc):
+    for fi in _document_features(doc) if features is None else features:
         kind = safe_call(fi, "GetTypeName2")
         if kind == "CoordSys":
-            frame = _coordinate_system_state(fi, doc, extension)
+            frame = _coordinate_system_state(fi, doc, extension, owners)
             if frame is not None:
                 frames.append(frame)
         elif kind == "RefAxis":

@@ -590,9 +590,9 @@ class SubGraph(LaterKeysModel):
     origin: OriginMates | None = None
     coordinate_systems: list[CoordinateSystemState] = []
     # Named reference axes authored in this sub-assembly document, in its own
-    # frame (the add-in names one "<axis> <instance path>"; empty on older
-    # extracts)
-    reference_axes: list[ReferenceAxisState] = []
+    # frame (the add-in names one "<axis> <instance path>"); None when not
+    # read (older extracts)
+    reference_axes: list[ReferenceAxisState] | None = None
     # LimitDistance/LimitAngle mates authored INSIDE this sub-assembly, in its
     # own frame, ``a``/``b`` naming its children (empty on older extracts)
     limit_joints: list[LimitJoint] = []
@@ -607,7 +607,8 @@ class SubGraph(LaterKeysModel):
     unrecorded_features: dict[str, int] | None = None
 
     LATER_KEYS: ClassVar[tuple[str, ...]] = (
-        "mates", "component_patterns", "unrecorded_features")
+        "reference_axes", "mates", "component_patterns",
+        "unrecorded_features")
 
 
 class ReadFailure(BaseModel):
@@ -652,8 +653,8 @@ class GraphState(LaterKeysModel):
     reference_axes: list[ReferenceAxisState] = []
     # Named reference axes authored inside PART documents, keyed by part path,
     # in the part's own frame.  Read together with part_coordinate_systems.
-    # Empty on graphs from older extracts.
-    part_reference_axes: dict[str, list[ReferenceAxisState]] = {}
+    # None when no part is known to have one (not scanned, older extracts).
+    part_reference_axes: dict[str, list[ReferenceAxisState]] | None = None
     # Definitive SW2URDF fingerprint: top-level feature name
     # "URDF Export Configuration (vX.Y)". None on older extracts / assemblies
     # not authored with the add-in.
@@ -723,7 +724,8 @@ class GraphState(LaterKeysModel):
     unrecorded_features: dict[str, int] | None = None
 
     LATER_KEYS: ClassVar[tuple[str, ...]] = (
-        "mates", "component_patterns", "unrecorded_features", "deep_colors")
+        "part_reference_axes", "mates", "component_patterns",
+        "unrecorded_features", "deep_colors")
 
     # the graph.json this graph was loaded from (None: built in memory), and
     # the part and instance names of the package's saved configurations

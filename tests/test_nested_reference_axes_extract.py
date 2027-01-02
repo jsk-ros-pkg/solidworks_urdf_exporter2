@@ -11,6 +11,7 @@ import numpy as np
 import pytest
 
 from sw2robot.exporter import mesh, model
+from sw2robot.exporter.modelparts import cad_record, com_document, com_parts
 from sw2robot.exporter.state import GraphState
 
 SUB = r"C:\cad\slide_module.SLDASM"
@@ -101,8 +102,8 @@ class _Component:
 
 @pytest.fixture
 def top(monkeypatch):
-    monkeypatch.setattr(model, "as_iface", lambda obj, _name: obj)
-    monkeypatch.setattr(mesh, "as_iface", lambda obj, _name: obj)
+    for module in (com_parts, com_document, cad_record, mesh):
+        monkeypatch.setattr(module, "as_iface", lambda obj, _name: obj)
     part = _Doc([
         _Feature("Origin", "OriginProfileFeature"),
         _Feature("mount_axis", "RefAxis", _RefAxis([
@@ -115,6 +116,21 @@ def top(monkeypatch):
             0.1, 0.0, 0.0])),
     ], comps=[_Component("carriage-1", PART, part)])
     return _Doc([], comps=[_Component("sub-1", SUB, sub)]), sub, part
+
+
+def test_a_sub_assembly_is_walked_once_for_frames_and_axes(top, monkeypatch):
+    top_doc, sub, _part = top
+    monkeypatch.setattr(com_document.cad_record, "read_assembly",
+                        lambda *_a: None)
+    monkeypatch.setattr(com_document, "build_mate_graph",
+                        lambda *_a: ({}, set()))
+    sub_frames, sub_axes = {}, {}
+    com_document.extract_subgraphs(
+        top_doc, com_parts.extract_components(top_doc),
+        coordinate_systems_out=sub_frames, reference_axes_out=sub_axes)
+    assert sub_frames == {SUB: []}
+    assert [a.name for a in sub_axes[SUB]] == ["prismatic_axis"]
+    assert sub.FeatureManager.walks == 1
 
 
 def _extract(top_doc):

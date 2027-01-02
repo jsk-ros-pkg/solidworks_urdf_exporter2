@@ -51,11 +51,11 @@ from .mirror import apply_mirror_mass_inheritance, print_mirror_report
 from .model import (
     capture_deep_worlds,
     extract_coordinate_systems,
+    extract_frames_and_axes,
     extract_graph,
     extract_limit_joints,
     extract_other_configurations,
     extract_part_graph,
-    extract_part_reference_geometry,
     extract_reference_axes,
     extract_reference_geometry,
     extract_subgraphs,
@@ -232,7 +232,6 @@ def _extract_part_into(sw, part_path, pkg_dir, meshes_dir, robot_name, _say):
 
 
 PART_FRAMES_CACHE = "part_frames_cache.json"
-PART_FRAMES_CACHE_VERSION = 2   # 2: also records each part's reference axes
 
 
 def _saved_stat(path):
@@ -259,7 +258,9 @@ def _part_frames_cache_load(pkg_dir):
     ``lower-cased path -> path`` and deliberately INCLUDES the parts that have
     no coordinate system: those are the ones worth not walking again.  The
     same walk reads the part's reference axes (``axes``), so they share the
-    cache; a cache written before axes were recorded is not used.
+    cache.  A record without the ``axes`` key is from before they were read:
+    its part is not ``scanned``, so a scan walks it again, but its frames are
+    kept for an extraction that does not scan part files.
 
     The paths are component identities; (mtime, size) are those of the file
     the part is saved in (:func:`_saved_stat`).
@@ -270,8 +271,6 @@ def _part_frames_cache_load(pkg_dir):
             data = json.load(f)
     except (OSError, ValueError):
         return frames, axes, scanned    # no cache / unreadable: just re-scan
-    if data.get("version") != PART_FRAMES_CACHE_VERSION:
-        return frames, axes, scanned    # older layout (no axes): re-scan
     for key, rec in (data.get("parts") or {}).items():
         src = rec.get("path") or key
         st = _saved_stat(src)
@@ -285,7 +284,8 @@ def _part_frames_cache_load(pkg_dir):
                         for d in (rec.get("axes") or [])]
         except (TypeError, ValueError):
             continue                    # stale schema -> re-scan
-        scanned[key] = src
+        if "axes" in rec:
+            scanned[key] = src
         if got:
             frames[src] = got
         if got_axes:
@@ -298,9 +298,12 @@ def _part_frames_cache_save(pkg_dir, frames, scanned, axes=None):
 
     Never fails the export: a cache that cannot be written just means the next
     run pays the walk again.
+
+    Frames of a part that is not in ``scanned`` came from a cache without
+    axes (:func:`_part_frames_cache_load`); they are written back that way.
     """
     parts = {}
-    for key, src in scanned.items():
+    for key, src in {**{src.lower(): src for src in frames}, **scanned}.items():
         st = _saved_stat(src)
         if st is None:
             continue                    # a temp copy that is already gone
@@ -309,12 +312,13 @@ def _part_frames_cache_save(pkg_dir, frames, scanned, axes=None):
             "mtime": st.st_mtime,
             "size": st.st_size,
             "frames": [cs.model_dump() for cs in (frames.get(src) or [])],
-            "axes": [ax.model_dump() for ax in ((axes or {}).get(src) or [])],
         }
+        if key in scanned:
+            parts[key]["axes"] = [
+                ax.model_dump() for ax in ((axes or {}).get(src) or [])]
     def write(tmp):
         with open_lf(tmp) as f:
-            json.dump({"version": PART_FRAMES_CACHE_VERSION, "parts": parts},
-                      f, indent=1)
+            json.dump({"version": 1, "parts": parts}, f, indent=1)
 
     try:
         replace_file(os.path.join(pkg_dir, PART_FRAMES_CACHE), write)
@@ -460,10 +464,10 @@ def _capture_assembly(sw, assembly_path, pkg_dir, meshes_dir, robot_name,
         # reduction in what gets extracted, so never let it look like the
         # frames simply were not there -- name the recovery command.
         _say("part frames: NOT scanning .SLDPRT files for coordinate "
-             "systems (the default -- it is the slowest step of an extract "
-             "and most parts have none).  ASSEMBLY-level frames and "
+             "systems and reference axes (the default -- it is the slowest "
+             "step of an extract and most parts have none).  ASSEMBLY-level frames and "
              "reference axes are still read, and cached part frames are "
-             "kept.  If a PART authors its own frame, get it with "
+             "kept.  If a PART authors its own frame or axis, get it with "
              "--part-frames, or without a full re-extract: "
              "sw2urdf-extract <pkg_dir> --refresh frames --attach")
     frames_out = part_coordinate_systems if scan_part_frames else None
@@ -863,8 +867,8 @@ def _live_subassembly_docs(doc):
 def refresh_frames(target, out_dir=None, robot_name=None, visible=False,
                    attach=False, sw=None, progress=None):
     """Partial re-extract: re-read ONLY the named frames -- the top-level
-    coordinate systems + reference axes, and the coordinate systems of already
-    -extracted sub-assemblies -- into an existing ``graph.json``.
+    coordinate systems + reference axes, and those of the already-extracted
+    sub-assemblies and parts -- into an existing ``graph.json``.
 
     Components, mates, mass properties, deep worlds and meshes are left
     untouched, so this is a handful of feature-tree reads instead of a full
@@ -945,7 +949,7 @@ def refresh_frames(target, out_dir=None, robot_name=None, visible=False,
                     if md is None:
                         print(f"      WARN: {os.path.basename(path)} is not "
                               f"loaded in this session; keeping its cached "
-                              f"coordinate systems")
+                              f"coordinate systems and reference axes")
                         continue
                     # not switched to it: returning a document to a
                     # configuration can ruin its geometry, and an attached
@@ -955,7 +959,7 @@ def refresh_frames(target, out_dir=None, robot_name=None, visible=False,
                         print(f"      WARN: {os.path.basename(path)} does not "
                               f"show its configuration {sub.configuration!r}; "
                               f"keeping that one's cached coordinate systems "
-                              f"(extract again to read them)")
+                              f"and reference axes (extract again to read them)")
                         continue
                     sub.coordinate_systems = extract_coordinate_systems(
                         md, owners=True)
@@ -976,7 +980,7 @@ def refresh_frames(target, out_dir=None, robot_name=None, visible=False,
             # not loaded in this session keeps its cached frames instead of
             # silently losing them (same rule as the sub-assemblies above)
             part_frames = dict(graph.part_coordinate_systems)
-            part_axes = dict(graph.part_reference_axes)
+            part_axes = dict(graph.part_reference_axes or {})
             seen_parts, unloaded = set(), 0
             for c in list(safe_call(doc, "GetComponents", False) or []):
                 ct = as_iface(c, "IComponent2")
@@ -991,7 +995,7 @@ def refresh_frames(target, out_dir=None, robot_name=None, visible=False,
                 if md is None:
                     unloaded += 1
                     continue
-                frames, axes = extract_part_reference_geometry(md)
+                frames, axes = extract_frames_and_axes(md)
                 target = known.get(key, path)
                 # read successfully and it has none any more: a frame or axis
                 # the author DELETED must disappear from graph.json too
@@ -1003,9 +1007,9 @@ def refresh_frames(target, out_dir=None, robot_name=None, visible=False,
             if unloaded:
                 print(f"      WARN: {unloaded} part document(s) are not loaded "
                       f"in this session; keeping their cached coordinate "
-                      f"systems")
+                      f"systems and reference axes")
             graph.part_coordinate_systems = part_frames
-            graph.part_reference_axes = part_axes
+            graph.part_reference_axes = part_axes or None
         finally:
             sw_sess.close_doc(doc)
 
@@ -1033,11 +1037,15 @@ def refresh_frames(target, out_dir=None, robot_name=None, visible=False,
     n_sub = sum(len(s.coordinate_systems)
                 for s in graph.subassemblies.values())
     n_part = sum(len(v) for v in graph.part_coordinate_systems.values())
+    n_axes = sum(len(s.reference_axes or [])
+                 for s in graph.subassemblies.values())
+    n_axes += sum(len(v) for v in (graph.part_reference_axes or {}).values())
     _say(f"graph.json frames updated in {_time.time() - t0:.1f}s: "
          f"{len(graph.coordinate_systems)} coordinate system(s), "
          f"{len(graph.reference_axes)} reference axis/axes"
          + (f", {n_sub} sub-assembly frame(s)" if graph.subassemblies else "")
-         + (f", {n_part} part frame(s)" if n_part else ""))
+         + (f", {n_part} part frame(s)" if n_part else "")
+         + (f", {n_axes} sub-assembly or part axis/axes" if n_axes else ""))
     print(f"  graph: {graph_path}")
     return pkg_dir
 
@@ -1883,14 +1891,15 @@ def parser():
                          "variants from them) without SolidWorks; one more "
                          "extraction per configuration.  Not with --attach")
     ap.add_argument("--part-frames", action="store_true",
-                    help="also scan every PART file for coordinate-system "
-                         "features.  OFF by default: that scan walks every "
+                    help="also scan every PART file for coordinate systems "
+                         "and reference axes.  OFF by default: that scan walks every "
                          "feature of every unique part over COM and is the "
                          "single biggest cost of an extract (measured 90-121s "
                          "of a 410s run, finding zero frames), while "
                          "ASSEMBLY-level frames -- the usual place to author "
                          "them -- are read either way.  Needed only when a "
-                         ".SLDPRT itself carries a named coordinate system; "
+                         ".SLDPRT itself carries a named coordinate system "
+                         "or a joint's reference axis; "
                          "'sw2urdf-extract <pkg_dir> --refresh frames' adds "
                          "them later without a full re-extract")
     ap.add_argument("--config", default=None,

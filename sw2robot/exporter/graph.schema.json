@@ -1458,12 +1458,19 @@
           "default": null
         },
         "reference_axes": {
-          "default": [],
-          "items": {
-            "$ref": "#/$defs/ReferenceAxisState"
-          },
-          "title": "Reference Axes",
-          "type": "array"
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/ReferenceAxisState"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reference Axes"
         },
         "unrecorded_features": {
           "anyOf": [
@@ -1694,15 +1701,22 @@
       "type": "object"
     },
     "part_reference_axes": {
-      "additionalProperties": {
-        "items": {
-          "$ref": "#/$defs/ReferenceAxisState"
+      "anyOf": [
+        {
+          "additionalProperties": {
+            "items": {
+              "$ref": "#/$defs/ReferenceAxisState"
+            },
+            "type": "array"
+          },
+          "type": "object"
         },
-        "type": "array"
-      },
-      "default": {},
-      "title": "Part Reference Axes",
-      "type": "object"
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Part Reference Axes"
     },
     "read_failures": {
       "default": [],

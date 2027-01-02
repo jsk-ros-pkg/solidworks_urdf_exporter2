@@ -56,9 +56,9 @@ from .modelparts.com_parts import (
     coordinate_system_ports,
     extract_components,
     extract_coordinate_systems,
+    extract_frames_and_axes,
     extract_graph,
     extract_limit_joints,
-    extract_part_reference_geometry,
     read_dof_edges,
 )
 from .modelparts.config_tree import (
@@ -188,11 +188,11 @@ __all__ = [
     "coordinate_system_ports",
     "extract_components",
     "extract_coordinate_systems",
+    "extract_frames_and_axes",
     "extract_graph",
     "extract_limit_joints",
     "extract_other_configurations",
     "extract_part_graph",
-    "extract_part_reference_geometry",
     "extract_reference_axes",
     "extract_reference_geometry",
     "extract_subgraphs",
