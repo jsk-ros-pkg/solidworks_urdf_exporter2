@@ -130,9 +130,10 @@ def test_live_listener_still_skipped_when_unnamed(family, host, v6only,
     assert bound != port
 
 
-def test_localhost_addresses_are_asked_before_the_wildcard_bind(monkeypatch):
-    """Every address localhost leads to is asked, with the port, before
-    the server binds the wildcard."""
+@pytest.mark.parametrize("host", ["127.0.0.1", "0.0.0.0"])
+def test_localhost_addresses_are_asked_before_the_bind(monkeypatch, host):
+    """Every address localhost leads to, and the wildcards that take them,
+    are asked, with the port, before the server's own bind."""
     asked = []
     ask = webserver._EditorServer._refuse_if_taken
     bind = socketserver.TCPServer.server_bind
@@ -141,25 +142,26 @@ def test_localhost_addresses_are_asked_before_the_wildcard_bind(monkeypatch):
         asked.append((family, host, port))
         return ask(self, family, host, port)
 
-    def wildcard_bind(self):
-        asked.append(("wildcard", self.server_address))
+    def own_bind(self):
+        asked.append(("own", self.server_address))
         bind(self)
 
     monkeypatch.setattr(webserver._EditorServer, "_refuse_if_taken", record)
-    monkeypatch.setattr(socketserver.TCPServer, "server_bind", wildcard_bind)
+    monkeypatch.setattr(socketserver.TCPServer, "server_bind", own_bind)
     port = _server_with_time_wait_connections(n=0)
     asked.clear()
     try:
         httpd, _ = webserver._bind(webserver._Handler, port, explicit=True,
-                                   reclaim_port=False)
+                                   reclaim_port=False, host=host)
     except webserver.PortInUse:
         pytest.skip("another program took the port just freed")
     httpd.server_close()
     assert asked == [
+        (socket.AF_INET, "0.0.0.0", port),
         (socket.AF_INET, "127.0.0.1", port),
         (socket.AF_INET6, "::1", port),
         (socket.AF_INET6, "::", port),
-        ("wildcard", ("", port)),
+        ("own", (host, port)),
     ]
 
 

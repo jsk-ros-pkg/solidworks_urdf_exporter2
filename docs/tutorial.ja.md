@@ -279,12 +279,16 @@ python -m sw2robot.exporter.build examples/quadruped \
 
 **Export** 欄の **🚀 ROS 2マシンでビルド＆起動 (curl | bash)** の下に、1 行のコマンドが
 表示されます。クリックするとコピーされるので、エディタを起動したまま、ROS 2 の入った
-マシンの端末に貼り付けて実行します（同じ PC の WSL 2 でも動きます）。エディタから
+マシンの端末に貼り付けて実行します（同じ PC の WSL 2 でも動きます。下の注意を見てください）。エディタから
 ROS 2 パッケージを取ってきて `colcon` でビルドし、`display.launch.py`
 （`robot_state_publisher`、関節スライダーの GUI、RViz2）を起動します。
 
+エディタは、初期設定では自分の PC からの接続にだけ応えます。別のマシンや、既定の
+（NAT の）ネットワークの WSL 2 で実行するときは、信頼できるネットワークで
+`sw2robot-web --host 0.0.0.0` としてエディタを起動してください。
+
 ```bash
-bash -c 'for H in localhost:8090 $(ip route show default 2>/dev/null | cut -d" " -f3):8090; do curl -fs http://$H/api/launch_it.sh && break; done' | bash
+bash -c 'for H in localhost:8090 $(ip route show default 2>/dev/null | cut -d" " -f3):8090; do curl -fs http://$H/api/launch_it.sh && break; done || echo "echo The editor does not answer. From another computer or WSL: start it with --host 0.0.0.0"' | bash
 ```
 
 （ポート番号はエディタのものです。手で打たずに、Export 欄からコピーしてください。）

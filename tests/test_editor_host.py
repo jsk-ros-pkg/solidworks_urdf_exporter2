@@ -15,12 +15,21 @@ from sw2robot.editor import update, webserver
 
 
 @pytest.mark.parametrize("args, address, browser", [
-    ([], "127.0.0.1", "127.0.0.1"),
-    (["--host", "localhost"], "127.0.0.1", "127.0.0.1"),
-    (["--host", "0.0.0.0", "--port", "8090"], "0.0.0.0", "127.0.0.1"),
+    ([], "127.0.0.1", "localhost"),
+    (["--host", "localhost"], "127.0.0.1", "localhost"),
+    (["--host", "LOCALHOST"], "127.0.0.1", "localhost"),
+    (["--host", "0.0.0.0", "--port", "8090"], "0.0.0.0", "localhost"),
     (["--host=192.0.2.1", "--reclaim-port"], "192.0.2.1", "192.0.2.1"),
 ])
-def test_positive_cli_bind_and_open(monkeypatch, capsys, args, address, browser):
+@pytest.mark.parametrize("by_environment", [False, True])
+def test_positive_cli_bind_and_open(monkeypatch, capsys, args, address, browser,
+                                    by_environment):
+    monkeypatch.delenv(webserver.HOST_ENV, raising=False)
+    if by_environment:
+        # the option wins; without one the environment says where to listen
+        monkeypatch.setenv(webserver.HOST_ENV, "192.0.2.7")
+        if not args:
+            address = browser = "192.0.2.7"
     # Capture the request before socketserver or a local bind policy changes it.
     server = Mock()
     threads = Mock()
@@ -39,8 +48,7 @@ def test_positive_cli_bind_and_open(monkeypatch, capsys, args, address, browser)
     url = f"http://{browser}:8090"
     output = capsys.readouterr().out
     assert f"open {url}" in output
-    if address == "0.0.0.0":
-        assert "listening on 0.0.0.0:8090" in output
+    assert (f"listening on {address}:8090" in output) == (address != "127.0.0.1")
     threads.assert_called_with(target=webbrowser.open, args=(url,), daemon=True)
 
 
@@ -89,6 +97,30 @@ def test_abnormal_unavailable_address_is_not_busy(monkeypatch, explicit):
     with pytest.raises(ValueError, match=r"host.*192\.0\.2\.1"):
         webserver._bind(webserver._Handler, 8090, explicit, False, host="192.0.2.1")
     assert server.call_count == 1
+
+
+@pytest.mark.parametrize("args, passed", [
+    ([], ["--host", "0.0.0.0"]),
+    (["--host=192.0.2.1"], ["--host=192.0.2.1"]),
+])
+def test_update_passes_the_host_of_the_environment(monkeypatch, args, passed):
+    monkeypatch.setenv(webserver.HOST_ENV, "0.0.0.0")
+    monkeypatch.setattr(sys, "argv", ["editor", *args])
+    monkeypatch.setattr(webserver, "BOUND_PORT", 8091)
+    assert update._relaunch_argv("editor") == [
+        "editor", *passed, "--no-browser", "--reclaim-port", "--port", "8091"]
+
+
+def test_an_address_of_its_own_does_not_ask_localhost(monkeypatch):
+    # 127.0.0.1 stands for a network address: a listener on localhost does
+    # not take its port, so it must not be asked
+    asked = Mock()
+    monkeypatch.setattr(webserver, "LOCALHOST_HOSTS", ())
+    monkeypatch.setattr(webserver._EditorServer, "_refuse_if_taken", asked)
+    with webserver._EditorServer(("127.0.0.1", 0), webserver._Handler) as server:
+        port = server.server_address[1]
+    webserver._EditorServer(("127.0.0.1", port), webserver._Handler).server_close()
+    asked.assert_not_called()
 
 
 def test_update_preserves_host(monkeypatch):

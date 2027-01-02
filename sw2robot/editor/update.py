@@ -243,6 +243,10 @@ def _relaunch_argv(exe):
       * pass ``--reclaim-port`` so the new instance briefly WAITS for that exact
         port to free up (the old one is mid-exit) rather than immediately
         walking forward to the next free port.
+    An address to listen on that came from the environment is passed as
+    ``--host``: macOS's ``open`` starts the new app without this process's
+    environment.
+
     The three flags are stripped from the inherited args first so they don't
     accumulate across successive self-updates."""
     args, skip = [], False
@@ -256,6 +260,11 @@ def _relaunch_argv(exe):
         if a.startswith("--port=") or a in ("--no-browser", "--reclaim-port"):
             continue
         args.append(a)
+    from .webserver import HOST_ENV
+    host = os.environ.get(HOST_ENV)
+    if host and not any(a == "--host" or a.startswith("--host=")
+                        for a in args):
+        args += ["--host", host]
     argv = [exe, *args, "--no-browser", "--reclaim-port"]
     port = _current_bound_port()
     if port:
@@ -335,7 +344,8 @@ def _swap_app_and_relaunch(new_zip, bundle):
         os.rename(old, bundle)          # roll back so the app still launches
         raise
     shutil.rmtree(workdir, ignore_errors=True)
-    _popen_detached(["open", "-n", bundle, "--args", *_relaunch_argv(bundle)[1:]])
+    _popen_detached(["open", "-n", bundle, "--args",
+                     *_relaunch_argv(bundle)[1:]])
 
 
 def _set(**kw):

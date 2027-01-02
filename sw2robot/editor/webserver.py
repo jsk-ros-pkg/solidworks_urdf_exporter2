@@ -1278,7 +1278,7 @@ class _EditorServer(socketserver.ThreadingTCPServer):
     #: specific address beside it would pass (an editor started with
     #: ``--host 0.0.0.0``, or an older one, is such a listener).
     LOCALHOST_ADDRESSES = (
-        (socket.AF_INET, ""),
+        (socket.AF_INET, ANY_HOST),
         (socket.AF_INET, "127.0.0.1"),
         (socket.AF_INET6, "::1"),
         (socket.AF_INET6, "::"),

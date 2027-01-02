@@ -111,6 +111,18 @@ Then launch the editor (it opens `http://localhost:8090` in your browser —
 sw2robot-web
 ```
 
+Only this computer can open the editor. To open it from other computers too:
+
+```bash
+sw2robot-web --host 0.0.0.0        # or one IPv4 address of this computer
+```
+
+`SW2ROBOT_HOST=0.0.0.0` in the environment does the same, for an editor that is
+started by a double click. The editor has no password, and whoever opens it can
+read and write files on this computer, so do this on a network you trust. In a
+Docker container, `--host 0.0.0.0` is needed for a published port
+(`-p 127.0.0.1:8090:8090` keeps it on the Docker host).
+
 The installer picks the matching `sw2robot-web-<os>-<arch>` asset from the
 [latest release](https://github.com/jsk-ros-pkg/solidworks_urdf_exporter2/releases/latest),
 installs it to `~/.local/bin` (Windows: `%LOCALAPPDATA%\sw2robot\bin`), and adds
