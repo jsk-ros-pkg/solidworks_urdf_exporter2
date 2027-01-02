@@ -157,8 +157,8 @@ def test_localhost_addresses_are_asked_before_the_bind(monkeypatch, host):
         pytest.skip("another program took the port just freed")
     httpd.server_close()
     assert asked == [
-        (socket.AF_INET, "0.0.0.0", port),
         (socket.AF_INET, "127.0.0.1", port),
+        (socket.AF_INET, "0.0.0.0", port),
         (socket.AF_INET6, "::1", port),
         (socket.AF_INET6, "::", port),
         ("own", (host, port)),

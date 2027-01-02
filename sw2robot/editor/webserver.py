@@ -1278,15 +1278,16 @@ class _EditorServer(socketserver.ThreadingTCPServer):
     #: specific address beside it would pass (an editor started with
     #: ``--host 0.0.0.0``, or an older one, is such a listener).
     LOCALHOST_ADDRESSES = (
-        (socket.AF_INET, ANY_HOST),
         (socket.AF_INET, "127.0.0.1"),
+        (socket.AF_INET, ANY_HOST),
         (socket.AF_INET6, "::1"),
         (socket.AF_INET6, "::"),
     )
 
     def server_bind(self):
         host, port = self.server_address[:2]
-        if port and host in LOCALHOST_HOSTS:            # port 0 means "any free one": nothing to ask
+        # port 0 means "any free one": nothing to ask
+        if port and host in LOCALHOST_HOSTS:
             for family, host in self.LOCALHOST_ADDRESSES:
                 self._refuse_if_taken(family, host, port)
         super().server_bind()
