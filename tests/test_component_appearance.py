@@ -222,8 +222,7 @@ def test_repeated_subassemblies_keep_their_own_overrides(assembly):
         comps, {}, set(), "rack", "rack.SLDASM",
         subassemblies=model.extract_subgraphs(top, comps),
     )
-    children, _, _ = model._expand_subassemblies(
-        graph, comps, {}, set(), expand=["rack"])
+    children, _, _ = model.from_graph(graph, expand=["rack"])
     colors = {child.name: child.color for child in children}
 
     assert colors == {
@@ -375,3 +374,22 @@ def test_live_readings_of_an_overridden_instance():
     ct = _Recorded(True, values, values)
     np.testing.assert_allclose(model.component_appearance_color(ct),
                                _rgba(OVERRIDE_BLUE), atol=1e-6)
+
+
+def test_graph_without_the_occurrence_colours_keeps_the_records_own(
+        assembly, tmp_path):
+    """An extract from before ``deep_colors``: saved as it was, and a child
+    wears the colour of its record."""
+    sub_doc = _AssemblyDoc([
+        _Component("cart-1", _PartDoc(), (0.0, 0.0, 0.0),
+                   override=OVERRIDE_BLUE)])
+    top = _AssemblyDoc([_SubAssembly("rack-1", sub_doc)])
+    comps = model.extract_components(top)
+    graph = model.to_graph_state(
+        comps, {}, set(), "rack", "rack.SLDASM",
+        subassemblies=model.extract_subgraphs(top, comps))
+    graph.save(str(tmp_path / "graph.json"))
+    assert "deep_colors" not in (tmp_path / "graph.json").read_text(
+        encoding="utf-8")
+    (child,), _, _ = model.from_graph(graph, expand=["rack"])
+    np.testing.assert_allclose(child.color, _rgba(OVERRIDE_BLUE), atol=1e-6)

@@ -183,6 +183,7 @@ __all__ = [
     "choose_base",
     "classify_edge_auto",
     "classify_edge_geo",
+    "component_appearance_color",
     "coordinate_system_ports",
     "extract_components",
     "extract_coordinate_systems",
