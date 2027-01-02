@@ -390,8 +390,9 @@ def _vertices_of_one_colour(mesh):
     return out
 
 
-def mesh_to_glb(mesh):
-    """GLB bytes of ``mesh`` that keep its face colours exactly.
+def mesh_to_glb(mesh, path=None):
+    """``mesh`` as a GLB that keeps its face colours exactly: its bytes, or
+    written to the file ``path``.
 
     glTF has colours per vertex only, and trimesh gives a vertex the mean of
     its faces' colours, so a vertex between a red and a grey face would smear
@@ -399,7 +400,7 @@ def mesh_to_glb(mesh):
     (:func:`_vertices_of_one_colour`); any other mesh is written as it is."""
     if mesh.visual.kind == "face" and len(mesh.faces):
         mesh = _vertices_of_one_colour(mesh)
-    return mesh.export(file_type="glb")
+    return mesh.export(path, file_type="glb")
 
 
 def restore_glb_face_colors(scene):

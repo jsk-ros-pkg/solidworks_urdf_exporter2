@@ -69,13 +69,13 @@ def _assert_exact(data, src):
 
 
 def test_glb_without_finish_keeps_face_colours():
-    from sw2robot.exporter.ros_export import _mesh_to_glb_bytes
+    from sw2robot.exporter.ros_mesh import _mesh_to_glb_bytes
     src = _two_colour_mesh()
     _assert_exact(_mesh_to_glb_bytes("part.stl", mesh=src.copy()), src)
 
 
 def test_glb_with_finish_keeps_face_colours():
-    from sw2robot.exporter.ros_export import _mesh_to_glb_bytes
+    from sw2robot.exporter.ros_mesh import _mesh_to_glb_bytes
     src = _two_colour_mesh()
     data = _mesh_to_glb_bytes("part.stl", mesh=src.copy(),
                               pbr={"metallic": 0.0, "roughness": 0.5})
@@ -87,7 +87,7 @@ def test_multi_material_glb_loads_as_face_colours(tmp_path):
     back as the same per-face colours, so a cached GLB fed into the package
     build keeps its colours."""
     from sw2robot.exporter.pbr import glb_with_materials
-    from sw2robot.exporter.ros_export import _load_mesh_metres
+    from sw2robot.exporter.ros_mesh import _load_mesh_metres
     src = _two_colour_mesh()
     p = tmp_path / "part.glb"
     p.write_bytes(glb_with_materials(src.copy(), 0.0, 0.5))
@@ -104,7 +104,7 @@ def test_cached_glb_round_trip_keeps_face_colours(tmp_path):
     """Cache GLB -> package GLB, the path a composed or mirrored part takes."""
     from sw2robot.exporter.limb_mirror import mirror_mesh_file
     from sw2robot.exporter.pbr import glb_with_materials
-    from sw2robot.exporter.ros_export import _load_mesh_metres, _mesh_to_glb_bytes
+    from sw2robot.exporter.ros_mesh import _load_mesh_metres, _mesh_to_glb_bytes
     src = _two_colour_mesh()
     a = tmp_path / "part.glb"
     a.write_bytes(glb_with_materials(src.copy(), 0.0, 0.5))
@@ -138,7 +138,7 @@ def test_glb_load_keeps_an_image_material(tmp_path):
     from PIL import Image
 
     from sw2robot.exporter.pbr import mesh_to_glb
-    from sw2robot.exporter.ros_export import _load_mesh_metres
+    from sw2robot.exporter.ros_mesh import _load_mesh_metres
 
     mesh = trimesh.creation.box()
     image = Image.new("RGB", (2, 2), (20, 40, 60))
@@ -154,7 +154,7 @@ def test_glb_load_keeps_an_image_material(tmp_path):
 
 
 def test_editor_3dxml_cache_keeps_face_colours(tmp_path):
-    from sw2robot.editor.webserver import _convert_3dxml_to_glb, _to_single_mesh
+    from sw2robot.editor.server.meshes import _convert_3dxml_to_glb, _to_single_mesh
 
     source = (Path(__file__).resolve().parents[1] / "examples" / "fingertip"
               / "meshes" / "fingertip_back_1.3dxml")
@@ -170,3 +170,39 @@ def test_editor_3dxml_cache_keeps_face_colours(tmp_path):
     np.testing.assert_array_equal(actual_colors, expected_colors)
     np.testing.assert_array_equal(actual_counts, expected_counts)
     np.testing.assert_allclose(scene.bounds, original.bounds * 0.001, atol=1e-7)
+
+
+def test_dae_with_a_material_per_colour_loads_with_its_colours(tmp_path):
+    """The DAE the exporter writes, opened again: the same two colours."""
+    from sw2robot.exporter.ros_mesh import (
+        _face_rgba,
+        _load_mesh_metres,
+        _mesh_to_dae_bytes,
+    )
+
+    src = _two_colour_mesh()
+    path = tmp_path / "part.dae"
+    path.write_bytes(_mesh_to_dae_bytes("part.stl", mesh=src.copy()))
+    colours = _face_rgba(_load_mesh_metres(str(path)))
+    assert len(colours) == len(src.faces)
+    assert {tuple(int(v) for v in c) for c in colours} == {GREY, RED}
+
+
+def test_mesh_without_a_shared_corner_is_written_as_it_is():
+    """Only a vertex between two colours is written twice."""
+    from sw2robot.exporter.pbr import mesh_to_glb
+
+    grey, red = trimesh.creation.box(), trimesh.creation.box()
+    grey.visual.face_colors, red.visual.face_colors = GREY, RED
+    red.apply_translation([2, 0, 0])
+    apart = trimesh.util.concatenate([grey, red])
+    assert mesh_to_glb(apart) == apart.export(file_type="glb")
+
+    src = _two_colour_mesh()
+    scene = trimesh.load(io.BytesIO(mesh_to_glb(src)), file_type="glb",
+                         process=False)
+    (piece,) = scene.geometry.values()
+    upper = (src.visual.face_colors == RED).all(axis=1)
+    border = np.intersect1d(src.faces[upper], src.faces[~upper])
+    assert len(border)
+    assert len(piece.vertices) == len(src.vertices) + len(border)

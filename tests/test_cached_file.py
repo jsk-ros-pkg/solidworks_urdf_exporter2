@@ -27,6 +27,7 @@ class _SlowMesh:
     def __init__(self, fail=False):
         self.fail = fail
         self.units = None
+        self.visual = trimesh.visual.ColorVisuals()
 
     def apply_scale(self, _scale):
         pass

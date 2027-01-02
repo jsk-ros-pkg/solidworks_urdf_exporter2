@@ -22,7 +22,7 @@ import xml.etree.ElementTree as ET
 import zipfile
 from xml.sax.saxutils import escape as xml_escape
 
-from sw2robot._cached_file import remove_folder, replace_file, write_bytes
+from sw2robot._cached_file import remove_folder, replace_file
 from sw2robot._text_io import open_lf
 
 from . import read_failures, write_failure
@@ -1219,7 +1219,7 @@ def _compose_from_parts(app, md, path, out_glb, meshes_dir=None, by_path=None):
             dst = mesh_out_path(meshes_dir, f"{stem}_{i}", ".glb")
         try:
             replace_file(dst, _keep_if_big(
-                lambda tmp: write_bytes(tmp, mesh_to_glb(m_local)), 500))
+                lambda tmp: mesh_to_glb(m_local, tmp), 500))
             _persisted[dst] = key
             by_path[key] = posixpath.join("meshes", os.path.basename(dst))
             _manifest_record(meshes_dir, dst, cpath, ccfg)
@@ -1319,7 +1319,7 @@ def _compose_from_parts(app, md, path, out_glb, meshes_dir=None, by_path=None):
     os.makedirs(os.path.dirname(out_glb), exist_ok=True)
     try:
         replace_file(out_glb, _keep_if_big(
-            lambda tmp: write_bytes(tmp, mesh_to_glb(merged)), 500))
+            lambda tmp: mesh_to_glb(merged, tmp), 500))
     except _Rejected:
         return False
     except OSError as e:
