@@ -286,13 +286,17 @@ With both options, `--combine-link-meshes` decides the meshes: every link gets o
 
 The **Export** panel also prints a one-liner under **🚀 build + launch on a
 ROS 2 machine (curl | bash)**. Click it to copy it and run it in a terminal on
-a machine with ROS 2, while the editor is running (WSL 2 on the same PC works).
+a machine with ROS 2, while the editor is running (WSL 2 on the same PC works, see below).
 It downloads the ROS 2 package from the editor, builds it with `colcon` and
 starts `display.launch.py`: `robot_state_publisher`, the joint slider GUI and
 RViz2.
 
+The editor answers only to its own computer by default. To run the line on
+another computer, or in WSL 2 with its default (NAT) network, start the editor
+with `sw2robot-web --host 0.0.0.0`, on a network you trust.
+
 ```bash
-bash -c 'for H in localhost:8090 $(ip route show default 2>/dev/null | cut -d" " -f3):8090; do curl -fs http://$H/api/launch_it.sh && break; done' | bash
+bash -c 'for H in localhost:8090 $(ip route show default 2>/dev/null | cut -d" " -f3):8090; do curl -fs http://$H/api/launch_it.sh && break; done || echo "echo The editor does not answer. From another computer or WSL: start it with --host 0.0.0.0"' | bash
 ```
 
 (The port is the editor's; copy the line from the panel rather than typing it.)

@@ -186,7 +186,9 @@ class ExportRoutes:
         from sw2robot.exporter.ros_export import ros_pkg_name
         pkg_name = (query.get("name") or [""])[0].strip() or None
         pkg = ros_pkg_name(cls.robot_name, pkg_name)
-        host = self.headers.get("Host") or "localhost:8090"
+        host = self.headers.get("Host")
+        if not host:            # HTTP/1.0: the address this request came in on
+            host = "{}:{}".format(*self.connection.getsockname()[:2])
         # ack=1: the one-liner is fire-and-forget and can't act on the
         # default-mass gate's 409, so it always bypasses it
         zip_q = "ros=2&meshes=dae&ack=1"

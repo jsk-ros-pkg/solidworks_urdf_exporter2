@@ -152,7 +152,10 @@ document.getElementById('redetectmimic')
   const hostList = heads.join(' ')
     + ` $(ip route show default 2>/dev/null | cut -d" " -f3):${port}`;
   const cmd = `bash -c 'for H in ${hostList}; do `
-    + `curl -fs http://$H/api/launch_it.sh && break; done' | bash`;
+    + `curl -fs http://$H/api/launch_it.sh && break; `
+    // the editor listens on its own computer only unless it was told otherwise
+    + `done || echo "echo The editor does not answer. From another computer `
+    + `or WSL: start it with --host 0.0.0.0"' | bash`;
   el.textContent = cmd;
   el.addEventListener('click', async () => {
     try {
