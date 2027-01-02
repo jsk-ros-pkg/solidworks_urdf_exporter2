@@ -262,7 +262,13 @@ _COUPLE_SAMPLES = 401
 def _preimage(fmap, lo, hi, span):
     """The leader values in ``span`` whose follower value lies in
     ``[lo, hi]`` (either may be infinite), as ``(a, b)``; None when they
-    leave no motion (none, or one value)."""
+    leave no motion (none, or one value).
+
+    Only the one stretch the drawn pose (leader value 0) can reach without
+    leaving ``[lo, hi]``: a fitted polynomial, far outside the range it was
+    fitted on, may come back into the limit, but the linkage cannot get
+    there.  A drawn pose outside ``[lo, hi]`` (or ``span``) takes the
+    stretch nearest it."""
     f, line = fmap
     if line is not None:
         a, b = line
@@ -285,7 +291,14 @@ def _preimage(fmap, lo, hi, span):
             mid = 0.5 * (good + bad)
             good, bad = (mid, bad) if ok(mid) else (good, mid)
         return good
-    i0, i1 = inside[0], inside[-1]
+    # the connected stretch of samples around the drawn pose
+    ref = min(range(len(qs)), key=lambda i: abs(qs[i]))
+    near = min(inside, key=lambda i: (abs(i - ref), i))
+    i0 = i1 = near
+    while i0 > 0 and ok(qs[i0 - 1]):
+        i0 -= 1
+    while i1 < len(qs) - 1 and ok(qs[i1 + 1]):
+        i1 += 1
     a = qs[i0] if i0 == 0 else edge(qs[i0], qs[i0 - 1])
     b = qs[i1] if i1 == len(qs) - 1 else edge(qs[i1], qs[i1 + 1])
     a, b = round(float(a), 9), round(float(b), 9)
