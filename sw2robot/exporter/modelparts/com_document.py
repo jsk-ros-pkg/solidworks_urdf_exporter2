@@ -41,6 +41,7 @@ from .com_parts import (
     _props_of,
     _warn_unsolved_mates,
     build_mate_graph,
+    component_appearance_color,
     extract_components,
     extract_coordinate_systems,
     extract_limit_joints,
@@ -491,7 +492,7 @@ def to_graph_state(comps, adjacency, ground, robot_name, source_assembly,
                    part_coordinate_systems=None, configuration=None,
                    configurations=None, subassembly_limit_joints=None,
                    deep_solving=None, subassembly_configurations=None,
-                   origin=None, subassembly_origin=None):
+                   origin=None, subassembly_origin=None, deep_colors=None):
     """The :class:`GraphState` of an extraction.  ``origin`` and
     ``subassembly_origin`` (keyed as ``subassemblies``) are the
     :class:`OriginMates` of each level; None where they were not read."""
@@ -525,6 +526,7 @@ def to_graph_state(comps, adjacency, ground, robot_name, source_assembly,
                       subassemblies=subs,
                       deep_worlds=deep_worlds or {}, hidden=hidden or [],
                       deep_solving=deep_solving or {},
+                      deep_colors=deep_colors or None,
                       limit_joints=[LimitJoint(**j) for j in
                                     (limit_joints or [])],
                       configuration=configuration,
@@ -537,7 +539,7 @@ def _solidworks_source():
     return SourceInfo(cad="solidworks", extractor=f"sw2robot {__version__}")
 
 
-def capture_deep_worlds(doc, solving_out=None):
+def capture_deep_worlds(doc, solving_out=None, colors_out=None):
     """(worlds, hidden): full Name2 -> 16-float ROOT-frame transform for
     EVERY component at every depth (GetComponents(False) returns the
     flattened tree), plus the names of components that are HIDDEN.  Records
@@ -550,7 +552,10 @@ def capture_deep_worlds(doc, solving_out=None):
     ``solving_out``, a dict, receives the Solve as mode of every NESTED
     sub-assembly as the root assembly solves it (see
     ``GraphState.deep_solving``): an assembly can set an instance it places
-    apart from the default in the instance's parent document."""
+    apart from the default in the instance's parent document.
+    ``colors_out``, a dict, receives the appearance set on every NESTED
+    component as the root assembly shows it, None where there is none (see
+    ``GraphState.deep_colors``)."""
     out, hidden = {}, []
     for c in list(safe_call(doc, "GetComponents", False) or []):
         ct = as_iface(c, "IComponent2")
@@ -562,6 +567,8 @@ def capture_deep_worlds(doc, solving_out=None):
             mode = _component_solving(ct)
             if mode is not None:
                 solving_out[name] = mode
+        if colors_out is not None and "/" in name:
+            colors_out[name] = component_appearance_color(ct)
         if safe_call(ct, "GetSuppression") == 0:
             continue            # not in the robot (it may still hold a transform)
         visible = safe_prop(ct, "Visible")

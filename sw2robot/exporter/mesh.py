@@ -1192,7 +1192,7 @@ def _compose_from_parts(app, md, path, out_glb, meshes_dir=None, by_path=None):
     import numpy as np
     import trimesh
 
-    from .model import safe_name
+    from .model import component_appearance_color, safe_name
 
     opened = None
     if md is None:
@@ -1230,7 +1230,7 @@ def _compose_from_parts(app, md, path, out_glb, meshes_dir=None, by_path=None):
             print(f"    compose: could not persist part mesh "
                   f"{os.path.basename(cpath)}: {e!r}")
 
-    def walk(doc_md, T_parent, owner):
+    def walk(doc_md, T_parent, owner, outer_color=None):
         # ``owner`` is the identity of ``doc_md``: its children are named
         # as extract_components names them, so a part met here and in
         # export_meshes / export_subgraph_meshes has one key in ``by_path``
@@ -1241,6 +1241,9 @@ def _compose_from_parts(app, md, path, out_glb, meshes_dir=None, by_path=None):
             cpath = component_identity(safe_prop(ct, "GetPathName"), owner)
             if not cpath:
                 continue
+            # an appearance set on a component (in the assembly it sits in)
+            # is not in the part's own mesh; one set further out wins
+            color = outer_color or component_appearance_color(ct)
             T = T_parent
             world = read_failures.component_world(ct, cpath)
             if world is not None:   # else recorded; kept at the parent's
@@ -1248,7 +1251,7 @@ def _compose_from_parts(app, md, path, out_glb, meshes_dir=None, by_path=None):
             cmd = safe_call(ct, "GetModelDoc2")
             if cpath.lower().endswith(".sldasm"):
                 if cmd is not None:
-                    walk(cmd, T, cpath)
+                    walk(cmd, T, cpath, color)
                 else:
                     # nested sub-assembly not in memory: open it ourselves,
                     # otherwise its whole branch (motors etc.) silently
@@ -1256,7 +1259,7 @@ def _compose_from_parts(app, md, path, out_glb, meshes_dir=None, by_path=None):
                     sub = _open_doc(app, cpath)
                     if sub is not None:
                         try:
-                            walk(sub, T, cpath)
+                            walk(sub, T, cpath, color)
                         finally:
                             try:
                                 app.CloseDoc(safe_prop(sub, "GetTitle"))
@@ -1297,6 +1300,8 @@ def _compose_from_parts(app, md, path, out_glb, meshes_dir=None, by_path=None):
                 # expanded child's own visual, THEN place it for the merge
                 _persist_part(cpath, ccfg, m)
                 m = m.copy()
+                if color is not None:
+                    _paint(m, color)
                 m.apply_transform(T)
                 meshes.append(m)
             except Exception as e:
@@ -1326,6 +1331,17 @@ def _compose_from_parts(app, md, path, out_glb, meshes_dir=None, by_path=None):
         export_failed(e, "composing a sub-assembly mesh", path, out_glb)
         raise
     return True
+
+
+def _paint(mesh, color):
+    """Give every face of ``mesh`` the RGBA ``color`` (0..1 floats)."""
+    import numpy as np
+    import trimesh
+
+    rgba = np.clip(np.round(np.asarray(color, float) * 255), 0, 255)
+    mesh.visual = trimesh.visual.ColorVisuals(
+        mesh=mesh, face_colors=np.tile(rgba.astype(np.uint8),
+                                       (len(mesh.faces), 1)))
 
 
 def _mkey(path, cfg):

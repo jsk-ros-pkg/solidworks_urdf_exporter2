@@ -337,6 +337,50 @@ def _props_of(comp):
     return comp.material, comp.density, sw, comp.appearance
 
 
+_SW_THIS_CONFIGURATION = 1      # swInConfigurationOpts_e.swThisConfiguration
+
+
+def component_appearance_color(ct):
+    """RGBA (0..1) of an appearance set ON the component ``ct`` in its parent
+    assembly, or None when the component shows its part's own appearance.
+
+    A component-level appearance lives in the parent assembly's display state,
+    not in the part document, so neither the part's ``GetRenderMaterials2``
+    nor the per-part mesh sees it.  It is read from the component itself: ``HasMaterialPropertyValues`` says whether there is one,
+    and ``GetMaterialPropertyValues2(swThisConfiguration)`` (falling back to
+    the ``MaterialPropertyValues`` property) gives ``[R, G, B, ambient,
+    diffuse, specular, shininess, transparency, emission]``, colours 0..1 and
+    -1 for "not set".  Best-effort: any COM failure leaves it None."""
+    if ct is None:
+        return None
+    if safe_call(ct, "HasMaterialPropertyValues") is False:
+        return None
+    vals = safe_call(ct, "GetMaterialPropertyValues2",
+                     _SW_THIS_CONFIGURATION, None)
+    if not _material_values_set(vals):
+        vals = safe_prop(ct, "MaterialPropertyValues")
+    if not _material_values_set(vals):
+        return None
+    rgb = [float(v) for v in list(vals)[:3]]
+    alpha = 1.0
+    try:
+        transparency = float(list(vals)[7])
+        if 0.0 <= transparency <= 1.0:
+            alpha = 1.0 - transparency
+    except (IndexError, TypeError, ValueError):
+        pass
+    return [*rgb, alpha]
+
+
+def _material_values_set(vals):
+    """Do ``vals`` (a MaterialPropertyValues array) carry a real colour?"""
+    try:
+        rgb = [float(v) for v in list(vals)[:3]]
+    except (TypeError, ValueError):
+        return False
+    return len(rgb) == 3 and all(0.0 <= v <= 1.0 for v in rgb)
+
+
 def extract_components(doc, exclude=None, progress=None,
                        part_coordinate_systems_out=None,
                        part_frames_scanned=None, known_props=None,
@@ -477,6 +521,7 @@ def extract_components(doc, exclude=None, progress=None,
                                sw_inertia=sw.get("inertia"),
                                sw_mass_overridden=sw.get("overridden", False),
                                configuration=cfg,
+                               color=component_appearance_color(ct),
                                solving=(_component_solving(ct) if is_asm
                                         else None)))
         cad_record.read_component(comps[-1], ct, dofs, dofs_error)

@@ -93,8 +93,10 @@ class Component:
     # the SolidWorks appearance (.p2m under the materials library, e.g.
     # 'metal/aluminum/satin finish aluminum'); what the PBR export keys on
     appearance: str | None = None
-    # one RGBA (0..1) for the part when its mesh has no colour (graph.json
-    # ``color``); written as the URDF <visual> <material>
+    # one RGBA (0..1) for the part when its mesh has no colour, or the
+    # appearance set on this component in the assembly it sits in (which the
+    # per-part mesh does not carry) -- graph.json ``color``; written as the
+    # URDF <visual> <material>
     color: list | None = None
     # the SolidWorks configuration this INSTANCE references.  Two instances of
     # one part file can reference different configurations with different

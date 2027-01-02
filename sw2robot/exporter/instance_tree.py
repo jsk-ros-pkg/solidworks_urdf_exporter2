@@ -646,6 +646,9 @@ class InstanceView:
     deep : dict
         Child name -> the 16 ``deep_worlds`` values posing it, for the
         children the graph has an as-posed world for.
+    colors : dict
+        Child name -> the appearance ``deep_colors`` records for it (an RGBA,
+        or None for none), for the children it records.
     """
 
     node: InstanceNode
@@ -653,6 +656,7 @@ class InstanceView:
     hidden: frozenset
     anchors: tuple
     deep: dict
+    colors: dict
 
     @property
     def path(self):
@@ -844,6 +848,7 @@ class InstanceTree:
         self.pose_roots = pose_roots
         self._subs = _field(graph, "subassemblies", {})
         self._deep = _field(graph, "deep_worlds", {})
+        self._colors = _field(graph, "deep_colors", None) or {}
         self._hidden = set(_field(graph, "hidden", ()))
         self._configurations = None
         self.nodes = []
@@ -986,7 +991,9 @@ class InstanceTree:
                              if f"{path}/{n}" in self._hidden),
             anchors=level_anchors(sub),
             deep={n: self._deep[f"{path}/{n}"] for n in names
-                  if f"{path}/{n}" in self._deep})
+                  if f"{path}/{n}" in self._deep},
+            colors={n: self._colors[f"{path}/{n}"] for n in names
+                    if f"{path}/{n}" in self._colors})
 
     def subgraph_key(self, node):
         """The ``subassemblies`` key of ``node``'s internals (see

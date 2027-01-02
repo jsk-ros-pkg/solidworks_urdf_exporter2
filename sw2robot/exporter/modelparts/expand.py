@@ -1248,6 +1248,11 @@ weld_fasteners
             cs, name=gname, link_name=ln, world=world, nested=True,
             sub_anchor=view.is_anchor(cs.name),
             hidden_support=cs.name in supports, bodiless=empty))
+        # an appearance set on the instance covers everything inside it; else
+        # the one this child has in this instance, which the record shared by
+        # every instance of the file cannot say
+        children[-1].color = (inst.color if inst.color is not None
+                              else view.colors.get(cs.name, cs.color))
         children[-1].instance_links = {**inst.instance_links,
                                        inst.name: inst.link_name}
         if children[-1].sub_anchor:
