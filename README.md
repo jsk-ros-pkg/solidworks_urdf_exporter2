@@ -301,7 +301,8 @@ Everything below edits the package server-side and rebuilds the URDF in place
   assembly, a sub-assembly, or inside a part file) becomes one of these
   coordinate-only links automatically, on the part it was drawn in — or, for a
   frame drawn in the top-level assembly, on the component its origin was picked
-  from. Turn it off or pick a subset with `coordinate_system_links: off | all |
+  from. A name several frames have gets the name of the part or sub-assembly it
+  was drawn in in front (`clip_1_grip`). Turn it off or pick a subset with `coordinate_system_links: off | all |
   [<name>, ...]` in `joints.yaml`; the default skips frames an embedded SW2URDF
   config already uses as link origins.
 

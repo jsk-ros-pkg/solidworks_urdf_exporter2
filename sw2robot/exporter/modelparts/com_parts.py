@@ -15,6 +15,7 @@ from .. import read_failures
 from .. import report as _report
 from ..geometry import matrix_to_xyz_rpy, transform_to_matrix
 from ..instance_tree import InstanceTree
+from ..joint_types import is_movable
 from ..mate_relation import _ET_CIRCLE, _ET_CYL, _ET_LINE
 from ..name_index import ExcludeList, below
 from ..state import (
@@ -141,8 +142,12 @@ def _frame_link_name(cad_name):
 
 
 def _link_depths(joints, base_link):
-    """``{link name: hops from the base}`` over the built joint tree."""
+    """``{link name: moving joints between it and the base}``.
+
+    Fixed joints do not count: which part of a rigid body the others are
+    fixed to is a convention, not a distance."""
     parent_of = {j.child: j.parent for j in joints}
+    moves = {j.child: is_movable(j.jtype) for j in joints}
     depth = {base_link: 0}
 
     def depth_of(link):
@@ -155,7 +160,7 @@ def _link_depths(joints, base_link):
             guard += 1
         d = depth.get(cur, 0)
         for name in reversed(chain):
-            d += 1
+            d += moves[name]
             depth[name] = d
         return depth.get(link, d)
 
@@ -182,7 +187,8 @@ def coordinate_system_ports(graph, comps, joints, anchors, base,
       link when it was built on the assembly's own origin/planes.
 
     When the owning component was expanded into its children (so its own link
-    no longer exists), the frame lands on the child link closest to the base.
+    no longer exists), the frame lands on the child with the fewest moving
+    joints between it and the base.
 
     ``mode``: ``'auto'`` (default, every frame except those an SW2URDF config
     already consumed as a link anchor), ``'all'``, ``'off'``, or an explicit
@@ -194,7 +200,10 @@ def coordinate_system_ports(graph, comps, joints, anchors, base,
     one's link (:func:`_sw2urdf_frame_carriers`).
 
     A frame keeps its own name when no other frame has it; frames sharing a
-    name are prefixed with the link they hang off."""
+    name are prefixed with the link of the component that owns them.  For an
+    expanded sub-assembly that is the link name the instance has when it is
+    kept whole (``clip_1_grip``), so the name says whose frame it is and does
+    not change with the part that happens to carry it."""
     wanted = None
     if isinstance(mode, (list, tuple, set)):
         wanted = {str(m) for m in mode}
@@ -231,19 +240,24 @@ def coordinate_system_ports(graph, comps, joints, anchors, base,
     depth = _link_depths(joints, base.link_name)
 
     def owner_link(owner):
-        """The surviving link an owning component maps to (name, or None):
-        the owner itself, else the child closest to the base when it was
-        expanded, else the same for its parent, and so on up the path."""
+        """``(component, name prefix)`` of the surviving link an owning
+        component maps to: the owner itself, else the child closest to the
+        base when it was expanded, else the same for its parent, and so on
+        up the path; ``(None, None)`` when nothing of the path is built.
+        The prefix is None for a component that has its own link, whose name
+        it is, and the link name of the instance for an expanded one."""
         steps = owner.split("/")
         for k in range(len(steps), 0, -1):
             name = "/".join(steps[:k])
             if name in by_name:
-                return name
+                return name, None
             kids = [c.name for c in comps if below(c.name, name)]
             if kids:
-                return min(kids, key=lambda n: (
+                node = tree.find(name)
+                carrier = min(kids, key=lambda n: (
                     depth.get(by_name[n].link_name, 10 ** 6), n))
-        return None
+                return carrier, node.link_name or node.link_stem
+        return None, None
 
     # (owner component name, frame, world 4x4 of the owning DOCUMENT)
     todo = []
@@ -280,7 +294,7 @@ def coordinate_system_ports(graph, comps, joints, anchors, base,
     for owner, cs, doc_world in todo:
         if not selected(cs.name):
             continue
-        link_owner = owner_link(owner)
+        link_owner, prefix = owner_link(owner)
         link_owner = (carried or {}).get(link_owner, link_owner)
         if link_owner is None or link_owner not in anchors:
             skipped.append(cs.name)
@@ -288,7 +302,8 @@ def coordinate_system_ports(graph, comps, joints, anchors, base,
         world = np.asarray(doc_world, float) @ cs.document_from_frame_matrix()
         xyz, rpy = matrix_to_xyz_rpy(matrix_relative(anchors[link_owner],
                                                      world))
-        out.append((by_name[link_owner].link_name, _frame_link_name(cs.name),
+        link = by_name[link_owner].link_name
+        out.append((prefix or link, _frame_link_name(cs.name), link,
                     list(xyz), list(rpy), owner))
     if skipped:
         _report.note("cad", f"{len(skipped)} coordinate system(s) hang off a "
@@ -305,19 +320,19 @@ def coordinate_system_ports(graph, comps, joints, anchors, base,
                 + f" (it has {known}) -- fix the name in the joint config")
 
     # a frame name repeated across instances (or documents) is disambiguated by
-    # its link, so every dummy_link keeps a name that says where it sits.
-    # Frames sharing a link and a name are numbered in the order they were
+    # its owner's link, so every dummy_link has a name that says whose it is.
+    # Frames sharing a prefix and a name are numbered in the order they were
     # collected above -- by part document, then the graph's component order
     # -- which ``carried`` leaves alone: it moves a frame to another link,
     # never ahead of or behind another frame.
     order = {id(row): i for i, row in enumerate(out)}
     out.sort(key=lambda r: (r[0], r[1], order[id(r)]))
     counts = {}
-    for _link, name, _xyz, _rpy, _owner in out:
+    for _prefix, name, *_rest in out:
         counts[name] = counts.get(name, 0) + 1
     ports, used = [], set()
-    for link, name, xyz, rpy, owner in out:
-        final = name if counts[name] == 1 else safe_name(f"{link}_{name}")
+    for prefix, name, link, xyz, rpy, owner in out:
+        final = name if counts[name] == 1 else safe_name(f"{prefix}_{name}")
         stem, i = final, 1
         while final in used:
             i += 1
