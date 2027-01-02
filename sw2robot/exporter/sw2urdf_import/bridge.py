@@ -975,9 +975,14 @@ def _joint_axis(joint, joint_name, joint_type, frames):
                 axis_point = world[:3, :3] @ axis_point + world[:3, 3]
                 axis_direction = _unit(world[:3, :3] @ axis_direction)
         else:
+            # a name with a component path: the axis is drawn in that file,
+            # and part files are not scanned by default
+            hint = ("; an axis drawn in a part file is read by extracting "
+                    "with --part-frames"
+                    if _SCOPED_COORDSYS_RE.match(axis_name) else "")
             _warn("payload step 3 warning: reference axis "
                   f"{axis_name!r} is missing; falling back to payload axis "
-                  "(joint-frame values)")
+                  f"(joint-frame values){hint}")
     if axis_direction is None:
         axis_xyz = joint.get("axis_xyz")
         problem = "no axis data"
