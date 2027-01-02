@@ -537,8 +537,78 @@ def ensure_typelibs():
         # First run on this machine: generate the wrappers from the .tlb files.
         _makepy_solidworks()
         mod = _load_modules()
+    if mod is not None:
+        wrap_without_asking(mod, win32com.client)
     _sld_module = mod
     return mod
+
+
+def wrap_without_asking(mod, client):
+    """Make the objects SolidWorks returns be wrapped without calls back to it.
+
+    pywin32 asks SolidWorks up to three questions about every object a call
+    returns, and each is a round trip to another process.  On an assembly of
+    235 components they took 37 % of the extraction:
+
+    - ``GetTypeInfo``, twice, for an object whose interface the type library
+      does not say.  SolidWorks has no answer (none for 26,000 objects);
+    - ``QueryInterface`` for the interface the object is wrapped as.  pywin32
+      keeps the object it has when the answer is no, and the interfaces of one
+      SolidWorks object (``IModelDoc2`` / ``IPartDoc`` / ``IAssemblyDoc``,
+      ``IFeature`` / ``IEntity``, ``IFace2`` / ``IEntity``) share one set of
+      dispatch ids, so its one ``IDispatch`` answers for all of them.
+
+    Whether an object HAS an interface is asked by :func:`query_iface`, whose
+    question is its own.  Only the classes of ``mod`` are changed: objects of
+    other programs are wrapped as before.
+
+    Parameters
+    ----------
+    mod : module
+        The module makepy generated for ``sldworks.tlb``.
+    client : module
+        ``win32com.client``.
+    """
+    raw_type = client._PyIDispatchType
+
+    class Untyped(client.CDispatch):
+        """An object whose interface the type library does not say."""
+
+        def _wrap_dispatch_(self, ob, userName=None, returnCLSID=None):
+            return wrap(ob, userName, returnCLSID)
+
+    def wrap(obj, userName=None, resultCLSID=None, *args, **kwargs):
+        if not isinstance(obj, raw_type):
+            return client.Dispatch(obj, userName, resultCLSID, *args, **kwargs)
+        cls = (None if resultCLSID is None
+               else client.gencache.GetClassForCLSID(resultCLSID))
+        if cls is not None:
+            return cls(obj)
+        return client.dynamic.DumbDispatch(obj, userName, Untyped)
+
+    def good_object(self, obj, obUserName=None, resultCLSID=None):
+        if isinstance(obj, tuple):
+            return tuple(good_object(self, o, obUserName, resultCLSID)
+                         for o in obj)
+        return (wrap(obj, obUserName, resultCLSID)
+                if isinstance(obj, raw_type) else obj)
+
+    asking_init = client.DispatchBaseClass.__init__
+
+    def init(self, oobj=None):
+        if isinstance(oobj, raw_type):
+            self.__dict__["_oleobj_"] = oobj
+        else:
+            asking_init(self, oobj)
+
+    # the generated methods wrap what they return with the module's Dispatch,
+    # the generated properties with _get_good_object_
+    mod.Dispatch = wrap
+    for cls in list(vars(mod).values()):
+        if (isinstance(cls, type) and cls is not client.DispatchBaseClass
+                and issubclass(cls, client.DispatchBaseClass)):
+            cls.__init__ = init
+            cls._get_good_object_ = good_object
 
 
 def _version_candidates(libid):
@@ -675,10 +745,10 @@ def as_iface(obj, iface_name):
         return obj
     # The generated DispatchBaseClass wants a raw pythoncom PyIDispatch, NOT a
     # win32com CDispatch wrapper.  SolidWorks dual interfaces expose every
-    # method's dispid through the one IDispatch, so no QueryInterface is needed.
+    # method's dispid through the one IDispatch, so no QueryInterface is needed
+    # (nor made: see wrap_without_asking).
     if isinstance(obj, cls):
-        # already wrapped as this interface where it was obtained: wrapping
-        # again would only repeat the QueryInterface
+        # already wrapped as this interface where it was obtained
         return obj
     raw = getattr(obj, "_oleobj_", obj)
     try:
